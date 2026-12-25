@@ -125,22 +125,26 @@ pub fn trap_day(id: u64, t: &mut Trap, w: &DayWeather, tracks: &BTreeSet<String>
 
 /// daily(store, day, weather, seed): once per world day, places in sorted order. 'weather' is
 /// asked once for every place the day reads (each plot, the place of each trap) before anything
-/// changes; when one of them is unknown (None) the day does not run (the store, its last day
-/// included, is left as it was) and the place is returned as Err.
+/// changes. A place whose weather is unknown (None) does not hold up the others: its plot and its
+/// traps stay as they were and that day is lost for them. The caller, who answers 'weather', knows
+/// which places these are. Only when there are plots and no place at all has known weather does the
+/// day not run: the store, its last day included, is left as it was and the first plot is returned as
+/// Err. Traps alone never hold up the day, or a trap under a roof would leave days to be caught
+/// up by a plot that is made later. A plot is left alone on the day it was sown and before
+/// ('Plot::sown_day'), when such a day is only caught up later.
 pub fn daily(store: &mut LandStore, day: i64, weather: &dyn Fn(&EntityId) -> Option<DayWeather>, root: Stream, now_h: f64) -> Result<(), EntityId> {
     if store.last_day.is_some_and(|d| d >= day) {
         return Ok(());
     }
-    let mut wx: BTreeMap<EntityId, DayWeather> = BTreeMap::new();
-    for p in store.plots.keys().chain(store.traps.values().map(|t| &t.place)) {
-        if !wx.contains_key(p) {
-            wx.insert(p.clone(), weather(p).ok_or_else(|| p.clone())?);
-        }
+    let places: BTreeSet<&EntityId> = store.plots.keys().chain(store.traps.values().map(|t| &t.place)).collect();
+    let wx: BTreeMap<EntityId, DayWeather> = places.into_iter().filter_map(|p| Some((p.clone(), weather(p)?))).collect();
+    if let (true, Some(p)) = (wx.is_empty(), store.plots.keys().next()) {
+        return Err(p.clone());
     }
     store.last_day = Some(day);
     let s = root.domain(DAY_DOMAIN).sub(day);
     for (p, w) in &wx {
-        if let Some(plot) = store.plots.get_mut(p) {
+        if let Some(plot) = store.plots.get_mut(p).filter(|x| x.sown_day.is_none_or(|s| day > s)) {
             grow_plot(plot, w);
         }
     }
@@ -251,4 +255,92 @@ pub fn offer(f: &LaFacts, store: &LandStore) -> Vec<LaOption> {
     }
     out.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.class.cmp(&b.class)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::{PlaceId, WorldSeed};
+
+    fn at(n: u64) -> EntityId {
+        EntityId::Place(PlaceId(n))
+    }
+
+    fn sown() -> Plot {
+        let crop = data().crops.crops.keys().next().unwrap().clone();
+        Plot { tilled: 1.0, crop: Some(crop), sown: 1.0, ..Plot::default() }
+    }
+
+    fn empty_snare(place: EntityId) -> Trap {
+        Trap { kind: "snare".into(), place, owner: None, quality: 1.0, day: 0, caught: None, item: None }
+    }
+
+    /// A day on which only the weather of the places 'known' is known: warm, wet and full of rodents.
+    fn run(store: &mut LandStore, day: i64, known: &[EntityId]) -> Result<(), EntityId> {
+        let w = DayWeather { t_c: 30.0, rain_mm: 10.0, density: BTreeMap::from([("rodent".to_string(), 900.0)]) };
+        daily(store, day, &|p| known.contains(p).then(|| w.clone()), Stream::root(WorldSeed(42)), day as f64 * 24.0)
+    }
+
+    /// Two fields and two snares, one of each at a place whose weather is unknown: these stay as they were,
+    /// the others go on day by day as if they were alone.
+    #[test]
+    fn a_place_with_unknown_weather_does_not_hold_up_the_others() {
+        // The unknown place comes first in the order of the places, then last.
+        for (known, unknown) in [(at(2), at(1)), (at(1), at(2))] {
+            let mut alone = LandStore { last_day: Some(0), ..LandStore::default() };
+            alone.plots.insert(known.clone(), sown());
+            alone.traps.insert(1, empty_snare(known.clone()));
+            let mut both = alone.clone();
+            both.plots.insert(unknown.clone(), sown());
+            both.traps.insert(2, empty_snare(unknown.clone()));
+            for day in 1..30 {
+                let before = both.plots[&known].gdd;
+                assert_eq!(run(&mut both, day, std::slice::from_ref(&known)), Ok(()));
+                assert_eq!(run(&mut alone, day, std::slice::from_ref(&known)), Ok(()));
+                assert!(both.plots[&known].gdd > before, "day {day}: the field does not grow");
+                assert_eq!(both.last_day, Some(day));
+            }
+            assert_eq!(both.plots[&known], alone.plots[&known]);
+            assert_eq!(both.traps[&1], alone.traps[&1]);
+            assert!(both.traps[&1].caught.is_some());
+            assert_eq!(both.plots[&unknown], sown());
+            assert_eq!(both.traps[&2], empty_snare(unknown));
+        }
+    }
+
+    /// Days that are caught up late do not grow a crop that was not in the ground yet: sown on day 10, it has
+    /// the heat of day 11 only.
+    #[test]
+    fn a_late_day_does_not_grow_a_crop_sown_after_it() {
+        let mut one = LandStore { last_day: Some(10), ..LandStore::default() };
+        one.plots.insert(at(3), Plot { sown_day: Some(10), ..sown() });
+        let mut late = LandStore { last_day: Some(3), ..one.clone() };
+        assert_eq!(run(&mut one, 11, &[at(3)]), Ok(()));
+        for day in 4..=10 {
+            assert_eq!(run(&mut late, day, &[at(3)]), Ok(()));
+            assert_eq!(late.plots[&at(3)].gdd, 0.0, "day {day}");
+        }
+        assert_eq!(run(&mut late, 11, &[at(3)]), Ok(()));
+        assert!(late.plots[&at(3)].gdd > 0.0);
+        assert_eq!(late, one);
+    }
+
+    /// A snare in a dwelling, which has no weather of its own, does not stop the days; fields of
+    /// which none has known weather wait at their last day.
+    #[test]
+    fn only_fields_wait_for_the_weather() {
+        let mut store = LandStore { last_day: Some(4), ..LandStore::default() };
+        store.traps.insert(1, empty_snare(at(9)));
+        assert_eq!(run(&mut store, 5, &[]), Ok(()));
+        assert_eq!(store.last_day, Some(5));
+        assert_eq!(store.traps[&1], empty_snare(at(9)));
+
+        store.plots.insert(at(3), sown());
+        let before = store.clone();
+        assert_eq!(run(&mut store, 6, &[]), Err(at(3)));
+        assert_eq!(store, before);
+        assert_eq!(run(&mut store, 6, &[at(3)]), Ok(()));
+        assert_eq!(store.last_day, Some(6));
+        assert!(store.plots[&at(3)].gdd > 0.0);
+    }
 }

@@ -75,6 +75,7 @@ fn el_item(s: &Seen<'_>, water_kg: Option<f64>) -> ElItem {
     x.wet = it.state == ItemState::Wet;
     x.worn = matches!(it.at, ItemAt::Person { slot: PersonSlot::Worn, .. });
     x.in_hand = s.facts.held;
+    x.owner = it.owner;
     if it.state == ItemState::Broken {
         x.tags.retain(|t| BROKEN_KEEPS.contains(&t.as_str()));
     } else {
@@ -324,13 +325,28 @@ impl<S: EventStore> Engine<S> {
         }
         // In a world without a planet model the air is that of the scenes.
         f.o2_ok = self.or.model.as_ref().map_or(BARE_O2_BAR, |m| m.conditions.o2_bar) >= FIRE_MIN_O2_BAR;
-        // The home of other people.
-        f.place_owned_by_other = graph.home_of.get(&person) != Some(&here) && graph.home_of.values().any(|p| *p == here);
+        // The home of the people who live there: his own when he is one of them, else the first of them by id.
+        f.place_owner = if graph.home_of.get(&person) == Some(&here) {
+            Some(me)
+        } else {
+            graph.home_of.iter().find(|(_, p)| **p == here).map(|(who, _)| ActorId::Person(*who))
+        };
+        // The stack an act laid here and that does not burn.
+        let laid = self.acts_ext.elements.fires.get(&here).filter(|x| x.can_be_lit());
+        f.laid_fuel = laid.is_some();
+        // The walk to another place is part of the act (s12 3.5.2).
+        if matches!(key, "carry_fire" | "carry_water" | "shelter") {
+            if let Some(TargetRef::Place(to)) = frame.roles.get("destination").filter(|d| **d != at) {
+                f.move_s = Some(self.walk_s(site, here, *to, facts.speed()).map_err(err)?);
+            }
+        }
 
         // What hangs on the things the engine will take.
         let bound = elements::bind(&frame, &f);
         let taken = |role: &str| bound.roles.get(role).and_then(|id| f.held.iter().chain(&f.near).find(|i| i.id == *id));
         let fuel_wet = match key {
+            // Without new fuel it is the stack that is lit.
+            "kindle" if !bound.roles.contains_key("material") => laid.is_some_and(|x| x.source.moisture_pct > 0.0),
             "kindle" => taken("material").is_some_and(|i| i.wet),
             "set_fire" => taken("patient").is_some_and(|i| i.wet),
             _ => false,

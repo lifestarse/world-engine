@@ -13,7 +13,9 @@
 //! symbolic body states, a port nobody serves) is not dropped silently: it is recorded as the gap
 //! `world.acts.residue`. A row on a thing that is no longer there (others may have used it up since
 //! the act was staged) is the gap `world.acts.late`, and so is all that act would have got out of
-//! it (`Engine::rows_left`). A staged act its family engine could not resolve is the gap
+//! it (`Engine::rows_left`). A negative need is what the act took out of a body (the effort of land
+//! work), not a meal or a drink: the world has no charge for it yet, so it is the gap
+//! `world.acts.residue` (`body:need:kcal:spent`). A staged act its family engine could not resolve is the gap
 //! `world.acts.unresolved` with the reason. The mood rows of one act go to the mind as one batch
 //! under the name of the act, so each person moved keeps one memory of it (s07 3.3), as in `super::social`. A
 //! symbolic mood row of the body-care table ("improve") takes the size `fx_mood` gives its step;
@@ -416,6 +418,14 @@ impl<S: EventStore> Engine<S> {
                 // Charged by the pipeline.
                 MatEffect::Time { .. } => {}
                 MatEffect::Need { who, need, delta } => match (person_of(who), need) {
+                    // Spent, not taken in: a contract need would mark a meal or a drink now. The
+                    // effort of acts has no charge in the world yet (`ActEvent::EnergySpent` has no
+                    // reader), whatever their family.
+                    (Some(_), _) if *delta < 0.0 => {
+                        self.gap("world.acts.residue", format!("{}:{need:?}:spent", unrouted(&row.effect)).to_lowercase());
+                    }
+                    // Nothing taken in and nothing spent (a step that took no time).
+                    (Some(_), _) if *delta == 0.0 => {}
                     (Some(p), NeedKind::Kcal) => {
                         self.apply_one(Effect::Need { who: p, need: NeedKey::Hunger, delta: whole_i32(*delta) }, at);
                     }
@@ -879,6 +889,70 @@ mod tests {
         assert_eq!(e.acts_ext.elements.fires.keys().copied().collect::<Vec<_>>(), [place], "{:?}", e.st.gaps);
         assert!(e.acts_ext.elements.fires[&place].source.lit);
         assert!(e.st.items.get(wood).is_none());
+    }
+
+    /// Hours ago he ate and drank; the minutes of both, as the body view reads them.
+    fn fasting(e: &mut Engine<MemStore>, who: PersonId) -> (i64, i64) {
+        let then = e.st.now.minute().0 - 480;
+        let ext = &mut e.st.people.get_mut(who).unwrap().ext;
+        (ext.last_meal, ext.last_drink) = (then, then);
+        (then, then)
+    }
+
+    fn fed(e: &Engine<MemStore>, who: PersonId) -> (i64, i64) {
+        let ext = &e.st.people.get(who).unwrap().ext;
+        (ext.last_meal, ext.last_drink)
+    }
+
+    /// What an act takes out of a body is no meal and no drink; nothing charges it yet, so it is a gap.
+    /// What is eaten and drunk still counts.
+    #[test]
+    fn a_spent_need_is_a_gap_and_no_meal() {
+        let (mut e, who) = bare(104);
+        let me = TargetRef::Actor(ActorId::Person(who));
+        let need = |need: NeedKind, delta: f64| MatEffect::Need { who: me.clone(), need, delta };
+        let then = fasting(&mut e, who);
+        apply(&mut e, who, "land.weed", vec![need(NeedKind::Kcal, -0.0), need(NeedKind::Ml, 0.0)]);
+        assert_eq!(fed(&e, who), then);
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+
+        apply(&mut e, who, "land.plow", vec![need(NeedKind::Kcal, -350.0), need(NeedKind::Ml, -60.0)]);
+        assert_eq!(fed(&e, who), then, "work is no meal");
+        let got: BTreeSet<String> = gaps(&e).into_iter().collect();
+        assert_eq!(got, BTreeSet::from(["body:need:kcal:spent".to_string(), "body:need:ml:spent".to_string()]));
+
+        let now = e.st.now.minute().0;
+        apply(&mut e, who, "food.eat", vec![need(NeedKind::Kcal, 350.0)]);
+        assert_eq!(fed(&e, who), (now, then.1));
+        apply(&mut e, who, "food.drink", vec![need(NeedKind::Ml, 250.0)]);
+        assert_eq!(fed(&e, who), (now, now));
+    }
+
+    /// Plowing staged on the land family leaves the plowman as hungry as he was, and says that nobody
+    /// charged his effort.
+    #[test]
+    fn plowing_is_no_meal() {
+        use crate::control::ControlMode;
+        use we_contracts::control::Frame;
+        let (mut e, who) = bare(105);
+        let me = ActorId::Person(who);
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new("spade").unwrap(), 2.0, ItemSize::Small, hand, Some(me));
+        let site = e.st.people.get(who).unwrap().core.site;
+        let field = e.graphs[&site].keys["field"];
+        assert!(crate::engine::put(&mut e.st, me, field));
+        let then = fasting(&mut e, who);
+        let plow = Frame { class: ClassId::new("land.plow").unwrap(), roles: BTreeMap::new(), amount: None };
+        // A bad roll is tried again.
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &plow).0);
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert_eq!(fed(&e, who), then);
+        assert!(gaps(&e).contains(&"body:need:kcal:spent".to_string()), "{:?}", e.st.gaps);
     }
 
     /// A made thing keeps its mass; the numbers its record has no field for are gaps, one each.

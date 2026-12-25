@@ -359,7 +359,8 @@
     {
      "p": "extinguish",
      "roles": {
-      "patient": "patient"
+      "patient": "patient",
+      "cover": "instrument"
      }
     }
    ],
@@ -791,7 +792,8 @@
      "p": "heat",
      "roles": {
       "patient": "patient",
-      "instrument": "source"
+      "instrument": "source",
+      "vessel": "instrument"
      },
      "manner": "to_boil"
     },
@@ -1717,7 +1719,8 @@
      "p": "heat",
      "roles": {
       "patient": "patient",
-      "instrument": "source"
+      "instrument": "source",
+      "vessel": "instrument"
      },
      "manner": "to_melt"
     },

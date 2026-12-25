@@ -386,7 +386,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                                 p.ext.ate_kcal += kcal as i64;
                             }
                         }
-                        p.ext.last_meal = now;
+                        // Energy spent is no meal.
+                        if *delta > 0 {
+                            p.ext.last_meal = now;
+                        }
                     }
                     NeedKey::Thirst => {
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
@@ -396,7 +399,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                             b.drink(ml, false, false, &or.body);
                             p.ext.drank_ml += ml as i64;
                         }
-                        p.ext.last_drink = now;
+                        // Water lost is no drink.
+                        if *delta > 0 {
+                            p.ext.last_drink = now;
+                        }
                     }
                     NeedKey::Sleep => {
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
@@ -682,6 +688,30 @@ mod tests {
 
     fn open(item: ItemId, from: Option<&str>, to: &str) -> Effect {
         Effect::EntityState { entity: EntityId::Item(item), from: from.map(key), to: key(to) }
+    }
+
+    /// Only what is taken in sets the clock of the last meal and drink: what an act spends, or a row of nothing,
+    /// leaves the person as hungry and thirsty as he was. A full stomach still had its meal.
+    #[test]
+    fn a_need_that_is_spent_is_no_meal_and_no_drink() {
+        let or = WorldOracles::bare();
+        let (mut st, who, _) = world(&or);
+        let at = st.now;
+        let (now, then) = (at.minute().0, at.minute().0 - 480);
+        for (delta, taken) in [(0, false), (-300, false), (300, true)] {
+            for need in [NeedKey::Hunger, NeedKey::Thirst] {
+                let ext = &mut st.people.get_mut(who).expect("person").ext;
+                (ext.last_meal, ext.last_drink) = (then, then);
+                apply_effects(&mut st, &or, &[Effect::Need { who, need, delta }], None, at).expect("applied");
+                let ext = &st.people.get(who).expect("person").ext;
+                let want = match need {
+                    NeedKey::Hunger if taken => (now, then),
+                    NeedKey::Thirst if taken => (then, now),
+                    _ => (then, then),
+                };
+                assert_eq!((ext.last_meal, ext.last_drink), want, "{need:?} {delta}");
+            }
+        }
     }
 
     fn state_of(st: &WorldState, item: ItemId) -> Option<&str> {

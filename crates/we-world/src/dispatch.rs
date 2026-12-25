@@ -28,7 +28,7 @@ use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
 use we_contracts::scales::EntityKind;
 use we_contracts::simple::SimpleValue;
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
 
@@ -1028,7 +1028,8 @@ impl<S: EventStore> Engine<S> {
     /// `ActFamily::daily`, with the day weather of the world), traces past their life are
     /// dropped, the log of the day that ended is closed (only the rows of long acts still going
     /// stay) and its time use is logged as one world event when anything was done. The fires that
-    /// acts lit burn down to the new day. The food states and the water of things that are gone
+    /// acts lit burn down to the new day. `Engine::long_skip` calls it too, once, for the last midnight
+    /// the skip passed; the families then catch up the days before it. The food states and the water of things that are gone
     /// go too: the sync of a person's gear with the item registry removes items without an act.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
         self.burn_elements(at);
@@ -1041,7 +1042,7 @@ impl<S: EventStore> Engine<S> {
                 // The store is taken out for the upkeep so that the weather adapter can read
                 // the rest of the engine.
                 let mut store = std::mem::take(&mut self.st.acts);
-                let world = DayWorld { eng: self, misses: std::cell::RefCell::new(BTreeSet::new()) };
+                let world = DayWorld { eng: self, sites: Default::default(), misses: Default::default() };
                 store.daily(&fams, &we_acts::DailyCtx { day, now: at, world: &world });
                 let misses = world.misses.into_inner();
                 self.st.acts = store;
@@ -1066,13 +1067,26 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+/// The keys of the open-air places `places::site_graph` gives a site; its other places (dwellings
+/// and workplaces) are under a roof.
+const OPEN_PLACES: [&str; 4] = ["street", "market", "water", "field"];
+
+/// The site an open-air place belongs to; None for a place under a roof or of no site. The answer
+/// comes from the saved state alone: `Engine.graphs` has only the sites somebody lives at and is
+/// built anew when a save is opened, so what is stored by place must not be looked up there.
+fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
+    st.sites.keys().find(|s| OPEN_PLACES.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
+}
+
 /// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
 /// weather of a place is the mean of four samples a quarter of a day apart over the standard
-/// day (its air temperature) and their mean rate over the day (its rain, mm), at the site whose
-/// place graph holds the place. A place in no site's graph, or a day the weather oracle does
-/// not know, is unknown (and remembered in `misses`). No fauna model: no animal densities.
+/// day (its air temperature) and their mean rate over the day (its rain, mm), at the site the
+/// place belongs to (`open_site`). A place that is no open place of a site, or a day the weather
+/// oracle does not know, is unknown (and remembered in `misses`). No fauna model: no animal densities.
 struct DayWorld<'a, S: EventStore> {
     eng: &'a Engine<S>,
+    /// The sites of the places asked for so far: a catch-up asks for each of them every day.
+    sites: std::cell::RefCell<BTreeMap<PlaceId, Option<SiteId>>>,
     misses: std::cell::RefCell<BTreeSet<String>>,
 }
 
@@ -1090,7 +1104,7 @@ impl<S: EventStore> DayWorld<'_, S> {
     fn day_weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
         let TargetRef::Place(p) = place else { return None };
         let e = self.eng;
-        let site = e.graphs.iter().find(|(_, g)| g.place(*p).is_some()).map(|(s, _)| *s)?;
+        let site = (*self.sites.borrow_mut().entry(*p).or_insert_with(|| open_site(&e.st, *p)))?;
         let s = e.st.sites.get(site)?;
         let wx = e.or.weather.as_ref()?;
         let start = day.checked_mul(we_core::time::STD_DAY_MINUTES)?;
@@ -2020,7 +2034,7 @@ mod tests {
     /// controller, the person and the field.
     fn on_field(seed: u64) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, PlaceId) {
         use we_contracts::items::ItemAt;
-        use we_contracts::scales::{ItemKind, PersonSlot, PlaceKind};
+        use we_contracts::scales::{ItemKind, PersonSlot};
         let (mut e, c, who, _, _, _) = bread_and_knife(seed);
         let me = ActorId::Person(who);
         for it in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
@@ -2031,13 +2045,7 @@ mod tests {
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
         put(&mut e, ItemKind::Tool, "spade", 2.0, hand, Some(me));
         let site = e.st.people.get(who).unwrap().core.site;
-        let g = &e.graphs[&site];
-        let field = g
-            .keys
-            .values()
-            .copied()
-            .find(|id| g.graph.place(*id).is_some_and(|p| p.kind == PlaceKind::Field))
-            .expect("the site has a field");
+        let field = e.graphs[&site].keys["field"];
         assert!(crate::engine::put(&mut e.st, me, field));
         (e, c, who, field)
     }
@@ -2051,6 +2059,79 @@ mod tests {
         assert!(!held_gap(&e), "{:?}", e.st.gaps);
         e.detach(c).unwrap();
         (e, field)
+    }
+
+    /// DECISIONS 31: a step of field work leaves the tool in the hand, so the next step goes on with it.
+    #[test]
+    fn a_second_plow_step_goes_on_with_the_spade_in_the_hand() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PersonSlot;
+        let (mut e, c, who, field) = on_field(81);
+        let plot = TargetRef::Place(field);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
+        let spade = e.st.items.iter().find(|it| it.spec.as_str() == "spade" && it.at == hand).unwrap().id;
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).0);
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        let first = land_of(&e).unwrap().plots[&plot].tilled;
+        assert!(first > 0.0);
+        assert_eq!(e.st.items.get(spade).unwrap().at, hand);
+        // The work goes on with the roll it began with, so this step cannot fail.
+        let degree = e.st.acts.log.last().unwrap().degree;
+        assert!(e.dispatch_free(c, who, &frame("land.plow", &[])).0, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert_eq!(e.st.acts.log.last().unwrap().degree, degree);
+        assert!(land_of(&e).unwrap().plots[&plot].tilled > first);
+        assert_eq!(e.st.items.get(spade).unwrap().at, hand);
+    }
+
+    /// The same for the seed: what is not sown yet stays in the hand of the sower.
+    #[test]
+    fn the_seed_that_is_left_stays_in_the_hand() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot};
+        let (mut e, c, who, field) = on_field(83);
+        let me = ActorId::Person(who);
+        let plot = TargetRef::Place(field);
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        for id in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let seed = put(&mut e, ItemKind::Misc, "wheat", 50.0, hand.clone(), Some(me));
+        let mut land = we_acts_material::land::LandStore::default();
+        land.plot(&plot).tilled = 1.0;
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let done = (0..20).any(|_| {
+            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+            // A bad roll wastes seed.
+            e.st.items.get_mut(seed).unwrap().mass_kg = 50.0;
+            e.dispatch_free(c, who, &frame("land.sow", &[])).0
+        });
+        assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        let sown = land_of(&e).unwrap().plots[&plot].clone();
+        assert!(sown.sown > 0.0 && sown.crop.as_deref() == Some("wheat"), "{sown:?}");
+        let left = e.st.items.get(seed).unwrap();
+        assert!(left.at == hand && left.mass_kg < 50.0, "{left:?}");
+    }
+
+    /// The first act on the land dates its store, and a long skip ticks every day since: the ground that was
+    /// plowed reverts for each of them, and the store is at today when the skip ends.
+    #[test]
+    fn a_long_skip_after_the_plowing_ticks_every_day() {
+        const DAYS: i64 = 100;
+        let (mut e, field) = plowed(81);
+        let plot = TargetRef::Place(field);
+        let today = |e: &Engine<we_core::record::MemStore>| e.now().minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        let mut land = land_of(&e).unwrap();
+        assert_eq!(land.last_day, Some(today(&e)), "dated by the act");
+        land.plots.get_mut(&plot).unwrap().tilled = 0.9;
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        assert!(DAYS > e.cfg.skip_threshold_days, "a long skip");
+        e.advance(we_core::time::Span::std_days(DAYS)).unwrap();
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(today(&e)));
+        let want = 0.9 - DAYS as f64 * we_acts_material::land::data().crops.soil.revert_per_day;
+        assert!((after.plots[&plot].tilled - want).abs() < 1e-9, "{} for {want}", after.plots[&plot].tilled);
     }
 
     /// The details of the distinct gaps of a code.
@@ -2100,13 +2181,14 @@ mod tests {
         assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
     }
 
-    /// A day whose weather the world does not know is not ticked on made-up weather: the land
-    /// store stays at its last day and the miss is a gap.
+    /// A plot whose weather the world does not know is not ticked on made-up weather and does not hold up
+    /// the others; with no weather at all the land store stays at its last day. The miss is a gap that
+    /// names the place.
     #[test]
     fn a_day_upkeep_without_weather_leaves_the_land_store_and_records_a_gap() {
         let (mut e, field) = plowed(82);
         let before = land_of(&e).unwrap();
-        // A place in no site's graph has no weather.
+        // A place of no site has no weather.
         let stray = PlaceId(u64::MAX);
         let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
         let mut land = before.clone();
@@ -2114,10 +2196,96 @@ mod tests {
         e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
         let at = e.now();
         let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
+        let known = e.or.weather.take();
         e.acts_day(at, day);
-        assert_eq!(land_of(&e), Some(land), "nothing ticked");
-        assert!(e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.acts.daily"));
+        assert_eq!(land_of(&e), Some(land.clone()), "nothing ticked");
+        let misses = details(&e, "world.acts.daily");
+        assert!(misses.len() == 1 && misses[0].contains(&format!("{:?}", TargetRef::Place(field))), "{misses:?}");
+
+        e.or.weather = known;
+        e.acts_day(at, day + 1);
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(day + 1));
+        let [near, far] = [field, stray].map(TargetRef::Place);
+        assert_eq!(after.plots[&far], land.plots[&far], "no made-up weather");
+        assert!(after.plots[&near].tilled < land.plots[&near].tilled, "the field of the site ticks");
+        let want = format!("day {}: weather unknown at {far:?}", day + 1);
+        assert!(details(&e, "world.acts.daily").contains(&want), "{:?}", e.st.gaps);
         assert!(!held_gap(&e));
+    }
+
+    /// Every place a site has is either an open one, whose site is found without the place graph, or
+    /// under a roof.
+    #[test]
+    fn the_open_places_of_a_site_are_found_from_the_saved_state() {
+        let (e, _, _, _, _, _) = bread_and_knife(85);
+        let site = crate::genesis::BARE_SITE;
+        let g = crate::places::site_graph(&e.st, site, true);
+        for (key, id) in &g.keys {
+            assert_eq!(open_site(&e.st, *id), (!g.indoors(*id)).then_some(site), "{key}");
+        }
+        for key in OPEN_PLACES {
+            assert!(g.keys.contains_key(key), "{key}");
+        }
+        assert_eq!(open_site(&e.st, PlaceId(u64::MAX)), None);
+    }
+
+    /// The last resident of a site leaves it: its plot has weather as before, and it does not hold up
+    /// the plot at the site he went to.
+    #[test]
+    fn the_plots_of_a_site_nobody_lives_at_tick_with_the_others() {
+        let (mut e, field) = plowed(86);
+        let site = crate::genesis::BARE_SITE;
+        let other = SiteId { nth: site.nth + 1, ..site };
+        let (lat, lon) = e.st.sites.get(site).map(|s| (s.lat, s.lon)).unwrap();
+        e.st.add_site(we_sim::state::SiteState::new(other, lat, lon, e.st.now));
+        for p in e.st.people.keys().collect::<Vec<_>>() {
+            e.st.people.get_mut(p).unwrap().core.site = other;
+        }
+        e.refresh_places();
+        assert_eq!(e.graphs.keys().copied().collect::<Vec<_>>(), [other]);
+        let plots = [TargetRef::Place(field), TargetRef::Place(e.graphs[&other].keys["field"])];
+        let mut land = land_of(&e).unwrap();
+        land.plots.insert(plots[1].clone(), land.plots[&plots[0]].clone());
+        let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
+        e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
+        let at = e.now();
+        let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
+        e.acts_day(at, day);
+        assert!(details(&e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
+        let after = land_of(&e).unwrap();
+        assert_eq!(after.last_day, Some(day));
+        for p in &plots {
+            assert_ne!(after.plots[p], land.plots[p], "{p:?} did not tick");
+        }
+    }
+
+    /// The last residents of a site die during the day. The running world still has the place graph of the
+    /// site at midnight and a reopened one has not: the field ticks the same in both.
+    #[test]
+    fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() {
+        let emptied = || {
+            let (mut e, field) = plowed(87);
+            let all: Vec<(PersonId, String)> = e.st.people.keys().map(|p| (p, "t".to_string())).collect();
+            let now = e.st.now;
+            we_sim::life::apply_deaths(&mut e.st, &all, now);
+            (e, field)
+        };
+        let ((mut kept, field), (mut other, _)) = (emptied(), emptied());
+        let plot = TargetRef::Place(field);
+        let tilled = land_of(&kept).unwrap().plots[&plot].clone();
+        other.close().unwrap();
+        let mut reopened = Engine::open(other.into_store(), None).unwrap();
+        assert!(!kept.graphs.is_empty() && reopened.graphs.is_empty(), "only the running world has the graph");
+        for e in [&mut kept, &mut reopened] {
+            e.advance(we_core::time::Span::std_days(1)).unwrap();
+            assert!(details(e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
+        }
+        let after = land_of(&kept).unwrap();
+        assert_eq!(after.last_day, Some(kept.now().minute().0.div_euclid(we_core::time::STD_DAY_MINUTES)));
+        assert_ne!(after.plots[&plot], tilled, "the plot changed over the night");
+        assert_eq!(land_of(&reopened), Some(after));
+        assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
     }
 
     /// A stored land state that does not decode takes no act: the act has one family state gap and one
@@ -2678,6 +2846,8 @@ mod long_act_tests {
             // on past the step: he reaps the same ripe field until the roll is one.
             let mut before = 0.0;
             let going = (0..60).any(|_| {
+                // A fumble cuts the hand, and a hurt hand reaps nothing more.
+                e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
                 e.st.acts.family_state.insert(land_id.clone(), ripe.clone());
                 before = sheaves_kg(&e);
                 e.dispatch_free_in(c, who, &of("land.reap", BTreeMap::new()), Some(&run)).going

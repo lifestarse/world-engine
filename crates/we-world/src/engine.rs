@@ -1029,7 +1029,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
-    /// the focus is promoted again at the end; detail inside the skip is folded.
+    /// the focus is promoted again at the end; detail inside the skip is folded. The day upkeep of the
+    /// acts store is brought up to the last midnight of the skip.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -1062,6 +1063,13 @@ impl<S: EventStore> Engine<S> {
             self.set_lod(s, lod);
         }
         self.advance_world(target);
+        // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
+        // the last midnight passed: the families catch up the days before it, so what is done after the
+        // skip finds the plots, fires and traces of its own day.
+        let day = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
+        if day > from.minute().0.div_euclid(STD_DAY_MINUTES) {
+            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day);
+        }
         self.reassign_lod();
         self.refresh_places();
         Ok(())
@@ -1174,6 +1182,48 @@ mod tests {
         s.persons = persons;
         Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new())
             .expect("bare genesis")
+    }
+
+    /// A sown field after one long skip is the field after the same days in short steps, already when the
+    /// skip ends (in the middle of a day), and the next midnight ticks one day in both worlds.
+    #[test]
+    fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
+        use we_acts_material::land::{LandStore, Plot};
+        use we_contracts::actions::TargetRef;
+        use we_contracts::simple::SimpleValue;
+        let family = we_acts::FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let day = |e: &Engine<MemStore>| e.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
+        let land = |e: &Engine<MemStore>| -> LandStore {
+            serde_json::from_value(e.st.acts.family_state[&family].get().clone()).unwrap()
+        };
+        // At noon the field is sown; the act that did it dated the store.
+        let sown = Plot { tilled: 1.0, crop: Some("wheat".into()), sown: 1.0, ..Plot::default() };
+        let world = || {
+            let mut e = bare(88, 4);
+            let to_noon = (STD_DAY_MINUTES / 2 - e.st.now.minute().0).rem_euclid(STD_DAY_MINUTES);
+            e.advance(Span::minutes(to_noon)).unwrap();
+            let field = TargetRef::Place(e.graphs[&e.info.home_site].keys["field"]);
+            let mut store = LandStore { last_day: Some(day(&e)), ..LandStore::default() };
+            store.plots.insert(field.clone(), sown.clone());
+            e.st.acts.family_state.insert(family.clone(), SimpleValue::of(&store).unwrap());
+            (e, field)
+        };
+        let ((mut skipped, field), (mut stepped, _)) = (world(), world());
+        let start = day(&skipped);
+        assert!((20..40).contains(&skipped.cfg.skip_threshold_days));
+        skipped.advance(Span::std_days(40)).unwrap();
+        for _ in 0..2 {
+            stepped.advance(Span::std_days(20)).unwrap();
+        }
+        for days in [40, 41] {
+            let (a, b) = (land(&skipped), land(&stepped));
+            assert_eq!(b.last_day, Some(start + days));
+            assert_ne!(b.plots[&field], sown, "the field changed over the days");
+            assert_eq!(a, b, "{days} days after the sowing");
+            for e in [&mut skipped, &mut stepped] {
+                e.advance(Span::std_days(1)).unwrap();
+            }
+        }
     }
 
     /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save

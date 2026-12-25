@@ -3,7 +3,7 @@ use crate::family::{MaterialFamily, Residue};
 use crate::food::{new_state, FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
 use std::collections::BTreeMap;
 use we_acts::{ActEffect, ActFamily, ActRuling, Facts, Plan};
-use we_contracts::acts::{ActFrame, EntityFacts};
+use we_contracts::acts::{ActFrame, EntityFacts, GraspSlot, SlotKind, SlotUse};
 use we_contracts::scales::FrameSource;
 use we_contracts::actions::TargetRef;
 use we_contracts::keys::ClassId;
@@ -159,6 +159,7 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     let fam = MaterialFamily::land().unwrap().with_root(Stream::root(WorldSeed(4)));
     let place = TargetRef::Place(PlaceId(7));
     let mut f = land::LaFacts::new(land::LaActor::human(me()), land::LaPlace::field(place.clone()));
+    f.day = 9;
     f.held.push(land::LaItem::new(item(1), "spade", 2.0));
     let t = Typed::Land { frame: land::LaFrame::new("plow"), facts: f, seconds: Some(3600.0) };
     let v = judge_typed(&t, None).unwrap();
@@ -194,7 +195,7 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     assert_eq!(c.land_store().last_day, None);
 }
 
-/// A day whose weather is unknown at a plot is not ticked, nor any later day: the store waits
+/// A day on which the weather of no plot is known is not ticked, nor any later day: the store waits
 /// at its last day and catches up once the weather is known.
 #[test]
 fn daily_to_stops_at_a_day_with_unknown_weather() {
@@ -548,6 +549,57 @@ fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
     let rep = store.attempt(&ctx, &mut ids, me(), &asleep, &frame);
     assert_eq!(rep.ledger.refusal.map(|r| r.reason), Some(RefuseReason::BodyDown));
     fam.clear_stage();
+    // And so do the hands that work: the spade fills both in the typed facts, hurt or not.
+    let mut hurt = facts.clone();
+    hurt.body.hurt_hands = true;
+    let mut one_arm = facts.clone();
+    one_arm.body.slots = Some(vec![GraspSlot::new(SlotKind::RightHand, SlotUse::Holds(item(1))), GraspSlot::new(SlotKind::LeftHand, SlotUse::Lost)]);
+    for (body, want) in [(hurt, RefuseReason::BodyHurt), (one_arm, RefuseReason::BodyNoHands)] {
+        fam.stage(&cls("land.plow"), staging()).unwrap();
+        let rep = store.attempt(&ctx, &mut ids, me(), &body, &frame);
+        assert_eq!(rep.ledger.refusal.map(|r| r.reason), Some(want));
+        fam.clear_stage();
+    }
+}
+
+/// What the ports could not use refuses a staged elements act before it takes time or leaves anything: an empty
+/// mug that is named is not replaced by the full pot, and what to set on fire is not guessed.
+#[test]
+fn a_staged_act_with_a_thing_that_will_not_do_is_refused_and_leaves_nothing() {
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::RoleFill;
+    use we_contracts::scales::Role;
+    let fam = MaterialFamily::elements().unwrap().with_root(Stream::root(WorldSeed(5)));
+    let cat = crate::family::catalog(std::slice::from_ref(&fam)).unwrap();
+    let mut reg = Families::new();
+    reg.register(&fam).unwrap();
+    let roller = FixedRoller(Rolled::Degree(Degree::Great));
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
+    let thing = |props: &[&str]| EntityFacts { held: true, ..we_acts::entity(EntityKind::Thing, props) };
+    let facts = gen_facts()
+        .with_entity(item(1), thing(&["grabbable", "container"]))
+        .with_entity(item(2), thing(&["grabbable", "container"]))
+        .with_entity(item(3), thing(&["grabbable", "fire_starter"]));
+    let mut typed = elements::ElFacts::human(me());
+    typed.at = Some(TargetRef::Place(PlaceId(3)));
+    let mut pot = elements::ElItem::of(item(2), "small_pot", Some("container"), 0.8);
+    pot.fill_water_kg = Some(1.0);
+    typed.held = vec![elements::ElItem::of(item(1), "mug", Some("container"), 0.3), pot, elements::ElItem::of(item(3), "flint_steel", None, 0.1)];
+
+    let mut store = ActsStore::new();
+    let mut ids = we_core::id::IdAlloc::default();
+    for (class, role, want) in [("el.pour", Some((Role::Instrument, item(1))), RefuseReason::ThingUnfit), ("el.set_fire", None, RefuseReason::ThingNone)] {
+        let roles = role.iter().map(|(r, id)| (*r, RoleFill::Entity(id.clone()))).collect();
+        let frame = ActFrame { cls: cls(class), lemma: None, roles, unbound: vec![], source: FrameSource::Free };
+        let mut own = elements::ElFrame::new(class);
+        own.roles.extend(role.iter().map(|(r, id)| (r.key().to_string(), id.clone())));
+        fam.stage(&cls(class), Typed::Elements { frame: own, facts: typed.clone() }).unwrap();
+        let rep = store.attempt(&ctx, &mut ids, me(), &facts, &frame);
+        assert_eq!(rep.ledger.refusal.as_ref().map(|r| r.reason), Some(want), "{class}");
+        assert!(rep.ledger.seconds == 0.0 && rep.effects.is_empty(), "{class}: {:?} {:?}", rep.ledger, rep.effects);
+        assert_eq!((fam.residue_len(), fam.errors_len()), (0, 0), "{class}");
+        fam.clear_stage();
+    }
 }
 
 /// A staged elements act is judged by its own engine (DECISIONS 31): the water drawn and poured and the fire

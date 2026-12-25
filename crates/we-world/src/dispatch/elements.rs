@@ -19,6 +19,7 @@
 //! `no_item`, `no_env` (a fact about the surroundings is not known), `no_place`, `no_port`, or
 //! `bad_degree` (the degree of a refusal, or none at all).
 use super::elements_typed::water_near;
+use super::open_site;
 use super::residue::MASS_EPS_KG;
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
@@ -33,18 +34,21 @@ use we_contracts::items::{Item, ItemAt};
 use we_contracts::scales::{ItemState, PersonSlot};
 use we_contracts::validate::is_zero_f64;
 use we_core::geo::Xy;
-use we_core::id::{ActorId, ItemId, PlaceId};
+use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
 use we_core::math;
 use we_core::record::EventStore;
 use we_core::scale::Degree;
 use we_core::time::Instant;
 use we_environ::error::EnvResult;
+use we_environ::fire::fuel::WOOD_FSP_PCT;
 use we_environ::fire::sources::{FireSource, SourceKind};
 use we_links::fire::acts::{new_source, source_area_m2, water_cooling_at_w, wood_moisture_pct, DROWN_KG_M2, POT_AREA_M2, QUENCH_HOLD_S, REHEAT_C};
 use we_links::fire::{point_flux_kw_m2, FireBody, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, FLAME_CONTACT_KW_M2, RAIN_OUT_MM_H};
 use we_links::geom;
 use we_links::water::{dry_kg, pot_area, rain_kg, DRY_KG, SHELTER_COVER, TAKE_COVER};
 use we_links::LinkConfig;
+use we_space::graph::PathOpts;
+use we_space::route::route;
 
 /// Seconds of an open-ended step (s12 3.5.1 `step_s`): the call names no duration.
 const STEP_S: f64 = 60.0;
@@ -53,6 +57,12 @@ const STEP_S: f64 = 60.0;
 const DRY_AT_M: f64 = 0.5;
 /// Clothed area of a body that dries by a fire, m2 (the default of the scene port `fire.dry`).
 const BODY_AREA_M2: f64 = 0.9;
+/// \[NEW\] Water that soaked cloth holds, as a share of its dry mass: its own mass, as the clothes of the
+/// reference actor of the scenes do. // [unverified]
+const CLOTH_SOAK: f64 = 1.0;
+/// \[NEW\] Water that stays on a thing of any other stuff, as a share of its mass: a wet surface.
+/// // [unverified]
+const SURFACE_SOAK: f64 = 0.05;
 /// Water below this is none, kg.
 const WATER_EPS_KG: f64 = 1e-9;
 /// Air pressure of a world without a planet model, bar: one standard atmosphere, as in the scenes.
@@ -93,6 +103,11 @@ impl ActFire {
     /// Flame or embers, with something to burn.
     pub fn burning(&self) -> bool {
         self.burn_share() > 0.0
+    }
+
+    /// A cold stack that a flame would light: laid, spoiled or put out, with fuel that can burn.
+    pub(super) fn can_be_lit(&self) -> bool {
+        !self.burning() && self.source.fuel_kg > 0.0 && self.source.can_burn()
     }
 
     /// The share of the burn law it burns at.
@@ -297,10 +312,16 @@ pub struct PortItem {
     /// Water a vessel holds when full; None: not a vessel.
     pub cap_kg: Option<f64>,
     pub lit: bool,
-    /// Water soaked into it.
-    pub wet_kg: f64,
+    /// Water soaked into it; None: it is wet and nobody knows how much is in it.
+    pub wet_kg: Option<f64>,
+    /// The water it can soak up, as a share of its mass (`soak_share`).
+    pub soak_share: f64,
     /// It may be burnt.
     pub fuel: bool,
+    /// On the body of somebody: it covers no fire (DECISIONS 33).
+    pub worn: bool,
+    /// A broken thing is no vessel and no cover (DECISIONS 30).
+    pub broken: bool,
 }
 
 /// What an actor has around, built by the engine at the minute of the call.
@@ -311,7 +332,7 @@ pub struct PortView {
     pub air_c: f64,
     /// Relative humidity, 0 to 1.
     pub humidity: f64,
-    /// Rain outdoors at the place.
+    /// Rain outdoors at the place, without the snow.
     pub rain_mm_h: f64,
     /// Boiling point of water at the air pressure of the place.
     pub boil_c: f64,
@@ -331,7 +352,7 @@ pub enum ElementChange {
     Melted { item: ItemId, kg: f64 },
     /// A torch, candle or lamp was lit or put out.
     Lit { item: ItemId, on: bool },
-    /// Water that reached a thing; the owner keeps what the thing can soak up.
+    /// Water that reached a thing; the owner keeps what the thing can soak up (`soaked`).
     Wet { item: ItemId, soak_kg: f64 },
     /// Water that reached a body; the owner keeps what its clothes hold.
     WetBody { who: ActorId, kg: f64 },
@@ -416,6 +437,28 @@ fn is_light(spec: &str) -> bool {
     spec.contains("torch") || tagged(spec, "light")
 }
 
+/// The water a thing can soak up, as a share of its dry mass. Wood and paper take it up to the fibre
+/// saturation of wood; the rest runs off.
+fn soak_share(tags: &ElItem) -> f64 {
+    if tags.has("fabric") {
+        CLOTH_SOAK
+    } else if tags.has("fuel") {
+        WOOD_FSP_PCT / 100.0
+    } else {
+        SURFACE_SOAK
+    }
+}
+
+/// The water in a thing that had `wet_kg` in it when `kg` more reaches it: it holds `hold_kg` and the rest
+/// runs off. When nobody knows how wet it was (None), that is known again only if the new water alone
+/// soaks it through.
+fn soaked(wet_kg: Option<f64>, hold_kg: f64, kg: f64) -> Option<f64> {
+    match wet_kg {
+        Some(w) => Some((w + kg).min(hold_kg.max(w))),
+        None => (kg >= hold_kg).then_some(hold_kg),
+    }
+}
+
 fn vessel_kg(it: &PortItem) -> Option<f64> {
     it.cap_kg.filter(|k| *k > 0.0)
 }
@@ -473,13 +516,26 @@ fn place_of(c: &PortCall, v: &PortView, roles: &[&str]) -> Result<PlaceId, &'sta
     place_role(c, roles).map_or_else(|| act_place(c, v), Ok)
 }
 
-/// The fuel an act takes from a thing: the amount it names, else all of it.
+/// The fuel an act takes from a thing: the amount it names, else all of it. How a wet thing burns is not
+/// known when its water is not.
 fn load_of(c: &PortCall, id: ItemId, it: &PortItem) -> Result<Load, &'static str> {
     let kg = c.amount.map_or(it.kg, |a| a.min(it.kg));
     if !it.fuel || !(kg > 0.0) {
         return Err(NO_FUEL);
     }
-    Ok(Load { item: id, kg, moisture_pct: 100.0 * it.wet_kg.max(0.0) / it.kg })
+    let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
+    Ok(Load { item: id, kg, moisture_pct: 100.0 * wet_kg.max(0.0) / it.kg })
+}
+
+/// The vessel an act heats water or snow in: the one the call names (`vessel`, the instrument of the
+/// frame), else the thing heated itself. No other is taken in its place.
+fn fire_vessel<'a>(c: &PortCall, v: &'a PortView, heated: Option<(ItemId, &'a PortItem)>) -> Result<(ItemId, &'a PortItem), &'static str> {
+    named(c, v, &["vessel"])?.or(heated).filter(|(_, it)| fireproof_vessel(it)).ok_or(NO_CONTAINER)
+}
+
+/// A thing that smothers a fire: a blanket, a cloak, a spade for earth.
+fn covers(it: &PortItem) -> bool {
+    !it.worn && !it.broken && (tagged(&it.spec, "smother") || tagged(&it.spec, "smother_tool"))
 }
 
 /// The fuel nobody named: the heaviest piece, so that a letter is not burnt while there is wood.
@@ -542,7 +598,8 @@ impl WorldPorts {
     fn lose_mass(&mut self, id: ItemId, kg: f64) {
         self.on_item(id, |it| {
             let left = (it.kg - kg).max(0.0);
-            it.wet_kg *= if it.kg > 0.0 { left / it.kg } else { 0.0 };
+            let stays = if it.kg > 0.0 { left / it.kg } else { 0.0 };
+            it.wet_kg = it.wet_kg.map(|w| w * stays);
             it.kg = left;
         });
     }
@@ -724,8 +781,9 @@ impl WorldPorts {
     }
 
     /// fire.quench: a light in the hand and a small flame go out at once; a fire needs water enough
-    /// (`quench_kg`) or, \[NEW\], a cover over its whole bed (a blanket, a spade of earth). A partial
-    /// grade leaves embers, a spoiled one wastes the water.
+    /// (`quench_kg`) or, \[NEW\], a cover over its whole bed (a blanket, a spade of earth). The cover is the
+    /// thing the call names (`cover`, the instrument of the frame) or, when that is the vessel with too little
+    /// water, any cover at hand; one that is worn or broken is none (DECISIONS 33, 34). A partial grade leaves embers, a spoiled one wastes the water.
     fn quench(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         if let Some((id, it)) = named(c, v, &["patient"])? {
             if !it.lit {
@@ -742,7 +800,8 @@ impl WorldPorts {
         }
         let place = place_of(c, v, &["patient"])?;
         let fire = self.burning_at(place)?;
-        let covered = bed_in_reach(bed_m2(fire)) && first(v, |_, it| tagged(&it.spec, "smother") || tagged(&it.spec, "smother_tool")).is_some();
+        let cover = named(c, v, &["cover"])?.filter(|(_, it)| covers(it)).or_else(|| first(v, |_, it| covers(it)));
+        let covered = bed_in_reach(bed_m2(fire)) && cover.is_some();
         let water = self.water_at_hand(v);
         let have = water.map_or(0.0, |(kg, _)| kg);
         let need = quench_kg(fire, water.map_or(v.air_c, |(_, t)| t), v.boil_c)?;
@@ -813,26 +872,25 @@ impl WorldPorts {
         c.seconds.unwrap_or_else(|| (need_j / flame.watts).min(flame.lasts_s)).max(0.0)
     }
 
-    /// Boils the water of the vessel named, else of the first fireproof one. Water in a vessel that cannot
-    /// stand the fire is poured over, and an empty vessel is filled first.
+    /// Boils the water in the vessel of the work (`fire_vessel`). Water named in another vessel is poured
+    /// over first, as much as there is room for; an empty vessel is filled at the source.
     fn boil(&mut self, c: &PortCall, v: &PortView, g: ElGrade, flame: &Flame) -> Done {
         let what = named(c, v, &["patient"])?;
-        let (id, it) = what
-            .filter(|(_, it)| fireproof_vessel(it))
-            .or_else(|| first(v, |i, it| fireproof_vessel(it) && self.store.water_kg(i) > 0.0))
-            .or_else(|| first(v, |_, it| fireproof_vessel(it)))
-            .ok_or(NO_CONTAINER)?;
-        if self.store.water_kg(id) <= 0.0 {
-            match what.and_then(|(from, _)| self.store.water.get(&from).map(|w| (from, *w))) {
-                Some((from, w)) => {
-                    let kg = w.kg.min(self.room_kg(id, it));
-                    self.store.take_water(from, kg);
-                    self.store.add_water(id, HeldWater { kg, ..w });
+        let (id, it) = fire_vessel(c, v, what)?;
+        match what.map(|(from, _)| from).filter(|from| *from != id) {
+            Some(from) => {
+                let w = self.store.water.get(&from).copied().ok_or(NO_WATER)?;
+                let kg = w.kg.min(self.room_kg(id, it));
+                if !(kg > 0.0) {
+                    return Err(NO_CONTAINER);
                 }
-                None => {
-                    self.fill(c, v, id, it, 1.0)?;
-                }
+                self.store.take_water(from, kg);
+                self.store.add_water(id, HeldWater { kg, ..w });
             }
+            None if self.store.water_kg(id) <= 0.0 => {
+                self.fill(c, v, id, it, 1.0)?;
+            }
+            None => {}
         }
         if share(g) <= 0.0 {
             // The pot tipped over.
@@ -897,12 +955,15 @@ impl WorldPorts {
         Ok(PortReply { seconds: Some(secs), ..done(state, effects) })
     }
 
-    /// Melts snow at the temperature of the air into a fireproof vessel: the amount named, else as much as
-    /// the vessel takes. Snow held as a thing is used up; snow of the ground is the judge's business.
+    /// Melts snow at the temperature of the air into the vessel of the work (`fire_vessel`): the amount
+    /// named, else as much as the vessel takes. Snow held as a thing is used up; snow of the ground is the judge's business.
     fn melt(&mut self, c: &PortCall, v: &PortView, g: ElGrade, flame: &Flame) -> Done {
-        let (id, it) = first(v, |i, it| fireproof_vessel(it) && self.room_kg(i, it) > 0.0).ok_or(NO_CONTAINER)?;
         let snow = named(c, v, &["patient"])?;
+        let (id, it) = fire_vessel(c, v, None)?;
         let room = self.room_kg(id, it);
+        if !(room > 0.0) {
+            return Err(NO_CONTAINER);
+        }
         let want = c.amount.unwrap_or(room).min(room).min(snow.map_or(f64::INFINITY, |(_, s)| s.kg));
         if !(want > 0.0) {
             return Err(NO_ITEM);
@@ -994,8 +1055,8 @@ impl WorldPorts {
                 }
                 self.store.add_water(id, HeldWater { kg, ..w });
                 effects.push(eff(&at, "water", "kg", format!("+{kg:.3}")));
-            } else {
-                self.on_item(id, |it| it.wet_kg += kg);
+            } else if kg > 0.0 {
+                self.on_item(id, |it| it.wet_kg = soaked(it.wet_kg, it.soak_share * it.kg, kg));
                 self.changes.push(ElementChange::Wet { item: id, soak_kg: kg });
                 effects.push(eff(&at, "thing", "wet", "true"));
                 if it.lit {
@@ -1022,7 +1083,8 @@ impl WorldPorts {
     }
 
     /// fire.dry and water.dry. The view carries no sun, so in the open only the air dries. It dries the
-    /// clothes on a body anyway (the body step), so there the call adds nothing without a fire.
+    /// clothes on a body anyway (the body step), so there the call adds nothing without a fire. When a thing
+    /// with unknown water would be dry nobody knows: the call fails.
     fn dry(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let by_fire = c.port == "fire.dry";
         let secs = c.seconds.unwrap_or(STEP_S).max(0.0);
@@ -1036,7 +1098,8 @@ impl WorldPorts {
         let what = match c.roles.get("patient") {
             None => {
                 let mut wettest: Option<(ItemId, &PortItem)> = None;
-                for (i, it) in v.items.iter().filter(|(_, it)| it.wet_kg > 0.0) {
+                // A thing with unknown water (None) comes after every one with known water.
+                for (i, it) in v.items.iter().filter(|(_, it)| it.wet_kg.is_none_or(|w| w > 0.0)) {
                     if wettest.is_none_or(|(_, b)| it.wet_kg > b.wet_kg) {
                         wettest = Some((*i, it));
                     }
@@ -1058,19 +1121,20 @@ impl WorldPorts {
             }
             return Ok(PortReply { seconds: Some(secs), ..done("drying", vec![eff(&TargetRef::Actor(who), "body", "dried_kg", format!("{kg:.4}"))]) });
         };
+        let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
         // The area of a loose thing by its mass, as in the scene port water.dry.
         let area = (it.kg * 2.0).max(0.05);
         let rained_on = !v.indoors && v.rain_mm_h > 0.0;
         let by_air = if by_fire || rained_on { 0.0 } else { dry_kg(0.0, v.air_c, v.humidity, area, secs) };
-        let mut kg = ((by_flame(area) + by_air) * share(g)).min(it.wet_kg);
-        if it.wet_kg - kg <= DRY_KG {
-            kg = it.wet_kg;
+        let mut kg = ((by_flame(area) + by_air) * share(g)).min(wet_kg);
+        if wet_kg - kg <= DRY_KG {
+            kg = wet_kg;
         }
         if kg > 0.0 {
-            self.on_item(id, |x| x.wet_kg = (x.wet_kg - kg).max(0.0));
+            self.on_item(id, |x| x.wet_kg = x.wet_kg.map(|w| (w - kg).max(0.0)));
             self.changes.push(ElementChange::Dried { item: id, kg });
         }
-        let state = if kg >= it.wet_kg { "dry" } else { "damp" };
+        let state = if kg >= wet_kg { "dry" } else { "damp" };
         Ok(PortReply { seconds: Some(secs), ..done(state, vec![eff(&TargetRef::Item(id), "thing", "wet", state)]) })
     }
 
@@ -1185,18 +1249,36 @@ pub(super) fn port_calls(effects: &[MatEffect], deep: bool, out: &mut Vec<PortCa
     }
 }
 
+/// The tags of a world item in the element tables.
+fn tags_of(it: &Item) -> ElItem {
+    ElItem::of(TargetRef::Item(it.id), it.spec.as_str(), Some(it.kind.key()), it.mass_kg)
+}
+
+/// The water in a world item: none unless it is wet; None: it is wet and its record does not say how much.
+fn water_in(it: &Item) -> Option<f64> {
+    if it.state == ItemState::Wet {
+        it.soak
+    } else {
+        Some(0.0)
+    }
+}
+
 /// A world item as the ports see it. A broken vessel holds nothing, and what is worn is not burnt.
 fn port_item(it: &Item) -> PortItem {
     let worn = matches!(it.at, ItemAt::Person { slot: PersonSlot::Worn, .. });
-    let tags = ElItem::of(TargetRef::Item(it.id), it.spec.as_str(), Some(it.kind.key()), it.mass_kg);
+    let broken = it.state == ItemState::Broken;
+    let tags = tags_of(it);
     PortItem {
         spec: it.spec.as_str().to_string(),
         kg: it.mass_kg,
         // One litre of water is one kilogram.
-        cap_kg: if it.state == ItemState::Broken { None } else { we_space::items::capacity_l(it.spec.as_str()) },
+        cap_kg: if broken { None } else { we_space::items::capacity_l(it.spec.as_str()) },
         lit: it.state == ItemState::Lit,
-        wet_kg: if it.state == ItemState::Wet { it.soak.unwrap_or(0.0) } else { 0.0 },
+        wet_kg: water_in(it),
+        soak_share: soak_share(&tags),
         fuel: !worn && tags.has("fuel"),
+        worn,
+        broken,
     }
 }
 
@@ -1220,6 +1302,7 @@ const GONE: &str = "the thing is gone";
 const NO_BODY: &str = "no body with clothes";
 const OTHER_STATE: &str = "the one state of the thing says something else";
 const HALF_DRY: &str = "the record holds no partial wetness";
+const NO_SOAK: &str = "how much water is in it is not known";
 
 impl<S: EventStore> Engine<S> {
     /// Burns the fires that acts lit down to `at`, under the rain of their places. A fire whose rain is
@@ -1227,8 +1310,15 @@ impl<S: EventStore> Engine<S> {
     pub(super) fn burn_elements(&mut self, at: Instant) {
         let mut store = std::mem::take(&mut self.acts_ext.elements);
         let mut unknown = BTreeSet::new();
+        // A fire can outlive the people of its site, and the place graphs with them: the site comes from the
+        // saved state, so a reopened world burns its fires as the one that ran on.
+        let mut sites = BTreeMap::new();
         store.burn_to(at.minute().0, &mut |place, minute| {
-            let rain = self.rain_on(place, minute);
+            let rain = match *sites.entry(place).or_insert_with(|| open_site(&self.st, place)) {
+                Some(site) => self.rain_at(site, minute),
+                // Every place of a site that is not an open one is under a roof.
+                None => Some(0.0),
+            };
             if rain.is_none() {
                 unknown.insert(place);
             }
@@ -1240,14 +1330,12 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Rain on the ground of a place, mm/h: none indoors; None in no site's graph or with the weather unknown.
-    fn rain_on(&self, place: PlaceId, minute: i64) -> Option<f64> {
-        let (site, g) = self.graphs.iter().find(|(_, g)| g.place(place).is_some())?;
-        if g.indoors(place) {
-            return Some(0.0);
-        }
-        let s = self.st.sites.get(*site)?;
-        Some(self.or.weather.as_ref()?.at(s.lat, s.lon, Instant::at_minute(minute))?.precip_mm_h)
+    /// Rain on the open ground of a site, mm/h, without the snow (it puts no fire out); None with the
+    /// weather unknown.
+    fn rain_at(&self, site: SiteId, minute: i64) -> Option<f64> {
+        let s = self.st.sites.get(site)?;
+        let w = self.or.weather.as_ref()?.at(s.lat, s.lon, Instant::at_minute(minute))?;
+        Some(crate::surround::sample_hour(&w, 0.0).rain_mm)
     }
 
     /// The ports for the calls of one routing pass, over the store burnt down to `at`; the store goes back
@@ -1283,6 +1371,20 @@ impl<S: EventStore> Engine<S> {
         let store = self.acts_ext.elements.clone();
         let mut trial = WorldPorts { store, views: BTreeMap::from([(key, view)]), minute: at.minute().0, changes: Vec::new() };
         calls.iter().filter_map(|c| trial.call(c).seconds).find(|s| *s > 0.0)
+    }
+
+    /// Seconds of the walk an act makes to another place of the site (s12 3.5.2, the work "move": its port
+    /// decides): the shortest way through the place graph at the walking speed of the actor. Err: there is no
+    /// way, or its length or the speed is not known; no time is made up.
+    pub(super) fn walk_s(&self, site: SiteId, from: PlaceId, to: PlaceId, speed_m_s: Option<f64>) -> Result<f64, &'static str> {
+        let graph = &self.graphs.get(&site).ok_or("the site has no place graph")?.graph;
+        let way = route(graph, from, to, &PathOpts::default());
+        let metres = way.metres.filter(|_| way.ok).ok_or("there is no way to the place named")?;
+        if way.unknown > 0 {
+            return Err("the length of the way to the place named is not known");
+        }
+        let speed = speed_m_s.filter(|v| v.is_finite() && *v > 0.0).ok_or("the walking speed of the actor is not known")?;
+        Ok(metres / speed)
     }
 
     /// What a person has around where the act was done (where he is now, when the calls carry no place):
@@ -1322,7 +1424,7 @@ impl<S: EventStore> Engine<S> {
             indoors,
             air_c,
             humidity: rh_pct / 100.0,
-            rain_mm_h: outside.precip_mm_h,
+            rain_mm_h: crate::surround::sample_hour(&outside, 0.0).rain_mm,
             boil_c: we_planet::atmosphere::boiling_k(p_bar) - 273.15,
             water_c,
             water_source: near.is_some(),
@@ -1374,10 +1476,11 @@ impl<S: EventStore> Engine<S> {
                 Some(_) => Ok(()),
             },
             ElementChange::Wet { item, soak_kg } => {
+                let it = self.st.items.get(*item).ok_or(("wet", GONE))?;
+                let wet_kg = soaked(water_in(it), soak_share(&tags_of(it)) * it.mass_kg, *soak_kg);
                 self.element_state(*item, &[ItemState::Whole, ItemState::Lit, ItemState::Wet], ItemState::Wet, at).map_err(|e| ("wet", e))?;
-                // A record that says how much the thing holds keeps that: it is soaked with it.
-                if let Some(it) = self.st.items.get_mut(*item) {
-                    it.soak.get_or_insert(*soak_kg);
+                if let Some(it) = self.st.items.get_mut(*item).filter(|it| it.state == ItemState::Wet) {
+                    it.soak = wet_kg;
                 }
                 Ok(())
             }
@@ -1386,10 +1489,14 @@ impl<S: EventStore> Engine<S> {
                 if it.state != ItemState::Wet {
                     return Err(("dried", OTHER_STATE));
                 }
-                if it.soak.unwrap_or(0.0) - kg > DRY_KG {
+                if it.soak.ok_or(("dried", NO_SOAK))? - kg > DRY_KG {
                     return Err(("dried", HALF_DRY));
                 }
-                self.element_state(*item, &[ItemState::Wet], ItemState::Whole, at).map_err(|e| ("dried", e))
+                self.element_state(*item, &[ItemState::Wet], ItemState::Whole, at).map_err(|e| ("dried", e))?;
+                if let Some(it) = self.st.items.get_mut(*item).filter(|it| it.state != ItemState::Wet) {
+                    it.soak = None;
+                }
+                Ok(())
             }
             ElementChange::WetBody { who, kg } => {
                 let c = self.clothes_of(*who).ok_or(("wet_body", NO_BODY))?;
@@ -1429,8 +1536,14 @@ impl<S: EventStore> Engine<S> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests_typed::{frame, gaps, give, put_fire, with_nothing_at};
     use super::*;
+    use crate::control::HKey;
+    use we_acts_material::elements::ElFire;
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::{ItemKind, Role};
     use we_core::id::PersonId;
+    use we_core::record::MemStore;
 
     const HOME: PlaceId = PlaceId(7);
     const WOOD: ItemId = ItemId(1);
@@ -1439,6 +1552,8 @@ mod tests {
     const TORCH: ItemId = ItemId(4);
     const SHIRT: ItemId = ItemId(5);
     const FLASK: ItemId = ItemId(6);
+    const KETTLE: ItemId = ItemId(8);
+    const COVER: ItemId = ItemId(9);
 
     fn me() -> ActorId {
         ActorId::Person(PersonId(1))
@@ -1449,7 +1564,7 @@ mod tests {
     }
 
     fn thing(spec: &str, kg: f64) -> PortItem {
-        PortItem { spec: spec.into(), kg, cap_kg: None, lit: false, wet_kg: 0.0, fuel: false }
+        PortItem { spec: spec.into(), kg, cap_kg: None, lit: false, wet_kg: Some(0.0), soak_share: 0.0, fuel: false, worn: false, broken: false }
     }
 
     fn vessel(spec: &str, cap: f64) -> PortItem {
@@ -1462,7 +1577,7 @@ mod tests {
             (POT, vessel("pot", 1.5)),
             (MUG, vessel("mug", 0.3)),
             (TORCH, thing("torch", 0.5)),
-            (SHIRT, PortItem { wet_kg: 0.2, ..thing("shirt", 0.3) }),
+            (SHIRT, PortItem { wet_kg: Some(0.2), soak_share: CLOTH_SOAK, ..thing("shirt", 0.3) }),
             (FLASK, vessel("flask", 0.75)),
         ];
         PortView { place: Some(HOME), indoors: false, air_c: 15.0, humidity: 0.5, rain_mm_h: 0.0, boil_c: 100.0, water_c: Some(8.0), water_source: true, items: items.into_iter().collect() }
@@ -1588,7 +1703,7 @@ mod tests {
     #[test]
     fn fuel_that_cannot_burn_is_no_fuel() {
         let mut p = ports();
-        p.views.get_mut(&at_home()).unwrap().items.get_mut(&WOOD).unwrap().wet_kg = 48.0; // 800 % of the dry mass
+        p.views.get_mut(&at_home()).unwrap().items.get_mut(&WOOD).unwrap().wet_kg = Some(48.0); // 800 % of the dry mass
         assert_eq!(reason(&p.call(&kindle(2.0))), Some(NO_FUEL));
         assert_eq!(reason(&p.call(&call("fire.set", "el.set_fire", &[("patient", TargetRef::Item(SHIRT))]))), Some(NO_FUEL));
         assert_eq!(reason(&p.call(&call("fire.set", "el.set_fire", &[("patient", TargetRef::Place(HOME))]))), Some(NO_FUEL));
@@ -1664,13 +1779,28 @@ mod tests {
 
     #[test]
     fn a_cover_smothers_and_a_partial_quench_leaves_embers() {
-        let quench = call("fire.quench", "el.extinguish", &[]);
+        let quench = call("fire.quench", "el.extinguish", &[("cover", TargetRef::Item(COVER))]);
         let mut p = lit(5.0);
-        p.views.get_mut(&at_home()).unwrap().items.insert(ItemId(9), thing("blanket", 1.5));
+        p.views.get_mut(&at_home()).unwrap().items.insert(COVER, thing("blanket", 1.5));
         assert!(p.call(&PortCall { grade: Some(ElGrade::Partial), ..quench.clone() }).ok);
         assert!(p.store.fires[&HOME].smoulder && p.store.burnt_to == Some(100));
         assert!(p.call(&quench).ok);
         assert!(!p.store.fires[&HOME].burning());
+    }
+
+    /// The call names the flask as the thing in the hand. Its water is too little, and the blanket beside it
+    /// does the work; a cloak on the back does not.
+    #[test]
+    fn a_blanket_at_hand_helps_out_when_the_water_is_too_little() {
+        for (cover, out) in [(thing("blanket", 1.5), true), (PortItem { worn: true, ..thing("cloak", 1.5) }, false)] {
+            let mut p = lit(5.0);
+            give_water(&mut p, FLASK, 0.1);
+            p.views.get_mut(&at_home()).unwrap().items.insert(COVER, cover);
+            let calls = act_calls("el.extinguish", &[], vec![el(FLASK, "flask", 0.1)]);
+            assert_eq!(run(&mut p, &calls), if out { vec![] } else { vec![NO_WATER.to_string()] });
+            assert_eq!(p.store.fires[&HOME].burning(), !out);
+            assert_eq!(p.store.water[&FLASK].kg, 0.1, "not spent in vain");
+        }
     }
 
     #[test]
@@ -1697,6 +1827,110 @@ mod tests {
         assert!(p.call(&pour(TargetRef::Place(HOME))).ok);
         assert!(!p.store.water.contains_key(&POT), "an empty pot has no row");
         assert_eq!(reason(&p.call(&pour(TargetRef::Place(HOME)))), Some(NO_WATER));
+    }
+
+    fn pour_over_the_shirt(kg: f64) -> PortCall {
+        PortCall { amount: Some(kg), ..call("water.pour", "el.pour", &[("source", TargetRef::Item(POT)), ("destination", TargetRef::Item(SHIRT))]) }
+    }
+
+    #[test]
+    fn a_thing_soaks_up_no_more_than_it_holds() {
+        let mut p = ports();
+        give_water(&mut p, POT, 1.5);
+        assert!(p.call(&pour_over_the_shirt(0.05)).ok);
+        assert!((p.views[&at_home()].items[&SHIRT].wet_kg.unwrap() - 0.25).abs() < 1e-12);
+        assert!(p.call(&pour_over_the_shirt(1.0)).ok);
+        assert_eq!(p.views[&at_home()].items[&SHIRT].wet_kg, Some(0.3), "its own mass");
+        assert!((p.store.water[&POT].kg - 0.45).abs() < 1e-12, "the rest ran off");
+        // No water wets nothing.
+        p.changes.clear();
+        assert!(p.call(&pour_over_the_shirt(0.0)).ok);
+        assert!(p.changes.is_empty(), "{:?}", p.changes);
+    }
+
+    /// Lands changes of the ports on the things of the world.
+    fn land(e: &mut Engine<MemStore>, changes: Vec<ElementChange>) {
+        let ports = WorldPorts { store: std::mem::take(&mut e.acts_ext.elements), views: BTreeMap::new(), minute: 0, changes };
+        let now = e.st.now;
+        e.settle_elements(ports, &[], now);
+    }
+
+    /// What a thing keeps of the water poured over it hangs on the thing, not on the first splash.
+    #[test]
+    fn the_record_keeps_the_water_a_thing_can_hold() {
+        let (mut e, _, who, _) = with_nothing_at(114, "street");
+        let shirt = give(&mut e, who, ItemKind::Clothing, "shirt", 0.3, PersonSlot::Bag);
+        let wood = give(&mut e, who, ItemKind::Misc, "firewood", 2.0, PersonSlot::Bag);
+        let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.2, PersonSlot::Bag);
+        let wet = |item: ItemId, soak_kg: f64| ElementChange::Wet { item, soak_kg };
+        let record = |e: &Engine<MemStore>, id: ItemId| e.st.items.get(id).map(|it| (it.state, it.soak)).unwrap();
+
+        land(&mut e, vec![wet(shirt, 0.01)]);
+        assert_eq!(record(&e, shirt), (ItemState::Wet, Some(0.01)));
+        land(&mut e, vec![ElementChange::Dried { item: shirt, kg: 0.01 }]);
+        assert_eq!(record(&e, shirt), (ItemState::Whole, None));
+        land(&mut e, vec![wet(shirt, 8.0), wet(wood, 5.0), wet(knife, 5.0)]);
+        assert_eq!(record(&e, shirt), (ItemState::Wet, Some(0.3)));
+        for (id, hold) in [(wood, 2.0 * WOOD_FSP_PCT / 100.0), (knife, 0.2 * SURFACE_SOAK)] {
+            let (state, soak) = record(&e, id);
+            assert!(state == ItemState::Wet && (soak.unwrap() - hold).abs() < 1e-12, "{soak:?} of {hold} kg");
+        }
+        assert!(gaps(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
+
+        // Wet by an act that does not say how much: a splash leaves that unknown, a bucket does not.
+        e.st.items.get_mut(shirt).unwrap().soak = None;
+        land(&mut e, vec![wet(shirt, 0.1)]);
+        assert_eq!(record(&e, shirt), (ItemState::Wet, None));
+        land(&mut e, vec![wet(shirt, 8.0)]);
+        assert_eq!(record(&e, shirt), (ItemState::Wet, Some(0.3)));
+    }
+
+    /// Snowfall is no rain: it does not put out a fire in the open that a rain of the same strength puts out,
+    /// and nobody sees rain in it.
+    #[test]
+    fn snow_does_not_put_a_fire_out() {
+        for (air_c, snow_mm_h, rain) in [(-5.0, 4.0, 0.0), (-5.0, 0.0, 0.0), (8.0, 0.0, 4.0)] {
+            let (mut e, _, who, street) = with_nothing_at(125, "street");
+            let mut w = crate::config::EngineConfig::bare().bare_weather.unwrap();
+            (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 4.0, snow_mm_h);
+            e.or.weather = Some(std::sync::Arc::new(crate::genesis::ConstWeather(w)));
+            put_fire(&mut e, who, street, true);
+            let now = e.st.now;
+            e.burn_elements(now);
+            e.burn_elements(now.saturating_add(we_core::time::Span::minutes(5)));
+            assert_eq!(e.acts_ext.elements.fires[&street].burning(), rain == 0.0, "{air_c} C");
+            let v = e.port_view((ActorId::Person(who), Some(street)), &[], now).unwrap();
+            assert_eq!(v.rain_mm_h, rain, "{air_c} C");
+        }
+    }
+
+    /// Everybody dies on the day a fire was lit. The running world still has the place graph of the site at
+    /// midnight and a reopened one has not: the fire burns down the same in both.
+    #[test]
+    fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
+        for key in ["home", "street"] {
+            let left = || {
+                let (mut e, c, who, place) = with_nothing_at(117, key);
+                put_fire(&mut e, who, place, true);
+                e.detach(c).unwrap();
+                let now = e.st.now;
+                e.burn_elements(now);
+                let all: Vec<(PersonId, String)> = e.st.people.keys().map(|p| (p, "t".to_string())).collect();
+                we_sim::life::apply_deaths(&mut e.st, &all, now);
+                e
+            };
+            let (mut kept, mut other) = (left(), left());
+            assert!(kept.acts_ext.elements.burnt_to.is_some());
+            other.close().unwrap();
+            let mut reopened = Engine::open(other.into_store(), None).unwrap();
+            assert!(!kept.graphs.is_empty() && reopened.graphs.is_empty(), "only the running world has the graph");
+            for e in [&mut kept, &mut reopened] {
+                e.advance(we_core::time::Span::std_days(2)).unwrap();
+                assert!(gaps(e, "world.acts.weather").is_empty(), "{key}: {:?}", e.st.gaps);
+                assert!(e.acts_ext.elements.is_empty(), "{key}: {:?}", e.acts_ext.elements);
+            }
+            assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap(), "{key}");
+        }
     }
 
     #[test]
@@ -1750,7 +1984,7 @@ mod tests {
         // water of a flask goes into the pot, and an empty pot is filled at the source
         p.store.water.clear();
         give_water(&mut p, FLASK, 0.5);
-        assert!(p.call(&call("fire.heat", "el.boil", &[("patient", TargetRef::Item(FLASK))])).ok);
+        assert!(p.call(&call("fire.heat", "el.boil", &[("patient", TargetRef::Item(FLASK)), ("vessel", TargetRef::Item(POT))])).ok);
         assert!(!p.store.water.contains_key(&FLASK) && (p.store.water[&POT].kg - 0.5).abs() < 1e-9 && p.store.water[&POT].boiled);
         p.store.water.clear();
         assert!(p.call(&boil).ok);
@@ -1760,11 +1994,202 @@ mod tests {
     #[test]
     fn snow_melts_into_the_pot() {
         let mut p = lit(5.0);
-        let r = p.call(&PortCall { amount: Some(1.0), ..call("fire.heat", "el.melt_snow", &[]) });
+        let r = p.call(&PortCall { amount: Some(1.0), ..call("fire.heat", "el.melt_snow", &[("vessel", TargetRef::Item(POT))]) });
         assert_eq!(r.state.as_deref(), Some("melted"), "{r:?}");
         let w = p.store.water[&POT];
         assert!((w.kg - 1.0).abs() < 1e-9 && w.temp_c == 0.0 && !w.boiled);
         assert!((r.seconds.unwrap() - 334_000.0 / (FLAME_CONTACT_KW_M2 * 1000.0 * POT_AREA_M2)).abs() < 1e-6);
+    }
+
+    /// The calls the family sends for an act that succeeds with these things in the hands, at home by a fire.
+    fn act_calls(cls: &str, roles: &[(&str, ItemId)], held: Vec<ElItem>) -> Vec<PortCall> {
+        let mut f = ElFacts::human(me());
+        f.at = Some(TargetRef::Place(HOME));
+        f.fires = vec![ElFire { id: TargetRef::Place(HOME), lit: true, smoulder: false, dist_m: Some(0.0) }];
+        f.held = held;
+        let mut fr = ElFrame::new(cls);
+        fr.roles.extend(roles.iter().map(|(r, i)| (r.to_string(), TargetRef::Item(*i))));
+        outcome(&fr, &judge(&fr, &f).unwrap(), Some(Degree::Great), &f).unwrap().port_calls
+    }
+
+    fn el(id: ItemId, spec: &str, water_kg: f64) -> ElItem {
+        let mut x = ElItem::of(TargetRef::Item(id), spec, None, 0.5);
+        x.cap_kg = we_space::items::capacity_l(spec);
+        x.fill_water_kg = (water_kg > 0.0).then_some(water_kg);
+        x
+    }
+
+    /// The reasons of the calls that failed.
+    fn run(p: &mut WorldPorts, calls: &[PortCall]) -> Vec<String> {
+        calls.iter().filter_map(|c| p.call(c).reason).collect()
+    }
+
+    /// DECISIONS 33: a role the frame names is never replaced. The kettle named has a higher id than the pot
+    /// and the mug, and the mug has water of its own.
+    #[test]
+    fn water_is_boiled_in_the_vessel_the_act_names() {
+        let with_kettle = |flask_kg: f64| {
+            let mut p = lit(5.0);
+            p.views.get_mut(&at_home()).unwrap().items.insert(KETTLE, vessel("kettle", 1.5));
+            give_water(&mut p, FLASK, flask_kg);
+            give_water(&mut p, MUG, 0.2);
+            p
+        };
+        let mug = HeldWater { kg: 0.2, temp_c: 15.0, boiled: false };
+        let calls = act_calls("el.boil", &[("instrument", KETTLE)], vec![el(FLASK, "flask", 0.5), el(KETTLE, "kettle", 0.0)]);
+        let mut p = with_kettle(0.5);
+        assert_eq!(run(&mut p, &calls), [""; 0]);
+        let w = p.store.water[&KETTLE];
+        assert!((w.kg - 0.5).abs() < 1e-9 && w.boiled, "{w:?}");
+        assert_eq!(p.store.water.keys().copied().collect::<Vec<_>>(), [MUG, KETTLE], "the flask is empty");
+        assert_eq!(p.store.water[&MUG], mug);
+
+        // The named water joins what is in the vessel already.
+        let boil = |vessel: ItemId| call("fire.heat", "el.boil", &[("patient", TargetRef::Item(FLASK)), ("vessel", TargetRef::Item(vessel))]);
+        let mut p = with_kettle(0.5);
+        give_water(&mut p, KETTLE, 0.7);
+        assert!(p.call(&boil(KETTLE)).ok);
+        assert!((p.store.water[&KETTLE].kg - 1.2).abs() < 1e-9 && !p.store.water.contains_key(&FLASK), "{:?}", p.store.water);
+
+        // A vessel that will not do is not replaced either, and nothing is poured.
+        let mut p = with_kettle(0.5);
+        give_water(&mut p, KETTLE, 1.5);
+        let before = p.store.clone();
+        assert_eq!(reason(&p.call(&boil(KETTLE))), Some(NO_CONTAINER), "it is full");
+        assert_eq!(reason(&p.call(&boil(FLASK))), Some(NO_CONTAINER), "it cannot stand the fire");
+        assert_eq!(reason(&p.call(&boil(ItemId(77)))), Some(NO_ITEM));
+        p.store.water.remove(&FLASK);
+        assert_eq!(reason(&p.call(&boil(KETTLE))), Some(NO_WATER), "the flask named is empty");
+        give_water(&mut p, FLASK, 0.5);
+        assert_eq!(p.store, before);
+    }
+
+    #[test]
+    fn snow_is_melted_in_the_vessel_the_act_names() {
+        let mut p = lit(5.0);
+        let snow = ItemId(10);
+        let items = &mut p.views.get_mut(&at_home()).unwrap().items;
+        items.insert(KETTLE, vessel("kettle", 1.5));
+        items.insert(snow, thing("snow", 0.4));
+        let calls = act_calls("el.melt_snow", &[("instrument", KETTLE)], vec![el(snow, "snow", 0.0), el(KETTLE, "kettle", 0.0)]);
+        assert_eq!(run(&mut p, &calls), [""; 0]);
+        assert_eq!(p.store.water.keys().copied().collect::<Vec<_>>(), [KETTLE]);
+        assert!((p.store.water[&KETTLE].kg - 0.4).abs() < 1e-9);
+        assert_eq!(reason(&p.call(&call("fire.heat", "el.melt_snow", &[]))), Some(NO_CONTAINER), "no vessel is named");
+    }
+
+    /// DECISIONS 33 and 30: the cloak on the back is not taken for it, and a broken spade throws no
+    /// earth. A blanket in the hand is taken.
+    #[test]
+    fn a_worn_cloak_and_a_broken_spade_put_no_fire_out() {
+        let mut worn = el(COVER, "cloak", 0.0);
+        worn.worn = true;
+        // The facts give a broken thing no tag of a tool.
+        let mut broken = el(COVER, "spade", 0.0);
+        broken.tags.clear();
+        for (held, seen) in [(worn, PortItem { worn: true, ..thing("cloak", 1.5) }), (broken, PortItem { broken: true, ..thing("spade", 1.5) })] {
+            let mut p = lit(5.0);
+            p.views.get_mut(&at_home()).unwrap().items.insert(COVER, seen.clone());
+            assert_eq!(run(&mut p, &act_calls("el.extinguish", &[], vec![held])), [NO_WATER], "{seen:?}");
+            // Not when the call names it either.
+            assert_eq!(reason(&p.call(&call("fire.quench", "el.extinguish", &[("cover", TargetRef::Item(COVER))]))), Some(NO_WATER), "{seen:?}");
+            assert!(p.store.fires[&HOME].source.lit, "{seen:?}");
+        }
+        let mut p = lit(5.0);
+        p.views.get_mut(&at_home()).unwrap().items.insert(COVER, thing("blanket", 1.5));
+        assert_eq!(run(&mut p, &act_calls("el.extinguish", &[], vec![el(COVER, "blanket", 0.0)])), [""; 0]);
+        assert!(!p.store.fires[&HOME].burning());
+    }
+
+    /// A wet thing whose water nobody knows is neither dry wood nor soon dry: nothing is made up.
+    #[test]
+    fn a_wet_thing_with_unknown_water_neither_burns_nor_dries() {
+        let mut p = lit(5.0);
+        for v in p.views.values_mut() {
+            for i in [WOOD, SHIRT] {
+                v.items.get_mut(&i).unwrap().wet_kg = None;
+            }
+        }
+        let before = p.store.clone();
+        assert_eq!(reason(&p.call(&kindle(1.0))), Some(NO_ENV));
+        assert_eq!(reason(&p.call(&call("fire.feed", "el.feed", &[("patient", TargetRef::Item(WOOD))]))), Some(NO_ENV));
+        for port in ["fire.dry", "water.dry"] {
+            for roles in [vec![], vec![("patient", TargetRef::Item(SHIRT))]] {
+                assert_eq!(reason(&p.call(&PortCall { seconds: Some(1e6), ..call(port, "el.dry", &roles) })), Some(NO_ENV), "{port} {roles:?}");
+            }
+        }
+        assert_eq!(p.store, before);
+        assert!(p.changes.is_empty());
+
+        // A splash does not make the amount known; water enough to soak it through does.
+        give_water(&mut p, POT, 0.5);
+        assert!(p.call(&pour_over_the_shirt(0.1)).ok);
+        assert_eq!(p.views[&at_home()].items[&SHIRT].wet_kg, None);
+        assert!(p.call(&pour_over_the_shirt(0.4)).ok);
+        assert_eq!(p.views[&at_home()].items[&SHIRT].wet_kg, Some(0.3));
+    }
+
+    /// The same down to the records of the world: a thing made wet by an ordinary act has no soak.
+    #[test]
+    fn a_record_that_is_wet_without_a_soak_stays_so() {
+        let (mut e, _, who, street) = with_nothing_at(121, "street");
+        let shirt = give(&mut e, who, ItemKind::Clothing, "shirt", 0.3, PersonSlot::Hand);
+        let now = e.st.now;
+        e.apply_one(Effect::ItemState { item: shirt, from: Some(ItemState::Whole), to: ItemState::Wet }, now);
+        put_fire(&mut e, who, street, true);
+        let dry = PortCall { actor: ActorId::Person(who), place: Some(TargetRef::Place(street)), seconds: Some(1e6), ..call("fire.dry", "el.dry", &[("patient", TargetRef::Item(shirt))]) };
+        let mut ports = e.element_ports(std::slice::from_ref(&dry), now).unwrap();
+        let r = ports.call(&dry);
+        assert_eq!(reason(&r), Some(NO_ENV));
+        ports.changes.push(ElementChange::Wet { item: shirt, soak_kg: 0.1 });
+        e.settle_elements(ports, &[(dry, r)], now);
+        assert_eq!(gaps(&e, "world.acts.port"), ["el.dry:fire.dry:no_env"]);
+        assert!(gaps(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
+        let it = e.st.items.get(shirt).unwrap();
+        assert_eq!((it.state, it.soak), (ItemState::Wet, None));
+    }
+
+    #[test]
+    fn a_walk_takes_the_length_of_the_way_at_the_speed_of_the_walker() {
+        let (mut e, _, who, street) = with_nothing_at(122, "street");
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, field) = (e.graphs[&site].home_of[&who], e.graphs[&site].keys["field"]);
+        let road = crate::places::FIELD_ROAD_M;
+        assert_eq!(e.walk_s(site, street, field, Some(1.5)), Ok(road / 1.5));
+        // Through the door of the house first.
+        assert_eq!(e.walk_s(site, home, field, Some(1.0)), Ok(road + 10.0));
+        assert_eq!(e.walk_s(site, street, street, Some(1.0)), Ok(0.0));
+        assert!(e.walk_s(site, street, PlaceId(u64::MAX), Some(1.0)).is_err(), "no way there");
+        for speed in [None, Some(0.0), Some(f64::NAN)] {
+            assert!(e.walk_s(site, street, field, speed).is_err(), "{speed:?}");
+        }
+        let links = &mut e.graphs.get_mut(&site).unwrap().graph.links;
+        links.iter_mut().find(|l| l.a == field || l.b == field).unwrap().length_m = None;
+        assert!(e.walk_s(site, street, field, Some(1.0)).is_err(), "a way of unknown length");
+    }
+
+    /// s12 3.5.2: water and coals brought to another place take the walk there, whatever the roll.
+    #[test]
+    fn carrying_to_the_field_takes_the_walk() {
+        for (seed, class, handling_s) in [(123, "el.carry_water", 0.0), (124, "el.carry_fire", 20.0)] {
+            let (mut e, c, who, street) = with_nothing_at(seed, "street");
+            let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
+            e.acts_ext.elements.water.insert(pot, HeldWater { kg: 1.0, temp_c: 15.0, boiled: false });
+            put_fire(&mut e, who, street, true);
+            let site = e.st.people.get(who).unwrap().core.site;
+            let field = e.graphs[&site].keys["field"];
+            let acts = std::sync::Arc::clone(&e.acts);
+            let speed = e.act_facts(who, &acts.catalog).speed();
+            let walk = e.walk_s(site, street, field, speed).unwrap();
+            assert!(walk > 100.0, "{walk} s");
+            let mut carry = frame(class);
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(field));
+            carry.roles.insert(Role::Destination, EntityRef::Place(Handle(h)));
+            e.dispatch_free_in(c, who, &carry, None);
+            assert!(gaps(&e, "world.acts.typed").is_empty(), "{class}: {:?}", e.st.gaps);
+            let log = e.st.acts.log.last().unwrap();
+            assert!(log.refusal.is_none() && log.seconds >= walk + handling_s - 1e-6, "{class}: a walk of {walk} s, {log:?}");
+        }
     }
 
     #[test]
@@ -1779,7 +2204,7 @@ mod tests {
         // the safe flux on the 0.6 m2 of a 0.3 kg thing
         let want = CONTINUOUS_SAFE_KW_M2 * 1000.0 * 0.6 * 120.0 / 2_257_000.0;
         assert!((kg - want).abs() < 1e-9, "{kg} {want}");
-        assert!((p.views[&at_home()].items[&SHIRT].wet_kg - (0.2 - kg)).abs() < 1e-12);
+        assert!((p.views[&at_home()].items[&SHIRT].wet_kg.unwrap() - (0.2 - kg)).abs() < 1e-12);
     }
 
     #[test]

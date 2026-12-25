@@ -237,7 +237,7 @@ fn an_act_without_its_facts_is_reported() {
 }
 
 /// A frame of `class` with roles bound to items through the controller's handles.
-fn frame_on(e: &mut Engine<MemStore>, c: ControllerId, class: &str, roles: &[(we_contracts::scales::Role, ItemId)]) -> Frame {
+pub(super) fn frame_on(e: &mut Engine<MemStore>, c: ControllerId, class: &str, roles: &[(we_contracts::scales::Role, ItemId)]) -> Frame {
     let mut f = frame(class);
     for (r, id) in roles {
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(*id));
@@ -756,7 +756,7 @@ fn elements_facts(
 }
 
 /// Why the elements engine refuses the act on the facts of the world; None = it allows it.
-fn elements_refusal(e: &mut Engine<MemStore>, who: PersonId, class: &str) -> Option<String> {
+pub(super) fn elements_refusal(e: &mut Engine<MemStore>, who: PersonId, class: &str) -> Option<String> {
     let (frame, facts) = elements_facts(e, who, class, &[]).unwrap_or_else(|why| panic!("{class} not staged: {why}"));
     we_acts_material::elements::judge(&frame, &facts).err().map(|r| r.code)
 }

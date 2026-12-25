@@ -194,6 +194,9 @@ pub fn judge_typed(t: &Typed, store: Option<&land::LandStore>) -> Result<TypedVe
 /// Outcome of a typed act for a rolled degree (None = no roll). A refusal at outcome time (the
 /// world changed between judge and outcome) gives the refusal's attempt time only. An error of the
 /// family engine (a bad table row, a degree that is no outcome, a tempo of 0) is returned.
+/// A land act that goes on with the actor's work (same class and patient) keeps the degree in the store
+/// (s12 3.6.2 rolls once per work) and does not read 'degree': the caller makes no roll for it, passes
+/// None and reports the stored degree ('ActFamily::kept_degree').
 pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Result<Vec<MatEffect>, String> {
     let me = t.actor();
     let tried = |e: FamRefusal| if e.attempted && e.seconds > 0.0 { vec![MatEffect::Time { who: me, seconds: e.seconds }] } else { Vec::new() };
@@ -232,6 +235,7 @@ pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: 
                 Err(e) => return Ok(tried(e)),
             };
             let d = degree.unwrap_or(Degree::Success);
+            // Asked for a new work only; a continued one has its degree in the store.
             let mut roll = |_: &CheckSpec, _: &str| d;
             land::run_step(frame, facts, st, land::StepEnv { seconds: s, dice, roll: &mut roll }).effects
         }

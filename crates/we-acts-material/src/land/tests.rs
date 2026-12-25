@@ -75,6 +75,7 @@ fn plow_sow_grow_reap_thresh() {
     assert_eq!(store.lots.len(), 1);
     let mut f4 = facts();
     f4.held.push(item(4, "flail", 1.8));
+    f4.near.push(item(5, "sheaves", 100.0));
     let r = step(&LaFrame::new("thresh"), &f4, &mut store, 3600.0, Degree::Success);
     assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "wheat")));
 }
@@ -422,6 +423,9 @@ fn reap_rye_yields_sheaves_with_grain_then_thresh() {
     let lot = *store.lots.keys().next().unwrap();
     let mut f2 = facts();
     f2.held.push(item(4, "flail", 1.8));
+    // The record of the lot is no sheaf.
+    assert_eq!(judge(&LaFrame::new("thresh").on(LaRef::Lot(lot)), &f2, &store).unwrap_err().code, "no_patient");
+    f2.near.push(item(5, "sheaves", sh.kg));
     let r = step(&LaFrame::new("thresh").on(LaRef::Lot(lot)), &f2, &mut store, 3600.0, Degree::Success);
     assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Made(m) if m.spec == "rye")), "{r:?}");
 }

@@ -308,11 +308,15 @@ pub struct Plot {
     pub cut: f64,
     pub owner: Option<ActorId>,
     pub watered: bool,
+    /// [NEW] The day the crop was first sown. A tick of that day or of an earlier one that comes late does not
+    /// touch the plot, so the crop never grows for days before it was in the ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sown_day: Option<i64>,
 }
 
 impl Default for Plot {
     fn default() -> Plot {
-        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false }
+        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false, sown_day: None }
     }
 }
 
@@ -896,7 +900,13 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             owner = cc.owner;
         }
         LaRef::Trap(k) => owner = store.traps.get(k).ok_or_else(|| refuse("no_patient"))?.owner,
-        LaRef::Lot(k) => owner = store.lots.get(k).ok_or_else(|| refuse("no_patient"))?.owner,
+        LaRef::Lot(k) => {
+            owner = store.lots.get(k).ok_or_else(|| refuse("no_patient"))?.owner;
+            // The lot is the record of the grain; what is threshed are the sheaves themselves.
+            if ops::sheaves_at_hand(f).is_none() {
+                return Err(refuse("no_patient"));
+            }
+        }
         _ => {}
     }
     if owner.is_none() && patient.place_kind() && PLACE_OPS.contains(&c.op.as_str()) {

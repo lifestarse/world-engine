@@ -48,8 +48,8 @@ pub trait ActFamily: Send + Sync {
     }
     /// \[NEW\] Whether the family judges this plan itself: 'judge_extra' holds the typed facts of the
     /// tools, the materials and the ground, which the needs of the core primitives cannot read. The core
-    /// then only checks who can act at all and that the named things are there ('judge_family_plan',
-    /// DECISIONS 31). A family that answers true must refuse in 'judge_extra' what cannot be done.
+    /// then only checks who can act at all, the hands that work, that the named things are there and, for a
+    /// step that heats, the fire of the place ('judge_family_plan', DECISIONS 31). A family that answers true must refuse in 'judge_extra' what cannot be done.
     fn judges_alone(&self, _plan: &Plan, _facts: &Facts) -> bool {
         false
     }
@@ -64,6 +64,12 @@ pub trait ActFamily: Send + Sync {
     /// Integer difficulty steps added to the roll (+1 = harder).
     fn difficulty_shift(&self, _plan: &Plan, _facts: &Facts) -> i8 {
         0
+    }
+    /// \[NEW\] The degree of a work this plan goes on with, when the family rolls once for the whole work
+    /// (s12 3.6.2). Asked only when the ruling has no skill: no roll is made, and the log, the price and the
+    /// outcome use this degree. None: nothing was rolled before.
+    fn kept_degree(&self, _plan: &Plan, _facts: &Facts) -> Option<Degree> {
+        None
     }
     /// Add, change or remove effects of the core outcome. \[NEW\] 'actor' is the acting actor and 'n' the
     /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
@@ -579,7 +585,7 @@ impl ActsStore {
                     Rolled::Cannot(reason) => return self.refuse(ctx, actor, frame, family, Refusal { reason, role: None, detail: None }, false, 0.0, None),
                 }
             }
-            None => None,
+            None => fam.and_then(|f| f.kept_degree(&plan, facts)),
         };
         if degree == Some(Degree::Success) {
             seconds *= SLOW_FACTOR;

@@ -137,8 +137,9 @@ fn set_fire_is_arson_and_same_input_same_output() {
     let mut f = ElFacts::human(me());
     f.held.push(item(1, "torch"));
     f.held[0].lit = true;
+    f.held.push(item(2, "firewood"));
     f.materials.insert("grass".into());
-    let fr = ElFrame::new("set_fire");
+    let fr = named("set_fire", &[("patient", 2)]);
     let r = judge(&fr, &f).unwrap();
     assert!(r.society.contains(&"arson".to_string()));
     let a = outcome(&fr, &r, Some(Degree::Success), &f).unwrap();
@@ -593,6 +594,111 @@ fn only_the_wet_thing_that_is_worn_is_taken_off_to_dry() {
     assert_eq!(role_of("extinguish", &f, "instrument"), None);
     f.near.push(item(3, "blanket"));
     assert_eq!(role_of("extinguish", &f, "instrument"), Some(thing(3)));
+}
+
+/// The code an act is refused with; no time is spent on it.
+fn refused(fr: &ElFrame, f: &ElFacts) -> String {
+    let e = judge(fr, f).unwrap_err();
+    assert!(!e.attempted, "{e:?}");
+    e.code
+}
+
+/// A thing named that the port could not use refuses the act; no other thing is taken in its place
+/// (DECISIONS 33).
+#[test]
+fn a_named_thing_that_will_not_do_refuses_the_act() {
+    let filled = |n: u64, spec: &str| ElItem { fill_water_kg: Some(1.0), ..kit(n, spec, "container") };
+    let mut f = at("yard");
+    f.held = vec![item(1, "flint_steel"), item(2, "firewood"), item(3, "stone"), kit(4, "mug", "container"), filled(5, "small_pot"), kit(6, "flask", "container")];
+    f.fires.push(a_fire(90, true, Some(1.0)));
+    f.water_near = Some("stream".into());
+    f.env.surface = Some("snow".into());
+    for (class, role, n, code) in [
+        ("kindle", "patient", 3, "not_fuel"),
+        ("kindle", "material", 3, "not_fuel"),
+        ("feed", "patient", 3, "not_fuel"),
+        ("set_fire", "patient", 3, "not_fuel"),
+        ("pour", "instrument", 4, "empty_vessel"),
+        ("carry_water", "patient", 4, "empty_vessel"),
+        ("extinguish", "instrument", 3, "empty_vessel"),
+        ("draw_water", "destination", 3, "no_container"),
+        ("boil", "instrument", 6, "no_fireproof"),
+        ("boil", "patient", 6, "empty_vessel"),
+        ("melt_snow", "instrument", 6, "no_fireproof"),
+        ("melt_snow", "patient", 3, "no_snow"),
+        ("carry_fire", "instrument", 3, "no_fire_carrier"),
+    ] {
+        assert_eq!(refused(&named(class, &[(role, n)]), &f), code, "{class} {role}");
+    }
+    // The same acts with nothing named, and with a thing that will do.
+    for class in ["kindle", "feed", "pour", "carry_water", "extinguish", "draw_water", "boil", "melt_snow", "carry_fire"] {
+        assert!(judge(&ElFrame::new(class), &f).is_ok(), "{class}: {:?}", judge(&ElFrame::new(class), &f));
+    }
+    assert!(judge(&named("set_fire", &[("patient", 2)]), &f).is_ok());
+    // What to set on fire is not guessed, and neither a person nor bare ground burns.
+    assert_eq!(refused(&ElFrame::new("set_fire"), &f), "no_patient");
+    let here = TargetRef::Place(we_core::id::PlaceId(4));
+    f.at = Some(here.clone());
+    for id in [TargetRef::Actor(me()), here.clone()] {
+        let mut fr = ElFrame::new("set_fire");
+        fr.roles.insert("patient".into(), id);
+        assert_eq!(refused(&fr, &f), "not_fuel", "{fr:?}");
+    }
+    f.laid_fuel = true;
+    let mut stack = ElFrame::new("set_fire");
+    stack.roles.insert("patient".into(), here);
+    assert!(judge(&stack, &f).is_ok(), "the stack laid there");
+    // A blanket named is a cover, also with a full pot in the hand; the cloak on the back is none.
+    f.held.push(item(7, "blanket"));
+    assert!(judge(&named("extinguish", &[("instrument", 7)]), &f).is_ok());
+    f.held.push(ElItem { worn: true, ..item(8, "cloak") });
+    assert_eq!(refused(&named("extinguish", &[("instrument", 8)]), &f), "empty_vessel");
+}
+
+/// A torch is its own fuel when it is named, and is not guessed as fuel when it is not.
+#[test]
+fn a_torch_named_is_kindled_without_wood() {
+    let mut f = ElFacts::human(me());
+    f.held = vec![item(1, "torch"), item(2, "flint_steel")];
+    let ignite = step(&calls(&named("kindle", &[("patient", 1)]), &f), "ignite");
+    assert_eq!((&ignite.roles["patient"], &ignite.roles["instrument"]), (&thing(1), &thing(2)));
+    assert_eq!(refused(&ElFrame::new("kindle"), &f), "no_fuel");
+}
+
+/// The walk to the place an act goes to is part of its time (s12 3.5.2, the work "move"); a walk nobody has
+/// measured is left to the port.
+#[test]
+fn the_walk_is_part_of_the_time() {
+    let mut f = at("yard");
+    f.held = vec![ElItem { fill_water_kg: Some(1.0), ..kit(1, "small_pot", "container") }];
+    f.fires.push(a_fire(90, true, Some(1.0)));
+    let time = |class: &str, f: &ElFacts| {
+        let c = cost(&ElFrame::new(class), f);
+        (c.seconds, c.port_decides)
+    };
+    for (class, handling) in [("carry_water", None), ("carry_fire", Some(20.0)), ("shelter", Some(10.0))] {
+        assert_eq!(time(class, &f), (handling, true), "{class}");
+    }
+    f.move_s = Some(200.0);
+    for (class, seconds) in [("carry_water", 200.0), ("carry_fire", 220.0), ("shelter", 210.0)] {
+        assert_eq!(time(class, &f), (Some(seconds), false), "{class}");
+    }
+    assert!(cost(&ElFrame::new("carry_water"), &f).process, "longer than a step");
+}
+
+/// The step that does the work names the vessel and the cover to the port, beside the fire and the thing.
+#[test]
+fn the_key_step_names_the_vessel_and_the_cover() {
+    let mut f = ElFacts::human(me());
+    f.held = vec![kit(1, "small_pot", "container"), item(2, "snow"), item(3, "blanket")];
+    f.held[0].cap_kg = Some(1.5);
+    f.fires.push(a_fire(90, true, Some(1.0)));
+    let melt = step(&calls(&ElFrame::new("melt_snow"), &f), "heat");
+    assert_eq!(melt.roles, BTreeMap::from([("patient".to_string(), thing(2)), ("instrument".to_string(), thing(90)), ("vessel".to_string(), thing(1))]));
+    let quench = step(&calls(&ElFrame::new("extinguish"), &f), "extinguish");
+    assert_eq!(quench.roles, BTreeMap::from([("patient".to_string(), thing(90)), ("cover".to_string(), thing(3))]));
+    f.held[0].fill_water_kg = Some(1.0);
+    assert_eq!(step(&calls(&ElFrame::new("boil"), &f), "heat").roles["vessel"], thing(1));
 }
 
 /// For every class: only roles its plan takes are filled, only with things of the facts, and a bound

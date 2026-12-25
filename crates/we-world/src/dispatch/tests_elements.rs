@@ -1,15 +1,16 @@
 //! Elements acts of a world outside its scenes: what they do reaches the store of act-made fires and water
 //! and the things of the world (REQ-ACTS-MAT-ELEM, DECISIONS 31, DECISIONS 34).
 use super::elements::{ElementChange, WorldPorts};
-use super::tests_typed::{empty_hands, frame, gaps, give, put_fire, with_nothing_at};
+use super::tests_typed::{elements_refusal, empty_hands, frame, frame_on, gaps, give, put_fire, with_nothing_at};
 use super::*;
 use crate::config::EngineConfig;
 use crate::scene::SceneRun;
 use we_acts_material::elements::{judge, outcome, ElFacts, ElFrame, ElItem, ElementPort, PortCall};
 use we_contracts::control::Handle;
+use we_contracts::effect::OffenceKind;
 use we_contracts::items::ItemAt;
 use we_contracts::keys::SceneKey;
-use we_contracts::scales::{CastTier, ItemKind, PersonSlot, PlaceKind, PlaceMedium, Role, SceneKind};
+use we_contracts::scales::{CastTier, ItemKind, ItemState, PersonSlot, PlaceKind, PlaceMedium, Role, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_core::record::MemStore;
 use we_core::scale::Degree;
@@ -457,4 +458,228 @@ fn a_place_tagged_with_water_is_a_source_for_the_ports() {
         let reasons: Vec<String> = calls.iter().filter_map(|c| ports.call(c).reason).collect();
         assert_eq!(reasons, [why], "{tag}");
     }
+}
+
+/// A bad roll may burn the hand, and a hurt hand does not work: the next try is made with whole hands.
+fn heal(e: &mut Engine<MemStore>, who: PersonId) {
+    e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
+}
+
+/// A stack of 5 kg of wood that lies at `place` and does not burn.
+fn put_cold_stack(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, moisture_pct: f64) {
+    put_fire(e, who, place, false);
+    let fire = e.acts_ext.elements.fires.get_mut(&place).unwrap();
+    fire.smoulder = false;
+    fire.source.moisture_pct = moisture_pct;
+}
+
+/// DECISIONS 33: a torch named is lit itself, and the firewood at hand stays as it is.
+#[test]
+fn a_named_torch_is_lit_and_the_wood_is_kept() {
+    let (mut e, c, who, _) = with_nothing_at(126, "street");
+    let torch = give(&mut e, who, ItemKind::Tool, "torch", 0.5, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
+    let wood = give(&mut e, who, ItemKind::Misc, "firewood", 2.0, PersonSlot::Bag);
+    let light = frame_on(&mut e, c, "el.kindle", &[(Role::Patient, torch)]);
+    for tries in 0.. {
+        assert!(tries < 40, "the torch does not burn: log {:?}", e.st.acts.log.last());
+        let r = e.dispatch_free_in(c, who, &light, None);
+        assert_served(&e);
+        let log = e.st.acts.log.last().unwrap();
+        assert!(log.refusal.is_none(), "{log:?}");
+        assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
+        assert_eq!(e.st.items.get(wood).map(|it| it.mass_kg), Some(2.0));
+        if e.st.items.get(torch).unwrap().state == ItemState::Lit {
+            assert!(r.done, "{r:?}");
+            break;
+        }
+        heal(&mut e, who);
+    }
+}
+
+/// DECISIONS 34: the water out of a flask is boiled in the pot the act names, not in the mug that comes first.
+#[test]
+fn water_is_boiled_in_the_pot_the_act_names() {
+    let (mut e, c, who, street) = with_nothing_at(127, "street");
+    let mug = give(&mut e, who, ItemKind::Container, "mug", 0.3, PersonSlot::Bag);
+    let flask = give(&mut e, who, ItemKind::Container, "flask", 0.4, PersonSlot::Hand);
+    let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
+    let boil = frame_on(&mut e, c, "el.boil", &[(Role::Instrument, pot)]);
+    for tries in 0.. {
+        assert!(tries < 40, "nothing boiled: log {:?} store {:?}", e.st.acts.log.last(), e.acts_ext.elements);
+        put_fire(&mut e, who, street, true);
+        e.acts_ext.elements.water = BTreeMap::from([(flask, water(0.7))]);
+        e.dispatch_free_in(c, who, &boil, None);
+        let log = e.st.acts.log.last().unwrap();
+        assert!(log.refusal.is_none(), "{log:?}");
+        if let Some(due) = e.acts_ext.router.next_due() {
+            let wait_s = due - clock_s(e.st.now);
+            e.advance(Span::seconds(wait_s as i64 + 120)).unwrap();
+        }
+        assert_eq!(e.acts_ext.router.pending(), 0);
+        assert_served(&e);
+        let held = &e.acts_ext.elements.water;
+        assert!(!held.contains_key(&mug), "{held:?}");
+        if let Some(w) = held.get(&pot).filter(|w| w.boiled) {
+            assert!((w.kg - 0.7).abs() < 1e-6 && !held.contains_key(&flask), "{held:?}");
+            break;
+        }
+        heal(&mut e, who);
+    }
+}
+
+/// DECISIONS 31: when the fire is out the work over it stops at the next look at it, and the heat that waited
+/// for its end never lands. A flint in the bag is no fire to boil on.
+#[test]
+fn a_boiling_stops_when_the_fire_goes_out() {
+    use we_contracts::scales::RefuseReason;
+    for flint in [false, true] {
+        let (mut e, c, who, street) = with_nothing_at(128, "street");
+        let run = scene_at(&mut e, who, street);
+        put_fire(&mut e, who, street, true);
+        let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
+        if flint {
+            give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Bag);
+        }
+        start_boiling(&mut e, c, who, &run, pot);
+        let now = e.st.now;
+        let going = e.advance_acts(&run, now);
+        assert_eq!(going.iter().map(|r| r.state).collect::<Vec<_>>(), [ProcState::Going], "{going:?}");
+
+        e.acts_ext.elements.fires.clear();
+        e.acts_ext.elements.burnt_to = None;
+        let stopped = e.advance_acts(&run, now);
+        assert_eq!(stopped.len(), 1, "{stopped:?}");
+        assert_eq!(stopped[0].state, ProcState::Stopped);
+        assert_eq!(stopped[0].refused.as_ref().map(|r| r.reason), Some(RefuseReason::PlaceNoFire), "flint {flint}");
+        assert_eq!(e.acts_ext.router.pending(), 0, "flint {flint}");
+        assert_eq!(e.acts_ext.elements.water[&pot], water(1.0));
+        assert_served(&e);
+    }
+}
+
+/// DECISIONS 33: the stack of a kindle that did not catch is lit without new wood, out of doors and at home. One
+/// too wet to burn is no fuel.
+#[test]
+fn a_spoiled_kindle_is_lit_again_without_new_wood() {
+    for key in ["street", "home"] {
+        let (mut e, c, who, place) = with_nothing_at(129, key);
+        give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
+        assert_eq!(elements_refusal(&mut e, who, "el.kindle").as_deref(), Some("no_fuel"), "{key}");
+        for tries in 0.. {
+            assert!(tries < 40, "{key}: no fire: log {:?}", e.st.acts.log.last());
+            put_cold_stack(&mut e, who, place, 15.0);
+            let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None);
+            assert_served(&e);
+            let log = e.st.acts.log.last().unwrap();
+            assert!(log.refusal.is_none(), "{key}: {log:?}");
+            let fire = &e.acts_ext.elements.fires[&place];
+            assert_eq!(fire.source.fuel_kg, 5.0, "{key}: {fire:?}");
+            if fire.source.lit {
+                assert!(r.done && fire.burning(), "{key}: {r:?} {fire:?}");
+                break;
+            }
+            heal(&mut e, who);
+        }
+        put_cold_stack(&mut e, who, place, 1000.0);
+        assert!(!e.acts_ext.elements.fires[&place].source.can_burn());
+        assert_eq!(elements_refusal(&mut e, who, "el.kindle").as_deref(), Some("no_fuel"), "{key}");
+    }
+}
+
+/// DECISIONS 31, 33: a named thing that will not do, or none where the actor must choose, refuses the act before it
+/// starts. It takes no time and leaves no trace, no offence and no failed call, and no other thing is used.
+#[test]
+fn an_act_with_a_thing_that_will_not_do_leaves_the_world_as_it_was() {
+    let (mut e, c, who, street) = with_nothing_at(130, "street");
+    let stone = give(&mut e, who, ItemKind::Misc, "stone", 1.0, PersonSlot::Bag);
+    let mug = give(&mut e, who, ItemKind::Container, "mug", 0.3, PersonSlot::Bag);
+    give(&mut e, who, ItemKind::Misc, "firewood", 2.0, PersonSlot::Bag);
+    let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
+    e.acts_ext.elements.water.insert(pot, water(1.5));
+    let kindle = frame_on(&mut e, c, "el.kindle", &[(Role::Patient, stone)]);
+    let pour = frame_on(&mut e, c, "el.pour", &[(Role::Patient, mug)]);
+    let set = frame("el.set_fire");
+    for (act, stack) in [(&kindle, false), (&set, false), (&pour, false), (&set, true)] {
+        if stack {
+            put_cold_stack(&mut e, who, street, 15.0);
+        }
+        let store = e.acts_ext.elements.clone();
+        let things: Vec<_> = e.st.items.iter().cloned().collect();
+        let traces = e.st.acts.traces.present(street, e.st.now).len();
+        let r = e.dispatch_free_in(c, who, act, None);
+        let log = e.st.acts.log.last().unwrap();
+        assert!(!r.done && !log.ok && log.refusal.is_some() && log.seconds == 0.0, "{r:?} {log:?}");
+        assert_eq!(e.acts_ext.elements, store, "{log:?}");
+        assert_eq!(e.st.items.iter().cloned().collect::<Vec<_>>(), things, "{log:?}");
+        assert_eq!(e.st.acts.traces.present(street, e.st.now).len(), traces, "{log:?}");
+        assert!(e.st.society.raw.is_empty(), "{:?}", e.st.society.raw);
+        assert_served(&e);
+    }
+}
+
+/// The offences of the world so far, with their victims.
+fn cases(e: &Engine<MemStore>) -> Vec<(OffenceKind, Option<PersonId>)> {
+    e.st.society.raw.iter().map(|r| (r.kind, r.victim)).collect()
+}
+
+/// DECISIONS 39: rain in the own mug and the own torch wrong nobody; who sets another's wood on fire has one
+/// arson and one damage to answer for.
+#[test]
+fn only_what_is_anothers_makes_a_case() {
+    let (mut e, c, who, _) = with_nothing_at(131, "street");
+    let other = e.st.people.keys().find(|p| *p != who).unwrap();
+    let mut w = EngineConfig::bare().bare_weather.unwrap();
+    w.precip_mm_h = 40.0;
+    e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(w)));
+    let mug = give(&mut e, who, ItemKind::Container, "mug", 0.3, PersonSlot::Hand);
+    let r = e.dispatch_free_in(c, who, &frame("el.draw_water"), None);
+    assert!(r.done && e.acts_ext.elements.water.contains_key(&mug), "{r:?} log {:?}", e.st.acts.log.last());
+    assert_eq!(cases(&e), vec![]);
+    e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(EngineConfig::bare().bare_weather.unwrap())));
+
+    let set_fire = |e: &mut Engine<MemStore>, kind: ItemKind, spec: &str, owner: PersonId| {
+        for _ in 0..40 {
+            empty_hands(e, who);
+            heal(e, who);
+            give(e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
+            let thing = give(e, who, kind, spec, 1.0, PersonSlot::Hand);
+            e.st.items.get_mut(thing).unwrap().owner = Some(ActorId::Person(owner));
+            e.st.society.raw.clear();
+            let act = frame_on(e, c, "el.set_fire", &[(Role::Patient, thing)]);
+            let r = e.dispatch_free_in(c, who, &act, None);
+            assert_served(e);
+            let log = e.st.acts.log.last().unwrap();
+            assert!(log.refusal.is_none(), "{log:?}");
+            if r.done {
+                return cases(e);
+            }
+        }
+        panic!("nothing burns: log {:?}", e.st.acts.log.last());
+    };
+    assert_eq!(set_fire(&mut e, ItemKind::Tool, "torch", who), vec![]);
+    let mut burnt = set_fire(&mut e, ItemKind::Misc, "firewood", other);
+    burnt.sort_by_key(|(kind, _)| *kind != OffenceKind::Arson);
+    assert_eq!(burnt, [(OffenceKind::Arson, Some(other)), (OffenceKind::Damaged, Some(other))]);
+}
+
+/// DECISIONS 39: shelter in the home of another is a trespass against who lives there, in the own home none.
+#[test]
+fn shelter_in_anothers_home_is_a_trespass() {
+    let (mut e, c, who, home) = with_nothing_at(132, "home");
+    let shelter = |e: &mut Engine<MemStore>| {
+        let r = e.dispatch_free_in(c, who, &frame("el.shelter"), None);
+        assert_served(e);
+        assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
+        cases(e)
+    };
+    assert_eq!(shelter(&mut e), vec![]);
+    // The house changes hands.
+    let other = e.st.people.keys().find(|p| *p != who).unwrap();
+    let site = e.st.people.get(who).unwrap().core.site;
+    let homes = &mut e.graphs.get_mut(&site).unwrap().home_of;
+    homes.retain(|_, place| *place != home);
+    homes.insert(other, home);
+    assert_eq!(shelter(&mut e), [(OffenceKind::Trespassed, Some(other))]);
 }
