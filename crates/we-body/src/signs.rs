@@ -358,6 +358,19 @@ mod tests {
         assert!(u.pain_relief >= 0.0 && u.safety == 0.0);
     }
 
+    /// REQ-SIM-29: a wound outside the schema shows no blood and does not hide that of a valid one.
+    #[test]
+    fn an_unfit_wound_does_not_hide_the_bleeding() {
+        let mut b = body();
+        let blow = |id: u64, part: BodyPart, bleed_ml_min: f64| Wound::new(WoundId(id), part, WoundKind::Blunt, 1, bleed_ml_min, Instant::at_minute(0));
+        b.wounds = vec![blow(1, BodyPart::LeftArm, 30.0), blow(2, BodyPart::RightArm, f64::NAN)];
+        assert!(own_signs(&b, &StepCtx::default(), &BodyParams::default()).contains(&OwnSign::Bleeding));
+        let vis = visible_signs(&b);
+        assert!(vis.contains(&VisibleSign::Blood), "{vis:?}");
+        let on: Vec<_> = vis.iter().filter(|s| matches!(s, VisibleSign::BloodOn(_))).collect();
+        assert_eq!(on, [&VisibleSign::BloodOn(BodyPart::LeftArm)]);
+    }
+
     #[test]
     fn verbs() {
         let a = action_body(Verb::Walk, 3.0, false, false);

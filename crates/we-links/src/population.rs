@@ -141,11 +141,15 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
 /// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
 /// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
-/// from the scene spec and the item and tie books). None for an unknown person.
+/// from the scene spec and the item and tie books). So are the walk, run and swim speeds: they need
+/// the ground, the light and the posture of the scene, which a person alone does not have. They are
+/// None (unknown, not the figures of the bare `SceneActor::person`) until the host reads them from
+/// the body in the scene. None for an unknown person.
 pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
     let p = st.people.get(pid)?;
     let id = we_core::id::ActorId::Person(pid);
     let mut a = SceneActor::person(id, pos);
+    (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
     if let Some(b) = p.body.as_ref() {
         apply_profile(&mut a, &b.profile);
         let ctx = st.step_ctx(pid, now);

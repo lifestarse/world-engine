@@ -88,7 +88,9 @@ impl FightController for DefaultController {
         // aid downed allies when no enemy is in reach
         if in_reach.is_none() {
             let downed = |o: &&MoveOption| o.kind == TargetKind::AllyDown;
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Tourniquet && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| bleeding(st, a))) {
+            // a tourniquet only where a limb bleeds: on a chest it would be refused every moment
+            let limb_bleeds = |a: ActorId| st.bodies.get(&a).is_some_and(|s| crate::kernel::tourniquet_target(s).is_some());
+            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Tourniquet && o.target.as_ref().and_then(TargetRef::actor).is_some_and(limb_bleeds)) {
                 return mv(o);
             }
             if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Bandage && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| bleeding(st, a))) {

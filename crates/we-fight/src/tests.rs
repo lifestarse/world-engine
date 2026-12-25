@@ -813,13 +813,12 @@ fn world_place_emits_moves() {
 
 #[test]
 fn kernel_water_and_cold_shock() {
-    let k = KernelPorts::new(Stream::root(WorldSeed(2)))
-        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 1.0, flow_m_s: Xy::new(0.5, 0.0) })
-        .with_water(crate::kernel::WaterZone { center: Xy::new(11.0, 0.0), r_m: 1.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0) });
-    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default() };
-    assert!(k.water_at(&env, Xy::new(0.0, 0.0)).is_none());
-    assert_eq!(k.water_at(&env, Xy::new(8.0, 0.0)).unwrap().depth_m, 1.0);
-    assert_eq!(k.water_at(&env, Xy::new(11.0, 0.0)).unwrap().depth_m, 2.5, "the deepest disc wins");
+    let k = KernelPorts::new(Stream::root(WorldSeed(2)));
+    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv { depth_m: Some(2.5), ..BodyEnv::default() } };
+    // the kernel has no map and no swim model: dry land, and an unknown swim speed instead of a guess
+    assert!(k.water_at(&env, Xy::new(10.0, 0.0)).is_none());
+    let w = FightWater { depth_m: 2.5, flow_m_s: Xy::new(0.5, 0.0) };
+    assert_eq!(k.swim_speed_m_s(&sheet(p(1)), &w).gap(), Some(&we_core::gap::Gap::new("fight.swim_speed")));
     let s = sheet(p(1));
     let cold = BodyEnv { water_c: Some(8.0), depth_m: Some(1.0), ..BodyEnv::default() };
     let r1 = k.env_advance(&s, &cold, 3.0, Stream::root(WorldSeed(1)), 3.0).value().unwrap();
@@ -918,8 +917,11 @@ fn kernel_breath_hold_aspirate_faint_drown() {
 
 #[test]
 fn kernel_fight_under_water_drowns_over_moments() {
-    let ports = KernelPorts::new(Stream::root(WorldSeed(4)))
-        .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 5.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0) });
+    let ports = OverPorts {
+        inner: KernelPorts::new(Stream::root(WorldSeed(4))),
+        inject: None,
+        water: Some((5.0, FightWater { depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0) })),
+    };
     let mut st = state(&[(1, 10.0, 0.0, 1), (2, -20.0, 0.0, 2)]);
     st.env.body.water_c = Some(20.0);
     st.env.body.air_c = Some(20.0);
@@ -945,10 +947,13 @@ fn kernel_fight_under_water_drowns_over_moments() {
     assert!(!st.bodies[&p(2)].conditions.keys().any(|k| k.as_str() == crate::kernel::IMMERSED));
 }
 
-/// Ports wrapper that injects a body-environment event on every advance.
-struct EnvEventPorts {
-    inner: StubPorts,
-    kind: BodyEnvEventKind,
+/// Ports wrapper that can inject a body-environment event on every advance and put water into the arena.
+struct OverPorts<P> {
+    inner: P,
+    /// Reported on every advance instead of the inner body step.
+    inject: Option<BodyEnvEventKind>,
+    /// Water at every point with x >= the first value; None = the inner ports' water.
+    water: Option<(f64, FightWater)>,
 }
 
 macro_rules! delegate {
@@ -957,7 +962,7 @@ macro_rules! delegate {
     };
 }
 
-impl FightPorts for EnvEventPorts {
+impl<P: FightPorts> FightPorts for OverPorts<P> {
     delegate! {
         check(&self, sheet: &ActorSheet, skill: SkillId, rng: Stream, difficulty: Difficulty, tool: &we_contracts::simple::SimpleValue, env: &FightEnv, advantage: u32, disadvantage: u32, modifier: i32) -> we_core::gap::Known<CheckResult>;
         opposed(&self, active: &CheckResult, passive: &CheckResult) -> we_core::gap::Known<OpposedResult>;
@@ -980,7 +985,6 @@ impl FightPorts for EnvEventPorts {
         duration_s(&self, key: &we_contracts::keys::DurationKey, sheet: &ActorSheet) -> we_core::gap::Known<f64>;
         drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> we_core::gap::Known<DragResult>;
         hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> we_core::gap::Known<f64>;
-        water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater>;
         swim_speed_m_s(&self, sheet: &ActorSheet, w: &FightWater) -> we_core::gap::Known<f64>;
         head_under(&self, sheet: &ActorSheet, w: &FightWater, posture: Posture) -> we_core::gap::Known<bool>;
         move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> we_core::gap::Known<f64>;
@@ -990,24 +994,66 @@ impl FightPorts for EnvEventPorts {
         species_can(&self, info: &CombatantInfo, action: &we_contracts::keys::MoveKey, age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>);
         natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;
     }
-    fn env_advance(&self, sheet: &ActorSheet, _env: &BodyEnv, _seconds: f64, _rng: Stream, _effort_met: f64) -> we_core::gap::Known<EnvStepResult> {
-        we_core::gap::Known::Value(EnvStepResult { sheet: sheet.clone(), events: vec![we_contracts::body::BodyEnvEvent { kind: self.kind, cause: None, at_s: 0.0 }] })
+    fn water_at(&self, env: &FightEnv, pos: Xy) -> Option<FightWater> {
+        match &self.water {
+            Some((x_min, w)) => (pos.x >= *x_min).then(|| w.clone()),
+            None => self.inner.water_at(env, pos),
+        }
     }
+    fn env_advance(&self, sheet: &ActorSheet, env: &BodyEnv, seconds: f64, rng: Stream, effort_met: f64) -> we_core::gap::Known<EnvStepResult> {
+        let Some(kind) = self.inject else { return self.inner.env_advance(sheet, env, seconds, rng, effort_met) };
+        we_core::gap::Known::Value(EnvStepResult { sheet: sheet.clone(), events: vec![we_contracts::body::BodyEnvEvent { kind, cause: None, at_s: 0.0 }] })
+    }
+}
+
+/// DECISIONS.md 30: below the swim depth the feet hold up to depth x flow = 1.2 m2/s at 70 kg.
+#[test]
+fn the_current_takes_who_loses_his_footing() {
+    use crate::forced::forced_for;
+    // (depth m, flow m/s, mass kg, swept without a swim stroke)
+    for (depth_m, flow, mass_kg, swept) in [(0.2, 0.1, 70.0, false), (1.0, 1.1, 70.0, false), (1.0, 1.3, 70.0, true), (1.0, 1.1, 50.0, true), (1.4, 0.1, 70.0, true)] {
+        let ports = OverPorts { inner: StubPorts { swim_speed: 0.0, ..StubPorts::default() }, inject: None, water: Some((0.0, FightWater { depth_m, flow_m_s: Xy::new(flow, 0.0) })) };
+        let mut st = state(&[(1, 5.0, 0.0, 1), (2, -20.0, 0.0, 2)]);
+        st.bodies.get_mut(&p(1)).unwrap().mass_kg = mass_kg;
+        let c = ctx();
+        let cx = Cx { p: &ports, ctx: &c, m: 0 };
+        let forced = forced_for(&cx, &st, p(1), None).value().expect("a known answer");
+        assert_eq!(forced.map(|f| f.cause), swept.then_some(ForcedCause::Swept), "{depth_m} m at {flow} m/s, {mass_kg} kg");
+    }
+}
+
+/// The care of a wound counts in the kernel: a tied leg carries nobody, a healed one runs.
+#[test]
+fn a_tied_leg_carries_nobody_and_a_healed_one_runs() {
+    use we_contracts::body::Wound;
+    let k = KernelPorts::new(Stream::root(WorldSeed(2)));
+    let cut = Wound::new(we_contracts::keys::WoundId(1), Some(BodyPart::LeftLeg), WoundKind::Cut, 2, we_core::time::Instant::at_minute(0));
+    let moves = |wounds: Vec<Wound>| {
+        let s = ActorSheet { wounds, ..sheet(p(1)) };
+        let mut v: Vec<f64> = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint].iter().map(|m| k.move_speed_m_s(&s, *m).value().expect("a known speed")).collect();
+        v.push(k.start_turn(&s, 6.0).value().expect("a turn").move_m);
+        v
+    };
+    let well = moves(vec![]);
+    let hurt = moves(vec![cut.clone()]);
+    assert!(hurt[2] > 0.0 && hurt[2] < well[2], "{hurt:?} vs {well:?}");
+    assert_eq!(moves(vec![Wound { tourniquet_s: Some(0.0), ..cut.clone() }]), [0.0; 4]);
+    assert_eq!(moves(vec![Wound { healed: 1.0, ..cut }]), well);
 }
 
 #[test]
 fn body_env_events_reach_the_fight() {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    let ports = EnvEventPorts { inner: StubPorts::default(), kind: BodyEnvEventKind::HandsNumb };
+    let ports = OverPorts { inner: StubPorts::default(), inject: Some(BodyEnvEventKind::HandsNumb), water: None };
     let c = ctx();
     let r = resolve_moment(&st, &[mv(p(1), MoveKind::Grab, at(p(2)), TargetKind::Enemy)].into_iter().collect(), &c, &ports).unwrap();
     assert!(r.events.iter().any(|e| e.code.as_str() == "hands_numb" && e.actor == Some(p(1))));
     assert!(!r.state.grabbed.contains_key(&p(1)), "numb hands let go");
     st.moment = 1;
-    let ports = EnvEventPorts { inner: StubPorts::default(), kind: BodyEnvEventKind::ColdShock };
+    let ports = OverPorts { inner: StubPorts::default(), inject: Some(BodyEnvEventKind::ColdShock), water: None };
     let r = resolve_moment(&st, &BTreeMap::new(), &c, &ports).unwrap();
     assert_eq!(r.events.iter().filter(|e| e.code.as_str() == "cold_shock").count(), 2);
-    let ports = EnvEventPorts { inner: StubPorts::default(), kind: BodyEnvEventKind::Hypothermia };
+    let ports = OverPorts { inner: StubPorts::default(), inject: Some(BodyEnvEventKind::Hypothermia), water: None };
     let r = resolve_moment(&st, &BTreeMap::new(), &c, &ports).unwrap();
     assert_eq!(r.events.iter().filter(|e| e.code.as_str() == "body_strain").count(), 2);
 }
@@ -1358,6 +1404,57 @@ fn reusable_aid_item_stays() {
     st.items.get_mut(&ItemId(1)).unwrap().consumed = true;
     let r = run(&st, vec![mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)], &ports, &c2);
     assert!(!r.state.items.contains_key(&ItemId(1)));
+}
+
+/// A helper (1) beside a downed ally (3) with the given bleeding wounds; the items are in the helper's gear.
+fn beside_a_downed_ally(items: &[FightItemKind], wounds: &[(u64, BodyPart, WoundKind, f64)]) -> FightState {
+    use we_contracts::body::Wound;
+    let mut st = state(&[(1, 0.0, 0.5, 1), (3, 0.0, 0.0, 1), (9, 40.0, 0.0, 2)]);
+    for (n, kind) in (1u64..).zip(items) {
+        st.items.insert(ItemId(n), FightItem { kind: *kind, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+        st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(n));
+    }
+    let patient = st.bodies.get_mut(&p(3)).unwrap();
+    patient.conditions.insert(ck(cond::PRONE), SheetCondition { level: 1, until_s: None });
+    patient.wounds = wounds
+        .iter()
+        .map(|(id, part, kind, bleed_ml_min)| Wound { bleed_ml_min: *bleed_ml_min, ..Wound::new(we_contracts::keys::WoundId(*id), Some(*part), *kind, 2, we_core::time::Instant::at_minute(0)) })
+        .collect();
+    st
+}
+
+/// The effects of a tourniquet name the wounds of the tied limb, so the world ties no other limb.
+#[test]
+fn a_tourniquet_reports_only_the_wounds_of_the_tied_limb() {
+    let ports = StubPorts::default();
+    let c = ctx();
+    let aided = |wounds: &[(u64, BodyPart, WoundKind, f64)]| {
+        let st = beside_a_downed_ally(&[FightItemKind::Tourniquet], wounds);
+        let r = run(&st, vec![mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)], &ports, &c);
+        r.effects.iter().filter_map(|e| if let Effect::Aid { who, wound, kind, .. } = e { Some((*who, wound.0, *kind)) } else { None }).collect::<Vec<_>>()
+    };
+    let chest = (3, BodyPart::Chest, WoundKind::Cut, 5.0);
+    let bruise = (4, BodyPart::RightLeg, WoundKind::Blunt, 0.0);
+    let got = aided(&[(1, BodyPart::RightArm, WoundKind::Cut, 8.0), (2, BodyPart::LeftArm, WoundKind::Cut, 20.0), chest, bruise]);
+    assert_eq!(got, [(p(3), 2, AidKind::Tourniquet)]);
+    assert!(aided(&[chest, bruise]).is_empty(), "no limb to tie");
+}
+
+/// With both items at hand a chest gets the bandage and a bleeding arm the tourniquet.
+#[test]
+fn a_helper_ties_only_a_limb_that_bleeds() {
+    let ports = StubPorts::default();
+    let c = ctx();
+    let cxx = cx(&ports, &c, 0);
+    let chosen = |wounds: &[(u64, BodyPart, WoundKind, f64)]| {
+        let st = beside_a_downed_ally(&[FightItemKind::Tourniquet, FightItemKind::Bandage], wounds);
+        let m = DefaultController.choose(&cxx, &st, p(1)).expect("a move");
+        assert_eq!(m.target, at(p(3)));
+        m.key.as_str().to_string()
+    };
+    let chest = (1, BodyPart::Chest, WoundKind::Cut, 30.0);
+    assert_eq!(chosen(&[chest]), "bandage");
+    assert_eq!(chosen(&[chest, (2, BodyPart::LeftArm, WoundKind::Cut, 8.0)]), "tourniquet");
 }
 
 #[test]

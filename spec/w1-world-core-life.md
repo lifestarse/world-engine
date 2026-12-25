@@ -457,6 +457,8 @@ Only with a route. Speed and share of the day spent walking:
   day_minutes)[0]`;
 * golden (reference): `speed = 70 m/min` (scene `SPEED.land`) x 0.5 if the body is an infant in its first year after
   capture (`phase == 0 and age < start_age + 1`) [CANON]; `share = 1/3` ("eight hours a day").
+[Rust: the verb `travel` takes the walking speed of the person's own body on level ground (`action::level_ms`) and share 1/3;
+who cannot walk is refused with `body.impossible` (DECISIONS.md 26).]
 
 `distance = min(route.left, speed * minutes * share)`; `parts = clamp(ceil(distance / 500), 1, 64)`
 (`SKIP_WALK_STEPS = 64`); march `parts` equal sub-steps of `(cos a, sin a) * distance / parts` via `step_place`; stop at
@@ -810,7 +812,8 @@ guests without a core record never act.
 verbs)` (None -> stop); if the role's place label differs from `plan.where`, first **walk there**: run the verb
 "go to place" for the person at minute `pm` with target = `place graph id of the label` (3.21.2); if it succeeded
 with `road > 0` minutes set `plan.where = label` (failure or missing verb = instantaneous relocation, the legacy
-behaviour); then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
+behaviour) [Rust, DECISIONS.md 26: a person whose body cannot walk is not relocated; `flee`, `go_to_place` and a shift that
+needs a commute are refused with `body.impossible`, any other verb is done where he stands]; then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
 the judge) -> return `(role, road + out.cost.minutes)`; a judge refusal adds the verb to `refused` and retries.
 After 3 refusals the person just waits `MIN_MINUTES` without a log row.
 
@@ -849,6 +852,12 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
      continue;
    * else if `clock > daily_m`: `deaths += body_tick(pid, daily_m, clock, dice, weather)`; `daily_m = clock`.
    So the body integrates **continuously on every clock move**, not once a day.
+   [Rust, DECISIONS.md 25: after its step each living person's body, adults included, is aged to the absolute identity
+   age, `Body::grow_to` (s06 8.10), every day and not at birthdays or monthly, so children grow and the age-bound
+   norms of adults follow; also at the end of a folded stretch (the skipped days of a catch-up, the rollup), where no
+   body steps. A body held by a scene is left alone and catches up at the next
+   daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are
+   not aged.]
 4. Knowledge upkeep (only if the head has a body): `got = upkeep.tick(ledger, clock, state, minutes_per_year, day_min)`;
    when `got.day` differs from the stored day: **ties decay** for everyone; store `upkeep = {day}`.
 5. Glue modules: `links.install(world)` (once per world object) then `links.daily(world, clock // day_min)` (once per
@@ -877,6 +886,9 @@ c. **Wounds** (not held): owner decisions `care = "basic"` (`world.daily.care`) 
    fit the wound schema neither bleed nor heal: they stay unchanged *after* the valid ones and a gap is recorded.
    `healing.step_healing(valid, minutes, care, nutrition, env, dice, t0, key = "heal|<pid>", day_min)` (may emit
    death, default cause "wound").
+   [Rust: the gap is `sim.body.wound_row`, with the actor and the ids of the wounds outside the schema; the same
+   wounds are reported once, not every day. Wild creatures report it too, and for a held body the scene's own body
+   tick does.]
 d. **Illness**. `new_day = (t1 // day_min) != (t0 // day_min)`. Only on a new day: `sick` = sorted unique illness ids
    of *other alive persons standing in the same place* (place graph); if non-empty:
    `illness.daily_exposure(sheet with immunity = profile.immunity, ill, sick, {}, dice, t0, key = "ill|<pid>")` adds
@@ -889,7 +901,8 @@ e. **Reserves and water**. `onscreen = onscreen_m >= t1 - day_min` (the person a
    * If on-screen, or the owner decision `world.daily.offscreen_fed` is false: take `intake` (kcal, ml, met) and
      `sweat_ml` off the body, add `diuresis_ml`, add insensible loss
      `thermal.insensible_ml(M = MET_W_M2 * met (default met 1.0), p_a = humidity/100 * p_sat_kpa(air_c) * 1000 Pa,
-     A = bsa_m2(phys), seconds)` (no weather -> gap "no weather for insensible loss", term omitted), then
+     A = bsa_m2(phys), seconds)` (no weather -> gap "no weather for insensible loss", term omitted)
+     [Rust: humidity is a share 0..1 (`WeatherSample.rh`, `BodyEnv.rh`), so `p_a = rh * p_sat_kpa(air_c) * 1000 Pa`], then
      `(reserves, events) = starvation.step_reserves(reserves, minutes, intake)`; events that are death strings
      (Python: start with "смерть") are deaths.
    * Else (**off-screen day**, proposed default `offscreen_fed = true`: "a day without a single action counts as lived
@@ -1080,6 +1093,14 @@ arrivals `[{person, place, t}]`, mirrored.
 #### 3.21.4 Road time and speed
 `road_minutes(pid, from?, to)`: from defaults to where the person stands; same place -> 0; no route -> +inf; else
 `travel.minutes(travel.route(graph, from, to), speed_fn, None, graph, body_view = {age})`; unknown speed -> None.
+[Rust: `WorldOracles::road_minutes(st, who, from, to, at)` walks at the pace of the person's own body (age, wounds,
+effort, carried gear) on the ground and in the light outside at `at`, the minute he sets out, never the world clock;
+links between two inside places are walked on a level dry floor (s06 3.6 TERRAIN_ETA floor 1.0; dry earth outside 1.1).
+Rain on the ground outside while `env.mud_rain_mm` has no value is walked as an unknown surface, and the walk records
+the gap `env.mud_rain_mm` once (s01 3.9); older snow that neither the snowpack of the site nor the weather window decides
+is walked the same way and is the gap `env.snow_cover`. Stairs links carry vertical metres and take 0.2 of the level pace
+(`STAIR_RISE_PER_PACE`, [unverified]). A water link with one end in a water place is the dry way to the shore and is
+walked; a link that crosses water has no walking speed (DECISIONS.md 27). No bicycle yet.]
 `speed_fn(kind, medium, env)`: only on land; walking = `locomotion.speed_ms({age}, "walk", env)`; on links of kind
 street or road the maximum of walking and **bicycle** speed if the person owns a bicycle (thing "велосипед") and it is
 parked at the departure place: `transport.bike_speed_ms(power = exertion.critical_power_w(effort_of_view(view)),
@@ -1093,6 +1114,9 @@ H2O 0.018015, CH4 0.016043; if gases without a molar mass exceed 1 % of the tota
 `road = ceil(travel.minutes)` computed up front (negative/NaN -> error; infinite -> error "no route"). Handler
 `whereabouts.start_move` port: unknown label -> "no such place"; already there -> "already here"; starts the transit
 and returns effect `{what: "transit", key: to, delta: transit}` and `minutes = road`. Price = `Cost(road)`.
+[Rust: `go_to_place` takes its minutes from `WorldOracles::road_minutes` at the person's own pace, never from the caller; an
+unknown road costs 0 minutes and is recorded once as the gap `sim.action.road`; who cannot walk is refused with `body.impossible` (DECISIONS.md 26); no commute home comes
+first. The person is moved at once, no transit is started yet.]
 
 #### 3.21.6 Opening hours, weekday, ecology
 `weekday = (local_day + week_of(seed)) % 7`; `open_now(place) = public.open_at(place, local_minute, weekday,

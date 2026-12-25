@@ -659,9 +659,10 @@ pub fn exposure(s: &mut Scene) -> Vec<SceneEvent> {
     out
 }
 
-/// Offer of "step away": able and the flux of others' fires above the continuous-safe level.
+/// Offer of "step away": able, a known walk speed above 0 (a leg that carries nobody takes no step) and
+/// the flux of others' fires above the continuous-safe level.
 fn offer_step_away(s: &Scene, a: ActorId) -> Vec<Target> {
-    let able = s.actor(a).is_some_and(|x| x.able() && x.walk_ms.is_some());
+    let able = s.actor(a).is_some_and(|x| x.able() && x.walk_ms.is_some_and(|v| v > 0.0));
     if able && flux_filtered(s, a, true).0 > CONTINUOUS_SAFE_KW_M2 {
         vec![Target::None]
     } else {

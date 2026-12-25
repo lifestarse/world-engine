@@ -3,7 +3,7 @@
 //! threats of the geometry (outnumbered, flank, rear) become morale events of the next fear check.
 
 use crate::ids::LinkId;
-use crate::scene::{Scene, SceneEvent, SceneEventKind};
+use crate::scene::{Scene, SceneActor, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::arena::{Arena, Pos, Rect};
@@ -203,8 +203,15 @@ pub fn out_of_rank(s: &Scene, a: ActorId) -> bool {
     s.fight.as_ref().and_then(|f| f.forced.get(&a)).is_some_and(|m| m.verb.as_str() == "flee")
 }
 
-/// Upkeep before the inputs (w2 3.7): members out of rank leave (RankLeft), every front gap is taken
-/// by the nearest capable member from behind (GapFilled) who walks there; then the threats of the
+/// Known not to walk: a speed of 0 (a leg that carries nobody, a tourniquet on a leg, water he cannot
+/// swim). An unknown speed is not that: he is sent, and `walk` reports the missing figure.
+fn cannot_walk(x: &SceneActor) -> bool {
+    x.walk_ms.is_some_and(|v| v.is_finite() && v <= 0.0)
+}
+
+/// Upkeep before the inputs (w2 3.7): members out of rank leave (RankLeft), so does a filler who can
+/// no longer walk to the slot he was sent to; every front gap is taken by the nearest capable member
+/// from behind (GapFilled) who walks there, so nobody who cannot walk is sent; then the threats of the
 /// geometry are turned into morale events per person.
 pub fn upkeep(s: &mut Scene) {
     if s.fight.is_none() {
@@ -216,8 +223,9 @@ pub fn upkeep(s: &mut Scene) {
     let arena = arena_of(s);
     let mut events = Vec::new();
     for (side, f) in forms.iter_mut() {
-        let out: Vec<ActorId> = f.slots.keys().copied().filter(|a| out_of_rank(s, *a)).collect();
-        let capable = |a: ActorId| !out_of_rank(s, a) && s.actors.get(&a).is_some_and(|x| x.able());
+        let stuck = |a: ActorId| s.space.form.goals.contains_key(&a) && s.actors.get(&a).is_some_and(cannot_walk);
+        let out: Vec<ActorId> = f.slots.keys().copied().filter(|a| out_of_rank(s, *a) || stuck(*a)).collect();
+        let capable = |a: ActorId| !out_of_rank(s, a) && s.actors.get(&a).is_some_and(|x| x.able() && !cannot_walk(x));
         let m = sf::maintain(f, &arena, &out, &capable, &h);
         for l in &m.left {
             events.push(SceneEvent::new(SceneEventKind::RankLeft { side: *side, rank: l.rank, file: l.file }, Some(l.person), s.moment));
@@ -240,7 +248,8 @@ pub fn upkeep(s: &mut Scene) {
 }
 
 /// \[NEW\] Fillers walk to their slots: walk speed x moment length per moment, the goal is dropped on
-/// arrival, when the walker left the rank, or when the walking speed is unknown (a gap, no move).
+/// arrival, when the walker left the rank, when he cannot walk (a known speed of 0: no move), or when
+/// the walking speed is unknown (a gap, no move).
 fn walk(s: &mut Scene) {
     let goals: Vec<(ActorId, (f64, f64))> = s.space.form.goals.iter().map(|(a, g)| (*a, *g)).collect();
     let mut moved = Vec::new();
@@ -252,7 +261,11 @@ fn walk(s: &mut Scene) {
             s.space.form.goals.remove(&a);
             continue;
         };
-        let Some(v) = x.walk_ms.filter(|v| v.is_finite() && *v > 0.0) else {
+        if cannot_walk(x) {
+            s.space.form.goals.remove(&a);
+            continue;
+        }
+        let Some(v) = x.walk_ms.filter(|v| v.is_finite()) else {
             s.space.form.goals.remove(&a);
             s.gap(LinkId::Space, "space.no_walk_speed", a);
             continue;
@@ -307,4 +320,86 @@ pub fn threats(s: &mut Scene) {
 /// The pending upkeep events (resolve step 1).
 pub fn take_pending(s: &mut Scene) -> Vec<SceneEvent> {
     std::mem::take(&mut s.space.form.pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add_side, give, scene};
+
+    const SIDE: SideId = SideId(1);
+
+    /// Two sides of six spearmen formed up in ranks in a 2 m lane; a man of the front rank of side 1
+    /// has just fallen (the upkeep has not seen it yet). With the two nearest men behind his slot.
+    fn front_man_falls(key: &str) -> (Scene, [ActorId; 2]) {
+        let mut s = scene(key);
+        s.side_m = 2.0;
+        for i in 0..6u64 {
+            let a = add_side(&mut s, i + 1, 0.2 + 0.3 * i as f64, 0.2, 1);
+            let b = add_side(&mut s, i + 11, 0.2 + 0.3 * i as f64, 1.8, 2);
+            give(&mut s, 100 + i, "spear", ItemKind::Weapon, 2.0, a);
+            give(&mut s, 200 + i, "spear", ItemKind::Weapon, 2.0, b);
+        }
+        assert!(crate::fight::open_fight(&mut s));
+        upkeep(&mut s);
+        assert!(take_pending(&mut s).is_empty(), "everybody stands in his rank");
+        let f = &s.space.form.forms[&SIDE];
+        let front = f.ranks[0].iter().flatten().copied().next().unwrap();
+        let behind = f.fill_candidates((0, f.slots[&front].file), Some(&arena_of(&s)), &heights(&s), &|_| true);
+        let two = [behind[0], behind[1]];
+        s.actors.get_mut(&front).unwrap().alive = false;
+        (s, two)
+    }
+    fn set_walk(s: &mut Scene, a: ActorId, v: Option<f64>) {
+        s.actors.get_mut(&a).unwrap().walk_ms = v;
+    }
+    /// One upkeep: who left his rank besides the fallen man, who was sent into the front rank.
+    fn step(s: &mut Scene) -> (Vec<ActorId>, Vec<ActorId>) {
+        upkeep(s);
+        let ev = take_pending(s);
+        let who = |left: bool| {
+            ev.iter()
+                .filter(|e| if left { matches!(e.kind, SceneEventKind::RankLeft { .. }) } else { matches!(e.kind, SceneEventKind::GapFilled { .. }) })
+                .filter_map(|e| e.actor)
+                .filter(|a| s.actors[a].alive)
+                .collect()
+        };
+        (who(true), who(false))
+    }
+
+    #[test]
+    fn who_cannot_walk_is_not_sent_into_a_gap() {
+        let (mut s, [lame, next]) = front_man_falls("lame-filler");
+        set_walk(&mut s, lame, Some(0.0));
+        let (at, slot) = (s.pos(lame), s.space.form.forms[&SIDE].slots[&lame]);
+        assert_eq!(step(&mut s), (vec![], vec![next]), "the next man fills the slot, the lame one keeps his");
+        let f = &s.space.form.forms[&SIDE];
+        assert_eq!((f.slots[&lame], f.slots[&next].rank), (slot, 0));
+        assert_eq!(s.pos(lame), at);
+        assert!(!s.has_gap("space.no_walk_speed"), "a speed of 0 is known: {:?}", s.diag);
+    }
+
+    #[test]
+    fn an_unknown_walking_speed_is_a_gap() {
+        let (mut s, [nearest, _]) = front_man_falls("unknown-filler");
+        set_walk(&mut s, nearest, None);
+        let at = s.pos(nearest);
+        assert_eq!(step(&mut s), (vec![], vec![nearest]));
+        assert_eq!(s.pos(nearest), at, "no speed, no move");
+        assert!(s.has_gap_for("space.no_walk_speed", nearest));
+    }
+
+    #[test]
+    fn a_filler_lamed_on_the_way_gives_the_slot_up() {
+        let (mut s, [first, next]) = front_man_falls("lamed-on-the-way");
+        set_walk(&mut s, first, Some(0.001));
+        assert_eq!(step(&mut s), (vec![], vec![first]));
+        assert!(s.space.form.goals.contains_key(&first), "still on the way");
+        set_walk(&mut s, first, Some(0.0));
+        let at = s.pos(first);
+        assert_eq!(step(&mut s), (vec![first], vec![next]));
+        assert_eq!(s.pos(first), at);
+        assert!(!s.space.form.goals.contains_key(&first));
+        assert!(!s.has_gap("space.no_walk_speed"), "a speed of 0 is known: {:?}", s.diag);
+    }
 }

@@ -13,7 +13,7 @@ use we_contracts::control::{
     NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem, PerceivedTime, SeenEntity,
     SelfView, TickMode, WhereView, WoundView,
 };
-use we_contracts::keys::{TopicKey, VerbKey};
+use we_contracts::keys::{ControllerId, TopicKey, VerbKey};
 use we_contracts::perception::PerceptSource;
 use we_contracts::scales::{
     Band3, Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView,
@@ -27,6 +27,9 @@ use we_links::Target;
 
 /// Most people shown at a place in the daily mode (\[NEW\]: the nearest by id; a crowd is not a list).
 pub const SEEN_MAX: usize = 12;
+
+/// Gap: the light of the site is unknown, and the observation shows it as dark.
+const LUX_GAP: &str = "world.observe.lux";
 
 fn band4(level: u8) -> Band4 {
     match level {
@@ -225,26 +228,27 @@ impl<S: EventStore> Engine<S> {
         let place = g.place(here)?;
         let indoors = g.indoors(here);
         let now = self.st.now;
-        let lux = self.lux_of(p.core.site, now);
-        let open = lux.map(stage::light_view);
-        // Indoors the daylight factor of a windowed room is about 2 % (CIBSE LG10) [unverified].
-        let light = match (open, indoors, lux) {
-            (Some(_), true, Some(l)) => stage::light_view(l * 0.02),
-            (Some(o), false, _) => place
+        // The light an act of this person is judged in. Unknown light is taken as dark, as in the
+        // dispatch of an act; `note_unknown_light` records the gap when the decision is applied.
+        let light = match self.act_lux(pid, indoors).map(stage::light_view) {
+            None => LightView::Dark,
+            Some(room) if indoors => room,
+            Some(open) => place
                 .sky_light
-                .map_or(o, |share| stage::canopy_light(o, share)),
-            _ => LightView::Dim,
+                .map_or(open, |share| stage::canopy_light(open, share)),
         };
-        let weather = we_sim::sky::outside_env(&self.st, &self.or, p.core.site, now).map(|w| w.0);
+        let weather = we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now);
         let warmth = weather.map(|w| stage::warmth_view(w.air_c));
         let (wind, precip) = if indoors {
             (None, None)
         } else {
             (
                 weather.map(|w| stage::wind_view(w.wind_m_s)),
-                // The weather sample carries no snow share (requests/we-world.md): all of it
-                // counts as rain, and the air rule turns it to snow in frost.
-                weather.and_then(|w| stage::precip_view(w.snow_mm_h, (w.precip_mm_h - w.snow_mm_h).max(0.0), Some(w.air_c))),
+                // The rain and snow of the one split every reader of a sample uses.
+                weather.and_then(|w| {
+                    let (rain, snow) = we_sim::sky::rain_and_snow(&w);
+                    stage::precip_view(snow, rain, Some(w.air_c))
+                }),
             )
         };
         // Exits (w3 3.4): the door state of the link (the scene door as the scene has it) and,
@@ -469,6 +473,18 @@ impl<S: EventStore> Engine<S> {
             s.menu.push(MenuEntry { id, kind: d.kind });
         }
         menu
+    }
+
+    /// Records that the person of a session decides in a light nobody knows (a gap, once per
+    /// site). It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
+    /// which the live run and the replay both execute; looking is not an input of the log, so
+    /// `build_observation` must not change the world.
+    pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
+        let person = self.sessions.get(&c).map(|s| s.person);
+        let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
+        if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
+            self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
+        }
     }
 
     /// Builds the observation of a session and stores its menu in the session.
@@ -915,5 +931,168 @@ mod pain_scale_tests {
         assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
         assert_eq!(pain01(250.0), 1.0);
         assert_eq!(pain01(f64::NAN), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::control::ControlMode;
+    use crate::scene::fixture::bare;
+    use we_body::types::Wound;
+    use we_contracts::body::OwnSign;
+    use we_contracts::control::Intent;
+    use we_contracts::scales::WoundKind;
+    use we_core::id::WoundId;
+    use we_core::record::MemStore;
+    use we_core::scale::BodyPart;
+    use we_core::time::Span;
+
+    fn light_gaps(e: &Engine<MemStore>) -> Vec<String> {
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == LUX_GAP)
+            .map(|(_, about)| about.unwrap_or("").to_string())
+            .collect()
+    }
+
+    /// Every gap of the world, in order.
+    fn all_gaps(e: &Engine<MemStore>) -> Vec<(String, Option<String>)> {
+        e.st.gaps
+            .seen()
+            .map(|(c, about)| (c.as_str().to_string(), about.map(|a| a.to_string())))
+            .collect()
+    }
+
+    /// Looks twice in an unknown light, decides, and reopens the log without a new snapshot:
+    /// looking leaves no gap, the decision leaves one, and the replayed world has the same gaps.
+    /// Returns the live fingerprint and the reopened world.
+    fn decide_in_unknown_light(
+        decide: impl FnOnce(&mut Engine<MemStore>, ControllerId),
+    ) -> (Engine<MemStore>, String) {
+        let mut e = bare(43, 4, |c| c.bare_lux = None);
+        let who = e.info().head.unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let c = e.attach(who, ControlMode::External).unwrap();
+        assert_eq!(e.waiting(), vec![c], "a decision point");
+        let before = all_gaps(&e);
+        for _ in 0..2 {
+            assert_eq!(e.observe(c).unwrap().place.light, LightView::Dark);
+            assert_eq!(all_gaps(&e), before, "looking is not an input of the log");
+        }
+        decide(&mut e, c);
+        let want = format!("{site:?}: light unknown, shown as dark");
+        assert_eq!(light_gaps(&e), vec![want]);
+        e.commit_input().unwrap();
+        let (fp, gaps) = (format!("{:?}", e.fingerprint().unwrap()), all_gaps(&e));
+        let again = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!(all_gaps(&again), gaps);
+        (again, fp)
+    }
+
+    #[test]
+    fn an_intent_in_unknown_light_records_the_gap_and_replays_it() {
+        let (again, fp) = decide_in_unknown_light(|e, c| {
+            e.submit(c, Intent::wait()).unwrap();
+        });
+        assert_eq!(format!("{:?}", again.fingerprint().unwrap()), fp);
+    }
+
+    #[test]
+    fn a_wait_in_unknown_light_records_the_gap_and_replays_it() {
+        decide_in_unknown_light(|e, c| e.wait(c, Span::hours(1)).unwrap());
+    }
+
+    #[test]
+    fn a_deferral_in_unknown_light_records_the_gap_and_replays_it() {
+        decide_in_unknown_light(|e, c| e.defer(c).unwrap());
+    }
+
+    /// The menu and the handles of a look go with the session, so after a detach the world is the
+    /// replayed one, and the one in which nobody looked.
+    #[test]
+    fn a_look_before_a_decision_leaves_nothing_in_the_world() {
+        let decisions: [fn(&mut Engine<MemStore>, ControllerId); 3] = [
+            |e, c| {
+                e.submit(c, Intent::wait()).unwrap();
+            },
+            |e, c| e.wait(c, Span::hours(1)).unwrap(),
+            |e, c| e.defer(c).unwrap(),
+        ];
+        for (i, decide) in decisions.into_iter().enumerate() {
+            let world = |look: bool| {
+                let mut e = bare(43, 4, |c| c.bare_lux = None);
+                let who = e.info().head.unwrap();
+                let c = e.attach(who, ControlMode::External).unwrap();
+                if look {
+                    e.observe(c).unwrap();
+                }
+                decide(&mut e, c);
+                e.run_until_decision(Span::minutes(30)).unwrap();
+                e.detach(c).unwrap();
+                e.commit_input().unwrap();
+                let live = (all_gaps(&e), e.fingerprint().unwrap());
+                let again = Engine::open(e.into_store(), None).unwrap();
+                assert_eq!(all_gaps(&again), live.0, "decision {i}, look {look}");
+                assert_eq!(again.fingerprint().unwrap(), live.1, "decision {i}, look {look}");
+                live
+            };
+            assert_eq!(world(true), world(false), "decision {i}");
+        }
+    }
+
+    #[test]
+    fn looking_outside_a_decision_point_changes_nothing() {
+        let mut e = bare(43, 4, |c| c.bare_lux = None);
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        e.wait(c, Span::hours(1)).unwrap();
+        assert!(e.waiting().is_empty());
+        let (fp, gaps) = (e.fingerprint().unwrap(), all_gaps(&e));
+        assert_eq!(e.observe(c).unwrap().place.light, LightView::Dark);
+        assert_eq!(e.fingerprint().unwrap(), fp);
+        assert_eq!(all_gaps(&e), gaps);
+    }
+
+    #[test]
+    fn a_known_light_is_shown_without_a_gap() {
+        let mut e = bare(43, 4, |_| {});
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        assert_ne!(e.observe(c).unwrap().place.light, LightView::Dark);
+        e.wait(c, Span::hours(1)).unwrap();
+        assert!(light_gaps(&e).is_empty());
+    }
+
+    /// REQ-SIM-29: a wound outside the wound schema does not bleed, so its bearer is not told
+    /// that it does, and it does not hide the bleeding of a valid wound.
+    #[test]
+    fn a_wound_outside_the_schema_is_not_shown_as_bleeding() {
+        let mut e = bare(43, 4, |_| {});
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let now = e.st.now;
+        let cut = |id: u64, part: BodyPart| {
+            Wound::new(WoundId(id), part, WoundKind::Cut, 3, 50.0, now)
+        };
+        let valid = cut(1, BodyPart::LeftLeg);
+        let mut severity = cut(2, BodyPart::RightLeg);
+        severity.severity = 9;
+        let mut rate = cut(3, BodyPart::LeftArm);
+        rate.bleed_ml_min = f64::NAN;
+        assert!(valid.fits_schema() && !severity.fits_schema() && !rate.fits_schema());
+        let body = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
+        body.unwrap().wounds = vec![valid, severity, rate];
+        let me = e.observe(c).unwrap().me;
+        let shown: Vec<(BodyPart, bool)> = me.wounds.iter().map(|w| (w.part, w.bleeding)).collect();
+        assert_eq!(
+            shown,
+            vec![
+                (BodyPart::LeftLeg, true),
+                (BodyPart::RightLeg, false),
+                (BodyPart::LeftArm, false),
+            ]
+        );
+        assert!(me.signs.contains(&OwnSign::Bleeding), "{:?}", me.signs);
     }
 }

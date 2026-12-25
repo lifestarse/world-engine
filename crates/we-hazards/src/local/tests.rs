@@ -140,6 +140,61 @@ fn old_state_reads_snow_melted_false() {
 }
 
 #[test]
+fn old_state_reads_no_bound_of_unseen_snow() {
+    let mut v = serde_json::to_value(HazardState { snow_unseen_mm: Some(3.0), ..new_state() }).unwrap();
+    assert_eq!(v["snow_unseen_mm"], 3.0);
+    v.as_object_mut().unwrap().remove("snow_unseen_mm");
+    let st: HazardState = serde_json::from_value(v).unwrap();
+    assert_eq!(st.snow_unseen_mm, None);
+    // a state that was never stepped is saved as before the field
+    assert!(serde_json::to_value(new_state()).unwrap().get("snow_unseen_mm").is_none());
+}
+
+/// A dry climate: 10 mm a month, so at most 120 mm of older snow.
+fn dry_month() -> MonthClimate {
+    MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 }
+}
+
+#[test]
+fn snow_from_before_the_first_stepped_day_is_bounded_until_a_thaw() {
+    let (site, t, d) = (Site::flat(Biome::Grassland), no_tables(), dice(4));
+    let mut st = new_state();
+    step(&mut st, &site, &t, &day_of(hour(-10.0, 60.0)), &dry_month(), 0, &d);
+    assert_eq!((st.swe_mm, st.snow_unseen_mm), (0.0, Some(UNSEEN_SNOW_MONTHS * 10.0)), "frost melts none of it");
+    let thaw = HazardHour { wind_ms: 5.0, vapor_hpa: 12.0, ..hour(12.0, 85.0) };
+    let mut days = 0;
+    while st.snow_unseen_mm != Some(0.0) {
+        let before = st.snow_unseen_mm.expect("a bound");
+        days += 1;
+        step(&mut st, &site, &t, &day_of(thaw.clone()), &dry_month(), days, &d);
+        assert!(st.snow_unseen_mm.expect("a bound") < before, "day {days}");
+        assert!(days < 10, "{:?}", st.snow_unseen_mm);
+    }
+    assert!(days > 1, "one mild day does not take 120 mm");
+}
+
+/// The trace of snow the weather engine leaves in every rain is rain; real snow and sleet keep their split.
+#[test]
+fn the_trace_of_snow_in_a_rain_is_rain() {
+    let split = |rain_mm: f64, snow_mm: f64| {
+        let w = HazardHour { rain_mm, snow_mm, precip_mm: rain_mm + snow_mm, ..hour(4.0, 95.0) }.to_environ();
+        (w.rain_mm, w.snow_mm)
+    };
+    let (rain, snow) = split(0.4986, 0.0014);
+    assert!((rain - 0.5).abs() < 1e-12 && snow == 0.0, "{rain}, {snow}");
+    assert_eq!(split(1.5, 0.5), (1.5, 0.5));
+    assert_eq!(split(0.0, 2.0), (0.0, 2.0));
+    assert_eq!(split(0.0, 0.0), (0.0, 0.0));
+
+    let wet = HazardHour { rain_mm: 0.4986, snow_mm: 0.0014, precip_mm: 0.5, vapor_hpa: 7.7, wind_ms: 1.0, cloud: 0.8, sun_elevation_deg: -20.0, ..hour(4.0, 95.0) };
+    let mut st = new_state();
+    step(&mut st, &Site::flat(Biome::Grassland), &no_tables(), &vec![wet; 24], &dry_month(), 0, &dice(4));
+    assert_eq!((st.swe_mm, st.hn), (0.0, [0.0; 3]));
+    let water: f64 = st.rain72.iter().sum();
+    assert!((water - 12.0).abs() < 1e-9, "no water is lost: {water} mm");
+}
+
+#[test]
 fn forced_eruption_wetness() {
     let site = Site::flat(Biome::Grassland);
     let t = HazardTables { volcanoes: vec![VolcanoRow { vei: 4.5, dist_km: 40.0, vent: 0, rate: 1e6 }], ..no_tables() };
@@ -420,6 +475,39 @@ fn ledger_catch_up_gap_and_prune() {
     assert!(fx.iter().any(|e| matches!(e, WorldEffect::Gap { from: 1, to: 634 })));
     assert_eq!(l.state.day, Some(1000));
     assert!(l.events.iter().all(|e| e.day >= 970));
+}
+
+/// Snow of a day nobody stepped is unseen snow again.
+#[test]
+fn a_missed_day_takes_the_bound_of_unseen_snow_away() {
+    /// Dry frost, with no rows on one day.
+    struct Skips(WorldDay);
+    impl WeatherSource for Skips {
+        fn hours(&self, day: WorldDay) -> Vec<HazardHour> {
+            if day == self.0 {
+                return Vec::new();
+            }
+            day_of(hour(-10.0, 60.0))
+        }
+        fn month(&self, _day: WorldDay) -> MonthClimate {
+            dry_month()
+        }
+    }
+    let site = Site::flat(Biome::Grassland);
+    let t = no_tables();
+    let (places, people, hearths) = town();
+    let d = dice(3);
+    let params = HazardParams::default();
+    // (day without rows, day stepped to, what is left of a bound of 0)
+    for (missing, to, want) in [(-1, 2, Some(0.0)), (1, 2, Some(120.0)), (2, 2, None), (-1, 1000, Some(120.0))] {
+        let w = Skips(missing);
+        let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &hearths, dice: &d, params: &params };
+        let mut l = HazardLedger::new();
+        daily(&mut l, &ctx, 0);
+        l.state.snow_unseen_mm = Some(0.0);
+        daily(&mut l, &ctx, to);
+        assert_eq!((l.state.day, l.state.snow_unseen_mm), (Some(to), want), "no rows on day {missing}, up to day {to}");
+    }
 }
 
 #[test]

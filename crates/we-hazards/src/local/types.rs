@@ -40,10 +40,15 @@ impl HazardHour {
     pub fn calm(temp_c: f64, rh_pct: f64) -> HazardHour {
         HazardHour { temp_c, rh_pct, vapor_hpa: 8.0, pressure_hpa: 1013.25, ..HazardHour::default() }
     }
-    /// The environment crate's row (snow melt step).
+    /// The environment crate's row (snow melt step). The weather engine's split of rain and snow is a
+    /// logistic that never reaches 0, so every rain holds a trace of snow: at the rain end of the split
+    /// (`SNOW_KIND_SHARE`) it counts as rain and never lies (DECISIONS.md 29).
     pub fn to_environ(&self) -> we_environ::weather::WeatherHour {
         let fin = |x: f64| if x.is_finite() { x } else { 0.0 };
         let pos = |x: f64| if x.is_finite() && x > 0.0 { x } else { 0.0 };
+        let (rain, snow) = (pos(self.rain_mm), pos(self.snow_mm));
+        let trace = snow <= (1.0 - we_sky::weather::extras::SNOW_KIND_SHARE) * (rain + snow);
+        let (rain_mm, snow_mm) = if trace { (rain + snow, 0.0) } else { (rain, snow) };
         we_environ::weather::WeatherHour {
             temp_c: fin(self.temp_c),
             vapor_hpa: pos(self.vapor_hpa),
@@ -53,8 +58,8 @@ impl HazardHour {
             gust_ms: pos(self.gust_ms),
             cloud: pos(self.cloud),
             fog: self.fog,
-            rain_mm: pos(self.rain_mm),
-            snow_mm: pos(self.snow_mm),
+            rain_mm,
+            snow_mm,
             sun_elev_deg: fin(self.sun_elevation_deg),
             rh: if self.rh_pct.is_finite() { Some((self.rh_pct / 100.0).clamp(0.0, 1.0)) } else { None },
             feels_like_c: None,
@@ -147,6 +152,11 @@ pub struct HazardState {
     pub swe_mm: f64,
     /// Backward compatible: absent reads as false (s10 8.15).
     pub snow_melted: bool,
+    /// [NEW] The most snow from before the first stepped day that may still lie under `swe_mm`, mm water
+    /// equivalent (`day::step_snow`). 0 = `swe_mm` is all the snow there is. None = no bound: never
+    /// stepped, or a day or an hour was missed since. Backward compatible: absent reads as None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snow_unseen_mm: Option<f64>,
     /// New snow depth cm, last 3 days (oldest first).
     pub hn: [f64; 3],
     /// Water input mm, last 3 days (oldest first).
@@ -171,6 +181,7 @@ impl Default for HazardState {
             fuel: Fuel::ALL.iter().map(|f| (*f, M_INIT)).collect(),
             swe_mm: 0.0,
             snow_melted: false,
+            snow_unseen_mm: None,
             hn: [0.0; 3],
             in3: [0.0; 3],
             rain72: VecDeque::new(),

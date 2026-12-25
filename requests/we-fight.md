@@ -121,3 +121,12 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
     (layer 2, while we-mind is layer 3). So the rule cannot move into KernelPorts::morale. In the intended design
     (ARCHITECTURE.md:214), FightPorts::morale is the hook and we-links implements it. A contract-level
     `MoraleMods`, or passing the fight's events with a stream (item 6), would be a we-contracts change.
+
+## r1-body-wiring status (2026-12-25)
+
+- FIXED, not yet built: a tourniquet ties the one limb that bleeds most (`kernel::tourniquet_target`, s06 3.13) and leaves
+  the other wounds as they are; without an untied bleeding limb it is refused with `aid.no_limb`. Its `Effect::Aid` rows
+  name only the bleeding wounds of that limb, and the default controller picks it only where a limb bleeds (tests
+  `kernel::tests::a_tourniquet_ties_only_the_limb_that_bleeds_most`, `kernel::tests::a_tourniquet_needs_a_limb_that_bleeds`,
+  `tests::a_tourniquet_reports_only_the_wounds_of_the_tied_limb`, `tests::a_helper_ties_only_a_limb_that_bleeds`).
+- OPEN: a failed tourniquet still ties the limb in the world body, see requests/we-body.md (`Body::aid`).

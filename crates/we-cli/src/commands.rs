@@ -787,20 +787,23 @@ mod tests {
         let dir = new_save("format");
         let (exit, v) = verify(&dir, false);
         assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
-        recommit(&dir, |snap| snap["format"] = json!(SNAPSHOT_FORMAT - 1));
-        for replay in [false, true] {
-            let (exit, v) = verify(&dir, replay);
-            assert_eq!(exit, EXIT_VERSION, "{v}");
-            assert_eq!(v["ok"], false, "{v}");
-            assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
-            assert_eq!(
-                v["versions"]["snapshot_format"],
-                json!({"save": SNAPSHOT_FORMAT - 1, "engine": SNAPSHOT_FORMAT, "match": false}),
-                "{v}"
-            );
-            // The other fields of that format are not read, so nothing is said about them.
-            let names = &v["versions"]["names_generator"];
-            assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            recommit(&dir, |snap| snap["format"] = json!(format));
+            for replay in [false, true] {
+                let (exit, v) = verify(&dir, replay);
+                assert_eq!(exit, EXIT_VERSION, "{v}");
+                assert_eq!(v["ok"], false, "{v}");
+                assert_eq!(v["record"]["ok"], true, "the save is intact: {v}");
+                assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+                assert_eq!(
+                    v["versions"]["snapshot_format"],
+                    json!({"save": format, "engine": SNAPSHOT_FORMAT, "match": false}),
+                    "{v}"
+                );
+                // The other fields of that format are not read, so nothing is said about them.
+                let names = &v["versions"]["names_generator"];
+                assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

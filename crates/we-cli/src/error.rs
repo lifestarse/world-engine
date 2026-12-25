@@ -184,17 +184,6 @@ pub fn scene_code(e: &SceneError) -> &'static str {
     }
 }
 
-/// Protocol error code of a failed rollback. Every variant is named, so a new one needs its own decision.
-pub fn rollback_code(e: &RollbackError) -> &'static str {
-    match e {
-        RollbackError::NotKept(_) => "not_kept",
-        RollbackError::Commit(_) => "commit_failed",
-        RollbackError::VersionMismatch { .. } => "version_mismatch",
-        RollbackError::NamesGenerator { .. } => "names_generator",
-        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
-    }
-}
-
 /// Stable code of an engine failure (also the protocol error code).
 pub fn engine_code(e: &EngineError) -> &'static str {
     match e {
@@ -347,9 +336,10 @@ mod tests {
         assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
     }
 
-    /// The serve protocol tells a save point of another build from a damaged one too.
+    /// Every refusal of a rollback has a code of its own (`we rollback` and the serve protocol print
+    /// the same one), so a save point of another build is told from a damaged one.
     #[test]
-    fn rollback_protocol_codes_name_a_save_point_of_another_build() {
+    fn rollback_codes_name_a_save_point_of_another_build() {
         let zero = we_core::canon::Hash128::ZERO;
         let codes = [
             (RollbackError::NotKept(we_core::id::EventSeq(3)), "not_kept"),
@@ -359,11 +349,11 @@ mod tests {
                 "version_mismatch",
             ),
             (RollbackError::NamesGenerator { save: zero, engine: zero }, "names_generator"),
-            (RollbackError::Store(StoreError::Locked), "rollback"),
-            (RollbackError::Snapshot("x".into()), "rollback"),
+            (RollbackError::Store(StoreError::Locked), "locked"),
+            (RollbackError::Snapshot("x".into()), "snapshot"),
         ];
         for (e, code) in codes {
-            assert_eq!(rollback_code(&e), code, "{e}");
+            assert_eq!(CliError::from(e).code, code);
         }
     }
 

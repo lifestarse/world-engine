@@ -32,9 +32,15 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
 /// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
-// 4 is taken by `names_generator` (r1-names). A branch that changes the saved
-// layout takes the next free number when it merges, even if it also says 4.
-pub const SNAPSHOT_FORMAT: u32 = 4; // names_generator
+/// 5: `EnvPoint.humidity` of an open scene (`Scene.env`, `Scene.outside`) is a share 0..1; format 4
+/// and older stored percent, and the scene would read 60 % as the share 60.0 until the next world
+/// minute, so such a save is refused.
+///
+/// A save of another format is intact, only not readable by this build: opening it is a
+/// `LoadError::VersionMismatch` (ARCHITECTURE.md 10.2), never a damaged snapshot.
+// 4 is taken by `names_generator` (r1-names), 5 by the humidity share (r1-body-wiring). A branch
+// that changes the saved layout takes the next free number when it merges, even if it also says 5.
+pub const SNAPSHOT_FORMAT: u32 = 5; // humidity share
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1092,6 +1098,7 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{LoadError, RollbackError};
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1239,5 +1246,62 @@ mod tests {
         assert_eq!(e.head(), head, "a refused rollback writes no row");
         let after = e.record().load_snapshot().expect("current snapshot").expect("written");
         assert!(after == current, "a refused rollback keeps the current snapshot");
+    }
+
+    /// Commits `old` as the current, kept snapshot of the world; returns its save point.
+    fn commit_snapshot(e: &mut Engine<MemStore>, old: &serde_json::Value) -> EventSeq {
+        let bytes = canon::to_canon_bytes(old).expect("canonical");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the store takes any bytes")
+            .seq
+    }
+
+    /// The world refuses the snapshot `old` of format `format` as a version mismatch that names both
+    /// formats, as a save point to return to and as a save to open.
+    fn assert_format_refused(mut e: Engine<MemStore>, old: &serde_json::Value, format: u32) {
+        let formats = (
+            format!("snapshot format {format}"),
+            format!("snapshot format {SNAPSHOT_FORMAT}"),
+        );
+        let kept = commit_snapshot(&mut e, old);
+        match e.rollback(kept) {
+            Err(RollbackError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+            other => panic!("rollback to a format-{format} save point: {other:?}"),
+        }
+        match Engine::open(e.into_store(), None) {
+            Err(LoadError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+            Err(other) => panic!("refused for another reason: {other:?}"),
+            Ok(_) => panic!("a format-{format} save was opened"),
+        }
+    }
+
+    /// A save of format 4 or older holds the humidity of its open scenes in percent. The field
+    /// still decodes, so only the format number keeps it from being read as a share.
+    #[test]
+    fn a_save_with_humidity_in_percent_is_refused() {
+        let e = bare(8, 4);
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        old["format"] = 4.into();
+        assert_format_refused(e, &old, 4);
+    }
+
+    /// The state layout of an older format may not decode as this build's `Snapshot`. That is
+    /// still a version mismatch, not a damaged snapshot, on rollback as on open.
+    #[test]
+    fn an_older_snapshot_layout_is_a_version_mismatch() {
+        let e = bare(9, 4);
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        assert_eq!(Snapshot::decode(&bytes).err(), None, "this build's format decodes");
+        let mut old: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        old["format"] = 3.into();
+        old.as_object_mut()
+            .expect("a snapshot is an object")
+            .remove("next_controller")
+            .expect("a required field of this format");
+        assert_format_refused(e, &old, 3);
+        let no_format = Snapshot::decode(b"{}").err();
+        assert!(matches!(no_format, Some(SnapshotError::Decode(_))), "{no_format:?}");
     }
 }

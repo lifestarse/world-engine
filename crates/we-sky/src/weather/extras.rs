@@ -13,6 +13,9 @@ use we_core::rng::{Domain, F64Bits};
 /// RNG domain of forecast errors.
 pub const FORECAST_DOMAIN: Domain = Domain("sky.weather.forecast");
 
+/// Snow share of an hour's precipitation from which the hour is snow (`precip_kind`).
+pub const SNOW_KIND_SHARE: f64 = 0.9;
+
 /// Precipitation type from amount (mm/h), snow fraction, air and wet-bulb temperatures (C).
 /// Freezing rain: mostly liquid with Tc <= 0; hail: thunder, Tw in [-5, 15], rate > 5 mm/h.
 pub fn precip_kind(pr: f64, snow_fraction: f64, tc: f64, tw: f64, thunder: bool, conv_share: f64) -> PrecipKind {
@@ -22,7 +25,7 @@ pub fn precip_kind(pr: f64, snow_fraction: f64, tc: f64, tw: f64, thunder: bool,
     if thunder && (-5.0..=15.0).contains(&tw) && pr > 5.0 {
         return PrecipKind::Hail;
     }
-    if snow_fraction >= 0.9 {
+    if snow_fraction >= SNOW_KIND_SHARE {
         return PrecipKind::Snow;
     }
     if snow_fraction < 0.5 && tc <= 0.0 {

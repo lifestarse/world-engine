@@ -167,7 +167,10 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     };
     // Only a consumed item disappears (s10 5.10, FightItem.consumed).
     let consumed: Vec<Op> = if st.items.get(&item).is_some_and(|x| !x.consumed) { vec![] } else { vec![Op::ItemGone(item)] };
-    let effects: Vec<Effect> = sp.wounds.iter().filter(|w| w.bleed_ml_min > 0.0).map(|w| Effect::Aid { who: patient, wound: w.id, kind, ok: r.done }).collect();
+    // A tourniquet goes on one limb (`kernel::tourniquet_target`): the effects name the bleeding wounds there.
+    let limb = crate::kernel::tourniquet_target(sp).and_then(|w| w.part);
+    let aimed = |w: &we_contracts::body::Wound| kind != AidKind::Tourniquet || (limb.is_some() && w.part == limb);
+    let effects: Vec<Effect> = sp.wounds.iter().filter(|w| w.bleed_ml_min > 0.0 && aimed(w)).map(|w| Effect::Aid { who: patient, wound: w.id, kind, ok: r.done }).collect();
     if r.done {
         (vec![Ev::new(Code::Aided, m).actor(helper).target(pt).data(json!({"kind": kind.key(), "item": item.0})).op(Op::Sheet(patient, r.sheet)).ops(consumed)], effects)
     } else {

@@ -833,12 +833,14 @@ melted |= melt > 0; all gone → melted false. Potential (mm w.e., ≥ 0) = radi
 Convection mm/day = K_c·(9/5)·(p/1013.25)·(T_a − 0)·v; condensation = K_e·(e_a − 6.11)·v; with K = EM coefficient
 (0.00629 conv, 0.054 cond, inch/day per mph) × ((2/0.3048)(10/0.3048))^(−1/6) × 25.4 / 0.44704 → ≈ 0.263 and 1.25 [calc].
 Snow on ground = replay of the full hourly history from bare ground (Python) → **Rust: incremental state per cell**.
+[Rust, DECISIONS.md 29: at a snow share of 0.1 or less the snow of an hour counts as rain and does not lie. DECISIONS.md 28:
+snow from before the first stepped day is unknown, bounded by `HazardState::snow_unseen_mm`, not 0.]
 
 **Ground footing** ground_at(cell, history, water, height, air, indoors, flux):
 cramped → Cramped; water deeper than ankle → Poor (+reason water_<level>), surface ShallowWater; outdoors: snow > 0 and
 surface dry → Snow/Poor; wet = rain in last MOIST_H hours > 0; wet and air < 0 °C and no water → Ice/Ice; else wet, dry
 surface and ground ∈ {earth, clay, field, path} → Mud/Poor if rain ≥ mud threshold (config; Python unset → reason
-mud_unknown). Slope: slips if required friction (locomotion.required_friction(tan θ, walk); μ_req 0.17–0.20, Redfern 2001)
+mud_unknown). [Rust, DECISIONS.md 29: in an hour with a snow share of 0.9 or more the rain wets nothing.] Slope: slips if required friction (locomotion.required_friction(tan θ, walk); μ_req 0.17–0.20, Redfern 2001)
 > available COF of the surface → Poor. Worst footing by penalty (Good 0 > Poor −10 > Cramped −15 > Ice −25).
 
 

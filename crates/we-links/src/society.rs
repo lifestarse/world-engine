@@ -492,7 +492,7 @@ impl Link for SocietyLink {
         for (a, m) in moves {
             // the space and fight links keep a holder in place; the diag records the refused flight
             if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
-                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
+                s.gap(LinkId::Society, "hold.no_flee", a);
             }
             if m.verb.as_deref() == Some("surrender") {
                 out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));

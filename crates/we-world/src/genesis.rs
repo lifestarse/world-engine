@@ -575,6 +575,7 @@ pub fn oracles(
             }
         }
         None => {
+            or.bare_lux = cfg.bare_lux;
             if let Some(w) = cfg.bare_weather {
                 or.weather = Some(Arc::new(ConstWeather(w)));
             }
@@ -1230,6 +1231,23 @@ pub fn populate(
 mod tests {
     use super::*;
     use we_core::time::Span;
+
+    /// The constant light of a bare world reaches every reader of the oracles, so a road in the dark
+    /// is walked slower; a floor is not.
+    #[test]
+    fn the_light_of_a_bare_world_is_the_light_of_its_roads() {
+        let pace = |lux: f64| {
+            let e = crate::scene::fixture::bare(43, 4, |c| c.bare_lux = Some(lux));
+            let now = e.st.now;
+            let site = e.info().home_site;
+            assert_eq!(we_sim::sky::lux_at(&e.st, &e.or, site, now), Some(lux));
+            let who = e.info().head.expect("a head");
+            we_sim::oracles::WalkPace::of(&e.st, &e.or, who, now).expect("a body")
+        };
+        let (day, dark) = (pace(10_000.0), pace(0.1));
+        assert!(dark.outdoors_ms > 0.0 && dark.outdoors_ms < day.outdoors_ms, "{dark:?} vs {day:?}");
+        assert_eq!(dark.indoors_ms, day.indoors_ms);
+    }
 
     #[test]
     fn tech_epochs_follow_the_timeline_steps() {

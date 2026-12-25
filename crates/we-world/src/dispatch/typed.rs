@@ -147,7 +147,7 @@ impl<S: EventStore> Engine<S> {
             };
             return Ok((air, (rh * 100.0).clamp(0.0, 100.0)));
         }
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
         Ok((w.air_c, (w.rh * 100.0).clamp(0.0, 100.0)))
     }
 
@@ -249,6 +249,13 @@ impl<S: EventStore> Engine<S> {
         if c.need.surface && !ff.things.iter().any(|t| t.at.reach() && t.caps().iter().any(|k| k == "surface")) {
             return Err(format!("food.{cls}: work surfaces of a place are not modelled"));
         }
+        // Dry means no precipitation at all: `place.rain` is the rain part alone, and snow falls from
+        // a clouded sky too. Outdoors the weather is known here (`act_air` needs it).
+        let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
+        let dry = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now).is_some_and(|w| {
+            let (rain, snow) = we_sim::sky::rain_and_snow(&w);
+            rain + snow <= 0.0
+        });
         let water = self.place_is_water(person, here);
         // Drinking from the place itself reads whether its water is clean and fresh; the world
         // knows neither.
@@ -263,7 +270,7 @@ impl<S: EventStore> Engine<S> {
             water,
             air_c,
             rh_pct,
-            sun: !indoors && !facts.act.place.rain && lux >= SUN_LUX,
+            sun: !indoors && dry && lux >= SUN_LUX,
             lux,
             heat,
             ..food::FoodPlace::default()

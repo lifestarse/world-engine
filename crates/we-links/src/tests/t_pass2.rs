@@ -207,7 +207,8 @@ fn chase_speed_follows_the_water() {
     assert_eq!(crate::space::chase_speed(&s, a), Some(0.0), "no swim speed: stuck");
     // the fight's water follows the zones too
     let ports = crate::fight::ScenePorts::of(&s);
-    assert!(ports.kernel.water.iter().any(|z| (z.depth_m - 1.6).abs() < 1e-9));
+    assert_eq!(ports.water.at(Xy::new(10.0, 5.0)).map(|w| w.depth_m), Some(1.6));
+    assert_eq!(ports.water.at(Xy::new(2.0, 5.0)), None, "the bank is dry");
 }
 
 #[test]

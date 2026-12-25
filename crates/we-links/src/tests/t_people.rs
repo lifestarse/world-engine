@@ -601,6 +601,27 @@ fn a_head_under_water_is_heard_across_the_surface_loss() {
     assert!(lying_under.is_none_or(|h| Some(h) < standing), "{lying_under:?} vs {standing:?}");
 }
 
+/// Hearing and the fight ask one water: the zones and the env water over the whole arena, the deepest wins.
+#[test]
+fn the_deepest_water_wins_for_hearing_and_the_fight_alike() {
+    use we_contracts::arena::{Rect, Zone};
+    use we_core::geo::Xy;
+    let pool = |id: u64, x0: f64, depth_m: f64| Zone { id: we_contracts::keys::ZoneId(id), kind: we_contracts::scales::ZoneKind::Ford, rect: Some(Rect { x0, y0: 0.0, x1: 12.0, y1: 20.0 }), polygon: vec![], crossing_m: 4.0, depth_m, beyond: None };
+    let (deep, shallow, bank) = (Xy::new(11.0, 5.0), Xy::new(9.0, 5.0), Xy::new(2.0, 5.0));
+    for (env_m, want) in [(None, [1.5, 0.4, 0.0]), (Some(0.9), [1.5, 0.9, 0.9]), (Some(2.0), [2.0, 2.0, 2.0])] {
+        let mut s = scene("one_water");
+        s.space.water = vec![pool(1, 8.0, 0.4), pool(2, 10.0, 1.5)];
+        if let Some(m) = env_m {
+            waist_water(&mut s, m);
+        }
+        let ports = crate::fight::ScenePorts::of(&s);
+        for (p, m) in [deep, shallow, bank].into_iter().zip(want) {
+            assert_eq!(attend::water_depth_at(&s, p), m, "hearing at {p:?}, env water {env_m:?}");
+            assert_eq!(ports.water.at(p).map_or(0.0, |w| w.depth_m), m, "the fight at {p:?}, env water {env_m:?}");
+        }
+    }
+}
+
 #[test]
 fn head_medium_follows_the_fight_kernel_head_under_rule() {
     use we_contracts::fight::{FightPorts, FightWater};

@@ -483,7 +483,7 @@ equals the continuous-safe level), `d* ≥ r_fire + r_body`; move toward that po
   room → `fire_spread.extinguish(b, room, cooling_w, cover_m2)` (criterion inside fire_spread); cells → first cell with
   `area ≤ cover` or `cooling ≥ cell_power` goes out. Water consumed only for room/cells success.
 * **Flee fire** (offer if danger: building burning or own FED>0, or any burning cell): run speed × step_s toward door (indoors with
-  door) else away from nearest lit fire; done iff moved.
+  door) else away from nearest lit fire; done iff moved. [Rust, DECISIONS.md 26: not offered to who cannot run.]
 
 **Ports:** `fire.heat` — query ("is there a lit fire in reach?" → `{lit, kind}`), or heat-in-pot:
 `need = m·c·(T_goal − T0)` (boil: goal = world boil point at sea level, water count = round(pot cap kg) water units held;
@@ -596,7 +596,8 @@ danger 5.0 p/m², crush 6.0 p/m².
 * **install:** set scene-service walking speed port: human on land with age → `locomotion.speed_ms({age}, walk)` (m/s).
 * **scene_start:** reset state; if arena and fight: real sides (exclude `solo.*`) → `scene_formation.build_all(arena, side_of,
   heights, weapons)` → place → push positions into fight → `fight.formations`.
-* **before_inputs:** for each formation, out-of-rank = off arena, posture DOWN, fled last moment, or forced fight move = flee;
+* **before_inputs:** for each formation, out-of-rank = off arena, posture DOWN, fled last moment, or forced fight move = flee
+  [Rust, DECISIONS.md 26: also a filler who can no longer walk to his slot; who cannot walk is not picked as a filler];
   `maintain(...)` (holes filled from behind), events → pending; then `threats(arena, forms, sides, reaches, weapons, heights)` →
   morale events per actor; add `neighbors_fleeing{count, of}` from last moment's flight.
 * **resolve** (step_s required): classify moves — fight key flee → fight_fleeing & fleeing; verb flight → fleeing; leave verbs or
@@ -609,19 +610,22 @@ danger 5.0 p/m², crush 6.0 p/m².
      speed_fn, target=goal)`; speed in water zones = `crossing_m / crossing_time_s` (ford; deeper than shoulders → swim).
      Caught / exited or `escaped(sees, hears)` → GotAway. *sees*: in view ∧ line clear ∧ `level_index(forest_level(sight_level(d,
      h, lux, moving), d, place.sight_path_m)) ≥ silhouette`; *hears*: `d ≤ max_range(db_run, background(bg_sources, loss via
-     barriers), need noise, hearing_loss)`; deaf (∞) → false.
+     barriers), need noise, hearing_loss)`; deaf (∞) → false. [Rust, DECISIONS.md 26: a quarry who cannot run does not get away over the edge;
+     an unknown run speed is the gap `space.no_run_speed`.]
   4. **door throughput** (two-phase): `exit_held(leaving)` may be called by the host *before* departures; plan:
      `avail = exit_carry + flow_rate(ρ_arena, door_width)·step_s`; if `ahead + n ≤ avail` none held; else sort leaving by distance
      to door (then id) and hold those after index `floor(avail) − ahead`. Single leaver never held. `carry = max(avail − passed, 0)`
      only while someone is held, else 0. In resolve the plan is committed once per moment; late leavers (fight flight) use the
-     remaining capacity. Held → DoorJam events and `held_at_exit`.
+     remaining capacity. Held → DoorJam events and `held_at_exit`. [Rust, DECISIONS.md 26: a fight fleer who cannot run is no
+     late leaver.]
   5. **flight contagion:** for each observer seeing fleeing own-side actors: `{count = own runners seen, of = max(visible own, count)}`
      → next moment morale `neighbors_fleeing`.
   6. **zones:** inside density ≥ 5.0 p/m² → ZonePacked; contested (capable members of ≥2 sides) → ZoneContested once;
      else `taken_by` side ≠ last → ZoneTaken, `objective_done = side` (scene end rule).
   Changed positions → replace arena and push to fight.
 * **scene_end:** scene_xy (+ a prose "author block" — DROP).
-* **Chase verb:** offered only in fight scenes or scene kind chase; targets = actors on arena the actor can name.
+* **Chase verb:** offered only in fight scenes or scene kind chase; targets = actors on arena the actor can name. [Rust,
+  DECISIONS.md 26: not offered at a chase speed of 0 or an unknown one.]
 
 ### 3.8 Perception glue (link_perception)
 

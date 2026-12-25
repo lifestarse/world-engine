@@ -678,6 +678,14 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
     assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
+    // The speeds need the ground, the light and the posture of the scene: unknown until the host reads
+    // them there, with or without a body, and never the constants of the bare actor.
+    let sheet = crate::scene::SceneActor::person(a.id, pos);
+    assert!(sheet.walk_ms.is_some() && sheet.run_ms.is_some() && sheet.swim_ms.is_some());
+    assert_eq!((a.walk_ms, a.run_ms, a.swim_ms), (None, None, None));
+    st.people.get_mut(who).unwrap().body = None;
+    let bare = crate::population::actor_of(&st, &or, who, pos, st.now).unwrap();
+    assert_eq!((bare.walk_ms, bare.run_ms, bare.swim_ms), (None, None, None));
     assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
 }
 

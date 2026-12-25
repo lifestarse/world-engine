@@ -195,16 +195,9 @@ fn clear_memo(s: &mut ActorSheet, k: &str) {
     }
 }
 
-/// \[NEW\] A disc of water in the arena (KernelPorts.water; the contract's FightEnv carries no water map).
-#[derive(Clone, Debug, PartialEq)]
-pub struct WaterZone {
-    pub center: Xy,
-    pub r_m: f64,
-    pub depth_m: f64,
-    pub flow_m_s: Xy,
-}
-
-/// Ports on the we-checks kernel.
+/// Ports on the we-checks kernel. They know no terrain, so alone they fight on dry land: whoever has a map
+/// of the arena wraps them and answers `water_at` and `swim_speed_m_s` itself (a scene:
+/// `we_links::fight::ScenePorts`).
 #[derive(Clone, Debug)]
 pub struct KernelPorts {
     pub judge: Judge,
@@ -212,18 +205,11 @@ pub struct KernelPorts {
     /// Stream for the port draws that get no stream of their own (morale).
     pub stream: Stream,
     pub round_s: f64,
-    /// \[NEW\] Water discs; the deepest disc holding a point is the water there. Empty = all land.
-    pub water: Vec<WaterZone>,
 }
 
 impl KernelPorts {
     pub fn new(stream: Stream) -> KernelPorts {
-        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S, water: Vec::new() }
-    }
-    #[must_use]
-    pub fn with_water(mut self, z: WaterZone) -> KernelPorts {
-        self.water.push(z);
-        self
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), stream, round_s: ROUND_S }
     }
     /// Missile weapons of the catalogue as FightCtx.ranged rows (record reach_m is their max range).
     pub fn ranged_specs(&self) -> std::collections::BTreeMap<WeaponKey, crate::ctx::RangedSpec> {
@@ -298,9 +284,25 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
             bleed_ml_min: w.bleed_ml_min,
             age_s: w.age_s,
         });
+        // A tied limb carries nothing and loses no blood; a healed wound no longer hinders.
+        let healed = if w.healed.is_finite() { w.healed.clamp(0.0, 1.0) } else { 0.0 };
+        let care = ca::WoundCare { healed, tourniquet: w.tourniquet_s.is_some() };
+        if care != ca::WoundCare::default() {
+            a.wound_care.insert(w.id, care);
+        }
     }
     a.blood_lost_l = s.blood_lost_l.max(0.0);
     Ok(a)
+}
+
+/// The wound a tourniquet goes on: the limb wound that bleeds most and is not tied yet, the lowest id on
+/// a tie (the rule of `we_body::Body::aid_target`). None when no untied limb bleeds.
+pub fn tourniquet_target(s: &ActorSheet) -> Option<&Wound> {
+    s.wounds
+        .iter()
+        .filter(|w| w.part.is_some_and(|p| LIMBS.contains(&p)) && w.tourniquet_s.is_none())
+        .filter(|w| w.bleed_ml_min.is_finite() && w.bleed_ml_min > 0.0)
+        .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
 }
 
 fn wound_of(w: &ca::Wound) -> Wound {
@@ -500,28 +502,37 @@ impl FightPorts for KernelPorts {
         Known::Value(StrikeResult { hit: rec.hit(), part: rec.part(), wound, sheet, attack, defense: defense_r, striker_wound, striker_sheet })
     }
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-        // \[NEW\] surgery check, Average; success stops (tourniquet) or cuts to 30 % (bandage) the bleeding. // [unverified]
+        // \[NEW\] surgery check, Average; success stops the bleeding of one limb (tourniquet) or cuts all
+        // bleeding to 30 % (bandage). // [unverified]
         let h = tryk!(actor_of(helper));
+        let failed = |why: &str| Known::Value(AidResult { done: false, sheet: patient.clone(), reason: cause_key(why) });
+        let target = tourniquet_target(patient);
+        if kind == AidKind::Tourniquet && target.is_none() {
+            return failed("aid.no_limb");
+        }
         let (s, k) = src(rng);
         let r = tryk!(self.judge.check(&h, SkillId::SURGERY, &s, &k, &CheckCtx::default()));
-        let ok = we_checks::resolve::Rolled::success(&r);
+        if !we_checks::resolve::Rolled::success(&r) {
+            return failed("aid.failed");
+        }
         let mut sheet = patient.clone();
-        if ok {
-            for w in &mut sheet.wounds {
-                w.bleed_ml_min = match kind {
-                    AidKind::Tourniquet => 0.0,
-                    AidKind::Bandage | AidKind::Press => w.bleed_ml_min * 0.3,
-                    AidKind::LegsUp => w.bleed_ml_min,
-                };
-                if kind != AidKind::LegsUp {
+        for w in &mut sheet.wounds {
+            match kind {
+                // s06 3.13: every wound on the tied limb and no other; a timer already running keeps going.
+                AidKind::Tourniquet => {
+                    if target.is_some_and(|t| t.part == w.part) {
+                        w.bleed_ml_min = 0.0;
+                        w.tourniquet_s = w.tourniquet_s.or(Some(0.0));
+                    }
+                }
+                AidKind::Bandage | AidKind::Press => {
+                    w.bleed_ml_min *= 0.3;
                     w.treated = Treatment::Dressing;
                 }
-                if kind == AidKind::Tourniquet && matches!(w.part, Some(p) if LIMBS.contains(&p)) {
-                    w.tourniquet_s = Some(0.0);
-                }
+                AidKind::LegsUp => {}
             }
         }
-        Known::Value(AidResult { done: ok, sheet, reason: (!ok).then(|| we_contracts::actions::CodeKey::new("aid.failed").expect("valid")) })
+        Known::Value(AidResult { done: true, sheet, reason: None })
     }
     fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
@@ -736,16 +747,13 @@ impl FightPorts for KernelPorts {
         events.sort_by(|x, y| x.at_s.total_cmp(&y.at_s));
         Known::Value(EnvStepResult { sheet: out, events })
     }
-    fn water_at(&self, _env: &FightEnv, pos: Xy) -> Option<FightWater> {
-        self.water
-            .iter()
-            .filter(|z| z.center.dist(pos) <= z.r_m + 1e-9 && z.depth_m > 0.0)
-            .max_by(|x, y| x.depth_m.total_cmp(&y.depth_m))
-            .map(|z| FightWater { depth_m: z.depth_m, flow_m_s: z.flow_m_s })
+    /// All land: the kernel has no map of the arena (see `KernelPorts`).
+    fn water_at(&self, _env: &FightEnv, _pos: Xy) -> Option<FightWater> {
+        None
     }
-    fn swim_speed_m_s(&self, sheet: &ActorSheet, _w: &FightWater) -> Known<f64> {
-        let lvl = f64::from(sheet.skills.get(&SkillId::ATHLETICS).copied().unwrap_or(0));
-        Known::Value(0.4 + lvl / 100.0) // [unverified]
+    /// A gap: the kernel has no swim model. Whoever brings the water brings the swim speed of the body.
+    fn swim_speed_m_s(&self, _sheet: &ActorSheet, _w: &FightWater) -> Known<f64> {
+        Known::Gap(Gap::new("fight.swim_speed"))
     }
     fn head_under(&self, sheet: &ActorSheet, w: &FightWater, posture: Posture) -> Known<bool> {
         let lying = matches!(posture, Posture::LieDown | Posture::LieUp);
@@ -815,5 +823,73 @@ impl FightPorts for KernelPorts {
     }
     fn natural_weapons(&self, info: &CombatantInfo, _sheet: &ActorSheet) -> Vec<WeaponRecord> {
         info.natural_weapons.iter().filter_map(|k| self.catalog.weapon(k.as_str()).ok().map(record_of)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stub::sheet;
+    use we_core::id::{PersonId, WorldSeed};
+
+    fn wound(id: u64, part: BodyPart, kind: WoundKind, severity: u8, bleed_ml_min: f64) -> Wound {
+        Wound { bleed_ml_min, ..Wound::new(WoundId(id), Some(part), kind, severity, Instant::at_minute(0)) }
+    }
+
+    /// The tourniquet of a skilled helper, over the dice of 50 seeds.
+    fn ties(k: &KernelPorts, patient: &ActorSheet) -> Vec<AidResult> {
+        let mut helper = sheet(ActorId::Person(PersonId(1)));
+        helper.skills.insert(SkillId::SURGERY, 100);
+        (0..50).map(|n| k.aid(&helper, patient, AidKind::Tourniquet, Stream::root(WorldSeed(n))).value().expect("a known result")).collect()
+    }
+
+    /// s06 3.13: a tourniquet goes on one limb, the one that bleeds most, and leaves the others free.
+    #[test]
+    fn a_tourniquet_ties_only_the_limb_that_bleeds_most() {
+        let k = KernelPorts::new(Stream::root(WorldSeed(2)));
+        let pace = |s: &ActorSheet| {
+            let mut v = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint].map(|m| k.move_speed_m_s(s, m).value().expect("a known speed")).to_vec();
+            v.push(k.start_turn(s, 6.0).value().expect("a turn").move_m);
+            v
+        };
+        let tied = |s: &ActorSheet| s.wounds.iter().filter(|w| w.tourniquet_s.is_some()).map(|w| w.id.0).collect::<Vec<_>>();
+        let mut patient = sheet(ActorId::Person(PersonId(2)));
+        patient.wounds = vec![
+            wound(1, BodyPart::RightLeg, WoundKind::Blunt, 1, 0.0),
+            wound(2, BodyPart::RightArm, WoundKind::Cut, 2, 8.0),
+            wound(3, BodyPart::LeftArm, WoundKind::Cut, 2, 20.0),
+            wound(4, BodyPart::LeftArm, WoundKind::Cut, 1, 2.0),
+            wound(5, BodyPart::Chest, WoundKind::Cut, 2, 30.0),
+        ];
+        let before = pace(&patient);
+        assert!(before.iter().all(|v| *v > 0.0), "{before:?}");
+
+        let first = ties(&k, &patient).into_iter().find(|r| r.done).expect("a master ties it").sheet;
+        assert_eq!(tied(&first), [3, 4], "the whole left arm and nothing else");
+        assert_eq!(first.wounds.iter().map(|w| w.bleed_ml_min).collect::<Vec<_>>(), [0.0, 8.0, 0.0, 0.0, 30.0]);
+        assert_eq!(pace(&first), before, "a tied arm costs no step");
+        assert!(k.effective_force_n(&first).value().expect("a known force") > 0.0, "the other arm still pulls");
+
+        // a fresh cut on the tied arm: tied too, and the timer of the old ones keeps running
+        let mut again = first.clone();
+        for w in again.wounds.iter_mut().filter(|w| w.tourniquet_s.is_some()) {
+            w.tourniquet_s = Some(40.0);
+        }
+        again.wounds.push(wound(6, BodyPart::LeftArm, WoundKind::Cut, 2, 15.0));
+        let second = ties(&k, &again).into_iter().find(|r| r.done).expect("a master ties it").sheet;
+        assert_eq!(second.wounds.iter().map(|w| w.tourniquet_s).collect::<Vec<_>>(), [None, None, Some(40.0), Some(40.0), None, Some(0.0)]);
+    }
+
+    /// A bruised leg and a bleeding chest give a tourniquet nothing to do, whatever the dice.
+    #[test]
+    fn a_tourniquet_needs_a_limb_that_bleeds() {
+        let k = KernelPorts::new(Stream::root(WorldSeed(2)));
+        let mut patient = sheet(ActorId::Person(PersonId(2)));
+        patient.wounds = vec![wound(1, BodyPart::RightLeg, WoundKind::Blunt, 1, 0.0), wound(2, BodyPart::Chest, WoundKind::Cut, 2, 30.0)];
+        for r in ties(&k, &patient) {
+            assert!(!r.done);
+            assert_eq!(r.reason.as_ref().map(|c| c.as_str()), Some("aid.no_limb"));
+            assert_eq!(r.sheet, patient);
+        }
     }
 }

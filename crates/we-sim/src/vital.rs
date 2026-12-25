@@ -333,17 +333,20 @@ pub const WET_MM_H: f64 = 0.1;
 pub const HEAVY_MM_H: f64 = 2.5;
 
 /// Weather class of a day from its samples \[NEW\]: storm, gale, snow, heavy_rain, rain,
-/// overcast, cloudy or clear (the strongest applicable one, in that order).
-pub fn sky_class(t_mean_c: f64, wind_max: f64, precip_max: f64, cloud_mean: f64) -> &'static str {
+/// overcast, cloudy or clear (the strongest applicable one, in that order). `rain` and `snow` are
+/// the parts of the day's wettest sample (`sky::rain_and_snow`), mm/h water equivalent: it is a day
+/// of snow when at least half of that was snow (the class has no sleet).
+pub fn sky_class(wind_max: f64, rain: f64, snow: f64, cloud_mean: f64) -> &'static str {
+    let precip = rain + snow;
     if wind_max >= STORM_M_S {
         "storm"
     } else if wind_max >= GALE_M_S {
         "gale"
-    } else if precip_max >= WET_MM_H && t_mean_c <= 0.5 {
+    } else if precip >= WET_MM_H && snow >= rain {
         "snow"
-    } else if precip_max >= HEAVY_MM_H {
+    } else if precip >= HEAVY_MM_H {
         "heavy_rain"
-    } else if precip_max >= WET_MM_H {
+    } else if precip >= WET_MM_H {
         "rain"
     } else if cloud_mean >= 0.8 {
         "overcast"
@@ -378,11 +381,11 @@ pub fn weather_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     let n = rows.len() as f64;
     let t_min = rows.iter().map(|w| w.air_c).fold(f64::INFINITY, f64::min);
     let t_max = rows.iter().map(|w| w.air_c).fold(f64::NEG_INFINITY, f64::max);
-    let t_mean = rows.iter().map(|w| w.air_c).sum::<f64>() / n;
     let wind = rows.iter().map(|w| w.wind_m_s).fold(0.0, f64::max);
-    let precip = rows.iter().map(|w| w.precip_mm_h).fold(0.0, f64::max);
+    // The parts of the wettest sample; the earliest of equally wet ones.
+    let (rain, snow) = rows.iter().map(crate::sky::rain_and_snow).fold((0.0, 0.0), |a, b| if b.0 + b.1 > a.0 + a.1 { b } else { a });
     let cloud = rows.iter().map(|w| w.cloud).sum::<f64>() / n;
-    let sky = sky_class(t_mean, wind, precip, cloud).to_string();
+    let sky = sky_class(wind, rain, snow, cloud).to_string();
     let was = s.weather_last.clone();
     if was.as_deref() == Some(sky.as_str()) {
         return Vec::new();
@@ -390,12 +393,15 @@ pub fn weather_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     if let Some(s) = st.sites.get_mut(site) {
         s.weather_last = Some(sky.clone());
     }
-    vec![SimEvent::Weather { site, day, sky, was, air_c: (round1(t_min), round1(t_max)), wind_m_s: round1(wind), precip_mm_h: round1(precip) }]
+    vec![SimEvent::Weather { site, day, sky, was, air_c: (round1(t_min), round1(t_max)), wind_m_s: round1(wind), precip_mm_h: round1(rain + snow) }]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oracles::{WeatherOracle, WeatherSample};
+    use crate::state::SiteState;
+    use we_core::id::{CellId, WorldSeed};
     use crate::tests::{oracles, site_a, world};
     use std::sync::Arc;
     use we_names::{Convention, LanguageId, MarriageRule, NameKey, NameKind, NameService, NamesSettings, ParentName, PartRole, PersonNameRequest, SurnameRule};
@@ -873,14 +879,61 @@ mod tests {
 
     #[test]
     fn sky_classes_follow_the_strongest_sign() {
-        assert_eq!(sky_class(10.0, 30.0, 5.0, 1.0), "storm");
-        assert_eq!(sky_class(10.0, 18.0, 5.0, 1.0), "gale");
-        assert_eq!(sky_class(-3.0, 2.0, 0.4, 1.0), "snow");
-        assert_eq!(sky_class(12.0, 2.0, 3.0, 1.0), "heavy_rain");
-        assert_eq!(sky_class(12.0, 2.0, 0.4, 1.0), "rain");
-        assert_eq!(sky_class(12.0, 2.0, 0.0, 0.9), "overcast");
-        assert_eq!(sky_class(12.0, 2.0, 0.0, 0.5), "cloudy");
-        assert_eq!(sky_class(12.0, 2.0, 0.0, 0.1), "clear");
+        assert_eq!(sky_class(30.0, 5.0, 0.0, 1.0), "storm");
+        assert_eq!(sky_class(18.0, 0.0, 5.0, 1.0), "gale");
+        assert_eq!(sky_class(2.0, 0.0, 0.4, 1.0), "snow");
+        assert_eq!(sky_class(2.0, 0.0, 3.0, 1.0), "snow");
+        assert_eq!(sky_class(2.0, 1.0, 1.0, 1.0), "snow");
+        assert_eq!(sky_class(2.0, 3.0, 0.0, 1.0), "heavy_rain");
+        assert_eq!(sky_class(2.0, 2.0, 1.0, 1.0), "heavy_rain");
+        assert_eq!(sky_class(2.0, 0.4, 0.0, 1.0), "rain");
+        assert_eq!(sky_class(2.0, 0.0, 0.0, 0.9), "overcast");
+        assert_eq!(sky_class(2.0, 0.0, 0.0, 0.5), "cloudy");
+        assert_eq!(sky_class(2.0, 0.0, 0.0, 0.1), "clear");
+    }
+
+    /// The four quarters of the local day that begins at `start`: (air C, precipitation, its snow part).
+    struct Quarters {
+        start: Instant,
+        rows: [(f64, f64, f64); 4],
+    }
+    impl WeatherOracle for Quarters {
+        fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
+            let k = usize::try_from(at.since(self.start).as_minutes_floor() / 360).ok()?;
+            let &(air_c, precip_mm_h, snow_mm_h) = self.rows.get(k)?;
+            Some(WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h })
+        }
+    }
+
+    #[test]
+    fn the_wettest_sample_decides_between_rain_and_snow_not_the_mean_air() {
+        let dry = |air_c: f64| (air_c, 0.0, 0.0);
+        for (rows, want_sky, want_precip) in [
+            // Snow in the frost of a day with a mean of 2 C.
+            ([(-2.0, 1.0, 1.0), dry(2.0), dry(6.0), dry(2.0)], "snow", 1.0),
+            // The same from a sample that gives no split.
+            ([(-2.0, 1.0, 0.0), dry(2.0), dry(6.0), dry(2.0)], "snow", 1.0),
+            // Rain at 3 C on a day with a mean of 0.4 C.
+            ([dry(-1.0), dry(-0.2), (3.0, 1.0, 0.0), dry(-0.2)], "rain", 1.0),
+            // Little snow does not name a day of heavy rain, nor drizzle a day of snow.
+            ([(-2.0, 0.5, 0.5), dry(2.0), (6.0, 3.0, 0.0), dry(2.0)], "heavy_rain", 3.0),
+            ([(-2.0, 2.0, 2.0), dry(2.0), (6.0, 0.5, 0.0), dry(2.0)], "snow", 2.0),
+            // Wet snow above freezing: the larger part decides.
+            ([dry(1.0), (1.0, 2.0, 1.2), dry(1.0), dry(1.0)], "snow", 2.0),
+            ([dry(1.0), (1.0, 2.0, 0.8), dry(1.0), dry(1.0)], "rain", 2.0),
+            ([dry(-2.0), dry(-2.0), dry(-2.0), dry(-2.0)], "cloudy", 0.0),
+        ] {
+            let start = Instant::at_minute(10_000);
+            let at = start.saturating_add(Span::minutes(1440));
+            let site = SiteId { cell: CellId(7), nth: 0 };
+            let mut st = WorldState::new(WorldSeed(1), at);
+            st.add_site(SiteState::new(site, 45.0, 10.0, at));
+            let mut or = WorldOracles::bare();
+            or.weather = Some(Arc::new(Quarters { start, rows }));
+            let ev = weather_day(&mut st, &or, site, LocalDay(6), at);
+            let [SimEvent::Weather { sky, precip_mm_h, .. }] = ev.as_slice() else { panic!("one weather event for {rows:?}: {ev:?}") };
+            assert_eq!((sky.as_str(), *precip_mm_h), (want_sky, want_precip), "{rows:?}");
+        }
     }
 
     #[test]

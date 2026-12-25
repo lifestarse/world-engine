@@ -758,4 +758,30 @@ mod tests {
             other => panic!("expected a refused snapshot, got {other:?}"),
         }
     }
+
+    /// A snapshot of this build's format that does not decode is a damaged save, not a version
+    /// mismatch. (Snapshots of another format: the tests of `engine`, on open and on rollback.)
+    #[test]
+    fn an_undecodable_snapshot_of_this_format_is_damaged() {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 2;
+        let mut e = Engine::genesis(WorldSeed(9), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let bytes = e.snapshot_bytes().expect("a fresh world serializes");
+        let mut snap: serde_json::Value = canon::from_json_bytes(&bytes).expect("snapshot json");
+        assert_eq!(snap["format"], SNAPSHOT_FORMAT);
+        snap.as_object_mut()
+            .expect("a snapshot is an object")
+            .remove("state")
+            .expect("a snapshot has a state");
+        let bytes = canon::to_canon_bytes(&snap).expect("canonical");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the store takes any bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(LoadError::Snapshot(m)) => assert!(m.contains("state"), "{m}"),
+            Err(other) => panic!("expected a damaged snapshot, got {other:?}"),
+            Ok(_) => panic!("a snapshot without a state was opened"),
+        }
+    }
 }

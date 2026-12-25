@@ -344,7 +344,7 @@ fn wspec06_roles_pay_their_road() {
     use we_mind::agency::schedule::Role;
     struct Road(f64);
     impl crate::oracles::RoadOracle for Road {
-        fn road_minutes(&self, _: PersonId, _: SiteId, _: PlaceId, _: PlaceId) -> Option<f64> {
+        fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &crate::oracles::WalkPace) -> Option<f64> {
             Some(self.0)
         }
     }
@@ -356,12 +356,12 @@ fn wspec06_roles_pay_their_road() {
     st.people.get_mut(me).expect("me").ext.home = Some(home);
     st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job").place = Some(work);
     place(&mut st, &or, me, home);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 0, "already home");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 0, "already home");
     place(&mut st, &or, me, work);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work), 0, "already at work");
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep), 18);
-    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink), 0, "drinks where it stands");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Work, st.now), 0, "already at work");
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Sleep, st.now), 18);
+    assert_eq!(crate::agents::role_road_minutes(&st, &or, me, Role::Drink, st.now), 0, "drinks where it stands");
 }
 
 /// spec-mind-perc:F3 + F4: the NPC view has personality, decayed fear and partner closeness.
