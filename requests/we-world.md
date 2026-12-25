@@ -245,6 +245,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `ActsExt.planned_from`), so food spoiled, cooked or cut in between stays so. Tests in dispatch/residue.rs:
   `food_spoiled_while_it_chills_stays_spoiled`, `food_cooked_while_it_chills_stays_cooked`,
   `a_later_food_state_of_an_act_follows_its_first`, `a_food_change_is_rebased_on_the_food_of_now`.
+- DONE: a thing a role names is in reach only where it is (`Engine::item_reach`; DECISIONS 28), at the start of an act and in its
+  re-checks. Tests: `a_thing_is_in_reach_only_at_the_actors_place`, `a_cloak_carried_out_while_dressing_stays_with_the_taker`.
+- OPEN: `fetch` (move_self > grasp) of a thing at another place is now refused with `thing.no_reach`: the judge (s11 3.3) checks
+  every step against the facts at the start, so the grasp does not count the move before it. Before, the thing was always "in reach".
+  Decide whether the judge simulates the move of an earlier step, or whether the actor goes there first (`MenuKind::Go`).
+- OPEN: a named tool (`Need::Tool`) is not checked for reach by the judge, so a knife lying elsewhere still serves when it is named.
 - OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
   others took of the thing meanwhile comes back when it lands.
 - OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check

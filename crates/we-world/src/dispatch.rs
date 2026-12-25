@@ -323,7 +323,7 @@ impl<S: EventStore> Engine<S> {
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
-    /// reach of the act.
+    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`).
     pub(crate) fn dispatch_free_in(
         &mut self,
         c: ControllerId,
@@ -397,7 +397,7 @@ impl<S: EventStore> Engine<S> {
                     unbound.push(crate::scene::kind_code(role));
                     continue;
                 };
-                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, role_reach(actor, &id, scene)) {
+                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene)) {
                     Ok(f) => {
                         act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -568,6 +568,26 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// Whether a thing is in the actor's reach: on him; on another within arm's reach in the scene (one
+    /// who left it is not), or at the same place outside scenes; or lying at the actor's place.
+    fn item_reach(
+        &self,
+        actor: ActorId,
+        it: &we_contracts::items::Item,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> bool {
+        use we_contracts::items::ItemAt;
+        let here = scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place));
+        match &it.at {
+            ItemAt::Person { holder, .. } if *holder == actor => true,
+            ItemAt::Person { holder, .. } => match scene {
+                Some(run) => run.scene.dist(actor, *holder).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
+                None => here.is_some() && self.st.whereabouts.place_of(*holder) == here,
+            },
+            ItemAt::Place { holder, .. } => here == Some(*holder),
+        }
+    }
+
     /// Applies the contract effects of an act done at once to the world state, then settles what
     /// the act made: every made record of the acts store must have become an item
     /// (`Effect::ItemMade` of the same contract); one that did not is a recorded gap, never
@@ -596,7 +616,8 @@ impl<S: EventStore> Engine<S> {
     /// planned when it started, and others may have changed or used up its things since. They are
     /// first resolved against the world as it is now (`we_sim::effects::settle_late`), so one
     /// vanished thing does not lose the time, the skill use and the products of the act. Each
-    /// effect with nothing left to act on is the gap `world.acts.late`.
+    /// effect with nothing left to act on, or on a thing that is not where the act could take it, is
+    /// the gap `world.acts.late`.
     fn apply_late_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
@@ -689,7 +710,7 @@ impl<S: EventStore> Engine<S> {
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, role_reach(actor, id, scene)) {
+                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene)) {
                     Ok(f) => {
                         facts.act.entities.insert(id.clone(), f);
                         facts.item_kinds.insert(id.clone(), it.kind);
@@ -939,7 +960,7 @@ fn contract_batch(
         .collect()
 }
 
-/// The facts of an entity a role of a free act names, when the actor does not hold it: its
+/// The facts of an actor or a place a role of an act names (a thing has `thing_facts`): its
 /// kind, the state acts left on it (`Engine::open_state`) with the props the catalogue gives that
 /// state (a wet person can be dried), and whether it is in reach (in a scene an actor beyond arm's
 /// reach is not).
@@ -965,8 +986,8 @@ fn role_entity(
     }
 }
 
-/// Whether an entity a role names is in the actor's reach: in a scene an actor beyond arm's
-/// reach is not; everything else is.
+/// Whether an actor or a place a role names is in the actor's reach (`role_entity`): in a scene
+/// another actor beyond arm's reach is not; everything else is. A thing has `Engine::item_reach`.
 fn role_reach(actor: ActorId, id: &TargetRef, scene: Option<&crate::scene::SceneRun>) -> bool {
     match (id, scene) {
         (TargetRef::Actor(a), Some(run)) if *a != actor => run
@@ -1512,6 +1533,7 @@ mod tests {
         }
         let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
         let here = e.st.whereabouts.place_of(me).unwrap();
+        assert!(crate::engine::put(&mut e.st, other, here));
         for from in [
             ItemAt::Place { slot: PlaceSlot::Place, holder: here, pos: None },
             ItemAt::Person { slot: PersonSlot::Hand, holder: other },
@@ -1526,6 +1548,54 @@ mod tests {
             assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Worn, holder: me }, "{from:?}");
             assert!(e.st.people.get(who).unwrap().ext.onscreen.is_some_and(|t| t > before), "{from:?}: no time charged");
             assert!(!e.st.gaps.seen().any(|(code, _)| code.as_str() == "world.dispatch.effects"), "{from:?}: {:?}", e.st.gaps);
+        }
+    }
+
+    /// A thing is in reach where it is: on somebody at the same place or lying there, and not on one who
+    /// went away or lying elsewhere. An act on a thing out of reach is refused.
+    #[test]
+    fn a_thing_is_in_reach_only_at_the_actors_place() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot, PlaceSlot, RefuseReason, Role};
+        let (mut e, c, who, _, _, _) = bread_and_knife(80);
+        let me = ActorId::Person(who);
+        let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+        let here = e.st.whereabouts.place_of(me).unwrap();
+        let away = {
+            let (g, at) = e.place_of(who).unwrap();
+            assert_eq!(at, here);
+            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
+            if l.a == here { l.b } else { l.a }
+        };
+        assert_ne!(away, here);
+        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
+        let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, theirs.clone(), Some(me));
+        let id = TargetRef::Item(cloak);
+        let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
+        let acts = Arc::clone(&e.acts);
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
+        let grasp = frame("grasp", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
+        for (other_at, at, reach) in [
+            (here, theirs.clone(), true),
+            (away, theirs, false),
+            (away, lying(here), true),
+            (here, lying(away), false),
+        ] {
+            assert!(crate::engine::put(&mut e.st, other, other_at));
+            e.st.items.get_mut(cloak).unwrap().at = at.clone();
+            let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
+            assert_eq!(facts.act.entities[&id].reach, reach, "{at:?}");
+            assert_eq!(e.dispatch_free(c, who, &grasp).0, reach, "{at:?}: gaps {:?}", e.st.gaps);
+            let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+            assert_eq!(e.st.items.get(cloak).unwrap().at, if reach { taken } else { at });
+            let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+            assert_eq!(refused, (!reach).then_some(RefuseReason::ThingNoReach));
         }
     }
 

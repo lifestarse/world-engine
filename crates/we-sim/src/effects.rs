@@ -169,6 +169,20 @@ impl<'a> Things<'a> {
     }
 }
 
+/// The things an effect changes or uses up.
+fn things_of(e: &Effect) -> &[ItemId] {
+    match e {
+        Effect::EntityState { entity: EntityId::Item(item), .. }
+        | Effect::ItemState { item, .. }
+        | Effect::ItemMoved { item, .. }
+        | Effect::ItemHidden { item, .. }
+        | Effect::ItemOwner { item, .. }
+        | Effect::Text { item, .. } => std::slice::from_ref(item),
+        Effect::ItemMade { spec, .. } => &spec.from,
+        _ => &[],
+    }
+}
+
 fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     let fail = |m: String| Err(SimError::Effects(m));
     let mut things = Things::new(st);
@@ -260,20 +274,38 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
 /// (or the one an earlier effect of the batch leaves), and the effects left out, for the caller to
 /// report: those on a thing or person no longer there, a product whose material is not all there any
 /// more (it would be made of nothing), and the putting on of a thing nobody has on him any more.
+///
+/// Nobody takes a thing from afar: its coming into the hand of one who neither has it nor is at its
+/// place (on the way or nowhere counts as not there) is left out, and so is every later effect of the
+/// batch on that thing, which was to happen to it in his hand (else the one who carried a cloak off
+/// would be the one to wear it).
 pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Effect>) {
     let mut things = Things::new(st);
     let mut places: BTreeMap<PlaceId, StateKey> = BTreeMap::new();
+    // Who the batch has moved so far; None: on the way.
+    let mut went: BTreeMap<ActorId, Option<PlaceId>> = BTreeMap::new();
+    let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| went.get(&a).copied().unwrap_or_else(|| st.whereabouts.place_of(a));
+    let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
     for e in effects {
-        let possible = match e {
-            Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => st.people.contains(*p),
-            Effect::EntityState { entity: entity @ EntityId::Item(item), to, .. } => {
-                things.item(*item).is_some() && join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join))
-            }
-            Effect::ItemState { item, .. } | Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } | Effect::ItemOwner { item, .. } | Effect::Text { item, .. } => things.item(*item).is_some(),
-            Effect::ItemMade { spec, .. } => spec.from.iter().all(|used| things.item(*used).is_some()),
-            _ => true,
-        };
+        let there = things_of(e).iter().all(|item| things.item(*item).is_some() && !not_taken.contains(item));
+        let possible = there
+            && match e {
+                Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => st.people.contains(*p),
+                Effect::EntityState { entity, to, .. } => join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join)),
+                Effect::ItemMoved { item, to: ItemAt::Person { slot: PersonSlot::Hand, holder } } => {
+                    let here = place_of(&went, *holder);
+                    let at_hand = things.item(*item).is_some_and(|it| match &it.at {
+                        ItemAt::Person { holder: has, .. } => has == holder || (here.is_some() && place_of(&went, *has) == here),
+                        ItemAt::Place { holder: place, .. } => here == Some(*place),
+                    });
+                    if !at_hand {
+                        not_taken.insert(*item);
+                    }
+                    at_hand
+                }
+                _ => true,
+            };
         if !possible {
             left_out.push(e.clone());
             continue;
@@ -287,6 +319,15 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
             }
             _ => e.clone(),
         });
+        match e {
+            Effect::Move { who, to } => {
+                went.insert(*who, Some(to.place));
+            }
+            Effect::Transit { who, .. } => {
+                went.insert(*who, None);
+            }
+            _ => {}
+        }
         things.note(e);
     }
     (kept, left_out)
@@ -822,6 +863,56 @@ mod tests {
         // The same inside one batch: the rag is still in the store, only the first product uses it up.
         let one = thing("rag", vec![rag]);
         assert_eq!(settle_late(&st, &[one.clone(), one.clone()]), (vec![one.clone()], vec![one]));
+    }
+
+    /// A late taking needs the thing at hand: what is left out takes everything else that was to happen to
+    /// the thing with it, and the rest of the act stays.
+    #[test]
+    fn a_late_act_takes_nothing_from_another_place() {
+        let or = WorldOracles::bare();
+        let (mut st, who, cloak) = world(&or);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut init = PersonInit::new("p1".to_string(), site);
+        init.age = Some(30.0);
+        let other = ActorId::Person(st.add_person(&or, init).expect("person").0);
+        let me = ActorId::Person(who);
+        let away = PlaceId(78);
+        let put = |st: &mut WorldState, a: ActorId, place: PlaceId| {
+            st.whereabouts.remove(a);
+            st.whereabouts.place(a, place, None, None).expect("place");
+        };
+        let hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+        let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+        let take = Effect::ItemMoved { item: cloak, to: hand(me) };
+        let owned = Effect::ItemOwner { item: cloak, to: Some(me) };
+        let mark = Effect::Skill { who, skill: SkillId::CRAFT, mark: true };
+        let late = [take.clone(), open(cloak, None, "worn"), mark.clone(), owned.clone()];
+        put(&mut st, me, PLACE);
+        for (other_at, at, taken) in [
+            (PLACE, hand(other), true),
+            (away, hand(other), false),
+            (away, lying(PLACE), true),
+            (PLACE, lying(away), false),
+            // He has it already, wherever the others are.
+            (away, hand(me), true),
+        ] {
+            put(&mut st, other, other_at);
+            st.items.get_mut(cloak).expect("cloak").at = at.clone();
+            let (kept, left_out) = settle_late(&st, &late);
+            if taken {
+                assert_eq!((kept, left_out), (late.to_vec(), vec![]), "{at:?}");
+            } else {
+                assert_eq!((kept, left_out), (vec![mark.clone()], vec![take.clone(), open(cloak, None, "worn"), owned.clone()]), "{at:?}");
+            }
+        }
+        // Where the batch itself takes him counts; whoever is nowhere has nothing at hand.
+        st.items.get_mut(cloak).expect("cloak").at = lying(away);
+        let go = Effect::Move { who: me, to: we_contracts::effect::Location { place: away, pos: None } };
+        assert_eq!(settle_late(&st, &[go.clone(), take.clone()]), (vec![go, take.clone()], vec![]));
+        st.items.get_mut(cloak).expect("cloak").at = hand(other);
+        st.whereabouts.remove(me);
+        st.whereabouts.remove(other);
+        assert_eq!(settle_late(&st, std::slice::from_ref(&take)), (vec![], vec![take]));
     }
 
     #[test]
