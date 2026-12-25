@@ -39,10 +39,14 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// cannot be read, and one without traces would replay its log under other effect rules. 6: the
 /// deferred effects of a going act name the doer of a wound next to the wounded body
 /// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
-/// (`ActFrame.unbound`).
+/// (`ActFrame.unbound`). 7: the state holds the land store (`ActsStore.family_state`), the snapshot
+/// holds the fires, water and works that acts left (`ActsExt::elements`), a deferred element port call
+/// names its doer and its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its
+/// family judged it alone (`Process.alone`). An older save with a deferred port call cannot be read, and
+/// one without would replay its land and element acts under other effect rules.
 // Each number belongs to one saved layout. A branch that changes the layout takes the next free
-// number when it merges, even if it also says 6.
-pub const SNAPSHOT_FORMAT: u32 = 6;
+// number when it merges, even if it also says 7.
+pub const SNAPSHOT_FORMAT: u32 = 7;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

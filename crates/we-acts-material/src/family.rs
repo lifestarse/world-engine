@@ -303,7 +303,7 @@ impl MaterialFamily {
     /// [NEW] Stage typed facts for the next act of 'typed.actor()' in class 'cls'. Refused when the
     /// class is not this family's or the payload belongs to another family, and while the stored
     /// family state is one that did not decode: 'ActFamily::state' then gives that stored value
-    /// back, so what the act wrote to the empty store would be lost. A second stage for the
+    /// back, so what the act wrote to the empty store would be lost (DECISIONS 36). A second stage for the
     /// same actor and class replaces the first. The act number comes with the outcome hook, so the
     /// dice, 'MadeKey.n' and the wound n of the staged act are those of 'ActLogEntry.n'.
     pub fn stage(&self, cls: &ClassId, typed: Typed) -> Result<(), String> {
@@ -805,7 +805,7 @@ impl ActFamily for MaterialFamily {
     }
     /// LAND_ANIMALS: the stored land store (NULL = empty). A stored state that does not decode
     /// is a fault: the adapter gives the stored value back unchanged, and until a state that decodes
-    /// is loaded it stages no act ('stage') and ticks no day ('daily').
+    /// is loaded it stages no act ('stage') and ticks no day ('daily') (DECISIONS 36).
     fn load_state(&self, state: &we_contracts::simple::SimpleValue) {
         if self.id.as_str() != LAND {
             return;

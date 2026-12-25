@@ -18,13 +18,14 @@
 //! A call that cannot be done fails with a reason: `no_fire`, `no_fuel`, `no_water`, `no_container`,
 //! `no_item`, `no_env` (a fact about the surroundings is not known), `no_place`, `no_port`, or
 //! `bad_degree` (the degree of a refusal, or none at all).
+use super::elements_typed::water_near;
 use super::residue::MASS_EPS_KG;
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts_material::common::{ent_key, MatEffect};
 use we_acts_material::elements::ports::{is_key_step, key_primitive, CARRIED_COALS_KG, SMOULDER_SHARE};
-use we_acts_material::elements::{data, grade_of, ElGrade, ElItem, ElementPort, PortCall, PortReply};
+use we_acts_material::elements::{data, grade_of, judge, outcome, ElFacts, ElFrame, ElGrade, ElItem, ElementPort, PortCall, PortReply};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::Clothing;
 use we_contracts::effect::Effect;
@@ -805,9 +806,11 @@ impl WorldPorts {
         }
     }
 
-    /// Seconds of heating: those of the call, else as long as the energy takes; never longer than the fire.
+    /// Seconds of heating: those of the call, else as long as the energy takes, but no longer than the fire
+    /// lasts. The seconds of a call were so bounded when the act began (`Engine::heating_time`), and by its
+    /// end they have passed: what the fire has left then does not count.
     fn heating_s(c: &PortCall, need_j: f64, flame: &Flame) -> f64 {
-        c.seconds.unwrap_or(need_j / flame.watts).max(0.0).min(flame.lasts_s)
+        c.seconds.unwrap_or_else(|| (need_j / flame.watts).min(flame.lasts_s)).max(0.0)
     }
 
     /// Boils the water of the vessel named, else of the first fireproof one. Water in a vessel that cannot
@@ -1268,6 +1271,20 @@ impl<S: EventStore> Engine<S> {
         Some(WorldPorts { store: std::mem::take(&mut self.acts_ext.elements), views, minute: at.minute().0, changes: Vec::new() })
     }
 
+    /// Seconds an act that heats takes (s12 3.5.2: its port decides): what the port answers for the whole work
+    /// when the call is tried on a copy of the store, so the length of the act, its process and the minute its
+    /// heat lands are those of the port. None: the act does not heat, is refused, has nothing to heat, or the
+    /// port cannot do it now; the act then has the handling time of its class, and the call itself says why.
+    pub(super) fn heating_time(&mut self, frame: &ElFrame, facts: &ElFacts, at: Instant) -> Option<f64> {
+        let ruling = judge(frame, facts).ok().filter(|r| r.port.as_deref() == Some("fire.heat"))?;
+        let calls = outcome(frame, &ruling, None, facts).ok()?.port_calls;
+        let key = view_key(calls.first()?);
+        let view = self.port_view(key, &calls.iter().collect::<Vec<_>>(), at).ok()?;
+        let store = self.acts_ext.elements.clone();
+        let mut trial = WorldPorts { store, views: BTreeMap::from([(key, view)]), minute: at.minute().0, changes: Vec::new() };
+        calls.iter().filter_map(|c| trial.call(c).seconds).find(|s| *s > 0.0)
+    }
+
     /// What a person has around where the act was done (where he is now, when the calls carry no place):
     /// the air there, the things on him, and the things lying there that a call names. A vessel he carried
     /// away is by now where he brought it.
@@ -1278,8 +1295,13 @@ impl<S: EventStore> Engine<S> {
         let indoors = place.is_some_and(|p| self.graphs.get(&site).is_some_and(|g| g.indoors(p)));
         let (air_c, rh_pct) = self.act_air(person, indoors)?;
         let (outside, _) = we_sim::sky::outside_env(&self.st, &self.or, site, at).ok_or("the weather is unknown")?;
-        let water_source = self.place_is_water(person, place);
-        let water_c = if water_source { self.source_water_c(site, at) } else { None };
+        let in_water = self.place_is_water(person, place);
+        let near = place.and_then(|p| self.graphs.get(&site)?.place(p)).and_then(|pl| water_near(pl, in_water));
+        let water_c = match near.as_deref() {
+            // The weather history gives the temperature of the water at the surface, not of ground water.
+            None | Some("well" | "spring") => None,
+            Some(_) => self.source_water_c(site, at),
+        };
         let p_bar = self.or.model.as_ref().map_or(BARE_PRESSURE_BAR, |m| m.planet.atmosphere.pressure_bar);
         let mut items: BTreeMap<ItemId, PortItem> = self.st.items.on(a).into_iter().map(|it| (it.id, port_item(it))).collect();
         for c in calls {
@@ -1303,7 +1325,7 @@ impl<S: EventStore> Engine<S> {
             rain_mm_h: outside.precip_mm_h,
             boil_c: we_planet::atmosphere::boiling_k(p_bar) - 273.15,
             water_c,
-            water_source,
+            water_source: near.is_some(),
             items,
         })
     }
@@ -1711,6 +1733,19 @@ mod tests {
         assert!(p.call(&PortCall { seconds: Some(secs + 600.0), ..boil.clone() }).ok);
         let w = p.store.water[&POT];
         assert!(w.boiled && w.kg < 1.0 && w.kg > 0.0, "{w:?}");
+
+        // the seconds of a call have passed when it lands: a fire that will not last as long again takes
+        // none of them back
+        let left_s = p.store.fires[&HOME].lasts_s().unwrap();
+        give_water(&mut p, POT, 1.5);
+        assert_eq!(p.call(&PortCall { seconds: Some(left_s + 60.0), ..boil.clone() }).seconds, Some(left_s + 60.0));
+        // without them the heating is no longer than the fire
+        p.store.fires.get_mut(&HOME).unwrap().source.burn_kg_h = Some(5.0 * 36.0);
+        let left_s = p.store.fires[&HOME].lasts_s().unwrap();
+        give_water(&mut p, POT, 1.5);
+        assert!(left_s < secs, "{left_s} s");
+        assert_eq!(p.call(&boil).seconds, Some(left_s));
+        p.store.fires.get_mut(&HOME).unwrap().source.burn_kg_h = None;
 
         // water of a flask goes into the pot, and an empty pot is filled at the source
         p.store.water.clear();

@@ -364,6 +364,12 @@ fn energy_work_left_to_port_with_constants_and_carry_met() {
     let r = judge(&ElFrame::new("boil"), &f).unwrap();
     let o = outcome(&ElFrame::new("boil"), &r, Some(Degree::Success), &f).unwrap();
     assert!(o.port_calls.iter().all(|p| p.physics.fusion_j_kg > 0.0));
+    // The time the port answered is the length of the act, and the calls carry it back.
+    f.heat_s = Some(227.5);
+    let c = cost(&ElFrame::new("boil"), &f);
+    assert_eq!((c.seconds, c.port_decides, c.process), (Some(227.5), false, true));
+    let o = outcome(&ElFrame::new("boil"), &r, Some(Degree::Success), &f).unwrap();
+    assert!(o.port_calls.iter().all(|p| p.seconds == Some(227.5)), "{:?}", o.port_calls);
     let mut g = ElFacts::human(me());
     let mut w = item(2, "water");
     w.kg = 10.0;

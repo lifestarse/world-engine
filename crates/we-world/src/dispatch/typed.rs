@@ -215,13 +215,16 @@ impl<S: EventStore> Engine<S> {
             };
         };
         let fam = &reg.material[idx];
-        let typed = match self.material_typed(fid.as_str(), person, af, facts, step_s) {
+        let mut typed = match self.material_typed(fid.as_str(), person, af, facts, step_s) {
             Ok(t) => t,
             Err(why) => {
                 self.gap("world.acts.typed", why);
                 return Staged::No;
             }
         };
+        if let Typed::Elements { frame, facts } = &mut typed {
+            facts.heat_s = self.heating_time(frame, facts, self.st.now);
+        }
         if let Err(e) = fam.stage(&af.cls, typed) {
             self.gap("world.acts.stage", e);
             return Staged::No;

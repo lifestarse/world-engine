@@ -197,6 +197,9 @@ pub struct ElFacts {
     pub at: Option<EntityId>,
     pub place_owned_by_other: bool,
     pub pinned: bool,
+    /// Seconds the port needs to heat what the act heats (work of the kind "energy"); None = the port has
+    /// not said, and the act has no length of its own.
+    pub heat_s: Option<f64>,
 }
 
 impl ElFacts {
@@ -226,6 +229,7 @@ impl ElFacts {
             at: None,
             place_owned_by_other: false,
             pinned: false,
+            heat_s: None,
         }
     }
     /// Place materials by place kind plus the surface.
@@ -654,7 +658,12 @@ fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
             }
         }
         "step" => open = true,
-        "energy" | "move" => {
+        "energy" => {
+            seconds = f.heat_s;
+            port_decides = seconds.is_none();
+            method = w.target.clone();
+        }
+        "move" => {
             port_decides = true;
             method = w.target.clone();
         }

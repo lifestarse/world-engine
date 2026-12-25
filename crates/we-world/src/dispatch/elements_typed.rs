@@ -22,6 +22,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, RoleFill, SlotUse};
 use we_contracts::items::ItemAt;
 use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
+use we_contracts::space::Place;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::record::EventStore;
 use we_links::fire::acts::FIRE_MIN_O2_BAR;
@@ -41,6 +42,15 @@ const OPEN_WATER: &str = "open";
 const NO_FROST: &str = "frozen ground is not modelled";
 const NO_LYING_SNOW: &str = "lying snow is not modelled";
 const NO_COVER: &str = "cover from wind and rain is not modelled";
+
+/// The water at a place, as `ElFacts.water_near` names it: by a tag of the place, else by its kind
+/// (`elements_world.json` place_water), else open water when the place itself is water. The judge and the
+/// ports both ask here, so a draw that is allowed has its source.
+pub(super) fn water_near(pl: &Place, in_water: bool) -> Option<String> {
+    let table = &elements::data().world.place_water;
+    let tagged = pl.tags.iter().find_map(|t| table.tags.get(t.as_str()));
+    tagged.or_else(|| table.kinds.get(pl.kind.key())).cloned().or_else(|| in_water.then(|| OPEN_WATER.to_string()))
+}
 
 /// What the world does not know about the surroundings of an act.
 struct Gaps {
@@ -304,9 +314,7 @@ impl<S: EventStore> Engine<S> {
         f.env.surface = surface.map(str::to_string);
         f.materials = ElFacts::place_materials(pl.kind.key(), surface, indoors);
         // Water: the place graph says where a site has it.
-        let table = &elements::data().world.place_water;
-        let tagged = pl.tags.iter().find_map(|t| table.tags.get(t.as_str()));
-        f.water_near = tagged.or_else(|| table.kinds.get(pl.kind.key())).cloned().or_else(|| in_water.then(|| OPEN_WATER.to_string()));
+        f.water_near = water_near(pl, in_water);
         let mut flow = f.water_near.as_deref() == Some(OPEN_WATER);
         if in_water {
             if let Some(water) = self.open_water(person, site) {
