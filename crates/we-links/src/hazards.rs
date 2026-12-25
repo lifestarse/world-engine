@@ -1528,9 +1528,13 @@ mod tests {
             ss.tech = we_contracts::genesis::TechTier::Modern;
             ss.urban = urban;
             let who = st.add_person(&or, we_sim::PersonInit::new("tenant", SITE)).unwrap().0;
+            // the install gives everybody the address of the settlement's housing, so it runs before
+            // the tenant moves to the other kind; `begin` does not repeat it
+            crate::registry::standard().install(&mut LinkWorld::new(&mut st, &mut link)).unwrap();
             let mut s = room("address");
             s.site = Some(SITE);
             let p = st.people.get_mut(who).unwrap();
+            assert_eq!(p.ext.address.as_ref().map(|a| a.flat.is_some()), Some(urban), "the housing of the settlement");
             p.ext.home = Some(s.place);
             p.ext.address = Some(we_sim::homes::Address { street: 1, house: 2, flat });
             begin(&mut s, &mut st, &mut link);

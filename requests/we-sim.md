@@ -327,11 +327,13 @@ Read from the code only; nothing was built, run or blessed. For the build step:
     now a private fight row `holds_ground`, which we-world logs as `MoveFailed` with the cause `holds_ground`), a fight now logs the gap events of its moments, and `LinkConfig` has lost a key that was always null. Hazards and
     household fires do not run without a planet, so they frighten nobody in a bare world. `fight_scene_events` counts `WorldEvent` rows with a scene, not gaps, and
     should stay.
-- `planet_s2_p8.y1` needs a `hazard:place_burning` event, and a bless cannot repair a missing one. The ember
-  chance of an indoor place is now times 0.5 (earthen, masonry) or 0.2 (concrete) on the same draw, so a
-  wildfire that lit a home there may no longer do so; a lightning roof strike does not depend on the class.
-  Please check that the need still holds. If it does not, choose another seed or window that has a burning
-  place; do not drop the need. Check `hazard:place_damaged` in `planet_s1_p8.d30` in the same run.
+- The need for a `hazard:place_burning` event moved from `planet_s2_p8.y1` to the new scenario `planet_s4_p8`
+  (windows d1, d30, y1). Found in the runs of 2026-12-25 with the merged branch (this bullet is not from reading alone):
+  seed 2 has no burning place in its first year any more. Its resident now leaves the quake-ruined home on day 24
+  (DECISIONS 29), so the wildfire of day 184 finds no lived-in home there; the ember factor of the building class is
+  not the reason. In seed 4 the wildfires of d171 and d187 each light a home. `hazard:place_damaged` in
+  `planet_s1_p8.d30` still holds (3 events). A bless adds four new keys, which have no old value: `planet_s4_p8.genesis`,
+  `.d1`, `.d30` and `.y1`; until then `golden_matrix` fails on them.
 - The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
