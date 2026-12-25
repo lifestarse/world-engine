@@ -105,8 +105,8 @@ fn golden_matrix() {
     // Planet worlds: the full genesis chain, the weather of the planet, local hazards and the
     // cataclysm schedule of the planet; then a year (a long skip, the sites in Background) and a
     // far long skip of 999 years more (the sites Statistical). Seed 1 has local hazard events and
-    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 4
-    // has two homes set on fire by two separate wildfires within the year.
+    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 12
+    // has homes set on fire by wildfires within the year.
     // The y1000 window pins the far skip as it is implemented today, which is thinner than
     // ARCHITECTURE 7.2: no site is rolled up (`we_sim::daily::rollup` skips Statistical sites, so
     // there is no Rollup row and no population growth), no polity or planetary tier runs (no
@@ -179,11 +179,12 @@ fn golden_matrix() {
     );
     // The burning place: a wildfire can light only a home somebody lives in (the hazard graph of a
     // site holds the homes of its residents). In seed 2 the quakes have driven people out of the home
-    // its wildfire would light. No far skip here: seeds 1 and 2 pin it.
+    // its wildfire would light; in seed 4 a flood drowns the whole home settlement on day 29, before
+    // any wildfire. No far skip here: seeds 1 and 2 pin it.
     scenario(
         &mut out,
-        "planet_s4_p8",
-        &|| planet(4, 8),
+        "planet_s12_p8",
+        &|| planet(12, 8),
         &[
             Window {
                 label: "d1",

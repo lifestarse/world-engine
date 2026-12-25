@@ -105,8 +105,9 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 
 ## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
 
-Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-blessed. RESOLVED below means done in the code of the branch. Decision and deviations: DECISIONS.md 52.
+Written from reading the code. A first test run was made on 2026-12-26; its failures are fixed by reading and not run
+again yet (requests/we-world.md, same chunk). No golden was blessed. RESOLVED below means done in the code of the
+branch. Decision and deviations: DECISIONS.md 52.
 
 - RESOLVED: item 1 - the `Society` port is fallible (`Result<_, we_contracts::polity::SocietyFault>`); the
   degenerate-home / empty-map / clamped-roll fallbacks of the port impl are gone (`empty_map` deleted). The faults of
@@ -118,7 +119,8 @@ blessed. RESOLVED below means done in the code of the branch. Decision and devia
   reason enum (`SiteReason`, re-exported as `geo::Reason`) moved to `we_contracts::polity` unchanged.
   `MapLore.species` is the genesis species a home was placed for (None for a map without a home). The tech timeline is
   the port method `genesis_tech`; the inherent `try_genesis_tech` and `try_genesis_home_where` are gone (the port's
-  `genesis_home` takes the test of the home's coordinates).
+  `genesis_home` takes the test of the coordinates, which holds for the home and for the settlements of the relatives who
+  live elsewhere: test `engine::tests::relatives_live_only_where_the_caller_lets_people_live`).
   The `tech` of `SocietyEngine::new(tech, names)` remains the tech of the inherent `try_*` API only.
   Tests: `engine::tests::{the_port_reads_the_world_tech, genesis_follows_the_configured_tech_tier}`, we-world
   `genesis::tests::the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration`.

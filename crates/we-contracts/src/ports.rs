@@ -103,7 +103,8 @@ pub trait Society {
     /// The map at `year` with its lore. MUST pass population_errors.
     fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;
     /// MUST pass population_errors and home_setup_errors. `site_ok(lat, lon)`, when given, must accept
-    /// the home settlement's centre (the caller knows the weather and the body; the society does not).
+    /// the centre of the home settlement and of every settlement a known person of the home lives in
+    /// (relatives who live elsewhere): the caller knows the weather and the body, the society does not.
     fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
     fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.

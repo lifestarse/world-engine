@@ -881,9 +881,13 @@ RAIL_TIERS (`minutes = max(1, ceil(km / 120 × 60))`), else walking at `4.2 × 1
    (exponential race = sampling proportional to weight). For the first 40 settlements, up to 24 spots each:
    `u = min(draw[home.spot](id, k), 0.999999)`; `roll = u × share` (town) or `share + u (1 - share)`; take
    `point_at(scene_point(roll))` and accept if it is still in that settlement, on land, local people > 0 and not on a river.
-   None found -> error.
+   None found -> error. [NEW] With a caller's test of the coordinates (site_ok), the first 160 settlements are looked at
+   instead of 40, and only one that passes the test can be the home (DECISIONS.md 52).
 4. Neighbour settlements for relatives: one per distinct coordinate pair, not the home's coordinates, same landmass,
    population > 0, with the species; sorted by (other country, distance, id); first 16.
+   [NEW] With a caller's test of the coordinates (site_ok), a relative whose drawn settlement is refused lives in the next
+   settlement of this list (in list order, round to the start) that passes; when none passes, the household is drawn with no
+   neighbour settlements (DECISIONS.md 52).
 5. Household details (F.5); the place language = province language of the home; currency language = that of the capital's
    province.
 

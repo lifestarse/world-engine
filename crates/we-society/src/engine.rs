@@ -903,7 +903,10 @@ impl SocietyEngine {
     /// with it, only a settlement that passes can become the home, and up to `HOME_TRIES_TESTED`
     /// settlements are tried instead of `HOME_TRIES`. The society knows a cell by its annual mean only;
     /// the caller knows the weather and the body (requests: a home where the body model kills
-    /// everybody in the first hot season).
+    /// everybody in the first hot season). A relative who lives away from home lives in a settlement
+    /// that passes too: the place drawn for him, else the next one of the neighbour list that does;
+    /// when none of them does, the household is drawn without neighbour settlements. Only the drawn
+    /// places are tested, because the caller's test may be costly.
     #[allow(clippy::too_many_arguments)]
     fn genesis_home_in(&self, cfg: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
         let (w, sp) = self.genesis_world(cfg, h, c, b, spec, year)?;
@@ -957,17 +960,33 @@ impl SocietyEngine {
         }
         let lang = lore.prov_lang.get(home.province_id.0 as usize).copied().unwrap_or(0);
         let reasons = lore.site_reasons.get(&home.settlement_id).cloned().ok_or(SocietyError::UnknownSettlement)?;
-        let details = crate::household::Household::draw(&crate::household::HomeInput {
+        let draw = |near: usize| crate::household::Household::draw(&crate::household::HomeInput {
             seed,
             tier: map.tech,
             in_town,
             capital: home.tier.as_str() == "capital",
             rank: tier_of(home.urban).rank(),
             reasons: &reasons,
-            near: near.len(),
+            near,
             country: home.country_id.map_or(0, |c| c.0),
             t_mean_c: point.t_mean_c,
-        })?;
+        });
+        let mut details = draw(near.len())?;
+        if let Some(f) = ok {
+            let mut verdicts: Vec<Option<bool>> = vec![None; near.len()];
+            let mut passes = |k: usize| *verdicts[k].get_or_insert_with(|| f(near[k].lat, near[k].lon));
+            let mut refused = false;
+            for p in &mut details.people {
+                let Some(k) = p.away else { continue };
+                p.away = (0..near.len()).map(|d| (k + d) % near.len()).find(|j| passes(*j));
+                refused |= p.away.is_none();
+            }
+            if refused {
+                // No neighbour settlement passes: the same draws with nobody away, so that the
+                // housing knows of a parent who lives at home.
+                details = draw(0)?;
+            }
+        }
         let name_seed = w.planet.seed.0 ^ seed;
         let tier = map.tech.index() as u8;
         let people = details
@@ -1712,6 +1731,55 @@ pub(crate) mod tests {
         assert_eq!(e.genesis_home(&port(&h, &c, &b, &tech), &GenesisSpec::default(), CosmicYear(Y), Some(&never)).unwrap_err(), SocietyFault::NoHome);
         let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
         assert_eq!(e.genesis_home(&port(&h, &c, &b, &tech), &missing, CosmicYear(Y), None).unwrap_err(), SocietyFault::SpeciesMissing);
+    }
+
+    /// The caller's test holds for the relatives of the genesis home too: nobody lives in a settlement
+    /// it refuses (a relative placed in a too hot one died of heatstroke on his third day). Who lived
+    /// there lives in another neighbour settlement, or at home when none passes; the others stay.
+    #[test]
+    fn relatives_live_only_where_the_caller_lets_people_live() {
+        let h = handle();
+        let base = conditions(&h);
+        let tech = TechConfig::default();
+        let e = engine(tech.clone());
+        // A parent who comes home can change the housing, and with it whether there is a landlord.
+        let household = |s: &HomeSetup| s.people.iter().filter(|k| k.relation.as_str() != "landlord").count();
+        // Relatives who lived in a refused settlement and live in another one now.
+        let mut moved = 0;
+        for seed in 1..=24 {
+            let c = PlanetConditions { planet: PlanetRef { seed: WorldSeed(seed), ..base.planet.clone() }, ..base.clone() };
+            let b = biosphere(&c, false);
+            let w = port(&h, &c, &b, &tech);
+            // Soon after the minds arrive: the shortest history.
+            let spec = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+            let home_with = |ok: Option<&dyn Fn(f64, f64) -> bool>| e.genesis_home(&w, &spec, CosmicYear(4.0e9 + 50.0), ok).unwrap();
+            let (map, free, _) = home_with(None);
+            let Some(gone) = free.people.iter().map(|k| k.settlement_id).find(|s| *s != free.city_id) else { continue };
+            let at = |id: SiteId| map.settlements.iter().find(|s| s.settlement_id == id).map(|s| (s.lat, s.lon)).unwrap();
+            assert_eq!(home_with(Some(&|_: f64, _: f64| true)).1, free, "seed {seed}: a test that refuses nothing changes nothing");
+
+            let hot = at(gone);
+            let (_, spared, _) = home_with(Some(&|lat: f64, lon: f64| (lat, lon) != hot));
+            assert_eq!((spared.city_id, household(&spared)), (free.city_id, household(&free)), "seed {seed}");
+            for (was, now) in free.people.iter().zip(&spared.people) {
+                if was.settlement_id == gone {
+                    assert_eq!(now.person_id, was.person_id, "seed {seed}");
+                    assert_ne!(at(now.settlement_id), hot, "seed {seed}: {} lives in a refused settlement", now.relation.as_str());
+                    moved += usize::from(now.settlement_id != free.city_id);
+                } else {
+                    assert_eq!(now, was, "seed {seed}");
+                }
+            }
+
+            let centre = at(free.city_id);
+            let (_, alone, _) = home_with(Some(&|lat: f64, lon: f64| (lat, lon) == centre));
+            assert_eq!(alone.city_id, free.city_id, "seed {seed}");
+            assert!(alone.people.iter().all(|k| k.settlement_id == free.city_id), "seed {seed}: only the home passes: {:?}", alone.people);
+            if moved > 0 {
+                return;
+            }
+        }
+        panic!("no home of the 24 has a relative who moves to another neighbour settlement");
     }
 
     /// requests we-society 9 and 12: the polity facade and the coexistence query of the port answer

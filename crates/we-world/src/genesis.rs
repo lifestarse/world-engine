@@ -264,8 +264,9 @@ fn first_home_with(
             continue;
         }
         // [NEW] The home must be a place where the body model lets people live: a housed, fed
-        // adult and child live through a local year of its weather. If no tried settlement
-        // passes, the untested choice stands and the world records a gap.
+        // adult and child live through a local year of its weather. The relatives who live elsewhere
+        // live in places that pass the same test. If no tried settlement passes, the untested choice
+        // stands, for the relatives too, and the world records a gap.
         let start = Minute::from_years_ceil(year).map(Instant::from_minute).unwrap_or(Instant::ZERO);
         let day_min = we_sim::time::day_minutes(model.sky.spin.solar_day_s.map(|s| s / 3600.0), model.sky.spin.star_locked);
         let mut probe = WorldOracles::bare();

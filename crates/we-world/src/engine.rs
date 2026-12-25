@@ -78,8 +78,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// one without would replay its land and element acts under other effect rules.
 /// 13 (DECISIONS.md 52): the layout is that of 12, but a load derives the society from the real
 /// planet columns (deposits, rivers, lakes, plate boundaries, cell areas), which gives other sites,
-/// maps, homes and polities than under format 12, and `genesis_home` draws the occupations of the
-/// known people under the new key `("job", pid)` of the RNG domain `society.home`.
+/// maps, homes and polities than under format 12, `genesis_home` draws the occupations of the
+/// known people under the new key `("job", pid)` of the RNG domain `society.home`, and relatives
+/// live only in settlements that pass the livability test.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside

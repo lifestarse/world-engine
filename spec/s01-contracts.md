@@ -1527,7 +1527,7 @@ pub enum SocietyFault {                           // s04b F.2-F.4, C.3.4, C.5 ru
 }
 pub trait Society {                               // MapLore: s04b F.2 step 7
     fn political_map(&self, w: &SocietyWorld, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;   // MUST pass population_errors
-    // MUST pass population_errors and home_setup_errors; site_ok(lat, lon), when given, must accept the centre of the home settlement
+    // MUST pass population_errors and home_setup_errors; site_ok(lat, lon), when given, must accept the centre of the home settlement and of every settlement a known person lives in
     fn genesis_home(&self, w: &SocietyWorld, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>)
         -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
     fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
