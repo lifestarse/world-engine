@@ -364,7 +364,7 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
         Severity::Minor => 1,
         Severity::Moderate => 2,
     };
-    Some(WoundSpec { part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
+    Some(WoundSpec { id: None, part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
 }
 
 fn item_state_of(to: &str) -> Option<ItemState> {

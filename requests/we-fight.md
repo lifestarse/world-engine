@@ -269,7 +269,11 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 - GOLDENS, not blessed and not run here. By the format number every fingerprint key moves: `genesis` and `after_30h` of golden/genesis.json, all 14 keys of
   golden/matrix.json, `controlled_seed9` and `fight_seed5` of golden/scenes.json. `fight_seed5` also moves by the ledger in the state and by the
   `free_strike` key, `fight_scene_events` possibly by the new dice. The causes and the way to separate them are in the r1-fight-ports
-  status above (GOLDENS, steps 1-3).
+  status above (GOLDENS, steps 1-3). Wounds from a fight now have the fight's derived id in the world's body instead of 1, 2, ...
+  (`WoundSpec.id`), and the daily infection dice are keyed by the wound id, so every fingerprint of a run with fight wounds can move.
+- FIXED: the default helper chose a tourniquet for a chest wound, or an aid for a limb already under a tourniquet, and was refused every moment.
+  He now asks `rescue::aid_target`, the rule of the aid port. Tests `the_default_helper_chooses_no_aid_without_a_wound_to_treat`, we-links
+  `a_default_helper_chooses_only_an_aid_that_has_a_wound_to_treat`.
 - OPEN (older than this chunk): `sync_gear` ignores the state of weapons and shields, so a broken one still fights.
 - FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
   skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,

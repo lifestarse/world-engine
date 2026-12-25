@@ -98,6 +98,18 @@ fn mutual_rear_strikes_both_land() {
     assert!(hit.data.get()["defense"].is_null());
 }
 
+/// REQ-BODY-10: the world's body gets the wound under the id it has on the fight's sheet.
+#[test]
+fn a_wound_effect_carries_the_id_of_the_wound_on_the_sheet() {
+    let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
+    let ports = StubPorts { sectors: [((p(2), p(1)), RelRaw::Rear)].into(), ..StubPorts::default() };
+    let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &ctx());
+    let on_sheet: Vec<Option<WoundId>> = r.state.bodies[&p(2)].wounds.iter().map(|w| Some(w.id)).collect();
+    let sent: Vec<Option<WoundId>> = r.effects.iter().filter_map(|e| match e { Effect::Wound { who, wound } if *who == p(2) => Some(wound.id), _ => None }).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent, on_sheet);
+}
+
 #[test]
 fn unconscious_chooser_no_hit() {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
@@ -1517,6 +1529,31 @@ fn reusable_aid_item_stays() {
     st.items.get_mut(&ItemId(1)).unwrap().consumed = true;
     let r = run(&st, vec![mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)], &ports, &c2);
     assert!(!r.state.items.contains_key(&ItemId(1)));
+}
+
+/// The default helper chooses an aid only when it has a wound to treat.
+#[test]
+fn the_default_helper_chooses_no_aid_without_a_wound_to_treat() {
+    let ports = StubPorts::default();
+    let c = ctx();
+    let cxx = cx(&ports, &c, 0);
+    let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 1), (3, 10.0, 0.0, 2)]);
+    st.bodies.get_mut(&p(2)).unwrap().conditions.insert(ck(cond::FAINTED), SheetCondition { level: 1, until_s: None });
+    cut_arm(&mut st, p(2));
+    for (n, kind) in [(1, FightItemKind::Bandage), (2, FightItemKind::Tourniquet)] {
+        st.items.insert(ItemId(n), FightItem { kind, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+        st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(n));
+    }
+    let choice = |st: &FightState| DefaultController.choose(&cxx, st, p(1)).unwrap().key;
+    assert_eq!(choice(&st).as_str(), "tourniquet");
+    // a chest wound takes no tourniquet
+    let mut chest = st.clone();
+    chest.bodies.get_mut(&p(2)).unwrap().wounds[0].part = Some(BodyPart::Chest);
+    assert_eq!(choice(&chest).as_str(), "bandage");
+    // a limb under a tourniquet keeps its rate on the sheet, but needs no more aid
+    let mut tied = st.clone();
+    tied.bodies.get_mut(&p(2)).unwrap().wounds[0].tourniquet_s = Some(0.0);
+    assert_eq!(choice(&tied).as_str(), "drag");
 }
 
 /// Person 1 holds a bandage beside person 3, who bleeds 40 ml/min from one wound; person 9 is a far enemy.

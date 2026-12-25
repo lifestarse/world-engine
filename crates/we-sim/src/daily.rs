@@ -61,7 +61,20 @@ pub const DAILY_PIPELINE: [DailySystem; 15] = [
     DailySystem::Weather,
 ];
 
-/// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
+/// The id of a new wound on a body: the one its source gave (`WoundSpec.id`), else a free number. The count of
+/// the wounds alone is not free: a healed wound leaves the list, and `Body::add_wound` replaces a wound of the
+/// same id.
+fn new_wound_id(body: &Body, w: &WoundSpec) -> we_checks::WoundId {
+    w.id.unwrap_or_else(|| {
+        let mut n = body.wounds.len() as u64 + 1;
+        while body.wounds.iter().any(|x| x.id.0 == n) {
+            n += 1;
+        }
+        we_checks::WoundId(n)
+    })
+}
+
+/// Adds a wound from an effect to a body, under the id of its source if it has one. Kinds without a mechanical wound row (burn, frost)
 /// are not converted here: the caller routes them to the scene layer.
 pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     let kind = match w.kind {
@@ -75,7 +88,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
             if w.severity == 0 {
                 return true;
             }
-            let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+            let id = new_wound_id(body, w);
             let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
             let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
             bw.dirty_water = w.dirty_water;
@@ -87,7 +100,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     if w.severity == 0 {
         return true;
     }
-    let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+    let id = new_wound_id(body, w);
     let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
     let mut sink = Vec::new();
     body.add_check_wound(&cw, &mut sink);

@@ -157,4 +157,5 @@ Decision: DECISIONS.md 27. The we-fight and we-links side is in requests/we-figh
   `combatant_info_carries_hunger_diet_and_species_card`).
 - RESOLVED: we-fight 8 - `WeaponRecord.{skill, contact_cm2, range_m}` and `is_ranged()` (test `weapon_record_range_makes_it_ranged`).
 - RESOLVED: we-body 10, contract part - `AidResult.degree` and `Effect::Aid{degree}` instead of `ok` (tests
-  `aid_result_carries_the_degree_of_the_check`, `aid_carries_the_degree_of_the_check`). The signature of `FightPorts::aid` is unchanged.
+  `aid_result_carries_the_degree_of_the_check`, `aid_carries_the_degree_of_the_check`). The signature of `FightPorts::aid` is unchanged. `WoundSpec.id: Option<WoundId>` keeps the id a wound
+  has at its source, so an `Effect::Aid` of the same batch finds it (test `a_wound_carries_the_id_its_source_gave`).

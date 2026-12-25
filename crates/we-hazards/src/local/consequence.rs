@@ -393,7 +393,7 @@ fn part_roll(dice: &DiceSource, eid: &str, who: PersonId) -> u8 {
 
 fn crush_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body) -> WoundSpec {
     let part = pick_part(body, part_roll(dice, eid, who));
-    WoundSpec { part: Some(part), kind: WoundKind::Crush, severity: CRUSH_SEVERITY, bleed_ml_min: wound_bleed_ml_min(CRUSH_SEVERITY, DamageKind::Blunt, part), dirty_water: false }
+    WoundSpec { id: None, part: Some(part), kind: WoundKind::Crush, severity: CRUSH_SEVERITY, bleed_ml_min: wound_bleed_ml_min(CRUSH_SEVERITY, DamageKind::Blunt, part), dirty_water: false }
 }
 
 /// [NEW] Knock-down fall from centre-of-mass height onto wood (indoors) or soil (outdoors).
@@ -402,7 +402,7 @@ fn fall_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body, indoor: 
     let energy = body.mass_kg * G0 * COM_PER_HEIGHT * body.height_m * BLUNT_TRANSFER;
     let density = if indoor { FLOOR_WOOD } else { FLOOR_SOIL };
     let sev = grade(injury_ratio(energy, part, DamageKind::Blunt, density, body.mass_kg)).min(FALL_MAX_SEVERITY);
-    (sev > 0).then(|| WoundSpec { part: Some(part), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: wound_bleed_ml_min(sev, DamageKind::Blunt, part), dirty_water: false })
+    (sev > 0).then(|| WoundSpec { id: None, part: Some(part), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: wound_bleed_ml_min(sev, DamageKind::Blunt, part), dirty_water: false })
 }
 
 /// Harm of one event to one person.
@@ -439,7 +439,7 @@ fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>,
             if u01(dice, (eid, who, "strike")) < STRIKE_DEATH {
                 HarmOutcome::Death(DeathCause::Lightning)
             } else {
-                HarmOutcome::Wounds(vec![WoundSpec { part: None, kind: WoundKind::Burn, severity: STRIKE_BURN_SEVERITY, bleed_ml_min: 0.0, dirty_water: false }])
+                HarmOutcome::Wounds(vec![WoundSpec { id: None, part: None, kind: WoundKind::Burn, severity: STRIKE_BURN_SEVERITY, bleed_ml_min: 0.0, dirty_water: false }])
             }
         }
         HazardKind::WildfireReach { .. } if pid.is_some_and(|p| im.burning.contains(&p)) => HarmOutcome::Fled,

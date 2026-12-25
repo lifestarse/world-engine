@@ -404,8 +404,8 @@ impl FightPorts for ScenePorts {
 
 /// \[NEW\] A fight aid by the rule of `we_body::Body::aid_by` (s06 3.13, requests/we-body.md 10) on the
 /// sheets the fight holds: the helper is the we-checks actor of his sheet and must be able to act, the
-/// patient must be alive; the aid takes the patient's worst bleeder (`Body::aid_target`: highest
-/// bleeding, not under a tourniquet, a limb for a tourniquet; ties by the lower id). Bandage: the
+/// patient must be alive; the aid takes the patient's worst bleeder (`we_fight::rescue::aid_target`, the
+/// rule of `Body::aid_target` on a sheet; the default fighters choose an aid by it too). Bandage: the
 /// helper's surgery check with an improvised tool (a fight bandage is no surgery tool), bleeding times
 /// `bandage_bleed_factor` of the wound's severity and the degree, treated >= dressing, done = success;
 /// the factor applies on a failed check too, as in the body. Tourniquet: every wound
@@ -437,15 +437,7 @@ pub fn aid_by_body_rule(helper: &ActorSheet, patient: &ActorSheet, kind: AidKind
     if kind == AidKind::LegsUp {
         return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
     }
-    let on_limb = |w: &Wound| w.part.is_some_and(|p| LIMBS.contains(&p));
-    let target = sheet
-        .wounds
-        .iter()
-        .filter(|w| kind != AidKind::Tourniquet || on_limb(w))
-        .filter(|w| w.bleed_ml_min > 0.0 && w.tourniquet_s.is_none())
-        .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
-        .map(|w| w.id);
-    let Some(id) = target else { return no(patient, "aid.no_wound") };
+    let Some(id) = we_fight::rescue::aid_target(patient, kind) else { return no(patient, "aid.no_wound") };
     let (done, degree) = match kind {
         AidKind::Bandage => {
             let tool = we_checks::Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]);
@@ -1869,6 +1861,41 @@ mod tests {
             assert!(facts.is_empty() && fear == 0, "still water sweeps nobody away");
         }
         assert!(afraid > 0);
+    }
+
+    /// What the default rules choose for a helper with a bandage and a tourniquet beside a fainted ally with
+    /// this one wound, no enemy near.
+    fn helper_choice(part: BodyPart, tourniquet_s: Option<f64>) -> MoveKey {
+        let mut s = scene("helper-choice");
+        let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let ally = add_side(&mut s, 2, 10.5, 10.0, 1);
+        add_side(&mut s, 3, 2.0, 2.0, 2);
+        let sheet = &mut s.actors.get_mut(&ally).unwrap().sheet;
+        sheet.conditions.insert(ConditionKey::new(cond::FAINTED).unwrap(), SheetCondition { level: 1, until_s: None });
+        let mut w = Wound::new(WoundId(1), Some(part), WoundKind::Cut, 2, start());
+        // the world's body keeps the rate of a wound under a tourniquet
+        w.bleed_ml_min = 30.0;
+        w.tourniquet_s = tourniquet_s;
+        sheet.wounds.push(w);
+        for (n, spec) in [(50, "bandage"), (51, "tourniquet")] {
+            let mut it = crate::scene::SceneItem::new(ItemId(n), spec, ItemKind::Misc, 0.1);
+            it.holder = Some(helper);
+            s.items.insert(ItemId(n), it);
+        }
+        assert!(open_fight(&mut s));
+        let offered = options_of(&s, helper);
+        for key in ["bandage", "tourniquet"] {
+            assert!(offered.iter().any(|o| o.key.key() == key && o.target == Some(TargetRef::Actor(ally))), "{key} is an option");
+        }
+        default_moves(&mut s).remove(&helper).expect("a move").key
+    }
+
+    #[test]
+    fn a_default_helper_chooses_only_an_aid_that_has_a_wound_to_treat() {
+        assert_eq!(helper_choice(BodyPart::LeftArm, None).as_str(), "tourniquet");
+        assert_eq!(helper_choice(BodyPart::Chest, None).as_str(), "bandage", "no tourniquet for a chest");
+        let tied = helper_choice(BodyPart::LeftArm, Some(120.0));
+        assert!(!["bandage", "tourniquet"].contains(&tied.as_str()), "nothing is left to treat: {tied:?}");
     }
 
     #[test]

@@ -88,4 +88,11 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   `a_bandage_slows_the_body_by_the_degree_rolled`, `effects::tests::a_bandage_leaves_the_share_of_its_degree`,
   `ports::tests::the_aid_hook_passes_on_the_rolled_degree`, and through the engine we-world
   `a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight` (crates/we-world/src/scene.rs). An aid the body refuses (no such wound, a tourniquet off a
-  limb) is reported as `SimEvent::Routed`, not `Applied` (`effects::tests::an_aid_the_body_refuses_is_not_applied`).
+  limb) is reported as `SimEvent::Routed`, not `Applied`, and is the gap `sim.effects.aid` (`effects::tests::an_aid_the_body_refuses_is_not_applied`).
+  `Effect::Wound` carries the id the wound has on the fight's sheet (`WoundSpec.id`), so an aid in the moment of the blow reaches it in
+  the world's body; before, the body numbered the wound itself and refused the aid. Tests: we-contracts `a_wound_carries_the_id_its_source_gave`,
+  we-fight `a_wound_effect_carries_the_id_of_the_wound_on_the_sheet` and
+  `an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect`, we-sim `a_bandage_reaches_a_wound_of_the_same_batch` and
+  `a_new_wound_never_replaces_another`, we-world `a_fight_bandage_reaches_a_wound_struck_in_the_same_moment`.
+  Still open: a hazard wound (we-links `hazards::put_wound`) has an id of its own on the scene's sheet, but its effect goes out without one,
+  so an aid of it before the sheets follow the body again is refused (the gap `sim.effects.aid`).

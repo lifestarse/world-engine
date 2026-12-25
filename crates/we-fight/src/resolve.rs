@@ -146,7 +146,7 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
         Op::Pos(a, xy) => place.filter(|_| st.arena.pos.get(a) != Some(xy)).map(|pl| Effect::Move { who: *a, to: we_contracts::effect::Location { place: pl, pos: Some(*xy) } }),
         Op::Wound(a, w) => {
             let new = st.bodies.get(a).is_some_and(|s| !s.wounds.iter().any(|x| x.id == w.id));
-            new.then_some(Effect::Wound { who: *a, wound: WoundSpec { part: w.part, kind: w.kind, severity: w.severity, bleed_ml_min: w.bleed_ml_min, dirty_water: w.dirty_water } })
+            new.then_some(Effect::Wound { who: *a, wound: WoundSpec { id: Some(w.id), part: w.part, kind: w.kind, severity: w.severity, bleed_ml_min: w.bleed_ml_min, dirty_water: w.dirty_water } })
         }
         Op::Cond(a, c, on, _) if c.as_str() == cond::PRONE => {
             let was = st.bodies.get(a).is_some_and(|s| has_cond(s, cond::PRONE));

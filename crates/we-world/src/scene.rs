@@ -3334,56 +3334,68 @@ mod tests {
         assert_eq!(gap_subjects(&e, "world.scene.attack_ledger"), Vec::<String>::new());
     }
 
+    const BANDAGE: we_contracts::keys::ItemId = we_contracts::keys::ItemId(1_000_000);
+
+    /// A fight scene of three, another one for each `n` (another scene key gives other dice): a helper
+    /// with surgery 70 and a bandage beside a patient with a leg cut of severity 3 that bleeds
+    /// `bleed_ml_min`, both on one side, and a foe. Returns the helper, the patient and the foe.
+    fn bandager_patient_foe(
+        n: u32,
+        bleed_ml_min: f64,
+    ) -> (Engine<MemStore>, SceneId, PersonId, PersonId, PersonId) {
+        let (mut e, mut spec, h, c) = two(SceneKind::Fight);
+        let ha = ActorId::Person(h);
+        let foe =
+            e.st.people
+                .iter()
+                .find(|(p, x)| ![h, c].contains(p) && x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .unwrap();
+        crate::engine::put(&mut e.st, ActorId::Person(foe), spec.place);
+        spec.key = SceneKey::new(format!("t.aid{n}")).unwrap();
+        // Helper and patient on one side; the third person makes it a fight.
+        spec.cast[1].side = spec.cast[0].side;
+        let mut third = spec.cast[0].clone();
+        third.actor = ActorId::Person(foe);
+        third.side = Some(SideId(2));
+        spec.cast.push(third);
+        let id = e.open_scene(spec).unwrap();
+        let mut cut = leg_cut(bleed_ml_min, e.st.now);
+        // Below severity 5, where the factor has a floor.
+        cut.severity = 3;
+        e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.push(cut);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let at = run.next_time();
+        e.sync_fight_sheets(&mut run, at);
+        let x = run.scene.actors.get_mut(&ha).unwrap();
+        x.hands = vec![None, None];
+        x.sheet.skills.insert(we_core::scale::SkillId::SURGERY, 70);
+        let kind = we_contracts::scales::ItemKind::Misc;
+        let mut it = we_links::SceneItem::new(BANDAGE, "bandage", kind, 0.1);
+        it.holder = Some(ha);
+        assert!(run.scene.items.insert(BANDAGE, it).is_none());
+        e.scenes.insert(id, run);
+        side_by_side(&mut e, id, h, c);
+        (e, id, h, c, foe)
+    }
+
     /// REQ-BODY-10: a bandage in the fight slows the wound of the world's body by the factor of the
     /// degree the helper rolled, after a failed check too, and the fight and the body agree on it.
     #[test]
     fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
         use we_contracts::body::Wound;
         use we_contracts::effect::Effect;
-        use we_contracts::keys::ItemId;
-        use we_contracts::scales::{AidKind, ItemKind};
-        use we_core::scale::{Degree, SkillId};
+        use we_contracts::scales::AidKind;
+        use we_core::scale::Degree;
         const BLEED: f64 = 60.0;
-        const BANDAGE: ItemId = ItemId(1_000_000);
         // Whether the check succeeded, of the bandages that slowed the wound.
         let mut seen: BTreeSet<bool> = BTreeSet::new();
-        // Another scene key gives other dice.
         for n in 0..40 {
             if seen.len() == 2 {
                 break;
             }
-            let (mut e, mut spec, h, c) = two(SceneKind::Fight);
-            let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
-            let foe =
-                e.st.people
-                    .iter()
-                    .find(|(p, x)| ![h, c].contains(p) && x.core.alive && x.body.is_some())
-                    .map(|(p, _)| p)
-                    .unwrap();
-            crate::engine::put(&mut e.st, ActorId::Person(foe), spec.place);
-            spec.key = SceneKey::new(format!("t.aid{n}")).unwrap();
-            // Helper and patient on one side; the third person makes it a fight.
-            spec.cast[1].side = spec.cast[0].side;
-            let mut third = spec.cast[0].clone();
-            third.actor = ActorId::Person(foe);
-            third.side = Some(SideId(2));
-            spec.cast.push(third);
-            let id = e.open_scene(spec).unwrap();
-            let mut cut = leg_cut(BLEED, e.st.now);
-            // Below severity 5, where the factor has a floor.
-            cut.severity = 3;
-            e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.push(cut);
-            let mut run = e.scenes.remove(&id).unwrap();
-            let at = run.next_time();
-            e.sync_fight_sheets(&mut run, at);
-            let x = run.scene.actors.get_mut(&ha).unwrap();
-            x.hands = vec![None, None];
-            x.sheet.skills.insert(SkillId::SURGERY, 70);
-            let mut it = we_links::SceneItem::new(BANDAGE, "bandage", ItemKind::Misc, 0.1);
-            it.holder = Some(ha);
-            assert!(run.scene.items.insert(BANDAGE, it).is_none());
-            e.scenes.insert(id, run);
-            side_by_side(&mut e, id, h, c);
+            let (mut e, id, h, c, foe) = bandager_patient_foe(n, BLEED);
+            let ca = ActorId::Person(c);
             all_wait(&mut e, &[c, foe]);
             let moves = fights(&mut e, h, "bandage", c);
             // What the fight itself makes of the wound, before any sheet follows the body.
@@ -3429,6 +3441,96 @@ mod tests {
             }
         }
         assert_eq!(seen, BTreeSet::from([false, true]), "one failure and one success");
+    }
+
+    /// REQ-BODY-10: the foe strikes the patient in the moment of the bandage and the helper dresses the
+    /// new wound. The world's body gets that wound under the id of the fight, so the aid reaches it.
+    #[test]
+    fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
+        use we_contracts::body::Wound;
+        use we_contracts::effect::Effect;
+        use we_contracts::keys::ItemId;
+        use we_contracts::scales::{AidKind, ItemKind};
+        use we_core::scale::SkillId;
+        const SWORD: ItemId = ItemId(1_000_001);
+        // The old cut bleeds so little that a fresh one is the worst bleeder.
+        const OLD: f64 = 0.5;
+        for n in 0..60 {
+            let (mut e, id, h, c, foe) = bandager_patient_foe(n, OLD);
+            let (ca, fa) = (ActorId::Person(c), ActorId::Person(foe));
+            let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+            let mid = sc.side_m / 2.0;
+            let x = sc.actors.get_mut(&fa).unwrap();
+            x.pos = Some(Xy { x: mid + 1.0, y: mid });
+            x.hands = vec![Some(SWORD), None];
+            x.sheet.skills.insert(SkillId::MELEE, 90);
+            let mut it = we_links::SceneItem::new(SWORD, "sword", ItemKind::Weapon, 1.5);
+            it.holder = Some(fa);
+            assert!(sc.items.insert(SWORD, it).is_none());
+            side_by_side(&mut e, id, h, c);
+            all_wait(&mut e, &[c]);
+            let mut moves = fights(&mut e, h, "bandage", c);
+            moves.extend(fights(&mut e, foe, "strike", c));
+            let mut copy = e.scenes[&id].scene.clone();
+            let rows = we_links::fight::run_moment(&mut copy, &moves);
+            let blow = copy.effects.iter().find_map(|x| match x {
+                Effect::Wound { who, wound } if *who == ca => Some(wound.clone()),
+                _ => None,
+            });
+            let aid = copy.effects.iter().find_map(|x| match x {
+                Effect::Aid { who, wound, kind: AidKind::Bandage, degree } if *who == ca => {
+                    Some((*wound, *degree))
+                }
+                _ => None,
+            });
+            // Not every blow lands, and not every bandage slows the wound.
+            let (Some(blow), Some((treated, degree))) = (blow, aid) else {
+                continue;
+            };
+            let factor = we_body::bleeding::bandage_bleed_factor(blow.severity, degree);
+            if treated == WoundId(1) || blow.severity >= 5 || factor >= 1.0 {
+                continue;
+            }
+            assert_eq!(blow.id, Some(treated), "scene {n}: {rows:?}");
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            // Whether the body took the aid, and of which wound.
+            let aids: Vec<(bool, WoundId)> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| {
+                    let (taken, effect) = match ev {
+                        SimEvent::Applied { effect, .. } => (true, effect),
+                        SimEvent::Routed { effect, .. } => (false, effect),
+                        _ => return None,
+                    };
+                    match *effect {
+                        Effect::Aid { who, wound, .. } if who == ca => Some((taken, wound)),
+                        _ => None,
+                    }
+                })
+                .collect();
+            assert_eq!(aids, vec![(true, treated)], "scene {n}");
+            assert_eq!(gap_subjects(&e, "sim.effects.aid"), Vec::<String>::new());
+            let own: Vec<Wound> = body(&e, c).wounds.iter().map(Wound::from).collect();
+            let bleed = |ws: &[Wound], id: WoundId| {
+                ws.iter().find(|w| w.id == id).map(|w| w.bleed_ml_min).unwrap()
+            };
+            let fought = &copy.fight.as_ref().unwrap().bodies[&ca].wounds;
+            for (whose, ws) in [("body", &own), ("fight", fought)] {
+                let got = bleed(ws, treated);
+                let want = blow.bleed_ml_min * factor;
+                assert!((got - want).abs() < 1e-9, "scene {n}, {whose}, {degree:?}: {got}, not {want}");
+                assert_eq!(bleed(ws, WoundId(1)), OLD, "scene {n}, {whose}: the old cut");
+            }
+            let sc = &e.scenes[&id].scene;
+            assert_eq!(sc.fight.as_ref().unwrap().bodies[&ca].wounds, own, "scene {n}");
+            assert!(!sc.items.contains_key(&BANDAGE), "the bandage is used up");
+            return;
+        }
+        panic!("no scene had a hit and a bandage of its wound");
     }
 
     /// What was used up in the scene is still his in the world until the close; the gear of a person who

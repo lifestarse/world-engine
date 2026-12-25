@@ -123,8 +123,8 @@ fn burn_and_frost_wounds_reach_the_body() {
     let (mut st, ids) = small_world(13, &or, 1);
     let me = ActorId::Person(ids[0]);
     let before = st.people.get(ids[0]).and_then(|p| p.body.as_ref()).map(|b| b.wounds.len()).expect("body");
-    let burn = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Burn, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
-    let frost = WoundSpec { part: Some(we_core::scale::BodyPart::RightLeg), kind: WoundKind::Frost, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
+    let burn = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Burn, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+    let frost = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::RightLeg), kind: WoundKind::Frost, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
     let now = st.now;
     let ev = crate::effects::apply_effects(&mut st, &or, &[Effect::Wound { who: me, wound: burn }, Effect::Wound { who: me, wound: frost }], None, now).expect("wounds");
     assert!(!ev.iter().any(|e| matches!(e, SimEvent::Routed { .. })));
@@ -148,7 +148,7 @@ fn a_bandage_slows_the_body_by_the_degree_rolled() {
     for (rolled, degree) in [(Some(Degree::Great), Degree::Great), (Some(Degree::BadFailure), Degree::BadFailure), (None, Degree::Success)] {
         // one bleeding wound at a time, so the port's choice of the worst bleeder is this one
         st.people.get_mut(ids[1]).and_then(|p| p.body.as_mut()).expect("body").wounds.clear();
-        let cut = WoundSpec { part: Some(BodyPart::LeftArm), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 60.0, dirty_water: false };
+        let cut = WoundSpec { id: None, part: Some(BodyPart::LeftArm), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 60.0, dirty_water: false };
         crate::effects::apply_effects(&mut st, &or, &[Effect::Wound { who: patient, wound: cut }], None, at).expect("wound");
         let bleeding = |st: &WorldState| {
             let b = st.people.get(ids[1]).and_then(|p| p.body.as_ref()).expect("body");

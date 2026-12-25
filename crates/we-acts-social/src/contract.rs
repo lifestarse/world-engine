@@ -99,7 +99,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
         SocEffect::Time { who, seconds } => vec![Effect::Time { who: *who, spent: span_s(*seconds) }],
         SocEffect::Wound { who, wound } => {
             let who = who.actor()?;
-            vec![Effect::Wound { who, wound: WoundSpec { part: wound.part, kind: wound.kind, severity: wound.severity.clamp(1, 5), bleed_ml_min: wound.bleed_ml_min.max(0.0), dirty_water: false } }]
+            vec![Effect::Wound { who, wound: WoundSpec { id: None, part: wound.part, kind: wound.kind, severity: wound.severity.clamp(1, 5), bleed_ml_min: wound.bleed_ml_min.max(0.0), dirty_water: false } }]
         }
         SocEffect::Posture { who, to } => vec![Effect::Posture { who: *who, to: *to }],
         SocEffect::Door { door: Ent::Door(d), to, .. } => vec![Effect::Door { door: *d, to: *to }],

@@ -12,7 +12,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::Effect;
 use we_contracts::fight::*;
 use we_contracts::keys::{WoundId, ZoneId};
-use we_contracts::scales::{AidKind, Degree, FightItemKind, FightPlaceKind, FightStatus, Medium};
+use we_contracts::scales::{AidKind, Degree, FightItemKind, FightPlaceKind, FightStatus, Medium, LIMBS};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -145,6 +145,20 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
     out
 }
 
+/// \[NEW\] The wound an aid of this kind treats: the highest bleeding that is not under a tourniquet, on a limb for a
+/// tourniquet; ties by the lower id (the rule of `we_body::Body::aid_target` on a sheet). None = nothing to treat.
+/// A sheet keeps the rate of a wound under a tourniquet, so the rate alone does not tell that it bleeds.
+/// The one rule for the scene's aid port and for the default controller's choice.
+pub fn aid_target(patient: &ActorSheet, kind: AidKind) -> Option<WoundId> {
+    patient
+        .wounds
+        .iter()
+        .filter(|w| kind != AidKind::Tourniquet || w.part.is_some_and(|p| LIMBS.contains(&p)))
+        .filter(|w| w.bleed_ml_min > 0.0 && w.tourniquet_s.is_none())
+        .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
+        .map(|w| w.id)
+}
+
 /// Bandage or tourniquet: the item (hands or carried), a living patient and arm reach (unless self) are
 /// needed. What the port did to the patient counts, not whether the check succeeded: its sheet replaces the
 /// patient's, and an aid that treated a wound uses a consumed item up. The success of the check chooses
@@ -174,7 +188,8 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     };
     // The world's body gets the aid of exactly the wounds the port treated, with the degree of the check (a
     // failed bandage may still have slowed one: the body rule applies the factor of the degree either way).
-    // An aid done without a check is a plain success.
+    // An aid done without a check is a plain success. A wound struck earlier in this moment may be among them:
+    // its Wound effect goes out first and gives the body the wound under the same id (WoundSpec.id).
     let treated = |w: &we_contracts::body::Wound| r.sheet.wounds.iter().find(|x| x.id == w.id).is_some_and(|x| x.bleed_ml_min != w.bleed_ml_min || x.treated != w.treated || x.tourniquet_s != w.tourniquet_s);
     let wounds: Vec<WoundId> = sp.wounds.iter().filter(|w| treated(w)).map(|w| w.id).collect();
     // The dressing is on the wound, well or badly; a reusable item stays (s10 5.10, FightItem.consumed).
@@ -204,15 +219,18 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::MoveKind;
     use crate::ctx::FightCtx;
+    use crate::kernel::KernelPorts;
     use crate::ops::apply;
+    use crate::resolve::resolve_moment;
     use crate::stub::{fight_state, StubPorts, ROUND_S};
     use we_contracts::body::Wound;
-    use we_contracts::keys::{ItemId, SideId};
-    use we_contracts::scales::WoundKind;
+    use we_contracts::keys::{ItemId, SideId, WeaponKey};
+    use we_contracts::scales::{TargetKind, WoundKind};
     use we_core::id::{PersonId, WorldSeed};
     use we_core::rng::Stream;
-    use we_core::scale::BodyPart;
+    use we_core::scale::{BodyPart, SkillId};
     use we_core::time::Instant;
 
     const BANDAGE: ItemId = ItemId(1);
@@ -270,6 +288,45 @@ mod tests {
         assert!(bleed > 0.0 && bleed < 40.0, "{bleed}");
         assert_eq!(after.bodies[&p(2)].wounds[1], st.bodies[&p(2)].wounds[1]);
         assert!(!after.items.contains_key(&BANDAGE) && !after.gear[&p(1)].carried.contains(&BANDAGE), "the bandage is on the wound");
+    }
+
+    /// REQ-BODY-10: a foe strikes the patient in the moment of the bandage. The world's body gets the new wound
+    /// from the Wound effect, so that effect must come first and carry the id the Aid effect names.
+    #[test]
+    fn an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect() {
+        let mut st = patient_with(&[20.0]);
+        let old = st.bodies[&p(2)].wounds[0].id;
+        let foe = fight_state(&[(p(3), Xy::new(1.0, 0.0), SideId(2))]);
+        st.bodies.extend(foe.bodies);
+        st.info.extend(foe.info);
+        st.sides.extend(foe.sides);
+        st.gear.extend(foe.gear);
+        st.arena.pos.extend(foe.arena.pos);
+        st.arena.facing.extend(foe.arena.facing);
+        let sword = ItemId(2);
+        st.items.insert(sword, FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("sword").expect("a key")), mass_kg: 1.2, width_m: None, pos: None, wet_mass_kg: None, consumed: false });
+        st.gear.get_mut(&p(3)).expect("gear").hands[0] = Some(sword);
+        st.bodies.get_mut(&p(1)).expect("a sheet").skills.insert(SkillId::SURGERY, 90);
+        let mv = |a: ActorId, k: MoveKind, target_kind: TargetKind| (a, Move { actor: a, key: k.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind });
+        let moves = [mv(p(1), MoveKind::Bandage, TargetKind::AllyUp), mv(p(3), MoveKind::Strike, TargetKind::Enemy)].into_iter().collect();
+        // Aids of a wound of the same moment, over the seeds: not every blow lands and not every check succeeds.
+        let mut fresh = 0;
+        for seed in 0..60 {
+            let r = resolve_moment(&st, &moves, &FightCtx::new(Stream::root(WorldSeed(seed)), ROUND_S), &KernelPorts::new()).expect("resolves");
+            let mut known = vec![old];
+            for e in &r.effects {
+                match e {
+                    Effect::Wound { who, wound } if *who == p(2) => known.push(wound.id.expect("a wound of the fight has an id")),
+                    Effect::Aid { who, wound, .. } => {
+                        assert_eq!(*who, p(2));
+                        assert!(known.contains(wound), "seed {seed}: {wound:?} is none of {known:?}");
+                        fresh += u32::from(*wound != old);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(fresh > 0, "no seed had a hit and a bandage of its wound");
     }
 
     #[test]
