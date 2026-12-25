@@ -71,6 +71,9 @@ impl Env {
     }
 }
 
+/// Quality of an improvised surgery tool: a dressing made of what is at hand (s06 3.13).
+pub const IMPROVISED_QUALITY: f64 = -15.0;
+
 /// A tool: quality -25..25 applies to the listed skills only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -2,7 +2,7 @@
 //! holding another person's head above water, antidotes by name, and the melee defence roll with the
 //! defender's disadvantage.
 
-use crate::bleeding::{bandage_bleed_factor, IMPROVISED_QUALITY, PRESS_FACTOR};
+use crate::bleeding::{bandage_bleed_factor, PRESS_FACTOR};
 use crate::body::{Body, BodyAction, StepCtx};
 use crate::params::BodyParams;
 use crate::swim::{can_hold_other, float_share, gear_in_water_kg, hold_lift_n, Floater};
@@ -10,6 +10,7 @@ use crate::types::{BodyEvent, BodyEventKind, Cause, HeadPos, Sink, SwimMode, Wou
 use serde::{Deserialize, Serialize};
 use we_checks::actor::{can_act, Actor};
 use we_checks::ids::WoundId;
+use we_checks::resolve::IMPROVISED_QUALITY;
 use we_checks::SkillId;
 use we_checks::{CheckCtx, Judge, Tool};
 use we_contracts::body::BodyEnv;

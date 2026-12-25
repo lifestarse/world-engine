@@ -17,8 +17,6 @@ pub const DEATH_SHARE: f64 = 0.5;
 pub const PRESS_FACTOR: f64 = 0.2;
 /// Bandage floor for severity 5 (owner).
 const BANDAGE_FLOOR_SEV5: f64 = 0.5;
-/// Improvised dressing tool quality.
-pub const IMPROVISED_QUALITY: f64 = -15.0;
 /// Legs raised add this to the faint threshold, L (Monnet & Teboul 2008, Crit Care 12:108).
 pub const LEGS_UP_L: f64 = 0.3;
 /// Tourniquet safe and loss times, s (Kragh et al. 2008; Lakstein et al. 2003). // [unverified]

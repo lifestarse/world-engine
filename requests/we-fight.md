@@ -208,6 +208,9 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 - CHANGED (we-body item 10): `rescue::aid` sends `Effect::Aid` only for the wounds the port's sheet changed, not for
   every bleeding wound, and with the degree the port rolled (`AidResult.degree`). A failed aid's sheet is taken too.
   Test `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`. A dead patient gets no aid (`the_dead_get_no_aid`).
+- FIXED: `KernelPorts::aid` rolled surgery without a tool. Surgery needs one (we-checks skills table), so every aid of the bare
+  kernel port was `Impossible`. It now has the improvised tool of the body's rule; its quality is one constant for
+  we-body, we-fight and we-links, `we_checks::resolve::IMPROVISED_QUALITY`. Test `the_kernel_aid_gives_the_degree_it_rolled`.
 - CHANGED, OWNER TO CONFIRM: an aid that treated a wound uses a consumed item up, after a failed check too; an aid that
   treated none keeps it. Before, a failed bandage slowed the bleeding and stayed in the hand, so it could be tried again
   every moment. The rule came from the workflow task of this chunk, not from an owner decision (DECISIONS.md 42, s10 5.10).

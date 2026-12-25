@@ -12,7 +12,7 @@ use we_checks::actor::{self as ca, Actor, Condition as CCond};
 use we_checks::body_ref::{make_body, BodyAttr, BodyOverrides};
 use we_checks::combat::{self as cb, AttackLedger, AttackOpts, Catalog};
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
-use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting};
+use we_checks::resolve::{CheckCtx, Env as CEnv, Footing as CFooting, Tool, IMPROVISED_QUALITY};
 use we_checks::saves::SaveEffect;
 use we_checks::{DamageKind, Judge};
 use we_contracts::body::Wound;
@@ -531,9 +531,11 @@ impl FightPorts for KernelPorts {
     }
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
         // \[NEW\] surgery check, Average; success stops (tourniquet) or cuts to 30 % (bandage) the bleeding. // [unverified]
+        // Surgery cannot be rolled without a tool: the dressing is an improvised one, as in the body's rule (s06 3.13).
         let h = tryk!(actor_of(helper));
         let (s, k) = src(rng);
-        let r = tryk!(self.judge.check(&h, SkillId::SURGERY, &s, &k, &CheckCtx::default()));
+        let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+        let r = tryk!(self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx));
         let ok = we_checks::resolve::Rolled::success(&r);
         let mut sheet = patient.clone();
         if ok {

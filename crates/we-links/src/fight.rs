@@ -437,7 +437,8 @@ impl FightPorts for ScenePorts {
 /// body's own bleeding over the aid seconds is the world's body tick. A patient whose death shows only in
 /// his fight status is refused before the port is asked (`we_fight::rescue::aid`).
 pub fn aid_by_body_rule(judge: &we_checks::Judge, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
-    use we_body::bleeding::{bandage_bleed_factor, IMPROVISED_QUALITY, PRESS_FACTOR};
+    use we_body::bleeding::{bandage_bleed_factor, PRESS_FACTOR};
+    use we_checks::resolve::IMPROVISED_QUALITY;
     let no = |sheet: &ActorSheet, why: &str| Known::Value(AidResult { done: false, sheet: sheet.clone(), reason: we_contracts::actions::CodeKey::new(why).ok(), degree: None });
     let h = match we_fight::kernel::actor_of(helper) {
         Ok(h) => h,
