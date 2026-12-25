@@ -140,7 +140,8 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   purse (`household`: a member plans with and pays from its own then the head's cash and goods;
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
-  through `hz::daily`, missing hourly weather on a catch-up day is a gap; outdoor places still open).
+  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are RESOLVED, not built: see the
+  r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
   sleep growth), stubs:S13 (turn/knock/ring/look_out answer no_engine), stubs:S14 (economy day
@@ -173,6 +174,7 @@ New requests:
     parents' profiles) for `make_profile` in `add_person` and births.
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
+    RESOLVED, not built, with a derived graph instead of a stored one: see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
@@ -332,11 +334,30 @@ Bless later, in the dedicated step and not on this branch: one test per run, `WE
 
 ## r1-space-place-graph status (2026-12-25)
 
-- DONE, not yet built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
+- RESOLVED, not built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
   whereabouts registry, outdoor places included (DECISIONS.md 34). The graph is not stored in `WorldState`: it is derived.
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
-- DONE, not yet built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home; a person in
+- RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home; a person in
   no known place is the gap `sim.hazards.no_place` in both hazard passes.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
+
+### Goldens this chunk may move (from reading the code, nothing was run; none was blessed)
+
+They come on top of "Goldens this branch moves" above, which covers r1-body-wiring.
+
+| golden | keys | why |
+|---|---|---|
+| matrix.json | `d1`, `d30`, `y1`, `y1000` of `planet_s1_p8` and `planet_s2_p8` | the hazard step, below |
+| genesis.json | `after_30h` | the same |
+| scenes.json | `fight_seed5`, `controlled_seed9` | only if a timed hand act is in them: it now takes `caps.fine` |
+
+- The hazard step reads every place of the site graph, no longer only the homes: the street, the market, the water and the
+  workplaces take damage, are drawn by slides, and the workplaces also by lightning. People are harmed and sheltered where they stand.
+  A person in no known place adds the gap `sim.hazards.no_place`. `planet_s1_p8.d30` and `y1` are the likeliest to move: that
+  world has hazard events and damaged places in its first month. `y1000` starts from the state of `y1`.
+- No cause was found for the `genesis` keys and `bare_s3_p40`. The place ids still come from the same key texts, a saved
+  address keeps its JSON form, and the bare world has no planet model, so its hazard step stops at a gap as before. If one of
+  these moves for a reason outside the list of r1-body-wiring, it is a regression.
+- `Percept.dist_m` and `Percept.place` are saved only inside an open scene.

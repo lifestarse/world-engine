@@ -967,6 +967,8 @@ Nothing is stored; everything derives from seed + persons + political map.
 
 #### 3.18.1 `plan() -> {pid: HomeRec}` (recomputed from seed + persons; never stored)
 Inputs: genesis home record (address "ул. <street>, д. <house>[, кв. <flat>]", housing string), focus settlement.
+[Rust, DECISIONS.md 32: an address is `we_contracts::space::Address { street, house, flat }`, the only address type; every
+address, the head's too, is made by `we_sim::homes`; no home is made from the free text `HomeSetup.address` of genesis.]
 `in_town` = the head's address has a flat number. `HOUSE_MAX = 120`, `FLAT_MAX = 80`.
 
 * **Who lives with the head** - from the head's housing kind: "parents' flat/house" -> mother and father;
@@ -1075,6 +1077,8 @@ with a workplace, build = building of the head's dwelling)`; then dwellings of e
 household stock (3.18.3); then **wild places** by the biome of the settlement cell
 (`wild.wild_places(seed, sid, biome, biome word, canopy cover, front = "street.home" or home, tech)`; only places with
 new ids and links touching them are added).
+[Rust: we-world derives a smaller graph per site (`places::site_graph`: street, market, water, one dwelling per address, one
+workplace per occupation) and hands it to we-sim with the roads: `WorldOracles::place_graph(site)`. DECISIONS.md 32.]
 
 #### 3.21.2 Labels and the registry
 `label_place(pid, label)`: Home -> the person's dwelling entry (head: `graph.home`); Work -> head: `graph.work`;
@@ -1322,6 +1326,12 @@ else the neutral-word hash rule. No names service or no language -> None.
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
+* [Rust, DECISIONS.md 34: `we_sim::hazards::local_day` steps every site alike over all places of its graph, indoor and
+  outdoor, plus the homes the graph lacks. A resident is where the whereabouts registry has him at the day boundary, not
+  always at home; on the road he is under the open sky. No row, or a place the site does not have = in no place, gap
+  `sim.hazards.no_place`; no graph = only the homes are places, gap `sim.hazards.no_place_graph`. A home is lost by its
+  own damage or fire, wherever its owner is; a flight from another place is the event `fled` and costs no home.
+  `cataclysm_day` gives `HOME_SHELTER` to who stands in an indoor place of the site at that moment.]
 * `rumor(event)`: eyewitness knowledge for everybody in the settlement: fact `hazard.<kind>.d<day>` (volcano signs:
   day + days_left), source seen, confidence 0.9, importance 0.9 for quake, tsunami, eruption, flood, wildfire reach,
   avalanche, mudflow, else 0.6; each fact told once (last 512 remembered).

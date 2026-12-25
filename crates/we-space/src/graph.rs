@@ -9,6 +9,7 @@
 //! parents to be places of the graph, and the Python base id is not a place).
 
 use crate::consts::{settlement_area_km2, settlement_kind, SettlementKind, Tile, AREA_KM2, CELL_M, GRID};
+use crate::error::{SpaceError, SpaceResult};
 use crate::ids::Keyer;
 use crate::transport::{modes_at, TransportMode};
 use serde::{Deserialize, Serialize};
@@ -803,23 +804,21 @@ pub fn build_places(seed: WorldSeed, hh: &Household, st: &SettlementInfo, tiles:
 
 /// Add another dwelling (s09 3.1.10 add_dwelling). Idempotent: a dwelling whose rooms exist is returned as
 /// is. In a building whose stairs exist the stairs (and their street door) are shared; a new building gets a
-/// street place "street.<bld>" linked to street.home with an unknown length.
-pub fn add_dwelling(m: &mut SiteMap, addr: &Address, class: HousingClass, holders: &[ActorId], build: &Build, cfg: &SpaceConfig) -> PlaceId {
+/// street place "street.<bld>" linked to street.home with an unknown length. Stairs that open onto no street
+/// are a broken graph: the error 'NoStreet', and nothing is added.
+pub fn add_dwelling(m: &mut SiteMap, addr: &Address, class: HousingClass, holders: &[ActorId], build: &Build, cfg: &SpaceConfig) -> SpaceResult<PlaceId> {
     let base = addr.base_key();
     for rk in ["hall", "room0"] {
         if let Some(id) = m.get(&format!("{base}.{rk}")) {
-            return id;
+            return Ok(id);
         }
     }
     let bld = addr.building_key();
     let stairs = format!("{bld}.stairs");
-    let street = if m.has(&stairs) {
+    let street = if let Some(sid) = m.get(&stairs) {
         // reuse the street the stairs open onto
-        let sid = m.get(&stairs);
-        let st = sid.and_then(|s| {
-            m.graph.links.iter().filter_map(|l| l.other(s)).find(|o| m.place(*o).is_some_and(|p| p.kind == PlaceKind::Street))
-        });
-        st.unwrap_or_else(|| m.get("street.home").unwrap_or(PlaceId(0)))
+        let front = m.graph.links.iter().filter_map(|l| l.other(sid)).find(|o| m.place(*o).is_some_and(|p| p.kind == PlaceKind::Street));
+        front.ok_or(SpaceError::NoStreet(stairs))?
     } else {
         let key = format!("street.{}", bld.replace('.', "_"));
         let existed = m.has(&key);
@@ -831,7 +830,7 @@ pub fn add_dwelling(m: &mut SiteMap, addr: &Address, class: HousingClass, holder
         }
         s
     };
-    m.dwelling(addr, class, holders, build, false, street, cfg)
+    Ok(m.dwelling(addr, class, holders, build, false, street, cfg))
 }
 
 // ---------------------------------------------------------------- 3.1.9 wild places
@@ -1400,7 +1399,7 @@ mod tests {
             let mut m = build_places(WorldSeed(1), &hh(class, flat), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
             // a second dwelling of the same building shares its stairs
             let next = Address { street: 3, house: if stairs { 7 } else { 8 }, flat: flat.map(|f| f + 1) };
-            let e2 = add_dwelling(&mut m, &next, class, &[], &b, &cfg);
+            let e2 = add_dwelling(&mut m, &next, class, &[], &b, &cfg).unwrap();
             assert!(m.graph.check().is_ok(), "{class:?} {:?}", m.graph.check());
             assert!(m.graph.places.iter().all(|p| p.name.is_none() && m.get(&p.key) == Some(p.id) && m.key_of(p.id) == Some(p.key.as_str())), "{class:?}");
             let addr = Address { street: 3, house: 7, flat };
@@ -1426,9 +1425,9 @@ mod tests {
         let cfg = SpaceConfig::default();
         let b = build(HousingClass::Flat, TechTier::Modern);
         let mut m = build_places(WorldSeed(1), &hh(HousingClass::Flat, Some(9)), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
-        add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg);
+        add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg).unwrap();
         // the street number of a key is taken modulo 100 000
-        add_dwelling(&mut m, &Address { street: 100_004, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg);
+        add_dwelling(&mut m, &Address { street: 100_004, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg).unwrap();
         assert!(m.graph.check().is_ok(), "{:?}", m.graph.check());
 
         let k = Keyer::new(WorldSeed(1), SiteId { cell: CellId(7), nth: 0 }, None);
@@ -1526,17 +1525,33 @@ mod tests {
         let mut m = build_places(WorldSeed(1), &hh(HousingClass::Flat, Some(1)), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
         let st = m.get("bld.s3.h7.stairs").unwrap();
         let before = m.graph.links.iter().filter(|l| (l.a == st || l.b == st) && m.place(l.other(st).unwrap()).unwrap().kind == PlaceKind::Street).count();
-        let e = add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg);
+        let e = add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg).unwrap();
         let after = m.graph.links.iter().filter(|l| (l.a == st || l.b == st) && m.place(l.other(st).unwrap()).unwrap().kind == PlaceKind::Street).count();
         assert_eq!(before, after);
         assert_eq!(before, 1);
         assert_eq!(m.graph.places.iter().filter(|p| p.key.ends_with(".stairs")).count(), 1);
-        assert_eq!(add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg), e, "idempotent");
+        assert_eq!(add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg), Ok(e), "idempotent");
         // a new building gets its own street
-        add_dwelling(&mut m, &Address { street: 4, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg);
+        add_dwelling(&mut m, &Address { street: 4, house: 1, flat: None }, HousingClass::House, &[], &b, &cfg).unwrap();
         assert!(m.has("street.bld_s4_h1"));
         assert!(m.graph.check().is_ok());
         assert!(m.graph.is_connected());
+    }
+
+    /// Stairs without a street are an error and no made-up street: neither the place 0 nor "street.home",
+    /// onto which the building does not open. The refused call adds nothing.
+    #[test]
+    fn stairs_without_a_street_take_no_new_flat() {
+        let cfg = SpaceConfig::default();
+        let b = build(HousingClass::Flat, TechTier::Modern);
+        let mut m = build_places(WorldSeed(1), &hh(HousingClass::Flat, Some(1)), &site(5000, Some(TechTier::Modern)), None, &[], &b, &cfg);
+        let st = m.get("bld.s3.h7.stairs").unwrap();
+        let street = m.get("street.home").unwrap();
+        m.graph.links.retain(|l| l.other(st) != Some(street));
+        let size = (m.graph.places.len(), m.graph.links.len(), m.graph.doors.len());
+        let r = add_dwelling(&mut m, &Address { street: 3, house: 7, flat: Some(2) }, HousingClass::Flat, &[], &b, &cfg);
+        assert_eq!(r, Err(SpaceError::NoStreet("bld.s3.h7.stairs".into())));
+        assert_eq!((m.graph.places.len(), m.graph.links.len(), m.graph.doors.len()), size);
     }
 
     #[test]

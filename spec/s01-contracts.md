@@ -287,7 +287,7 @@ pub struct KnownPerson { pub person_id: String, pub name: String, pub relation: 
 /// Python: FirstHome (the heroine's starting household). Rust: generic starting household of ANY person.
 pub struct HomeSetup {
     pub city_id: i64, pub city_kind: String, pub housing: String,
-    pub occupation: String, pub workplace: String, pub address: String,
+    pub occupation: String, pub workplace: String, pub address: String /*free text, not the Address of 3.11*/,
     pub currency: String,
     pub monthly_income: i64, pub monthly_rent: i64, pub savings: i64,
     pub people: Vec<KnownPerson>, pub belongings: Vec<String>,
@@ -789,6 +789,8 @@ pub struct PlaceGraph {
     pub places: Vec<Place>, pub links: Vec<Link>, pub doors: Vec<Door>,
     pub home: Option<PlaceId>, pub work: Option<PlaceId>,
 }
+// invariants (DECISIONS 32): place ids and keys unique; a parent is in the graph, its chain ends, and it is in the same
+// building where both have an address. Room -> entry of its dwelling; entry of a flat -> stairs of its building.
 // place(id), door(id): lookup or NotFound; with_door(d): replace the door with the same id (NotFound if absent)
 
 pub struct Transit { pub frm: PlaceId, pub to: PlaceId, pub depart_min: WorldMinute, pub arrive_min: WorldMinute, pub mode: TravelMode /*Foot*/ }

@@ -36,14 +36,15 @@ Each one has a local workaround in we-space; none of them blocks the build.
 
 ## r1-space-place-graph status (2026-12-25)
 
-Code and tests are written; the branch had not been compiled or run when this was written.
+Code and tests are written, but not built: no build or test run has confirmed anything below.
 
-- DONE: items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 32).
-- DONE: item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills
+- RESOLVED: items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 32).
+- RESOLVED: item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills
   both for sight and touch, the general pass of we-perception fills `dist_m` (it does not know the place).
-- DONE: items 7, 8 - `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 33); `items::HoldCtx` holds
+- RESOLVED: items 7, 8 - `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 33); `items::HoldCtx` holds
   the limits as data, `ITEM_SECONDS` is deleted.
+- OPEN, we-contracts / we-society: `HomeSetup.address` is still free text, not an `Address` (requests/we-world.md).
 - OPEN, we-body: `HoldLimits` does not know a grip that needs both hands; the item registry counts the grips itself.
-- OPEN: `add_dwelling` falls back to `PlaceId(0)` when the stairs of a building open onto no street and there is no
-  "street.home". No graph of `build_places` is like that.
+- RESOLVED: `add_dwelling` returns `SpaceError::NoStreet` when the stairs of a building open onto no street; it fell back to
+  "street.home" and then to `PlaceId(0)`.
 - OPEN: `Hide { in_bag: true }` of a thing on the floor reports `TooHeavy` also when both hands are full (`CannotHold`).

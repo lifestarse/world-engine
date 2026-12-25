@@ -587,13 +587,19 @@ Processed in (abs minute, id) order once the world clock passes the event start;
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
 - Hit places: slides/avalanche/lightning fire → `n` places chosen by `u01(eid,"place",k)` over sorted place ids (lightning:
   indoor places only), deduplicated; house fire → its place.
+- Places of the daily step (DECISIONS 34): every place of the site graph, indoor and outdoor, plus the homes the graph does
+  not have (a home is a roof). A place knows its home: the nearest of itself and its parents that is somebody's home.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
-  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
-- People in the settlement graph (living, at a place, not held by an active scene): `u = u01(eid, who, "harm")`
+  field, yard and forest [NEW] burn (fuel and moisture of the front, damage 2), other outdoor places do not;
+  indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
+- People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. Each is where the
+  whereabouts registry has him when the pass runs, at the day boundary, not at the hour of the event (DECISIONS 34). Who is
+  on the road or in no known place is in no place: he counts as outdoors, and only the lines below that need no hit,
+  collapsed or burning place reach him.
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
     `pick_part(1 + floor(u01(eid,who,"part")*100))`); else knock-down fall wound from centre-of-mass height
     `0.55 * height` (Winter 2009) onto wood (indoor) / soil (outdoor).
@@ -604,8 +610,11 @@ Processed in (abs minute, id) order once the world clock passes the event start;
     [unverified]) → buried, else crush wound.
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
     burn wound severity 2.
-  - wildfire reach and the person's place is burning → flees (record).
-- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered).
+  - wildfire reach and the person's place is burning → `Fled { displaced }`. `displaced` is Some, and the home is lost, only
+    if that place is his home or an indoor place of it (told once, kept in `ledger.fled`); from any other place, his own
+    yard included, it is None: he keeps his home (told once per event).
+- Displacement: anybody whose home, or an indoor place of it (not the yard), has damage level ≥ 3 from this event's day is
+  displaced, wherever he stands (rehoming triggered).
 - Expected lethality (threat intensity for fear response in a scene): collapsed 0.1; tsunami death; eruption
   death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1.
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and
@@ -1001,7 +1010,7 @@ pub fn house_fires(day, homes: &[HomeId], p_day: f64, day_min, dice) -> Vec<Haza
 pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day window*/, done: BTreeSet<EventId>,
     applied: BTreeMap<EventId, BTreeSet<PersonId>>, damage: BTreeMap<PlaceId, PlaceDamage>,
     burning: BTreeMap<PlaceId, BurningPlace>, prices: BTreeMap<Good, PriceShock>,
-    displaced: BTreeMap<PersonId, Displaced>, fled: BTreeMap<PersonId, Displaced>, flood_m: f64 }
+    displaced: BTreeMap<PersonId, Displaced>, fled: BTreeMap<PersonId, Displaced> /*own burning home only*/, flood_m: f64 }
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect>;
      // catch-up ≤ 366 days (older skipped with a gap record); runs step_day + house fires; prunes > 30 days;
      // applies due consequences → WorldEffect::{PlaceDamaged, PlaceBurning, Wound, Death, Displaced, Fled,

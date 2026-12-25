@@ -326,10 +326,15 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## r1-space-place-graph status (2026-12-25)
 
-- DONE, not yet built: item 5 - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
+- RESOLVED, not built: item 5 (REQ-WORLD-5) - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
   `WorldOracles::place_graph`; `Address` is the one of we-contracts (DECISIONS.md 32), and `we_sim::homes::Address` named in
   item 5 no longer exists.
-- DONE, not yet built: `pending_seconds` takes its seconds from `we_links::timing::PersonTiming` and no longer builds the
+- RESOLVED, not built: `pending_seconds` takes its seconds from `we_links::timing::PersonTiming` and no longer builds the
   `TimingView` itself (DECISIONS.md 35).
+- OPEN, we-contracts / we-society: `HomeSetup.address` is free text built from the street name (we-society engine.rs), while
+  the homes of the world have a typed `Address` from `we_sim::homes`. The two do not name the same dwelling. Wanted: an
+  `Address` in `HomeSetup`, used by `homes::plan` for the head; it moves goldens.
+- OPEN: nothing in production stages `Staged::Things` or `Staged::Violence` with `timing` from
+  `we_links::timing::WorldTiming` (requests/we-acts-social.md, r1-space-place-graph).
 - OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
   its key "work.smith" is.

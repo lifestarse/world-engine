@@ -244,8 +244,8 @@ if resisting && versus → versus_skill. Sneak: difficulty = watched if any witn
 break_free when actor.bound → skill=bonds_skill (craft), difficulty=bonds_difficulty (hard), no versus.
 
 3.3.7 cost: seconds = n × unit_s × mult, for the unit Round also / max(0.05, pace) (DECISIONS 35), rounded to 0.01 s.
-unit_s: Manual = body.timing("take") (~1 s), Door = timing("close door")+timing("key in lock"), Round = ROUND_S (fight round),
-Step = timing("step"). Missing unit_s → hard error (contract violation). mult = resist_mult(2.0) if resisting and unit==Manual else 1.
+unit_s comes from the port `BodyTiming` (s01 4.1) for the actor's body: Manual = body.timing("take") (~1 s), Door = timing("close door")+timing("key in lock"), Round = ROUND_S (fight round),
+Step = timing("step"). Missing unit_s (the port gave None) → gap `timing`, the act does nothing. mult = resist_mult(2.0) if resisting and unit==Manual else 1.
 bind with manner legs → n = bind_legs_n. met_key = met_resisted if resisting && present else met.
 process = class.process || (scene.step_s set && seconds > step_s) → the action spans ticks (continuing process).
 
@@ -780,7 +780,7 @@ watched/contest → contest (stealth vs observers); search on person −1 step.
 6.3.5 offences_of(cls): always → victim = owner ∨ holding person ∨ person source; owner_other / owner_known / sells_foreign / gives_foreign_as_own (not return) →
 owner ≠ actor; foreign_lock_no_key → lock_owner; person_unwilling (search a person). Kinds: stole, damaged, trespass, insulted → society.law.qualify.
 6.3.6 cost(frame, n, failed): base = base_s or body.timing[key] (lock/unlock of a door from inside → "bolt"); overrides: unlock pick → 90; hide into bag → 2;
-search a person → 20; untie cut → 3; weigh with scales → 20; per item/round/recipient × max(1, n); × max(1, manual), but not on body.timing (DECISIONS 35); failed → ×0.5;
+search a person → 20; untie cut → 3; weigh with scales → 20; per item/round/recipient × max(1, n); × max(1, manual), but not on body.timing (port `BodyTiming`, the actor's body; None → gap `timing`, the act does nothing; DECISIONS 35); failed → ×0.5;
 refusal without attempt → 0 s. MET: class met, or met_heavy if any patient ≥15 kg.
 6.3.7 run (outcome), roll(check) → degree 3..−3 from physics:
 take: counted/cash → materialise n coin/good items into hand (counter −n); item → unpack from container (becomes visible, container opens), take; ownerless → owner=actor.
@@ -1096,7 +1096,7 @@ External controllers call `offer()` to get legal actions, then submit a Frame; N
 
 - **physics/checks**: `check(sheet, skill, dice, key, difficulty, modifier) -> {degree}`, `force_vs_force`, `opposed`, `stealth_vs_attention(active)`,
   `effective_force_n`, `social.persuade(attitude, ask{topic, cost 0..100}, grounds)`, 17-skill list, DEGREES, DIFFICULTIES.
-- **body**: timing (ROUND_S, action seconds for take, hand over, open/close door, key in lock, bolt, step — MTM/TMU-derived), locomotion.speed_ms(view, mode, env),
+- **body**: timing (ROUND_S, action seconds for take, hand over, open/close door, key in lock, bolt, step — MTM/TMU-derived; per body through the port `BodyTiming`, s01 4.1), locomotion.speed_ms(view, mode, env),
   load_speed_factor, carry (drag_plan, carry_plan limit_kg, MU), hold.max_force_n, exertion (met_of, VO2_PER_MET, O2_KJ_PER_L, GROSS_EFF, sprint_ms),
   injury.strike_wound (incl. striker self-wound), injury.fall_wound (surface stop distance), asphyxia (vent fraction integration), vital_status.
 - **space**: doors.door_act(open/close/slam/lock/unlock/break(force)) with door strength from materials; items registry & item_act (take, put, give, stow, draw,

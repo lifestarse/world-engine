@@ -89,7 +89,7 @@ Pass 5 (review fixes):
 
 ## r1-space-place-graph status (2026-12-25)
 
-- DONE, not yet built: item 6 - the port `we_contracts::ports::BodyTiming`, its implementation `we_links::timing::WorldTiming`
+- RESOLVED, not built: item 6 - the port `we_contracts::ports::BodyTiming`, its implementation `we_links::timing::WorldTiming`
   (over `we_links::timing::PersonTiming`: one person on a known ground, with `kind_seconds` for any `ActionKind`),
   and `things::timing(port, who)` / `violence::Timing::of(port, who)` instead of the reference constants (DECISIONS.md 35).
 - OPEN, we-world: nothing in production stages `Staged::Things` or `Staged::Violence` yet. Who builds these facts must fill

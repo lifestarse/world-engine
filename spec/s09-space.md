@@ -112,11 +112,12 @@ pub struct PlaceGraph {
     pub home: Option<PlaceId>,      // entry place of the household's dwelling (hall or room0)
     pub work: Option<PlaceId>,      // "work.hero" in Python -> [NEW] per-person map PersonId -> PlaceId
 }
-pub struct Address { pub street: StreetId, pub house: u32, pub flat: Option<u32> }
+pub struct Address { pub street: u32, pub house: u32, pub flat: Option<u32> }   // we_contracts::space, the only address type (DECISIONS 32)
 \`\`\`
 
 Python address strings are Russian ("ул. X, д. N, кв. M", regex \`ул\.\s*(?P<street>.+?),\s*д\.\s*(?P<house>\d+)(?:,\s*кв\.\s*(?P<flat>\d+))?\`).
-In Rust the address is a struct; text parsing is dropped.
+In Rust the address is a struct; parsing of that text is dropped. Its own text form is "s3.h17.f80" (no flat: "s3.h17"),
+read back only from exactly that form, as a label of a world action; place keys use "bld.s3.h17.f80" (3.1).
 
 ### 2.3 Doors (\`contracts/space.Door\`)
 
@@ -369,7 +370,7 @@ n = living rooms (Build.living_rooms, min 1). Joins (a, b, link kind, door kind,
 | all | every room_i – street: **window** link, door kind Window, lockable |
 
 IDs: base = "bld.s{h(street)%100000}.h{house}" + (".f{flat}" if flat). Room id = base.key; the stairs of a flat are shared
-per building: id = "bld…h{house}.stairs", parent = building id, tags () ; other rooms tags = (Home[,Own]) for the
+per building: id = "bld…h{house}.stairs", no parent (DECISIONS 32: the building id is no place), tags () ; other rooms tags = (Home[,Own]) for the
 protagonist household, () for added dwellings. Door id = "door.{base}.{a}.{b}"; key_holders = holders if lockable else ().
 Doors start Closed.
 
@@ -422,8 +423,8 @@ random stems of diameter D: P(clear to d) = exp(−nDd), mean 1/(nD); two indepe
 - neighbors(id) sorted; link_between(a,b): shortest link (unknown = 0) incl. windows by default.
 - path(a,b): Dijkstra by weight → list of links; a==b → []; no path → [].
 - place_of_address: full address → base.hall or base.room0; building only → bld.stairs | hall | yard | room0.
-- add_dwelling(graph, address, housing, holders, build): idempotent if any place has parent == base. Same building
-  (bld.stairs exists): reuse its front street; drop the new stairs–street link and its door. New building: new street
+- add_dwelling(graph, address, housing, holders, build): idempotent if base.hall or base.room0 exists. Same building
+  (bld.stairs exists): reuse its front street, stairs without one are an error (NoStreet) and add nothing; drop the new stairs–street link and its door. New building: new street
   place "street.<bld with _>" linked to street.home with length None. Rooms tags ().
 
 
@@ -774,6 +775,10 @@ Distance bands (upper bound inclusive): Close ≤ 0.7 + body_radius = 0.921445; 
 FewSteps ≤ 3.66; TenSteps ≤ 10·STEP = 7.0965; TwentySteps ≤ 14.193; else Far.
 near_m(h) = 0.7 + body_radius + 0.415 h (= 1.631 m at 1.71) — defined but not used by place_view (see §7).
 
+Distance and place of a percept are \`Percept.dist_m\` and \`Percept.place\` (s01). The scene pass gives both for what is
+seen or touched; the general pass of perception gives the distance alone. A voice, a smell or a vibration gives neither.
+Without an arena, an unknown distance puts the entry last in Far, with no band.
+
 Algorithm place_view(place, arena, observer, percepts, items_here, doors, env):
 1. Merge percept entries with the same ref: primary = the sight entry if any, else first; missing keys filled from the
    others (except \`via\`); touch flag if any entry is touch. Entries without ref are kept separately.
@@ -938,8 +943,12 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   hide (in hand/bag/place → hidden in place or bag), wear/take_off (kinds clothing, armor, shield, float, container),
   stow (hand → belt/sheath/bag/back; bag rejects large/huge), draw (stowed → hand), search (place or person: hidden or
   bagged items become visible; which ones are found is decided by an external stealth-vs-attention contest).
-  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 33).
-  cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from a timing table.
+  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 33), which
+  HoldCtx carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
+  [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit.
+  cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from the one table,
+  we_body::timing::item_seconds, for the actor's body (fine hands): take/pick_up, give and draw:* are the body actions of s06 3.23, stow = 1.5 · draw [unverified]; put 1.5, throw 1,
+  hide:place 8, hide:bag 5, wear 30, take_off 20, search:place 60, search:person 20 s [NEW] [unverified]. Unknown key → None.
 - carried_kg = Σ mass + soak if wet. hands_used = Σ grips in hand.
 - items_phys: c_water 4186, c_ice 2100, L_f 334 000 J/kg (CRC); reheat target 74 °C (USDA FSIS); food c = (3.35·0.75 +
   0.84) kJ/kgK (Siebel, ASHRAE); stone (790, 2700), iron (450, 7870); pot bottom = cylinder with h = d:
@@ -1016,7 +1025,7 @@ pursuit, crowd, zones, view, env, daylight, snow, water_temp, fire, items, mater
 // --- settlement graph
 pub fn build_places(seed: u64, hh: &Household, st: &SettlementInfo, ground: Option<&Grid41>, jobs: &[WorkplaceRef],
                     tech: Option<TechEra>, build: &Build, cfg: &SpaceConfig) -> PlaceGraph;
-pub fn add_dwelling(g: &mut PlaceGraph, addr: &Address, class: HousingClass, holders: &[PersonId], build: &Build) -> PlaceId;
+pub fn add_dwelling(g: &mut PlaceGraph, addr: &Address, class: HousingClass, holders: &[PersonId], build: &Build) -> SpaceResult<PlaceId>;
 pub fn add_wild_places(g: &mut PlaceGraph, biome: Biome, cover: f64, front: &PlaceId);
 impl PlaceGraph {
     pub fn place(&self, id: &PlaceId) -> Option<&Place>; pub fn door(&self, id: &DoorId) -> Option<&Door>;
