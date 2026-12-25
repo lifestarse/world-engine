@@ -270,7 +270,7 @@ pub struct CombatantInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buoyancy_n: Option<f64>,
     /// s10 2.8 FighterInfo.hungry: a beast that hunts now (s10 5.11 wants_to_attack). A hungry beast
-    /// closes on its prey before it strikes.
+    /// closes on its prey before it strikes; any other enemy it strikes only in reach.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hungry: bool,
     /// s10 2.8 FighterInfo.eats: what a beast preys on (s10 5.11 "prey kind in diet").

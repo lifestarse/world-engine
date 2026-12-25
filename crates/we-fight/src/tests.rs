@@ -659,6 +659,20 @@ fn beast_hunger_and_diet_come_from_the_fighter_info() {
     let mut picky = st.clone();
     picky.info.get_mut(&wolf).unwrap().eats = [DietItem::Species(SpeciesId::of_fauna(WorldSeed(1), "deer"))].into_iter().collect();
     assert_eq!(crate::strike::choose_prey(&cxx, &picky, wolf), None);
+    // neither its own choice nor an order makes it run at him
+    let own = DefaultController.choose(&cxx, &picky, wolf).unwrap();
+    assert_eq!(own.key.as_str(), "hold");
+    for order in [(wolf, own), mv(wolf, MoveKind::Strike, at(p(1)), TargetKind::Enemy)] {
+        let r = run(&picky, vec![order], &ports, &c);
+        assert_eq!(has(&r, Code::BeastAttack, Some(wolf)), 0);
+        assert_eq!(r.state.arena.pos[&wolf], picky.arena.pos[&wolf]);
+        assert!(r.state.bodies[&p(1)].wounds.is_empty());
+    }
+    // in its reach it bites as a person strikes: a plain strike, not a hunt
+    picky.arena.pos.insert(wolf, Xy::new(0.4, 0.0));
+    let r = run(&picky, vec![mv(wolf, MoveKind::Strike, at(p(1)), TargetKind::Enemy)], &ports, &c);
+    assert_eq!(has(&r, Code::BeastAttack, Some(wolf)), 0);
+    assert_eq!(r.state.bodies[&p(1)].wounds.len(), 1);
 }
 
 #[test]

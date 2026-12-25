@@ -197,7 +197,8 @@ Of the "Not done here" list in the v2 section:
 Decision: DECISIONS.md 42. The we-fight and we-links side is in requests/we-fight.md and requests/we-body.md.
 
 - RESOLVED: we-fight 2 - `CombatantInfo.{hungry, eats, species_card}`, `DietItem`, `SpeciesCard{run, swim}` (test
-  `combatant_info_carries_hunger_diet_and_species_card`).
+  `combatant_info_carries_hunger_diet_and_species_card`). The contract part is done; the running world admits no beast to a
+  scene yet, so the three fields hold a value only in tests (OPEN in requests/we-world.md, chunk r1-fight-records, w3 3.4).
 - RESOLVED: we-fight 8 - `WeaponRecord.{skill, contact_cm2, range_m}` and `is_ranged()` (test `weapon_record_range_makes_it_ranged`).
 - RESOLVED: we-body 10, contract part - `AidResult.degree` and `Effect::Aid{degree}` instead of `ok` (tests
   `aid_result_carries_the_degree_of_the_check`, `aid_carries_the_degree_of_the_check`). The signature of `FightPorts::aid` is unchanged. `WoundSpec.id: Option<WoundId>` keeps the id a wound

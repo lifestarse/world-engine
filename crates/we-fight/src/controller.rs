@@ -1,7 +1,8 @@
 //! The default 'FightController' rules for fighters nobody controls (s10 10 \[NEW\] NPC autonomy,
 //! ARCHITECTURE.md 9.5): flee on panic or shock, surrender when alone and beaten, stand up, keep the head
 //! above water, aid or drag downed allies when no enemy is in reach, strike the nearest enemy in reach,
-//! approach otherwise, else hold. Every choice is taken from 'options', so it always passes the gate.
+//! approach otherwise, else hold. A beast does not approach: it closes in only on prey it wants (s10 5.11).
+//! Every choice is taken from 'options', so it always passes the gate.
 
 use crate::catalog::MoveKind;
 use crate::ctx::Cx;
@@ -103,8 +104,11 @@ impl FightController for DefaultController {
         if let Some(o) = in_reach {
             return mv(o);
         }
-        if let Some(o) = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Approach)) {
-            return mv(o);
+        // a beast closes in only on prey it wants (above, s10 5.11); it approaches no other enemy
+        if !is_beast(st, who) {
+            if let Some(o) = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Approach)) {
+                return mv(o);
+            }
         }
         pick(&opts, MoveKind::Hold).and_then(mv)
     }

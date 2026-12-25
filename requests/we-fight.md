@@ -186,15 +186,23 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 
 - RESOLVED: item 2 (REQ-FIGHT-2). `CombatantInfo.hungry` and `CombatantInfo.eats: BTreeSet<DietItem>` (we-contracts
-  fight.rs, `DietItem::{Sapient, Species}`). `strike::wants_to_attack`, `predicates::hunting` (options and the resolver's
-  beast-attack dispatch) read them. `FightCtx.beasts`, `BeastDrive` and `Prey` are gone. we-links fills them in
-  `open_fight` and refreshes them in `refresh_bodies` (a beast fed since is sated). Behaviour change: only a hungry beast
-  closes in with `beast_attack`; before, every scene beast did (every scene beast had a drive entry). Tests
-  `beast_hunger_and_diet_come_from_the_fighter_info`, we-links `fight_info_carries_the_beast_drive`.
+  fight.rs, `DietItem::{Sapient, Species}`). `strike::wants_to_attack` reads them, and the options
+  and the resolver's beast-attack dispatch ask it per target. `FightCtx.beasts`, `BeastDrive` and `Prey` are gone. we-links fills them in
+  `open_fight` and refreshes them in `refresh_bodies` (a beast fed since is sated). Behaviour change: a beast closes in
+  with `beast_attack` only on prey it wants (hungry, in the diet, noticed), and the default controller lets no beast
+  approach; before, every scene beast did (every scene beast had a drive entry). Tests
+  `beast_hunger_and_diet_come_from_the_fighter_info`, `options::tests::a_hungry_beast_strikes_beyond_reach_only_at_its_prey`,
+  we-links `fight_info_carries_the_beast_drive`.
   `eats` also has the fauna species of the beast's ecology row (`BeastInfo.prey`), not only persons.
   `CombatantInfo.species_card: Option<SpeciesCard{run, swim}>` is filled from the fauna species
   (`we_links::creatures::species_card`, DECISIONS.md 42) and read by `KernelPorts::species_can`. Tests
   `the_species_card_refuses_moves_the_body_cannot_do`, we-links `a_beast_brings_its_prey_and_species_card_into_the_fight`.
+  The contract, the resolver and the we-links filling are done; no fight of the running world has a beast yet, see the next entry.
+- OPEN, owner we-world (follows from item 2; entry in requests/we-world.md): the running world admits no beast to a scene, so
+  `hungry`, `eats` and `species_card` hold a value only in tests. w3 3.4 wants the living creatures of the site inside the arena
+  admitted in FIGHT_KINDS. `Engine::open_scene` casts persons only and `Engine::admit` takes a `PersonId`;
+  `we_links::creatures::individual` has no production caller; nothing in production puts a creature into `WorldState.creatures`,
+  and its `Creature` record has no position.
 - RESOLVED: item 8 (REQ-FIGHT-8). `WeaponRecord.skill`, `contact_cm2` and `range_m: Option<f64>` (`is_ranged()`).
   `kernel::record_of` fills them from the we-checks catalogue row. `FightCtx.ranged`, `RangedSpec` and
   `KernelPorts::ranged_specs` are gone; the strike event's `ranged.max_range_m` is the record's `reach_m`. Test

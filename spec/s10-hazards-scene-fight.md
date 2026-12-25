@@ -863,7 +863,8 @@ grabbed, condition grabbed, or any other's grab targets you); press needs a form
 **Candidates** (sorted by id): enemy — alive, not Out/Fled (approach: in arena.pos and beyond reach); ally_up — able and
 not down; ally_down — alive and down (not able, prone, or Under) and not Out; place — breach only gap places,
 withdraw/flee only exit/ground/gap, free-slot moves require no alive non-Out body within r_m; item — wrest: held by
-someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach;
+someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach,
+except the strike of a beast at prey it wants to attack (5.11), which has no distance limit;
 adjacent-moves d ≤ arm reach (d to the holder for wrest; own held item with no pos skips the check); keep only the
 currently held target. `options(actor)` → [(key, target, kind, cost tags)] by key.
 
@@ -883,8 +884,8 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    frozen, dived); surrender → Surrendered; signal → event; stand → stand_up port (costs half the round's movement),
    remove prone if it worked. Any guard move except freeze clears Frozen.
 3. **strike** on a frozen snapshot with a shared per-moment reaction budget map: order over chosen ∪ forced; forced
-   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (hungry
-   beasts, 5.11) or strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
+   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (a beast
+   at prey it wants to attack, 5.11) or strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
 5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
    this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
@@ -1063,7 +1064,8 @@ Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; 
 wants_to_attack: info.hungry, both able, prey kind (Sapient for persons, else species) in diet, prey noticed
 (percepts or passive_attention). choose_prey: nearest wanting prey of another side (ties dice). Attack: event
 beast_attack; if beyond reach, move up to turn.move_m toward prey (to reach distance); strike if then in reach. Only a
-hungry beast attacks so; the strike of one that is not hungry is a plain strike (5.5), with no closing in (DECISIONS 42).
+beast that wants to attack this target attacks so; its strike at any other enemy (it is not hungry, the target is not in
+its diet or not noticed) is a plain strike (5.5) within reach, with no closing in (DECISIONS 42).
 
 ### 5.12 Outcome
 
@@ -1376,8 +1378,8 @@ Fight:
   scene simulation is "precise" for hazards as well, not only cue words.
 - **NPC autonomy** [NEW]: a default `FightController` (utility: threat, morale, wounds, distance to exit, allies down)
   chooses moves for non-controlled fighters: flee when morale panic or vital ≥ shock; drag/bandage downed allies when
-  no enemy within reach; strike the nearest enemy in reach; approach otherwise; surrender when alone, wounded and
-  enemies ≥ 2. External controllers override per fighter.
+  no enemy within reach; strike the nearest enemy in reach; approach otherwise (a beast does not approach; it closes in
+  only on prey it wants, 5.11); surrender when alone, wounded and enemies ≥ 2. External controllers override per fighter.
 - **Scene NPC behaviour** [NEW]: replace pure random walk for minds with schedule-driven goals from the society
   subsystem (home/work/market), keeping random walk for fauna; predators stalk prey within sight.
 - **Event time**: all hazard events carry `AbsMinute` start and duration; consumers query intervals.

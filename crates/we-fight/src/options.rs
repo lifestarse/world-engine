@@ -5,6 +5,7 @@ use crate::codes::{Code, CostTag};
 use crate::ctx::Cx;
 use crate::ops::Ev;
 use crate::predicates::*;
+use crate::strike::wants_to_attack;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use we_contracts::actions::TargetRef;
@@ -181,11 +182,12 @@ pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: Targe
         _ => Vec::new(),
     };
     // distance filters
-    // A hunting beast closes in before it bites (s10 5.11), so its strike is not limited to reach.
-    let hunting = k == MoveKind::Strike && hunting(st, a);
-    if (e.needs.reach && !hunting) || e.needs.adjacent {
+    if e.needs.reach || e.needs.adjacent {
         let limit = if e.needs.reach { reach(cx, st, a).value() } else { arm_reach(cx, st, a).value() };
-        out.retain(|t| {
+        // A hungry beast closes in on its prey before it bites (s10 5.11), so its strike at that prey is not
+        // limited to reach. At any other enemy (not in the diet, not noticed) it is.
+        let hunts = |t: &TargetRef| k == MoveKind::Strike && t.actor().is_some_and(|x| wants_to_attack(cx, st, a, x).value().unwrap_or(false));
+        let near = |t: &TargetRef| {
             let Some(lim) = limit else { return false };
             let d = match t {
                 TargetRef::Item(i) if k == MoveKind::Wrest => holder_of(st, *i).and_then(|h| dist(cx, st, a, h).value()),
@@ -193,7 +195,8 @@ pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: Targe
                 _ => dist_to(cx, st, a, t).value(),
             };
             d.is_some_and(|d| d <= lim + 1e-9)
-        });
+        };
+        out.retain(|t| near(t) || hunts(t));
     }
     out.sort();
     out
@@ -298,9 +301,40 @@ mod tests {
     use crate::kernel::{KernelPorts, WaterZone};
     use crate::stub::{fight_state, StubPorts};
     use we_contracts::body::BodyEnv;
-    use we_core::id::WorldSeed;
+    use we_contracts::keys::{SideId, SpeciesId, WeaponKey};
+    use we_contracts::scales::CombatantKind;
+    use we_core::id::{CreatureId, PersonId, WorldSeed};
     use we_core::rng::Stream;
     use we_core::units::Compass;
+
+    /// s10 5.11: beyond its reach a beast may strike only at the prey it wants (hungry, in the diet, noticed).
+    #[test]
+    fn a_hungry_beast_strikes_beyond_reach_only_at_its_prey() {
+        let (wolf, deer, man) = (ActorId::Creature(CreatureId(9)), ActorId::Creature(CreatureId(8)), ActorId::Person(PersonId(1)));
+        let species = SpeciesId::of_fauna(WorldSeed(1), "deer");
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let strikes = |man_m: f64, hungry: bool, eats: DietItem, blind: bool| {
+            let mut st = fight_state(&[(wolf, Xy::new(0.0, 0.0), SideId(1)), (deer, Xy::new(8.0, 0.0), SideId(2)), (man, Xy::new(man_m, 0.0), SideId(3))]);
+            let w = st.info.get_mut(&wolf).unwrap();
+            w.kind = CombatantKind::Beast;
+            w.natural_weapons = vec![WeaponKey::new("teeth").unwrap()];
+            w.hungry = hungry;
+            w.eats = [eats].into_iter().collect();
+            let d = st.info.get_mut(&deer).unwrap();
+            d.kind = CombatantKind::Beast;
+            d.species = Some(species);
+            let ports = StubPorts { blind: blind.then_some(wolf).into_iter().collect(), ..StubPorts::default() };
+            let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+            candidates(&cx, &st, wolf, MoveKind::Strike, TargetKind::Enemy)
+        };
+        let deer_only = DietItem::Species(species);
+        assert_eq!(strikes(6.0, true, deer_only.clone(), false), vec![TargetRef::Actor(deer)], "not the nearer man, whom it does not eat");
+        assert_eq!(strikes(6.0, true, DietItem::Sapient, false), vec![TargetRef::Actor(man)], "not the deer, which it does not eat");
+        assert_eq!(strikes(6.0, true, deer_only.clone(), true), vec![], "prey it does not notice");
+        assert_eq!(strikes(6.0, false, deer_only.clone(), false), vec![], "a sated beast does not close in");
+        // in reach it can bite whoever fights it, as a person can
+        assert_eq!(strikes(0.4, false, deer_only, false), vec![TargetRef::Actor(man)]);
+    }
 
     #[test]
     fn a_current_without_a_direction_is_not_still_water() {

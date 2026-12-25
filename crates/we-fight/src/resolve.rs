@@ -17,7 +17,7 @@ use crate::options::{fill_target, in_water};
 use crate::predicates::*;
 use crate::rescue::{aid, drag, drag_dest};
 use crate::shove::shove;
-use crate::strike::{beast_attack, strike};
+use crate::strike::{beast_attack, strike, wants_to_attack};
 use crate::turns::{budget, Budgets};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -362,13 +362,15 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
             continue;
         }
         match (k, mv.target.clone()) {
-            (MoveKind::Strike, Some(TargetRef::Actor(d))) => {
-                if hunting(&snap, a) {
-                    hits.extend(beast_attack(&cx, &snap, a, d, &mut b));
-                } else {
+            (MoveKind::Strike, Some(TargetRef::Actor(d))) => match wants_to_attack(&cx, &snap, a, d) {
+                Known::Value(true) => hits.extend(beast_attack(&cx, &snap, a, d, &mut b)),
+                Known::Value(false) => hits.extend(strike(&cx, &snap, a, d, &mut b, false)),
+                Known::Gap(g) => {
+                    // whether it hunts is unknown: told as a gap, and the ordered blow is a plain strike
+                    hits.push(gap_ev(&cx, &g, Some(a)));
                     hits.extend(strike(&cx, &snap, a, d, &mut b, false));
                 }
-            }
+            },
             (MoveKind::Shove | MoveKind::Press, Some(TargetRef::Actor(d))) => shoves.entry((d, k == MoveKind::Press)).or_default().push(a),
             (MoveKind::Grab, Some(t)) => hits.extend(grab(&cx, &snap, a, &t, mv.target_kind)),
             (MoveKind::Wrest, Some(TargetRef::Item(i))) => hits.extend(wrest(&cx, &snap, a, i)),
