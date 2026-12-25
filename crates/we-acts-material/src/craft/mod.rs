@@ -26,6 +26,8 @@ pub const PARTIAL_EXTRA: f64 = 1.25;
 pub const HARDNESS_FREE: &[&str] = &["whet", "abrasive", "hammer", "anvil", "loom", "spindle", "brush", "vessel", "crucible", "vessel_heat", "mold"];
 /// Fallback quality of a recipe with tool_none_ok.
 pub const TOOL_NONE_OK: f64 = 0.3;
+/// Hours a craft trace lasts: a day, longer with the kilograms worked or lost. [unverified]
+pub(crate) const TRACE_BASE_H: f64 = 24.0;
 
 /// A perceived thing (s12 3.3.1 CraftThingFact).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,8 +105,12 @@ impl CraftThing {
     pub fn hard(&self) -> u8 {
         data().materials.get(&self.mat).map_or(1, |m| m.hard)
     }
-    /// Quality of a cap ("sharp" mark x1.15, capped at 1.2).
+    /// Quality of a cap ("sharp" mark x1.15, capped at 1.2). A broken thing is no working tool: None.
+    /// What the thing is, whole or broken, is in 'caps'.
     pub fn cap(&self, c: &str) -> Option<f64> {
+        if self.broken {
+            return None;
+        }
         let q = *self.caps.get(c)?;
         Some(if self.marks.contains("sharp") { (q * 1.15).min(1.2) } else { q })
     }
@@ -512,6 +518,10 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
     let mut steps = 0;
     let (mut tool, mut q, mut substitute) = (None, 1.0, false);
     if let Some(spec) = &r.tool {
+        // A broken thing named as the tool is no tool, and teeth or bare hands do not take its place.
+        if frame.instrument.as_ref().and_then(|i| facts.thing(i)).is_some_and(|t| t.broken) {
+            return Err(refuse("things.no_tool"));
+        }
         let pool: Vec<&CraftThing> = match &frame.instrument {
             Some(i) => facts.thing(i).into_iter().filter(|t| !used.contains(&t.id)).collect(),
             None => facts.ordered().into_iter().filter(|t| !used.contains(&t.id)).collect(),
@@ -605,7 +615,7 @@ pub fn judge(frame: &CraftFrame, facts: &CraftFacts) -> Result<CraftRuling, FamR
         Some("material") if !patient.wet && !water && d.materials.get(&patient.mat).is_some_and(|m| m.needs_water) => return Err(refuse("things.not_plastic")),
         _ => {}
     }
-    if c.place.vessel && !p.water && !facts.things.iter().any(|t| t.caps.contains_key("vessel")) {
+    if c.place.vessel && !p.water && !facts.things.iter().any(|t| t.cap("vessel").is_some()) {
         return Err(refuse("place.no_vessel"));
     }
     let heat_key = match r.heat.as_deref() {
@@ -827,7 +837,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                     e.push(MatEffect::Made(m));
                     if let Some(t) = &c.trace {
                         let kg = (used - mass * f64::from(r.amount)).max(0.0);
-                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: 24.0 * (1.0 + kg), by: me });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H * (1.0 + kg), by: me });
                     }
                 }
                 if let Some(s) = substance {
@@ -860,7 +870,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                     m.owner = p.owner;
                     e.push(MatEffect::Made(m));
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: 24.0 * (1.0 + lost), by: me });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H * (1.0 + lost), by: me });
                     }
                 }
             }
@@ -878,7 +888,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                         e.push(MatEffect::Consumed { thing: s.id.clone(), kg: Some(small_use(s, p.mass_kg)), count: None });
                     }
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: 24.0, by: me });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H, by: me });
                     }
                 }
             }
@@ -903,7 +913,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                         e.push(MatEffect::Consumed { thing: t.id.clone(), kg: Some(small_use(t, p.mass_kg)), count: None });
                     }
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: 24.0, by: me });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H, by: me });
                     }
                 }
             }

@@ -19,6 +19,20 @@ fn tables_validate() {
 }
 
 #[test]
+fn a_bad_trace_of_any_grade_is_refused_at_load() {
+    use super::data::{ElData, CLASSES_JSON, WORLD_JSON};
+    assert!(ElData::parse(CLASSES_JSON, WORLD_JSON).is_ok());
+    // burnt_smell is left by lesser grades only.
+    let bad = CLASSES_JSON.replace("\"burnt_smell\"", "\"burnt_smel\"");
+    let e = ElData::parse(&bad, WORLD_JSON).unwrap_err();
+    assert!(e.contains("unknown trace burnt_smel"), "{e}");
+    let mut world: serde_json::Value = serde_json::from_str(WORLD_JSON).unwrap();
+    world["traces"]["burnt_smell"]["sense"] = "smel".into();
+    let e = ElData::parse(CLASSES_JSON, &world.to_string()).unwrap_err();
+    assert_eq!(e, "trace burnt_smell: unknown sense \"smel\"");
+}
+
+#[test]
 fn kindle_needs_flame_and_wet_fuel_is_harder() {
     let mut f = ElFacts::human(me());
     f.materials = ElFacts::place_materials("yard", Some("dry"), false);
@@ -72,13 +86,14 @@ fn grades_cap_and_refuse_minus_four() {
 
 #[test]
 fn trace_fade_by_weather() {
+    let row = |kind: &str| &data().world.traces[kind];
     let mut env = ElEnv::default();
-    assert_eq!(trace_fade_h("ash", &env), 72.0);
+    assert_eq!(trace_fade_h(row("ash"), &env), 72.0);
     env.rain_mm = 2.0;
-    assert_eq!(trace_fade_h("ash", &env), 18.0);
-    assert!(trace_fade_h("puddle", &env).is_infinite());
+    assert_eq!(trace_fade_h(row("ash"), &env), 18.0);
+    assert!(trace_fade_h(row("puddle"), &env).is_infinite());
     env.snow_mm = 1.0;
-    assert!(trace_fade_h("ash", &env) <= 6.0);
+    assert!(trace_fade_h(row("ash"), &env) <= 6.0);
 }
 
 #[test]
@@ -372,7 +387,8 @@ fn grades_map_degrees_and_dig_pit_traces() {
     assert_eq!(bad.grade, ElGrade::Injury);
     assert_eq!(bad.injury.as_deref(), Some("back_strain"));
     let rain = ElEnv { rain_mm: 5.0, ..ElEnv::default() };
-    assert!(trace_fade_h("footprints", &rain) < trace_fade_h("footprints", &ElEnv::default()));
+    let prints = &data().world.traces["footprints"];
+    assert!(trace_fade_h(prints, &rain) < trace_fade_h(prints, &ElEnv::default()));
 }
 
 #[test]

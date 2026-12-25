@@ -7,15 +7,15 @@ Consumers seen in Python: `sim/society/polity_geo.py` (settlement/province names
 
 ## 1. Purpose and scope
 
-The names subsystem gives every nameable thing in the world (person, family/lineage, settlement, river, mountain, province, state, language, faith, street, workplace, currency) a **name that is a pure, deterministic function of (world seed, language id, kind, key, sex)**. Nothing is stored in the world snapshot except explicit overrides (renames, names given by agents). Re-deriving a name in any order, in any process, gives the same result.
+The names subsystem gives every nameable thing in the world (person, family/lineage, settlement, river, mountain, province, state, language, faith, street, workplace, currency) a **name that is a pure, deterministic function of its request**: (world seed, language id, kind, key, sex), plus what the caller adds: the uniqueness variant (8.6), a contact language (8.4) and terrain (8.7), and for a person the kin facts (lineage keys, the parents' given names, grandparents as namesakes, the spouse's family name) and renown (8.5) and the living siblings the name must differ from (8.6). The names subsystem itself stores nothing in the world snapshot except explicit overrides (renames, names given by agents) and the language splits made by history (the `LanguageTree` of 8.3); the world state also keeps the display names already given to persons and sites as text, and the copies of the settlement name in the knowledge ledger: the residents' own `home.settlement` fact and its retold form `about.<teller>.home.settlement` (DECISIONS 24). Re-deriving a name from the same request gives the same result, in any order and in any process. A person's kin facts and living siblings change with time (a marriage, a death), so a request built later can give another name: the name given is therefore kept as text and is not replaced by a new derivation (DECISIONS 24).
 
 It simulates:
 
-1. **Procedural languages** ("conlangs"). Each world has numbered languages `L0, L1, …`. Every 4 consecutive languages form a **family** sharing a proto-language: phoneme inventory with Zipf-like frequencies, 2–4 syllable templates, a proto-lexicon (one root per meaning of a 65-entry meaning list), and proto-morphemes (name-class suffixes: male, female, city, river, …). Each daughter language keeps its own subset of morphemes, picks a stress rule, and a chain of 3–6 regular **sound changes** applied to all roots and morphemes. Related languages therefore produce visibly related names.
+1. **Procedural languages** ("conlangs"). Each world has numbered languages `L0, L1, …`. Every 4 consecutive languages form a **family** sharing a proto-language: phoneme inventory with Zipf-like frequencies, 2–4 syllable templates, a proto-lexicon (one root per meaning of a 64-entry meaning list, DECISIONS 17), and proto-morphemes (name-class suffixes: male, female, city, river, …). Each daughter language keeps its own subset of morphemes, picks a stress rule, and a chain of 3–6 regular **sound changes** applied to all roots and morphemes. Related languages therefore produce visibly related names.
 2. **Name generation** from a language: compose 1–2 roots (meaningful from the lexicon, or meaningless random syllables for people) plus a class morpheme, join with linking vowels/consonants, compute stress, grammatical gender and (for the inflection plugin) declinability. Reject and retry on length limits and forbidden substrings.
 3. **Earth name bank** (optional data pack): real given names and surnames per culture (12 culture files from a Wikidata CC0 export, 2026-11-24), weighted by frequency, with culture-specific name order (given-family vs family-given), patronymics, gendered surname forms and marriage surname rules.
 4. **Morphology** (optional plugin): Python renders everything in Russian Cyrillic and declines names in 6 cases × 2 numbers by Rosenthal's rules. In Rust this becomes a **language-agnostic core** (phonemes, gender/noun class, number, animacy, stress) plus pluggable **Orthography** (phonemes → script) and **Inflector** (record → case/number forms) traits. Russian Cyrillic + Russian declension is one plugin, kept for parity; the core never requires it.
-5. **Numerals** (optional plugin): Russian number words in all cases and noun agreement. Only two language-agnostic mechanics survive into the core: plural-category classification (belongs to the inflector) and **approximate-quantity estimation** ("about 40 coins", "a handful") — §3.12.
+5. **Numerals** (optional plugin): Russian number words in all cases and noun agreement. Only two language-agnostic mechanics survive: plural-category classification (belongs to the inflector) and **approximate-quantity estimation** ("about 40 coins", "a handful"), which lives outside this subsystem, in `we_checks::approx` — §3.12.
 
 Out of scope: kinship graph and kin terms (society/kin), who knows whose name (perception/knowledge), the political map assigning languages to provinces (society/polity geo). This subsystem only exposes functions those call.
 
@@ -444,7 +444,7 @@ pub struct NullInflector; // cases ["nom"], forms [display]
 
 Russian number words (number_words for 0..10^12+ in all cases and genders; words_number inverse; money_line) → Russian plugin only; full tables are in `numerals.py`, port its tests verbatim if the plugin is built. Russian plural category: 11 ≤ n mod 100 ≤ 14 → many; n mod 10 == 1 → one; 2..4 → few; else many. Noun after a number: one → sg[case]; case nom, or acc unless (anim and n < 5) → gen sg for few, gen pl for many; acc animate few → gen pl; other cases → pl[case]. Animate accusative of the numeral itself: 1 always as genitive (not feminine); 2–4 only when the whole number is < 5.
 
-Language-agnostic mechanics kept in the core (used by perception):
+Language-agnostic mechanics, meant for perception. They are kept as `we_checks::approx`, not in we-names (ARCHITECTURE.md section 4, rule 5):
 * round_sig(n) = n if n < 10 else round(n / 10^(d−1)) × 10^(d−1), d = digit count. Python round is half-to-even (25 → 20, 35 → 40, 1450 → 1000, 160 → 200, 37 → 40). Rust: implement half-to-even for parity (see B11).
 * ApproxBand(n): 0 → None; 1 → One; 2 → Pair; 3–4 → Few; 5–14 → AboutTen; else About(round_sig(n)), with About(10/100/1000) as the round-number phrases.
 * Unit counting: k = max(1, round(n / per_unit)) units (handfuls, packs).
@@ -455,15 +455,13 @@ Language-agnostic mechanics kept in the core (used by perception):
 ## 4. Public API
 
 ```rust
-pub struct NamesConfig {
+pub struct NamesSettings {   // plain data; the plugins and the bank are given to NameService, not set here
     pub enabled: bool,                        // Python names_id "n1" vs None (no names)
-    pub orthography: Arc<dyn Orthography>,    // default Latin [NEW]; RussianCyrillic for parity
-    pub inflector: Arc<dyn Inflector>,        // default NullInflector; Russian optional
-    pub earth_bank: Option<Arc<EarthBank>>,
     pub reserved_substrings: Vec<String>,
     pub max_syllables: u8,   // 4
-    pub max_letters: u8,     // 12
+    pub max_phonemes: u8,    // 12 (Python MAX_LETTERS), counted in phonemes (B6)
     pub attempts: u16,       // 64
+    pub record_cache: u32,   // 65 536 records (3.7); never changes a name
 }
 pub trait Orthography: Send + Sync {
     fn render(&self, p: &[Phoneme]) -> String;
@@ -471,8 +469,14 @@ pub trait Orthography: Send + Sync {
     fn forbidden_substrings(&self) -> &[String];
     fn is_common_word(&self, _s: &str) -> bool { false }
 }
-pub struct NameService { /* config + caches */ }
+pub struct NameService { /* settings, plugins, bank + caches */ }
 impl NameService {
+    pub fn new(settings: NamesSettings) -> Result<NameService, NameError>;   // Latin orthography, NullInflector, no bank
+    pub fn with_canonical_orthography(self, o: Arc<dyn Orthography>) -> NameService; // default Latin [NEW]; RussianCyrillic for parity; its filters take part in generation (B6)
+    pub fn with_display_orthography(self, o: Arc<dyn Orthography>) -> NameService;   // only renders
+    pub fn with_inflector(self, i: Arc<dyn Inflector>) -> NameService;       // default NullInflector; Russian optional
+    pub fn with_bank(self, b: Arc<RealNameBank>) -> NameService;             // Earth bank; default none
+    pub fn generator_hash(&self) -> Result<Hash128, CanonError>;             // [NEW] what it covers: section 5, Snapshot
     pub fn language(&self, id: LanguageId) -> Arc<Language>;
     pub fn proto(&self, fam: FamilyId) -> Arc<ProtoLanguage>;
     pub fn word(&self, lang: LanguageId, kind: NameKind, key: &NameKey, sex: Option<Sex>) -> Result<NameDraft, NameError>;
@@ -495,7 +499,7 @@ pub enum NameError { UnknownKind, SexRequired, BadSex, LineageWithoutCulture, Su
 
 World-state component [NEW, replaces api.Names]:
 ```rust
-pub struct NameRegistry { overrides: BTreeMap<NameKey, NameOverride> }   // only deviations from derived names
+pub struct NameRegistry { overrides: BTreeMap<NameKey, NameOverride>, languages: LanguageTree }   // only deviations from derived names, plus the language splits made by history (8.3)
 pub struct NameOverride { pub record: NameRecord, pub since: Tick, pub cause: RenameCause }
 pub enum RenameCause { AgentGiven { by: AgentId }, PolityDecree { polity: u32 }, Marriage, Adoption, Conquest, Founding }
 impl NameRegistry {
@@ -517,7 +521,7 @@ Person-name resolution (Python world_names.person_record): language = language o
 * **Kinship**: father's given name for patronymics [NEW], lineage surname for children, marriage surname rule.
 * **Person/body**: sex (Python fallback = hash sex via first_home.person_sex).
 * **Time base / event log**: Tick for NameEvent.
-* **Snapshot**: names.enabled + overrides; derived names never serialized. [NEW] generator_hash over used data files (Python test_6: any changed data byte must change it; tests/tools excluded) stored in the snapshot.
+* **Snapshot**: overrides + language splits (`LanguageTree`, 8.3: made by history, so not derivable from the seed); derived name records and their parts are never serialized, only the display text of persons and sites (and the copies of a site name in the knowledge ledger, `home.settlement` and the retold `about.<teller>.home.settlement`) is kept in the world state (DECISIONS 24). [NEW] The snapshot stores `generator_hash`, which covers what decides which names exist: the generator and RNG versions, the meaning table, the canonical orthography (its id and forbidden substrings; a common-word list, `is_common_word`, only through the id, so a changed list needs a new id), the real-name bank data if a bank is used, and the settings that decide output (`enabled`, `reserved_substrings`, `max_syllables`, `max_phonemes`, `attempts`). Any changed byte of the data used must change it (Python test_6; tests/tools excluded). The settings, the orthography and the bank are not stored themselves. Not hashed: `record_cache` (a cache size never changes a name), the display orthography (it only renders) and the inflector (it only adds case forms to a name already made).
 
 ---
 
@@ -589,14 +593,14 @@ Russian plugin
 2. **Feature-based phonemes** [NEW]: Phoneme { place, manner, voice, height, backness }; sound changes become feature rules (e.g. voiceless stop → voiced between vowels) with the 10 Python kinds as presets; enables lenition, vowel harmony, final-consonant loss without code changes.
 3. **Languages evolve in history** [NEW]: instead of fixed slots k with family k/4, a language tree tied to polity history. When a polity splits or a distant colony is founded, spawn a daughter = parent + 1–2 sound changes per century of separation (stream ("lang-split", parent, tick)). Language::distance(a, b) = tree distance + count of non-shared changes; used by society (friction) and perception (mutual intelligibility: an agent understands speech in languages within distance d, partially beyond).
 4. **Contact and loanwords** [NEW]: settlements on a language border take a root from the neighbouring language with probability ∝ contact intensity.
-5. **Naming conventions as data** [NEW]: per culture/language: part order, patronymic/matronymic from the real parent, surname inheritance (patrilineal / matrilineal / house / none), marriage rule (keep / take / double), given-name reuse (child named after a grandparent with probability p), earned epithets (a meaning id such as brave/wise attached when renown in a trait crosses a threshold). Procedural-language persons in Python are single words; add family names from the Family slot inherited through the kin graph.
+5. **Naming conventions as data** [NEW]: per culture/language: part order, patronymic/matronymic from the real parent, surname inheritance (patrilineal / matrilineal / house / none), marriage rule (keep / take / double), given-name reuse (child named after a grandparent with probability p), earned epithets (a meaning id such as brave/wise attached when renown in a trait crosses a threshold). Procedural-language persons in Python are single words; add family names from the Family slot inherited through the kin graph. The house of the house rule is the head at the root of the household (DECISIONS 24). A patronymic or an epithet that the convention calls for but the language cannot compose (every linking consonant gives a forbidden text) is an error (`NameError::Exhausted`), never a name without that part. A parent name without phonemes (a bank or outside name) gives no patronymic.
 6. **Uniqueness within scope** [NEW]: no two settlements in a province, no two living siblings, share a name; on collision advance the attempt counter deterministically in entity-id order.
 7. **Meanings as ids**, glosses localised by plugins. Geography-aware toponyms [NEW]: coastal cities weight sea/salt/fish, mountain towns stone/high/eagle, using terrain tags of the location instead of uniform choice.
-8. **NameRegistry world component** with events instead of rescanning the world; agents' knowledge stores NameKey, not strings.
+8. **NameRegistry world component** with events instead of rescanning the world; agents' knowledge stores NameKey, not strings (version 1 does not do this yet: the `home.settlement` fact and its retold form `about.<teller>.home.settlement` in the knowledge ledger hold the display text, DECISIONS 24).
 9. **Immutable caches**: Arc<Language>, Arc<NameRecord> in a concurrent LRU.
 10. **Data-pack integrity**: generator_hash over the data actually used, stored in snapshot; mismatch on load → error.
 11. **Earth bank validation tool** at build time (CAPS, MAX_SHARE, exclusion rule, transcription reference) instead of unit tests reading CSVs.
-12. **Approximate-quantity perception** [NEW location]: approx_band + round_sig in the perception subsystem as an agent's glance estimate; later noise may scale with attention or skill.
+12. **Approximate-quantity perception** [NEW location]: approx_band + round_sig as an agent's glance estimate in the perception subsystem, built on the one implementation in `we_checks::approx` (3.12) and not on a second copy (perception does not call it yet: requests/we-names.md, open item for 8.12); later noise may scale with attention or skill.
 
 ---
 
@@ -604,8 +608,8 @@ Russian plugin
 
 * api.Names render/find/check — template substitution and regex scanning of prose for name forms and mis-declined names; exists only to write/verify LLM-generated Russian text.
 * banned.tsv — copy of a book canon forbidden-name list; replaced by generic config.
-* numerals.py Russian wording (number_words, words_number, money_line, approx_words strings) — prose; only as optional Russian plugin; core keeps plural category and approx bands.
+* numerals.py Russian wording (number_words, words_number, money_line, approx_words strings) — prose; only as optional Russian plugin; the inflector keeps the plural category, and the approx bands live in `we_checks::approx` (3.12).
 * ru_stopwords builder (sim/tools/names_build_stopwords.py) and pymorphy3 oracle tests — offline Russian-lexicon tooling; the plugin may ship a prebuilt FST.
 * sim/tools/names_probe.py and its tests — CLI pretty-printer for humans.
 * Heroine/first-life home naming (street:home, workplace:home, "heroine culture" justification for keeping ko) — book-specific; keys become generic Street/Workplace keys.
-* NAMES_ID = "n1" / maker() handshake and the "golden" no-names mode — replaced by NamesConfig.enabled.
+* NAMES_ID = "n1" / maker() handshake and the "golden" no-names mode — replaced by NamesSettings.enabled.

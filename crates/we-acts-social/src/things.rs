@@ -1838,7 +1838,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     XEnt::Item(i) => {
                         eff.push(item_to(*i, Ent::Actor(to), "hand"));
                         let own = x.items.get(i).is_some_and(|it| x.mine(it));
-                        let keep_owner = matches!(f.cls, XCls::Lend | XCls::Return | XCls::Give) || !own;
+                        let keep_owner = crate::family::keeps_owner(f.cls) || !own;
                         if !keep_owner {
                             eff.push(SocEffect::Owner { item: Ent::Item(*i), to: Some(to) });
                         }

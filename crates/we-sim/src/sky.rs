@@ -1,5 +1,5 @@
 //! Sky, light and weather glue (w1 3.27): sun elevation and day phase per site from the planet
-//! model, outdoor light under cloud, and the outdoor body environment for the daily tick.
+//! model, outdoor light under cloud and fog, and the outdoor body environment for the daily tick.
 //! Time convention: the sky system is queried with seconds since the world epoch
 //! (`Epoch::seconds`, exact differences, w1 3.1).
 use crate::oracles::{WeatherSample, WorldOracles};
@@ -7,7 +7,6 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
 use we_core::id::SiteId;
-use we_core::math;
 use we_core::time::Instant;
 
 /// Sun above this elevation = day (USNO: disc radius 16' + refraction 34'), degrees (s10 4.7).
@@ -47,34 +46,14 @@ pub fn day_phase(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) 
     sun_elevation(st, or, s.lat, s.lon, at).map(phase_of)
 }
 
-/// Outdoor horizontal illuminance in lux from the sun's elevation and cloud cover \[NEW\] \[unverified\]:
-/// clear-sky daylight 105 000 lx x sin(h)^1.2, the Kasten & Czeplak (1980) cloud factor
-/// 1 - 0.75 N^3.4, and a log-linear twilight from 400 lx at 0 deg through 3.4 lx at -6 deg
-/// (civil twilight, s10 4.7) down to 0.001 lx at -18 deg (starlight).
-pub fn lux_outdoor(elev_deg: f64, cloud: f64) -> f64 {
-    let n = cloud.clamp(0.0, 1.0);
-    let k = 1.0 - 0.75 * math::powf(n, 3.4);
-    let base = if elev_deg > 0.0 {
-        let day = 105_000.0 * math::powf(math::sin(elev_deg.to_radians()), 1.2);
-        day.max(400.0)
-    } else if elev_deg >= -6.0 {
-        let f = -elev_deg / 6.0;
-        math::powf(10.0, math::log10(400.0) + f * (math::log10(3.4) - math::log10(400.0)))
-    } else if elev_deg >= -18.0 {
-        let f = (-elev_deg - 6.0) / 12.0;
-        math::powf(10.0, math::log10(3.4) + f * (math::log10(0.001) - math::log10(3.4)))
-    } else {
-        0.001
-    };
-    base * k
-}
-
-/// Outdoor lux at a site: sun under cloud. None if sky or weather is unknown (w1 3.27).
+/// Outdoor horizontal illuminance at a site, lux (w1 3.27 `lux_fn_of`): sun, moons and stars under the
+/// cloud and fog of the hour, by the one light model of the engine (`we_sky::light`). None if the sky
+/// or the weather is unknown.
 pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let s = st.sites.get(site)?;
-    let elev = sun_elevation(st, or, s.lat, s.lon, at)?;
+    let m = or.model.as_ref()?;
     let w = or.weather.as_ref()?.at(s.lat, s.lon, at)?;
-    Some(lux_outdoor(elev, w.cloud))
+    we_sky::light::illuminance_lux(&m.sky, s.lat, s.lon, st.epoch.seconds(at), w.cloud, w.fog).ok()
 }
 
 /// Body environment outdoors from a weather sample.
@@ -199,6 +178,8 @@ pub fn shelter_slices(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64
 /// `cold`: tissue + clothing + air layer in series) holds a 37 C core without shivering,
 /// `clo = ((37 - air) / (58.2 max(met, 1.3)) - R_tissue - 1 / h(wind)) / 0.155`, within
 /// `0..=CLO_MAX`. It is never more than the body can wear without sweating in that model.
+/// This is the body model's thermoneutral clothing, deliberately not ISO 7730 comfort clothing
+/// (DECISIONS.md 21: in ISO 7730 clothing the s06 body sweats 1.3-5.9 l a day at rest).
 pub fn dress_clo(air_c: f64, met: f64, wind_m_s: f64) -> f64 {
     use we_checks::cold::{BASAL_W_M2, CLO_R, SUSTAINED_FACTOR, TISSUE_R};
     if !air_c.is_finite() {
@@ -235,29 +216,6 @@ mod tests {
         assert_eq!(phase_of(-0.9), DayPhase::Twilight);
         assert_eq!(phase_of(-6.1), DayPhase::Night);
     }
-
-    #[test]
-    fn light_is_monotone_and_dimmed_by_cloud() {
-        let mut last = 0.0;
-        for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
-            let l = lux_outdoor(e, 0.0);
-            assert!(l >= last, "{e}: {l} < {last}");
-            last = l;
-        }
-        assert!((lux_outdoor(-6.0, 0.0) - 3.4).abs() < 1e-6);
-        assert!(lux_outdoor(45.0, 1.0) < 0.3 * lux_outdoor(45.0, 0.0));
-    }
-
-    /// The w1 3.27 reference points: 400 lx at the horizon, 0.001 lx (starlight) at -18 deg and
-    /// below, 105 000 lx at the clear zenith and k = 1 - 0.75 = 0.25 of it under full overcast.
-    #[test]
-    fn light_reference_values() {
-        let close = |got: f64, want: f64| (got - want).abs() <= 1e-6 * want;
-        for (e, c, want) in [(0.0, 0.0, 400.0), (-18.0, 0.0, 0.001), (-30.0, 0.0, 0.001), (90.0, 0.0, 105_000.0), (90.0, 1.0, 26_250.0)] {
-            let got = lux_outdoor(e, c);
-            assert!(close(got, want), "lux_outdoor({e}, {c}) = {got}, want {want}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -289,11 +247,14 @@ mod shelter_tests {
         }
         assert_eq!(dress_clo(40.0, 1.0, 0.1), 0.0);
         assert_eq!(dress_clo(-60.0, 1.0, 0.1), CLO_MAX);
-        // In the body model's own balance a resting body needs nothing at 21 C and light clothes
-        // by the hearth.
-        assert!(dress_clo(21.0, 1.0, INDOOR_WIND_M_S) <= 0.5);
+        // DECISIONS.md 21: clothing is the body model's own thermoneutral clothing (s06 3.9 cold
+        // kernel), not ISO 7730 comfort clothing (about 1.4 clo at 21 C and 2.6-3.0 clo at 14 C at
+        // rest, which makes the s06 body sweat 1.3-5.9 l a day: `sheltered_day_tests`). In that
+        // balance a resting body needs nothing at 21 C still air, and
+        // ((37 - 14) / (58.2 * 1.3) - 0.09 - 1 / (3.1 + 4.7)) / 0.155 = 0.5535 clo by the hearth.
+        assert_eq!(dress_clo(21.0, 1.0, INDOOR_WIND_M_S), 0.0);
         let room = dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S);
-        assert!((0.2..=2.0).contains(&room), "by the hearth at rest: {room}");
+        assert!((room - 0.553_462).abs() < 1e-5, "by the hearth at rest: {room}");
         assert!(dress_clo(5.0, 4.0, 0.1) < dress_clo(5.0, 1.0, 0.1), "hard work needs less clothing");
         assert!(dress_clo(5.0, 1.0, 8.0) > dress_clo(5.0, 1.0, 0.1), "wind needs more clothing");
         assert_eq!(dress_clo(f64::NAN, 1.0, 0.0), 0.0);
@@ -302,17 +263,181 @@ mod shelter_tests {
     #[test]
     fn a_dwelling_keeps_the_frost_and_the_wind_out_and_opens_in_the_heat() {
         let at = Instant::at_minute(1_000_000);
-        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&frost, 50.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(HEARTH_C));
         assert_eq!(e.wind_m_s, Some(INDOOR_WIND_M_S));
         assert!(e.rh.is_some_and(|rh| rh < 0.2), "heated winter air is dry: {:?}", e.rh);
-        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&heat, 20.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(32.0));
         assert_eq!(e.wind_m_s, Some(VENT_WIND_M_S));
         assert!(e.rh.is_some_and(|rh| (rh - 0.5).abs() < 1e-9), "{:?}", e.rh);
         assert_eq!(e.heat_w_m2, BodyEnv::default().heat_w_m2, "no sun indoors");
         assert!(shelter_at(&Unknown, 0.0, 0.0, 1440, at).is_none(), "unknown weather is a gap, not a guess");
+    }
+}
+
+/// The sheltered day measured (external review D3, tests:TW-09, spec-world:WSPEC-07; decided in
+/// DECISIONS.md 21): a resting adult lives days in a constant environment, fed and watered as the
+/// daily tick does it (`daily::ration`), stepped hour by hour through the real body model, dressed
+/// by `dress_clo`, by the ISO 7730 comfort rule, or living in the literal w1 outside sample.
+#[cfg(test)]
+mod sheltered_day_tests {
+    use super::*;
+    use we_body::body::{Body, BodyAction, StepCtx};
+    use we_body::params::BodyParams;
+    use we_body::thermal::{step_thermal, ThermalIn, ThermalState};
+    use we_contracts::body::Clothing;
+    use we_core::id::PersonId;
+
+    /// ISO 7730:2005 (Fanger) PMV, the Annex D algorithm: air = mean radiant `ta` C, air speed
+    /// `vel` m/s, relative humidity `rh` (0..1), `met`, `clo`, no external work.
+    fn iso7730_pmv(ta: f64, vel: f64, rh: f64, met: f64, clo: f64) -> f64 {
+        let tr = ta;
+        // Pa; ISO 7730 writes RH * 10 * exp(..) with RH in per cent.
+        let pa = rh * 1000.0 * (16.6536 - 4030.183 / (ta + 235.0)).exp();
+        let icl = 0.155 * clo;
+        let m = met * 58.15;
+        let mw = m;
+        let fcl = if icl <= 0.078 { 1.0 + 1.29 * icl } else { 1.05 + 0.645 * icl };
+        let hcf = 12.1 * vel.sqrt();
+        let (taa, tra) = (ta + 273.0, tr + 273.0);
+        let tcla = taa + (35.5 - ta) / (3.5 * icl + 0.1);
+        let (p1, p2) = (icl * fcl, icl * fcl * 3.96);
+        let (p3, p4) = (p1 * 100.0, p1 * taa);
+        let p5 = 308.7 - 0.028 * mw + p2 * (tra / 100.0).powi(4);
+        let (mut xn, mut xf) = (tcla / 100.0, tcla / 50.0);
+        let mut hc = hcf;
+        let mut n = 0;
+        while (xn - xf).abs() > 0.00015 {
+            xf = (xf + xn) / 2.0;
+            hc = hcf.max(2.38 * (100.0 * xf - taa).abs().powf(0.25));
+            xn = (p5 + p4 * hc - p2 * xf.powi(4)) / (100.0 + p3 * hc);
+            n += 1;
+            assert!(n < 1000, "PMV iteration does not converge");
+        }
+        let tcl = 100.0 * xn - 273.0;
+        let hl1 = 3.05e-3 * (5733.0 - 6.99 * mw - pa);
+        let hl2 = if mw > 58.15 { 0.42 * (mw - 58.15) } else { 0.0 };
+        let hl3 = 1.7e-5 * m * (5867.0 - pa);
+        let hl4 = 0.0014 * m * (34.0 - ta);
+        let hl5 = 3.96 * fcl * (xn.powi(4) - (tra / 100.0).powi(4));
+        let hl6 = fcl * hc * (tcl - ta);
+        (0.303 * (-0.036 * m).exp() + 0.028) * (mw - hl1 - hl2 - hl3 - hl4 - hl5 - hl6)
+    }
+
+    /// ISO 7730 comfort clothing: the clo at which PMV = 0 (bisection; PMV grows with clo).
+    fn iso7730_clo(ta: f64, vel: f64, rh: f64, met: f64) -> f64 {
+        let (mut lo, mut hi) = (0.0, CLO_MAX);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if iso7730_pmv(ta, vel, rh, met, mid) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// One measured run.
+    #[derive(Debug)]
+    struct Lived {
+        alive: bool,
+        core_c: f64,
+        /// Mean sweat per day of the s06 3.9 thermal step at rest, litres.
+        sweat_l_day: f64,
+    }
+
+    /// What `days` local days of 1440 min in a constant `env` do to a resting 30-year-old man
+    /// dressed `clo` around the clock: life and core from the whole body (rations as the daily
+    /// tick gives them), sweat from the same body's thermal step (1 met, set point 37 C).
+    fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
+        let or = crate::oracles::WorldOracles::bare();
+        let params = BodyParams::default();
+        let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
+        let seed = we_core::id::WorldSeed(0);
+        let pid = PersonId(1);
+        let prof = we_body::profile::make_profile(seed, pid, 30.0, Some(we_contracts::scales::Sex::Male), None, false, &we_body::profile::PopulationParams::default(), &[], &params).expect("profile");
+        let mut b = Body::new(we_core::id::ActorId::Person(pid), seed, prof, Instant::at_minute(0), &ctx, &params).expect("body");
+        b.clothing.clo = clo;
+        b.clothing.worn = clo > 0.0;
+        let (mut th, mut cl) = (ThermalState::default(), Clothing { clo, worn: clo > 0.0, ..Clothing::default() });
+        let inp = ThermalIn { in_water: false, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0 };
+        let mut sweat_ml = 0.0;
+        for _ in 0..days {
+            let mut sink = Vec::new();
+            crate::daily::ration(&mut b, &or.cfg, &params, 1440.0, None);
+            b.fall_asleep(None, None, &ctx, &mut sink);
+            for _ in 0..24 {
+                b.step(3600.0, env, &BodyAction::default(), &ctx, &params, &mut sink);
+                sweat_ml += step_thermal(&mut th, &mut cl, &b.phys, 3600.0, &inp, &params).sweat_ml;
+                if !b.vit.alive {
+                    return Lived { alive: false, core_c: b.thermal.core_c, sweat_l_day: sweat_ml / 1000.0 / f64::from(days) };
+                }
+            }
+        }
+        Lived { alive: true, core_c: b.thermal.core_c, sweat_l_day: sweat_ml / 1000.0 / f64::from(days) }
+    }
+
+    fn room_env(air_c: f64, rh: f64) -> BodyEnv {
+        BodyEnv { air_c: Some(air_c), rh: Some(rh), wind_m_s: Some(INDOOR_WIND_M_S), depth_m: Some(0.0), ..BodyEnv::default() }
+    }
+
+    fn outside_env(air_c: f64, wind: f64) -> BodyEnv {
+        BodyEnv { air_c: Some(air_c), rh: Some(0.8), wind_m_s: Some(wind), depth_m: Some(0.0), ..BodyEnv::default() }
+    }
+
+    /// The PMV code reproduces the ISO 7730:2005 Annex D Table D.1 first row (22 C air and
+    /// radiant, 0.1 m/s, 60 % rh, 1.2 met, 0.5 clo -> PMV -0.75).
+    #[test]
+    fn the_iso7730_reference_is_the_standard() {
+        let pmv = iso7730_pmv(22.0, 0.1, 0.6, 1.2, 0.5);
+        assert!((pmv + 0.75).abs() < 0.02, "PMV {pmv}");
+    }
+
+    /// DECISIONS.md 21 (a): `dress_clo` is the body model's own thermoneutral clothing, not the
+    /// ISO 7730 comfort clothing. In a 14 C (HEARTH_C) and a 21 C room a resting adult dressed by
+    /// `dress_clo` holds 37 C and does not sweat; dressed by ISO 7730 (PMV = 0) the same body sweats
+    /// litres a day at 21 C and in a humid 14 C room, because the s06 3.9 warm branch has no comfort
+    /// band (at a 37 C core any heat it cannot shed through TISSUE_R + clothing + air is sweated)
+    /// and the clothed sweat efficiency `max(0.1, 1 - rh) / (1 + clo)` multiplies the litres.
+    #[test]
+    fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat() {
+        let mut iso_sweat = Vec::new();
+        for (air, rh) in [(HEARTH_C, 0.2), (HEARTH_C, 0.5), (HEARTH_C, 0.8), (21.0, 0.5)] {
+            let env = room_env(air, rh);
+            let ours = dress_clo(air, 1.0, INDOOR_WIND_M_S);
+            let a = live(&env, ours, 3);
+            assert!(a.alive && (a.core_c - 37.0).abs() < 1e-6 && a.sweat_l_day == 0.0, "dress_clo {ours} clo at {air} C rh {rh}: {a:?}");
+            let iso = iso7730_clo(air, INDOOR_WIND_M_S, rh, 1.0);
+            let b = live(&env, iso, 3);
+            eprintln!("{air} C rh {rh}: dress_clo {ours:.3} clo -> {a:?}; ISO 7730 {iso:.3} clo -> {b:?}");
+            iso_sweat.push((air, rh, iso, b));
+        }
+        // Measured (DECISIONS.md 21): ISO 7730 asks 2.6-3.0 clo at 14 C and 1.4 clo at 21 C at rest;
+        // the s06 body sweats 1.3 (14 C, rh 0.2) to 5.9 (14 C, rh 0.8) litres a day in them.
+        for (air, rh, iso, b) in &iso_sweat {
+            let want = if *air == HEARTH_C { 2.5..=3.1 } else { 1.3..=1.6 };
+            assert!(want.contains(iso), "ISO 7730 clo at {air} C rh {rh}: {iso}");
+            assert!(b.sweat_l_day > 1.0, "ISO 7730 clothing at {air} C rh {rh}: {b:?}");
+        }
+        let humid = iso_sweat.iter().find(|r| r.0 == HEARTH_C && r.1 == 0.8).map(|r| &r.3).expect("row");
+        assert!(humid.sweat_l_day > 5.0, "ISO 7730 at 14 C rh 0.8: {humid:?}");
+    }
+
+    /// DECISIONS.md 21 (b): w1 3.15 step 2 / 3.27 literally give the daily body tick the one
+    /// outside sample (no indoor climate). A winter day of -10 C and 4 m/s wind kills a resting
+    /// adult in 2 clo within three days, and -40 C kills even in the heaviest clothing (CLO_MAX);
+    /// the sheltered day (hearth floor HEARTH_C, still air, `dress_clo`) does not.
+    #[test]
+    fn the_literal_outside_sample_kills_in_winter_and_the_sheltered_day_does_not() {
+        let m10 = live(&outside_env(-10.0, 4.0), 2.0, 3);
+        assert!(!m10.alive, "outside at -10 C in 2 clo: {m10:?}");
+        let m40 = live(&outside_env(-40.0, 4.0), CLO_MAX, 3);
+        assert!(!m40.alive, "outside at -40 C in {CLO_MAX} clo: {m40:?}");
+        let room = live(&room_env(HEARTH_C, 0.2), dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S), 3);
+        assert!(room.alive && (room.core_c - 37.0).abs() < 1e-6 && room.sweat_l_day == 0.0, "sheltered: {room:?}");
     }
 }

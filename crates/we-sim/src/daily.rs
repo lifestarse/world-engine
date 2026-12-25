@@ -987,7 +987,7 @@ mod livable_tests {
 
     fn world(air_c: f64, rh: f64) -> WorldOracles {
         let mut or = WorldOracles::bare();
-        or.weather = Some(Arc::new(Const(WeatherSample { air_c, rh, wind_m_s: 3.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0 })));
+        or.weather = Some(Arc::new(Const(WeatherSample { air_c, rh, wind_m_s: 3.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })));
         or
     }
 

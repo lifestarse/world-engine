@@ -87,6 +87,11 @@ unchanged against them):
   instead of its own. Still OPEN (each needs a coordinated breaking change, see below): Signature kind
   widening, goods obligations, Need by duration/source, Learn without a FactRef, estimates, stress mood,
   records, fx.
+  RESOLVED since (integration v3 round 1, branch fix/r1-effects-contract): we-sim `effects.rs` applies both effects
+  (EntityState to `WorldState.entity_states`, except the item keys worn/off, which move the item into and out of
+  `PersonSlot::Worn`, and attached/detached, which set and clear `WorldState::attached`; ItemOwner to the item record's `owner`; test
+  `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
+  and stress mood is `MoodAxis::Stress`. The rest of the OPEN list stands.
 - s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
   rain alone never makes mud until a world sets it. Still OPEN: `space.layout.*`, `space.residents.*`,
   `space.places.*` keep the s09 [NEW] defaults; s01 3.19 says unset. Needs a DECISIONS.md entry (s09 vs s01).
@@ -98,13 +103,28 @@ unchanged against them):
 Not done here because they are breaking for downstream crates that build the record with a full struct
 literal or match the enum exhaustively (needs a coordinated change with those crates, in one commit):
 
-- Effect::Trace `key` (we-acts-material 4, we-acts-social 1): constructors in we-acts outcome.rs:421 and
-  we-acts-social contract.rs:143, pattern without `..` in we-sim effects.rs:352.
+- RESOLVED (integration v3 round 1, branch fix/r1-effects-contract): Effect::Trace has `key: keys::TraceKey`
+  (the exact family key; `TraceKey::from(TraceKind)` for a core trace), carried through `we_acts::ActEffect::Trace`,
+  the acts `TraceRec` / `TraceSeen` / `ActEvent::TraceLeft`, we-acts-social and we-acts-material lowering, we-links
+  water earthworks and we-sim. The observation renders it: `WhereView.traces` (`TraceView`: exact key, channel,
+  freshness band): we-world `observe.rs` reads the acts trace store and calls we-perception
+  `senses::perceive_traces` (`senses/traces.rs`), which decides what the person sees, smells and feels (a trace of
+  touch, such as the draft of an aired room).
+- RESOLVED (same round): `MoodAxis::Stress` (spec-mind-perc:F1), routed to `mood.stress_add` by we-mind;
+  Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, or the worn slot and
+  `WorldState::attached` for the joined item keys worn/off/attached/detached; `Item.owner`);
+  we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
-- BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts
-  plan.rs:113-115, plan.rs:214, offer.rs:38, tests; we-world dispatch.rs:215/315/330; we-acts-material and
-  we-acts-social tests.
+- RESOLVED (integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
+  fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
+  has `consent`, `EntityFacts` has `item_kind`, and `ActFrame.unbound` is `Vec<Unbound>` (a name with its role).
+  we-world `act_facts` fills them, except `consent`, for which the world has no record. See the chunk section of
+  requests/we-acts.md.
+- PARTLY RESOLVED (same round and branch): we-acts-material 5. The contract needs no new field: `EntityFacts` gets no
+  food, craft or tool attachments, we-world stages those as typed facts, with the mark `sharp` for a thing in the open
+  state `sharpened`. Still OPEN in we-world: a store for craft marks (`mark:sharp` of craft.sharpen) and any record of
+  a blunt or worn edge. See the chunk section of requests/we-acts-material.md.
 - ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
 - CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
 - WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:333, stub.rs:61/65, tests.
@@ -114,3 +134,12 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,
   Life and Society are implemented in we-fight, we-links, we-cosmos and we-society; changing a method is breaking.
+
+## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
+
+- RESOLVED: item 1 follow-up (pairs adapters) - DECISIONS.md 23 records that `pairs` / `opt_pairs` stay the
+  wire form of ActorId-, TargetRef- and tuple-keyed maps (test `pairs_stay_the_wire_form`).
+- RESOLVED: s01 3.19 vs s09 2.10 (`space.layout.*`, `space.residents.*`, `space.places.*`) - DECISIONS.md 22:
+  the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
+  The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
+  the pending/round-trip behaviour of an unset key.

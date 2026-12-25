@@ -62,6 +62,105 @@ fn eat_takes_one_portion_through_the_food_engine() {
     assert!(gaps(&e, "world.acts.effect").iter().all(|g| !g.contains("need:food")), "{:?}", e.st.gaps);
 }
 
+/// REQ-ACTS-MAT-5: a broken knife is no tool, neither in the typed food facts nor in the generic
+/// entity facts (DECISIONS 30: it loses the prop "sharp").
+#[test]
+fn a_broken_knife_is_no_food_tool() {
+    let mut e = bare(73, 3);
+    let who = e.info().head.unwrap();
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Food, "bread", 1.0, PersonSlot::Hand);
+    let acts = Arc::clone(&e.acts);
+    let af = ActFrame { cls: ClassId::new("food.eat").unwrap(), lemma: None, roles: Default::default(), unbound: Vec::new(), source: we_contracts::scales::FrameSource::Free };
+    let tool_of = |e: &mut Engine<MemStore>| {
+        let facts = e.act_facts(who, &acts.catalog);
+        let Ok(we_acts_material::typed::Typed::Food { facts: ff, .. }) = e.food_typed(who, "eat", &af, &facts, None) else { panic!("food.eat not staged: {:?}", e.st.gaps) };
+        ff.things.iter().find(|t| t.id == TargetRef::Item(knife)).map(|t| t.tool.clone()).expect("the knife is seen")
+    };
+    let props = |e: &mut Engine<MemStore>| {
+        let facts = e.act_facts(who, &acts.catalog);
+        let has = |p: &str| facts.entities[&TargetRef::Item(knife)].props.iter().any(|x| x.as_str() == p);
+        (has("sharp"), has("grabbable"))
+    };
+    assert_eq!(tool_of(&mut e), Some("knife".to_string()));
+    assert_eq!(props(&mut e), (true, true));
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Broken;
+    assert_eq!(tool_of(&mut e), None);
+    assert_eq!(props(&mut e), (false, true));
+}
+
+/// REQ-ACTS-MAT-5 on the generic path (DECISIONS 30): the core class `cut` is not staged and knows
+/// its tool only by the props of the facts. A broken knife named as its instrument is refused as no
+/// tool and the bread stays as it was; the same knife whole is a tool.
+#[test]
+fn a_broken_knife_does_not_cut_on_the_generic_path() {
+    use we_contracts::scales::{RefuseReason, Role};
+    let mut e = bare(70, 2);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.5, PersonSlot::Hand);
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Hand);
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Broken;
+    let before = e.st.items.get(bread).unwrap().clone();
+    let cut = frame_on(&mut e, c, "cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+
+    let r = e.dispatch_free_in(c, who, &cut, None);
+    assert!(!r.done, "{r:?}");
+    let log = e.st.acts.log.last().unwrap();
+    assert_eq!((log.class.as_str(), log.family.is_core(), log.ok), ("cut", true, false), "{log:?}");
+    assert_eq!(log.refusal.as_ref().map(|x| (x.reason, x.role)), Some((RefuseReason::ThingNoTool, Some(Role::Instrument))));
+    assert_eq!(e.st.items.get(bread), Some(&before));
+    assert_eq!(e.st.entity_states.get(&TargetRef::Item(bread)), None);
+
+    // Mended, it is let through to the roll (which may still fail).
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Whole;
+    let n0 = e.st.acts.log.len();
+    e.dispatch_free_in(c, who, &cut, None);
+    assert_eq!(e.st.acts.log.len(), n0 + 1);
+    let log = e.st.acts.log.last().unwrap();
+    assert!(log.ok && log.refusal.is_none(), "{log:?}");
+}
+
+/// spec-acts ACTS-2 (DECISIONS 29) down to the bodies: when the tool or the heat slips on a living
+/// patient, the wound lands on the chest of the patient, and the actor has none. The dice of the
+/// engine cannot be fixed, so the act starts from its outcome at a fumble; the facts, the lowering
+/// and the applying are the world's own.
+#[test]
+fn a_mishap_on_a_living_patient_wounds_the_patients_body() {
+    use we_contracts::scales::{FrameSource, Role, WoundKind};
+    use we_core::scale::{BodyPart, Degree};
+    for (class, kind) in [("cut", WoundKind::Cut), ("heat", WoundKind::Burn)] {
+        let mut e = bare(90, 3);
+        let a = e.info().head.unwrap();
+        let b = e.st.people.keys().find(|p| *p != a).unwrap();
+        let (me, patient) = (ActorId::Person(a), TargetRef::Actor(ActorId::Person(b)));
+        let wounds = |e: &Engine<MemStore>, p: PersonId| -> Vec<(BodyPart, WoundKind)> {
+            e.st.people.get(p).unwrap().body.as_ref().unwrap().wounds.iter().map(|w| (w.part, w.kind)).collect()
+        };
+        let (a0, b0) = (wounds(&e, a), wounds(&e, b));
+
+        let acts = Arc::clone(&e.acts);
+        let roles = BTreeMap::from([(Role::Patient, RoleFill::Entity(patient.clone()))]);
+        let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
+        let seen = &facts.entities[&patient];
+        assert_eq!((seen.kind, seen.reach), (EntityKind::Person, true), "{class}");
+        let af = ActFrame { cls: ClassId::new(class).unwrap(), lemma: None, roles, unbound: Vec::new(), source: FrameSource::Free };
+        let plan = we_acts::decompose(&acts.catalog, &af).unwrap();
+        let ctx = we_acts::OutcomeCtx { cat: &acts.catalog, actor: me, facts: &facts, ruling: None, place: facts.place.id, n: 1 };
+        let fumble = we_acts::outcome(&ctx, &plan, Some(Degree::Fumble), 1.0);
+        let contract = we_acts::lower(&fumble.effects, &facts);
+        let now = e.st.now;
+        e.apply_act_contract(&contract, false, now, "t.contract");
+
+        assert!(gaps(&e, "t.contract").is_empty(), "{class}: {:?}", e.st.gaps);
+        assert_eq!(wounds(&e, a), a0, "{class}: the actor is not hurt");
+        let mut hurt = b0;
+        hurt.push((BodyPart::Chest, kind));
+        assert_eq!(wounds(&e, b), hurt, "{class}: one new wound of the patient");
+    }
+}
+
 /// Sniffing spoiled food tells the actor how far it has gone (a perceived tag, lowered to a
 /// learned fact in the knowledge store); nothing is taken away.
 #[test]
@@ -112,7 +211,7 @@ fn chilled_food_lands_when_its_process_is_due() {
     let ext = e.acts_ext.clone();
     let bytes = e.snapshot_bytes().unwrap();
     e.acts_ext = ActsExt::default();
-    e.load_snapshot(&bytes).unwrap();
+    e.load_snapshot(crate::engine::Snapshot::decode(&bytes).unwrap()).unwrap();
     assert_eq!(e.acts_ext, ext);
     e.detach(c).unwrap();
     let wait_s = due - clock_s(e.st.now) + 120.0;
@@ -177,7 +276,7 @@ fn cut_stick_with_knife_runs_the_craft_engine() {
 }
 
 /// A body-care act is staged with the body facts of the world and runs the body-care engine:
-/// its symbolic body deltas, which no world store takes yet, are reported, not dropped.
+/// its symbolic body states, which no world store takes yet, are reported, not dropped.
 #[test]
 fn body_care_act_runs_the_body_care_engine() {
     let mut e = bare(76, 3);
@@ -239,7 +338,7 @@ fn body_care_reads_the_body_flags_of_the_world() {
 }
 
 /// A play/art/faith act is staged on the social family: the typed engine runs, the outcome is
-/// taken back by the world, and its symbolic rows (which no world store takes yet) are reported.
+/// taken back by the world, and its symbolic mood rows reach the mind as one memory of the act.
 #[test]
 fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
     let mut e = bare(78, 3);
@@ -248,11 +347,9 @@ fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
     let r = e.dispatch_free_in(c, who, &frame("play_art_faith.relax_muse"), None);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
-    assert!(
-        gaps(&e, "world.acts.social").iter().any(|g| g.starts_with("play_art_faith.relax_muse:fx")),
-        "{:?}",
-        e.st.gaps
-    );
+    assert!(gaps(&e, "world.acts.social").is_empty(), "{:?}", e.st.gaps);
+    let mind = &e.st.people.get(who).unwrap().mind;
+    assert_eq!(mind.events.iter().filter(|m| m.kind.as_str() == "play_art_faith.relax_muse").count(), 1);
     let cls = ClassId::new("play_art_faith.relax_muse").unwrap();
     let fam = e.acts.registry.social_of(&we_acts::FamilyId::new("play_art_faith").unwrap()).unwrap();
     assert!(fam.take_outcome(ActorId::Person(who), &cls).is_none(), "the outcome was taken");
@@ -262,21 +359,311 @@ fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
 /// Moods and ties of a typed social outcome reach the mind stores.
 #[test]
 fn social_mood_and_tie_rows_reach_the_mind() {
-    use we_acts_social::common::{MoodAxis as SocMood, SocEffect, TieAxis};
+    use we_acts_social::common::{MoodAxis, SocEffect, TieAxis};
     let mut e = bare(79, 3);
     let people: Vec<PersonId> = e.st.people.keys().take(2).collect();
     let (a, b) = (people[0], people[1]);
     let cls = ClassId::new("talk_society.praise").unwrap();
     let mood = |e: &Engine<MemStore>| format!("{:?}", e.st.people.get(a).unwrap().mind.mood);
     let mood0 = mood(&e);
-    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Pleasure, delta: 20 }, e.st.now);
+    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: MoodAxis::Pleasure, delta: 20 }], None, e.st.now);
     assert_ne!(mood(&e), mood0, "gaps {:?}", e.st.gaps);
     let tie0 = e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0);
-    e.apply_soc(&cls, &SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }, e.st.now);
+    e.apply_soc(&cls, &[SocEffect::Tie { who: TargetRef::Actor(ActorId::Person(a)), toward: ActorId::Person(b), axis: TieAxis::Close, delta: 1 }], None, e.st.now);
     assert!(e.st.ties.get(a, b).map(|t| t.close).unwrap_or(0) > tie0, "gaps {:?}", e.st.gaps);
-    // A stress mood has no contract axis: reported.
-    e.apply_soc(&cls, &SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: SocMood::Stress, delta: 1 }, e.st.now);
-    assert!(gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
+    // REQ-ACTS-2: a thing given up with no new owner loses its owner on the item record.
+    let me = ActorId::Person(a);
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    let floor = we_contracts::items::ItemAt::Place { slot: we_contracts::scales::PlaceSlot::Place, holder: place, pos: None };
+    let spec = we_contracts::keys::SpecKey::new("bread").unwrap();
+    let id = e.st.items.create(&mut e.st.ids, we_contracts::scales::ItemKind::Food, spec, 0.5, we_contracts::scales::ItemSize::Small, floor, Some(me));
+    e.apply_soc(&cls, &[SocEffect::Owner { item: TargetRef::Item(id), to: None }], None, e.st.now);
+    assert_eq!(e.st.items.get(id).map(|i| i.owner), Some(None), "gaps {:?}", e.st.gaps);
+    // spec-mind-perc:F1: a stress mood reaches mood.stress_add (it used to be a gap).
+    let now = e.st.now;
+    let stress0 = e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood);
+    e.apply_soc(&cls, &[SocEffect::Mood { who: TargetRef::Actor(ActorId::Person(a)), axis: MoodAxis::Stress, delta: 200 }], None, now);
+    assert!(!gaps(&e, "world.acts.social").iter().any(|g| g == "talk_society.praise:mood"), "{:?}", e.st.gaps);
+    assert!(e.st.people.get(a).unwrap().mind.stress_at(now.minute().0, &e.or.mind.mood) > stress0, "gaps {:?}", e.st.gaps);
+}
+
+/// A state row the pipeline carries is no gap; one with values (who stole it, when) has no place in
+/// a `StateChange` and is reported.
+#[test]
+fn a_social_state_with_values_is_a_gap() {
+    use we_acts_social::common::{vals, SocEffect, Val, Vals};
+    let mut e = bare(83, 3);
+    let who = e.info().head.unwrap();
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let cls = ClassId::new("things_exchange.steal").unwrap();
+    let row = |vals: Vals| SocEffect::State { who: TargetRef::Item(bread), key: "stolen".into(), on: true, vals };
+    let now = e.st.now;
+    e.apply_soc(&cls, &[row(Vals::new())], None, now);
+    assert!(gaps(&e, "world.acts.social").is_empty(), "{:?}", e.st.gaps);
+    e.apply_soc(&cls, &[row(vals(vec![("minute", Val::Int(5))]))], None, now);
+    assert_eq!(gaps(&e, "world.acts.social"), ["things_exchange.steal:state"]);
+}
+
+/// s13 6.3.7: a thing handed over is in the other's hand. It becomes his only by a gift of what was
+/// the giver's; a loan, a hand-over and a thing of a third person keep the owner.
+#[test]
+fn only_a_gift_of_an_own_thing_changes_its_owner() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::Role;
+    let mut e = bare(82, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let others: Vec<ActorId> = e.st.people.keys().filter(|p| *p != who).map(ActorId::Person).collect();
+    let (to, third) = (others[0], others[1]);
+    for (class, owner, after) in [
+        ("things_exchange.gift", me, to),
+        ("things_exchange.gift", third, third),
+        ("things_exchange.lend", me, me),
+        ("things_exchange.give", me, me),
+        ("things_exchange.give", third, third),
+    ] {
+        let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+        e.st.items.get_mut(bread).unwrap().owner = Some(owner);
+        let mut f = frame_on(&mut e, c, class, &[(Role::Patient, bread)]);
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(to));
+        f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(r.done, "{class}: {r:?} gaps {:?}", e.st.gaps);
+        let it = e.st.items.get(bread).unwrap();
+        assert_eq!(it.at, ItemAt::Person { slot: PersonSlot::Hand, holder: to }, "{class}");
+        assert_eq!(it.owner, Some(after), "{class}: owner before {owner:?}");
+    }
+}
+
+/// Moves everything a person carries into his bag, so that his hands are free.
+fn empty_hands(e: &mut Engine<MemStore>, who: PersonId) {
+    let me = ActorId::Person(who);
+    let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+    for id in carried {
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+    }
+}
+
+/// s13 8.3.5: the stake of a game goes into the winner's hand and is his; the stake of a third
+/// person, who does not play, changes hands and keeps its owner (DECISIONS.md 27).
+#[test]
+fn the_stake_of_a_game_goes_to_the_winner() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::Role;
+    let mut e = bare(86, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let others: Vec<ActorId> = e.st.people.keys().filter(|p| *p != who).map(ActorId::Person).collect();
+    let (to, third) = (others[0], others[1]);
+    let dice = give(&mut e, who, ItemKind::Misc, "dice", 0.02, PersonSlot::Bag);
+    // Of the actor's own stake and of the third person's: a game won and a game lost each.
+    for owner in [me, third] {
+        let (mut won, mut lost) = (false, false);
+        for _ in 0..60 {
+            if won && lost {
+                break;
+            }
+            empty_hands(&mut e, who);
+            e.st.items.get_mut(dice).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            let stake = give(&mut e, who, ItemKind::Misc, "ring", 0.01, PersonSlot::Bag);
+            e.st.items.get_mut(stake).unwrap().owner = Some(owner);
+            let mut f = frame_on(&mut e, c, "play_art_faith.dice", &[(Role::Patient, dice), (Role::Instrument, dice), (Role::Material, stake)]);
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(to));
+            f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+            let r = e.dispatch_free_in(c, who, &f, None);
+            assert!(e.st.acts.log.last().is_some_and(|l| l.ok), "the game was played: {r:?} log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            *(if r.done { &mut won } else { &mut lost }) = true;
+            let winner = if r.done { me } else { to };
+            let it = e.st.items.get(stake).unwrap();
+            assert_eq!(it.at, ItemAt::Person { slot: PersonSlot::Hand, holder: winner }, "gaps {:?}", e.st.gaps);
+            assert_eq!(it.owner, Some(if owner == me { winner } else { third }), "won {}", r.done);
+        }
+        assert!(won && lost, "60 games: won {won}, lost {lost}");
+    }
+    let left = gaps(&e, "world.acts.social");
+    assert!(!left.iter().any(|g| g.ends_with(":item") || g.ends_with(":owner")), "{left:?}");
+}
+
+/// s13 6.3.3: a bought thing comes into the buyer's hand and is his; s13 7: an agreement over a thing
+/// moves nothing.
+#[test]
+fn buying_brings_the_thing_and_negotiating_does_not() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::{PlaceSlot, Role};
+    let mut e = bare(87, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let me = ActorId::Person(who);
+    let seller = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    // On the seller's stall.
+    let stall = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let it = e.st.items.get_mut(bread).unwrap();
+    (it.at, it.owner) = (stall.clone(), Some(seller));
+    let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(seller));
+    // The skill roll may fail; a failed act changes nothing.
+    let run = |e: &mut Engine<MemStore>, class: &str| {
+        let mut f = frame_on(e, c, class, &[(Role::Patient, bread)]);
+        f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+        for _ in 0..40 {
+            let r = e.dispatch_free_in(c, who, &f, None);
+            let it = e.st.items.get(bread).unwrap();
+            let now = (it.at.clone(), it.owner);
+            if r.done {
+                return now;
+            }
+            assert_eq!(now, (stall.clone(), Some(seller)), "{class} failed");
+        }
+        panic!("no {class} succeeded: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+    };
+    assert_eq!(run(&mut e, "talk_society.negotiate"), (stall.clone(), Some(seller)));
+    assert_eq!(run(&mut e, "things_exchange.buy"), (ItemAt::Person { slot: PersonSlot::Hand, holder: me }, Some(me)));
+}
+
+/// s13 6.3.1 (`source_here`, `seller_has`): without a person who sells his own thing there is no
+/// purchase. It is refused with the reason, and the thing stays where and whose it was.
+#[test]
+fn a_purchase_from_nobody_is_refused() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::scales::{PlaceSlot, RefuseReason, Role};
+    let mut e = bare(88, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let me = ActorId::Person(who);
+    let others: Vec<ActorId> = e.st.people.keys().filter(|p| *p != who).map(ActorId::Person).collect();
+    let (seller, third) = (others[0], others[1]);
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    let stall = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let s = e.sessions.get_mut(&c).unwrap();
+    let by_seller = (Role::Recipient, EntityRef::Stranger(Handle(s.handle(HKey::Actor(seller)))));
+    let at_shop = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(place)))));
+    for (owner, from, lacks) in [
+        // The seller offers what is a third person's.
+        (third, Some(by_seller), Role::Patient),
+        // Nobody sells it: no seller is named, or only the place.
+        (seller, None, Role::Recipient),
+        (seller, Some(at_shop), Role::Recipient),
+    ] {
+        let it = e.st.items.get_mut(bread).unwrap();
+        (it.at, it.owner) = (stall.clone(), Some(owner));
+        let mut f = frame_on(&mut e, c, "things_exchange.buy", &[(Role::Patient, bread)]);
+        f.roles.extend(from);
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(!r.done, "{lacks:?}: {r:?}");
+        let it = e.st.items.get(bread).unwrap();
+        assert_eq!((&it.at, it.owner), (&stall, Some(owner)), "{lacks:?}");
+        let log = e.st.acts.log.last().unwrap();
+        assert!(!log.ok, "{log:?}");
+        assert_eq!(log.refusal.as_ref().map(|x| (x.reason, x.role)), Some((RefuseReason::ThingNone, Some(lacks))));
+    }
+}
+
+/// s13 6.3.4: who sells a thing of a third person hands it over all the same (society never forbids),
+/// and the theft from its owner reaches the law. The sale of an own thing is no offence.
+#[test]
+fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::effect::OffenceKind;
+    use we_contracts::scales::Role;
+    let mut e = bare(89, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let me = ActorId::Person(who);
+    let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
+    let (buyer, third) = (ActorId::Person(others[0]), others[1]);
+    let thefts = |e: &Engine<MemStore>| -> Vec<Option<PersonId>> {
+        e.st.society.raw.iter().filter(|r| r.kind == OffenceKind::Stole && r.actor == who).map(|r| r.victim).collect()
+    };
+    // The skill roll may fail; each try is on a new thing. His own first: it leaves no case.
+    for owner in [me, ActorId::Person(third)] {
+        let mut sold = false;
+        for _ in 0..40 {
+            empty_hands(&mut e, who);
+            let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+            e.st.items.get_mut(bread).unwrap().owner = Some(owner);
+            let mut f = frame_on(&mut e, c, "things_exchange.sell", &[(Role::Patient, bread)]);
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(buyer));
+            f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+            if e.dispatch_free_in(c, who, &f, None).done {
+                let it = e.st.items.get(bread).unwrap();
+                assert_eq!((&it.at, it.owner), (&ItemAt::Person { slot: PersonSlot::Hand, holder: buyer }, Some(buyer)));
+                sold = true;
+                break;
+            }
+        }
+        assert!(sold, "no sale succeeded: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        if owner == me {
+            assert_eq!(thefts(&e), vec![]);
+        }
+    }
+    let cases = thefts(&e);
+    assert!(!cases.is_empty() && cases.iter().all(|v| *v == Some(third)), "{cases:?}");
+}
+
+/// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" and
+/// "made of the rope" first; its thing is made by the residue, so the rope is not used up and its
+/// new state must stand, for an act done at once and for the late contract of a long one.
+#[test]
+fn a_mended_thing_is_whole() {
+    use we_contracts::effect::{Effect, ThingSpec};
+    use we_contracts::keys::StateKey;
+    use we_contracts::scales::Role;
+    let mut e = bare(84, 3);
+    let who = e.info().head.unwrap();
+    let me = ActorId::Person(who);
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+    let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+    for id in carried {
+        e.st.items.get_mut(id).unwrap().at = bag.clone();
+    }
+    // The grasp step of the class takes an instrument; mending a rope needs none itself.
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Bag);
+    let broken = |e: &mut Engine<MemStore>| {
+        let rope = give(e, who, ItemKind::Rope, "rope", 0.5, PersonSlot::Bag);
+        e.st.items.get_mut(rope).unwrap().state = ItemState::Broken;
+        rope
+    };
+    // The craft roll may fail; each attempt is on a new rope with new dice.
+    let mut tries = 0;
+    let rope = loop {
+        let rope = broken(&mut e);
+        let f = frame_on(&mut e, c, "craft.repair", &[(Role::Patient, rope), (Role::Instrument, knife)]);
+        let r = e.dispatch_free_in(c, who, &f, None);
+        assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
+        if r.done {
+            break rope;
+        }
+        // The grasp may have left the knife in the hand, and the work needs both.
+        e.st.items.get_mut(knife).unwrap().at = bag.clone();
+        tries += 1;
+        assert!(tries < 40, "no repair succeeded: log {:?}", e.st.acts.log.last());
+    };
+    let whole = |e: &Engine<MemStore>, rope: ItemId| {
+        assert_eq!(e.st.items.get(rope).map(|it| it.state), Some(ItemState::Whole), "gaps {:?}", e.st.gaps);
+        assert_eq!(e.st.entity_states.get(&TargetRef::Item(rope)), None);
+        assert!(!e.st.attached.contains(&rope), "what mended it is part of it");
+    };
+    whole(&e, rope);
+
+    let rope = broken(&mut e);
+    let at = e.st.whereabouts.place_of(me).unwrap();
+    let spec = ThingSpec { spec: SpecKey::new("thing").unwrap(), kind: ItemKind::Misc, mass_kg: 0.5, from: vec![rope], state: ItemState::Whole };
+    let contract = [
+        Effect::EntityState { entity: TargetRef::Item(rope), from: None, to: StateKey::new("attached").unwrap() },
+        Effect::ItemState { item: rope, from: None, to: ItemState::Whole },
+        Effect::ItemMade { spec, by: me, at },
+    ];
+    let now = e.st.now;
+    e.apply_late_contract(&contract, true, now, "t.contract");
+    whole(&e, rope);
+    assert!(gaps(&e, "t.contract").is_empty(), "{:?}", e.st.gaps);
 }
 
 /// Indoors, the air of an act is the dwelling's own; a world without weather has none, and the

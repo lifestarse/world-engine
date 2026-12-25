@@ -3,7 +3,7 @@
 //! The act pipeline hands a family only the generic `we_acts::Facts`. The full family engines
 //! (food spoilage and nutrition, craft recipes, body care, trades, ...) read typed facts, which
 //! the world builds here from its own stores and stages on the family adapter right before the
-//! attempt (`MaterialFamily::stage_next`; the social families in `super::social`).
+//! attempt (`MaterialFamily::stage`; the social families in `super::social`).
 //!
 //! Families staged: food, craft, body care, trades and the field work of land/animals (its land
 //! store is the family state of `WorldState.acts`, saved with the world and ticked by the day
@@ -18,14 +18,15 @@ use super::residue::Staged;
 use crate::engine::Engine;
 use std::collections::BTreeMap;
 use we_acts::{ActsCatalog, Facts, FamilyId};
-use we_acts_material::food::{self, FoodState};
+use we_acts_material::food::{self, FoodLabel, FoodState};
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+use we_contracts::effect::Effect;
 use we_contracts::items::Item;
 use we_contracts::keys::ClassId;
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role};
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 
 /// Why an act was not staged (the detail of the `world.acts.typed` gap).
@@ -47,17 +48,47 @@ pub fn spoiled_from() -> f64 {
     }
 }
 
-/// The food state of a world item: the stored one (`ActsExt.food`), else the fresh state of
-/// its spec in the food table (a spoiled item starts at the spoiled level). None when the spec
-/// is not a food of the table.
-pub fn food_state_of(stored: &BTreeMap<ItemId, FoodState>, it: &Item) -> Option<FoodState> {
-    if let Some(s) = stored.get(&it.id) {
-        return Some(s.clone());
+/// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
+const COOKED: &str = "cooked";
+
+/// The open state key the core rule "remove_substance sharp" (class `sharpen`) leaves on a whetted
+/// thing (we-acts `rules.tsv`).
+const SHARPENED: &str = "sharpened";
+
+/// The food state of a food cooked through on the core path: no longer raw or underdone, doneness
+/// at least 1. It stays the same food with its other labels and its spoilage, since the core rule
+/// names no cooking method and makes no new thing.
+fn cooked_through(mut s: FoodState) -> FoodState {
+    if !s.has(FoodLabel::Cooked) {
+        s.labels.remove(&FoodLabel::Raw);
+        s.labels.remove(&FoodLabel::Under);
+        s.labels.insert(FoodLabel::Cooked);
+        s.cook = s.cook.max(1.0);
     }
-    let key = it.spec.as_str();
-    food::data().foods.get(key)?;
-    let spoil = if it.state == ItemState::Broken { spoiled_from() } else { 0.0 };
-    Some(food::new_state(key, &[], spoil))
+    s
+}
+
+/// Whether the state `cooked` that an act of class `cls` leaves means its food is done. The core
+/// rule leaves it after every `heat` step on food, also when the step only thaws or melts it. So a
+/// food class cooks only when the food table gives it a cooking method, and a staged one
+/// (`staged`) never by this state: its engine says itself what became of the food, often later
+/// (`FoodSet`). Outside the food family the core rule holds.
+fn cooks(cls: &ClassId, staged: bool) -> bool {
+    match cls.as_str().strip_prefix(we_acts_material::common::FOOD).and_then(|r| r.strip_prefix('.')) {
+        Some(key) => !staged && food::data().classes.get(key).is_some_and(|c| c.method.is_some()),
+        None => true,
+    }
+}
+
+/// The contract of an act of class `cls` without the state `cooked` when the act does not cook
+/// (`cooks`). `staged`: the act ran on a material family engine.
+pub(super) fn food_contract(cls: &ClassId, staged: bool, contract: &[Effect]) -> Vec<Effect> {
+    let keep_cooked = cooks(cls, staged);
+    contract
+        .iter()
+        .filter(|e| keep_cooked || !matches!(e, Effect::EntityState { to, .. } if to.as_str() == COOKED))
+        .cloned()
+        .collect()
 }
 
 /// The land classes the world stages (`land_typed`): field work on the plot of the actor's
@@ -98,6 +129,37 @@ pub(crate) fn class_key<'a>(cls: &'a ClassId, family: &str) -> &'a str {
     s.strip_prefix(family).and_then(|r| r.strip_prefix('.')).unwrap_or(s)
 }
 
+/// Err when a role of the frame that takes an entity names something that resolved to nothing. The
+/// family engines fill an open role with whatever fits, so such an act must not be staged: they would
+/// do it with a thing the actor did not name. Unstaged, the judge sees the unresolved name
+/// (`ThingNotSeen`, s11 3.3).
+pub(crate) fn names_resolved(af: &ActFrame) -> Result<(), NotStaged> {
+    match af.unbound.iter().find(|u| u.role.is_none_or(Role::takes_entity)) {
+        Some(u) => Err(format!("{}: the name given as {} resolves to nothing", af.cls, u.role.map_or("an unknown role", Role::key))),
+        None => Ok(()),
+    }
+}
+
+/// The hands the actor can use for the act: the free ones and those that hold a thing the act itself
+/// is done to or with (s11 8.4), as the core judge counts them. For the engines that take
+/// `hands_free` as it is; the food engine adds the hands of its bound things itself.
+pub(crate) fn usable_hands(af: &ActFrame, facts: &Facts) -> u8 {
+    let own: Vec<&TargetRef> = af
+        .roles
+        .values()
+        .filter_map(|f| match f {
+            RoleFill::Entity(e) => Some(e),
+            RoleFill::Text(_) => None,
+        })
+        .collect();
+    facts.hands_for(&own) as u8
+}
+
+/// How many hands of the actor hold this thing (a two-handed one is in both, s11 8.4).
+fn hands_on(facts: &Facts, id: &TargetRef) -> u8 {
+    (facts.hands_for(&[id]) - facts.hands_for(&[])) as u8
+}
+
 fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
     match af.roles.get(&r) {
         Some(RoleFill::Entity(e)) => Some(e.clone()),
@@ -107,7 +169,7 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
 
 impl<S: EventStore> Engine<S> {
     /// Builds the typed facts of the act's family from the world and stages them on the
-    /// family adapter for the next attempt of the actor (`MaterialFamily::stage_next`,
+    /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
     /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
     /// (`MaterialFamily::prebind`). An act the world cannot give typed
     /// facts for is left to the generic path and the reason recorded as a gap.
@@ -136,7 +198,7 @@ impl<S: EventStore> Engine<S> {
                 return Staged::No;
             }
         };
-        if let Err(e) = fam.stage_next(&self.st.acts, &af.cls, typed) {
+        if let Err(e) = fam.stage(&af.cls, typed) {
             self.gap("world.acts.stage", e);
             return Staged::No;
         }
@@ -144,10 +206,51 @@ impl<S: EventStore> Engine<S> {
         Staged::Material { idx }
     }
 
+    /// The food state of a world item: the one the world keeps for it (`ActsExt.food`, written by
+    /// the food engine and by `keep_cooked`), else the fresh state of its spec in the food table.
+    /// Food whose item record says spoiled (`ItemState::Broken`) is at least at the spoiled level:
+    /// contracts and scenes spoil the record without knowing the kept state. None when the spec is
+    /// not a food of the table.
+    pub(crate) fn food_of(&self, it: &Item) -> Option<FoodState> {
+        let mut s = match self.acts_ext.food.get(&it.id) {
+            Some(s) => s.clone(),
+            None => {
+                let key = it.spec.as_str();
+                food::data().foods.get(key)?;
+                food::new_state(key, &[], 0.0)
+            }
+        };
+        if it.state == ItemState::Broken {
+            s.spoil = s.spoil.max(spoiled_from());
+        }
+        Some(s)
+    }
+
+    /// Brings the food states of the world in step with applied contract effects. Cooking is
+    /// written into them: a thing has one open state key and the next act replaces it ("cooked",
+    /// then "cut"), but cooked food stays cooked. A thing the food table does not know has no food
+    /// state to keep. The things an `ItemMade` used up are gone, and their food states with them.
+    pub(super) fn keep_cooked(&mut self, applied: &[Effect]) {
+        for e in applied {
+            match e {
+                Effect::EntityState { entity: TargetRef::Item(id), to, .. } if to.as_str() == COOKED => {
+                    if let Some(s) = self.st.items.get(*id).and_then(|it| self.food_of(it)) {
+                        self.acts_ext.food.insert(*id, cooked_through(s));
+                    }
+                }
+                Effect::ItemMade { spec, .. } => {
+                    for used in &spec.from {
+                        self.acts_ext.food.remove(used);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// The world items among the entities of the facts, in id order.
     pub(crate) fn seen_items<'a>(&'a self, facts: &'a Facts) -> Vec<Seen<'a>> {
         facts
-            .act
             .entities
             .iter()
             .filter_map(|(id, e)| match id {
@@ -177,11 +280,23 @@ impl<S: EventStore> Engine<S> {
         Ok((w.air_c, (w.rh * 100.0).clamp(0.0, 100.0)))
     }
 
-    /// Light where the actor is, lx (the 2 % daylight factor of a windowed room indoors).
-    pub(crate) fn act_lux(&self, person: PersonId, indoors: bool) -> Option<f64> {
-        let site = self.st.people.get(person)?.core.site;
+    /// The light at a place of a site now, lx: indoors the outdoor light times the daylight factor
+    /// of the light class of the place, as the scene environment has it (`surround::inside_point`),
+    /// outdoors times the share of the sky under a canopy (no share = open sky). Without a place of
+    /// the graph (somebody on the way) it is the outdoor light. None = the outdoor light is unknown.
+    pub(crate) fn lux_at(&self, site: SiteId, here: Option<PlaceId>) -> Option<f64> {
         let lux = self.lux_of(site, self.st.now)?;
-        Some(if indoors { lux * crate::surround::DF_WINDOW } else { lux })
+        let place = here.and_then(|h| self.graphs.get(&site)?.place(h));
+        let share = place.map_or(1.0, |p| {
+            crate::surround::daylight_factor(p.light).unwrap_or_else(|| p.sky_light.unwrap_or(1.0))
+        });
+        Some(lux * share)
+    }
+
+    /// The light where the actor is, lx (`lux_at`).
+    pub(crate) fn act_lux(&self, person: PersonId) -> Option<f64> {
+        let site = self.st.people.get(person)?.core.site;
+        self.lux_at(site, self.st.whereabouts.place_of(ActorId::Person(person)))
     }
 
     /// Is the place open water (the water place of a site)?
@@ -217,8 +332,8 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("food.{cls}: lactation is not modelled"));
         }
         let me = ActorId::Person(person);
-        let b = &facts.act.body;
-        let sp = &facts.act.species;
+        let b = &facts.body;
+        let sp = &facts.species;
         let mut actor = food::FoodActor::human(me);
         actor.alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
         actor.awake = b.conscious && !b.asleep;
@@ -226,11 +341,11 @@ impl<S: EventStore> Engine<S> {
         actor.hands_free = b.free_hands;
         actor.mouth = sp.mouth;
         actor.pace = facts.tempo();
-        actor.craft = facts.act.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
+        actor.craft = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         actor.cold_hands = b.cold_hands;
         // The menu scale 0..9 of the food family from the need levels 0..1.
-        actor.hunger = facts.act.needs.hunger * 9.0;
-        actor.thirst = facts.act.needs.thirst * 9.0;
+        actor.hunger = facts.needs.hunger * 9.0;
+        actor.thirst = facts.needs.thirst * 9.0;
         let mut ff = food::FoodFacts::new(actor);
         ff.now_min = self.st.now.minute().0;
         ff.step_s = step_s;
@@ -238,8 +353,10 @@ impl<S: EventStore> Engine<S> {
         for s in self.seen_items(facts) {
             let it = s.item;
             let key = it.spec.as_str();
-            let state = food_state_of(&self.acts_ext.food, it);
-            let tool = d.tools.tools.contains_key(key).then(|| key.to_string());
+            let state = self.food_of(it);
+            // A broken thing is no working tool (a snapped knife does not cut): the food engine
+            // reads the tool row only, so the item state decides here (REQ-ACTS-MAT-5).
+            let tool = (it.state != ItemState::Broken && d.tools.tools.contains_key(key)).then(|| key.to_string());
             if it.kind == ItemKind::Food && state.is_none() {
                 return Err(format!("food.{cls}: the food table has no row for {key}"));
             }
@@ -253,8 +370,10 @@ impl<S: EventStore> Engine<S> {
             } else {
                 food::Where::Far
             };
+            let id = TargetRef::Item(it.id);
             ff.things.push(food::FoodThing {
-                id: TargetRef::Item(it.id),
+                grips: hands_on(facts, &id),
+                id,
                 food: state,
                 tool,
                 at,
@@ -266,10 +385,10 @@ impl<S: EventStore> Engine<S> {
         if !c.need.heat.is_empty() && heat.is_empty() {
             return Err(format!("food.{cls}: hearths and fires of a place are not modelled"));
         }
-        let indoors = facts.act.place.indoors;
-        let here = facts.act.place.id;
+        let indoors = facts.place.indoors;
+        let here = facts.place.id;
         let (air_c, rh_pct) = self.act_air(person, indoors).map_err(|why| format!("food.{cls}: {why}"))?;
-        let Some(lux) = self.act_lux(person, indoors) else {
+        let Some(lux) = self.act_lux(person) else {
             return Err(format!("food.{cls}: the light is unknown"));
         };
         if c.need.surface && !ff.things.iter().any(|t| t.at.reach() && t.caps().iter().any(|k| k == "surface")) {
@@ -289,7 +408,7 @@ impl<S: EventStore> Engine<S> {
             water,
             air_c,
             rh_pct,
-            sun: !indoors && !facts.act.place.rain && lux >= SUN_LUX,
+            sun: !indoors && !facts.place.rain && lux >= SUN_LUX,
             lux,
             heat,
             ..food::FoodPlace::default()
@@ -315,7 +434,7 @@ impl<S: EventStore> Engine<S> {
     /// trades and play/art/faith tables share (s12 3.2.1: a key left out is unknown and never
     /// forbids).
     pub(crate) fn known_flags(&self, person: PersonId, facts: &Facts) -> BTreeMap<String, bool> {
-        let b = &facts.act.body;
+        let b = &facts.body;
         let alive = self.st.people.get(person).is_some_and(|p| p.core.alive);
         let in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
         [
@@ -323,7 +442,7 @@ impl<S: EventStore> Engine<S> {
             ("awake", !b.asleep),
             ("conscious", b.conscious),
             ("not_in_water", !in_water),
-            ("light", facts.act.place.lux_ok),
+            ("light", facts.place.lux_ok),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -333,7 +452,7 @@ impl<S: EventStore> Engine<S> {
     /// The entities the act sees (s11 Facts entities): what the actor holds and the role
     /// targets bound to what the person perceives.
     pub(crate) fn visible_of(facts: &Facts) -> std::collections::BTreeSet<TargetRef> {
-        facts.act.entities.keys().cloned().collect()
+        facts.entities.keys().cloned().collect()
     }
 
     /// Typed facts of a craft act (s12 3.3.1): the actor from the body (hand fitness and lifting
@@ -345,8 +464,8 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("craft.{cls}: not a class of the craft table"));
         }
         let me = ActorId::Person(person);
-        let b = &facts.act.body;
-        let sp = &facts.act.species;
+        let b = &facts.body;
+        let sp = &facts.species;
         let Some(caps) = self.body_caps(person) else {
             return Err(format!("craft.{cls}: the actor has no body"));
         };
@@ -366,7 +485,7 @@ impl<S: EventStore> Engine<S> {
         a.lift_kg = b.lift_kg.unwrap_or(a.lift_kg * caps.strength.max(0.0));
         a.in_water = b.posture == we_contracts::scales::CoarsePosture::InWater;
         a.exhausted = b.tired.min(4);
-        a.skill = facts.act.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
+        a.skill = facts.skills.get(&we_core::scale::SkillId::CRAFT).copied().unwrap_or(0.0);
         let mut cf = CraftFacts::new(a);
         let mut heat: Option<f64> = None;
         let mut bellows = false;
@@ -382,20 +501,23 @@ impl<S: EventStore> Engine<S> {
             t.wet = it.state == ItemState::Wet;
             t.owner = it.owner;
             t.grips = it.grips.max(1);
+            // Whetted (the core rule of `sharpen`): the craft engine lifts the caps of a sharp thing.
+            if self.open_state(&t.id).is_some_and(|k| k.as_str() == SHARPENED) {
+                t.marks.insert("sharp".into());
+            }
             if it.state == ItemState::Lit {
                 if let Some(c) = CraftPlace::heat_of(key) {
                     heat = Some(heat.map_or(c, |h: f64| h.max(c)));
                 }
             }
-            bellows |= key == "bellows";
+            bellows |= key == "bellows" && it.state != ItemState::Broken;
             cf.things.push(t);
         }
-        let indoors = facts.act.place.indoors;
-        let lux = self.act_lux(person, indoors).ok_or_else(|| format!("craft.{cls}: the light is unknown"))?;
+        let lux = self.act_lux(person).ok_or_else(|| format!("craft.{cls}: the light is unknown"))?;
         cf.place = CraftPlace {
-            id: facts.act.place.id.map(TargetRef::Place),
+            id: facts.place.id.map(TargetRef::Place),
             heat_c: heat,
-            water: self.place_is_water(person, facts.act.place.id),
+            water: self.place_is_water(person, facts.place.id),
             surface: None,
             ground: None,
             lux: Some(lux),
@@ -427,9 +549,9 @@ impl<S: EventStore> Engine<S> {
         }
         let mut x = BcFacts::new(ActorId::Person(person));
         x.flags = self.known_flags(person, facts);
-        x.hands_free = Some(facts.act.body.free_hands);
+        x.hands_free = Some(usable_hands(af, facts));
         x.visible = Some(Self::visible_of(facts));
-        x.place_id = facts.act.place.id.map(TargetRef::Place);
+        x.place_id = facts.place.id.map(TargetRef::Place);
         x.tempo = facts.tempo();
         x.step_min = step_s.map(|s| s / 60.0);
         for (r, k) in [(Role::Patient, "patient"), (Role::Instrument, "instrument"), (Role::Material, "material"), (Role::Place, "place")] {
@@ -457,10 +579,10 @@ impl<S: EventStore> Engine<S> {
         let me = ActorId::Person(person);
         let mut x = TradesFacts::new(me);
         x.flags = self.known_flags(person, facts);
-        x.hands_free = Some(facts.act.body.free_hands);
+        x.hands_free = Some(usable_hands(af, facts));
         x.visible = Some(Self::visible_of(facts));
-        x.place_id = facts.act.place.id.map(TargetRef::Place);
-        x.people = facts.act.place.id.map(|here| {
+        x.place_id = facts.place.id.map(TargetRef::Place);
+        x.people = facts.place.id.map(|here| {
             self.st.whereabouts.who_at(here).into_iter().filter(|a| *a != me).map(TargetRef::Actor).collect()
         });
         x.tempo = facts.tempo();
@@ -584,6 +706,7 @@ impl<S: EventStore> Engine<S> {
         step_s: Option<f64>,
     ) -> Result<Typed, NotStaged> {
         use we_acts_material::common as k;
+        names_resolved(af)?;
         let cls = class_key(&af.cls, family);
         match family {
             k::FOOD => self.food_typed(person, cls, af, facts, step_s),
@@ -595,6 +718,434 @@ impl<S: EventStore> Engine<S> {
             k::ELEMENTS => Err(format!("elements.{cls}: water, ice, ground, fires and air of a place are not modelled")),
             k::LAND => self.land_typed(person, cls, af, facts, step_s),
             other => Err(format!("{other}: typed facts of this family are not built")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::{ControlMode, HKey};
+    use we_contracts::control::{EntityRef, Frame, Handle};
+    use we_contracts::genesis::GenesisSpec;
+    use we_contracts::items::ItemAt;
+    use we_contracts::keys::{ControllerId, SpecKey, StateKey};
+    use we_contracts::scales::{ItemSize, PersonSlot};
+    use we_core::id::{ItemId, WorldSeed};
+    use we_core::record::MemStore;
+
+    fn world(seed: u64, cfg: EngineConfig) -> (Engine<MemStore>, PersonId) {
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let e = Engine::genesis(WorldSeed(seed), &spec, cfg, MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        (e, who)
+    }
+
+    fn in_hand(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, kg: f64) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, kind, SpecKey::new(spec).unwrap(), kg, ItemSize::Small, at, Some(me))
+    }
+
+    fn state_change(item: ItemId, key: &str) -> Effect {
+        Effect::EntityState { entity: TargetRef::Item(item), from: None, to: StateKey::new(key).unwrap() }
+    }
+
+    fn food_now(e: &Engine<MemStore>, item: ItemId) -> FoodState {
+        e.food_of(e.st.items.get(item).unwrap()).expect("a food of the table")
+    }
+
+    /// Food cooked on the core path ("heat cookable" leaves the open state `cooked`) is cooked for
+    /// the food engine too, with a stored food state or without one: no raw-meat risk. It stays so
+    /// when the next act replaces the open state key.
+    #[test]
+    fn food_cooked_on_the_core_path_is_not_raw_for_the_food_engine() {
+        for next in ["cut", "cool", "coated"] {
+            let (mut e, who) = world(71, EngineConfig::bare());
+            let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+            let left = |e: &mut Engine<MemStore>, key: &str| {
+                let now = e.st.now;
+                e.apply_act_contract(&[state_change(item, key)], false, now, "t.contract");
+                assert_eq!(e.st.entity_states.get(&TargetRef::Item(item)).map(|k| k.as_str()), Some(key));
+            };
+
+            let raw = food_now(&e, item);
+            assert!(raw.has(FoodLabel::Raw) && food::food_risk_permille(&raw, 1.0) > 0, "{raw:?}");
+            left(&mut e, next);
+            assert_eq!(food_now(&e, item), raw, "{next} does not cook it");
+
+            left(&mut e, COOKED);
+            let done = food_now(&e, item);
+            assert!(done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Raw) && done.cook >= 1.0, "{done:?}");
+            assert_eq!((done.food.as_str(), food::food_risk_permille(&done, 1.0)), ("meat", 0));
+            left(&mut e, next);
+            assert_eq!(food_now(&e, item), done, "cooked, then {next}");
+
+            // A state the food engine stored before the heating keeps the rest of what it says.
+            let mut sliced = food::new_state("meat", &[FoodLabel::Sliced, FoodLabel::Under], 0.2);
+            sliced.cook = 0.6;
+            e.acts_ext.food.insert(item, sliced);
+            left(&mut e, COOKED);
+            let done = food_now(&e, item);
+            let labels: std::collections::BTreeSet<FoodLabel> = [FoodLabel::Sliced, FoodLabel::Cooked].into_iter().collect();
+            assert_eq!((done.labels, done.spoil, done.cook), (labels, 0.2, 1.0));
+        }
+    }
+
+    /// Cooked food that a later act or scene spoils is spoiled for the food engine too, and still
+    /// cooked. The kept state must not hide what the item record says.
+    #[test]
+    fn cooked_food_spoiled_later_is_spoiled_for_the_food_engine() {
+        let (mut e, who) = world(74, EngineConfig::bare());
+        let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        let now = e.st.now;
+        e.apply_act_contract(&[state_change(item, COOKED)], false, now, "t.contract");
+        let cooked = food_now(&e, item);
+        assert_eq!((food::food_level(&cooked), food::food_risk_permille(&cooked, 1.0)), (food::SpoilLevel::Fresh, 0));
+
+        let spoil = Effect::ItemState { item, from: None, to: ItemState::Broken };
+        e.apply_act_contract(&[spoil], false, now, "t.contract");
+        let bad = food_now(&e, item);
+        assert!(food::food_level(&bad) >= food::SpoilLevel::Spoiled, "{bad:?}");
+        assert!(food::food_risk_permille(&bad, 1.0) > 0, "{bad:?}");
+        assert_eq!(FoodState { spoil: cooked.spoil, ..bad }, cooked, "only the spoilage changed");
+
+        // Food that has gone further than the record can say keeps its own spoilage.
+        let rotten = food::new_state("meat", &[], spoiled_from() + 1.0);
+        e.acts_ext.food.insert(item, rotten.clone());
+        assert_eq!(food_now(&e, item), rotten);
+    }
+
+    /// Food used up on the core path takes its food state with it; the state of other food stays.
+    #[test]
+    fn food_used_up_by_a_contract_leaves_no_food_state() {
+        use we_contracts::effect::ThingSpec;
+        let (mut e, who) = world(75, EngineConfig::bare());
+        let by = ActorId::Person(who);
+        let used = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        let other = in_hand(&mut e, who, ItemKind::Food, "fish", 0.5);
+        let now = e.st.now;
+        e.apply_act_contract(&[state_change(used, COOKED), state_change(other, COOKED)], false, now, "t.contract");
+        assert!(e.acts_ext.food.contains_key(&used) && e.acts_ext.food.contains_key(&other));
+
+        let spec = ThingSpec {
+            spec: SpecKey::new("mixture").unwrap(),
+            kind: ItemKind::Food,
+            mass_kg: 0.5,
+            from: vec![used],
+            state: ItemState::Whole,
+        };
+        let at = e.st.whereabouts.place_of(by).unwrap();
+        e.apply_act_contract(&[state_change(used, COOKED), Effect::ItemMade { spec, by, at }], false, now, "t.contract");
+        assert!(e.st.items.get(used).is_none(), "used up: {:?}", e.st.gaps);
+        assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [other]);
+    }
+
+    /// A `heat` step is cooking only in a class that cooks, and a staged food act leaves the word to
+    /// the food engine. The other effects of the contract stay.
+    #[test]
+    fn only_an_unstaged_cooking_act_leaves_food_cooked() {
+        let item = ItemId(1);
+        let contract = [state_change(item, "coated"), state_change(item, COOKED)];
+        for (cls, staged, cooked) in [
+            ("cook", false, true),
+            ("heat", false, true),
+            ("food.boil", false, true),
+            ("food.roast", false, true),
+            ("food.boil", true, false),
+            ("food.roast", true, false),
+            ("food.thaw", false, false),
+            ("food.thaw", true, false),
+            ("food.melt", false, false),
+        ] {
+            let got = food_contract(&ClassId::new(cls).unwrap(), staged, &contract);
+            let want = if cooked { &contract[..] } else { &contract[..1] };
+            assert_eq!(got, want, "{cls}, staged {staged}");
+        }
+    }
+
+    /// A person of a small world with nothing on him, and his controller.
+    fn bare_handed(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId) {
+        let (mut e, who) = world(seed, EngineConfig::bare());
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let carried: Vec<ItemId> = e.st.items.on(ActorId::Person(who)).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.remove_item(id).unwrap();
+        }
+        (e, who, c)
+    }
+
+    fn to_bag(e: &mut Engine<MemStore>, who: PersonId, id: ItemId) {
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: ActorId::Person(who) };
+    }
+
+    /// The engine frame of an act on items.
+    fn act(cls: &str, roles: &[(Role, ItemId)]) -> ActFrame {
+        ActFrame {
+            cls: ClassId::new(cls).unwrap(),
+            lemma: None,
+            roles: roles.iter().map(|(r, id)| (*r, RoleFill::Entity(TargetRef::Item(*id)))).collect(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Free,
+        }
+    }
+
+    /// The controller's frame of an act on items, through his handles.
+    fn told(e: &mut Engine<MemStore>, c: ControllerId, cls: &str, roles: &[(Role, ItemId)]) -> Frame {
+        let s = e.sessions.get_mut(&c).unwrap();
+        Frame {
+            class: ClassId::new(cls).unwrap(),
+            roles: roles.iter().map(|(r, id)| (*r, EntityRef::Thing(Handle(s.handle(HKey::Item(*id)))))).collect(),
+            amount: None,
+        }
+    }
+
+    /// REQ-ACTS-MAT-5: a knife whetted with the core class `sharpen` works better in the craft engine
+    /// than the same knife before (s12 3.3.2: the mark "sharp" lifts every cap by 15 %).
+    #[test]
+    fn a_whetted_knife_has_a_sharper_edge() {
+        use we_acts_material::craft;
+        let (mut e, who, _) = bare_handed(77);
+        let knife = in_hand(&mut e, who, ItemKind::Tool, "knife", 0.15);
+        let stick = in_hand(&mut e, who, ItemKind::Misc, "stick", 1.0);
+        let af = act("craft.cut", &[(Role::Patient, stick), (Role::Instrument, knife)]);
+        let acts = std::sync::Arc::clone(&e.acts);
+        let edge = |e: &mut Engine<MemStore>| {
+            let facts = e.act_facts(who, &acts.catalog);
+            let Typed::Craft { frame, facts } = e.craft_typed(who, "cut", &af, &facts).unwrap() else { panic!("not a craft act") };
+            let cap = facts.thing(&TargetRef::Item(knife)).unwrap().cap("edge").unwrap();
+            (cap, craft::judge(&frame, &facts).unwrap().tool_q)
+        };
+        assert_eq!(edge(&mut e), (1.0, 1.0));
+        let now = e.st.now;
+        e.apply_act_contract(&[state_change(knife, SHARPENED)], false, now, "t.contract");
+        let (cap, q) = edge(&mut e);
+        assert!((cap - 1.15).abs() < 1e-9 && (q - 1.15).abs() < 1e-9, "cap {cap}, tool quality {q}");
+    }
+
+    /// REQ-ACTS-MAT-5: the core plan of polishing asks for no tool, so only the craft engine can tell
+    /// that the whetstone is broken.
+    #[test]
+    fn a_broken_whetstone_does_not_polish() {
+        use we_contracts::scales::RefuseReason;
+        let (mut e, who, c) = bare_handed(78);
+        let stick = in_hand(&mut e, who, ItemKind::Misc, "stick", 1.0);
+        let stone = in_hand(&mut e, who, ItemKind::Tool, "whetstone", 0.3);
+        let polish = told(&mut e, c, "craft.polish", &[(Role::Patient, stick)]);
+        e.st.items.get_mut(stone).unwrap().state = ItemState::Broken;
+        assert!(!e.dispatch_free_in(c, who, &polish, None).done);
+        let log = e.st.acts.log.last().unwrap();
+        assert_eq!(log.refusal.as_ref().map(|r| r.reason), Some(RefuseReason::ThingNoTool), "{log:?}");
+
+        // Whole, it is let through to the roll (which may still fail).
+        e.st.items.get_mut(stone).unwrap().state = ItemState::Whole;
+        e.dispatch_free_in(c, who, &polish, None);
+        let log = e.st.acts.log.last().unwrap();
+        assert!(log.ok && log.refusal.is_none(), "{log:?}");
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+    }
+
+    /// s11 8.4: the hands that hold the thing of the act are usable. A plank that fills both hands is
+    /// handed over by the one who holds it.
+    #[test]
+    fn a_two_handed_thing_in_the_hands_can_be_delivered() {
+        let (mut e, who, c) = bare_handed(79);
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let plank = in_hand(&mut e, who, ItemKind::Float, "plank", 6.0);
+        e.st.items.get_mut(plank).unwrap().grips = 2;
+        let mut deliver = told(&mut e, c, "tr.deliver", &[(Role::Patient, plank)]);
+        let to = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(other)));
+        deliver.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(to)));
+        let r = e.dispatch_free_in(c, who, &deliver, None);
+        assert!(r.done, "{r:?} log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+    }
+
+    /// The body-care and trades engines get the hands usable for the act: a held two-handed thing
+    /// fills both unless the act is done with it.
+    #[test]
+    fn hands_that_hold_the_thing_of_the_act_are_usable() {
+        let (mut e, who, _) = bare_handed(80);
+        let rope = in_hand(&mut e, who, ItemKind::Rope, "rope", 2.0);
+        e.st.items.get_mut(rope).unwrap().grips = 2;
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        for (roles, hands) in [(vec![], 0), (vec![(Role::Instrument, rope)], 2)] {
+            let af = act("body_care.sit_down", &roles);
+            let Typed::BodyCare { facts: x, .. } = e.body_care_typed(who, "sit_down", &af, &facts, None).unwrap() else { panic!("not a body-care act") };
+            assert_eq!(x.hands_free, Some(hands), "body care, {roles:?}");
+            let af = act("tr.deliver", &roles);
+            let Typed::Trades { facts: x, .. } = e.trades_typed(who, "tr.deliver", &af, &facts, None).unwrap() else { panic!("not a trades act") };
+            assert_eq!(x.hands_free, Some(hands), "trades, {roles:?}");
+        }
+    }
+
+    /// The food engine counts both hands on a held plank as usable when it kneads on it, and none
+    /// when they hold something else.
+    #[test]
+    fn dough_is_kneaded_on_the_plank_in_both_hands() {
+        let (mut e, who, _) = bare_handed(81);
+        let dough = in_hand(&mut e, who, ItemKind::Food, "dough", 0.5);
+        to_bag(&mut e, who, dough);
+        let plank = in_hand(&mut e, who, ItemKind::Float, "plank", 6.0);
+        e.st.items.get_mut(plank).unwrap().grips = 2;
+        let af = act("food.knead", &[(Role::Patient, dough), (Role::Instrument, plank)]);
+        let acts = std::sync::Arc::clone(&e.acts);
+        let judged = |e: &mut Engine<MemStore>| {
+            let facts = e.act_facts(who, &acts.catalog);
+            let typed = e.food_typed(who, "knead", &af, &facts, None).unwrap();
+            we_acts_material::judge_typed(&typed, None).map(|_| ()).map_err(|r| r.code)
+        };
+        assert_eq!(judged(&mut e), Ok(()));
+
+        to_bag(&mut e, who, plank);
+        let rope = in_hand(&mut e, who, ItemKind::Rope, "rope", 2.0);
+        e.st.items.get_mut(rope).unwrap().grips = 2;
+        assert_eq!(judged(&mut e), Err("hands_busy".to_string()));
+    }
+
+    /// s11 3.3, test 11: a name that resolves to nothing is refused as not seen. The family engine does
+    /// not take another thing in its place, be it the food or the tool.
+    #[test]
+    fn a_vanished_thing_is_not_replaced_by_another() {
+        use we_contracts::scales::RefuseReason;
+        let (mut e, who, c) = bare_handed(82);
+        let refused = |e: &Engine<MemStore>| e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        let gone = in_hand(&mut e, who, ItemKind::Food, "bread", 0.5);
+        let bread = in_hand(&mut e, who, ItemKind::Food, "bread", 0.5);
+        let eat = told(&mut e, c, "food.eat", &[(Role::Patient, gone)]);
+        e.st.remove_item(gone).unwrap();
+        let before = e.st.items.get(bread).unwrap().clone();
+        assert!(!e.dispatch_free_in(c, who, &eat, None).done);
+        assert_eq!(refused(&e), Some(RefuseReason::ThingNotSeen), "{:?}", e.st.acts.log.last());
+        assert_eq!(e.st.items.get(bread), Some(&before));
+
+        let lost = in_hand(&mut e, who, ItemKind::Tool, "knife", 0.15);
+        let cut = told(&mut e, c, "food.cut", &[(Role::Patient, bread), (Role::Instrument, lost)]);
+        e.st.remove_item(lost).unwrap();
+        in_hand(&mut e, who, ItemKind::Tool, "knife", 0.15);
+        // One hand is free for a knife.
+        to_bag(&mut e, who, bread);
+        let before = e.st.items.get(bread).unwrap().clone();
+        assert!(!e.dispatch_free_in(c, who, &cut, None).done);
+        assert_eq!(refused(&e), Some(RefuseReason::ThingNotSeen), "{:?}", e.st.acts.log.last());
+        assert_eq!(e.st.items.get(bread), Some(&before));
+    }
+
+    /// Raw meat thawed over a lit torch is still raw, with the risk of raw meat.
+    #[test]
+    fn thawed_meat_is_still_raw() {
+        let (mut e, who) = world(72, EngineConfig::bare());
+        let me = ActorId::Person(who);
+        let c = e.attach(who, ControlMode::External).unwrap();
+        // Free hands: whatever genesis put in them goes to the bag.
+        let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let torch = in_hand(&mut e, who, ItemKind::Light, "torch", 0.5);
+        e.st.items.get_mut(torch).unwrap().state = ItemState::Lit;
+        let meat = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+        let raw = food_now(&e, meat);
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(meat));
+        let thaw = Frame {
+            class: ClassId::new("food.thaw").unwrap(),
+            roles: [(Role::Patient, EntityRef::Thing(Handle(h)))].into_iter().collect(),
+            amount: None,
+        };
+        // The heating step has a roll; the dice of each attempt differ.
+        let mut tries = 0;
+        while !e.dispatch_free_in(c, who, &thaw, None).done {
+            tries += 1;
+            assert!(tries < 20, "no thawing succeeded: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            e.st.items.get_mut(meat).unwrap().at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        }
+        assert!(!e.st.gaps.seen().any(|(k, _)| k.as_str() == "world.acts.typed"), "staged: {:?}", e.st.gaps);
+        let state = food_now(&e, meat);
+        assert!(state.has(FoodLabel::Raw) && !state.has(FoodLabel::Cooked), "{state:?}");
+        assert_eq!(food::food_risk_permille(&state, 1.0), food::food_risk_permille(&raw, 1.0));
+        assert_ne!(e.st.entity_states.get(&TargetRef::Item(meat)).map(|k| k.as_str()), Some(COOKED));
+    }
+
+    /// Acts have the light the observation and the scene have: the daylight factor of the light
+    /// class of the room, the sky share under a canopy, the open sky else. A home is a room with a
+    /// window (s09 `LIGHT_OF`), light enough for hand work on a dull day (3 000 lx outside).
+    #[test]
+    fn acts_have_the_light_of_their_place() {
+        use crate::surround::{DF_INNER, DF_WINDOW};
+        use we_contracts::scales::Light;
+        let mut cfg = EngineConfig::bare();
+        cfg.bare_lux = Some(3_000.0);
+        let (mut e, who) = world(73, cfg);
+        let site = e.st.people.get(who).unwrap().core.site;
+        let (home, open) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
+        let acts = std::sync::Arc::clone(&e.acts);
+        let seen = |e: &mut Engine<MemStore>, at: PlaceId| {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), at));
+            (e.act_lux(who).unwrap(), e.act_facts(who, &acts.catalog).place.lux_ok)
+        };
+        let (lux, ok) = seen(&mut e, home);
+        assert!((lux - 3_000.0 * DF_WINDOW).abs() < 1e-9 && ok, "a home is a windowed room: {lux}");
+        assert_eq!(seen(&mut e, open), (3_000.0, true));
+        let g = e.graphs.get_mut(&site).unwrap();
+        g.graph.places.iter_mut().find(|p| p.id == home).unwrap().light = Light::Indoor;
+        g.graph.places.iter_mut().find(|p| p.id == open).unwrap().sky_light = Some(0.002);
+        let (lux, ok) = seen(&mut e, home);
+        assert!((lux - 3_000.0 * DF_INNER).abs() < 1e-9 && !ok, "an inner room: {lux}");
+        let (lux, ok) = seen(&mut e, open);
+        assert!((lux - 6.0).abs() < 1e-9 && !ok, "{lux}");
+    }
+
+    /// REQ-ACTS-MAT-5: a broken needle neither sews nor mends a torn shirt, and broken bellows do
+    /// not blow a fire up. The whole ones do.
+    #[test]
+    fn a_broken_craft_tool_does_not_work() {
+        use we_acts_material::craft;
+        let (mut e, who) = world(76, EngineConfig::bare());
+        let me = ActorId::Person(who);
+        let shirt = in_hand(&mut e, who, ItemKind::Clothing, "shirt", 0.3);
+        let needle = in_hand(&mut e, who, ItemKind::Tool, "needle", 0.005);
+        in_hand(&mut e, who, ItemKind::Misc, "thread", 0.05);
+        let bellows = in_hand(&mut e, who, ItemKind::Tool, "bellows", 2.0);
+        e.st.items.get_mut(shirt).unwrap().state = ItemState::Broken;
+        // Both hands free, everything within reach.
+        let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+        for id in carried {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        }
+        let acts = std::sync::Arc::clone(&e.acts);
+        let staged = |e: &mut Engine<MemStore>, cls: &str| {
+            let af = ActFrame {
+                cls: ClassId::new(format!("craft.{cls}")).unwrap(),
+                lemma: None,
+                roles: [(Role::Patient, shirt), (Role::Instrument, needle)]
+                    .into_iter()
+                    .map(|(r, id)| (r, RoleFill::Entity(TargetRef::Item(id))))
+                    .collect(),
+                unbound: Vec::new(),
+                source: we_contracts::scales::FrameSource::Free,
+            };
+            let facts = e.act_facts(who, &acts.catalog);
+            match e.craft_typed(who, cls, &af, &facts).unwrap() {
+                Typed::Craft { frame, facts } => (craft::judge(&frame, &facts), facts.place.bellows),
+                other => panic!("{other:?}"),
+            }
+        };
+        for cls in ["sew", "repair"] {
+            for id in [needle, bellows] {
+                e.st.items.get_mut(id).unwrap().state = ItemState::Whole;
+            }
+            let (ruling, blown) = staged(&mut e, cls);
+            assert_eq!(ruling.unwrap().tool, Some(TargetRef::Item(needle)), "{cls}");
+            assert!(blown, "{cls}");
+            for id in [needle, bellows] {
+                e.st.items.get_mut(id).unwrap().state = ItemState::Broken;
+            }
+            let (ruling, blown) = staged(&mut e, cls);
+            assert_eq!(ruling.unwrap_err().code, "things.no_tool", "{cls}");
+            assert!(!blown, "{cls}");
         }
     }
 }

@@ -9,7 +9,9 @@
 //! - `judge_typed` runs the family judge and its cost: a refusal, or the check, the seconds and
 //!   the MET of the act.
 //! - `outcome_typed` runs the family outcome for a rolled degree and returns the family effects
-//!   (`MatEffect`); the land family runs `land::run_step` against a `LandStore`.
+//!   (`MatEffect`); the land family runs `land::run_step` against a `LandStore`. An engine that
+//!   cannot resolve the act returns its error: the caller must record it, an empty outcome would
+//!   read as an act that did nothing.
 //!
 //! Everything here is pure apart from the land store the caller passes in; randomness goes through
 //! the given `Dice` only.
@@ -25,6 +27,39 @@ use we_contracts::actions::EntityId;
 #[cfg(test)]
 #[path = "typed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod outcome_errors {
+    use super::*;
+    use we_core::id::{ItemId, PersonId};
+
+    const ME: ActorId = ActorId::Person(PersonId(1));
+
+    /// An error of the body-care engine reaches the caller; it is not an act without effects.
+    #[test]
+    fn a_body_care_engine_error_is_returned() {
+        let act = |tempo: f64| {
+            let mut facts = body_care::BcFacts::new(ME);
+            facts.tempo = tempo;
+            Typed::BodyCare { frame: body_care::BcFrame::new("wash_hands"), facts }
+        };
+        assert!(!outcome_typed(&act(1.0), None, &NoDice, None).unwrap().is_empty());
+        assert_eq!(outcome_typed(&act(0.0), None, &NoDice, None), Err("tempo must be > 0".to_string()));
+    }
+
+    /// An error of the elements engine reaches the caller: degree -4 is a refusal, not an outcome.
+    #[test]
+    fn an_elements_engine_error_is_returned() {
+        let mut facts = elements::ElFacts::human(ME);
+        facts.materials = elements::ElFacts::place_materials("yard", Some("dry"), false);
+        facts.held.push(elements::ElItem::of(EntityId::Item(ItemId(1)), "firewood", None, 1.0));
+        facts.held.push(elements::ElItem::of(EntityId::Item(ItemId(2)), "flint_steel", None, 1.0));
+        let t = Typed::Elements { frame: elements::ElFrame::new("kindle"), facts };
+        assert!(!outcome_typed(&t, Some(Degree::Success), &NoDice, None).unwrap().is_empty());
+        let e = outcome_typed(&t, Some(Degree::Impossible), &NoDice, None).unwrap_err();
+        assert!(e.contains("degree -4"), "{e}");
+    }
+}
 
 /// Default seconds of one land step when the class is billed by the hour (s12 7: "h" units).
 /// [NEW] one world step of an hour; the world passes its own step length through `Typed::Land`.
@@ -134,34 +169,33 @@ pub fn judge_typed(t: &Typed, store: Option<&land::LandStore>) -> Result<TypedVe
 }
 
 /// Outcome of a typed act for a rolled degree (None = no roll). A refusal at outcome time (the
-/// world changed between judge and outcome) gives the refusal's attempt time only.
-pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Vec<MatEffect> {
+/// world changed between judge and outcome) gives the refusal's attempt time only. An error of the
+/// family engine (a bad table row, a degree that is no outcome, a tempo of 0) is returned.
+pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: Option<&mut land::LandStore>) -> Result<Vec<MatEffect>, String> {
     let me = t.actor();
     let tried = |e: FamRefusal| if e.attempted && e.seconds > 0.0 { vec![MatEffect::Time { who: me, seconds: e.seconds }] } else { Vec::new() };
-    match t {
+    Ok(match t {
         Typed::Food { frame, facts } => match food::judge(frame, facts) {
             Ok(v) => food::outcome(&v, degree, facts, dice).effects,
             Err(e) => tried(e),
         },
-        Typed::BodyCare { frame, facts } => body_care::resolve(frame, facts, degree.or(body_care::check_spec(frame, facts).map(|_| Degree::Success))).map(|r| r.effects).unwrap_or_default(),
-        Typed::Trades { frame, facts } => trades::resolve(frame, facts, degree.or(trades::check_spec(frame, facts).map(|_| Degree::Success))).map(|r| r.effects).unwrap_or_default(),
+        Typed::BodyCare { frame, facts } => body_care::resolve(frame, facts, degree.or(body_care::check_spec(frame, facts).map(|_| Degree::Success)))?.effects,
+        Typed::Trades { frame, facts } => trades::resolve(frame, facts, degree.or(trades::check_spec(frame, facts).map(|_| Degree::Success)))?.effects,
         Typed::Craft { frame, facts } => match craft::judge(frame, facts) {
             Ok(r) => craft::outcome(&r, degree.unwrap_or(Degree::Success), facts).1,
             Err(e) => tried(e),
         },
         Typed::Elements { frame, facts } => match elements::judge(frame, facts) {
-            Ok(r) => match elements::outcome(frame, &r, degree, facts) {
-                Ok(o) => {
-                    let mut v = o.effects;
-                    for c in o.port_calls {
-                        if !v.iter().any(|e| matches!(e, MatEffect::Port(p) if **p == c)) {
-                            v.push(MatEffect::Port(Box::new(c)));
-                        }
+            Ok(r) => {
+                let o = elements::outcome(frame, &r, degree, facts)?;
+                let mut v = o.effects;
+                for c in o.port_calls {
+                    if !v.iter().any(|e| matches!(e, MatEffect::Port(p) if **p == c)) {
+                        v.push(MatEffect::Port(Box::new(c)));
                     }
-                    v
                 }
-                Err(_) => Vec::new(),
-            },
+                v
+            }
             Err(e) => tried(e),
         },
         Typed::Land { frame, facts, seconds } => {
@@ -172,13 +206,13 @@ pub fn outcome_typed(t: &Typed, degree: Option<Degree>, dice: &dyn Dice, store: 
             };
             let s = match judge_typed(t, Some(st)) {
                 Ok(v) => v.seconds.unwrap_or(seconds.unwrap_or(LAND_STEP_S)),
-                Err(e) => return tried(e),
+                Err(e) => return Ok(tried(e)),
             };
             let d = degree.unwrap_or(Degree::Success);
             let mut roll = |_: &CheckSpec, _: &str| d;
             land::run_step(frame, facts, st, land::StepEnv { seconds: s, dice, roll: &mut roll }).effects
         }
-    }
+    })
 }
 
 fn put(m: &mut BTreeMap<Role, EntityId>, r: Role, e: Option<&EntityId>) {

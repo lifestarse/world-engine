@@ -842,6 +842,8 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
 1. `world_space.settle()` - arrivals of walkers whose transit ended by the clock (3.21.3).
 2. `day_min = day_minutes`; dice `source_of(seed)`; **one** outside weather sample for everybody
    (`scene_weather.outside_env(world).env`; any failure -> None).
+   [Rust, DECISIONS.md 21: the body tick lives the day in the dwelling's hourly room air (hearth floor 14 C) dressed
+   in the body model's thermoneutral clothing `dress_clo`, not in this one sample.]
 3. For each alive person with a body, in id order:
    * first sight (`daily_m` unset): `daily_m = start`, `starvation.ensure_reserves(body, start, profile, day_min)`,
      continue;
@@ -1277,6 +1279,7 @@ else the neutral-word hash rule. No names service or no language -> None.
   `L / (a^2 sqrt(1 - e^2))`); unknown flux -> no sky and no history + gap.
   `outside_env()` = `(weather_at(point, clock), env_at({indoors: false}, ...))` - used by the daily tick for
   insensible water loss (one sample per tick, also for people indoors: no indoor climate outside scenes).
+  [Rust: replaced for persons by the sheltered day, DECISIONS.md 21; wild creatures keep the outside sample.]
 
 ### 3.28 Hazards outside the focus place (hazards_wide)
 

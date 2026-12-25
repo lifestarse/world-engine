@@ -47,3 +47,18 @@ we-core declares `rust-version = "1.89"` (`std::fs::File::try_lock`). Suggest
 ## Integration round 3 status (2026-12-20)
 
 - RESOLVED: `id::WoundId` (tag "wd") is the one wound id of the workspace (we-body 6, we-sim 22).
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- NEW: `math::div_half_even` and `math::div_half_even_signed`, the one integer rounding half to even (used by
+  we-checks `approx` and we-mind `mood`; the copy `mood::rdiv_even` is deleted).
+- CHANGED: `DirStore::current_snapshot` reads the committed `snapshot.json.pending` of an interrupted commit, and
+  `DirStore::kept_seqs` reports a `kept` directory that cannot be listed (before: an empty list).
+- RESOLVED: a failed snapshot rename in `DirStore::append` was lost when the same writer then committed again. The
+  pending file is now matched against the last `Snapshot` mark of the log, not its last row, and the rename is
+  finished before the next append touches any file (`finish_pending_rename`); while it cannot be finished, that
+  append is refused with the io error. So neither later rows nor the next snapshot can destroy a committed pending
+  snapshot. `anchor_lag` keeps reporting the failed rename (before: cleared when an older `snapshot.json`
+  existed). Tests in `record.rs`: `a_committed_pending_snapshot_survives_later_rows`,
+  `a_failed_snapshot_rename_is_finished_before_rows_without_a_snapshot`,
+  `a_failed_snapshot_rename_survives_a_failed_commit_of_the_next_snapshot`.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::OffenceKind;
 use we_contracts::keys::{ClassId, PropKey, SpecKey, StateKey};
-use we_contracts::scales::{ItemKind, PlaceKind, PlaceMedium, Role};
+use we_contracts::scales::{ItemKind, ItemState, PlaceKind, PlaceMedium, Role};
 use we_contracts::acts::SpeciesCaps;
 
 /// Key of an action family ("core" for the built-in classes).
@@ -325,14 +325,6 @@ pub const ANIMAL_OK: &[Prim] = &[
     Prim::MoveSelf, Prim::Posture, Prim::Rest, Prim::Sleep, Prim::Expel, Prim::BreatheHold, Prim::Perceive, Prim::Search,
     Prim::EmitSound, Prim::Express, Prim::Gesture, Prim::Wait, Prim::KeepDoing, Prim::Stop, Prim::Recall,
 ];
-/// Minimal grip share to count as "has hands".
-pub const GRIP_MIN: f64 = 0.25;
-
-/// Whether a species has usable hands.
-pub fn has_hands(abil: &SpeciesCaps) -> bool {
-    abil.hands >= 1 && abil.grip >= GRIP_MIN
-}
-
 /// Human abilities.
 pub fn human_caps() -> SpeciesCaps {
     SpeciesCaps { hands: 2, grip: 1.0, fine: true, speech: true, swim: true, dig: true, mouth: true }
@@ -354,6 +346,9 @@ pub struct ActsCatalog {
     offers: BTreeMap<String, Vec<ClassId>>,
     met: BTreeMap<MetKey, f64>,
     families: BTreeSet<FamilyId>,
+    /// \[NEW\] Every prop some 'Need::Tool' of a primitive or class asks for: what a broken thing loses
+    /// (DECISIONS 30).
+    tool_props: BTreeSet<PropKey>,
 }
 
 fn push_unique<T: PartialEq + Clone>(into: &mut Vec<T>, xs: &[T]) {
@@ -433,7 +428,9 @@ impl ActsCatalog {
             }
         }
         let class_ids = classes.keys().cloned().collect();
-        Ok(ActsCatalog { prims, classes, class_ids, rules, props, offers, met: core.met.clone(), families: fam_ids })
+        let needs = prims.iter().flat_map(|p| p.needs.iter()).chain(classes.values().flat_map(|c| c.needs.iter()));
+        let tool_props = needs.filter_map(|n| if let Need::Tool(_, alts) = n { Some(alts) } else { None }).flatten().cloned().collect();
+        Ok(ActsCatalog { prims, classes, class_ids, rules, props, offers, met: core.met.clone(), families: fam_ids, tool_props })
     }
 
     /// The embedded core catalogue without families.
@@ -480,7 +477,7 @@ impl ActsCatalog {
     /// Species gate (s11 3.4).
     pub fn species_allowed(&self, prim: Prim, abil: &SpeciesCaps) -> bool {
         let def = self.prim(prim);
-        let hands = has_hands(abil);
+        let hands = abil.has_hands();
         if def.has_need(|n| matches!(n, Need::Speech)) && !abil.speech {
             return false;
         }
@@ -510,6 +507,9 @@ impl ActsCatalog {
 
     /// Props of a thing: union over kind, labels (and the last word of a multiword label), state (unless
     /// whole) and extras, first-seen order.
+    /// \[NEW\] DECISIONS 30: a broken thing is no working tool, so its kind and labels no longer give the
+    /// props a tool need of this catalogue asks for (a broken knife is not sharp). Its other props, those
+    /// of the state row and the extras stay.
     pub fn thing_props(&self, kind: Option<ItemKind>, words: &[String], state: Option<&StateKey>, extra: &[PropKey]) -> Vec<PropKey> {
         let mut out = Vec::new();
         let k = kind.unwrap_or(ItemKind::Misc);
@@ -523,6 +523,9 @@ impl ActsCatalog {
             }
         }
         if let Some(s) = state {
+            if s.as_str() == ItemState::Broken.key() {
+                out.retain(|p| !self.tool_props.contains(p));
+            }
             if s.as_str() != "whole" {
                 push_unique(&mut out, self.props_of(&format!("state:{s}")));
             }
@@ -571,5 +574,99 @@ impl ActsCatalog {
                     && r.tool.as_ref().is_none_or(|t| tool_props.contains(t))
             })
             .map(|r| Transform { to: r.to.clone(), made: r.made.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::judge::judge;
+    use crate::plan::{decompose, entity, human_facts};
+    use we_contracts::actions::EntityId;
+    use we_contracts::acts::{ActFrame, RoleFill};
+    use we_contracts::keys::ItemId;
+    use we_contracts::scales::{EntityKind, FrameSource, RefuseReason};
+
+    fn pk(s: &str) -> PropKey {
+        PropKey::new(s).unwrap()
+    }
+
+    /// Props of a thing of this kind and word in this state of its record.
+    fn props(cat: &ActsCatalog, kind: ItemKind, word: &str, state: ItemState) -> Vec<PropKey> {
+        cat.thing_props(Some(kind), &[word.to_string()], Some(&StateKey::new(state.key()).unwrap()), &[])
+    }
+
+    #[test]
+    fn a_broken_thing_loses_its_tool_props() {
+        let cat = ActsCatalog::standard();
+        let whole = props(&cat, ItemKind::Tool, "knife", ItemState::Whole);
+        assert!(whole.contains(&pk("sharp")) && whole.contains(&pk("grabbable")), "{whole:?}");
+        let broken = props(&cat, ItemKind::Tool, "knife", ItemState::Broken);
+        assert!(!broken.contains(&pk("sharp")), "{broken:?}");
+        for p in ["grabbable", "hard", "broken", "breakable"] {
+            assert!(broken.contains(&pk(p)), "{p}: {broken:?}");
+        }
+        // Another state takes nothing away.
+        assert!(props(&cat, ItemKind::Tool, "knife", ItemState::Wet).contains(&pk("sharp")));
+
+        assert!(props(&cat, ItemKind::Container, "jug", ItemState::Whole).contains(&pk("container")));
+        let jug = props(&cat, ItemKind::Container, "jug", ItemState::Broken);
+        assert!(!jug.contains(&pk("container")) && jug.contains(&pk("grabbable")), "{jug:?}");
+        assert!(!props(&cat, ItemKind::Tool, "pen", ItemState::Broken).contains(&pk("writing")));
+        assert!(!props(&cat, ItemKind::Tool, "whetstone", ItemState::Broken).contains(&pk("sharpener")));
+    }
+
+    /// The record of spoiled food says broken too: it can still be eaten, cut and cooked.
+    #[test]
+    fn broken_food_stays_edible() {
+        let bread = props(&ActsCatalog::standard(), ItemKind::Food, "bread", ItemState::Broken);
+        for p in ["grabbable", "edible", "cuttable", "cookable", "broken"] {
+            assert!(bread.contains(&pk(p)), "{p}: {bread:?}");
+        }
+    }
+
+    /// What the caller knows about this very thing is not taken away.
+    #[test]
+    fn a_broken_thing_keeps_its_extra_props() {
+        let cat = ActsCatalog::standard();
+        let shard = cat.thing_props(Some(ItemKind::Tool), &["knife".to_string()], Some(&StateKey::new("broken").unwrap()), &[pk("sharp")]);
+        assert!(shard.contains(&pk("sharp")), "{shard:?}");
+    }
+
+    /// The tool props are those the loaded needs ask for, a family's class included: no fixed list.
+    #[test]
+    fn the_tool_props_come_from_the_loaded_needs() {
+        let core = ActsCatalog::standard();
+        assert_eq!(core.tool_props, ["sharp", "container", "writing", "sharpener"].into_iter().map(pk).collect::<BTreeSet<_>>());
+        assert!(props(&core, ItemKind::Tool, "hammer", ItemState::Broken).contains(&pk("hammer")));
+
+        let fam = FamilyId::new("craft").unwrap();
+        let nail = ClassDef::new("drive_nail", &fam, "attach(patient,destination)", 1.0).unwrap().with_need(Need::parse("tool:instrument:hammer").unwrap());
+        let cat = ActsCatalog::load(&CoreData::embedded(), &[FamilyData { id: Some(fam), classes: vec![nail], ..FamilyData::default() }]).unwrap();
+        assert!(props(&cat, ItemKind::Tool, "hammer", ItemState::Whole).contains(&pk("hammer")));
+        let broken = props(&cat, ItemKind::Tool, "hammer", ItemState::Broken);
+        assert!(!broken.contains(&pk("hammer")) && broken.contains(&pk("grabbable")), "{broken:?}");
+    }
+
+    #[test]
+    fn a_broken_knife_does_not_cut() {
+        let cat = ActsCatalog::standard();
+        let (bread, knife) = (EntityId::Item(ItemId(1)), EntityId::Item(ItemId(2)));
+        let ruling = |state: ItemState| {
+            let mut b = entity(EntityKind::Thing, &[]);
+            b.props = props(&cat, ItemKind::Food, "bread", ItemState::Whole);
+            let mut k = entity(EntityKind::Thing, &[]);
+            k.held = true;
+            k.props = props(&cat, ItemKind::Tool, "knife", state);
+            let facts = human_facts().with_entity(bread.clone(), b).with_entity(knife.clone(), k);
+            let roles = [(Role::Patient, &bread), (Role::Instrument, &knife)].into_iter().map(|(r, e)| (r, RoleFill::Entity(e.clone()))).collect();
+            let frame = ActFrame { cls: ClassId::new("cut").unwrap(), lemma: None, roles, unbound: Vec::new(), source: FrameSource::Free };
+            judge(&cat, &decompose(&cat, &frame).unwrap(), &facts)
+        };
+        // A mended knife is whole again (we-sim effects), so this is its case too.
+        let whole = ruling(ItemState::Whole);
+        assert!(whole.ok, "{whole:?}");
+        let broken = ruling(ItemState::Broken);
+        assert_eq!((broken.ok, broken.reason, broken.role), (false, Some(RefuseReason::ThingNoTool), Some(Role::Instrument)));
     }
 }

@@ -1,8 +1,9 @@
 //! Workspace-level invariants hosted by the facade crate (ARCHITECTURE.md 11): RNG domain
 //! uniqueness, event kind uniqueness, crate layering.
 #![allow(clippy::unwrap_used)]
+mod common;
+use common::{repo_root, rs_files};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 /// Every crate's `DOMAINS` and `KIND_AUDIENCES`, in layer order (the CLI defines none).
 fn domains() -> Vec<&'static [we_core::rng::Domain]> {
@@ -73,10 +74,6 @@ fn event_kinds_are_unique_across_crates() {
     we_core::event::check_kinds(&lists).expect("event kinds are unique");
 }
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// Normal (non-dev) `we-*` dependencies of a crate manifest.
 fn we_deps(manifest: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -99,7 +96,7 @@ fn we_deps(manifest: &str) -> Vec<String> {
 #[test]
 fn crates_depend_only_downwards() {
     let plan: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root().join("requests/_crate_plan.json")).expect("crate plan"),
+        &std::fs::read_to_string(repo_root().join("requests/_crate_plan.json")).expect("crate plan"),
     )
     .expect("json");
     let mut wave: BTreeMap<String, i64> = BTreeMap::new();
@@ -112,7 +109,7 @@ fn crates_depend_only_downwards() {
     assert!(wave.len() >= 20, "plan lists {} crates", wave.len());
     let mut edges = 0;
     for (name, w) in &wave {
-        let manifest = std::fs::read_to_string(root().join("crates").join(name).join("Cargo.toml"))
+        let manifest = std::fs::read_to_string(repo_root().join("crates").join(name).join("Cargo.toml"))
             .unwrap_or_else(|_| panic!("manifest of {name}"));
         for dep in we_deps(&manifest) {
             let dw = *wave
@@ -141,19 +138,7 @@ fn crates_depend_only_downwards() {
 fn the_facade_itself_has_no_forbidden_shortcuts() {
     // Determinism policy (ARCHITECTURE.md 5): no wall clock, no hash-order containers, no ambient RNG.
     // Every source file, submodule directories included.
-    let mut dirs = vec![root().join("crates/we-world/src")];
-    let mut files = Vec::new();
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).expect("src") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
+    let files = rs_files(&repo_root().join("crates/we-world/src"));
     assert!(files.iter().any(|p| p.ends_with("dispatch/typed.rs")), "submodules are checked");
     for path in files {
         let text = std::fs::read_to_string(&path).expect("read");

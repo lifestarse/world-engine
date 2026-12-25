@@ -216,7 +216,9 @@ impl Default for EngineConfig {
 impl EngineConfig {
     /// Keys of the configuration that define the world itself (genesis mode, planet, population,
     /// tech, genesis year search). A saved world cannot change them: they would silently replace
-    /// its planet and weather (`Engine::open` refuses such an override).
+    /// its planet and weather (`Engine::open` refuses such an override). `sim` is deliberately not
+    /// listed, although genesis reads it to test whether a home is livable: `Engine::open` refuses a
+    /// `sim` override only when it moves the derived home or genesis year (`persist::same_home`).
     pub const WORLD_KEYS: &'static [&'static str] = &[
         "genesis",
         "cosmos_subdiv",
@@ -253,6 +255,7 @@ impl EngineConfig {
                 cloud: 0.4,
                 precip_mm_h: 0.0,
                 snow_mm_h: 0.0,
+                fog: false,
             }),
             bare_lux: Some(BARE_LUX),
             ..EngineConfig::default()

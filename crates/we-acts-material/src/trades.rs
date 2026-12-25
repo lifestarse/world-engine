@@ -12,7 +12,7 @@
 //! 'TradesPack::from_dir' / 'from_pack', or 'TradesPack::embedded()' with feature "onet-embedded".
 //! 'TradesPack::tag' applies the DWA tagging rules (crate::rx) to any work title.
 
-use crate::body_care::{grade_key, minutes_of, steps, CareResult, WorkMin, FASTER};
+use crate::body_care::{grade_key, minutes_of, steps, trace_hours, CareResult, TraceLife, WorkMin, FASTER};
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,7 +223,7 @@ impl Target {
 pub struct TrTrace {
     pub sense: String,
     pub fade: String,
-    pub life: String,
+    pub life: TraceLife,
 }
 
 /// world.json maps.
@@ -1004,18 +1004,12 @@ pub fn resolve(f: &TradesFrame, facts: &TradesFacts, degree: Option<Degree>) -> 
     effects.extend(crate::body_care::effects_of(&rows, &roles, facts.actor));
     if grade != Grade::Fail {
         for t in &c.traces {
-            let d = data().traces.get(t);
+            let d = data().traces.get(t).ok_or_else(|| format!("{}: unknown trace {t}", f.key))?;
             effects.push(MatEffect::Trace {
                 place: facts.place_id.clone(),
                 kind: t.clone(),
-                sense: d.and_then(|d| Sense::of(&d.sense)).unwrap_or(Sense::Sight),
-                fade_h: match d.map(|d| d.life.as_str()) {
-                    Some("minutes") => 0.25,
-                    Some("hours") => 6.0,
-                    Some("days") => 72.0,
-                    Some("weeks") => 336.0,
-                    _ => 2160.0,
-                },
+                sense: Sense::of(&d.sense).ok_or_else(|| format!("trace {t}: unknown sense {:?}", d.sense))?,
+                fade_h: trace_hours(&d.life),
                 by: facts.actor,
             });
         }
@@ -1188,6 +1182,18 @@ mod tests {
         let p = TradesPack::parse(DWA, IWA).unwrap();
         assert!(p.validate().is_empty(), "{:?}", p.validate());
         assert!(p.dwa.len() >= 24 && p.iwa.len() >= 24);
+    }
+
+    #[test]
+    fn a_trace_row_with_an_unknown_life_does_not_load() {
+        let load = |text: &str| serde_json::from_str::<BTreeMap<String, TrTrace>>(text);
+        assert_eq!(load(TRACES_JSON).unwrap(), data().traces);
+        let row = |life: &str| load(&format!(r#"{{"dust": {{"sense": "see", "fade": "wind", "life": "{life}"}}}}"#));
+        assert_eq!(trace_hours(&row("days").unwrap()["dust"].life), 72.0);
+        assert_eq!(trace_hours(&row("season").unwrap()["dust"].life), 2160.0);
+        for bad in ["day", "hour", "Days", ""] {
+            assert!(row(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

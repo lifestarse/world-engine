@@ -131,7 +131,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - RESOLVED: the act families, their merged catalogue and the free classes are built once per engine (`dispatch::ActsSetup`, held as an `Arc` on the `Engine`, built at genesis and on open; a failed build is `GenesisError::Acts`). Tests `a_free_act_reads_the_family_state_of_the_engine_registry`, `free_acts_leave_no_state_in_the_cached_adapters`.
 - RESOLVED (integration v3 round 1, chunk r1-family-state-world): the second half of ACTS-10. The persistent state of a family (the `LandStore` of LAND_ANIMALS) is `ActsStore.family_state` in `WorldState.acts`, so it is in the snapshot: `MaterialFamily` implements `ActFamily::state` / `load_state` / `daily`, the dispatcher loads the stored states into the adapters before staging a free act (`ActsSetup::load_states`), the acts store loads and takes them back around its own hooks, and after every call (free act, long-act step, day upkeep) `Engine::settle_adapters` checks `held_state` against the stored state, records a family state that does not encode or decode as `world.acts.family_state` and empties the adapters (`release_states`). The day upkeep (`acts_day`) runs `ActsStore::daily` with a weather adapter (`DayWorld`; an unknown day weather is the gap `world.acts.daily` and the day is not ticked). Land field work (plow, sow, plant, weed, reap, thresh) is staged (`dispatch/typed.rs::land_typed`). Tests `a_plowed_field_is_saved_with_the_world_and_ticks_every_day`, `a_day_upkeep_without_weather_leaves_the_land_store_and_records_a_gap`.
 - OPEN: the other land classes (trees, forage, grass, water nearby, creatures, herds, carcasses, beast acts) and the elements family are not staged: the world does not model those facts; each act of them records `world.acts.typed` and takes the generic path. `ElementPort` over we_environ::fire and the water model is not implemented (requests/we-acts-material.md item 11): `MatEffect::Port` residue rows are recorded as `world.acts.residue`.
-- OPEN: C1 props (`props: Vec::new()` in `act_facts` / `dispatch_free_in`) and we-acts `advance_processes` in the world loop are assigned to the acts-thing-props and acts-processes chunks.
+- RESOLVED (requests/_external-review.md C1): `thing_facts` builds the props of things from the item record, and `Engine::advance_acts` advances the long acts through `ActsStore::advance_processes_of` (tests in tests/long_acts.rs). Persons and places named by roles get only the props of the state an act left on them (`role_entity`), none of their own.
 
 ## Integration v3 status (2026-12-21)
 
@@ -180,7 +180,77 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   planetary tier runs (the 999-year window of seeds 1 and 2 has no weather, hazard or polity rows), and only
   `settle_deaths` acts, so all 8 persons die. The +1000 y matrix keys pin this thin end state. Fix belongs to
   we-sim (Statistical tier) / we-world (`Engine::long_skip`); the matrix window then needs Rollup and tier events.
-- OPEN: ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release. Debug and
-  release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
-  it, and no aarch64 machine was available.
+- OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.
+  Debug == release is covered by the `default` and `release-goldens` stages of `scripts/check.sh`, which compare
+  against the same json (checked by hand before; release-goldens passed through
+  the script on 99de8ab, 2026-12-25, in 194 s, compilation included).
+  There is no CI service, so the script has to be started. No aarch64 machine was available for the other match.
 
+## Full test run: gaps outside scripts/check.sh
+
+- OPEN: ARCHITECTURE.md 11 plans `#[ignore]` wall-clock budget tests for planet generation, one simulated day of
+  a 500-person settlement and a 20-fighter moment. None exists and no budget numbers are set. The only budget
+  test is `performance_targets` in we-sky, so a passing `ignored` stage says nothing about these three. The
+  DECISIONS.md item 10 target (2,000 people, 1 year, under 60 s) has no benchmark test either (item 10 above).
+- OPEN, needs a clippy run: ARCHITECTURE.md 11 plans clippy bans on `std::time::SystemTime::now` and
+  `std::env::var`, but clippy.toml has neither. Add both to `disallowed-methods`, with a justified allow in the
+  test code that uses them (`tests/common/mod.rs`, `tests/check_script.rs`), and then drop the "planned but not
+  yet" wording from ARCHITECTURE.md 11.
+- OPEN, needs a decision by the owner: ARCHITECTURE.md 11 and crates/README.md (the section on `scripts/check.sh`)
+  say to run `cargo fmt --check` by hand, but the tree fails it before any new change: 549 of the 612 `.rs` files,
+  in all 23 crates, differ from the default style (counted with `rustfmt --check -l`,
+  rustfmt 1.11.0, edition 2021; the repo has no rustfmt.toml). Until this is settled, a failing `cargo fmt --check`
+  says nothing about the change under test. Options:
+  - one format-only commit for the whole workspace, made when no other branch is open (it touches almost every file
+    and would conflict with parallel branches); after it the check can become a stage of `scripts/check.sh`;
+  - a rustfmt.toml close to the style in use. It does not replace the format commit: `max_width` 100, 110 or 120,
+    each with and without `use_small_heuristics = "Max"`, still left 522 to 565 files different (tried when 545 of 610 differed);
+  - drop the `cargo fmt --check` step from ARCHITECTURE.md 11, crates/README.md and the header of
+    `scripts/check.sh`.
+
+## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
+
+- CHANGED: opening a save with a changed configuration commits a snapshot with the `Resumed` row, and a rollback to
+  a save point of another configuration commits one with the `RolledBack` row. Before, the current snapshot kept
+  the old configuration, so an unclosed save replayed the later rows under it. Tests in tests/persist.rs:
+  `a_changed_config_is_stored_when_the_save_is_opened_with_it`,
+  `a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine`. If the commit of the
+  `RolledBack` row fails (`RollbackError::Commit`), the snapshot stays due and the retry before the next input
+  writes it. Tests in src/persist.rs:
+  `the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine`,
+  `a_due_snapshot_with_the_largest_row_limit_does_not_overflow_the_row_count`.
+- CHANGED: `Engine::open` compares the derived home site and genesis year with those of the save. A `sim` override
+  that moves them is refused with `LoadError::WorldKeys`; the same difference under the saved `sim` is
+  `LoadError::Drift`. Test: `a_save_whose_home_or_year_is_derived_differently_is_refused` (src/persist.rs).
+- CHANGED: an engine from `Engine::open_read_only` refuses a rollback (`StoreError::ReadOnly`) before the rewind.
+  Test: `a_read_only_engine_refuses_a_rollback_before_the_rewind` (src/persist.rs).
+- RESOLVED (branch fix/r1-effects-contract): `Versions.data` is `we_core::data::data_hash` over every embedded data file
+  (`EMBEDDED_DATA` in crates/we-world/src/engine.rs), no longer a constant bumped by hand (ARCHITECTURE.md 10.1). Tests in
+  src/engine.rs: `the_data_stamp_covers_every_data_file` (a changed text changes the stamp, and a data file outside the list
+  fails the test) and `a_save_of_other_data_tables_is_refused` (`VersionMismatch`).
+
+## Integration v3 round 1 (branch fix/r1-effects-contract)
+
+- DONE, decided by the spec: s09 LIGHT_OF gives a room `Light::Window` and a workplace `Light::Indoor`, so `places.rs` takes the class
+  from `we_space::graph::light_of`. Homes have `DF_WINDOW` (2 %) and workplaces `DF_INNER` (0.2 %), and acts, observation and scene
+  share this through `lux_at`. Still OPEN: the factor of the actual building (w1 3.18.4 `daylight.of_build`, else `typical()` 0.01369)
+  instead of the [unverified] constant `DF_WINDOW`.
+- DONE: a long act that stops unfinished, by the re-check of `advance_acts` or by `interrupt_acts_of`, drops its attended work from
+  the residue router (`Engine::settle_long_act`; test `a_staged_long_act_stopped_by_the_re_check_leaves_no_residue`).
+- DONE: one outdoor light. The scene environment, the observation, the acts, `GodView::sky_at` and the wild patches all read the full
+  sky model of `we_sky::light` (w1 3.27: sun, moons and stars under cloud and fog; `Engine::outdoor_lux`, `we_sim::sky::lux_at`). The
+  sun-only formula of we-sim and `SkySample.lux_sky` are gone; `WeatherSample` carries `fog`.
+- DONE: the held residue of a long act that lands between two moments reaches the open scenes (`Engine::with_open_gear`; test
+  `a_loaf_eaten_by_a_staged_long_act_leaves_the_scene`).
+- OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
+  only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
+  the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with
+  a `world.acts.late` gap.
+- OPEN: the acts menu is not connected to the world. `we_acts::offer` / `offer_default` (s11 3.13, 8.8) have no caller outside the
+  we-acts tests; the daily menu of an observation (`observe.rs`) is built from `we_sim::action::menu` and the `go` rows. So
+  `undress`, `detach`, `extinguish`, `dry` and the other offers of props.tsv never appear as menu rows, and a controller can do them
+  only by naming the class in a free frame. Wanted: in the daily branch of the observation builder, call `we_acts::offer` with
+  `Engine::act_facts` and the catalogue of `Engine.acts`, and turn each `OfferRow::frame()` into a draft that runs through the family
+  dispatcher (`MenuKind::Free` carries a frame, but today only for a scene moment). `act_facts` lists only the things on the person, so
+  things within reach and other people must be added for their rows. This changes menus and NPC choices, so goldens will move. Needs a
+  we-world test: a person wearing a wet cloak sees `undress` and `dry` in the menu, and choosing a row does the act.

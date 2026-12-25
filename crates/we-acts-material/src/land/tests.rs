@@ -31,6 +31,24 @@ fn tables_validate() {
 }
 
 #[test]
+fn a_bad_trace_is_refused_at_load() {
+    use super::data::{LaData, CLASSES_JSON, TRACES_JSON};
+    assert!(LaData::parse(CLASSES_JSON, TRACES_JSON).is_ok());
+    let e = LaData::parse(&CLASSES_JSON.replace("\"prints_man\"", "\"prints_mna\""), TRACES_JSON).unwrap_err();
+    assert!(e.contains("unknown trace prints_mna"), "{e}");
+    let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+    traces["kinds"]["furrow"]["sense"] = "sihgt".into();
+    let e = LaData::parse(CLASSES_JSON, &traces.to_string()).unwrap_err();
+    assert_eq!(e, "trace furrow: unknown sense \"sihgt\"");
+}
+
+#[test]
+#[should_panic(expected = "embedded land tables are invalid: unknown trace prints_mna")]
+fn an_unknown_trace_has_no_life_of_a_day() {
+    tick::trace_life("prints_mna", &LaPlace::field(place()));
+}
+
+#[test]
 fn plow_sow_grow_reap_thresh() {
     let mut store = LandStore::default();
     let mut f = facts();
@@ -203,8 +221,10 @@ fn grades_and_offer() {
 fn trace_refresh_and_decay() {
     let mut store = LandStore::default();
     let p = LaPlace::field(place());
-    let life = tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
-    assert_eq!(life, 36.0);
+    let laid = tick::add_trace(&mut store, &p, "prints_man", "p1", 0.0, 1.0);
+    assert_eq!(laid, (36.0, Sense::Sight));
+    // The sense is the one of the row.
+    assert_eq!(tick::trace_life("blood", &p).1, Sense::Smell);
     tick::add_trace(&mut store, &p, "prints_man", "p1", 1.0, 1.0);
     assert_eq!(store.traces[&place()].len(), 1);
     tick::decay(&mut store, 100.0);
@@ -504,7 +524,7 @@ fn traces_fade_and_rain_shortens_but_keeps_them() {
     assert!(tick::traces_at(&store, &place(), 1000.0).is_empty());
     let mut wet = LaPlace::field(TargetRef::Place(PlaceId(8)));
     wet.rain_mm = 2.0;
-    let life = tick::add_trace(&mut store, &wet, "prints_man", "p1", 0.0, 1.0);
+    let (life, _) = tick::add_trace(&mut store, &wet, "prints_man", "p1", 0.0, 1.0);
     assert!(life < 36.0);
     assert_eq!(tick::traces_at(&store, &wet.id, 1.0).len(), 1);
 }
