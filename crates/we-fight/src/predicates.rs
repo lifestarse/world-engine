@@ -116,23 +116,26 @@ pub fn down(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     !able(cx, st, a) || prone(st, a) || status(st, a, FightStatus::Under)
 }
 
-/// Strongest natural weapon (max mass * speed^2, ties by key).
-pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Option<WeaponRecord> {
-    let info = st.info.get(&a)?;
-    let s = st.bodies.get(&a)?;
+/// Strongest natural weapon (max mass * speed^2, ties by key). A natural weapon without a record is a gap:
+/// the beast does not quietly fight on with the others.
+pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Known<WeaponRecord> {
+    let none = || Gap::new("fight.beast.no_natural_weapon").about(a);
+    let (Some(info), Some(s)) = (st.info.get(&a), st.bodies.get(&a)) else { return Known::Gap(none()) };
     let mut ws = cx.p.natural_weapons(info, s);
     if ws.is_empty() {
         for k in &info.natural_weapons {
-            if let Some(w) = cx.p.weapon(k).value() {
-                ws.push(w);
+            match cx.p.weapon(k) {
+                Known::Value(w) => ws.push(w),
+                Known::Gap(g) => return Known::Gap(g),
             }
         }
     }
-    ws.into_iter().max_by(|x, y| {
+    let best = ws.into_iter().max_by(|x, y| {
         (x.mass_kg * x.speed_m_s * x.speed_m_s)
             .total_cmp(&(y.mass_kg * y.speed_m_s * y.speed_m_s))
             .then_with(|| y.key.cmp(&x.key))
-    })
+    });
+    Known::from_option(best, none)
 }
 
 /// The weapon used: first hand item with a weapon record; else a beast's natural weapon; else the fist.
@@ -145,7 +148,7 @@ pub fn wielded(cx: &Cx, st: &FightState, a: ActorId) -> Known<(WeaponRecord, Opt
         }
     }
     if is_beast(st, a) {
-        return Known::from_option(best_natural(cx, st, a).map(|w| (w, None)), || Gap::new("fight.beast.no_natural_weapon").about(a));
+        return best_natural(cx, st, a).map(|w| (w, None));
     }
     cx.p.weapon(&fist_key()).map(|w| (w, None))
 }
@@ -192,7 +195,7 @@ pub fn melee_reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
 /// Arm reach: fist reach (beast: natural weapon reach).
 pub fn arm_reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
     if is_beast(st, a) {
-        return Known::from_option(best_natural(cx, st, a).map(|w| w.reach_m), || Gap::new("fight.beast.no_natural_weapon").about(a));
+        return best_natural(cx, st, a).map(|w| w.reach_m);
     }
     cx.p.weapon(&fist_key()).map(|w| w.reach_m)
 }
@@ -305,4 +308,41 @@ pub fn held(st: &FightState, a: ActorId) -> bool {
 /// Facing as a compass, default north.
 pub fn facing(st: &FightState, a: ActorId) -> we_core::units::Compass {
     st.arena.facing.get(&a).copied().unwrap_or_else(|| we_core::units::Compass::new(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::kernel::KernelPorts;
+    use crate::stub::fight_state;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    #[test]
+    fn a_natural_weapon_without_a_record_is_a_gap_and_not_skipped() {
+        let mut k = KernelPorts::new();
+        let mut bad = k.catalog.weapon("club").unwrap().clone();
+        bad.name = "Bad Club!".to_string();
+        k.catalog.weapons.insert("bad_club".to_string(), bad);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let a = ActorId::Person(PersonId(1));
+        let beast = |weapons: &[&str]| {
+            let mut st = fight_state(&[(a, Xy::new(0.0, 0.0), SideId(1))]);
+            let info = st.info.get_mut(&a).unwrap();
+            info.kind = CombatantKind::Beast;
+            info.natural_weapons = weapons.iter().map(|w| WeaponKey::new(*w).unwrap()).collect();
+            st
+        };
+        let armed = beast(&["club"]);
+        assert_eq!(wielded(&cx, &armed, a).map(|(w, i)| (w.key.as_str().to_string(), i)), Known::Value(("club".to_string(), None)));
+        assert!(arm_reach(&cx, &armed, a).is_known());
+        let half = beast(&["club", "bad_club"]);
+        let gap = Gap::new("fight.weapon_key").about("Bad Club!");
+        assert_eq!(wielded(&cx, &half, a).gap(), Some(&gap));
+        assert_eq!(arm_reach(&cx, &half, a), Known::Gap(gap));
+        let none = Gap::new("fight.beast.no_natural_weapon").about(a);
+        assert_eq!(wielded(&cx, &beast(&[]), a).gap(), Some(&none));
+    }
 }

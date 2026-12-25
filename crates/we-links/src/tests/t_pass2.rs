@@ -754,5 +754,12 @@ fn bandage_moment(key: &str) -> we_core::scale::Degree {
     let bleed = |id: u64| s.fight.as_ref().unwrap().bodies[&patient].wounds.iter().find(|w| w.id.0 == id).unwrap().bleed_ml_min;
     assert!((bleed(1) - 80.0 * we_body::bleeding::bandage_bleed_factor(2, degree)).abs() < 1e-9, "{degree:?}: {}", bleed(1));
     assert!((bleed(2) - 30.0).abs() < 1e-9);
+    // the bandage is on the wound, well or badly: it left the scene and dresses nothing in the next moment
+    assert!(!s.items.contains_key(&ItemId(50)), "{degree:?}: the bandage is used up");
+    assert_eq!(s.consumed, vec![ItemId(50)]);
+    s.effects.clear();
+    s.moment += 1;
+    crate::fight::run_moment(&mut s, &moves);
+    assert!(!s.effects.iter().any(|e| matches!(e, Effect::Aid { .. })), "{:?}", s.effects);
     degree
 }

@@ -59,9 +59,11 @@ pub struct NeedsSnap {
 pub struct BeastInfo {
     pub species: Option<SpeciesId>,
     /// What its body can do in a fight (s10 2.8 species_card); None = its species is unknown.
+    #[serde(default)]
     pub card: Option<SpeciesCard>,
     pub carnivore: bool,
     /// The species of its diet (s10 2.8 eats); plants are no species of the fauna.
+    #[serde(default)]
     pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
     /// Minute until which the beast is fed (hungry = alive and full_min <= minute).

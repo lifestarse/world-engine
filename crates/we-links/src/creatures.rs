@@ -178,7 +178,8 @@ pub fn place_t_c(s: &Scene, t_mean_c: f64) -> f64 {
 /// individual gets its sex, mass by age (von Bertalanffy) and scatter, its natural weapons and
 /// hide; the scene actor carries a size-scaled check sheet (height by the cube root of the mass
 /// ratio) and the beast record (carnivore = predator, prey = the fauna species of its ecology row's
-/// diet, man-eater by mass, species card, flight distance by mass, speed = sprint). None when the species is not in the fauna or the individual cannot be built.
+/// diet, man-eater by mass, species card, flight distance by mass, speed = sprint). None when the
+/// species is not in the fauna or the individual cannot be built.
 pub fn individual(s: &Scene, rows: &[we_body::animals::EcologyRow], t_mean_c: f64, species: &str, cid: ActorId, num: u64, age_y: f64, pos: we_core::geo::Xy) -> Option<crate::scene::SceneActor> {
     use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
     let g = (s.gravity / we_core::units::G0).max(0.1);
@@ -267,5 +268,55 @@ impl Link for CreaturesLink {
     }
     fn ports(&self) -> Vec<(PortId, PortFn)> {
         vec![(PortId::CreatureReact, port_react as PortFn)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::scene;
+    use std::collections::BTreeSet;
+    use we_body::animals::{EcologyRow, Medium};
+    use we_core::geo::Xy;
+    use we_core::id::CreatureId;
+
+    fn row(name: &str, density_km2: f64, speed_m_s: f64, medium: Medium, diet: &[&str]) -> EcologyRow {
+        EcologyRow { name: name.into(), density_km2, lifespan_y: 10.0, speed_m_s, medium, diet: diet.iter().map(|d| d.to_string()).collect() }
+    }
+
+    fn beast(s: &Scene, species: &str) -> BeastInfo {
+        let rows = [
+            row("deer", 5.0, 15.0, Medium::Land, &["grass"]),
+            // a plant and a species that is not in the table are no prey
+            row("wolf", 0.02, 16.0, Medium::Land, &["deer", "berries", "unicorn"]),
+            row("trout", 200.0, 2.0, Medium::Water, &["algae"]),
+            row("tortoise", 50.0, 0.5, Medium::Land, &["grass"]),
+        ];
+        let id = ActorId::Creature(CreatureId(1));
+        individual(s, &rows, 10.0, species, id, 1, 5.0, Xy::new(10.0, 10.0)).expect("in the fauna").beast.expect("a beast")
+    }
+
+    /// REQ-FIGHT-2: the prey of a beast is the fauna species of its ecology row's diet, and its card says
+    /// what its body can do.
+    #[test]
+    fn prey_and_species_card_come_from_the_ecology_rows() {
+        let s = scene("prey_and_card");
+        let (wolf, deer, trout, tortoise) = (beast(&s, "wolf"), beast(&s, "deer"), beast(&s, "trout"), beast(&s, "tortoise"));
+        assert_eq!(wolf.prey, BTreeSet::from([fauna_species_id(s.seed, "deer")]));
+        assert!(deer.prey.is_empty() && trout.prey.is_empty(), "plants are no prey");
+        assert_eq!(wolf.card, Some(SpeciesCard { run: true, swim: true }));
+        assert_eq!(trout.card, Some(SpeciesCard { run: false, swim: true }), "a water species does not run, however fast it is");
+        assert_eq!(tortoise.card.map(|c| c.run), Some(false), "a sprint under 1 m/s is no run");
+    }
+
+    /// A stored beast record without the two fields still reads: no known prey, no card.
+    #[test]
+    fn a_beast_record_without_prey_and_card_reads() {
+        let wolf = beast(&scene("old_beast"), "wolf");
+        let mut v = serde_json::to_value(&wolf).unwrap();
+        let o = v.as_object_mut().unwrap();
+        assert!(o.remove("prey").is_some() && o.remove("card").is_some());
+        let back: BeastInfo = serde_json::from_value(v).unwrap();
+        assert_eq!(back, BeastInfo { prey: BTreeSet::new(), card: None, ..wolf });
     }
 }

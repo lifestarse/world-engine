@@ -837,6 +837,8 @@ pub trait FightPorts {
     /// of its saves (keyed by the fight).
     fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult>;
     fn species_can(&self, info: &CombatantInfo, action: &MoveKey, age_years: f64) -> (bool, Option<crate::actions::CodeKey>);
+    /// All the natural weapons of the fighter, or an empty list when one of them has no record; the caller
+    /// then asks `weapon` for each key, which gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;
 }
 

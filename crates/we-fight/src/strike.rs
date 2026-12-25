@@ -376,7 +376,10 @@ mod tests {
 
     /// Whether fighter 2 is aware of the one strike of fighter 1.
     fn aware(cx: &Cx, st: &FightState) -> bool {
-        let out = strike(cx, st, p(1), p(2), &mut Budgets::new(), false);
+        // each call is a world of its own: the ledger refuses another strike under the same key
+        let k = KernelPorts::new();
+        let cx = Cx { p: &k, ctx: cx.ctx, m: cx.m };
+        let out = strike(&cx, st, p(1), p(2), &mut Budgets::new(), false);
         let told: Vec<_> = out.iter().filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool())).collect();
         assert_eq!(told.len(), 1, "one strike");
         told[0]

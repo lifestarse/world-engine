@@ -241,6 +241,12 @@ One FightPorts change in we-contracts, implemented in we-fight (kernel, stub, re
 - CHANGED (we-body item 10): `rescue::aid` sends `Effect::Aid` only for the wounds the port's sheet changed, not for
   every bleeding wound, and with the degree the port rolled (`AidResult.degree`). A failed aid's sheet is taken too.
   Test `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`. A dead patient gets no aid (`the_dead_get_no_aid`).
-- OPEN: a failed bandage slows the bleeding and dresses the wound, but does not use up the bandage (s10 5.10 removes the
-  item of a done aid only), so the same bandage can be tried again every moment and slows the wound further each time.
-  Whether a failed try spends it is an owner decision.
+- CHANGED, OWNER TO CONFIRM: an aid that treated a wound uses a consumed item up, after a failed check too; an aid that
+  treated none keeps it. Before, a failed bandage slowed the bleeding and stayed in the hand, so it could be tried again
+  every moment. The rule came from the workflow task of this chunk, not from an owner decision (DECISIONS.md 27, s10 5.10).
+  In a scene, we-links `run_moment` now removes what the fight used up; before, `sync_gear` brought it back every moment,
+  after a done aid too. Tests `a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up`, we-links
+  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
+- FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
+  skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,
+  `a_natural_weapon_without_a_record_is_a_gap_and_not_skipped`.

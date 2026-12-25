@@ -314,8 +314,10 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             Effect::Aid { who: ActorId::Person(pid), wound, kind, degree } => {
                 let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.aid(*kind, Some(*wound), *degree));
                 match done {
-                    Some(_) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
-                    None => out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) }),
+                    Some(true) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
+                    // No body, or the body refused it (no such wound, a tourniquet off a limb): nothing
+                    // was applied, so it is reported as not taken, like a wound the body did not take.
+                    Some(false) | None => out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) }),
                 }
             }
             Effect::Posture { who: ActorId::Person(pid), to } => {
@@ -454,5 +456,72 @@ pub fn note_arrival(st: &mut WorldState, pid: PersonId, place: we_core::id::Plac
         if at_work && p.ext.arrived_work.map(|(d, _)| d) != Some(lt.day) {
             p.ext.arrived_work = Some((lt.day, lt.minute));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{PersonInit, SiteState};
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{AidKind, WoundKind};
+    use we_core::id::{CellId, SiteId, WorldSeed};
+    use we_core::scale::{BodyPart, Degree};
+
+    /// A world of one person with one bleeding cut of severity 3 on `part`: the state, the patient, the wound.
+    fn wounded(or: &WorldOracles, part: BodyPart) -> (WorldState, PersonId, WoundId) {
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(9), nth: 1 };
+        let mut st = WorldState::new(WorldSeed(21), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let mut init = PersonInit::new("patient".to_string(), site);
+        init.age = Some(30.0);
+        let pid = st.add_person(or, init).expect("person").0;
+        let cut = WoundSpec { part: Some(part), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 60.0, dirty_water: false };
+        apply_effects(&mut st, or, &[Effect::Wound { who: ActorId::Person(pid), wound: cut }], None, now).expect("wound");
+        let wounds = &st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body").wounds;
+        assert_eq!(wounds.len(), 1);
+        let id = wounds[0].id;
+        (st, pid, id)
+    }
+
+    fn bleed(st: &WorldState, pid: PersonId) -> f64 {
+        st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body").wounds[0].bleed_ml_min
+    }
+
+    /// REQ-BODY-10: the factor is the one of the rolled degree, not of a plain success or failure.
+    #[test]
+    fn a_bandage_leaves_the_share_of_its_degree() {
+        let or = WorldOracles::bare();
+        for (degree, share) in [(Degree::Great, 0.2), (Degree::Failure, 0.7)] {
+            let (mut st, pid, wound) = wounded(&or, BodyPart::LeftArm);
+            let before = bleed(&st, pid);
+            assert!(before > 0.0);
+            let aid = Effect::Aid { who: ActorId::Person(pid), wound, kind: AidKind::Bandage, degree };
+            let at = st.now;
+            let ev = apply_effects(&mut st, &or, std::slice::from_ref(&aid), None, at).expect("aid");
+            assert_eq!(ev, vec![SimEvent::Applied { owner: "body".to_string(), effect: Box::new(aid) }]);
+            assert!((bleed(&st, pid) - share * before).abs() < 1e-9, "{degree:?}: {before} -> {}", bleed(&st, pid));
+        }
+    }
+
+    /// An aid the body refuses changes nothing and is not reported as applied.
+    #[test]
+    fn an_aid_the_body_refuses_is_not_applied() {
+        let or = WorldOracles::bare();
+        let (mut st, pid, chest) = wounded(&or, BodyPart::Chest);
+        let before = st.people.get(pid).and_then(|p| p.body.clone()).expect("body");
+        let at = st.now;
+        let who = ActorId::Person(pid);
+        for aid in [
+            Effect::Aid { who, wound: chest, kind: AidKind::Tourniquet, degree: Degree::Success },
+            Effect::Aid { who, wound: WoundId(chest.0 + 1), kind: AidKind::Bandage, degree: Degree::Success },
+        ] {
+            let ev = apply_effects(&mut st, &or, std::slice::from_ref(&aid), None, at).expect("batch");
+            assert_eq!(ev, vec![SimEvent::Routed { owner: "body".to_string(), effect: Box::new(aid) }]);
+        }
+        let after = st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body");
+        assert_eq!(serde_json::to_string(after).expect("json"), serde_json::to_string(&before).expect("json"));
     }
 }

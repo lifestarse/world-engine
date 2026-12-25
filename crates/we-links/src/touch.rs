@@ -443,3 +443,31 @@ impl Link for GearHandsLink {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{add, scene, start};
+    use we_contracts::body::Wound;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{BodyPart, WoundKind};
+
+    /// REQ-BODY-10: pressing needs no check, so its aid is a plain success, on the wound that is pressed.
+    #[test]
+    fn a_press_sends_the_aid_of_its_wound_as_a_success() {
+        for own in [true, false] {
+            let mut s = scene("press_aid");
+            let a = add(&mut s, 1, 5.0, 5.0);
+            let b = add(&mut s, 2, 5.8, 5.0);
+            let (who, target) = if own { (a, Target::Myself) } else { (b, Target::Actor(b)) };
+            for (id, bleed) in [(7, 20.0), (8, 60.0)] {
+                let mut w = Wound::new(WoundId(id), Some(BodyPart::Chest), WoundKind::Cut, 3, start());
+                w.bleed_ml_min = bleed;
+                s.actors.get_mut(&who).unwrap().sheet.wounds.push(w);
+            }
+            let r = apply_press(&mut s, a, &Intent::new(ActionId::PressWound, target));
+            assert!(r.done, "{r:?}");
+            assert_eq!(s.effects, vec![Effect::Aid { who, wound: WoundId(8), kind: AidKind::Press, degree: Degree::Success }]);
+        }
+    }
+}

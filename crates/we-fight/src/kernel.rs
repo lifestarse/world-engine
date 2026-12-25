@@ -337,9 +337,11 @@ fn contract_check(r: &we_checks::CheckResult) -> CheckResult {
 
 /// The contract record of a catalogue weapon: skill, contact area and the missile range come from the
 /// catalogue row (s10 2.8 WeaponRec); reach_m is the longest strike distance (the max range of a missile).
-pub fn record_of(w: &cb::Weapon) -> WeaponRecord {
-    WeaponRecord {
-        key: WeaponKey::new(w.name.clone()).unwrap_or_else(|_| predicates::fist_key()),
+/// A row whose name is no weapon key has no record.
+fn record_of(w: &cb::Weapon) -> Known<WeaponRecord> {
+    let Ok(key) = WeaponKey::new(w.name.clone()) else { return Known::Gap(Gap::new("fight.weapon_key").about(&w.name)) };
+    Known::Value(WeaponRecord {
+        key,
         skill: w.skill,
         mass_kg: w.mass_kg,
         speed_m_s: w.speed_m_s,
@@ -347,7 +349,7 @@ pub fn record_of(w: &cb::Weapon) -> WeaponRecord {
         reach_m: w.max_range().unwrap_or_else(|| w.reach()),
         range_m: w.range_m,
         kind: wk(w.kind),
-    }
+    })
 }
 
 /// The value, or a return with the gap of the kernel's refusal; with a second argument the gap names whom it
@@ -474,7 +476,7 @@ impl FightPorts for KernelPorts {
         sheet.conditions.remove(name);
     }
     fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord> {
-        Known::Value(record_of(tryk!(self.catalog.weapon(key.as_str()))))
+        record_of(tryk!(self.catalog.weapon(key.as_str())))
     }
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         let (att, def) = (tryk!(actor_of(attacker)), tryk!(actor_of(defender)));
@@ -910,13 +912,19 @@ impl FightPorts for KernelPorts {
     fn species_can(&self, info: &CombatantInfo, action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
         let (Some(card), Some(k)) = (info.species_card, crate::catalog::MoveKind::of(action)) else { return (true, None) };
         let needs = k.entry().needs;
-        if (needs.run && !card.run) || (needs.can_swim && !card.swim) {
-            return (false, Some(we_contracts::actions::CodeKey::new("species_cannot").expect("valid")));
-        }
-        (true, None)
+        let why = if needs.run && !card.run {
+            "species.cannot_run"
+        } else if needs.can_swim && !card.swim {
+            "species.cannot_swim"
+        } else {
+            return (true, None);
+        };
+        (false, Some(we_contracts::actions::CodeKey::new(why).expect("valid")))
     }
+    /// All the natural weapons, or none: a list cannot say that one of them has no record. For an empty answer
+    /// the caller asks `weapon` for each key, and that gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, _sheet: &ActorSheet) -> Vec<WeaponRecord> {
-        info.natural_weapons.iter().filter_map(|k| self.catalog.weapon(k.as_str()).ok().map(record_of)).collect()
+        info.natural_weapons.iter().map(|k| self.weapon(k).value()).collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 }
 
@@ -925,13 +933,13 @@ mod tests {
     use super::*;
     use crate::catalog::MoveKind;
     use crate::codes::Code;
-    use crate::ctx::FightCtx;
+    use crate::ctx::{Cx, FightCtx};
     use crate::ops::ck;
     use crate::resolve::{resolve_moment, MomentResult};
     use crate::stub::{fight_state, sheet};
     use we_contracts::actions::TargetRef;
     use we_contracts::body::BodyEnv;
-    use we_contracts::keys::SideId;
+    use we_contracts::keys::{SideId, SpeciesId, ZoneId};
     use we_core::id::{PersonId, WorldSeed};
 
     const HALF_M: f64 = 0.5;
@@ -1106,16 +1114,83 @@ mod tests {
         }
     }
 
+    fn wkey(name: &str) -> WeaponKey {
+        WeaponKey::new(name).unwrap()
+    }
+    /// A blow of fighter 1 at fighter 2, always from the same stream.
+    fn blow(k: &KernelPorts, weapon: &str, armor: Vec<WeaponKey>) -> Known<StrikeResult> {
+        let spec = StrikeSpec { weapon: wkey(weapon), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor, distance_m: 1.0 };
+        let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
+        k.strike_wound(&sheet(p(1)), &sheet(p(2)), &spec, rng(), &env)
+    }
+
     #[test]
     fn an_unknown_armour_row_is_a_gap() {
         let k = KernelPorts::new();
-        let strike = |worn: &str| {
-            let spec = StrikeSpec { weapon: WeaponKey::new("sword").unwrap(), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor: vec![WeaponKey::new(worn).unwrap()], distance_m: 1.0 };
-            let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
-            k.strike_wound(&sheet(p(1)), &sheet(p(2)), &spec, rng(), &env)
-        };
-        assert!(matches!(strike("mail"), Known::Value(_)));
-        assert!(matches!(strike("no_such_armour"), Known::Gap(_)));
+        assert!(matches!(blow(&k, "sword", vec![wkey("mail")]), Known::Value(_)));
+        assert!(matches!(blow(&KernelPorts::new(), "sword", vec![wkey("no_such_armour")]), Known::Gap(_)));
+    }
+
+    #[test]
+    fn another_record_under_a_logged_attack_id_is_a_gap() {
+        assert!(blow(&KernelPorts::new(), "club", vec![]).is_known(), "alone the club strikes");
+        let k = KernelPorts::new();
+        let first = blow(&k, "sword", vec![]);
+        assert!(first.is_known());
+        // the same stream and the same two fighters give the same attack id, but another weapon
+        assert_eq!(blow(&k, "club", vec![]), Known::Gap(gap_of(we_checks::CheckError::Mismatch("attack id"))));
+        // the refusal leaves the first record in place and the ledger usable
+        assert_eq!(blow(&k, "sword", vec![]), first);
+        let ledger = k.take_attacks();
+        assert_eq!(ledger.iter().map(|r| r.weapon()).collect::<Vec<_>>(), ["sword"]);
+    }
+
+    #[test]
+    fn a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist() {
+        let mut k = KernelPorts::new();
+        let mut bad = k.catalog.weapon("club").unwrap().clone();
+        bad.name = "Bad Club!".to_string();
+        k.catalog.weapons.insert("bad_club".to_string(), bad);
+        assert_eq!(k.weapon(&wkey("bad_club")), Known::Gap(Gap::new("fight.weapon_key").about("Bad Club!")));
+        // a beast's weapons are given whole or not at all, never one short
+        let mut info = state(&[(1, 1)]).info[&p(1)].clone();
+        info.natural_weapons = vec![wkey("club"), wkey("knife")];
+        let keys = |info: &CombatantInfo| k.natural_weapons(info, &sheet(p(1))).into_iter().map(|w| w.key).collect::<Vec<_>>();
+        assert_eq!(keys(&info), info.natural_weapons);
+        for unusable in ["bad_club", "no_such_weapon"] {
+            info.natural_weapons = vec![wkey("club"), wkey(unusable)];
+            assert!(keys(&info).is_empty(), "{unusable}");
+        }
+    }
+
+    /// REQ-FIGHT-2: the species card takes the moves a body cannot do off its menu, and says why.
+    #[test]
+    fn the_species_card_shapes_the_option_menu() {
+        let k = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let mut st = state(&[(1, 1), (2, 2)]);
+        st.env.body.depth_m = Some(1.5);
+        // a free place to swim to
+        st.arena.places.insert(ZoneId(1), FightPlace { pos: Xy::new(0.0, 30.0), r_m: 1.0, kind: FightPlaceKind::Ground, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
+        let moves = [MoveKind::Flee, MoveKind::Swim, MoveKind::Float, MoveKind::Dive, MoveKind::Hold];
+        let (run, swim) = (Some("species.cannot_run"), Some("species.cannot_swim"));
+        for (card, refusals) in [
+            (None, [None; 5]),
+            (Some(SpeciesCard { run: true, swim: true }), [None; 5]),
+            (Some(SpeciesCard { run: false, swim: true }), [run, None, None, None, None]),
+            (Some(SpeciesCard { run: true, swim: false }), [None, swim, swim, swim, None]),
+        ] {
+            let info = st.info.get_mut(&p(1)).unwrap();
+            (info.kind, info.species, info.species_card) = (CombatantKind::Beast, Some(SpeciesId(9)), card);
+            let info = info.clone();
+            let menu: Vec<MoveKind> = crate::options::options(&cx, &st, p(1)).into_iter().map(|o| o.key).collect();
+            for (m, why) in moves.into_iter().zip(refusals) {
+                assert_eq!(menu.contains(&m), why.is_none(), "{card:?} {m:?}");
+                let (can, code) = k.species_can(&info, &m.move_key(), 5.0);
+                assert_eq!((can, code.as_ref().map(|c| c.as_str())), (why.is_none(), why), "{card:?} {m:?}");
+            }
+        }
     }
 
     #[test]

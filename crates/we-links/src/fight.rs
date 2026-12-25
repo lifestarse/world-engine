@@ -897,6 +897,10 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     crate::society::note_fight_deeds(s, &r.events);
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
+    // what the fight used up (a bandage on a wound) is gone from the scene too, else `sync_gear` brings it back
+    for i in state.items.keys().filter(|i| !r.state.items.contains_key(*i)) {
+        s.consume(*i);
+    }
     let mut st = r.state;
     st.bodies.extend(gone);
     // the dead stop counting for their side now, not from the next moment on

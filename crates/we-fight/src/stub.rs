@@ -334,7 +334,7 @@ impl FightPorts for StubPorts {
         (!self.deny.contains(action.as_str()), None)
     }
     fn natural_weapons(&self, info: &CombatantInfo, _s: &ActorSheet) -> Vec<WeaponRecord> {
-        info.natural_weapons.iter().filter_map(|k| self.weapons.get(k).cloned()).collect()
+        info.natural_weapons.iter().map(|k| self.weapons.get(k).cloned()).collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 }
 

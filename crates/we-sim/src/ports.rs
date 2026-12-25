@@ -275,3 +275,32 @@ impl<E: ActExecutor> ActExecutor for WithLocal<E> {
         r
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::actions::ActionRequest;
+    use we_contracts::keys::{VerbKey, WoundId};
+    use we_core::id::WorldSeed;
+    use we_core::scale::Degree;
+    use we_core::time::Instant;
+
+    /// REQ-BODY-10: the aid hook sends the degree that was rolled; an act without a check is a plain success.
+    #[test]
+    fn the_aid_hook_passes_on_the_rolled_degree() {
+        let or = WorldOracles::bare();
+        let start = Instant::at_minute(10_000);
+        let mut st = WorldState::new(WorldSeed(22), start);
+        let patient = ActorId::Person(PersonId(2));
+        let mut req = ActionRequest::new(ActorId::Person(PersonId(1)), VerbKey::new("bandage").expect("verb"));
+        req.target = Some(TargetRef::Actor(patient));
+        req.args = SimpleValue::of(&serde_json::json!({"wound": 7})).expect("args");
+        let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
+        for (rolled, degree) in [(Some(Degree::Great), Degree::Great), (Some(Degree::Failure), Degree::Failure), (Some(Degree::BadFailure), Degree::BadFailure), (None, Degree::Success)] {
+            let call = PortCall { req: &req, entry, port: "aid", fixed: "bandage", degree: rolled, start };
+            let done = local_port(&mut st, &or, &call).expect("a local port");
+            assert!(done.ok);
+            assert_eq!(done.effects, vec![Effect::Aid { who: patient, wound: WoundId(7), kind: AidKind::Bandage, degree }]);
+        }
+    }
+}
