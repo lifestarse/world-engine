@@ -508,7 +508,7 @@ mod tests {
         // Permanent (a mark on paper) and a fade that is no whole number of milliseconds (60 000.6 ms).
         for (fade_min, life) in [(f64::INFINITY, Span::MAX), (1.00001, Span(60_000))] {
             let t = Trace { place: Some(PlaceId(5)), kind: "mark".into(), on: None, by: p(1), fade_min, strength: 1.0, meaning: None };
-            let staged = we_acts::lower(&[crate::family::lower_trace(&t).unwrap()], &we_acts::Facts::human());
+            let staged = we_acts::lower(&[crate::family::lower_trace(&t).unwrap()], &we_acts::human_facts());
             let low = lower_outcome(&Outcome { traces: vec![t], ..Outcome::default() });
             assert_eq!(low.effects, staged, "{fade_min}");
             assert!(matches!(&low.effects[..], [Effect::Trace { life: l, .. }] if *l == life), "{fade_min}: {low:?}");

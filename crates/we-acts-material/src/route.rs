@@ -203,9 +203,9 @@ impl ResidueRouter {
     }
 }
 
-/// [NEW] Local workaround for request 8: the act number the pipeline will give the next committed
-/// attempt ('ActsStore.n' is incremented just before the roll). Stage with this seq right before
-/// 'ActsStore::attempt' so MadeKey.n, wound n and the dice key match 'ActLogEntry.n'.
+/// [NEW] The act number the pipeline will give the next committed attempt ('ActsStore.n' is incremented
+/// just before the roll). For facts built before the attempt that carry the number themselves (the
+/// roll context of the social families); the hooks are told theirs.
 pub fn next_act_n(store: &we_acts::ActsStore) -> u64 {
     store.n + 1
 }

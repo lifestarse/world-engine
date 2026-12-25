@@ -416,14 +416,8 @@ pub fn register_all<'a>(fs: &mut we_acts::Families<'a>, fams: &'a [SocialFamily]
     Ok(())
 }
 
-/// The acting actor: the frame's Myself entity (the world adds one; the staging is keyed by it), else
-/// the doer of the core outcome's own effects in 'out' (the hooks are not told the actor,
-/// requests/we-acts-material.md 10). None when neither names one: nothing is then staged or laid for a
-/// stranger.
-pub(crate) fn actor_of(facts: &Facts, out: &[ActEffect]) -> Option<we_core::id::ActorId> {
-    facts.myself().or_else(|| out.iter().find_map(ActEffect::doer))
-}
-
+// The judge, cost and MET hooks are not told the actor: they find his staging by the facts' Myself entity
+// (the world adds one), and find none when the facts have no such entity. The outcome hook is told him.
 impl ActFamily for SocialFamily {
     fn id(&self) -> FamilyId {
         self.id.clone()
@@ -436,13 +430,18 @@ impl ActFamily for SocialFamily {
         if !core.ok {
             return None;
         }
-        let staged = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls));
+        // The steps do not read every role (play_art_faith.contest: the recipient). A name that resolved to
+        // nothing is not seen and never replaced (s11 PY-BUG-4), whichever role it was given for.
+        if let Some(u) = plan.frame.unbound.iter().find(|u| u.role.is_none_or(Role::takes_entity)) {
+            return Some(ActRuling::refuse(RefuseReason::ThingNotSeen, u.role));
+        }
+        let staged = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls));
         if let Some(r) = staged.as_ref().and_then(|s| s.refusal()) {
             let mut out = ActRuling::refuse(r.coarse, r.role);
             out.attempt = r.attempt;
             return Some(out);
         }
-        let sp = &facts.act.species;
+        let sp = &facts.species;
         if m.speech && !sp.speech && !m.beast_form {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
@@ -471,19 +470,17 @@ impl ActFamily for SocialFamily {
     }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
-        if let Some((s, _)) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.price()) {
+        if let Some((s, _)) = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.price()) {
             return s;
         }
-        let tempo = if facts.act.body.tempo.is_finite() && facts.act.body.tempo > 0.0 { facts.act.body.tempo } else { 1.0 };
-        let manual = if facts.manual.is_finite() && facts.manual > 0.0 { facts.manual } else { 1.0 };
         if m.seconds > 0.0 {
-            m.seconds * if m.hands > 0 { manual } else { 1.0 } / tempo
+            m.seconds * if m.hands > 0 { facts.manual_factor() } else { 1.0 } / facts.tempo()
         } else {
             base_s
         }
     }
     fn met_extra(&self, plan: &Plan, facts: &Facts, base: Option<f64>) -> Option<f64> {
-        if let Some(met) = actor_of(facts, &[]).and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.met_value()) {
+        if let Some(met) = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.met_value()) {
             return Some(met);
         }
         self.meta.get(&plan.frame.cls).and_then(|m| m.met).or(base)
@@ -493,9 +490,9 @@ impl ActFamily for SocialFamily {
         if m.skill.is_none() {
             return 0;
         }
-        let b = &facts.act.body;
+        let b = &facts.body;
         let mut s = 0i8;
-        if !facts.act.place.lux_ok && (m.hands > 0 || m.skill == Some(SkillId::ATTENTION)) {
+        if !facts.place.lux_ok && (m.hands > 0 || m.skill == Some(SkillId::ATTENTION)) {
             s += if m.fine { 2 } else { 1 };
         }
         if b.cold_hands && m.hands > 0 {
@@ -510,7 +507,7 @@ impl ActFamily for SocialFamily {
         }
         s
     }
-    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, out: &mut Vec<ActEffect>) {
+    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, actor: we_core::id::ActorId, _n: u64, out: &mut Vec<ActEffect>) {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return };
         if m.keep_owner {
             // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
@@ -520,8 +517,7 @@ impl ActFamily for SocialFamily {
             // The core 'exchange' handed the thing to the seller: the wrong way round for a purchase.
             out.retain(|e| !matches!(e, ActEffect::MoveEntity { entity, .. } | ActEffect::OwnerChange { entity, .. } if entity == thing));
         }
-        let Some(me) = actor_of(facts, out) else { return };
-        if let Some(s) = self.stage.remove(me, &plan.frame.cls) {
+        if let Some(s) = self.stage.remove(actor, &plan.frame.cls) {
             let run = s.run_at(degree);
             if let Some(o) = &run.outcome {
                 for e in &o.effects {
@@ -534,24 +530,24 @@ impl ActFamily for SocialFamily {
                 for t in &o.traces {
                     let Some(mut a) = lower_trace(t) else { continue };
                     if let ActEffect::Trace { place: p @ None, .. } = &mut a {
-                        *p = facts.act.place.id;
+                        *p = facts.place.id;
                     }
                     out.push(a);
                 }
             }
-            self.stage.finish(me, &plan.frame.cls, run);
+            self.stage.finish(actor, &plan.frame.cls, run);
             return;
         }
         if degree.value() >= 1 {
             // 'judge_extra' refuses a purchase that is none; without that ruling it still moves nothing.
             if m.to_actor {
-                if let Ok(thing) = purchase(plan, facts, Some(me)) {
-                    out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(me) });
-                    out.push(ActEffect::OwnerChange { entity: thing.clone(), to: Ent::Actor(me) });
+                if let Ok(thing) = purchase(plan, facts, Some(actor)) {
+                    out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(actor) });
+                    out.push(ActEffect::OwnerChange { entity: thing.clone(), to: Ent::Actor(actor) });
                 }
             }
             for (t, life) in &m.traces {
-                out.push(ActEffect::Trace { place: facts.act.place.id, kind: trace_kind(t.as_str()), key: t.clone(), channel: trace_channel(t.as_str()), by: me, life: *life });
+                out.push(ActEffect::Trace { place: facts.place.id, kind: trace_kind(t.as_str()), key: t.clone(), channel: trace_channel(t.as_str()), by: actor, life: *life });
             }
         }
     }
@@ -635,7 +631,7 @@ mod tests {
         let cat = we_acts::ActsCatalog::standard();
         let ctx = we_acts::OutcomeCtx { cat: &cat, actor: p(1), facts, ruling: None, place: None, n: 1 };
         let mut fx = we_acts::outcome(&ctx, plan, None, 1.0).effects;
-        fam.outcome_extra(plan, Degree::Critical, facts, &mut fx);
+        fam.outcome_extra(plan, Degree::Critical, facts, p(1), 1, &mut fx);
         we_acts::lower(&fx, facts)
     }
 
@@ -715,6 +711,28 @@ mod tests {
         // Only a purchase asks for a seller: the actor sells his own thing.
         let (plan, facts) = act_on_item(&things, "sell", Some(p(1)), &[(Role::Recipient, Ent::Actor(p(2)))]);
         assert!(things.judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts)).unwrap().ok);
+    }
+
+    /// s11 3.3, PY-BUG-4 and PY-BUG-10: a name that resolved to nothing is refused as not seen, though no
+    /// step reads its role; a text role names nobody.
+    #[test]
+    fn an_unresolved_name_is_not_seen() {
+        use we_contracts::acts::Unbound;
+        let cat = we_acts::ActsCatalog::standard();
+        let judged = |fam: &SocialFamily, cls: &str, unbound: Vec<Unbound>| {
+            let (mut plan, facts) = act_on_item(fam, cls, Some(p(1)), &[]);
+            plan.frame.unbound = unbound;
+            let core = we_acts::judge(&cat, &plan, &facts);
+            assert!(core.ok, "{cls}: {core:?}");
+            let r = fam.judge_extra(&plan, &facts, &core).unwrap();
+            (r.ok, r.reason, r.role)
+        };
+        let paf = SocialFamily::play_art_faith().unwrap();
+        let unseen = |role| (false, Some(RefuseReason::ThingNotSeen), role);
+        assert_eq!(judged(&paf, "contest", vec![Unbound::role(Role::Recipient, "ghost")]), unseen(Some(Role::Recipient)));
+        assert_eq!(judged(&paf, "contest", vec![Unbound::any("ghost")]), unseen(None));
+        assert_eq!(judged(&paf, "contest", vec![Unbound::role(Role::Topic, "ghost")]), (true, None, None));
+        assert_eq!(judged(&paf, "contest", vec![]), (true, None, None));
     }
 
     /// s13 6.3.4 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.
@@ -800,7 +818,7 @@ mod tests {
         let plan = Plan { frame: ActFrame { cls: c.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
         let facts = facts_of_me();
         let mut out = Vec::new();
-        fam.outcome_extra(&plan, degree, &facts, &mut out);
+        fam.outcome_extra(&plan, degree, &facts, p(1), 7, &mut out);
         let o = fam.take_outcome(p(1), &c).unwrap().outcome.unwrap();
         (we_acts::lower(&out, &facts), o.effects.into_iter().filter(|e| lower_act(e).is_none()).collect())
     }
@@ -931,9 +949,9 @@ mod tests {
 
     /// Generic facts of an act of person 1 at place 5.
     fn facts_of_me() -> Facts {
-        let me = EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true };
-        let mut facts = Facts::human().with_entity(Ent::Actor(p(1)), me);
-        facts.act.place.id = Some(PlaceId(5));
+        let me = EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true, item_kind: None };
+        let mut facts = we_acts::human_facts().with_entity(Ent::Actor(p(1)), me);
+        facts.place.id = Some(PlaceId(5));
         facts
     }
 
@@ -946,7 +964,7 @@ mod tests {
         let c = fam.stage(Staged::Paf { f, x: PafFacts::default(), roll: RollCtx::new(PAF, cls, p(1), None, 1000, 7) }).unwrap();
         let plan = Plan { frame: ActFrame { cls: c, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
         let mut out = Vec::new();
-        fam.outcome_extra(&plan, Degree::Success, &facts_of_me(), &mut out);
+        fam.outcome_extra(&plan, Degree::Success, &facts_of_me(), p(1), 7, &mut out);
         out.retain(|e| matches!(e, ActEffect::Trace { .. }));
         out
     }
@@ -967,13 +985,49 @@ mod tests {
         assert_eq!(staged_traces("offering", Some("burn")), vec![trace("ash", TraceKind::Ash, TraceBase::Ash), trace("smoke_smell", TraceKind::Smell, TraceBase::Smell)]);
     }
 
+    /// ACTS-2: the outcome hook runs the staging of the actor it is told, also when the facts have no
+    /// Myself entity and the core outcome is empty, and leaves the staging of anybody else alone.
+    #[test]
+    fn a_staged_act_runs_for_the_actor_of_the_hook() {
+        let fam = SocialFamily::play_art_faith().unwrap();
+        let c = fam.stage(Staged::Paf { f: PafFrame::new("dance", p(1)), x: PafFacts::default(), roll: RollCtx::new(PAF, "dance", p(1), None, 1000, 7) }).unwrap();
+        let plan = Plan { frame: ActFrame { cls: c.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
+        let bare = we_acts::human_facts();
+        assert_eq!(bare.myself(), None);
+        let traces_by = |actor: ActorId| -> Vec<ActorId> {
+            let mut out = Vec::new();
+            fam.outcome_extra(&plan, Degree::Success, &bare, actor, 7, &mut out);
+            out.into_iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(by) } else { None }).collect()
+        };
+        // Person 2 dances by the class table: the staged dance is not his.
+        assert_eq!(traces_by(p(2)), vec![p(2)]);
+        assert!(fam.take_outcome(p(2), &c).is_none());
+        assert!(fam.staged(p(1), &c).is_some());
+        assert_eq!(traces_by(p(1)), vec![p(1)]);
+        assert!(fam.staged(p(1), &c).is_none());
+        assert!(fam.take_outcome(p(1), &c).unwrap().outcome.is_some());
+    }
+
+    /// ACTS-2: the bought thing comes to the actor of the hook, also when the facts have no Myself entity.
+    #[test]
+    fn a_bought_thing_comes_to_the_actor_of_the_hook() {
+        let things = SocialFamily::things().unwrap();
+        let (plan, mut facts) = act_on_item(&things, "buy", Some(p(2)), &[(Role::Recipient, Ent::Actor(p(2)))]);
+        facts.entities.remove(&Ent::Actor(p(1)));
+        assert_eq!(facts.myself(), None);
+        let mut out = Vec::new();
+        things.outcome_extra(&plan, Degree::Success, &facts, p(1), 1, &mut out);
+        let thing = Ent::Item(ItemId(5));
+        assert_eq!(out, vec![ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(p(1)) }, ActEffect::OwnerChange { entity: thing, to: Ent::Actor(p(1)) }]);
+    }
+
     #[test]
     fn generic_traces_keep_the_life_and_sense_of_their_family() {
         // The class-table path lays what the typed engine would, not a flat day.
         let laid = |fam: &SocialFamily, cls: &str| -> Vec<(String, Channel, Option<Span>)> {
             let plan = Plan { frame: ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
-            let mut out = vec![ActEffect::Wait { who: p(1), seconds: 1.0 }];
-            fam.outcome_extra(&plan, Degree::Success, &Facts::human(), &mut out);
+            let mut out = Vec::new();
+            fam.outcome_extra(&plan, Degree::Success, &we_acts::human_facts(), p(1), 1, &mut out);
             out.into_iter().filter_map(|e| if let ActEffect::Trace { key, channel, life, .. } = e { Some((key.as_str().to_string(), channel, life)) } else { None }).collect()
         };
         let half_day = Some(Span::minutes(720));

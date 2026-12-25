@@ -316,7 +316,7 @@ pub fn bound_roles(t: &Typed, store: Option<&land::LandStore>) -> BTreeMap<Role,
 mod handoff_tests {
     use super::*;
     use crate::family::MaterialFamily;
-    use we_acts::{ActFamily, Facts, Plan};
+    use we_acts::{ActFamily, Plan};
     use we_contracts::acts::ActFrame;
     use we_contracts::keys::ClassId;
     use we_contracts::scales::FrameSource;
@@ -408,12 +408,13 @@ mod handoff_tests {
     fn a_staged_chain_reaches_the_residue() {
         let fam = MaterialFamily::trades().unwrap();
         let cls = ClassId::new("tr.shave_client").unwrap();
-        fam.stage(&cls, trade("tr.shave_client"), 4).unwrap();
+        fam.stage(&cls, trade("tr.shave_client")).unwrap();
         let plan = Plan { frame: ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free }, steps: vec![] };
         let mut out = Vec::new();
-        fam.outcome_extra(&plan, Degree::Success, &Facts::human(), &mut out);
+        fam.outcome_extra(&plan, Degree::Success, &we_acts::human_facts(), me(), 4, &mut out);
         let res = fam.drain_residue();
         assert_eq!(res.len(), 1);
+        assert_eq!((res[0].seq, res[0].actor), (4, me()));
         assert_eq!(left(&res[0].effects), vec![(REF_STEP, "body_care:shave_other", "tr.shave_client"), (REF_STEP, "tr.take_payment", "tr.shave_client")]);
     }
 }

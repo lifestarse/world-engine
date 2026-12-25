@@ -6,9 +6,10 @@
 //! their mass and food state, numeric patches, social qualifications, deferred processes). The
 //! world routes it through `we_acts_material::route::ResidueRouter` into a sink and applies
 //! every row to the store that owns it: contract effects through `we_sim::apply_effects`,
-//! item masses and removals on the item registry, food states in `ActsExt.food`. A row whose
-//! owner has no store in the world yet (food poisoning, creature records, element ports,
-//! symbolic body states) is not dropped silently: it is recorded as the gap
+//! item masses and removals on the item registry, food states in `ActsExt.food`, the craft mark
+//! `sharp` in the open state of the thing (`SHARPENED`). A row whose owner has no store in the
+//! world yet (food poisoning, creature records, element ports, symbolic body states, the other
+//! craft marks) is not dropped silently: it is recorded as the gap
 //! `world.acts.residue`. So is the work a family engine left undone (a chained trades step, a delegated
 //! act); that gap names the class and what is missing. A row on a thing that is no longer there
 //! (others may have used it up since the act was staged) is the gap `world.acts.late`, and so is all that act would have got out of
@@ -26,6 +27,7 @@
 //! the knowledge store, a promise to the obligation store. Those of a long act come when it ends,
 //! through `Engine::settle_long_act` and `route_late`.
 use super::social::fx_mood;
+use super::typed::SHARPENED;
 use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,13 +42,16 @@ use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, ThingSpec};
-use we_contracts::keys::{ClassId, FactId, SpecKey};
+use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
 use we_contracts::scales::{ItemKind, ItemSize, ItemState, MemorySource, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
 use we_mind::EffectSource;
+
+/// The mark `craft.sharpen` leaves on a blade (s12 3.3.2), as the craft engine names it.
+const MARK_SHARP: &str = "mark:sharp";
 
 /// \[NEW\] World-side state of the act families that the contract records cannot carry
 /// (requests/we-acts-material.md 5: `Item` and `EntityFacts` have no food fields). Part of
@@ -392,7 +397,10 @@ impl<S: EventStore> Engine<S> {
     /// A row with nothing left to act on, as the gap `world.acts.late`.
     fn late(&mut self, row: &Row) {
         let on = match &row.effect {
-            MatEffect::Consumed { thing, .. } | MatEffect::FoodSet { thing, .. } | MatEffect::Num { entity: thing, .. } => format!(":{}", ent_key(thing)),
+            MatEffect::Consumed { thing, .. }
+            | MatEffect::FoodSet { thing, .. }
+            | MatEffect::Num { entity: thing, .. }
+            | MatEffect::State { entity: thing, .. } => format!(":{}", ent_key(thing)),
             MatEffect::Made(m) => format!(":{}", m.spec),
             _ => String::new(),
         };
@@ -402,6 +410,23 @@ impl<S: EventStore> Engine<S> {
     fn remove_item(&mut self, id: ItemId) {
         self.st.remove_item(id);
         self.acts_ext.food.remove(&id);
+    }
+
+    /// The mark `sharp` of a whetted thing, as the open state the craft engine reads back
+    /// (`SHARPENED`). The contract of the act came before its residue and left the state of its last
+    /// step there (`exert_force`: "moved"); a thing has one open state, and the whetting is what the
+    /// act was for.
+    fn whet(&mut self, row: &Row, id: ItemId, at: Instant) {
+        if self.st.items.get(id).is_none() {
+            self.late(row);
+            return;
+        }
+        match StateKey::new(SHARPENED) {
+            Ok(to) => {
+                self.apply_one(Effect::EntityState { entity: TargetRef::Item(id), from: None, to }, at);
+            }
+            Err(e) => self.gap("world.acts.residue", format!("{MARK_SHARP}: {e}")),
+        }
     }
 
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
@@ -555,6 +580,10 @@ impl<S: EventStore> Engine<S> {
                         }
                     }
                     (_, k) => self.gap("world.acts.residue", format!("{}:{k}", unrouted(&row.effect))),
+                },
+                MatEffect::State { entity, key, .. } if key == MARK_SHARP => match item_of(entity) {
+                    Some(id) => self.whet(row, id, at),
+                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
                 MatEffect::Qual(q) => {
                     let victim = q.victim.as_ref().and_then(person_of);
@@ -741,7 +770,6 @@ mod tests {
     use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::items::ItemAt;
-    use we_contracts::keys::StateKey;
     use we_contracts::scales::{PersonSlot, Role};
     use we_core::id::WorldSeed;
     use we_core::record::MemStore;
@@ -969,6 +997,117 @@ mod tests {
         assert_eq!(e.food_of(it).map(|s| s.spoil), Some(0.5));
     }
 
+    /// A tool in the hand of `who`.
+    fn tool(e: &mut Engine<MemStore>, who: PersonId, spec: &str, kg: f64) -> ItemId {
+        let me = ActorId::Person(who);
+        let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new(spec).unwrap(), kg, ItemSize::Small, at, Some(me))
+    }
+
+    fn state_change(id: ItemId, key: &str) -> Effect {
+        Effect::EntityState { entity: TargetRef::Item(id), from: None, to: StateKey::new(key).unwrap() }
+    }
+
+    fn open_state(e: &Engine<MemStore>, id: ItemId) -> Option<&str> {
+        e.st.entity_states.get(&TargetRef::Item(id)).map(|k| k.as_str())
+    }
+
+    /// REQ-ACTS-MAT-5: a knife whetted with `craft.sharpen` has the edge of a sharp one in the craft
+    /// engine (s12 3.3.2: caps x1.15), whether it was plain or whetted before. The core plan of the act
+    /// ends with the state "moved", which must not be what is left of it.
+    #[test]
+    fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
+        use crate::control::{ControlMode, HKey};
+        use we_acts_material::Typed;
+        use we_contracts::acts::{ActFrame, RoleFill};
+        use we_contracts::control::{EntityRef, Frame, Handle};
+        use we_core::scale::SkillId;
+        for (seed, whetted) in [(105, false), (106, true)] {
+            let (mut e, who) = bare(seed);
+            let me = ActorId::Person(who);
+            let c = e.attach(who, ControlMode::External).unwrap();
+            let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
+            for id in carried {
+                e.st.remove_item(id).unwrap();
+            }
+            // A practised hand; the roll may still fail.
+            e.st.people.get_mut(who).unwrap().mind.learned.insert(SkillId::CRAFT, 90);
+            let stone = tool(&mut e, who, "whetstone", 0.3);
+            // The core step `wet` needs water: at hand, in the bag.
+            let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("water").unwrap(), 1.0, ItemSize::Small, bag, Some(me));
+            let edge = |e: &mut Engine<MemStore>, knife: ItemId| {
+                let af = ActFrame {
+                    cls: ClassId::new("craft.sharpen").unwrap(),
+                    lemma: None,
+                    roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, RoleFill::Entity(TargetRef::Item(id)))).collect(),
+                    unbound: Vec::new(),
+                    source: we_contracts::scales::FrameSource::Free,
+                };
+                let acts = std::sync::Arc::clone(&e.acts);
+                let facts = e.act_facts(who, &acts.catalog);
+                let Typed::Craft { facts, .. } = e.craft_typed(who, "sharpen", &af, &facts).unwrap() else { panic!("not a craft act") };
+                facts.thing(&TargetRef::Item(knife)).unwrap().cap("edge").unwrap()
+            };
+            let mut tries = 0;
+            let knife = loop {
+                // A new knife for each try: a botched one breaks it.
+                let knife = tool(&mut e, who, "knife", 0.15);
+                if whetted {
+                    let now = e.st.now;
+                    assert!(e.apply_one(state_change(knife, SHARPENED), now), "{:?}", e.st.gaps);
+                }
+                let before = if whetted { 1.15 } else { 1.0 };
+                let cap = edge(&mut e, knife);
+                assert!((cap - before).abs() < 1e-9, "whetted {whetted}: cap {cap} before the act");
+                let s = e.sessions.get_mut(&c).unwrap();
+                let frame = Frame {
+                    class: ClassId::new("craft.sharpen").unwrap(),
+                    roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, EntityRef::Thing(Handle(s.handle(HKey::Item(id)))))).collect(),
+                    amount: None,
+                };
+                let r = e.dispatch_free_in(c, who, &frame, None);
+                let log = e.st.acts.log.last().unwrap();
+                assert!(log.ok && log.refusal.is_none(), "{log:?}");
+                if r.done {
+                    break knife;
+                }
+                e.st.remove_item(knife).unwrap();
+                tries += 1;
+                assert!(tries < 20, "no whetting succeeded: {:?}", e.st.acts.log.last());
+            };
+            let failed: Vec<&str> = e.st.gaps.seen().map(|(k, _)| k.as_str()).filter(|k| ["world.acts.typed", "world.dispatch.effects", "world.acts.residue.apply"].contains(k)).collect();
+            assert!(failed.is_empty(), "staged and applied: {:?}", e.st.gaps);
+            assert_eq!(open_state(&e, knife), Some(SHARPENED), "whetted {whetted}");
+            let cap = edge(&mut e, knife);
+            assert!((cap - 1.15).abs() < 1e-9, "whetted {whetted}: cap {cap} after the act");
+        }
+    }
+
+    /// The mark of a long whetting lands at its end on the state its contract left. A knife that is
+    /// gone by then is reported, and a mark the world has no store for changes nothing and is a gap.
+    #[test]
+    fn the_mark_of_a_long_whetting_lands_at_its_end() {
+        let (mut e, who) = bare(107);
+        let (knife, lost) = (tool(&mut e, who, "knife", 0.15), tool(&mut e, who, "knife", 0.15));
+        let mark = |id: ItemId, key: &str| MatEffect::State { entity: TargetRef::Item(id), key: key.into(), value: "plain".into() };
+        for id in [knife, lost] {
+            apply(&mut e, who, "craft.sharpen", held(vec![mark(id, MARK_SHARP)]));
+        }
+        let now = e.st.now;
+        assert!(e.apply_one(state_change(knife, "moved"), now), "{:?}", e.st.gaps);
+        e.remove_item(lost);
+        e.residue_due();
+        assert_eq!(open_state(&e, knife), Some(SHARPENED));
+        assert_eq!(open_state(&e, lost), None);
+        assert_eq!(late(&e), BTreeSet::from([format!("craft.sharpen:state:{}", ent_key(&TargetRef::Item(lost)))]));
+        assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+
+        apply(&mut e, who, "craft.polish", vec![mark(knife, "mark:polished")]);
+        assert_eq!(open_state(&e, knife), Some(SHARPENED));
+        assert!(matches!(gaps(&e).as_slice(), [g] if g.ends_with(":state")), "{:?}", e.st.gaps);
+    }
+
     /// Raw meat in the hand of `who`.
     fn meat(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
         let me = ActorId::Person(who);
@@ -1095,7 +1234,7 @@ mod tests {
     /// A staged act its family engine cannot resolve is a gap with the reason, once.
     #[test]
     fn an_unresolved_staged_act_is_a_gap() {
-        use we_acts::{ActFamily, Facts, Plan};
+        use we_acts::{ActFamily, Plan};
         use we_acts_material::body_care::{BcFacts, BcFrame};
         use we_acts_material::{MaterialFamily, Typed};
         let (mut e, who) = bare(102);
@@ -1104,7 +1243,7 @@ mod tests {
         let class = ClassId::new("body_care.wash_hands").unwrap();
         let mut facts = BcFacts::new(me);
         facts.tempo = 0.0;
-        fam.stage(&class, Typed::BodyCare { frame: BcFrame::new("wash_hands"), facts }, 1).unwrap();
+        fam.stage(&class, Typed::BodyCare { frame: BcFrame::new("wash_hands"), facts }).unwrap();
         let frame = we_contracts::acts::ActFrame {
             cls: class,
             lemma: None,
@@ -1112,7 +1251,7 @@ mod tests {
             unbound: Vec::new(),
             source: we_contracts::scales::FrameSource::Free,
         };
-        fam.outcome_extra(&Plan { frame, steps: Vec::new() }, we_core::scale::Degree::Success, &Facts::human(), &mut Vec::new());
+        fam.outcome_extra(&Plan { frame, steps: Vec::new() }, we_core::scale::Degree::Success, &we_acts::human_facts(), me, 1, &mut Vec::new());
         e.report_unresolved(&fam);
         let seen = |e: &Engine<MemStore>| -> Vec<String> {
             e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.unresolved").map(|(_, s)| s.unwrap_or("").to_string()).collect()
@@ -1207,7 +1346,7 @@ mod tests {
         let seen = |e: &mut Engine<MemStore>| {
             let acts = std::sync::Arc::clone(&e.acts);
             let facts = e.act_facts(who, &acts.catalog);
-            facts.act.entities.get(&TargetRef::Item(bread)).and_then(|x| x.state.as_ref()).map(|k| k.as_str().to_string())
+            facts.entities.get(&TargetRef::Item(bread)).and_then(|x| x.state.as_ref()).map(|k| k.as_str().to_string())
         };
         let now = e.st.now;
         let cut_it = Effect::EntityState { entity: id.clone(), from: None, to: cut.clone() };

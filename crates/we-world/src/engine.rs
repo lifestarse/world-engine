@@ -56,11 +56,14 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// fighters whose world body owns their breath in water, and the fight's morale save is keyed by its own
 /// `("fear", moment, actor)` stream. An older save would parse, but lose that state and replay its fights
 /// with other dice.
+/// 9: the deferred effects of a going act name the doer of a wound next to the wounded body
+/// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
+/// (`ActFrame.unbound`). The embedded save format is 5 for the same reason.
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 8;
+pub const SNAPSHOT_FORMAT: u32 = 9;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

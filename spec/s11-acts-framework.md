@@ -221,9 +221,10 @@ pub enum RoleValue { Entity(EntityId), Manner(Manner), Amount(f64), Topic(TopicR
 pub struct Frame {
     pub class: ClassId,
     pub roles: BTreeMap<Role, RoleValue>,  // sorted => deterministic
-    pub unbound: Vec<Sym>,                 // names the controller mentioned that resolve to nothing perceived
+    pub unbound: Vec<Unbound>,             // names the controller mentioned that resolve to nothing perceived
     pub source: FrameSource,               // Api | Npc | Offer   (Python: parse|translate|offer)
 }
+pub struct Unbound { pub role: Option<Role>, pub name: Sym }   // [NEW] role None = the name speaks for every role (PY-BUG-10)
 pub struct Step { pub prim: Prim, pub roles: BTreeMap<Role, RoleValue>, pub work: f64 }
 pub struct Plan { pub frame: Frame, pub steps: Vec<Step> }   // Python's "delegate" step replaced, see §8
 
@@ -249,7 +250,7 @@ pub enum EffectDelta {
     State { to: StateKey, from: StateKey },          // from = "" if no prior state
     Made { kind: ThingKindKey, from: Vec<EntityId> },// consumed/used inputs (material+patient, or the transformed patient)
     Trace { kind: TraceKind, by: AgentId },
-    Wound { kind: WoundKind, site: WoundSite /* Hand|Body */, severity: Severity /* Minor|Moderate */ },
+    Wound { kind: WoundKind, site: WoundSite /* Hand|Body */, severity: Severity /* Minor|Moderate */, by: AgentId /* whose act did it */ },
 }
 
 pub struct ActResult {
@@ -264,6 +265,9 @@ pub struct ActResult {
 ### 2.5 Facts snapshot (input to the pure core)
 
 Built by the world for one actor at one instant (Python `sim.contracts.acts` docstring + `link_acts.facts_of`).
+Rust: the records are the contract's (s01 3.18): `ActorFacts` is `we_contracts::acts::ActFacts` (`we_acts::Facts` is a plain
+alias of it), `SpeciesAbilities` is `SpeciesCaps`, `BodyFacts` is `BodyCaps` and `labels` is `words`. Food state, craft
+material and the like are not in `EntityFacts`: the world stages them for the family engine as typed facts.
 
 ```rust
 pub struct ActorFacts {
@@ -292,13 +296,16 @@ pub struct BodyFacts {
     pub asleep: bool,               // default false
     pub posture: Posture,           // Standing|Sitting|Lying|InWater (Python: "стоя"|"сидя"|"лёжа"|"в воде")
     pub tired: u8,                  // 0..=4 exhaustion level
-    pub free_hands: u8,             // default = species.hands (Python default 2 if unknown); world: hands - held items
+    pub free_hands: u8,             // default = species.hands (Python default 2 if unknown); world: count of the Free hand slots (§8.4)
     pub lift_kg: Option<f64>,       // max liftable mass; None = unchecked
     pub tempo: f64,                 // > 0, 1 = reference adult (ratio reference_time / this_body_time); bad -> 1
     pub manual: f64,                // > 0 finite, manual-work time multiplier (bigger = slower); bad -> 1
     pub cold_hands: bool,
     pub pain: f32,                  // 0..1
     pub hurt_hands: bool,
+    pub mouth_free: bool,           // [NEW] default true; the mouth can grasp (§8.4)
+    pub slots: Option<Vec<GraspSlot>>, // [NEW] grasp slots (§8.4); None = derived from free_hands and mouth_free
+    pub speed_m_s: Option<f64>,     // [NEW] walking speed now (§8.10); None = unknown: the flat walking MET
 }
 pub struct EntityFacts {
     pub kind: EntityKind,
@@ -310,6 +317,7 @@ pub struct EntityFacts {
     pub mine: bool,                 // owned by actor
     pub state: Option<StateKey>,    // "whole"/None = pristine
     pub labels: Vec<Sym>,           // [NEW] stable names for API/offer display (Python: Russian words/forms)
+    pub item_kind: Option<ItemKind>, // [NEW] kind of an item (offer keys "kind:<k>"); None = not an item
 }
 pub struct PlaceFacts {
     pub id: Option<PlaceId>,
@@ -499,7 +507,13 @@ Algorithm `plan(frame) -> Result<Plan, UnknownClass>`:
 
 ### 3.3 Judge (Plan x Facts -> Ruling)
 
-`judge(plan, facts)`: `facts.unbound = !plan.frame.unbound.is_empty()`. Steps judged **in order; first refusal wins**.
+`judge(plan, facts)`: `unbound_for(role)` = some name in `plan.frame.unbound` has this role or no role ([NEW]: a name left
+unresolved for one role counts only for that role, one without a role for all; Python has one flag for the whole frame,
+PY-BUG-10). Unresolved names carry FRAME roles. For a step whose template binds `mine=theirs` (3.2), the step role `mine`
+is first translated back to its frame role `theirs`: in fill = pour(patient=material,destination=patient) a missing pour
+patient is `ThingNotSeen` when the name left unresolved was for Material, and `ThingNone` when it was for Patient. A role
+the template does not rename, and class-level needs, use the role itself.
+Steps judged **in order; first refusal wins**.
 For each ok step, merge its `bind`; track the hardest skilled step: start with (skill none, diff Routine); a step with a
 skill replaces it when `index(step.diff) >= index(current)` (ties -> later step wins). Final: ok, skill, difficulty
 (Average if no skill), merged bind, quals = social::quals(plan, facts).
@@ -509,20 +523,23 @@ skill replaces it when `index(step.diff) >= index(current)` (ties -> later step 
 2. **Body gate**: if prim != Sleep and (!conscious or asleep) -> `BodyDown`.
    If tired >= 4 and prim.group in {Body, Matter} -> `BodyTired`.
 3. For each need, in table order (`role` = first arg; entity = step.roles[role] or bind[role]):
-   - `Hands(n)`: if free_hands (default species.hands, default 2) < n -> `BodyNoHands`; else if hurt_hands -> `BodyHurt` (attempt=true).
+   - `Hands(n)`: if the usable hand slots (§8.4; Python: free_hands, default species.hands, default 2) < n -> `BodyNoHands`;
+     else if hurt_hands -> `BodyHurt` (attempt=true).
    - `Speech` and !species.speech -> `SpeciesCannot`.
    - `Light` and !place.lux_ok -> `PlaceDark`.
    - `Reach|Held|Lift|Prop` (only if role in prim.roles):
      - no entity named: if kind==Prop and role in {Instrument, Material, Destination} -> skip (optional role; property
-       required only when named). Else -> `ThingNotSeen` if prim != Wait and facts.unbound, else `ThingNone`; role=role.
+       required only when named). Else -> `ThingNotSeen` if prim != Wait and unbound_for(frame role of role),
+       else `ThingNone`; role=role.
      - id named but not in facts.entities -> `ThingNotSeen` (role).
      - Reach: !(reach || held) -> `ThingNoReach`.
      - Held: !held && !(reach && props contains "grabbable") -> `ThingNotHeld` if !reach else `ThingUnfit`.
      - Lift: if lift_kg and mass_kg both known and mass > lift_kg -> `BodyWeak` (attempt=true).
      - Prop(set): props ∩ set empty -> `ThingUnfit`.
-   - `Tool(role, set)`: if entity named and known: props ∩ set empty -> `ThingNoTool`. Otherwise (unnamed **or named but
-     unknown**, see PY-BUG-4): found = find_tool(facts, set, exclude = all values of step.roles); none -> `ThingNoTool`;
-     else bind[role] = found.
+   - `Tool(role, set)`: if entity named and known: props ∩ set empty -> `ThingNoTool`. [NEW] Named but unknown, or unnamed
+     and unbound_for(frame role of role) -> `ThingNotSeen` (Python takes another tool, PY-BUG-4).
+     Otherwise: found = find_tool(facts, set, exclude = all values of step.roles); none -> `ThingNoTool`; else
+     bind[role] = found.
    - `PlaceHas(set)`: if !place_has(facts, set) -> reason by FIRST alternative: water->`PlaceNoWater`, fire->`PlaceNoFire`,
      ground->`PlaceNoGround`, else `PlaceMedium`.
    - `Awake`, `Grip`, `Fine` are not checked here (covered by gates 1–2).
@@ -637,6 +654,9 @@ Props of a thing = union of props_of(key) over keys: `kind:<item kind or misc>`,
 (if multiword), `state:<state>` (if state not "whole"), plus extras. Place props = union over `place:<kind>`,
 `medium:<medium>`, `tag:<t>` for tags, `env:<flag>` for env flags. Multiple table rows with the same key union their
 props; offers concatenate preserving first-seen order.
+[NEW] A broken thing is no working tool (DECISIONS 40): in the state `broken` its kind and words no longer give any prop
+that a `tool:` need of the loaded catalogue asks for (core: sharp, container, writing, sharpener), so a broken knife does
+not cut. Its other props, those of the state row and the extras stay.
 
 Core prop table: `data/core/props_core.tsv` (+ family `props.tsv`). Language-neutral rows to embed:
 ```
@@ -710,7 +730,10 @@ if d == -1: effects = []                          // time spent, world unchanged
 else (d <= -2): look only at the LAST step:
     if d <= -3 and last.prim.risk is Some:
         [Wound{kind: WOUND[risk], site: Hand if last.group in {Matter, Thing} else Body,
-               severity: Minor if d == -3 else Moderate}]   who=actor, key="acts:<n>"
+               severity: Minor if d == -3 else Moderate}]   who=actor, by=actor, key="acts:<n>"
+        // [NEW] DECISIONS 39: risk cut or burn, last.prim.group == Matter and P (the patient) is a Person or Beast other
+        // than the actor and facts.entities[P] is in reach or held: who=P, by=actor, site: Body. The tool or the heat
+        // slips into the body worked on.
     elif last has patient P, facts.entities[P].kind in {Thing, Substance}, and last.prim has any state: effect:
         [State{who=P, to: "spoiled"}]
     else []
@@ -731,7 +754,8 @@ step_effects(step, k):
 
 feel = FEEL_OF[d]: 3,2 -> Done; 1 -> DoneSlow; -1 -> Partial; -2 -> Spoiled; -3,-4 -> Hurt
 if d == -2 and no State effect: feel = Partial
-if d <= -3 and no Wound effect: feel = Spoiled if effects non-empty else Partial
+if d <= -3 and no Wound effect with who=actor: feel = Spoiled if effects non-empty else Partial
+        // [NEW] DECISIONS 39: a wound of the patient is Spoiled, not Hurt
 done = d >= 1
 ```
 Reference (cut of a cuttable thing b, place pl, n=7): d∈{None,3}: [State b cut from "", Trace pl shavings], Done;
@@ -986,7 +1010,8 @@ fail to import in this environment (`networkx` missing via sim.society) — envi
   {sharp, grabbable, hard} -> ThingUnfit. The intended rule is `remove_substance + sharp -> sharpened`. Rust: sharpen =
   remove_substance(patient, instrument) with Tool(instrument, sharpener).
 - **PY-BUG-4: named-but-unseen instrument is silently replaced.** `tool` need: if the named id is not in entities the
-  judge auto-finds another tool (frame instrument "ghost" -> knife bound). Rust: named-but-unknown -> ThingNotSeen.
+  judge auto-finds another tool (frame instrument "ghost" -> knife bound). Rust: named-but-unknown -> ThingNotSeen,
+  and so is a name left unresolved for the role.
 - **PY-BUG-5: mouth grasp always refused.** species gate allows grasp/carry with mouth for handless animals, but the
   `hands:1` need then checks free_hands (0) -> BodyNoHands. Rust: Hands(n) is satisfied by mouth (1 slot) when the
   species gate admitted the prim via MOUTH_OK. Also delegate plans skip the species gate despite the docstring.
@@ -1020,7 +1045,7 @@ pub enum Effect {
     StateChange { entity: EntityId, from: StateKey, to: StateKey },
     Made { new: ThingSpec /* archetype + inputs consumed */, by: AgentId, at: Option<PlaceId> },
     Trace { place: PlaceId, kind: TraceKind, by: AgentId },
-    Wound { agent: AgentId, kind: WoundKind, site: BodySite, severity: u8 },
+    Wound { agent: AgentId /* the wounded body */, by: AgentId /* whose act did it, §3.9 */, kind: WoundKind, site: BodySite, severity: u8 },
     Hold { agent: AgentId, entity: EntityId }, Drop { agent: AgentId, entity: EntityId, at: Option<EntityId> },  // [NEW wiring]
     MoveEntity { entity: EntityId, to: Location }, MoveSelf { agent: AgentId, to: Location }, SetPosture{..},
     NeedDelta { agent: AgentId, need: NeedKey, amount: f32 }, Signal { from: AgentId, kind: SignalKind, to: Option<AgentId> },
@@ -1039,7 +1064,7 @@ pub trait ActFamily: Send + Sync {
     fn props(&self) -> &[PropRow]; fn rules(&self) -> &[RuleRow];
     fn judge_extra(&self, plan: &Plan, facts: &ActorFacts) -> Option<Ruling> { None }   // extra checks after core judge
     fn cost_extra(&self, plan: &Plan, facts: &ActorFacts, base_s: f64) -> f64 { base_s }
-    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &ActorFacts, out: &mut Vec<Effect>) {}
+    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &ActorFacts, actor: ActorId, n: u64, out: &mut Vec<Effect>) {}  // n = act number
     fn difficulty_shift(&self, plan: &Plan, facts: &ActorFacts) -> i8 { 0 }
 }
 ```
@@ -1051,9 +1076,21 @@ Remove the Russian parser from the engine. The engine API takes `Frame`s. [NEW] 
 engine) may map text to frames for a human player; it must not influence outcomes. Entity labels are stable symbols.
 
 ### 8.4 Hands as slots
-[NEW] `BodyFacts.grasp_slots: SmallVec<[Slot; 3]>` (left hand, right hand, mouth) instead of `free_hands` integer;
-Hands(n) consumes n slots of kind Hand, MOUTH_OK prims may use the Mouth slot. Fixes PY-BUG-5 and supports
-two-handed carry vs. holding a torch.
+[NEW] `BodyFacts.slots`: at most one slot each for the left hand, the right hand and the mouth. `free_hands` stays as the
+count of the free hand slots; when `slots` is None they are derived from it and `mouth_free`.
+```rust
+pub struct GraspSlot { pub kind: SlotKind, pub state: SlotUse }
+pub enum SlotKind { LeftHand, RightHand, Mouth }
+pub enum SlotUse { Free, Holds(EntityId), Busy /* held thing not in the facts */, Lost /* the limb does not work */ }
+```
+- A slot is usable when it is Free or Holds a thing the step itself acts on. Hands(n) needs n usable hand slots; for a
+  species without hands a MOUTH_OK prim with Hands(1) uses the Mouth slot. Fixes PY-BUG-5 and supports two-handed carry
+  vs. holding a torch.
+- The world fills the hands in item id order, the right hand first. A thing takes as many hands as its grips (s09 3.18), at
+  least one, so a two-handed thing is in both hand slots.
+- A hand whose arm cannot work (a tourniquet on it, or the limb lost, s06 3.12 and 3.13) is Lost and holds nothing.
+- A mishap to the actor's own hand (§3.9) wounds the working arm: that of a hand that holds something, else of a hand that
+  is not Lost (right first in each case), else the right arm.
 
 ### 8.5 Tool quality & improvisation [NEW]
 Implement the docstring's promise: an auto-found tool whose prop match is secondary (e.g. a stone used as a hammer:

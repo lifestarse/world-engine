@@ -21,7 +21,8 @@ pub enum ActEvent {
     EntityStateChanged { entity: EntityId, from: Option<StateKey>, to: StateKey, by: ActorId },
     ThingMade { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
     TraceLeft { place: PlaceId, kind: TraceKind, key: TraceKey, by: ActorId, life: Option<Span> },
-    WoundInflicted { actor: ActorId, kind: ActWound, site: WoundSite, severity: Severity },
+    /// 'actor' acted, 'victim' is the wounded body (the actor itself for a mishap to oneself).
+    WoundInflicted { actor: ActorId, victim: ActorId, kind: ActWound, site: WoundSite, severity: Severity },
     OffenceCommitted { kind: OffenceKind, actor: ActorId, victim: ActorId, witnesses: Vec<ActorId> },
     Noticed { observer: ActorId, actor: ActorId, channel: Channel, level: PerceptLevel, bearing: BearingKey },
     ProcessStarted { pid: ProcessId, actor: ActorId, family: FamilyId },

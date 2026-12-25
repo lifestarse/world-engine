@@ -35,8 +35,10 @@ use we_mind::{Econ, MindState, ObligationStore, TieBook};
 /// person the home place it lost (`Displaced.home`), so a format-2 state with a hazard site cannot be read
 /// (DECISIONS 29). 4: `PlanExt` lost the counters `ate_kcal` and `drank_ml`, which an older save would drop in
 /// silence, and the checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued from
-/// an older save would get other dice than the build that wrote it.
-pub const SAVE_FORMAT: u32 = 4;
+/// an older save would get other dice than the build that wrote it. 5: the deferred effects of a going act in
+/// `WorldState::acts` name the doer of a wound (`ActEffect::Wound.by`) and its frame keeps the unresolved names per
+/// role (`ActFrame.unbound`), so a format-4 state with such an act cannot be read.
+pub const SAVE_FORMAT: u32 = 5;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -708,7 +710,7 @@ mod save_format_tests {
     use we_contracts::keys::TraceKey;
     use we_contracts::scales::Channel;
 
-    /// A save of format 1 or 3 (`PlanExt` with the intake counters, act dice under the old key) still
+    /// A save of format 1, 3 (`PlanExt` with the intake counters, act dice under the old key) or 4 still
     /// decodes, so only its number can refuse it.
     #[test]
     fn an_older_save_is_refused_by_its_format() {
@@ -717,7 +719,7 @@ mod save_format_tests {
         let back = WorldState::restore(&bytes).expect("this build's own format");
         assert_eq!(back.snapshot().expect("snapshot"), bytes);
         let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        for format in [1, 3] {
+        for format in [1, 3, 4] {
             old["format"] = format.into();
             let old = serde_json::to_vec(&old).expect("bytes");
             assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format {format} is not {SAVE_FORMAT}"))));

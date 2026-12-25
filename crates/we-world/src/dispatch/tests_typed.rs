@@ -63,6 +63,105 @@ fn eat_takes_one_portion_through_the_food_engine() {
     assert!(gaps(&e, "world.acts.effect").iter().all(|g| !g.contains("need:food")), "{:?}", e.st.gaps);
 }
 
+/// REQ-ACTS-MAT-5: a broken knife is no tool, neither in the typed food facts nor in the generic
+/// entity facts (DECISIONS 40: it loses the prop "sharp").
+#[test]
+fn a_broken_knife_is_no_food_tool() {
+    let mut e = bare(73, 3);
+    let who = e.info().head.unwrap();
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Hand);
+    give(&mut e, who, ItemKind::Food, "bread", 1.0, PersonSlot::Hand);
+    let acts = Arc::clone(&e.acts);
+    let af = ActFrame { cls: ClassId::new("food.eat").unwrap(), lemma: None, roles: Default::default(), unbound: Vec::new(), source: we_contracts::scales::FrameSource::Free };
+    let tool_of = |e: &mut Engine<MemStore>| {
+        let facts = e.act_facts(who, &acts.catalog);
+        let Ok(we_acts_material::typed::Typed::Food { facts: ff, .. }) = e.food_typed(who, "eat", &af, &facts, None) else { panic!("food.eat not staged: {:?}", e.st.gaps) };
+        ff.things.iter().find(|t| t.id == TargetRef::Item(knife)).map(|t| t.tool.clone()).expect("the knife is seen")
+    };
+    let props = |e: &mut Engine<MemStore>| {
+        let facts = e.act_facts(who, &acts.catalog);
+        let has = |p: &str| facts.entities[&TargetRef::Item(knife)].props.iter().any(|x| x.as_str() == p);
+        (has("sharp"), has("grabbable"))
+    };
+    assert_eq!(tool_of(&mut e), Some("knife".to_string()));
+    assert_eq!(props(&mut e), (true, true));
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Broken;
+    assert_eq!(tool_of(&mut e), None);
+    assert_eq!(props(&mut e), (false, true));
+}
+
+/// REQ-ACTS-MAT-5 on the generic path (DECISIONS 40): the core class `cut` is not staged and knows
+/// its tool only by the props of the facts. A broken knife named as its instrument is refused as no
+/// tool and the bread stays as it was; the same knife whole is a tool.
+#[test]
+fn a_broken_knife_does_not_cut_on_the_generic_path() {
+    use we_contracts::scales::{RefuseReason, Role};
+    let mut e = bare(70, 2);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    empty_hands(&mut e, who);
+    let bread = give(&mut e, who, ItemKind::Food, "bread", 0.5, PersonSlot::Hand);
+    let knife = give(&mut e, who, ItemKind::Tool, "knife", 0.15, PersonSlot::Hand);
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Broken;
+    let before = e.st.items.get(bread).unwrap().clone();
+    let cut = frame_on(&mut e, c, "cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+
+    let r = e.dispatch_free_in(c, who, &cut, None);
+    assert!(!r.done, "{r:?}");
+    let log = e.st.acts.log.last().unwrap();
+    assert_eq!((log.class.as_str(), log.family.is_core(), log.ok), ("cut", true, false), "{log:?}");
+    assert_eq!(log.refusal.as_ref().map(|x| (x.reason, x.role)), Some((RefuseReason::ThingNoTool, Some(Role::Instrument))));
+    assert_eq!(e.st.items.get(bread), Some(&before));
+    assert_eq!(e.st.entity_states.get(&TargetRef::Item(bread)), None);
+
+    // Mended, it is let through to the roll (which may still fail).
+    e.st.items.get_mut(knife).unwrap().state = ItemState::Whole;
+    let n0 = e.st.acts.log.len();
+    e.dispatch_free_in(c, who, &cut, None);
+    assert_eq!(e.st.acts.log.len(), n0 + 1);
+    let log = e.st.acts.log.last().unwrap();
+    assert!(log.ok && log.refusal.is_none(), "{log:?}");
+}
+
+/// spec-acts ACTS-2 (DECISIONS 39) down to the bodies: when the tool or the heat slips on a living
+/// patient, the wound lands on the chest of the patient, and the actor has none. The dice of the
+/// engine cannot be fixed, so the act starts from its outcome at a fumble; the facts, the lowering
+/// and the applying are the world's own.
+#[test]
+fn a_mishap_on_a_living_patient_wounds_the_patients_body() {
+    use we_contracts::scales::{FrameSource, Role, WoundKind};
+    use we_core::scale::{BodyPart, Degree};
+    for (class, kind) in [("cut", WoundKind::Cut), ("heat", WoundKind::Burn)] {
+        let mut e = bare(90, 3);
+        let a = e.info().head.unwrap();
+        let b = e.st.people.keys().find(|p| *p != a).unwrap();
+        let (me, patient) = (ActorId::Person(a), TargetRef::Actor(ActorId::Person(b)));
+        let wounds = |e: &Engine<MemStore>, p: PersonId| -> Vec<(BodyPart, WoundKind)> {
+            e.st.people.get(p).unwrap().body.as_ref().unwrap().wounds.iter().map(|w| (w.part, w.kind)).collect()
+        };
+        let (a0, b0) = (wounds(&e, a), wounds(&e, b));
+
+        let acts = Arc::clone(&e.acts);
+        let roles = BTreeMap::from([(Role::Patient, RoleFill::Entity(patient.clone()))]);
+        let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
+        let seen = &facts.entities[&patient];
+        assert_eq!((seen.kind, seen.reach), (EntityKind::Person, true), "{class}");
+        let af = ActFrame { cls: ClassId::new(class).unwrap(), lemma: None, roles, unbound: Vec::new(), source: FrameSource::Free };
+        let plan = we_acts::decompose(&acts.catalog, &af).unwrap();
+        let ctx = we_acts::OutcomeCtx { cat: &acts.catalog, actor: me, facts: &facts, ruling: None, place: facts.place.id, n: 1 };
+        let fumble = we_acts::outcome(&ctx, &plan, Some(Degree::Fumble), 1.0);
+        let contract = we_acts::lower(&fumble.effects, &facts);
+        let now = e.st.now;
+        e.apply_act_contract(&contract, false, now, "t.contract");
+
+        assert!(gaps(&e, "t.contract").is_empty(), "{class}: {:?}", e.st.gaps);
+        assert_eq!(wounds(&e, a), a0, "{class}: the actor is not hurt");
+        let mut hurt = b0;
+        hurt.push((BodyPart::Chest, kind));
+        assert_eq!(wounds(&e, b), hurt, "{class}: one new wound of the patient");
+    }
+}
+
 /// Sniffing spoiled food tells the actor how far it has gone (a perceived tag, lowered to a
 /// learned fact in the knowledge store); nothing is taken away.
 #[test]

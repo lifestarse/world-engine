@@ -1145,7 +1145,7 @@ mod knowledge_tests {
         .map(|about| ActEffect::Learn { who: ActorId::Person(who), about })
         .collect();
         let at = e.st.now;
-        e.route_typed("look", &effects, false, &we_acts::Facts::human(), at);
+        e.route_typed("look", &effects, false, &we_acts::human_facts(), at);
         let obs = e.build_observation(&mut s).unwrap();
         let (p, i) = (s.handle(HKey::Actor(person)), s.handle(HKey::Item(item)));
         let keys: Vec<&str> = obs.knowledge.facts.iter().map(|f| f.key.as_str()).collect();
@@ -1448,7 +1448,7 @@ mod trace_tests {
         e.cfg.bare_lux = Some(1_000.0);
         assert!((e.lux_at(site, Some(home)).unwrap() - 1_000.0 * DF_INNER).abs() < 1e-9);
         assert_eq!(e.act_lux(who), e.lux_at(site, Some(home)));
-        assert!(!e.act_facts(who, &acts.catalog).act.place.lux_ok, "too dark for hand work");
+        assert!(!e.act_facts(who, &acts.catalog).place.lux_ok, "too dark for hand work");
     }
 
     /// DECISIONS 25 in a world with a planet: on a moonlit night the observation, the acts and the

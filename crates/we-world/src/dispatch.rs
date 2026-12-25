@@ -18,11 +18,11 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, RoleFill};
+use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, StateKey};
 use we_contracts::scales::EntityKind;
-use we_core::id::{ActorId, PersonId, PlaceId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_core::record::EventStore;
 
@@ -224,33 +224,61 @@ impl<S: EventStore> Engine<S> {
 
     /// The read-only facts of a person for the act pipeline (w2 3.14, s11 Facts): the reference
     /// human adjusted by the body (consciousness, sleep, posture, fatigue, pain, cold and hurt
-    /// hands, free hands after what is held), the needs, the place (indoors, light, rain, wind),
-    /// the skill levels of the sheet and the things the person holds.
+    /// hands, the grasp slots, the manual-work factor and the walking speed), the needs, the
+    /// place (indoors, light, rain, wind), the skill levels of the sheet and the things the
+    /// person holds.
     ///
-    /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its mass,
-    /// owner and state, and its props as the union the catalogue gives for its kind, word and state.
-    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
+    /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
+    /// mass, owner and state, and its props as the union the catalogue gives for its kind, word
+    /// and state.
+    ///
+    /// The hand slots (s11 8.4) hold the things in the hands in id order, the right hand first; a
+    /// thing takes as many hands as its grips, at least one (as in the scene), so a two-handed
+    /// thing is in both slots. A hand whose arm does not work is lost (`hand_lost`) and holds
+    /// nothing; grips beyond the working hands get no slot. `free_hands` is the count of the free
+    /// hand slots. The walking speed is under the whole carried mass with the water soaked into
+    /// wet things (`we_space::items::load_kg`).
+    ///
+    /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
+    ///
+    /// `gone`: the things the person no longer has, though their records still name him
+    /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
+    fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
         let actor = ActorId::Person(person);
-        let mut facts = we_acts::Facts::human();
-        let mut act: ActFacts = facts.act.clone();
+        let mut act: ActFacts = we_acts::human_facts();
         let now = self.st.now;
-        let in_hands = self
-            .st
-            .items
-            .on(actor)
-            .iter()
-            .filter(|it| {
-                matches!(
-                    it.at,
-                    we_contracts::items::ItemAt::Person {
-                        slot: we_contracts::scales::PersonSlot::Hand,
-                        ..
-                    }
-                )
-            })
-            .count();
+        // The things in the hands, in id order, each once per hand it takes (its grips,
+        // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
+        let mut in_hands: Vec<ItemId> = Vec::new();
+        let mut carried_kg = 0.0;
+        for it in self.st.items.on(actor) {
+            if gone.contains(&it.id) {
+                continue;
+            }
+            carried_kg += we_space::items::load_kg(it);
+            if it.at.in_hand_of(actor) {
+                in_hands.extend(std::iter::repeat_n(it.id, usize::from(it.grips.max(1))));
+            }
+        }
+        in_hands.sort();
+        // The hands that do not work, right first.
+        let hands = [SlotKind::RightHand, SlotKind::LeftHand];
+        let mut lost = [false; 2];
         if let Some(b) = self.st.people.get(person).and_then(|p| p.body.as_ref()) {
             let ctx = self.st.step_ctx(person, now);
+            // s06 3.23: manual actions take base / fine capacity (not below the floor). The
+            // capacity already has the hand factor in it (cold and shivering hands), with
+            // arousal, alcohol, tremor, wounds and age, so no second factor is applied. The
+            // walking speed is the body's own on level ground with what it carries.
+            let p = &self.or.body;
+            act.body.manual = 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor);
+            let mover = b.mover_view(carried_kg, &ctx, p);
+            act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
+                &mover,
+                we_body::locomotion::Gait::Walk,
+                &we_body::locomotion::MoveEnv::default(),
+                p,
+            ));
             let nv = b.needs_view(&ctx, &self.or.body);
             act.body.pain = we_body::pain::pain01(b.pain);
             act.body.asleep = b.asleep();
@@ -259,6 +287,7 @@ impl<S: EventStore> Engine<S> {
             act.body.tired = nv.exhausted.min(4);
             let signs = we_body::signs::own_signs(b, &ctx, &self.or.body);
             act.body.cold_hands = signs.contains(&we_contracts::body::OwnSign::HandsNumb);
+            lost = hands.map(|h| hand_lost(&b.wounds, h));
             act.body.hurt_hands = b.wounds.iter().any(|w| {
                 w.healed < 1.0
                     && w.severity >= 2
@@ -279,7 +308,6 @@ impl<S: EventStore> Engine<S> {
                 0.0
             };
         }
-        act.body.free_hands = act.body.free_hands.saturating_sub(in_hands.min(2) as u8);
         if let Some(p) = self.st.people.get(person) {
             let here = self.st.whereabouts.place_of(actor);
             act.place.id = here;
@@ -311,13 +339,15 @@ impl<S: EventStore> Engine<S> {
         }
         let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
+            if gone.contains(&it.id) {
+                continue;
+            }
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
                 match thing_facts(cat, it, self.open_state(&TargetRef::Item(it.id)), self.st.attached.contains(&it.id), actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
-                        facts.item_kinds.insert(TargetRef::Item(it.id), it.kind);
                     }
                     Err(e) => bad.push(e),
                 }
@@ -326,8 +356,36 @@ impl<S: EventStore> Engine<S> {
         for e in bad {
             self.gap("world.dispatch.thing", e);
         }
-        facts.act = act;
-        facts
+        // s11 8.4: the hand slots name what they hold; a thing whose facts could not be built
+        // still fills its hand (busy). A lost hand holds nothing: the things are in the others.
+        let mut gripped = in_hands.into_iter().map(TargetRef::Item);
+        let mut slots = Vec::with_capacity(3);
+        act.body.free_hands = 0;
+        for (kind, lost) in hands.into_iter().zip(lost) {
+            let state = if lost {
+                SlotUse::Lost
+            } else {
+                match gripped.next() {
+                    Some(id) if act.entities.contains_key(&id) => SlotUse::Holds(id),
+                    Some(_) => SlotUse::Busy,
+                    None => {
+                        act.body.free_hands += 1;
+                        SlotUse::Free
+                    }
+                }
+            };
+            slots.push(GraspSlot::new(kind, state));
+        }
+        slots.push(GraspSlot::new(SlotKind::Mouth, SlotUse::Free));
+        act.body.slots = Some(slots);
+        act
+    }
+
+    /// The facts by the item records alone, with nothing `gone`, for the tests. An act is judged by
+    /// `own_facts`, which also knows what an open scene took from the person.
+    #[cfg(test)]
+    pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
+        self.act_facts_without(person, cat, &BTreeSet::new())
     }
 
     /// A person whose stored data make no character sheet: a gap, once per person. His act is
@@ -375,7 +433,6 @@ impl<S: EventStore> Engine<S> {
                 self.gap("world.dispatch.lux", format!("{site:?}: light unknown, taken as dark"));
             }
         }
-        let mut act: ActFacts = facts.act.clone();
         let mut roles = BTreeMap::new();
         let mut unbound = Vec::new();
         for (role, target) in &frame.roles {
@@ -398,11 +455,11 @@ impl<S: EventStore> Engine<S> {
                 Some(HKey::Item(i)) => (TargetRef::Item(i), EntityKind::Thing),
                 Some(HKey::Place(p)) => (TargetRef::Place(p), EntityKind::Place),
                 None => {
-                    unbound.push(crate::scene::kind_code(role));
+                    unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 }
             };
-            if act.entities.contains_key(&id) {
+            if facts.entities.contains_key(&id) {
                 // A held thing keeps its facts; the role only names it.
                 roles.insert(*role, RoleFill::Entity(id));
                 continue;
@@ -411,28 +468,27 @@ impl<S: EventStore> Engine<S> {
                 // A thing named by a role has the facts of its item record (s11 3.8).
                 let Some(it) = self.st.items.get(i) else {
                     self.gap("world.dispatch.item", format!("{i:?}: named by a role, not in the item registry"));
-                    unbound.push(crate::scene::kind_code(role));
+                    unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 };
                 match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
-                        act.entities.insert(id.clone(), f);
-                        facts.item_kinds.insert(id.clone(), it.kind);
+                        facts.entities.insert(id.clone(), f);
                         roles.insert(*role, RoleFill::Entity(id));
                     }
                     Err(e) => {
                         self.gap("world.dispatch.thing", e);
-                        unbound.push(crate::scene::kind_code(role));
+                        unbound.push(Unbound::role(*role, ref_name(target)));
                     }
                 }
                 continue;
             }
             let state = self.open_state(&id).cloned();
-            act.entities
+            facts
+                .entities
                 .insert(id.clone(), role_entity(cat, actor, kind, &id, state, scene));
             roles.insert(*role, RoleFill::Entity(id));
         }
-        facts.act = act;
         let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
@@ -543,8 +599,9 @@ fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instan
 }
 
 /// The act facts of a thing from its item record (s11 3.8): the spec is its word, the props are the
-/// catalogue union over its kind, word and states ("whole" adds none), the mass and the owner are
-/// the record's, and it is `mine` when `actor` owns it. `open`: the open state key acts gave it
+/// catalogue union over its kind, word and states ("whole" adds none; a broken thing has no tool
+/// props from its kind and word, DECISIONS 40), the mass and the owner are the record's, and it is
+/// `mine` when `actor` owns it. `open`: the open state key acts gave it
 /// (`WorldState.entity_states`: cut, cooked...). It is newer than the state of the record (a change
 /// of the record clears it), so it is the `state` of the facts; the record's own state still holds
 /// (a wet torch that was struck is wet), so the props of both count. How the thing is joined holds
@@ -586,6 +643,7 @@ pub(crate) fn thing_facts(
         owner: it.owner,
         state: open.cloned().or(closed),
         mine: it.owner == Some(actor),
+        item_kind: Some(it.kind),
     })
 }
 
@@ -618,27 +676,13 @@ impl<S: EventStore> Engine<S> {
             .find(|(_, holder)| *holder != it.at.holder_actor())
     }
 
-    /// The facts of a person for an act (`act_facts`) without the things that were dropped or wrested
-    /// from him in an open scene (`moved_copy`): the record still has them on him, but he can no longer
-    /// act on them as his own, and the hands that held them are free.
+    /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
+    /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
+    /// no longer act on them as his own, the hands that held them are free and he does not carry them.
     fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
-        use we_contracts::items::ItemAt;
-        use we_contracts::scales::PersonSlot;
-        let mut facts = self.act_facts(person, cat);
-        let (mut recorded, mut held) = (0usize, 0usize);
-        for it in self.st.items.on(ActorId::Person(person)) {
-            let in_hand = usize::from(matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }));
-            recorded += in_hand;
-            if self.moved_copy(it, scene).is_some() {
-                facts.act.entities.remove(&TargetRef::Item(it.id));
-                facts.item_kinds.remove(&TargetRef::Item(it.id));
-            } else {
-                held += in_hand;
-            }
-        }
-        // `act_facts` took off a hand for each recorded thing, two at most.
-        facts.act.body.free_hands += (recorded.min(2) - held.min(2)) as u8;
-        facts
+        let on_him = self.st.items.on(ActorId::Person(person));
+        let gone: BTreeSet<ItemId> = on_him.into_iter().filter(|it| self.moved_copy(it, scene).is_some()).map(|it| it.id).collect();
+        self.act_facts_without(person, cat, &gone)
     }
 
     /// Whether a thing is in reach of the actor when he is at `here`: on him; on another within arm's
@@ -712,7 +756,7 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         for (id, near) in reach {
-            if let Some(e) = facts.act.entities.get_mut(id) {
+            if let Some(e) = facts.entities.get_mut(id) {
                 e.reach = near;
             }
         }
@@ -836,15 +880,14 @@ impl<S: EventStore> Engine<S> {
         let mut facts = self.own_facts(person, cat, scene);
         for fill in roles.values() {
             let RoleFill::Entity(id) = fill else { continue };
-            if facts.act.entities.contains_key(id) {
+            if facts.entities.contains_key(id) {
                 continue;
             }
             if let TargetRef::Item(i) = id {
                 let Some(it) = self.st.items.get(*i) else { continue };
                 match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
-                        facts.act.entities.insert(id.clone(), f);
-                        facts.item_kinds.insert(id.clone(), it.kind);
+                        facts.entities.insert(id.clone(), f);
                     }
                     Err(e) => self.gap("world.dispatch.thing", e),
                 }
@@ -859,7 +902,6 @@ impl<S: EventStore> Engine<S> {
             };
             let state = self.open_state(id).cloned();
             facts
-                .act
                 .entities
                 .insert(id.clone(), role_entity(cat, actor, kind, id, state, scene));
         }
@@ -1030,7 +1072,7 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.acts.effect", format!("{verb}:need:sleep: the time of the long act is over"));
         }
         // The acts store lowers the effects of an actor without facts against the same ones.
-        let human = we_acts::Facts::human();
+        let human = we_acts::human_facts();
         self.route_typed(&verb, &rest, typed_food, facts.unwrap_or(&human), at);
     }
 
@@ -1081,6 +1123,16 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+/// Whether the hand of a grasp slot cannot work (s11 8.4 `Lost`): its arm has no function left
+/// (a tourniquet, s06 3.12) or a wound on it has cost the limb (s06 `LimbLost`). The mouth has
+/// no arm to lose.
+fn hand_lost(wounds: &[we_body::types::Wound], hand: SlotKind) -> bool {
+    hand.arm().is_some_and(|arm| {
+        we_body::injury::part_factors(wounds)[arm as usize] <= 0.0
+            || wounds.iter().any(|w| w.part == arm && w.limb_told >= 2)
+    })
+}
+
 /// The effects of an act contract that `we_sim::apply_effects` is to apply (see
 /// `Engine::apply_act_contract` for what is left out).
 fn contract_batch(
@@ -1121,6 +1173,19 @@ fn role_entity(
         owner: None,
         state,
         mine: false,
+        item_kind: None,
+    }
+}
+
+/// The name a controller used for an entity that resolved to nothing (an unbound name of the
+/// frame): the kind of reference and its handle.
+fn ref_name(target: &EntityRef) -> String {
+    match target {
+        EntityRef::Me => "me".to_string(),
+        EntityRef::Known(h) => format!("known#{}", h.0),
+        EntityRef::Stranger(h) => format!("stranger#{}", h.0),
+        EntityRef::Thing(h) => format!("thing#{}", h.0),
+        EntityRef::Place(h) => format!("place#{}", h.0),
     }
 }
 
@@ -1323,7 +1388,7 @@ mod tests {
         let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let facts = e.act_facts(who, &cat);
-        let f = &facts.act.entities[&TargetRef::Item(bread)];
+        let f = &facts.entities[&TargetRef::Item(bread)];
         let props: Vec<&str> = f.props.iter().map(|p| p.as_str()).collect();
         for p in ["grabbable", "edible", "cuttable", "cookable"] {
             assert!(props.contains(&p), "bread props {props:?}");
@@ -1331,10 +1396,173 @@ mod tests {
         assert_eq!(f.words, vec!["bread".to_string()]);
         assert_eq!(f.mass_kg, Some(0.5));
         assert!(f.held && f.mine);
+        assert_eq!(f.item_kind, Some(we_contracts::scales::ItemKind::Food));
+    }
+
+    #[test]
+    fn the_body_fills_the_grasp_slots_manual_factor_and_walking_speed() {
+        // requests/we-acts.md 1: the facts fields come from the world, not from the defaults.
+        use we_contracts::validate::Record;
+        let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let facts = e.act_facts(who, &cat);
+        assert!(facts.check().is_ok(), "{:?}", facts.check());
+        let held: Vec<TargetRef> = e
+            .st
+            .items
+            .on(ActorId::Person(who))
+            .iter()
+            .filter(|it| it.at.in_hand_of(ActorId::Person(who)))
+            .map(|it| TargetRef::Item(it.id))
+            .collect();
+        assert_eq!(held.len(), 2);
+        assert!(held.contains(&TargetRef::Item(bread)));
+        let (first, second) = (held.iter().min().unwrap().clone(), held.iter().max().unwrap().clone());
         assert_eq!(
-            facts.item_kinds.get(&TargetRef::Item(bread)),
-            Some(&we_contracts::scales::ItemKind::Food)
+            facts.body.slots,
+            Some(vec![
+                GraspSlot::new(SlotKind::RightHand, SlotUse::Holds(first.clone())),
+                GraspSlot::new(SlotKind::LeftHand, SlotUse::Holds(second)),
+                GraspSlot::new(SlotKind::Mouth, SlotUse::Free),
+            ])
         );
+        assert_eq!(facts.body.free_hands, 0);
+        // A held thing a step acts on frees its own hand; the other stays full.
+        assert_eq!(facts.hands_for(&[&first]), 1);
+        // The body's own walking speed (a healthy adult walks at about 1.2-1.6 m/s) and its
+        // manual factor (the fine capacity of a calm body: about the reference).
+        let v = facts.body.speed_m_s.expect("a body has a walking speed");
+        assert!((0.8..2.0).contains(&v), "walk {v} m/s");
+        let b = e.st.people.get(who).and_then(|p| p.body.as_ref()).unwrap();
+        let p = &e.or.body;
+        let ctx = e.st.step_ctx(who, e.st.now);
+        assert_eq!(facts.body.manual, 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor));
+        assert!(facts.body.manual.is_finite() && facts.body.manual >= 1.0, "manual {}", facts.body.manual);
+    }
+
+    #[test]
+    fn numb_hands_and_alcohol_slow_manual_work() {
+        // s06 3.23: manual time is base / (fine capacity with the hand factor); numb hands keep a
+        // tenth of their function (s06 hand_function), 2 g/L of alcohol 0.7 of the fine motor.
+        let (mut e, _c, who, _, _, _) = bread_and_knife(70);
+        let mut manual = |hand_exposure: f64, bac_g_l: f64| {
+            let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+            b.thermal.shiver = 0.0;
+            b.thermal.hand_exposure = hand_exposure;
+            b.intox.bac_g_l = bac_g_l;
+            hands_of(&mut e, who).0.body.manual
+        };
+        let calm = manual(0.0, 0.0);
+        let numb = manual(1.0, 0.0);
+        let drunk = manual(0.0, 2.0);
+        assert!(numb >= 5.0 * calm, "numb {numb}, calm {calm}");
+        assert!(drunk > 1.3 * calm, "drunk {drunk}, calm {calm}");
+    }
+
+    /// Puts everything in the hands of a person into the bag.
+    fn empty_hands(e: &mut Engine<we_core::record::MemStore>, who: PersonId) {
+        use we_contracts::items::ItemAt;
+        let me = ActorId::Person(who);
+        let held: Vec<_> = e.st.items.on(me).iter().filter(|it| it.at.in_hand_of(me)).map(|it| it.id).collect();
+        for id in held {
+            e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: me };
+        }
+    }
+
+    /// The facts of a person, checked against the contract, and the use of the right and left hand.
+    fn hands_of(e: &mut Engine<we_core::record::MemStore>, who: PersonId) -> (we_acts::Facts, SlotUse, SlotUse) {
+        use we_contracts::validate::Record;
+        let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
+        let facts = e.act_facts(who, &cat);
+        assert!(facts.check().is_ok(), "{:?}", facts.check());
+        let slots = facts.body.slots.clone().unwrap();
+        let hand = |k: SlotKind| slots.iter().find(|s| s.kind == k).unwrap().state.clone();
+        let (right, left) = (hand(SlotKind::RightHand), hand(SlotKind::LeftHand));
+        (facts, right, left)
+    }
+
+    #[test]
+    fn a_two_handed_thing_fills_both_hands() {
+        // s09 3.18: the hands in use are the sum of the grips.
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PersonSlot};
+        let (mut e, _c, who, _, _, _) = bread_and_knife(70);
+        empty_hands(&mut e, who);
+        let me = ActorId::Person(who);
+        let (free, right, left) = hands_of(&mut e, who);
+        assert_eq!((free.body.free_hands, right, left), (2, SlotUse::Free, SlotUse::Free));
+
+        let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+        let plank = put(&mut e, ItemKind::Float, "plank", 6.0, hand, Some(me));
+        e.st.items.get_mut(plank).unwrap().grips = 2;
+        let that = TargetRef::Item(plank);
+        let (facts, right, left) = hands_of(&mut e, who);
+        assert_eq!((right, left), (SlotUse::Holds(that.clone()), SlotUse::Holds(that.clone())));
+        assert_eq!(facts.body.free_hands, 0);
+        assert_eq!(facts.hands_for(&[]), 0);
+        assert_eq!(facts.hands_for(&[&that]), 2);
+
+        // A thing of no grips still takes the hand it is in; the other stays free.
+        e.st.items.get_mut(plank).unwrap().grips = 0;
+        let (facts, right, left) = hands_of(&mut e, who);
+        assert_eq!((right, left), (SlotUse::Holds(that), SlotUse::Free));
+        assert_eq!(facts.body.free_hands, 1);
+    }
+
+    #[test]
+    fn a_hand_whose_arm_does_not_work_is_lost() {
+        use we_body::types::Wound;
+        use we_core::id::WoundId;
+        use we_core::scale::BodyPart;
+        for (tourniquet_s, limb_told) in [(Some(60.0), 0), (None, 2)] {
+            let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
+            empty_hands(&mut e, who);
+            let now = e.st.now;
+            let mut w = Wound::new(WoundId(1), BodyPart::LeftArm, we_contracts::scales::WoundKind::Cut, 3, 0.0, now);
+            let hurt = |e: &mut Engine<we_core::record::MemStore>, w: &Wound| {
+                e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds = vec![w.clone()];
+            };
+            // The wound alone leaves the hand its use.
+            hurt(&mut e, &w);
+            let (facts, right, left) = hands_of(&mut e, who);
+            assert_eq!((facts.body.free_hands, right, left), (2, SlotUse::Free, SlotUse::Free));
+
+            w.tourniquet_s = tourniquet_s;
+            w.limb_told = limb_told;
+            hurt(&mut e, &w);
+            let (facts, right, left) = hands_of(&mut e, who);
+            assert_eq!((facts.body.free_hands, right, left), (1, SlotUse::Free, SlotUse::Lost));
+            assert_eq!(facts.hands_for(&[]), 1);
+
+            // With the right arm hurt instead, what is held is in the left hand; a two-handed
+            // thing gets no hand the body does not have.
+            w.part = BodyPart::RightArm;
+            hurt(&mut e, &w);
+            let me = ActorId::Person(who);
+            let it = e.st.items.get_mut(bread).unwrap();
+            it.at = we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Hand, holder: me };
+            it.grips = 2;
+            let that = TargetRef::Item(bread);
+            let (facts, right, left) = hands_of(&mut e, who);
+            assert_eq!((facts.body.free_hands, right, left), (0, SlotUse::Lost, SlotUse::Holds(that.clone())));
+            assert_eq!(facts.hands_for(&[&that]), 1);
+        }
+    }
+
+    #[test]
+    fn water_soaked_into_worn_things_slows_the_walk() {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, ItemState, PersonSlot};
+        let (mut e, _c, who, _, _, _) = bread_and_knife(70);
+        let me = ActorId::Person(who);
+        let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, worn, Some(me));
+        let dry = hands_of(&mut e, who).0.body.speed_m_s.unwrap();
+        let it = e.st.items.get_mut(cloak).unwrap();
+        it.state = ItemState::Wet;
+        it.soak = Some(5.0);
+        let wet = hands_of(&mut e, who).0.body.speed_m_s.unwrap();
+        assert!(wet < dry, "wet {wet} m/s, dry {dry} m/s");
     }
 
     /// A person whose stored data make no sheet acts without skills, and that is reported, once.
@@ -1383,11 +1611,11 @@ mod tests {
         let found = put(&mut e, ItemKind::Food, "bread", 0.5, bag, None);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let facts = e.act_facts(who, &cat);
-        let f = &facts.act.entities[&TargetRef::Item(theirs)];
+        let f = &facts.entities[&TargetRef::Item(theirs)];
         assert_eq!((f.owner, f.mine), (Some(other), false));
-        let f = &facts.act.entities[&TargetRef::Item(found)];
+        let f = &facts.entities[&TargetRef::Item(found)];
         assert_eq!((f.owner, f.mine), (None, false));
-        let f = &facts.act.entities[&TargetRef::Item(mine_bread)];
+        let f = &facts.entities[&TargetRef::Item(mine_bread)];
         assert_eq!((f.owner, f.mine), (Some(me), true));
         let eat = |item| ActFrame {
             cls: ClassId::new("food.eat").unwrap(),
@@ -1516,13 +1744,13 @@ mod tests {
         assert!(e.dispatch_free(c, who, &cut).0, "cut: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("cut"), "gaps {:?}", e.st.gaps);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
-        let seen = e.act_facts(who, &cat).act.entities[&id].state.clone();
+        let seen = e.act_facts(who, &cat).entities[&id].state.clone();
         assert_eq!(seen.as_ref().map(|k| k.as_str()), Some("cut"));
         // The record's own state, when newer, replaces it.
         let now = e.st.now;
         let wet = we_contracts::effect::Effect::ItemState { item, from: None, to: we_contracts::scales::ItemState::Wet };
         e.apply_act_contract(&[wet], false, now, "t.contract");
-        let seen = e.act_facts(who, &cat).act.entities[&id].state.clone();
+        let seen = e.act_facts(who, &cat).entities[&id].state.clone();
         assert_eq!(seen.as_ref().map(|k| k.as_str()), Some("wet"));
         let other = e.st.people.keys().find(|p| *p != who).unwrap();
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(other)));
@@ -1582,7 +1810,7 @@ mod tests {
         let acts = Arc::clone(&e.acts);
         let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
         let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
-        assert_eq!(facts.act.entities[&id].state.as_ref().map(|k| k.as_str()), Some("cut"));
+        assert_eq!(facts.entities[&id].state.as_ref().map(|k| k.as_str()), Some("cut"));
         let cool = frame("cool", &[(Role::Patient, EntityRef::Thing(we_contracts::control::Handle(h)))]);
         assert!(e.dispatch_free(c, who, &cool).0, "cool: gaps {:?}", e.st.gaps);
         assert_eq!(last_from(&e, &id).as_deref(), Some("cut"));
@@ -1625,7 +1853,7 @@ mod tests {
             assert_eq!(last_from(&e, &id), None, "{class}: nothing done to it before");
             let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
             let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
-            assert_eq!(facts.act.entities[&id].state.as_ref().map(|k| k.as_str()), Some(left));
+            assert_eq!(facts.entities[&id].state.as_ref().map(|k| k.as_str()), Some(left));
             assert!(e.dispatch_free(c, who, &act).0, "{class} again: gaps {:?}", e.st.gaps);
             assert_eq!(last_from(&e, &id).as_deref(), Some(left));
         }
@@ -1664,7 +1892,7 @@ mod tests {
         let on = |class: &str, h: u32| frame(class, &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let seen = |e: &mut Engine<we_core::record::MemStore>, item| {
-            let f = e.act_facts(who, &cat).act.entities[&TargetRef::Item(item)].clone();
+            let f = e.act_facts(who, &cat).entities[&TargetRef::Item(item)].clone();
             let props: Vec<String> = f.props.iter().map(|p| p.as_str().to_string()).collect();
             (f.state.map(|k| k.as_str().to_string()), props)
         };
@@ -1712,7 +1940,7 @@ mod tests {
         }
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let worn_by = |e: &mut Engine<we_core::record::MemStore>, p: PersonId, item| {
-            e.act_facts(p, &cat).act.entities[&TargetRef::Item(item)].props.iter().any(|k| k.as_str() == "worn")
+            e.act_facts(p, &cat).entities[&TargetRef::Item(item)].props.iter().any(|k| k.as_str() == "worn")
         };
         let on_me = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
         let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
@@ -1803,7 +2031,7 @@ mod tests {
             assert!(crate::engine::put(&mut e.st, other, other_at));
             e.st.items.get_mut(cloak).unwrap().at = at.clone();
             let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
-            assert_eq!(facts.act.entities[&id].reach, reach, "{at:?}");
+            assert_eq!(facts.entities[&id].reach, reach, "{at:?}");
             assert_eq!(e.dispatch_free(c, who, &grasp).0, reach, "{at:?}: gaps {:?}", e.st.gaps);
             let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
             assert_eq!(e.st.items.get(cloak).unwrap().at, if reach { taken } else { at });
@@ -2021,7 +2249,7 @@ mod tests {
                 .find(|m| family_key(&m.id()) == key)
                 .unwrap();
             if let Some(t) = typed {
-                fam.stage_next(&e.st.acts, &cls, t(me)).unwrap();
+                fam.stage(&cls, t(me)).unwrap();
                 assert!(fam.staged(&cls, me).is_some());
             }
             let intent = Intent {
@@ -2420,7 +2648,7 @@ mod long_act_tests {
             frame: FoodFrame::new("cook"),
             facts: FoodFacts::new(FoodActor::human(me)),
         };
-        food.stage_next(&e.st.acts, &cook, typed).unwrap();
+        food.stage(&cook, typed).unwrap();
         // The next moment has no free act: only the long-act step can see the staging.
         go_on(&mut e, c);
         assert!(!acts.held_state().is_empty());
@@ -2926,6 +3154,31 @@ mod long_act_tests {
         (e, c, p, id, knife, away)
     }
 
+    /// A heavy thing in both hands that the scene has on the ground: the hand slots of the one who
+    /// dropped it are free and name it no more (s11 8.4), and he walks without its weight.
+    #[test]
+    fn a_two_handed_thing_dropped_in_a_scene_frees_both_hands() {
+        let (mut e, _, p, id, thing, _) = knife_scene(1);
+        let it = e.st.items.get_mut(thing).unwrap();
+        (it.grips, it.mass_kg) = (2, 30.0);
+        let acts = Arc::clone(&e.acts);
+        let hands = |f: &we_acts::Facts| -> Vec<SlotUse> {
+            f.grasp_slots().into_iter().filter(|s| s.kind.is_hand()).map(|s| s.state).collect()
+        };
+        let key = TargetRef::Item(thing);
+        let loaded = e.own_facts(p[1], &acts.catalog, None);
+        assert_eq!(hands(&loaded), vec![SlotUse::Holds(key.clone()); 2]);
+        assert_eq!(loaded.body.free_hands, 0);
+
+        e.scenes.get_mut(&id).unwrap().scene.items.get_mut(&thing).unwrap().holder = None;
+        let dropped = e.own_facts(p[1], &acts.catalog, None);
+        assert!(!dropped.entities.contains_key(&key));
+        assert_eq!(hands(&dropped), vec![SlotUse::Free; 2]);
+        assert_eq!(dropped.body.free_hands, 2);
+        let speeds = (loaded.speed().unwrap(), dropped.speed().unwrap());
+        assert!(speeds.1 > speeds.0, "{speeds:?}");
+    }
+
     /// `p[1]` is out of the cast; the scene keeps its copies of the things, as when one leaves it.
     fn out_of_cast(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
         let run = e.scenes.get_mut(&id).unwrap();
@@ -3094,8 +3347,8 @@ mod long_act_tests {
             assert_eq!(e.st.items.get(knife).unwrap().at, recorded, "{case}: the links leave the record alone");
             let cat = Arc::clone(&e.acts);
             let facts = e.own_facts(p[1], &cat.catalog, None);
-            assert!(!facts.act.entities.contains_key(&TargetRef::Item(knife)), "{case}");
-            assert_eq!(facts.act.body.free_hands, 2, "{case}");
+            assert!(!facts.entities.contains_key(&TargetRef::Item(knife)), "{case}");
+            assert_eq!(facts.body.free_hands, 2, "{case}");
             let release = on_thing(&mut e, c[1], "release", knife);
             match from {
                 "the scene" => {

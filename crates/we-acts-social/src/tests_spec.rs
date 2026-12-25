@@ -1005,7 +1005,7 @@ mod staging_spec {
     use we_contracts::scales::{EntityKind, FrameSource, RefuseReason};
 
     fn facts(me: ActorId) -> Facts {
-        Facts::human().with_entity(Ent::Actor(me), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true })
+        we_acts::human_facts().with_entity(Ent::Actor(me), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true, item_kind: None })
     }
     fn plan(cls: &str) -> Plan {
         Plan { frame: ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] }
@@ -1046,7 +1046,7 @@ mod staging_spec {
         let r = fam.judge_extra(&pl, &fx, &ActRuling::allow()).unwrap();
         assert!(r.ok);
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &fx, &mut out);
+        fam.outcome_extra(&pl, Degree::Success, &fx, p(1), 1, &mut out);
         let run = fam.take_outcome(p(1), &c).expect("typed run kept");
         let o = run.outcome.expect("outcome");
         assert!(o.effects.iter().any(|e| matches!(e, SocEffect::Tie { axis: TieAxis::Grudge, .. })), "{o:?}");
@@ -1083,23 +1083,20 @@ mod staging_spec {
     }
 
     #[test]
-    fn generic_traces_name_the_actor_or_nobody() {
-        // C5: with no Myself entity and no core effect naming the actor, no trace is laid (it used to
-        // name person 0). REQ-TRACEKEY: the class's exact key survives.
+    fn generic_traces_name_the_actor() {
+        // C5, ACTS-2: the hook is told the actor, so with no Myself entity and no core effect the trace
+        // still names him (it used to name person 0). REQ-TRACEKEY: the class's exact key survives.
         use we_acts::ActEffect;
         let fam = SocialFamily::talk().unwrap();
         let pl = plan("talk_society.hug");
         let keys: Vec<&str> = fam.meta(&pl.frame.cls).unwrap().traces.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, vec!["scent_transfer"]);
-        let bare = Facts::human();
+        let bare = we_acts::human_facts();
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
-        assert!(out.is_empty(), "{out:?}");
-        let mut out = vec![ActEffect::Wait { who: p(7), seconds: 1.0 }];
-        fam.outcome_extra(&pl, Degree::Success, &bare, &mut out);
-        assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, key, .. } if *by == p(7) && key.as_str() == "scent_transfer")), "{out:?}");
+        fam.outcome_extra(&pl, Degree::Success, &bare, p(7), 1, &mut out);
+        assert!(matches!(out.as_slice(), [ActEffect::Trace { by, key, .. }] if *by == p(7) && key.as_str() == "scent_transfer"), "{out:?}");
         let mut out = Vec::new();
-        fam.outcome_extra(&pl, Degree::Success, &facts(p(3)), &mut out);
+        fam.outcome_extra(&pl, Degree::Success, &facts(p(3)), p(3), 1, &mut out);
         assert!(out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(3))), "{out:?}");
         assert!(!out.iter().any(|e| matches!(e, ActEffect::Trace { by, .. } if *by == p(0))), "{out:?}");
     }
@@ -1117,7 +1114,7 @@ mod staging_spec {
         let s = Staged::Motion { f: MFrame::new(MCls::Ford, p(0)).dest(Ent::Item(ItemId(1))), x, roll: rc("motion", "ford") };
         assert!(s.refusal().is_some());
         let c = fam.stage(s).unwrap();
-        let r = fam.judge_extra(&plan(c.as_str()), &Facts::human(), &ActRuling::allow()).unwrap();
+        let r = fam.judge_extra(&plan(c.as_str()), &we_acts::human_facts(), &ActRuling::allow()).unwrap();
         assert!(r.ok, "{r:?}");
         assert!(fam.staged(p(0), &c).is_some());
     }
@@ -1324,7 +1321,7 @@ mod round5_fixes {
         use crate::family::SocialFamily;
         use crate::staging::Staged;
         use std::collections::BTreeMap;
-        use we_acts::{ActFamily, Facts, Plan};
+        use we_acts::{ActFamily, Plan};
         use we_contracts::acts::{ActFrame, EntityFacts};
         use we_contracts::keys::ClassId;
         use we_contracts::scales::{EntityKind, FrameSource};
@@ -1335,7 +1332,7 @@ mod round5_fixes {
         let fam = SocialFamily::motion().unwrap();
         let c = fam.stage(s).unwrap();
         let plan = Plan { frame: ActFrame { cls: ClassId::new(c.as_str()).unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Menu }, steps: vec![] };
-        let facts = Facts::human().with_entity(Ent::Actor(p(1)), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true });
+        let facts = we_acts::human_facts().with_entity(Ent::Actor(p(1)), EntityFacts { kind: EntityKind::Myself, words: vec![], props: vec![], reach: true, held: false, mass_kg: None, owner: None, state: None, mine: true, item_kind: None });
         assert_eq!(fam.met_extra(&plan, &facts, None), Some(want));
     }
 

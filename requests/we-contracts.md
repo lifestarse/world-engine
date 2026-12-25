@@ -116,9 +116,15 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
 - Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
-- BodyCaps / ActFacts / EntityFacts / ActFrame fields (we-acts 1, we-acts-material 5): literals in we-acts
-  plan.rs:113-115, plan.rs:214, offer.rs:38, tests; we-world dispatch.rs:215/315/330; we-acts-material and
-  we-acts-social tests.
+- RESOLVED (integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
+  fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
+  has `consent`, `EntityFacts` has `item_kind`, and `ActFrame.unbound` is `Vec<Unbound>` (a name with its role).
+  we-world `act_facts_without` (through `own_facts`) fills them, except `consent`, for which the world has no record. See the chunk section of
+  requests/we-acts.md.
+- PARTLY RESOLVED (same round and branch): we-acts-material 5. The contract needs no new field: `EntityFacts` gets no
+  food, craft or tool attachments, we-world stages those as typed facts, with the mark `sharp` for a thing in the open
+  state `sharpened`. The mark `mark:sharp` of craft.sharpen sets that state too. Still OPEN in we-world: a store for
+  the other craft marks and any record of a blunt or worn edge. See the chunk section of requests/we-acts-material.md.
 - ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
   (DONE since: see the r1-fight-ports status at the end.)
 - CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.

@@ -57,7 +57,7 @@ impl OfferUtility for PlainUtility {
 /// Need points a class serves (NEED_CLS): hunger {ingest, cook}, thirst {ingest}, sleep {sleep, rest},
 /// cold {heat}.
 pub fn need_bonus(class: &ClassId, facts: &Facts) -> f64 {
-    let n = &facts.act.needs;
+    let n = &facts.needs;
     let c = class.as_str();
     let mut w = 0.0;
     if matches!(c, "ingest" | "cook") {
@@ -120,7 +120,7 @@ pub fn offer_default(cat: &ActsCatalog, facts: &Facts) -> Vec<OfferRow> {
 /// (weight descending, class, label, id), one row per (class, label), at most 'limit' rows.
 pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn OfferUtility, rules: &JudgeRules) -> Vec<OfferRow> {
     let mut cands: Vec<Cand> = Vec::new();
-    for (id, e) in &facts.act.entities {
+    for (id, e) in &facts.entities {
         let base = if e.held {
             W_HELD
         } else if e.reach {
@@ -144,7 +144,7 @@ pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn Offer
             _ => {}
         }
         keys.extend(state_keys(cat, e));
-        if let Some(k) = facts.item_kinds.get(id) {
+        if let Some(k) = e.item_kind {
             keys.push(format!("kind:{}", k.key()));
         }
         let label = label_of(id, e);
@@ -202,8 +202,8 @@ mod tests {
         e.props = cat.thing_props(Some(kind), &e.words, record.as_ref(), &extra);
         e.state = open.or(record);
         let id = EntityId::Item(ItemId(1));
-        let mut f = Facts::human().with_entity(id.clone(), e);
-        f.item_kinds.insert(id, kind);
+        e.item_kind = Some(kind);
+        let f = crate::plan::human_facts().with_entity(id, e);
         offer(&cat, &f, 20, &PlainUtility, &JudgeRules::default()).into_iter().map(|r| r.class.to_string()).collect()
     }
 

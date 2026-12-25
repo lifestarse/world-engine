@@ -41,18 +41,24 @@ pub struct FoodThing {
     pub count: u32,
     #[serde(default)]
     pub owner: Option<ActorId>,
+    /// Hands of the actor that hold it while it is in hand (a two-handed thing: 2).
+    #[serde(default = "one_u8")]
+    pub grips: u8,
 }
 
 fn one_u32() -> u32 {
     1
 }
+fn one_u8() -> u8 {
+    1
+}
 
 impl FoodThing {
     pub fn food(id: EntityId, fs: FoodState, at: Where, mass_kg: f64) -> FoodThing {
-        FoodThing { id, food: Some(fs), tool: None, at, mass_kg: Some(mass_kg), count: 1, owner: None }
+        FoodThing { id, food: Some(fs), tool: None, at, mass_kg: Some(mass_kg), count: 1, owner: None, grips: 1 }
     }
     pub fn tool(id: EntityId, tool: &str, at: Where) -> FoodThing {
-        FoodThing { id, food: None, tool: Some(tool.to_string()), at, mass_kg: None, count: 1, owner: None }
+        FoodThing { id, food: None, tool: Some(tool.to_string()), at, mass_kg: None, count: 1, owner: None, grips: 1 }
     }
     /// mass(thing) = mass_kg or unit_kg * count.
     pub fn mass(&self) -> f64 {
@@ -455,7 +461,8 @@ pub fn judge_bound(cls: &str, f: &FoodFrame, facts: &FoodFacts) -> Result<Option
         return Err(refuse("species_cannot"));
     }
     if a.hands > 0 && c.need.hands > 0 {
-        let held_bound = f.roles.values().filter_map(Bind::entity).filter(|e| facts.thing(e).is_some_and(|t| t.at == Where::Hand)).count() as u8;
+        // The hands that hold the things of the act are usable for it (s11 8.4), both of a two-handed one.
+        let held_bound: u8 = f.roles.values().filter_map(Bind::entity).filter_map(|e| facts.thing(e)).filter(|t| t.at == Where::Hand).map(|t| t.grips).sum();
         if a.hands_free.saturating_add(held_bound) < c.need.hands.min(a.hands) {
             return Err(refuse("hands_busy"));
         }

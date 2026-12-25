@@ -369,8 +369,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   we-acts tests; the daily menu of an observation (`observe.rs`) is built from `we_sim::action::menu` and the `go` rows. So
   `undress`, `detach`, `extinguish`, `dry` and the other offers of props.tsv never appear as menu rows, and a controller can do them
   only by naming the class in a free frame. Wanted: in the daily branch of the observation builder, call `we_acts::offer` with
-  `Engine::act_facts` and the catalogue of `Engine.acts`, and turn each `OfferRow::frame()` into a draft that runs through the family
-  dispatcher (`MenuKind::Free` carries a frame, but today only for a scene moment). `act_facts` lists only the things on the person, so
+  `Engine::own_facts` (the facts an act is judged by, without the things dropped or wrested in an open scene; it is private to the
+  dispatch module, so `observe.rs` needs it made `pub(crate)`) and the catalogue of `Engine.acts`, and turn each `OfferRow::frame()`
+  into a draft that runs through the family dispatcher (`MenuKind::Free` carries a frame, but today only for a scene moment).
+  `own_facts` lists only the things on the person, so
   things within reach and other people must be added for their rows. This changes menus and NPC choices, so goldens will move. Needs a
   we-world test: a person wearing a wet cloak sees `undress` and `dry` in the menu, and choosing a row does the act.
 

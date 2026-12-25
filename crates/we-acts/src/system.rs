@@ -58,8 +58,11 @@ pub trait ActFamily: Send + Sync {
     fn difficulty_shift(&self, _plan: &Plan, _facts: &Facts) -> i8 {
         0
     }
-    /// Add, change or remove effects of the core outcome.
-    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _out: &mut Vec<ActEffect>) {}
+    /// Add, change or remove effects of the core outcome. \[NEW\] 'actor' is the acting actor and 'n' the
+    /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
+    /// and in 'ActLogEntry' (DECISIONS 39): a family's own things and wounds are named with them, also
+    /// when the core outcome is empty and the facts carry no 'Myself' entity.
+    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _actor: ActorId, _n: u64, _out: &mut Vec<ActEffect>) {}
     /// Opaque payload stored on a process this family's class starts.
     fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
         SimpleValue::NULL
@@ -431,7 +434,7 @@ impl ActsStore {
         AttemptReport {
             observation: ActObservation { done: false, feel: Feel::Refused, refused: Some(refusal), duration: duration_class(seconds), going: false },
             ledger,
-            contract: lower(&effects, &Facts::human()),
+            contract: lower(&effects, &crate::plan::human_facts()),
             effects,
             events,
             noticed: Vec::new(),
@@ -453,7 +456,7 @@ impl ActsStore {
                     events.push(ActEvent::ThingMade { key: *key, kind: kind.clone(), from: from.clone(), by: *by, at: *at });
                 }
                 ActEffect::StateChange { entity, from, to } => events.push(ActEvent::EntityStateChanged { entity: entity.clone(), from: from.clone(), to: to.clone(), by: actor }),
-                ActEffect::Wound { who, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *who, kind: *kind, site: *site, severity: *severity }),
+                ActEffect::Wound { who, by, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *by, victim: *who, kind: *kind, site: *site, severity: *severity }),
                 _ => {}
             }
         }
@@ -573,10 +576,10 @@ impl ActsStore {
             seconds *= SLOW_FACTOR;
         }
         // 6. Outcome.
-        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place().id, n };
+        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place.id, n };
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
-            f.outcome_extra(&plan, result.degree, facts, &mut result.effects);
+            f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });
@@ -597,7 +600,7 @@ impl ActsStore {
         if long {
             let pid: ProcessId = ids.alloc();
             // Work-seconds at tempo 1: the tick multiplies elapsed time by the tempo of the moment.
-            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place().id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
+            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place.id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
             p.degree = degree;
             p.feel = result.feel;
             p.n = n;
@@ -681,7 +684,7 @@ impl ActsStore {
                     continue;
                 }
             }
-            let human = Facts::human();
+            let human = crate::plan::human_facts();
             let f = facts.as_ref().unwrap_or(&human);
             let secs: Vec<f64> = p.plan.steps.iter().map(|s| step_seconds(cat, s, f)).collect();
             let noticed = match p.plan.steps.get(p.current_step(&secs)) {
@@ -746,7 +749,7 @@ impl ActsStore {
         if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
             contract.push(Effect::Process { op: ProcessOp::Interrupt { id, why } });
         }
-        let human = Facts::human();
+        let human = crate::plan::human_facts();
         contract.extend(lower(&effects, facts.unwrap_or(&human)));
         Some(ProcessReport { id, actor, state: ProcState::Stopped, refused: None, feel: Feel::Stopped, effects, contract, events, noticed: Vec::new() })
     }

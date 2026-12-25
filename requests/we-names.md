@@ -94,7 +94,7 @@ the pack). The `lang-ru` feature is not declared.
   - Owner: we-perception, with we-contracts and we-world (also to be listed in requests/we-perception.md).
 - RESOLVED (merge 8f1916c): REQ-NAMES-1-2, item 2, the generator hash only (s05 8.10); the use of `WorldState.names` is the next OPEN
   item. The we-world snapshot stores `names_generator`
-  (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` is 4, and `Engine::open` refuses a save of
+  (`NameService::generator_hash()`), `SNAPSHOT_FORMAT` was raised to 4, and `Engine::open` refuses a save of
   another generator with `LoadError::NamesGenerator { save, engine }`; rollback refuses such a save
   point too. The format bump moves the we-world fingerprint goldens; they are re-blessed (see below).
   `generator_hash()` returns `Result<Hash128, CanonError>`: facts without a canonical form are an
