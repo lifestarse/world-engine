@@ -14,7 +14,7 @@ use crate::knowledge::{bucket, Estimate, KGrade, Scale};
 use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::keys::DoorId;
+use we_contracts::keys::{DoorId, GoodId};
 use we_contracts::scales::{DoorState, ItemKind, ItemSize, MemorySource, RefuseReason, TargetKind};
 use we_core::id::{ActorId, ItemId, PlaceId};
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -534,7 +534,7 @@ pub enum XEnt {
     Door(DoorId),
     Person(ActorId),
     /// A counted good ("grain", "soap").
-    Counted(String),
+    Counted(GoodId),
     Cash,
     /// The actor's own bag.
     OwnBag,
@@ -547,7 +547,7 @@ impl XEnt {
             XEnt::Item(i) => Ent::Item(*i),
             XEnt::Door(d) => Ent::Door(*d),
             XEnt::Person(a) => Ent::Actor(*a),
-            XEnt::Counted(g) => Ent::Good(we_contracts::keys::GoodId::new(g.as_str()).unwrap_or_else(|_| we_contracts::keys::GoodId::new("good").unwrap_or_else(|_| unreachable_good()))),
+            XEnt::Counted(g) => Ent::Good(g.clone()),
             XEnt::Cash => Ent::Good(cash_good()),
             XEnt::OwnBag => Ent::Actor(x.actor),
             XEnt::Place(p) => Ent::Place(*p),
@@ -556,13 +556,8 @@ impl XEnt {
 }
 
 #[allow(clippy::expect_used)]
-fn cash_good() -> we_contracts::keys::GoodId {
-    we_contracts::keys::GoodId::new("cash").expect("valid key")
-}
-
-#[allow(clippy::expect_used)]
-fn unreachable_good() -> we_contracts::keys::GoodId {
-    we_contracts::keys::GoodId::new("good").expect("valid key")
+fn cash_good() -> GoodId {
+    GoodId::new("cash").expect("valid key")
 }
 
 /// Manner of an exchange act.
@@ -703,7 +698,8 @@ pub fn class(cls: XCls) -> XClass {
 
 keyed_enum!(
     /// Refusal reasons (stable dotted keys).
-    XReason { Unknown => "frame.unknown", NoPatient => "frame.no_patient", WrongPatient => "frame.wrong_patient", NoRecipient => "frame.no_recipient", NoPerson => "frame.no_person",
+    XReason { Unknown => "frame.unknown", NoPatient => "frame.no_patient", WrongPatient => "frame.wrong_patient", NoDestination => "frame.no_destination",
+        WrongDestination => "frame.wrong_destination", NoRecipient => "frame.no_recipient", NoPerson => "frame.no_person",
         SelfTarget => "frame.self", Whose => "frame.whose", Unseen => "sense.unseen", NoSuch => "world.no_such", Asleep => "body.asleep",
         NoGrasp => "species.no_grasp", NoHands => "species.no_hands", NoFine => "species.no_fine", NoSpeech => "species.no_speech",
         NoTrade => "species.no_trade", OutOfReach => "place.out_of_reach", CannotHold => "body.cannot_hold", TooBigForMouth => "body.too_big_for_mouth",
@@ -726,7 +722,7 @@ impl ReasonKey for XReason {
         match self {
             R::Unknown | R::NoPerson | R::SelfTarget | R::Whose | R::Pending => RefuseReason::Unclear,
             R::Unseen => RefuseReason::ThingNotSeen,
-            R::NoSuch | R::NoPatient | R::NoRecipient | R::NotHere | R::SellerHasNone | R::OtherHasNone | R::NotHave => RefuseReason::ThingNone,
+            R::NoSuch | R::NoPatient | R::NoDestination | R::NoRecipient | R::NotHere | R::SellerHasNone | R::OtherHasNone | R::NotHave => RefuseReason::ThingNone,
             R::Asleep => RefuseReason::BodyDown,
             R::NoGrasp | R::NoHands | R::NoFine | R::NoSpeech | R::NoTrade => RefuseReason::SpeciesCannot,
             R::OutOfReach => RefuseReason::ThingNoReach,
@@ -798,7 +794,7 @@ fn reach(x: &XFacts, it: &XItem) -> bool {
 }
 
 fn counted_name(f: &XFrame) -> Option<String> {
-    f.patient.iter().find_map(|e| if let XEnt::Counted(g) = e { Some(g.clone()) } else { None })
+    f.patient.iter().find_map(|e| if let XEnt::Counted(g) = e { Some(g.to_string()) } else { None })
 }
 
 fn the_other(f: &XFrame) -> Option<ActorId> {
@@ -858,14 +854,38 @@ fn patient_kind_ok(cls: XCls, e: &XEnt) -> bool {
     use XCls as C;
     let item = matches!(e, XEnt::Item(_));
     match cls {
-        C::Take | C::TakeOut | C::Weigh | C::Give | C::Gift | C::Lend | C::Return | C::Buy | C::Sell | C::Haggle | C::Steal | C::Share => item || matches!(e, XEnt::Counted(_) | XEnt::Cash),
-        C::Discard | C::Barter => item || matches!(e, XEnt::Counted(_)),
+        C::Take | C::TakeOut | C::Weigh | C::Give | C::Gift | C::Lend | C::Return | C::Steal | C::Share => item || matches!(e, XEnt::Counted(_) | XEnt::Cash),
+        // Cash is the price of a trade, never the thing traded.
+        C::Discard | C::Barter | C::Buy | C::Sell | C::Haggle => item || matches!(e, XEnt::Counted(_)),
         // The own bag counts as a container: the openable / lockable preconditions answer for it.
         C::Open | C::Close | C::Lock | C::Unlock => item || matches!(e, XEnt::Door(_) | XEnt::OwnBag),
-        C::Put | C::PutIn | C::Pack | C::Unpack | C::Hide | C::Tie | C::Untie | C::Break | C::Appropriate => item,
+        // Unpacking empties its patient: a container, and the own bag is one.
+        C::Unpack => item || matches!(e, XEnt::OwnBag),
+        C::Put | C::PutIn | C::Pack | C::Hide | C::Tie | C::Untie | C::Break | C::Appropriate => item,
         // The patient is optional here and only narrows the act.
         C::Search | C::Find | C::Pay | C::Borrow => true,
     }
+}
+
+/// s13 6.3.1 roles gate: a role value must resolve to an entity the actor knows of (searching and
+/// finding are for the unknown).
+fn unresolved(cls: XCls, e: &XEnt, x: &XFacts) -> Option<XReason> {
+    match e {
+        XEnt::Item(i) if !x.items.contains_key(i) => Some(XReason::NoSuch),
+        XEnt::Item(i) if !x.knows(*i) && !matches!(cls, XCls::Search | XCls::Find) => Some(XReason::Unseen),
+        XEnt::Door(d) if !x.doors.contains_key(d) => Some(XReason::NoSuch),
+        _ => None,
+    }
+}
+
+/// s13 6.3.1 roles gate of the destination: putting in and packing need a container item or the own
+/// bag, and the frame names it (nothing named is not the own bag).
+fn destination_refusal(f: &XFrame, x: &XFacts) -> Option<XReason> {
+    if !matches!(f.cls, XCls::PutIn | XCls::Pack) {
+        return None;
+    }
+    let Some(d) = &f.destination else { return Some(XReason::NoDestination) };
+    unresolved(f.cls, d, x).or_else(|| (!matches!(d, XEnt::Item(_) | XEnt::OwnBag)).then_some(XReason::WrongDestination))
 }
 
 /// Judge a frame.
@@ -896,19 +916,15 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
         return XVerdict::no(XReason::NoPatient);
     }
     for e in &f.patient {
-        match e {
-            XEnt::Item(i) => {
-                let Some(_) = x.items.get(i) else { return XVerdict::no(XReason::NoSuch) };
-                if !x.knows(*i) && !matches!(f.cls, XCls::Search | XCls::Find) {
-                    return XVerdict::no(XReason::Unseen);
-                }
-            }
-            XEnt::Door(d) if !x.doors.contains_key(d) => return XVerdict::no(XReason::NoSuch),
-            _ => {}
+        if let Some(r) = unresolved(f.cls, e, x) {
+            return XVerdict::no(r);
         }
         if !patient_kind_ok(f.cls, e) {
             return XVerdict::no(XReason::WrongPatient);
         }
+    }
+    if let Some(r) = destination_refusal(f, x) {
+        return XVerdict::no(r);
     }
     // Species gate.
     if !x.awake {
@@ -994,8 +1010,8 @@ fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
         P::InHand => items.iter().any(|(_, it)| !(it.slot == Slot::Hand && it.holder == Ent::Actor(me))).then_some(R::NotInHand),
         P::ReachDest => match &f.destination {
             Some(XEnt::Item(d)) => x.items.get(d).is_none_or(|it| !reach(x, it)).then_some(R::OutOfReach),
-            Some(XEnt::OwnBag) | Some(XEnt::Place(_)) => None,
-            _ => Some(R::NoPatient),
+            Some(XEnt::OwnBag) => None,
+            _ => Some(R::WrongDestination),
         },
         P::Fits => match &f.destination {
             Some(XEnt::OwnBag) => items.iter().any(|(_, it)| size_rank(it.size) >= 3).then_some(R::DoesNotFit),
@@ -1007,7 +1023,7 @@ fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
                 let holds = dc.container.map_or(ItemSize::Small, |s| s.holds);
                 items.iter().any(|(_, it)| size_rank(it.size) > size_rank(Some(holds))).then_some(R::DoesNotFit)
             }
-            _ => None,
+            _ => Some(R::WrongDestination),
         },
         P::InContainer => {
             let src = match &f.source {
@@ -1203,7 +1219,7 @@ fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
             let Some(o) = other else { return Some(R::NoPerson) };
             let item = if p == P::OtherHas { f.material.clone() } else { f.patient.first().cloned() };
             let has = match item {
-                Some(XEnt::Counted(g)) => x.good_of(o, &g) > 0,
+                Some(XEnt::Counted(g)) => x.good_of(o, g.as_str()) > 0,
                 Some(XEnt::Item(i)) => x.items.get(&i).is_some_and(|it| x.holder_person(it) == Some(o)),
                 Some(XEnt::Cash) => x.cash_of(o) > 0,
                 _ => false,
@@ -1228,7 +1244,7 @@ fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
                     let val = |e: &Option<XEnt>| -> f64 {
                         match e {
                             Some(XEnt::Item(i)) => x.items.get(i).and_then(|it| x.prices.get(&it.spec)).map_or(1.0, |p| f64::from(*p)),
-                            Some(XEnt::Counted(g)) => x.prices.get(g).map_or(1.0, |p| f64::from(*p)),
+                            Some(XEnt::Counted(g)) => x.prices.get(g.as_str()).map_or(1.0, |p| f64::from(*p)),
                             Some(XEnt::Cash) => 1.0,
                             _ => 0.0,
                         }
@@ -1597,7 +1613,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     }
                     XEnt::Counted(g) => {
                         let from = match &f.source { Some(XEnt::Person(a)) => Ent::Actor(*a), _ => x.place.map_or(Ent::Actor(me), Ent::Place) };
-                        eff.push(SocEffect::Goods { from, to: Ent::Actor(me), good: g.clone(), n });
+                        eff.push(SocEffect::Goods { from, to: Ent::Actor(me), good: g.to_string(), n });
                     }
                     XEnt::Item(i) => {
                         if let Some(it) = x.items.get(i) {
@@ -1637,7 +1653,11 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             let dest = match &f.destination {
                 Some(XEnt::Item(d)) => Some(Ent::Item(*d)),
                 Some(XEnt::OwnBag) => None,
-                _ => None,
+                // Refused by destination_refusal.
+                _ => {
+                    fail(&mut out, XReason::WrongDestination.key());
+                    return finish(out, eff, &v, me);
+                }
             };
             if let Some(Ent::Item(d)) = &dest {
                 if !x.is_open(*d) {
@@ -1828,12 +1848,24 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             }
         }
         XCls::Unpack => {
-            for i in f.items() {
-                if x.store.tied.contains_key(&i) {
-                    eff.push(st(Ent::Item(i), "tied", false));
-                }
-                for c in x.contents_of(i) {
+            for e in &f.patient {
+                let inside: Vec<ItemId> = match e {
+                    XEnt::Item(i) => {
+                        if x.store.tied.contains_key(i) {
+                            eff.push(st(Ent::Item(*i), "tied", false));
+                        }
+                        x.contents_of(*i)
+                    }
+                    XEnt::OwnBag => x.items.iter().filter(|(_, it)| it.slot == Slot::Bag && it.holder == Ent::Actor(me)).map(|(i, _)| *i).collect(),
+                    // Refused by patient_kind_ok.
+                    XEnt::Door(_) | XEnt::Person(_) | XEnt::Counted(_) | XEnt::Cash | XEnt::Place(_) => Vec::new(),
+                };
+                for c in inside {
                     eff.push(item_to(c, x.place.map_or(Ent::Actor(me), Ent::Place), "place"));
+                    // Taken out and put down in the open (s13 6.3.7: a taken item becomes visible).
+                    if x.items.get(&c).is_some_and(|it| it.hidden) {
+                        eff.push(st(Ent::Item(c), "hidden", false));
+                    }
                 }
             }
         }
@@ -1850,7 +1882,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     XEnt::Door(_) | XEnt::Person(_) | XEnt::OwnBag | XEnt::Place(_) => None,
                 };
                 if let Some(kg) = kg {
-                    eff.push(SocEffect::Estimate { who: me, about: format!("mass:{}", ent_key(&e.ent(x))), est: Estimate { scale, bucket: bucket(scale, kg, 0), sure: KGrade::Ok, source: MemorySource::Seen, exact: None } });
+                    eff.push(SocEffect::Estimate { who: me, about: format!("mass:{}", e.ent(x).fact_word()), est: Estimate { scale, bucket: bucket(scale, kg, 0), sure: KGrade::Ok, source: MemorySource::Seen, exact: None } });
                 }
             }
         }
@@ -1863,7 +1895,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
             for e in &f.patient {
                 match e {
                     XEnt::Cash => eff.push(SocEffect::Money { from: Ent::Actor(me), to: Ent::Actor(to), amount: n }),
-                    XEnt::Counted(g) => eff.push(SocEffect::Goods { from: Ent::Actor(me), to: Ent::Actor(to), good: g.clone(), n }),
+                    XEnt::Counted(g) => eff.push(SocEffect::Goods { from: Ent::Actor(me), to: Ent::Actor(to), good: g.to_string(), n }),
                     XEnt::Item(i) => {
                         eff.push(item_to(*i, Ent::Actor(to), "hand"));
                         let own = x.items.get(i).is_some_and(|it| x.mine(it));
@@ -1986,7 +2018,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                         }
                         XEnt::Counted(g) => {
                             if let Some(XEnt::Person(a)) = &f.source {
-                                eff.push(SocEffect::Goods { from: Ent::Actor(*a), to: Ent::Actor(me), good: g.clone(), n: n.min(x.good_of(*a, g)) });
+                                eff.push(SocEffect::Goods { from: Ent::Actor(*a), to: Ent::Actor(me), good: g.to_string(), n: n.min(x.good_of(*a, g.as_str())) });
                             }
                         }
                         _ => {}
@@ -2034,7 +2066,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                         eff.push(item_to(*i, Ent::Actor(other), "hand"));
                         eff.push(SocEffect::Owner { item: Ent::Item(*i), to: Some(other) });
                     }
-                    XEnt::Counted(g) => eff.push(SocEffect::Goods { from: Ent::Actor(me), to: Ent::Actor(other), good: g.clone(), n: 1 }),
+                    XEnt::Counted(g) => eff.push(SocEffect::Goods { from: Ent::Actor(me), to: Ent::Actor(other), good: g.to_string(), n: 1 }),
                     _ => {}
                 }
             }
@@ -2044,7 +2076,7 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                     eff.push(SocEffect::Owner { item: Ent::Item(*i), to: Some(me) });
                 }
                 // s13 6.3.7: "counter 1 or item"; cash is a counter too, and the consent rule values it as one coin.
-                Some(XEnt::Counted(g)) => eff.push(SocEffect::Goods { from: Ent::Actor(other), to: Ent::Actor(me), good: g.clone(), n: 1 }),
+                Some(XEnt::Counted(g)) => eff.push(SocEffect::Goods { from: Ent::Actor(other), to: Ent::Actor(me), good: g.to_string(), n: 1 }),
                 Some(XEnt::Cash) => eff.push(SocEffect::Money { from: Ent::Actor(other), to: Ent::Actor(me), amount: 1 }),
                 // Refused by other_has.
                 Some(XEnt::Door(_) | XEnt::Person(_) | XEnt::OwnBag | XEnt::Place(_)) | None => {}
@@ -2110,6 +2142,9 @@ mod tests {
     fn p(n: u64) -> ActorId {
         ActorId::Person(PersonId(n))
     }
+    fn good(key: &str) -> XEnt {
+        XEnt::Counted(GoodId::new(key).expect("valid key"))
+    }
     fn rc(cls: XCls) -> RollCtx {
         RollCtx::new(FAMILY, cls.key(), p(1), None, 1000, 7)
     }
@@ -2152,9 +2187,42 @@ mod tests {
         let mut phys = FixedPhysics::degree(Degree::Success);
         phys.detected.insert(p(3), true);
         let r = run(&XFrame::new(XCls::Steal, p(1)).p(XEnt::Item(ItemId(1))), &mug_watched_by(&[3]), &phys, &rc(XCls::Steal));
-        let known: Vec<_> = r.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key.clone())) } else { None }).collect();
-        assert_eq!(known, vec![(p(3), format!("saw.steal.{}", p(1)))]);
-        assert!(we_contracts::control::has_id_text(&known[0].1));
+        assert_eq!(known(&r), vec![(p(3), format!("saw.steal.{}", p(1)))]);
+        assert!(we_contracts::control::has_id_text(&known(&r)[0].1));
+    }
+
+    /// Every (who, key) an act made known.
+    fn known(r: &XResult) -> Vec<(ActorId, String)> {
+        r.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key.clone())) } else { None }).collect()
+    }
+
+    /// Opening a container, finding a hidden thing and a gift name the thing or the giver by the id text,
+    /// which an observation turns into a handle.
+    #[test]
+    fn what_opening_searching_and_giving_teach_is_keyed_by_id_text() {
+        let here = PlaceId(5);
+        let phys = FixedPhysics::degree(Degree::Success);
+        let ring = ItemId(2);
+        // A closed chest with a ring in it.
+        let mut x = mug_watched_by(&[]).with(ItemId(3), XItem::new("chest", ItemKind::Container, Slot::Place, Ent::Place(here), 20.0).as_container()).with(ring, XItem::new("ring", ItemKind::Misc, Slot::In, Ent::Item(ItemId(3)), 0.01));
+        x.visible.insert(ItemId(3));
+        let opened = run(&XFrame::new(XCls::Open, p(1)).p(XEnt::Item(ItemId(3))), &x, &phys, &rc(XCls::Open));
+        assert!(opened.ok, "{opened:?}");
+        assert_eq!(known(&opened), vec![(p(1), format!("item:{ring}"))]);
+        // A ring hidden in the room.
+        let mut hidden = XItem::new("ring", ItemKind::Misc, Slot::Place, Ent::Place(here), 0.01);
+        hidden.hidden = true;
+        let found = run(&XFrame::new(XCls::Search, p(1)), &mug_watched_by(&[]).with(ring, hidden), &phys, &rc(XCls::Search));
+        assert!(found.ok, "{found:?}");
+        assert_eq!(known(&found), vec![(p(1), format!("item:{ring}"))]);
+        // A gift to person 2.
+        let own = XItem::new("ring", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 0.01).owned(p(1));
+        let gift = run(&XFrame::new(XCls::Gift, p(1)).p(XEnt::Item(ring)).to(p(2)), &mug_watched_by(&[]).with(ring, own), &phys, &rc(XCls::Gift));
+        assert!(gift.ok, "{gift:?}");
+        assert_eq!(known(&gift), vec![(p(2), format!("gift.{}", p(1)))]);
+        for r in [&opened, &found, &gift] {
+            assert!(known(r).iter().all(|(_, key)| we_contracts::control::has_id_text(key)), "{r:?}");
+        }
     }
 
     /// s13 6.3.4: the dark makes hiding one step harder, also when somebody watches.
@@ -2186,7 +2254,7 @@ mod tests {
         let mut x = mug_watched_by(&[]);
         x.prices.insert("soap".into(), 10);
         x.things.insert(p(2), BTreeMap::from([("soap".to_string(), 4)]));
-        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2))).to(p(2));
+        let f = XFrame::new(XCls::Haggle, p(1)).p(good("soap")).src(XEnt::Person(p(2))).to(p(2));
         // Only the buyer has a sheet; only the seller has one.
         for with_sheet in [1, 2] {
             let r = run(&f, &x, &sheets(&[with_sheet]), &rc(XCls::Haggle));
@@ -2217,7 +2285,7 @@ mod tests {
                 assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
             }
         }
-        for e in [XEnt::Item(ItemId(1)), XEnt::Counted("grain".into()), XEnt::Cash] {
+        for e in [XEnt::Item(ItemId(1)), good("grain"), XEnt::Cash] {
             let r = run(&XFrame::new(XCls::Weigh, p(1)).p(e), &x, &phys, &rc(XCls::Weigh));
             assert!(r.ok && r.effects.iter().any(|s| matches!(s, SocEffect::Estimate { .. })), "{r:?}");
         }
@@ -2228,14 +2296,16 @@ mod tests {
         let x = mug_watched_by(&[]).with(ItemId(2), XItem::new("sack", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 10.0));
         let phys = FixedPhysics::degree(Degree::Success);
         // Items, a counted good (3 x 1 kg) and coins (3 x 5 g), in both orders.
-        let mut mix = [(XEnt::Item(ItemId(2)), 10.0), (XEnt::Counted("grain".into()), 3.0 * GOOD_KG), (XEnt::Cash, 3.0 * COIN_KG), (XEnt::Item(ItemId(1)), 0.3)];
+        let mut mix = [(XEnt::Item(ItemId(2)), 10.0), (good("grain"), 3.0 * GOOD_KG), (XEnt::Cash, 3.0 * COIN_KG), (XEnt::Item(ItemId(1)), 0.3)];
         for _ in 0..2 {
             let f = mix.iter().fold(XFrame::new(XCls::Weigh, p(1)).amount(3), |f, (e, _)| f.p(e.clone()));
             let r = run(&f, &x, &phys, &rc(XCls::Weigh));
             assert!(r.ok, "{r:?}");
             let got: Vec<_> = r.effects.iter().filter_map(|s| if let SocEffect::Estimate { about, est, .. } = s { Some((about.clone(), est.bucket)) } else { None }).collect();
-            let want: Vec<_> = mix.iter().map(|(e, kg)| (format!("mass:{}", ent_key(&e.ent(&x))), bucket(Scale::WeightHand, *kg, 0))).collect();
+            let want: Vec<_> = mix.iter().map(|(e, kg)| (format!("mass:{}", e.ent(&x).fact_word()), bucket(Scale::WeightHand, *kg, 0))).collect();
             assert_eq!(got, want);
+            // An item is named by its id text, which an observation turns into a handle.
+            assert!(got.iter().filter(|(about, _)| we_contracts::control::has_id_text(about)).count() >= 2, "{got:?}");
             mix.reverse();
         }
     }
@@ -2270,5 +2340,148 @@ mod tests {
         assert!(judge(&XFrame::new(XCls::Break, p(1)).p(XEnt::Door(DoorId(1))), &x).delegate.is_some());
         assert!(judge(&XFrame::new(XCls::Open, p(1)).p(XEnt::Door(DoorId(1))), &x).ok());
         assert!(judge(&XFrame::new(XCls::Search, p(1)).p(XEnt::Person(p(2))), &x).ok());
+    }
+
+    /// s13 6.3.1 roles gate, the whole table: which kinds each class accepts as its patient.
+    #[test]
+    fn every_class_accepts_only_its_kinds_of_patient() {
+        let mut x = mug_watched_by(&[]);
+        x.doors.insert(DoorId(1), XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
+        let kinds = [
+            ("item", XEnt::Item(ItemId(1))),
+            ("door", XEnt::Door(DoorId(1))),
+            ("person", XEnt::Person(p(2))),
+            ("counted", good("grain")),
+            ("cash", XEnt::Cash),
+            ("own_bag", XEnt::OwnBag),
+            ("place", XEnt::Place(PlaceId(5))),
+        ];
+        for cls in XCls::ALL.iter().copied() {
+            use XCls as C;
+            let want: &[&str] = match cls {
+                C::Take | C::TakeOut | C::Weigh | C::Give | C::Gift | C::Lend | C::Return | C::Steal | C::Share => &["item", "counted", "cash"],
+                C::Discard | C::Barter | C::Buy | C::Sell | C::Haggle => &["item", "counted"],
+                C::Open | C::Close | C::Lock | C::Unlock => &["item", "door", "own_bag"],
+                C::Unpack => &["item", "own_bag"],
+                C::Put | C::PutIn | C::Pack | C::Hide | C::Untie | C::Appropriate => &["item"],
+                // Binding a person and kicking a door in are delegated.
+                C::Tie => &["item", "person"],
+                C::Break => &["item", "door"],
+                C::Search | C::Find | C::Pay | C::Borrow => &["item", "door", "person", "counted", "cash", "own_bag", "place"],
+            };
+            let accepted: Vec<&str> = kinds
+                .iter()
+                .filter(|(_, e)| {
+                    // A person as the source: buying from nobody is delegated to the shop before the gate.
+                    let v = judge(&XFrame::new(cls, p(1)).p(e.clone()).src(XEnt::Person(p(2))), &x);
+                    v.refusal.is_none_or(|r| r.reason != XReason::WrongPatient)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            assert_eq!(accepted, want, "{}", cls.key());
+        }
+    }
+
+    /// s13 6.3.1 "own bag counts as container", 6.3.7 "unpack: untie, take each, put down".
+    #[test]
+    fn unpacking_puts_down_what_is_inside_the_own_bag_or_a_container() {
+        let here = Ent::Place(PlaceId(5));
+        let cup = |slot, holder| XItem::new("cup", ItemKind::Misc, slot, holder, 0.3);
+        let mut hidden = cup(Slot::Bag, Ent::Actor(p(1)));
+        hidden.hidden = true;
+        let mut in_chest = cup(Slot::In, Ent::Item(ItemId(8)));
+        in_chest.hidden = true;
+        let x = mug_watched_by(&[])
+            .with(ItemId(2), cup(Slot::Bag, Ent::Actor(p(1))))
+            .with(ItemId(3), hidden)
+            // Not in the own bag: in the hand, and in the bag of another person.
+            .with(ItemId(4), cup(Slot::Hand, Ent::Actor(p(1))))
+            .with(ItemId(5), cup(Slot::Bag, Ent::Actor(p(2))))
+            // A purse in the bag comes out with what it holds.
+            .with(ItemId(6), XItem::new("purse", ItemKind::Container, Slot::Bag, Ent::Actor(p(1)), 0.1).as_container())
+            .with(ItemId(7), cup(Slot::In, Ent::Item(ItemId(6))))
+            .with(ItemId(8), XItem::new("chest", ItemKind::Container, Slot::Place, here.clone(), 20.0).as_container())
+            .with(ItemId(9), in_chest);
+        let phys = FixedPhysics::degree(Degree::Success);
+        for (patient, from, moved, shown) in [(XEnt::OwnBag, Ent::Actor(p(1)), vec![2, 3, 6], 3), (XEnt::Item(ItemId(8)), Ent::Item(ItemId(8)), vec![9], 9)] {
+            let f = XFrame::new(XCls::Unpack, p(1)).p(patient);
+            assert!(judge(&f, &x).ok(), "{f:?}");
+            let r = run(&f, &x, &phys, &rc(XCls::Unpack));
+            assert!(r.ok && r.seconds > 0.0, "{r:?}");
+            let got: Vec<_> = r.effects.iter().filter(|e| matches!(e, SocEffect::Item { .. })).cloned().collect();
+            let want: Vec<_> = moved.into_iter().map(|i| SocEffect::Item { item: Ent::Item(ItemId(i)), from: Some(from.clone()), to: here.clone(), slot: Some("place".into()) }).collect();
+            assert_eq!(got, want);
+            // What lies in the open is hidden no more.
+            let state: Vec<_> = r.effects.iter().filter(|e| matches!(e, SocEffect::State { .. })).cloned().collect();
+            assert_eq!(state, [SocEffect::State { who: Ent::Item(ItemId(shown)), key: "hidden".into(), on: false, vals: Vals::new() }]);
+        }
+    }
+
+    /// Money for money is no trade: nothing is paid when the frame names no thing to hand over.
+    #[test]
+    fn cash_is_never_the_thing_traded() {
+        let mut x = mug_watched_by(&[]);
+        x.cash = BTreeMap::from([(p(1), 9), (p(2), 9)]);
+        let phys = FixedPhysics::degree(Degree::Success);
+        for cls in [XCls::Buy, XCls::Sell, XCls::Haggle] {
+            let f = XFrame::new(cls, p(1)).p(XEnt::Cash).src(XEnt::Person(p(2))).to(p(2)).amount(5);
+            let r = run(&f, &x, &phys, &rc(cls));
+            assert!(!r.ok, "{r:?}");
+            assert_eq!(r.reason.as_deref(), Some("frame.wrong_patient"), "{}", cls.key());
+            assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Money { .. } | SocEffect::State { .. })), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_thing_is_put_only_into_a_container_or_the_own_bag() {
+        let held = |size| XItem::new("cup", ItemKind::Misc, Slot::Hand, Ent::Actor(p(1)), 0.3).owned(p(1)).sized(size);
+        let mut x = mug_watched_by(&[]).with(ItemId(2), held(ItemSize::Small)).with(ItemId(3), held(ItemSize::Huge));
+        x = x.with(ItemId(4), XItem::new("chest", ItemKind::Container, Slot::Place, Ent::Place(PlaceId(5)), 20.0).as_container());
+        x.doors.insert(DoorId(1), XDoor { state: DoorState::Open, inside: false, lockable: true, owner: None });
+        // A chest in the room that the actor has not seen.
+        x.items.insert(ItemId(5), x.items[&ItemId(4)].clone());
+        let phys = FixedPhysics::degree(Degree::Success);
+        for cls in [XCls::PutIn, XCls::Pack] {
+            let go = |item: u64, dest: Option<XEnt>| {
+                let mut f = XFrame::new(cls, p(1)).p(XEnt::Item(ItemId(item)));
+                f.destination = dest;
+                run(&f, &x, &phys, &rc(cls))
+            };
+            let wrong = "frame.wrong_destination";
+            for (item, dest, reason) in [
+                (2, Some(XEnt::Place(PlaceId(5))), wrong),
+                (2, Some(XEnt::Person(p(2))), wrong),
+                (2, Some(XEnt::Door(DoorId(1))), wrong),
+                (2, Some(XEnt::Cash), wrong),
+                (2, Some(good("grain")), wrong),
+                (2, None, "frame.no_destination"),
+                (2, Some(XEnt::Item(ItemId(99))), "world.no_such"),
+                (2, Some(XEnt::Item(ItemId(5))), "sense.unseen"),
+                (2, Some(XEnt::Item(ItemId(1))), "thing.not_container"),
+                (3, Some(XEnt::OwnBag), "thing.does_not_fit"),
+            ] {
+                let r = go(item, dest.clone());
+                assert!(!r.ok, "{} {dest:?}: {r:?}", cls.key());
+                assert_eq!(r.reason.as_deref(), Some(reason), "{} {dest:?}", cls.key());
+                assert!(!r.effects.iter().any(|s| matches!(s, SocEffect::Item { .. })), "{r:?}");
+            }
+            for (dest, to, slot) in [(XEnt::OwnBag, Ent::Actor(p(1)), "bag"), (XEnt::Item(ItemId(4)), Ent::Item(ItemId(4)), "in")] {
+                let r = go(2, Some(dest));
+                assert!(r.ok, "{r:?}");
+                assert!(r.effects.contains(&SocEffect::Item { item: Ent::Item(ItemId(2)), from: Some(Ent::Actor(p(1))), to, slot: Some(slot.to_string()) }), "{r:?}");
+            }
+        }
+    }
+
+    /// A counted good is a catalogue key (s13 6.1): a name that is none does not make a frame, and two
+    /// goods never share one estimate.
+    #[test]
+    fn a_counted_good_has_a_valid_key_of_its_own() {
+        assert!(serde_json::from_str::<XEnt>(r#"{"counted":"Rye Bread"}"#).is_err());
+        assert_eq!(serde_json::from_str::<XEnt>(r#"{"counted":"rye_bread"}"#).expect("valid key"), good("rye_bread"));
+        let f = XFrame::new(XCls::Weigh, p(1)).p(good("rye_bread")).p(good("salt_fish"));
+        let r = run(&f, &mug_watched_by(&[]), &FixedPhysics::degree(Degree::Success), &rc(XCls::Weigh));
+        let about: Vec<_> = r.effects.iter().filter_map(|s| if let SocEffect::Estimate { about, .. } = s { Some(about.as_str()) } else { None }).collect();
+        assert_eq!(about, ["mass:g.rye_bread", "mass:g.salt_fish"]);
     }
 }

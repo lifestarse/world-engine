@@ -8,7 +8,6 @@ use crate::engine::Engine;
 use crate::error::ControlError;
 use crate::stage;
 use std::collections::BTreeMap;
-use we_body::pain::pain01;
 use we_contracts::control::{
     has_id_text, redact_ids, EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView,
     MenuItem, MoveId, NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem,
@@ -34,20 +33,6 @@ fn band4(level: u8) -> Band4 {
         1 => Band4::Mild,
         2 => Band4::Strong,
         _ => Band4::Severe,
-    }
-}
-
-/// Pain band of pain 0..1: quarters of the scale (\[NEW\]; numeric rating scale 1-3 mild, 4-6
-/// moderate, 7-10 severe, Serlin et al. 1995).
-pub fn pain_band(p: f64) -> PainBand {
-    if !(p >= 0.05) {
-        PainBand::None
-    } else if p < 0.35 {
-        PainBand::Mild
-    } else if p < 0.65 {
-        PainBand::Moderate
-    } else {
-        PainBand::Severe
     }
 }
 
@@ -134,7 +119,7 @@ impl<S: EventStore> Engine<S> {
         pid: PersonId,
         scene: Option<&we_links::scene::SceneActor>,
         step_s: f64,
-    ) -> SelfView {
+    ) -> Result<SelfView, ControlError> {
         let mut needs = BTreeMap::new();
         let mut pain = PainBand::None;
         let mut posture = Posture::Stand;
@@ -150,7 +135,7 @@ impl<S: EventStore> Engine<S> {
             needs.insert(NeedKey::Thirst, band4(nv.felt_water_level));
             needs.insert(NeedKey::Sleep, band4(nv.sleep_level));
             needs.insert(NeedKey::Fatigue, band4(nv.exhausted));
-            pain = pain_band(pain01(b.pain));
+            pain = we_body::pain::band(b.pain);
             posture = b.posture;
             let sb = b.speech_budget(
                 step_s,
@@ -164,31 +149,22 @@ impl<S: EventStore> Engine<S> {
         let (breath, fear) = match scene {
             Some(a) => {
                 posture = a.posture;
-                pain = pain.max(pain_band(a.pain));
+                // The scene keeps pain on 0..1, the band rule reads the body's 0..100.
+                pain = pain.max(we_body::pain::band(a.pain * 100.0));
                 (a.breath, a.fear)
             }
             None => (Breath::Even, FearState::Steady),
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);
-        // Wounds as the bearer feels them (w3 3.6.8, 8.9): tier by severity, bleeding while the
-        // body's bleed is active.
-        let wounds: Vec<WoundView> = self
-            .st
-            .people
-            .get(pid)
-            .and_then(|p| p.body.as_ref())
-            .map(|b| {
-                b.wounds
-                    .iter()
-                    .filter(|w| w.healed < 1.0)
-                    .map(|w| WoundView {
-                        part: w.part,
-                        tier: wound_tier(w.severity),
-                        bleeding: we_body::bleeding::bleeding_active(w),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Wounds as the bearer feels them. A wound outside the schema is left out, as in the
+        // senses (w3 3.6.3).
+        let mut wounds: Vec<WoundView> = Vec::new();
+        if let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) {
+            let volume_l = b.blood_volume_l();
+            for w in b.wounds.iter().filter(|w| w.fits_schema() && w.healed < 1.0) {
+                wounds.extend(wound_view(w, volume_l)?);
+            }
+        }
         // What the person holds, wears and carries (the item registry), as handles of his own.
         let mut held: Vec<HeldView> = Vec::new();
         for it in self.st.items.on(ActorId::Person(pid)) {
@@ -200,7 +176,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        SelfView {
+        Ok(SelfView {
             needs,
             pain,
             wounds,
@@ -212,7 +188,7 @@ impl<S: EventStore> Engine<S> {
             coins,
             max_volume,
             speech_syllables: syll,
-        }
+        })
     }
 
     /// Signs of another body as the viewer sees them (w3 3.6 "body signs only by eye"): the
@@ -736,7 +712,7 @@ impl<S: EventStore> Engine<S> {
                     TickMode::Scene {
                         step: run.spec.step,
                     },
-                    self.self_view(s, pid, actor, run.spec.step_seconds()),
+                    self.self_view(s, pid, actor, run.spec.step_seconds())?,
                     run.spec.kind,
                     fight,
                 )
@@ -805,7 +781,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 (
                     TickMode::Daily,
-                    self.self_view(s, pid, None, 60.0),
+                    self.self_view(s, pid, None, 60.0)?,
                     SceneKind::Daily,
                     false,
                 )
@@ -903,29 +879,110 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// Tier of a wound as its bearer feels it (\[NEW\]: severity 0-2 light, 3-4 heavy, 5 mortal, on the
-/// 0..=5 combat severity scale).
-pub(crate) fn wound_tier(severity: u8) -> we_contracts::scales::WoundTier {
-    match severity {
-        0..=2 => we_contracts::scales::WoundTier::Light,
-        3..=4 => we_contracts::scales::WoundTier::Heavy,
-        _ => we_contracts::scales::WoundTier::Mortal,
-    }
+/// A wound as its bearer feels it (w3 3.6.8, 8.9): its tier on the shared scale of s01 3.8 from the
+/// severity and the lethality of this wound alone (the shock class belongs to the whole body), and
+/// whether it bleeds. None when the wound has no tier: there is nothing to feel.
+fn wound_view(
+    w: &we_body::types::Wound,
+    blood_volume_l: f64,
+) -> Result<Option<WoundView>, ControlError> {
+    let lethality = we_body::bleeding::wound_lethality(w, blood_volume_l);
+    let tier = we_contracts::body::tier_from(w.severity, lethality, 0)
+        .map_err(|e| ControlError::Observation(format!("wound {:?}: {e}", w.id)))?;
+    Ok(tier.map(|tier| WoundView {
+        part: w.part,
+        tier,
+        bleeding: we_body::bleeding::bleeding_active(w),
+    }))
 }
 
 #[cfg(test)]
-mod pain_scale_tests {
+mod own_body_tests {
     use super::*;
+    use crate::config::EngineConfig;
+    use crate::control::ControlMode;
+    use we_body::types::Wound;
+    use we_contracts::body::OwnSign;
+    use we_contracts::scales::{WoundKind, WoundTier};
+    use we_core::id::{WorldSeed, WoundId};
+    use we_core::record::MemStore;
+    use we_core::scale::BodyPart;
 
+    /// A bare world with one attached person without wounds.
+    fn world() -> (Engine<MemStore>, PersonId, Session) {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 1;
+        let mut e =
+            Engine::genesis(WorldSeed(91), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let s = e.sessions.get(&c).cloned().unwrap();
+        body(&mut e, who).wounds.clear();
+        (e, who, s)
+    }
+
+    fn body(e: &mut Engine<MemStore>, who: PersonId) -> &mut we_body::body::Body {
+        e.st.people.get_mut(who).unwrap().body.as_mut().unwrap()
+    }
+
+    /// The pain band and the own signs of one view come from one rule (s06 3.16: below 1 none,
+    /// below 5 mild, below 7 moderate, else severe on the 0..10 scale), whether the pain is the
+    /// body's 0..100 or the scene's 0..1.
     #[test]
-    fn the_bodys_pain_is_read_on_its_own_scale() {
-        // we-body: thirst alone gives about 10 of 100; that is mild pain, not severe.
-        assert_eq!(pain_band(pain01(10.0)), PainBand::Mild);
-        assert_eq!(pain_band(pain01(0.0)), PainBand::None);
-        assert_eq!(pain_band(pain01(50.0)), PainBand::Moderate);
-        assert_eq!(pain_band(pain01(80.0)), PainBand::Severe);
-        assert_eq!(pain01(250.0), 1.0);
-        assert_eq!(pain01(f64::NAN), 0.0);
+    fn pain_is_banded_by_the_body_rule() {
+        let (mut e, who, mut s) = world();
+        for (pain, want) in [
+            (0.0, PainBand::None),
+            (9.0, PainBand::None),
+            (10.0, PainBand::Mild),
+            (40.0, PainBand::Mild),
+            (49.0, PainBand::Mild),
+            (50.0, PainBand::Moderate),
+            (67.0, PainBand::Moderate),
+            (70.0, PainBand::Severe),
+            (100.0, PainBand::Severe),
+        ] {
+            body(&mut e, who).pain = pain;
+            let me = e.build_observation(&mut s).unwrap().me;
+            assert_eq!(me.pain, want, "body pain {pain}");
+            assert_eq!(me.signs.contains(&OwnSign::SeverePain), want == PainBand::Severe, "{pain}");
+            let some = matches!(want, PainBand::Mild | PainBand::Moderate);
+            assert_eq!(me.signs.contains(&OwnSign::Pain), some, "{pain}");
+            // The same pain on the scene's scale, with a body that does not hurt.
+            body(&mut e, who).pain = 0.0;
+            let at = we_core::geo::Xy::new(0.0, 0.0);
+            let mut actor = we_links::scene::SceneActor::person(ActorId::Person(who), at);
+            actor.pain = we_body::pain::pain01(pain);
+            let me = e.self_view(&mut s, who, Some(&actor), 1.0).unwrap();
+            assert_eq!(me.pain, want, "scene pain {pain}");
+        }
+    }
+
+    /// Each wound is shown with the tier of the shared scale (s01 3.8): severity alone is never
+    /// mortal, a heavy bleed makes a small wound heavy, and what has no tier is not shown.
+    #[test]
+    fn a_wound_is_shown_on_the_shared_tier_scale() {
+        let (mut e, who, mut s) = world();
+        let now = body(&mut e, who).now();
+        let w = |part, sev, bleed| Wound::new(WoundId(1), part, WoundKind::Cut, sev, bleed, now);
+        let mut malformed = w(BodyPart::LeftArm, 2, 0.0);
+        malformed.severity = 9;
+        for (wound, want) in [
+            // Not lethal: 0.36 L in 6 h.
+            (w(BodyPart::LeftLeg, 5, 1.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::Neck, 5, 1.0), Some(WoundTier::Mortal)),
+            // 1 L before it clots: about 0.4 of the lethal loss.
+            (w(BodyPart::LeftLeg, 1, 500.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::LeftLeg, 2, 0.0), Some(WoundTier::Light)),
+            (w(BodyPart::LeftLeg, 3, 0.0), Some(WoundTier::Heavy)),
+            (w(BodyPart::LeftLeg, 0, 0.0), None),
+            (malformed, None),
+        ] {
+            body(&mut e, who).wounds = vec![wound.clone()];
+            let seen = e.build_observation(&mut s).unwrap().me.wounds;
+            let tiers: Vec<WoundTier> = seen.iter().map(|x| x.tier).collect();
+            assert_eq!(tiers, Vec::from_iter(want), "{wound:?}");
+        }
     }
 }
 

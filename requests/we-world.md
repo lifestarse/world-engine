@@ -204,6 +204,19 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   defaults of w1 3.7.1 step 5 hold. The NPC side does not reach a contest either: the we-mind request builders
   (`agency/queue.rs` pick, `agency/choose.rs` `Chosen::request`) never set `versus`. Needs a choice first: up to 3 x `SEEN_MAX` rows compete for a menu of `can_max` rows,
   and w3 3.10 does not list these verbs. It changes the menu order and so possibly the controlled-scene goldens.
+- OPEN: the marks a contest leaves have no reader. `Marks::held_by`, `holding`, `hidden_from`, `forced_of` and
+  `caught_lies` are called only by tests. Wanted: a held person cannot leave, a hidden one is neither shown nor a target.
+  The marks need an end first: there is no `release` verb, `Marks::sweep` keeps grabs and hidden, the close of a scene
+  clears nothing, `release_out_of_reach` drops the grab without an Effect, and moving away ends no concealment.
+- OPEN: `we_sky::events::events_between` has no consumer (p3 8). Wanted: a caller in the daily pass with the
+  Subscriptions and its errors as gaps; it needs a Calendar from the WorldOracles.
+- RESOLVED (not built): genesis stores the starting facts under the keys, confidence and importance of s08 3.21
+  (`home.city`, formerly `home.settlement`; `home.address`; `work.occupation`; test
+  `starting_facts_are_rows_of_the_seeding_table`), and the daily pass keeps them alive (`we_sim::daily` own_life).
+- RESOLVED (not built): `Engine::defer_waiting` settles after each deferral, as the replay of each `Deferred` row does
+  (test `deferrals_in_two_scenes_due_at_one_instant_are_replayed`).
+- RESOLVED (not built): who leaves a scene takes his captivity with him at once (`we_links::society::leave`, test
+  `a_leaver_takes_his_captivity_as_it_stands_with_him`), and the body tick leaves a bound captive sitting.
 - RESOLVED (not built): `SNAPSHOT_FORMAT` is 5 (4 is `names_generator` on main). Older saves are refused by their
   format number on open (`LoadError::VersionMismatch`) and on rollback, with no migration, for two reasons:
   `SceneRun.busy` holds only the verb now (the time left is the process's own), and act checks and contests roll

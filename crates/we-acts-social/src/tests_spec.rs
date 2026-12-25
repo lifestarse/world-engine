@@ -567,7 +567,7 @@ mod knowledge_spec {
         let x = { let mut b = beast(); b.entities = desk().entities; b };
         assert_eq!(judge(&copy(), &x).refusal.map(|r| r.reason), Some(KReason::SpeciesCannot));
         let mut y = beast();
-        y.traces.push(TraceFact { id: "tr1".into(), kind: "paw".into(), by: p(5), by_kind: ByKind::Beast, age_min: 10.0, fade_min: 600.0, meaning: None, places: Vec::new(), on: None });
+        y.traces.push(TraceFact { id: we_contracts::keys::TraceId(1).to_string(), kind: "paw".into(), by: p(5), by_kind: ByKind::Beast, age_min: 10.0, fade_min: 600.0, meaning: None, places: Vec::new(), on: None });
         let v = judge(&KFrame::new(KCls::StudyTrace, p(1)), &y);
         assert!(v.ok(), "{v:?}");
     }
@@ -867,6 +867,20 @@ mod contract_spec {
     }
 
     #[test]
+    fn known_value_names_entities_by_their_id_text_and_refuses_what_is_no_number() {
+        use we_contracts::control::has_id_text;
+        let (a, i) = (Ent::Actor(p(2)), Ent::Item(ItemId(3)));
+        let v = known_value(&vals(vec![("by", Val::Ent(a.clone())), ("things", Val::Ents(vec![i.clone(), a.clone()]))])).expect("simple data");
+        assert_eq!(v.get(), &serde_json::json!({"by": a.fact_word(), "things": [i.fact_word(), a.fact_word()]}));
+        assert!(has_id_text(&a.fact_word()) && has_id_text(&i.fact_word()));
+        assert_eq!(known_value(&Vals::new()).expect("no fields").get(), &serde_json::json!(true));
+        // A non-finite number is no knowledge: the row is kept, not lowered to a bare "true" or a null.
+        let bad = SocEffect::Known { who: p(1), key: "reckon:sheep".into(), vals: vals(vec![("n", Val::Num(f64::NAN))]) };
+        let low = ctx_lower(&Outcome { effects: vec![bad], ..Outcome::default() }, &mut SeqIds::default(), None);
+        assert!(low.effects.is_empty() && low.kept.len() == 1, "{low:?}");
+    }
+
+    #[test]
     fn ctx_lowering_obligations_settle_and_process() {
         use we_contracts::effect::{ObligationOp, Party, ProcessOp};
         let (a, b) = (Ent::Actor(p(1)), Ent::Actor(p(2)));
@@ -1070,7 +1084,7 @@ mod review_fixes {
         x.present = vec![p(1), p(2)];
         x.prices.insert("soap".into(), 0);
         x.things.insert(p(2), std::collections::BTreeMap::from([("soap".to_string(), 4)]));
-        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2)));
+        let f = XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted(we_contracts::keys::GoodId::new("soap").expect("valid key"))).src(XEnt::Person(p(2)));
         let mut phys = FixedPhysics::degree(Degree::Success);
         phys.agreed = Some(false);
         let r = run(&f, &x, &phys, &rc("things", "haggle"));
@@ -1269,7 +1283,7 @@ mod round5_fixes {
     }
     fn haggle_frame() -> crate::things::XFrame {
         use crate::things::*;
-        XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(2))).to(p(2))
+        XFrame::new(XCls::Haggle, p(1)).p(XEnt::Counted(we_contracts::keys::GoodId::new("soap").expect("valid key"))).src(XEnt::Person(p(2))).to(p(2))
     }
 
     #[test]
@@ -1296,7 +1310,7 @@ mod round5_fixes {
         fn opposed(&self, a: ActorId, o: ActorId, s: &CheckSpec, k: &RollKey) -> Option<(Degree, Degree, bool)> {
             self.inner.opposed(a, o, s, k)
         }
-        fn force_vs_force(&self, a: ActorId, b: ActorId, k: &RollKey) -> Option<bool> {
+        fn force_vs_force(&self, a: ActorId, b: ActorId, k: &RollKey) -> Option<(bool, Option<Degree>)> {
             self.inner.force_vs_force(a, b, k)
         }
         fn effective_force_n(&self, a: ActorId) -> Option<f64> {

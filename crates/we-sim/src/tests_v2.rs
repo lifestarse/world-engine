@@ -301,8 +301,8 @@ fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str
     r.versus = Some(ActorId::Person(other));
     r.key = key;
     let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
-    let mine = action::sheet_of(st, or, me, start).expect("my sheet");
-    let theirs = action::sheet_of(st, or, other, start).expect("their sheet");
+    let mine = action::sheet_of(st, or, me, start).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(st, or, other, start).expect("their sheet").expect("a body");
     let (out, ev) = action::run(st, or, &mut NoExecutor, &r, None);
     assert!(out.n > 0, "{verb}: {:?}", out.verdict);
     let dice = DiceSource::new(st.seed, DiceScope::Act);
@@ -402,8 +402,8 @@ fn c6_a_lie_that_is_not_understood_records_no_contest() {
     let mut init = crate::state::PersonInit::new("baby", site_a());
     init.age = Some(0.5);
     let (baby, _) = st.add_person(&or, init).expect("baby");
-    let mine = action::sheet_of(&st, &or, me, st.now).expect("my sheet");
-    let theirs = action::sheet_of(&st, &or, baby, st.now).expect("the baby's sheet");
+    let mine = action::sheet_of(&st, &or, me, st.now).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(&st, &or, baby, st.now).expect("the baby's sheet").expect("a body");
     assert_eq!(speech_barrier(&mine, &theirs), Some(Barrier::ListenerCannotUnderstand));
     let mut r = with_args(req(me, "lie"), serde_json::json!({"plausibility": 40, "evidence": 0}));
     r.versus = Some(ActorId::Person(baby));

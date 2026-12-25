@@ -1341,6 +1341,15 @@ mod tests {
         }
     }
 
+    /// The hearer of an oath knows who swore it by the id text, which an observation turns into a handle.
+    #[test]
+    fn an_oath_is_known_to_its_hearer_by_the_id_text_of_the_swearer() {
+        let (_, o) = run(&TFrame::new(TCls::Oath, p(1), Some(p(2))), &facts(), &actor_only(), &rc(TCls::Oath)).unwrap();
+        let known: Vec<_> = o.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key.clone())) } else { None }).collect();
+        assert_eq!(known, vec![(p(2), format!("said.{}.oath", p(1)))], "{o:?}");
+        assert!(we_contracts::control::has_id_text(&known[0].1));
+    }
+
     #[test]
     fn opposed_act_without_the_opponents_sheet_is_a_gap_not_a_plain_check() {
         for cls in [TCls::Flatter, TCls::Threaten] {

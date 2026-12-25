@@ -182,6 +182,7 @@ scale!(
     FearState { Steady => "steady", Shaken => "shaken", Panic => "panic" });
 scale!(
     /// Pain bands of the 0..10 scale, cut points 5 and 7 (Serlin et al. 1995, Pain 61:277-284).
+    /// The rule that puts a pain in its band is `we_body::pain::band` (s06 3.16).
     PainBand { None => "none", Mild => "mild", Moderate => "moderate", Severe => "severe" });
 scale!(
     /// Body events; each has a kind and either at_s (second in the step) or at_min (world minute).
@@ -201,23 +202,6 @@ scale!(
 impl Default for Treatment {
     fn default() -> Treatment {
         Treatment::None
-    }
-}
-
-impl PainBand {
-    /// Band of canonical pain 0..1 (s01 7 B4: pain stored 0..1, shown on the 0..10 scale).
-    /// 0 -> None; below 5/10 Mild; below 7/10 Moderate; else Severe.
-    pub fn of(pain01: f64) -> PainBand {
-        let p = if pain01.is_finite() { pain01.clamp(0.0, 1.0) * 10.0 } else { 0.0 };
-        if p <= 0.0 {
-            PainBand::None
-        } else if p < 5.0 {
-            PainBand::Mild
-        } else if p < 7.0 {
-            PainBand::Moderate
-        } else {
-            PainBand::Severe
-        }
     }
 }
 
@@ -754,10 +738,6 @@ mod tests {
         assert_eq!(Posture::Swim.arena(true), ArenaPosture::Under);
         assert_eq!(Breath::Gasping.max_volume(), Some(Volume::Undertone));
         assert_eq!(Breath::None.max_volume(), None);
-        assert_eq!(PainBand::of(0.0), PainBand::None);
-        assert_eq!(PainBand::of(0.49), PainBand::Mild);
-        assert_eq!(PainBand::of(0.5), PainBand::Moderate);
-        assert_eq!(PainBand::of(0.7), PainBand::Severe);
         assert_eq!(ItemSize::of_largest_m(0.02), Some(ItemSize::Tiny));
         assert_eq!(ItemSize::of_largest_m(2.0), Some(ItemSize::Huge));
         assert_eq!(BearingKey::from_relative_deg(0.0), BearingKey::Ahead);

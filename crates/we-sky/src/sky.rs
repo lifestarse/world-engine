@@ -5,8 +5,8 @@
 
 use crate::astro::{self, angle_mod, clamp1, kepler, pymod, remainder};
 use crate::calendar::calendar_day;
-use crate::consts::{MAX_SCAN_STEPS, MAX_TOTAL_SCAN_STEPS};
-use crate::error::{fin, within, SkyError, SkyResult};
+use crate::consts::MAX_TOTAL_SCAN_STEPS;
+use crate::error::{fin, invalid, within, SkyError, SkyResult};
 use crate::system::{Moon, PlanetSystem};
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI, TAU};
@@ -289,14 +289,20 @@ fn check_interval(t0: f64, t1: f64) -> SkyResult<()> {
     fin(t0, "t0")?;
     fin(t1, "t1")?;
     if t1 <= t0 {
-        return Err(crate::error::invalid("t1", "must be after t0"));
+        return Err(invalid("t1", "must be after t0"));
     }
     Ok(())
 }
 
+/// Largest |t| (s) of a sun scan: 2^52, about 143 million years. Up to here neighbouring f64 times are at
+/// most 0.5 s apart, so a bracket wider than 0.5 s always has a time strictly inside it and the bisection
+/// of `sun_events` ends; further out its midpoint can round back to an end of the bracket for ever.
+const MAX_SUN_SCAN_T_S: f64 = 4_503_599_627_370_496.0;
+
 /// Every crossing of `altitude_deg` (default: the horizon) in [t0, t1], to about a second (p3 3.6).
-/// The 200 000-step cap of the source is lifted (p3 7.9): the scan is one loop with no per-step buffer,
-/// bounded only by `MAX_TOTAL_SCAN_STEPS`.
+/// The 200 000-step cap of the source is lifted (p3 7.9): the scan is one loop with no per-step buffer.
+/// A window of more than `MAX_TOTAL_SCAN_STEPS` steps is refused, and so is one that reaches past
+/// `MAX_SUN_SCAN_T_S`, where f64 seconds no longer resolve a crossing.
 pub fn sun_events(
     sys: &PlanetSystem,
     lat_deg: f64,
@@ -325,6 +331,9 @@ pub fn sun_events(
     let count = k1 - k0;
     if !count.is_finite() || count > MAX_TOTAL_SCAN_STEPS as f64 {
         return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
+    }
+    if (k0 * step).abs().max((k1 * step).abs()) > MAX_SUN_SCAN_T_S {
+        return Err(invalid("t1", "window too far from the epoch to resolve a sun crossing"));
     }
     let count = count as u64;
     let f = |t: f64| sun_alt(sys, lat, lon, t) - level;
@@ -654,9 +663,16 @@ fn axis_miss(sys: &PlanetSystem, moon: &Moon, t: f64, solar: bool) -> (f64, f64,
     (astro::norm(astro::cross(m.xyz(), dir)), along, s.r)
 }
 
+/// Indices k of the syzygies (mean elongation `base + rate t` = k pi, even = new moon) that cover [t0, t1].
+fn syzygy_indices(base: f64, rate: f64, t0: f64, t1: f64) -> SkyResult<core::ops::RangeInclusive<i64>> {
+    let (a, b) = (t0 * rate + base, t1 * rate + base);
+    crate::tides::lattice_indices(a.min(b), a.max(b), PI, 1.0, MAX_TOTAL_SCAN_STEPS)
+}
+
 /// Every eclipse in [t0, t1] (global, as seen from anywhere on the planet). Syzygies come from the mean
 /// lunation; the minimum of the miss distance is refined by Brent's method ([NEW], p3 8; was golden
-/// section).
+/// section). A window of more than `MAX_TOTAL_SCAN_STEPS` syzygies of one moon, or too far from the
+/// epoch, is refused.
 pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<EclipseEvent>> {
     check_interval(t0, t1)?;
     let mut out = Vec::new();
@@ -669,10 +685,7 @@ pub fn eclipses_between(sys: &PlanetSystem, t0: f64, t1: f64) -> SkyResult<Vec<E
         let syn = TAU / rate.abs();
         let elong = |t: f64| moon_vector(sys, moon, t).lon - sun_vector(sys, t).lon;
         let base = elong(0.0);
-        let lo = (t0 * rate + base).min(t1 * rate + base);
-        let hi = (t0 * rate + base).max(t1 * rate + base);
-        let ks = crate::tides::lattice_indices(lo, hi, PI, 1.0, MAX_SCAN_STEPS)?;
-        for k in ks {
+        for k in syzygy_indices(base, rate, t0, t1)? {
             let target = k as f64 * PI;
             let mut t = (target - base) / rate;
             for _ in 0..8 {
@@ -735,8 +748,41 @@ mod tests {
         for (t0, t1) in [(0.0, 1e300), (-1e300, 0.0)] {
             assert_eq!(eclipses_between(&sys, t0, t1), Err(SkyError::ScanTooLong { steps: u64::MAX }), "[{t0}, {t1}]");
         }
-        // Only thousands of steps long, but the indices themselves do not fit in i64.
+        // Only thousands of steps long, but the indices (about 7.8e18) are past 2^53: they still fit in i64,
+        // yet neighbouring ones are no longer distinct in f64.
         let far = eclipses_between(&sys, 1e25, 1.000_000_000_000_001e25);
         assert!(matches!(far, Err(SkyError::Invalid(_))), "{far:?}");
+    }
+
+    /// The 200 000-step cap of the source (about 8 000 years of half lunations) does not apply to
+    /// eclipses either (p3 7.9, p3 8). Checked on the scan range, since refining that many syzygies takes
+    /// seconds.
+    #[test]
+    fn an_eclipse_scan_is_bounded_by_the_total_step_bound_only() {
+        let sys = build_system(&earth_spec(), Stream::root(WorldSeed(1))).unwrap();
+        let rate = sys.moons[0].n_ecl - sys.orbit.n;
+        for rate in [rate, -rate] {
+            let ks = syzygy_indices(0.3, rate, 0.0, 10_000.0 * sys.orbit.period_s).unwrap();
+            let steps = ks.end() - ks.start();
+            assert!((240_000..260_000).contains(&steps), "{steps}");
+        }
+        let long = eclipses_between(&sys, 0.0, 1e14);
+        assert!(matches!(long, Err(SkyError::ScanTooLong { steps }) if steps > MAX_TOTAL_SCAN_STEPS && steps < u64::MAX), "{long:?}");
+    }
+
+    #[test]
+    fn a_sun_scan_too_far_from_the_epoch_is_refused_not_endless() {
+        let sys = build_system(&earth_spec(), Stream::root(WorldSeed(1))).unwrap();
+        // One day, but f64 times are 1 s apart here: a 0.5 s bisection would never end.
+        for t0 in [5e15, -5e15] {
+            let r = sun_events(&sys, 45.0, 10.0, t0, t0 + 86_400.0, None);
+            assert!(matches!(r, Err(SkyError::Invalid(_))), "{t0}: {r:?}");
+        }
+        // Just inside the bound (times 0.5 s apart) the scan ends and finds the rises and sets of two days.
+        for t0 in [4.5e15, -4.5e15] {
+            let ev = sun_events(&sys, 45.0, 10.0, t0, t0 + 2.0 * 86_400.0, None).unwrap();
+            assert!((3..=5).contains(&ev.len()), "{t0}: {ev:?}");
+            assert!(ev.windows(2).all(|w| w[0].t_s < w[1].t_s && w[0].kind != w[1].kind), "{t0}: {ev:?}");
+        }
     }
 }

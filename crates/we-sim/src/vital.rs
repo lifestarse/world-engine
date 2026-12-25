@@ -4,6 +4,7 @@
 //! Days folded into a rollup have no vital events: the population count of a folded site grows
 //! in closed form (`daily::grow_population`).
 use crate::det::{stream, D_VITAL};
+use crate::error::{SimError, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{Origin, PersonInit, Relation, WorldState};
@@ -118,20 +119,21 @@ fn name_request(st: &WorldState, or: &WorldOracles, lang: we_names::LanguageId, 
     r
 }
 
-/// A generated person name in the language of a site; None when the names service refuses.
+/// A generated person name in the language of a site; an error when the names service refuses this
+/// person or a living sibling (the names of a sibling group are drawn together).
 /// Kin-aware (s05 B3, 8.5, through `NameService::person_name`): the surname follows the line of the
 /// real parents, a patronymic or matronymic is made from the parent's given name, a wife takes or
 /// keeps her husband's family name by the convention, a grandparent may be a namesake, and no two
 /// living siblings share a given name (`person_names_unique` in id order, s05 8.6). The language is
 /// the site's base language (a site does not record a history-split daughter).
-pub fn person_name(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Option<String> {
+pub fn person_name(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> SimResult<String> {
     name_record(st, or, site, pid, sex).map(|r| r.display().to_string())
 }
 
 /// The name record behind `person_name`.
-pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Option<std::sync::Arc<we_names::NameRecord>> {
+pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> SimResult<std::sync::Arc<we_names::NameRecord>> {
     let lang = we_names::LanguageId::base(st.seed, st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0));
-    let core = &st.people.get(pid)?.core;
+    let core = &st.person(pid)?.core;
     // Siblings: the living children of the same mother (else of the same father), and this person.
     let kin_of = |o: &crate::state::PersonCore| match (core.mother, core.father) {
         (Some(m), _) => o.mother == Some(m),
@@ -142,9 +144,10 @@ pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid:
     group.push((pid, sex));
     group.sort_by_key(|(id, _)| *id);
     let reqs: Vec<we_names::PersonNameRequest> = group.iter().map(|(id, s)| name_request(st, or, lang, *id, *s, NAME_DEPTH, true)).collect();
-    let recs = or.names.person_names_unique(st.names.languages(), &reqs).ok()?;
-    let i = group.iter().position(|(id, _)| *id == pid)?;
-    recs.get(i).cloned()
+    let recs = or.names.person_names_unique(st.names.languages(), &reqs).map_err(|e| SimError::Lower(e.to_string()))?;
+    // One record per request, in input order; the group is sorted by id and holds `pid` once.
+    let i = group.partition_point(|(id, _)| *id < pid);
+    recs.get(i).cloned().ok_or_else(|| SimError::Lower(format!("{} names for {} requests", recs.len(), reqs.len())))
 }
 
 /// Births of the local day `day` of `site` that ended at `at`: every partnered fertile woman
@@ -210,8 +213,15 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
                 continue;
             }
         };
-        // The kin graph is recorded by add_person_at, so the name sees the real parents.
-        let name = person_name(st, or, site, who, sex);
+        // The kin graph is recorded by add_person_at, so the name sees the real parents. A refused
+        // name leaves the child nameless, and the refusal is a gap.
+        let name = match person_name(st, or, site, who, sex) {
+            Ok(name) => Some(name),
+            Err(e) => {
+                out.extend(st.gap("sim.vital.name", format!("{who:?}:{e}")));
+                None
+            }
+        };
         let place = st.whereabouts.place_of(ActorId::Person(mother));
         if let Some(c) = st.people.get_mut(who) {
             c.core.name = name.clone();
@@ -322,9 +332,8 @@ mod tests {
 
     /// Runs a birth day of the couple of site a, the mother at place 1, and returns the state, the
     /// child and the events. With `taken` the child's id already has a row at that place.
-    fn a_birth(taken: Option<PlaceId>) -> (WorldState, PersonId, Vec<SimEvent>) {
-        let or = oracles(false);
-        let (mut st, ids) = world(46, &or);
+    fn a_birth(or: &WorldOracles, taken: Option<PlaceId>) -> (WorldState, PersonId, Vec<SimEvent>) {
+        let (mut st, ids) = world(46, or);
         let (father, mother) = (ids[0], ids[1]);
         for (p, sex, rel, head) in [(father, Sex::Male, Relation::Head, None), (mother, Sex::Female, Relation::Wife, Some(father))] {
             let c = &mut st.people.get_mut(p).expect("p").core;
@@ -339,13 +348,13 @@ mod tests {
             st.whereabouts.place(ActorId::Person(child), pl, None, None).expect("row of the child's id");
         }
         let at = st.now;
-        let ev = births(&mut st, &or, site_a(), LocalDay(day), at);
+        let ev = births(&mut st, or, site_a(), LocalDay(day), at);
         assert!(ev.iter().any(|e| matches!(e, SimEvent::PersonBorn { who, .. } if *who == child)), "{ev:?}");
         (st, child, ev)
     }
 
-    fn place_gaps(ev: &[SimEvent], child: PersonId) -> usize {
-        let prefix = format!("sim.vital.place:{child:?}:");
+    fn gaps(ev: &[SimEvent], code: &str, child: PersonId) -> usize {
+        let prefix = format!("{code}:{child:?}:");
         ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with(&prefix))).count()
     }
 
@@ -353,12 +362,33 @@ mod tests {
     /// is a gap that names the child (it used to vanish), and the row it already had stands.
     #[test]
     fn c6_a_refused_placement_of_a_newborn_is_a_gap() {
-        let (st, child, ev) = a_birth(None);
+        let (st, child, ev) = a_birth(&oracles(false), None);
         assert_eq!(st.whereabouts.place_of(ActorId::Person(child)), Some(PlaceId(1)));
-        assert_eq!(place_gaps(&ev, child), 0, "{ev:?}");
-        let (st, child, ev) = a_birth(Some(PlaceId(2)));
-        assert_eq!(place_gaps(&ev, child), 1, "{ev:?}");
+        assert_eq!(gaps(&ev, "sim.vital.place", child), 0, "{ev:?}");
+        let (st, child, ev) = a_birth(&oracles(false), Some(PlaceId(2)));
+        assert_eq!(gaps(&ev, "sim.vital.place", child), 1, "{ev:?}");
         assert_eq!(st.whereabouts.place_of(ActorId::Person(child)), Some(PlaceId(2)));
+    }
+
+    /// A newborn the names service refuses is born nameless, and a gap names the child and the
+    /// cause (the refusal used to vanish).
+    #[test]
+    fn a_refused_name_of_a_newborn_is_a_gap() {
+        let name_of = |ev: &[SimEvent], child: PersonId| ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, name, .. } if *who == child => Some(name.clone()), _ => None }).expect("born");
+        let mut or = oracles(false);
+        let (st, child, ev) = a_birth(&or, None);
+        assert_eq!(gaps(&ev, "sim.vital.name", child), 0, "{ev:?}");
+        let name = st.people.get(child).expect("child").core.name.clone();
+        assert!(name.is_some());
+        assert_eq!(name_of(&ev, child), name);
+
+        let off = we_names::NamesSettings { enabled: false, ..Default::default() };
+        or.names = std::sync::Arc::new(we_names::NameService::new(off).expect("settings"));
+        let (st, child, ev) = a_birth(&or, None);
+        assert_eq!(st.people.get(child).expect("child").core.name, None);
+        assert_eq!(name_of(&ev, child), None);
+        let want = format!("sim.vital.name:{child:?}:{}", we_names::NameError::Disabled);
+        assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == want)).count(), 1, "{ev:?}");
     }
 
     #[test]

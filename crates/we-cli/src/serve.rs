@@ -4,8 +4,10 @@
 //! echoed (any JSON value, `null` when absent). A response is `{"id":..,"ok":true,...}` or
 //! `{"id":..,"ok":false,"error":{"code":..,"detail":..}}`. The only unsolicited lines are
 //! `{"event":{...,"seq":n}}`, written after the response of the request that committed them,
-//! once a `subscribe` is active. The wire types are the serde forms of the `we-contracts` and
-//! `we-world` types; this module adds only the envelope.
+//! once a `subscribe` is active. A response, success or failure, also has `"failed":[..]` when a
+//! link error stopped scenes (w2 3.1) that no earlier response named; each is named once. The
+//! wire types are the serde forms of the `we-contracts` and `we-world` types; this module adds
+//! only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
 //! `hello`, `info`, `candidates {filter}`, `attach {person, autopilot?}`, `detach {controller}`,
@@ -279,10 +281,17 @@ impl<S: EventStore> Server<S> {
             Some(Value::String(s)) => s,
             _ => return vec![err_line(id, "bad_request", "missing \"op\"")],
         };
-        let first = match self.dispatch(&op, req) {
+        let mut first = match self.dispatch(&op, req) {
             Ok(body) => ok_line(id, body),
             Err(e) => err_line(id, e.code, &e.detail),
         };
+        // A step report already lists the scenes a link error stopped. An operation without a
+        // report (`submit`, `wait`, `defer`), or one that failed after a scene stopped, leaves
+        // them with the engine: its response lists them, so the end of the session has none left.
+        let failed = self.engine.take_failures();
+        if !failed.is_empty() {
+            first["failed"] = val(&failed);
+        }
         let mut out = vec![first];
         out.extend(self.drain_events());
         out
@@ -635,7 +644,9 @@ pub fn run<S: EventStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::observe::fixture::engine_with_a_failing_scene;
     use we_core::record::MemStore;
+    use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
     use we_world::EngineConfig;
 
     fn server(seed: u64, god: bool) -> Server<MemStore> {
@@ -690,6 +701,107 @@ mod tests {
         let got = s.handle(r#"{"op": "close"}"#);
         assert_eq!(got[0]["ok"], false, "{got:?}");
         assert_eq!(got[0]["error"]["code"], "store", "{got:?}");
+    }
+
+    /// Attaches a controller to `who` and steps to its decision; returns the controller.
+    fn at_the_decision<S: EventStore>(s: &mut Server<S>, who: PersonId) -> Value {
+        let got = s.handle(&json!({"op": "attach", "person": person_text(who)}).to_string());
+        assert_eq!(got[0]["ok"], true, "{got:?}");
+        let c = got[0]["controller"].clone();
+        let got = s.handle(&json!({"op": "step"}).to_string());
+        assert_eq!(got[0]["waiting"], json!([c]), "{got:?}");
+        assert!(got[0].get("failed").is_none(), "{got:?}");
+        c
+    }
+
+    /// The decision itself resolves the moment, whose link error stops the scene: the response to
+    /// that request names it, whether or not the operation has a step report, and only that one.
+    #[test]
+    fn the_response_to_a_decision_names_the_scene_it_stopped() {
+        for req in [
+            json!({"op": "submit", "intent": {"choice": "wait"}}),
+            json!({"op": "wait", "span_ms": 60_000}),
+            json!({"op": "defer"}),
+            // Defers the waiting controller first.
+            json!({"op": "step"}),
+        ] {
+            let (e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+            let mut s = Server::new(e, false);
+            let c = at_the_decision(&mut s, people[0]);
+            let mut decision = req.clone();
+            decision["controller"] = c;
+            let got = s.handle(&decision.to_string());
+            assert_eq!(got[0]["ok"], true, "{req}: {got:?}");
+            assert_eq!(got[0]["failed"], json!([val(&want)]), "{req}: {got:?}");
+            let got = s.handle(r#"{"op": "quit"}"#);
+            assert_eq!(got[0]["ok"], true, "{req}: {got:?}");
+            assert!(got[0].get("failed").is_none(), "{req}: {got:?}");
+        }
+    }
+
+    /// The input ends right after the decision: the scene it stopped was already named.
+    #[test]
+    fn a_session_that_ends_after_a_decision_has_named_the_scene_it_stopped() {
+        let (e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+        let mut s = Server::new(e, false);
+        let c = at_the_decision(&mut s, people[0]);
+        let input = json!({"op": "defer", "controller": c}).to_string();
+        let mut out: Vec<u8> = Vec::new();
+        run(&mut s, &mut input.as_bytes(), &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines, [json!({"id": null, "ok": true, "failed": [val(&want)]})]);
+        assert!(s.engine_mut().take_failures().is_empty());
+    }
+
+    /// The intent stops the scene and its commit fails: the error does not hide the scene.
+    #[test]
+    fn a_failed_request_names_the_scene_it_stopped() {
+        let store = we_core::record::Shared::new(MemStore::new());
+        let (e, want, people) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
+        let mut s = Server::new(e, false);
+        let c = at_the_decision(&mut s, people[0]);
+        store.0.borrow_mut().fail_next_appends(1);
+        let req = json!({"op": "submit", "controller": c, "intent": {"choice": "wait"}});
+        let got = s.handle(&req.to_string());
+        assert_eq!(got[0]["error"]["code"], "commit_failed", "{got:?}");
+        assert_eq!(got[0]["failed"], json!([val(&want)]), "{got:?}");
+    }
+
+    /// Leaves a number in the open scene that no snapshot can hold.
+    struct SpoilsTheScene;
+
+    impl Link for SpoilsTheScene {
+        fn id(&self) -> LinkId {
+            LinkId::Perception
+        }
+        fn before_inputs(&self, s: &mut Scene) -> Result<(), String> {
+            s.air_bar = Some(f64::NAN);
+            Ok(())
+        }
+    }
+
+    /// A close refused by the snapshot, not by the store, says so.
+    #[test]
+    fn a_close_without_a_snapshot_has_the_snapshot_code() {
+        let (mut e, _, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+        // The scene is open but has run no moment yet: it runs on this registry instead.
+        let links: Vec<Box<dyn Link>> = vec![Box::new(SpoilsTheScene)];
+        e.set_links(Box::leak(Box::new(LinkRegistry::build(links).unwrap())));
+        let mut s = Server::new(e, false);
+        at_the_decision(&mut s, people[0]);
+        for op in ["close", "quit"] {
+            let got = s.handle(&json!({"op": op}).to_string());
+            assert_eq!(got[0]["ok"], false, "{op}: {got:?}");
+            assert_eq!(got[0]["error"]["code"], "snapshot", "{op}: {got:?}");
+            assert!(!s.is_done(), "{op}: a session that did not close goes on");
+        }
+        let mut out: Vec<u8> = Vec::new();
+        let err = run(&mut s, &mut std::io::empty(), &mut out).unwrap_err();
+        assert_eq!(err.code, "snapshot", "{err}");
     }
 
     #[test]

@@ -19,8 +19,9 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use we_contracts::genesis::GenesisSpec;
 use we_core::id::{EventSeq, WorldSeed};
-use we_core::record::{DirStore, EventStore, Record};
+use we_core::record::{DirStore, EventStore, Record, StoreError};
 use we_core::time::{Instant, Span};
+use we_world::engine::SNAPSHOT_FORMAT;
 use we_world::{Engine, SceneFailure, StopReason};
 
 /// \[NEW\] Most `advance` calls one `we run` makes (each deferral of a waiting controller costs
@@ -189,22 +190,60 @@ pub fn run_target(span: &crate::args::SpanArgs, now: Instant) -> Result<Instant,
         .ok_or_else(|| CliError::usage("span", "the run ends beyond the clock range"))
 }
 
-/// Advances an engine to `target`, deferring waiting controllers to the NPC policy unless
-/// `no_defer`; `progress` receives one JSON line per `advance` call. The returned object sums up
-/// every call: `failed` lists each scene a link error stopped (w2 3.1). The engine reports a
-/// failure once, so it is collected here whatever `progress` does with its line.
+/// Names the scenes a link error stopped in the detail of an error that takes the place of the
+/// result object listing them.
+pub(crate) fn with_stopped_scenes(mut err: CliError, failed: &[SceneFailure]) -> CliError {
+    if !failed.is_empty() {
+        err.detail.push_str(&format!("; scenes stopped by a link error: {}", val(failed)));
+    }
+    err
+}
+
+/// Advances an engine to `target` and closes it, deferring waiting controllers to the NPC policy
+/// unless `no_defer`; `progress` receives one JSON line per `advance` call. The returned object
+/// sums up every call: `failed` lists each scene a link error stopped (w2 3.1). The engine reports
+/// a failure once, so it is collected here whatever `progress` does with its line, and an error of
+/// any step, the close included, names the scenes stopped before it.
 pub fn run_to<S: EventStore>(
     e: &mut Engine<S>,
     target: Instant,
     no_defer: bool,
     slice: Option<Span>,
+    progress: impl FnMut(&Value) -> Result<(), CliError>,
+) -> Result<Value, CliError> {
+    let mut failed: Vec<SceneFailure> = Vec::new();
+    let res = advance_to(e, target, no_defer, slice, progress, &mut failed).and_then(|mut v| {
+        v["ok"] = json!(true);
+        v["head"] = json!(close(e)?);
+        v["fingerprint"] = val(&e.fingerprint()?);
+        Ok(v)
+    });
+    // A deferral can stop a scene too and returns no report, and neither does a call that failed:
+    // what no report handed out is still with the engine.
+    failed.extend(e.take_failures());
+    match res {
+        Ok(mut v) => {
+            v["failed"] = val(&failed);
+            Ok(v)
+        }
+        Err(err) => Err(with_stopped_scenes(err, &failed)),
+    }
+}
+
+/// The loop of `run_to`: the summary without the failures, which are added to `failed` as the
+/// step reports hand them out.
+fn advance_to<S: EventStore>(
+    e: &mut Engine<S>,
+    target: Instant,
+    no_defer: bool,
+    slice: Option<Span>,
     mut progress: impl FnMut(&Value) -> Result<(), CliError>,
+    failed: &mut Vec<SceneFailure>,
 ) -> Result<Value, CliError> {
     let from = e.now();
     let head_before = e.head();
     let (mut events, mut deferred, mut calls) = (0u64, 0u64, 0u64);
     let mut controlled_died: Vec<u64> = Vec::new();
-    let mut failed: Vec<SceneFailure> = Vec::new();
     let mut stopped = StopReason::BudgetSpent;
     let mut stalled = false;
     while e.now() < target {
@@ -220,8 +259,8 @@ pub fn run_to<S: EventStore>(
         events += r.events;
         deferred += r.deferred;
         stopped = r.stopped;
+        failed.extend(r.failed.iter().cloned());
         progress(&json!({"progress": crate::serve::report_json(&r)}))?;
-        failed.extend(r.failed);
         match r.stopped {
             StopReason::BudgetSpent => {
                 if e.now() <= before && r.events == 0 {
@@ -242,9 +281,6 @@ pub fn run_to<S: EventStore>(
             StopReason::WorldEnded => break,
         }
     }
-    // The deferral above can stop a scene too and returns no report: after the last one the failure
-    // is still with the engine.
-    failed.extend(e.take_failures());
     // A decision met at the very end was deferred: the run reached its end.
     if stopped == StopReason::NeedDecision && !no_defer && e.now() >= target {
         stopped = StopReason::BudgetSpent;
@@ -261,7 +297,6 @@ pub fn run_to<S: EventStore>(
         "deferred": deferred,
         "controlled_died": controlled_died,
         "deaths": deaths.iter().map(|p| crate::json::person_text(*p)).collect::<Vec<_>>(),
-        "failed": val(&failed),
         "stalled": stalled,
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
     }))
@@ -306,17 +341,13 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let target = run_target(&a.span, e.now())?;
     let quiet = a.quiet;
     let slice = a.live.then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
-    let mut v = run_to(&mut e, target, a.no_defer, slice, |line| {
+    let v = run_to(&mut e, target, a.no_defer, slice, |line| {
         if quiet {
             Ok(())
         } else {
             io.line(line)
         }
     })?;
-    let head = close(&mut e)?;
-    v["ok"] = json!(true);
-    v["head"] = json!(head);
-    v["fingerprint"] = val(&e.fingerprint()?);
     Ok(Outcome::value(v))
 }
 
@@ -387,10 +418,21 @@ pub fn cmd_serve(a: &ServeArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     })
 }
 
+/// The format number of snapshot bytes, None when they hold none. The other fields are not
+/// decoded: a snapshot of another format may lay them out differently.
+fn snapshot_format(bytes: &[u8]) -> Option<u32> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        format: u32,
+    }
+    serde_json::from_slice::<Head>(bytes).ok().map(|h| h.format)
+}
+
 /// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
 /// manifest (`Record::verify`), the versions of this build, the world file and, with
 /// `--replay`, a full open of the world on an in-memory copy. Exit 2 on any problem, 3 on a
-/// version mismatch.
+/// version mismatch: of the manifest, of the log's own manifest row or of the snapshot format,
+/// each of which `Engine::open` refuses with exit 3 too.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -399,10 +441,11 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
         Ok(None) => (None, Some("manifest_missing")),
         Err(_) => (None, Some("manifest_corrupt")),
     };
-    let version_ok = have
+    let mut version_ok = have
         .as_ref()
         .is_some_and(|h| h.format == want.format && h.rng == want.rng && h.engine == want.engine);
     let data_ok = have.as_ref().is_some_and(|h| h.data == want.data);
+    let mut save_format: Option<u32> = None;
     let mut problems: Vec<Value> = Vec::new();
     if let Some(p) = manifest_problem {
         problems.push(json!(p));
@@ -413,6 +456,17 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             let ro = rec.read_only_reason().map(str::to_string);
             for p in &rep.problems {
                 problems.push(val(p));
+            }
+            if matches!(rec.versions(), Err(StoreError::VersionMismatch { .. })) {
+                version_ok = false;
+            }
+            // A snapshot that is missing, unreadable or not the marked one is in `rep.problems`.
+            if let Ok(Some(bytes)) = rec.load_snapshot() {
+                save_format = snapshot_format(&bytes);
+                match save_format {
+                    Some(f) => version_ok &= f == SNAPSHOT_FORMAT,
+                    None => problems.push(json!("snapshot_format")),
+                }
             }
             json!({
                 "ok": rep.ok,
@@ -460,21 +514,20 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"present": true, "error": e.detail})
         }
     };
+    let mut replay_exit = EXIT_OK;
     let replay = if a.replay {
-        match DirStore::open_read_only(&a.dir)
+        let opened = DirStore::open_read_only(&a.dir)
             .map_err(CliError::from)
             .and_then(|s| Engine::open_read_only(s, None).map_err(CliError::from))
-        {
-            Ok(e) => match e.fingerprint() {
-                Ok(fp) => json!({"ok": true, "now": val(&e.now()), "fingerprint": val(&fp)}),
-                Err(err) => {
-                    problems.push(json!("replay"));
-                    let err = CliError::from(err);
-                    json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
-                }
-            },
+            .and_then(|e| {
+                let fp = e.fingerprint()?;
+                Ok(json!({"ok": true, "now": val(&e.now()), "fingerprint": val(&fp)}))
+            });
+        match opened {
+            Ok(v) => v,
             Err(err) => {
                 problems.push(json!("replay"));
+                replay_exit = err.exit;
                 json!({"ok": false, "error": {"code": err.code, "detail": err.detail}})
             }
         }
@@ -493,7 +546,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let ok = rec_ok && version_ok && data_ok && problems.is_empty();
     let exit = if have.is_none() {
         EXIT_VERIFY
-    } else if !version_ok || !data_ok {
+    } else if !version_ok || !data_ok || replay_exit == EXIT_VERSION {
         EXIT_VERSION
     } else if !ok {
         EXIT_VERIFY
@@ -511,6 +564,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                 "engine": val(&want),
                 "match": version_ok,
                 "data_match": data_ok,
+                "snapshot_format": {"save": save_format, "engine": SNAPSHOT_FORMAT},
             },
             "world_file": world,
             "replay": replay,
@@ -566,86 +620,16 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::error::EXIT_RUNTIME;
-    use we_contracts::keys::SceneKey;
-    use we_contracts::scales::{CastTier, SceneKind};
-    use we_contracts::scene::{CastRole, SceneSpec};
-    use we_core::id::{ActorId, PersonId};
-    use we_core::record::MemStore;
-    use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
-    use we_world::{BodyFilter, EngineConfig};
-
-    /// A link that rejects every scene from its second moment on (w2 3.1 link errors).
-    struct RejectsSecondMoment;
-
-    impl Link for RejectsSecondMoment {
-        fn id(&self) -> LinkId {
-            // Perception runs at every scene point.
-            LinkId::Perception
-        }
-        fn before_inputs(&self, s: &mut Scene) -> Result<(), String> {
-            if s.moment >= 1 {
-                Err("rejected".to_string())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    /// An engine with an open scene of two that a link error stops at its second moment, the
-    /// failure it will report, and a person outside the scene.
-    pub(crate) fn engine_with_a_failing_scene() -> (Engine<MemStore>, SceneFailure, PersonId) {
-        let spec = GenesisSpec {
-            persons: 4,
-            ..Default::default()
-        };
-        let mut e =
-            Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
-        let links: Vec<Box<dyn Link>> = vec![Box::new(RejectsSecondMoment)];
-        e.set_links(Box::leak(Box::new(LinkRegistry::build(links).unwrap())));
-        let people: Vec<PersonId> = e
-            .candidates(&BodyFilter::default())
-            .into_iter()
-            .map(|c| c.person)
-            .collect();
-        let cast = [ActorId::Person(people[0]), ActorId::Person(people[1])];
-        let scene = e
-            .open_scene(SceneSpec {
-                key: SceneKey::new("t.reject").unwrap(),
-                kind: SceneKind::Daily,
-                place: e.god().state().whereabouts.place_of(cast[0]).unwrap(),
-                start: e.now(),
-                step: Span::minutes(1),
-                cast: cast
-                    .iter()
-                    .map(|a| CastRole {
-                        actor: *a,
-                        tier: CastTier::Lead,
-                        side: None,
-                        group: None,
-                        at_m: None,
-                        face_deg: None,
-                    })
-                    .collect(),
-                ends: vec![],
-                max_moments: 5,
-                beats: vec![],
-            })
-            .unwrap();
-        let failure = SceneFailure {
-            scene,
-            link: LinkId::Perception,
-            point: Point::BeforeInputs,
-            error: "rejected".to_string(),
-        };
-        (e, failure, people[2])
-    }
+    use crate::observe::fixture::engine_with_a_failing_scene;
+    use we_core::record::{MemStore, Shared, SnapshotWrite};
+    use we_links::Point;
 
     #[test]
     fn the_final_result_of_a_run_lists_the_scenes_a_link_error_stopped() {
-        let (mut e, want, _) = engine_with_a_failing_scene();
+        let (mut e, want, _) = engine_with_a_failing_scene(MemStore::new(), Point::BeforeInputs);
         // Many calls, and the progress lines are thrown away as `--quiet` does: the failure of an
         // early call is still in the final object.
         let target = e.now().checked_add(Span::minutes(20)).unwrap();
@@ -661,8 +645,8 @@ pub(crate) mod tests {
     /// The last deferral of a run resolves the moment and stops the scene; no report follows it.
     #[test]
     fn a_scene_stopped_by_the_last_deferral_is_in_the_result() {
-        let (mut e, want, who) = crate::observe::tests::engine_failing_at_resolution(MemStore::new());
-        let c = e.attach(who, we_world::ControlMode::External).unwrap();
+        let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+        let c = e.attach(people[0], we_world::ControlMode::External).unwrap();
         let r = e.run_until_decision(Span::minutes(1)).unwrap();
         assert_eq!(r.stopped, StopReason::NeedDecision);
         e.defer(c).unwrap();
@@ -670,6 +654,126 @@ pub(crate) mod tests {
         let target = e.now();
         let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
         assert_eq!((v["calls"].as_u64(), &v["failed"]), (Some(0), &json!([val(&want)])), "{v}");
+    }
+
+    /// Runs 20 minutes in which a link error stops a scene and the run itself fails too: the
+    /// error, whose detail has to end with the stopped scene.
+    fn failed_run(
+        slice: Option<Span>,
+        store: &Shared<MemStore>,
+        progress: impl FnMut(&Value) -> Result<(), CliError>,
+        before: impl FnOnce(),
+    ) -> CliError {
+        let (mut e, want, _) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
+        let target = e.now().checked_add(Span::minutes(20)).unwrap();
+        before();
+        let err = run_to(&mut e, target, false, slice, progress).unwrap_err();
+        let named = format!("; scenes stopped by a link error: {}", json!([val(&want)]));
+        assert!(err.detail.ends_with(&named), "{err}");
+        err
+    }
+
+    #[test]
+    fn a_failed_run_names_the_scenes_stopped_before_it() {
+        let new_store = || Shared::new(MemStore::new());
+        let break_store = |s: &Shared<MemStore>| s.0.borrow_mut().fail_next_appends(1);
+        // The close fails after the only call, whose progress line `--quiet` threw away.
+        let store = new_store();
+        let err = failed_run(None, &store, |_| { break_store(&store); Ok(()) }, || ());
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
+        assert!(err.detail.contains("injected append failure"), "{err}");
+        // The progress line that carries the failure cannot be written.
+        let store = new_store();
+        let closed = |_: &Value| Err(CliError::runtime("io", "output closed"));
+        let err = failed_run(None, &store, closed, || ());
+        assert!(err.detail.starts_with("output closed; "), "{err}");
+        // The call after the one that reported the failure cannot commit.
+        let store = new_store();
+        let after_report = |line: &Value| {
+            if !line["progress"]["failed"].is_null() {
+                break_store(&store);
+            }
+            Ok(())
+        };
+        let err = failed_run(Some(Span::minutes(1)), &store, after_report, || ());
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+        // The call that stops the scene cannot commit, so it returns no report.
+        let store = new_store();
+        let err = failed_run(None, &store, |_| Ok(()), || break_store(&store));
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+    }
+
+    /// The outcome of `we verify` without and with `--replay`.
+    fn verify_both(dir: &Path) -> [Outcome; 2] {
+        [false, true].map(|replay| {
+            let dir = dir.to_path_buf();
+            cmd_verify(&VerifyArgs { dir, replay }).unwrap()
+        })
+    }
+
+    /// An intact save this build refuses for its version is exit 3, as for `run` and `inspect`,
+    /// not a healthy save and not a corrupt one.
+    #[test]
+    fn verify_reports_every_version_mismatch_that_open_refuses() {
+        let dir = std::env::temp_dir().join(format!("we-cli-verify-format-{}", std::process::id()));
+        remove_partial(&dir, false);
+        cmd_new(&NewArgs {
+            dir: Some(dir.clone()),
+            out: None,
+            seed: 79,
+            genesis: None,
+            config: None,
+            data_dir: None,
+            bare: true,
+            persons: Some(2),
+        })
+        .unwrap();
+        for o in verify_both(&dir) {
+            let v = o.value.unwrap();
+            assert_eq!((o.exit, &v["versions"]["match"]), (EXIT_OK, &json!(true)), "{v}");
+        }
+        let refused = |what: &str| {
+            for o in verify_both(&dir) {
+                let v = o.value.unwrap();
+                assert_eq!(o.exit, EXIT_VERSION, "{what}: {v}");
+                assert_eq!((&v["ok"], &v["versions"]["match"]), (&json!(false), &json!(false)), "{what}: {v}");
+                assert!(v["problems"].as_array().unwrap().contains(&json!("version")), "{what}: {v}");
+            }
+            let open = cmd_inspect(&InspectArgs { dir: dir.clone(), what: None }).unwrap_err();
+            assert_eq!((open.exit, open.code), (EXIT_VERSION, "version_mismatch"), "{what}: {open}");
+        };
+
+        // The snapshot of an older format, properly marked in the log.
+        let old = SNAPSHOT_FORMAT - 1;
+        let rewrite = |format: Value| {
+            let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+            let mut snap: Value = serde_json::from_slice(&rec.load_snapshot().unwrap().unwrap()).unwrap();
+            snap["format"] = format;
+            let bytes = serde_json::to_vec(&snap).unwrap();
+            rec.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+        };
+        rewrite(json!(old));
+        refused("snapshot format");
+        let v = verify_both(&dir)[0].value.clone().unwrap();
+        assert_eq!(v["versions"]["snapshot_format"], json!({"save": old, "engine": SNAPSHOT_FORMAT}));
+        assert_eq!(v["record"]["ok"], true, "{v}");
+        // Without a readable format number the snapshot is damaged, not of another version.
+        rewrite(json!("five"));
+        for o in verify_both(&dir) {
+            assert_eq!(o.exit, EXIT_VERIFY, "{:?}", o.value);
+        }
+        remove_partial(&dir, false);
+
+        // A log of another engine version under a manifest of this one.
+        let want = we_world::engine::versions();
+        let mut other = want.clone();
+        other.engine = "0.0.0-other".into();
+        let mut rec = Record::open(DirStore::create(&dir, &other).unwrap()).unwrap();
+        rec.stamp(other).unwrap();
+        drop(rec);
+        std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&want).unwrap()).unwrap();
+        refused("log versions");
+        remove_partial(&dir, false);
     }
 
     /// A failed close keeps the engine's error code instead of a general `store`.

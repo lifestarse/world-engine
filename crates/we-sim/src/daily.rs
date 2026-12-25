@@ -61,6 +61,15 @@ pub const DAILY_PIPELINE: [DailySystem; 15] = [
     DailySystem::Weather,
 ];
 
+/// An id no wound of the body has: one past the largest, so a healed wound's id is not given to a new
+/// one while a later wound is still there. The ids of other sources are hashes of any size; when the
+/// largest is the last one there is, the smallest free id is taken.
+fn free_wound_id(body: &Body) -> we_checks::WoundId {
+    let ids: std::collections::BTreeSet<u64> = body.wounds.iter().map(|w| w.id.0).collect();
+    let top = ids.last().copied().unwrap_or(0);
+    we_checks::WoundId(top.checked_add(1).unwrap_or_else(|| (1..top).find(|n| !ids.contains(n)).unwrap_or(top)))
+}
+
 /// Adds a wound from an effect to a body. Kinds without a mechanical wound row (burn, frost)
 /// are not converted here: the caller routes them to the scene layer.
 pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
@@ -75,7 +84,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
             if w.severity == 0 {
                 return true;
             }
-            let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+            let id = free_wound_id(body);
             let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
             let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
             bw.dirty_water = w.dirty_water;
@@ -87,7 +96,7 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     if w.severity == 0 {
         return true;
     }
-    let id = we_checks::WoundId(body.wounds.len() as u64 + 1);
+    let id = free_wound_id(body);
     let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
     let mut sink = Vec::new();
     body.add_check_wound(&cw, &mut sink);
@@ -133,15 +142,32 @@ pub fn illness_contacts(st: &WorldState, site: SiteId) -> std::collections::BTre
 
 /// Mean absolute MET over a body step of `span_min` minutes (w1 3.10, 3.15): `met_min` is the sum of
 /// met10 x minutes of the acted verbs (met10 = MET x 10, absolute: sleep = 10), `cover_min` the
-/// minutes those verbs took; the rest of the span is rest at 1 MET. None when nothing reported
-/// effort (the body's own resting default applies). Clamped to 0.8..=6 MET.
+/// minutes those verbs took; the rest of the span is rest at 1 MET. Verbs that took longer than the
+/// span (a sleep over the boundary) fill it at their own mean. None when nothing reported effort (the
+/// body's own resting default applies). Clamped to 0.8..=6 MET.
 pub fn mean_met(met_min: i64, cover_min: i64, span_min: f64) -> Option<f64> {
     if met_min <= 0 || !(span_min.is_finite() && span_min > 0.0) {
         return None;
     }
-    let cover = (cover_min.max(0) as f64).min(span_min);
-    let mean = (met_min as f64 / 10.0 + (span_min - cover)) / span_min;
+    let (met, cover) = (met_min as f64 / 10.0, cover_min.max(0) as f64);
+    let mean = if cover > span_min { met / cover } else { (met + (span_min - cover)) / span_min };
     Some(mean.clamp(0.8, 6.0))
+}
+
+/// \[NEW\] The mean MET of the next `span_min` minutes of a body, taken out of the effort logged since
+/// its last step. The minutes of a verb that runs past the span stay logged for the next step: the
+/// body is stepped to the start of a sleep and to every midnight, so a night is lived in parts.
+pub fn take_met(ext: &mut crate::state::PlanExt, span_min: f64) -> Option<f64> {
+    let (met, cover) = (ext.met_min, ext.met_cover_min);
+    let mean = mean_met(met, cover, span_min);
+    let lived = if cover as f64 > span_min { span_min.max(0.0).round() as i64 } else { cover };
+    if lived < cover {
+        ext.met_min = met - (met as f64 * lived as f64 / cover as f64).round() as i64;
+        ext.met_cover_min = cover - lived;
+    } else {
+        (ext.met_min, ext.met_cover_min) = (0, 0);
+    }
+    mean
 }
 
 /// Physical activity level of an off-screen day, as a multiple of BMR \[NEW\] \[unverified\]
@@ -273,11 +299,18 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     Some(true)
 }
 
-fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
-    let Some(s) = st.sites.get(site) else { return };
-    let day_min = s.day_min;
-    let (lat, lon) = (s.lat, s.lon);
-    let active = s.lod == Lod::Active || s.lod == Lod::Scene;
+/// The air a site's people live in over the local day that ends at an instant.
+struct Dwelling {
+    /// The day's mean room.
+    env: BodyEnv,
+    slices: Vec<crate::sky::RoomSlice>,
+    ctx: StepCtx,
+}
+
+/// The dwelling of `site` over the day that ends at `at`. None for an unknown site.
+fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) -> Option<Dwelling> {
+    let s = st.sites.get(site)?;
+    let (lat, lon, day_min) = (s.lat, s.lon, s.day_min);
     // One sample for everybody (w1 3.15 step 2); no weather -> gap and no thermal load.
     // [NEW] The day is lived in and around a dwelling, dressed for its air: the sheltered
     // environment, not a night in the open (which killed a whole settlement in its first winter).
@@ -291,7 +324,49 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         }
     };
     let slices = or.weather.as_ref().and_then(|wx| crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)).unwrap_or_default();
-    let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
+    Some(Dwelling { env, slices, ctx: StepCtx { day_min: f64::from(day_min), local_min: 0.0 } })
+}
+
+/// The body of a person lives from its cursor to `at` in the dwelling, at the effort logged since its
+/// last step; `fed`: it lives an off-screen day, fed, watered and slept. The cause when it dies of it.
+fn live_until(p: &mut crate::state::Person, or: &WorldOracles, d: &Dwelling, at: Instant, fed: bool) -> Option<String> {
+    let cursor = p.cursor;
+    let dt = at.since(cursor).as_seconds_f64();
+    let b = p.body.as_mut()?;
+    if dt <= 0.0 {
+        return None;
+    }
+    let met = take_met(&mut p.ext, dt / 60.0);
+    let mut sink = Vec::new();
+    if fed {
+        ration(b, &or.cfg, &or.body, dt / 60.0, met);
+        b.fall_asleep(None, None, &d.ctx, &mut sink);
+    }
+    step_sheltered(b, &d.slices, &d.env, cursor, at, met, &d.ctx, &or.body, &mut sink);
+    p.cursor = at;
+    (!b.vit.alive).then(|| b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string()))
+}
+
+/// \[NEW\] Brings the body of one person up to `at` between two daily ticks, as the daily tick would
+/// have done (same room, same logged effort) but without the ration of an off-screen day. A body is
+/// stepped once a day, so whoever reads or changes it at a moment of the day (a scene that opens, an
+/// act that puts it to sleep or gives it drink) first brings it there. A body already at `at` or past
+/// it is left alone.
+pub fn catch_up_person(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(site) = st.people.get(pid).filter(|p| p.core.alive && p.body.is_some() && at > p.cursor).map(|p| p.core.site) else { return out };
+    let Some(d) = dwelling(st, or, site, at, &mut out) else { return out };
+    if let Some(cause) = st.people.get_mut(pid).and_then(|p| live_until(p, or, &d, at, false)) {
+        out.extend(apply_deaths(st, &[(pid, cause)], at));
+    }
+    out
+}
+
+fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
+    let Some(s) = st.sites.get(site) else { return };
+    let day_min = s.day_min;
+    let active = s.lod == Lod::Active || s.lod == Lod::Scene;
+    let Some(d) = dwelling(st, or, site, at, out) else { return };
     let day_start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
     // Daily illness exposure (w1 3.15 d): the illnesses carried by the other living persons who
@@ -310,31 +385,13 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
             }
         }
         let onscreen = active && p.ext.onscreen.is_some_and(|t| t >= day_start);
-        let met_min = core::mem::take(&mut p.ext.met_min);
-        let met_cover = core::mem::take(&mut p.ext.met_cover_min);
-        let cursor = p.cursor;
-        let Some(b) = p.body.as_mut() else { continue };
-        let dt = at.since(cursor).as_seconds_f64();
-        if dt <= 0.0 {
-            continue;
-        }
-        let mean_met = mean_met(met_min, met_cover, dt / 60.0);
-        let mut sink = Vec::new();
-        if or.cfg.offscreen_fed && !onscreen {
-            // A day without a single action counts as lived off screen: fed, watered, slept (w1
-            // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
-            // actions: it eats and drinks what it bought, cooked and drank, through the household
-            // purse when it has one (`household`), and goes hungry when nobody can pay
-            // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
-            // Meals and drinks of the day are in the gut and count against the ration.
-            ration(b, &or.cfg, &or.body, dt / 60.0, mean_met);
-            b.fall_asleep(None, None, &ctx, &mut sink);
-        }
-        step_sheltered(b, &slices, &env, cursor, at, mean_met, &ctx, &or.body, &mut sink);
-        let dead = !b.vit.alive;
-        let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
-        p.cursor = at;
-        if dead {
+        // A day without a single action counts as lived off screen: fed, watered, slept (w1
+        // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
+        // actions: it eats and drinks what it bought, cooked and drank, through the household
+        // purse when it has one (`household`), and goes hungry when nobody can pay
+        // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
+        // Meals and drinks of the day are in the gut and count against the ration.
+        if let Some(cause) = live_until(p, or, &d, at, or.cfg.offscreen_fed && !onscreen) {
             deaths.push((pid, cause));
         }
     }
@@ -342,7 +399,7 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
     out.extend(settle_deaths(st, at));
     // Wild creatures live in the open: the outside sample, not the dwelling's.
     let wild = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
-    creatures(st, or, site, at, &wild, &ctx, out);
+    creatures(st, or, site, at, &wild, &d.ctx, out);
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
@@ -444,6 +501,62 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
     }
 }
 
+/// \[NEW\] Days between two rehearsals of the facts of one's own daily life.
+pub const OWN_LIFE_REHEARSE_DAYS: i64 = 30;
+
+/// \[NEW\] What a person lives every day he does not forget (s08 3.21 seeds these rows once, and a row
+/// nobody rehearses fades within years): his address, his settlement and his occupation. A living
+/// resident who holds the present value rehearses it every `OWN_LIFE_REHEARSE_DAYS`; one who holds a
+/// former or a blurred value, or has forgotten it, sees it anew. The home rows are only kept up, never
+/// begun here: who was never told his address by the seeding has none to forget.
+fn own_life(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
+    use we_perception::knowledge::{seed::SEED_CONF, Learn, Value};
+    use we_perception::KnowledgeError;
+    let mut out = Vec::new();
+    let city = st.sites.get(site).and_then(|s| s.name.clone());
+    for pid in st.residents(site) {
+        let Some(p) = st.people.get(pid) else { continue };
+        let who = we_core::id::ActorId::Person(pid);
+        let address = p.ext.address.as_ref().map(|a| a.to_string());
+        let city = address.as_ref().and(city.clone());
+        let rows = [("home.address", address, 0.85, true), ("home.city", city, 0.95, true), ("work.occupation", p.core.occupation.clone(), 0.85, false)];
+        for (key, value, imp, seeded) in rows {
+            let Some(value) = value.map(Value::text) else { continue };
+            let fact = match we_contracts::keys::FactId::new(key) {
+                Ok(f) => f,
+                Err(e) => {
+                    out.extend(st.gap("sim.daily.own_life", format!("{key}:{e}")));
+                    continue;
+                }
+            };
+            let held = st.knowledge.belief(who, &fact, at);
+            let done = match held {
+                Some(b) if b.value.same(&value) => {
+                    let last = b.record.rehearsals.iter().copied().filter(|t| *t <= at).fold(b.record.t, Instant::max);
+                    if at.since(last) < we_core::time::Span::std_days(OWN_LIFE_REHEARSE_DAYS) {
+                        continue;
+                    }
+                    st.knowledge.rehearse_held(who, &fact, at).map(|_| ())
+                }
+                None if seeded && !st.knowledge.ever_learned(who, &fact, at) => continue,
+                held => {
+                    let mut l = Learn::new(fact, value, at).with_conf(SEED_CONF).with_imp(imp);
+                    if let Some(b) = held {
+                        l = l.with_supersedes(b.record.id);
+                    }
+                    st.knowledge.learn(who, l).map(|_| ())
+                }
+            };
+            match done {
+                // A suspended mind lives no day.
+                Ok(()) | Err(KnowledgeError::Dead) => {}
+                Err(e) => out.extend(st.gap("sim.daily.own_life", format!("{pid:?}:{key}:{e}"))),
+            }
+        }
+    }
+    out
+}
+
 impl DailySystem {
     /// Runs the system for the local day `day` of `site` that starts at `at` (it settles the day that just ended).
     pub fn run(self, st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
@@ -465,6 +578,7 @@ impl DailySystem {
             }
             DailySystem::Bodies => bodies(st, or, site, at, &mut out),
             DailySystem::Knowledge => {
+                out.extend(own_life(st, site, at));
                 let n = st.knowledge.forget_tick(at, None).len() as u32;
                 if n > 0 {
                     out.push(SimEvent::Forgot { count: n });
@@ -1066,5 +1180,159 @@ mod livable_tests {
         assert_eq!(livable(&world(40.0, 0.9), 10.0, 10.0, 1440, from, 30), Some(false));
         // Unknown weather is unknown, not livable by default.
         assert_eq!(livable(&WorldOracles::bare(), 0.0, 0.0, 1440, from, 5), None);
+    }
+}
+
+#[cfg(test)]
+mod body_clock_tests {
+    use super::*;
+    use crate::action::{self, NoExecutor};
+    use crate::ports::LocalExecutor;
+    use crate::tests::{oracles, req, site_a, world};
+    use we_core::id::ActorId;
+    use we_core::time::Span;
+
+    fn body(st: &WorldState, pid: PersonId) -> &Body {
+        st.people.get(pid).and_then(|p| p.body.as_ref()).expect("a body")
+    }
+
+    /// Ten hours after the last step of every body.
+    fn evening(or: &WorldOracles) -> (WorldState, PersonId) {
+        let (mut st, ids) = world(41, or);
+        st.now = st.now.saturating_add(Span::hours(10));
+        (st, ids[3])
+    }
+
+    /// A sleep runs from the start of its act, not from the last daily step of the body.
+    #[test]
+    fn a_sleep_begins_when_he_goes_to_bed() {
+        let or = oracles(true);
+        let (mut st, me) = evening(&or);
+        let bed = st.now;
+        let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), None);
+        assert!(out.done, "{:?}", out.verdict);
+        let b = body(&st, me);
+        let anchor = &b.needs.sleep;
+        assert!(anchor.asleep && (anchor.since - bed.minute().0 as f64).abs() < 1e-3, "{anchor:?}");
+        let p = st.people.get(me).expect("me");
+        assert_eq!(p.cursor, bed);
+        assert_eq!(p.ext.woke, bed.minute().0 + i64::from(out.cost.minutes));
+        // Two hours on he sleeps; the effort of the rest of the night is not spent yet.
+        let left = p.ext.met_cover_min - 120;
+        catch_up_person(&mut st, &or, me, bed.saturating_add(Span::hours(2)));
+        assert!(body(&st, me).asleep());
+        assert_eq!(st.people.get(me).expect("me").ext.met_cover_min, left);
+    }
+
+    /// What is drunk in the evening is in the blood an hour later: it was not burnt off by a
+    /// step over the whole day before it.
+    #[test]
+    fn a_drink_enters_the_blood_when_it_is_drunk() {
+        let or = oracles(true);
+        let (mut st, me) = evening(&or);
+        let mut drink = req(me, "drink_alcohol");
+        drink.args = we_contracts::simple::SimpleValue::of(&serde_json::json!({"ethanol_g": 60.0})).expect("args");
+        let at = st.now;
+        let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &drink, None);
+        assert!(out.done, "{:?}", out.verdict);
+        assert_eq!(st.people.get(me).expect("me").cursor, at, "the body stands at the first sip");
+        catch_up_person(&mut st, &or, me, at.saturating_add(Span::hours(1)));
+        assert!(body(&st, me).intox.bac_g_l > 0.0);
+    }
+
+    /// A body already at the instant is not stepped, and keeps its logged effort.
+    #[test]
+    fn a_body_at_the_instant_loses_no_logged_effort() {
+        let or = oracles(true);
+        let (mut st, ids) = world(42, &or);
+        let (me, now) = (ids[3], st.now);
+        let p = st.people.get_mut(me).expect("me");
+        (p.ext.met_min, p.ext.met_cover_min) = (400, 10);
+        assert!(catch_up_person(&mut st, &or, me, now).is_empty());
+        let mut out = Vec::new();
+        bodies(&mut st, &or, site_a(), now, &mut out);
+        let ext = &st.people.get(me).expect("me").ext;
+        assert_eq!((ext.met_min, ext.met_cover_min), (400, 10));
+    }
+
+    #[test]
+    fn the_effort_past_the_span_is_kept_for_the_next_step() {
+        let mut ext = crate::state::PlanExt { met_min: 4800, met_cover_min: 480, ..Default::default() };
+        assert_eq!(take_met(&mut ext, 120.0), Some(1.0));
+        assert_eq!((ext.met_min, ext.met_cover_min), (3600, 360));
+        // The rest of the night and then rest.
+        assert_eq!(take_met(&mut ext, 1440.0), Some(1.0));
+        assert_eq!((ext.met_min, ext.met_cover_min), (0, 0));
+    }
+
+    /// A healed wound leaves its number free, but the next wound does not take that of another.
+    #[test]
+    fn a_new_wound_takes_no_id_in_use() {
+        let or = oracles(false);
+        let (mut st, ids) = world(43, &or);
+        let b = st.people.get_mut(ids[3]).and_then(|p| p.body.as_mut()).expect("a body");
+        b.wounds.clear();
+        let cut = WoundSpec { part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Cut, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
+        assert!(wound_body(b, &cut) && wound_body(b, &cut));
+        let second = b.wounds[1].id;
+        b.wounds.remove(0);
+        assert!(wound_body(b, &cut));
+        assert_eq!(b.wounds.len(), 2);
+        assert!(b.wounds[0].id == second && b.wounds[1].id != second);
+        // The last number there is: the new wound gets a free one.
+        b.wounds[1].id = we_checks::WoundId(u64::MAX);
+        assert!(wound_body(b, &cut));
+        assert_eq!(b.wounds.len(), 3);
+    }
+
+    fn known(st: &WorldState, pid: PersonId, key: &str, at: Instant) -> Option<we_perception::knowledge::Value> {
+        let fact = we_contracts::keys::FactId::new(key).expect("a fact key");
+        st.knowledge.belief(ActorId::Person(pid), &fact, at).map(|b| b.value)
+    }
+
+    /// Nobody forgets where he lives and what he does while he lives so, and he learns of a change
+    /// by living it.
+    #[test]
+    fn who_lives_his_life_does_not_forget_it() {
+        use we_perception::knowledge::{seed::SEED_CONF, Learn, Value};
+        let or = oracles(false);
+        let (mut st, ids) = world(44, &or);
+        let (me, start) = (ids[2], st.now);
+        let who = ActorId::Person(me);
+        crate::homes::assign(&mut st);
+        let p = st.people.get(me).expect("me");
+        let address = p.ext.address.as_ref().expect("a home").to_string();
+        let job = p.core.occupation.clone().expect("a trade");
+        let home = we_contracts::keys::FactId::new("home.address").expect("key");
+        st.knowledge.learn(who, Learn::new(home, Value::text(address.clone()), start).with_conf(SEED_CONF).with_imp(0.85)).expect("seeded");
+        let day = |n: i64| start.saturating_add(Span::std_days(n));
+        let mut last = 0;
+        while last < 20 * 365 {
+            last += OWN_LIFE_REHEARSE_DAYS;
+            assert!(own_life(&mut st, site_a(), day(last)).is_empty());
+            st.knowledge.forget_tick(day(last), None);
+        }
+        let same = |st: &WorldState, key: &str, want: &str, n: i64| known(st, me, key, day(n)).is_some_and(|v| v.same(&Value::text(want)));
+        assert!(same(&st, "home.address", &address, last));
+        assert!(same(&st, "work.occupation", &job, last));
+        // Another trade is known the day it is lived.
+        st.people.get_mut(me).expect("me").core.occupation = Some("miller".into());
+        own_life(&mut st, site_a(), day(last + 1));
+        assert!(same(&st, "work.occupation", "miller", last + 1));
+        // After twenty years nobody simulated, one day brings the present value back.
+        let late = last + 20 * 365;
+        own_life(&mut st, site_a(), day(late));
+        assert!(same(&st, "home.address", &address, late) && same(&st, "work.occupation", "miller", late));
+    }
+
+    /// Who was never told his address by the seeding does not begin to know it here.
+    #[test]
+    fn a_home_fact_nobody_seeded_is_not_begun() {
+        let or = oracles(false);
+        let (mut st, ids) = world(45, &or);
+        crate::homes::assign(&mut st);
+        let at = st.now.saturating_add(Span::std_days(1));
+        own_life(&mut st, site_a(), at);
+        assert_eq!(known(&st, ids[2], "home.address", at), None);
     }
 }

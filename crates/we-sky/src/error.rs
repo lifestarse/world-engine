@@ -19,7 +19,7 @@ pub enum SkyError {
     /// p3 4: moon index not among the survivors.
     #[error("unknown moon {0}")]
     UnknownMoon(usize),
-    /// A scan would need more steps than its hard bound (p3 3.6, 3.9): `MAX_SCAN_STEPS` or
+    /// A scan would need more steps than its hard bound (p3 3.6, 3.9):
     /// `MAX_TOTAL_SCAN_STEPS` in consts.rs, or `MAX_EVENT_WINDOW_H` in weather/extras.rs for the
     /// weather event scan, whose steps are the hours of the window.
     #[error("scan too long: {steps} steps")]

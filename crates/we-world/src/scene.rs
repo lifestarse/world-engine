@@ -19,7 +19,7 @@ use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
 use we_contracts::scales::{
     CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, Light, PlaceMedium,
-    SceneKind, SoundKind, SpeechAct, Volume,
+    Posture, SceneKind, SoundKind, SpeechAct, Volume,
 };
 use we_contracts::scene::{CastRole, Moment, MomentIntent, SceneEnd, SceneLog, SceneSpec};
 use we_contracts::simple::SimpleValue;
@@ -300,6 +300,14 @@ impl<S: EventStore> Engine<S> {
                 stage::frame_side(spec.cast.len())
             }
         };
+        // Whoever cannot be read is refused before anything changes: a refused open is not logged.
+        let persons: Vec<PersonId> = spec.cast.iter().filter_map(|c| c.actor.person()).collect();
+        for pid in &persons {
+            self.load_actor(*pid, we_core::geo::Xy { x: 0.0, y: 0.0 }, now)?;
+        }
+        for pid in &persons {
+            self.catch_up(*pid, now);
+        }
         let id: SceneId = self.st.ids.alloc();
         let mut s = Scene::new(
             self.seed,
@@ -475,6 +483,9 @@ impl<S: EventStore> Engine<S> {
             run.scene.actors.values().filter_map(|x| x.pos).collect();
         let pos = stage::wall_spot(door_at, &taken, side);
         let now = self.st.now;
+        // Refused before his body is stepped: a refused call is not logged.
+        self.load_actor(who, pos, now)?;
+        self.catch_up(who, now);
         let mut a = self.load_actor(who, pos, now)?;
         a.facing = we_core::units::Compass::new(stage::facing(
             pos,
@@ -517,6 +528,13 @@ impl<S: EventStore> Engine<S> {
             door,
         });
         Ok(())
+    }
+
+    /// Steps the body of a person who enters a scene to `now`: outside scenes it stands at its last
+    /// daily step, and its sleep, needs and drink are those of that minute.
+    fn catch_up(&mut self, pid: PersonId, now: Instant) {
+        let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
+        self.log_sim(evs);
     }
 
     /// A scene actor at `pos` read from the world person at `now` (w3 3.2, `population::actor_of`),
@@ -1342,6 +1360,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 // Who leaves chose to: his long act was broken off with the choice (above).
+                we_links::society::leave(&mut run.scene, &mut self.link, *a);
                 run.scene.actors.remove(a);
                 self.release(*a, *to, at);
                 self.emit(WorldEvent::ActorLeft {
@@ -1356,6 +1375,7 @@ impl<S: EventStore> Engine<S> {
         for (a, to) in self.schedule_leavers(&run, at) {
             run.busy.remove(&a);
             self.interrupt_acts_of(a, Some(&run), at);
+            we_links::society::leave(&mut run.scene, &mut self.link, a);
             run.scene.actors.remove(&a);
             self.release(a, Some(to), at);
             if !run.codes.iter().any(|c| c == "schedule:leave") {
@@ -1870,6 +1890,7 @@ impl<S: EventStore> Engine<S> {
             let env = self.body_env_in(run, pid, outside.as_ref());
             let verb = verb_of.get(a).map(String::as_str);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
+            let bound = run.scene.actors.get(a).is_some_and(|x| x.bound);
             let fight_live = run.scene.fight_live();
             let Some(p) = self.st.people.get_mut(pid) else {
                 continue;
@@ -1895,6 +1916,10 @@ impl<S: EventStore> Engine<S> {
                     if let Some(m) = verb.and_then(moment::swim_of_verb) {
                         act.swim = m;
                     }
+                } else if bound && act.posture.unwrap_or(b.posture) == Posture::Stand {
+                    // The bound do not stand (w2 2.9, `society::join`): the body sits as his scene
+                    // copy does, which follows it from here on.
+                    act.posture = Some(Posture::Sit);
                 }
                 b.step(dt, &env, &act, &ctx, &params, &mut evs);
                 // Doze (involuntary sleep): not dead, not asleep, not in water.
@@ -2861,6 +2886,7 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::control::ControlMode;
+    use crate::engine::StopReason;
     use we_contracts::control::{Choice, EntityRef, Frame, Intent};
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::keys::{ClassId, ControllerId};
@@ -3068,9 +3094,30 @@ mod tests {
         let x = &e.scenes[&id].scene.actors[&actor];
         assert!(x.bound);
         assert_eq!(x.posture, Posture::Sit);
+        // The body tick, whose posture the scene copy takes, does not put him on his feet.
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        let s = &e.scenes[&id].scene;
+        assert_eq!(s.moment, 1);
+        assert!(s.actors[&actor].bound);
+        assert_eq!(s.actors[&actor].posture, Posture::Sit);
+        assert_eq!(e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().posture, Posture::Sit);
         // The end of the scene does not take him for one released in it.
         e.close_scene(id, "test", None).unwrap();
         assert_eq!(e.link.captives.get(&actor), Some(&held));
+    }
+
+    /// `who` fell asleep `lag` ago and his body was not stepped since. He is slept out: once awake
+    /// he does not doze off again by himself.
+    fn slept_out(e: &mut Engine<MemStore>, who: PersonId, lag: Span) {
+        let from = e.st.now - lag;
+        let ctx = e.st.step_ctx(who, from);
+        let p = e.st.people.get_mut(who).unwrap();
+        p.cursor = from;
+        let b = p.body.as_mut().unwrap();
+        (b.epoch, b.t_s) = (from, 0.0);
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+        b.fall_asleep(None, None, &ctx, &mut Vec::new());
+        assert!(b.asleep());
     }
 
     #[test]
@@ -3083,12 +3130,7 @@ mod tests {
         let left: Rouse = |_, _, _| {};
         for (rouse, cause) in [(words, Some("sound")), (hand, Some("forced")), (left, None)] {
             let (mut e, p) = world();
-            let ctx = e.st.step_ctx(p[2], e.st.now);
-            let b = e.st.people.get_mut(p[2]).unwrap().body.as_mut().unwrap();
-            b.fall_asleep(None, None, &ctx, &mut Vec::new());
-            // Slept out: once awake he does not doze off again by himself.
-            b.needs.sleep.s0 = 0.1;
-            assert!(b.asleep());
+            slept_out(&mut e, p[2], Span::ZERO);
             let id = open(&mut e, &p[..3]).unwrap();
             let (by, on) = (ActorId::Person(p[0]), ActorId::Person(p[2]));
             rouse(&mut e.scenes.get_mut(&id).unwrap().scene, by, on);
@@ -3114,6 +3156,102 @@ mod tests {
                 .collect();
             assert_eq!(woke, cause.map(String::from).into_iter().collect::<Vec<_>>());
         }
+    }
+
+    /// The daily layer leaves a body at its last step: it is brought up to the opening once, and
+    /// woken at the moment.
+    #[test]
+    fn a_sleeper_whose_body_lags_is_caught_up_once_and_woken_at_the_moment() {
+        let (mut e, p) = world();
+        let at = e.st.now;
+        // Just into his second sleep cycle: as light a sleep as at its start.
+        let lag = Span::minutes(92);
+        slept_out(&mut e, p[2], lag);
+        let id = open(&mut e, &p[..3]).unwrap();
+        let body = |e: &Engine<MemStore>| e.st.people.get(p[2]).unwrap().body.clone().unwrap();
+        assert_eq!(body(&e).now(), at, "the open brings him up to its instant");
+        assert!(body(&e).asleep());
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        e.run_until_decision(Span::seconds(30)).unwrap();
+        assert_eq!(e.scenes[&id].scene.moment, 1);
+        // The lag and the moment, each lived once.
+        let end = at + Span::seconds(60);
+        assert_eq!(e.st.people.get(p[2]).unwrap().cursor, end);
+        let b = body(&e);
+        assert_eq!(b.now(), end);
+        // Awake since the instant of the moment, not since the last step of his body.
+        assert!(!b.asleep());
+        let since = b.needs.sleep.since;
+        let want = at.total_ms() as f64 / 60_000.0;
+        assert!(!b.needs.sleep.asleep && (since - want).abs() < 1e-5, "{since} for {want}");
+    }
+
+    /// Outside scenes a body is stepped once a day. Who enters a scene enters as he is at that
+    /// minute, cast and newcomer alike: one whose sleep is over is awake, one who went to bed an
+    /// hour ago is an hour asleep, and what he drank is in his blood.
+    #[test]
+    fn a_body_behind_the_clock_enters_the_scene_as_it_is_now() {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::NeedKey;
+        let entered = |lag: i64, admitted: bool, fx: &dyn Fn(PersonId) -> Vec<Effect>| {
+            let (mut e, p) = world();
+            let (who, at) = (p[2], e.st.now);
+            let from = at - Span::minutes(lag);
+            let x = e.st.people.get_mut(who).unwrap();
+            x.cursor = from;
+            let b = x.body.as_mut().unwrap();
+            (b.epoch, b.t_s) = (from, 0.0);
+            b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.1);
+            we_sim::apply_effects(&mut e.st, &e.or, &fx(who), None, from).unwrap();
+            let id = if admitted {
+                let id = open(&mut e, &p[..2]).unwrap();
+                e.admit(id, who).unwrap();
+                id
+            } else {
+                open(&mut e, &p[..3]).unwrap()
+            };
+            assert_eq!(e.st.people.get(who).unwrap().cursor, at);
+            let s = &e.scenes[&id].scene;
+            let a = ActorId::Person(who);
+            (s.actors[&a].clone(), s.body.asleep_min.get(&a).copied())
+        };
+        let sleep = |m: i32| move |who| vec![Effect::Need { who, need: NeedKey::Sleep, delta: m }];
+        let drink = |who| vec![Effect::Intox { who: ActorId::Person(who), ethanol_g: 60.0 }];
+        for admitted in [false, true] {
+            // Asleep from 11:30 for nine hours, the scene at 21:00.
+            let (x, phase) = entered(570, admitted, &sleep(540));
+            assert!(!x.asleep && phase.is_none(), "admitted {admitted}: {phase:?}");
+            let (x, phase) = entered(60, admitted, &sleep(480));
+            let phase = phase.expect("a sleep phase");
+            assert!(x.asleep && (phase - 60.0).abs() < 1e-3, "admitted {admitted}: {phase}");
+            let (x, _) = entered(60, admitted, &drink);
+            assert!(x.bac_g_l > 0.0, "admitted {admitted}");
+        }
+    }
+
+    /// Who wakes at the perceive point owes the decision of this very moment: his body is awake
+    /// before he is asked, and he feels that he woke.
+    #[test]
+    fn a_controlled_sleeper_is_awake_and_knows_it_when_he_is_asked() {
+        let (mut e, p) = world();
+        let c = e.attach(p[2], ControlMode::External).unwrap();
+        slept_out(&mut e, p[2], Span::ZERO);
+        let id = open(&mut e, &p[..3]).unwrap();
+        let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+        s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+        let r = e.run_until_decision(Span::seconds(30)).unwrap();
+        assert_eq!((r.stopped, r.waiting), (StopReason::NeedDecision, vec![c]));
+        assert_eq!(e.scenes[&id].scene.moment, 0, "nothing is resolved yet");
+        assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+        let woke = FeltItem {
+            kind: FeltKind::Other,
+            from: None,
+            part: None,
+            strength: None,
+            bearing: None,
+        };
+        assert_eq!(e.observe(c).unwrap().felt, vec![woke]);
     }
 
     /// Refused for the stored skills of `who`, not as a bad scene spec: the request is sound.

@@ -826,3 +826,26 @@ fn a_blurred_value_is_not_an_empty_text() {
     assert_eq!(fact_value(&Value::Blurred), FactValue::Blurred);
     assert_eq!(fact_value(&Value::Str(String::new())), FactValue::Text(String::new()));
 }
+
+/// An evidence id is world-id text: the leak guard finds it and hides it.
+#[test]
+fn evidence_id_text_is_caught_by_the_leak_guard() {
+    use we_contracts::control::{has_id_text, redact_ids};
+    let e = EvidenceId(0xa1).to_string();
+    assert!(has_id_text(&e), "{e}");
+    assert_eq!(redact_ids(&format!("saw {e}, then left")), "saw ?, then left");
+}
+
+#[test]
+fn a_held_rehearsal_touches_only_the_record_the_belief_stands_on() {
+    let mut l = led();
+    let fact = f("home.address");
+    let old = l.learn(a(1), Learn::new(fact.clone(), Value::text("s1.h1"), y(0.0)).with_imp(0.85)).unwrap();
+    let new = l.learn(a(1), Learn::new(fact.clone(), Value::text("s2.h2"), y(0.01)).with_imp(0.85).with_supersedes(old.clone())).unwrap();
+    assert!(l.rehearse_held(a(1), &fact, y(0.011)).unwrap());
+    assert!(!l.rehearse_held(a(1), &fact, y(0.011)).unwrap(), "once for one instant");
+    let bucket = &l.memory(a(1)).unwrap().records[&fact];
+    let times = |id: &RecordId| bucket.iter().find(|r| r.id == *id).unwrap().rehearsals.clone();
+    assert_eq!((times(&old), times(&new)), (vec![], vec![y(0.011)]));
+    assert!(!l.rehearse_held(a(1), &f("home.city"), y(0.02)).unwrap(), "nothing known, nothing rehearsed");
+}

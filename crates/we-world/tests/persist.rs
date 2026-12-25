@@ -358,7 +358,8 @@ fn at_the_first_exit(seed: u64) -> (Engine<MemStore>, ControllerId, we_contracts
 }
 
 /// What an observation left in the session (handles, menu) is replayed when the controller then
-/// defers or waits, so a handle means the same entity after a reopen without a snapshot.
+/// defers or waits. The state is compared before any later intent: the replay of an intent looks
+/// by itself and would hide a lost observation.
 #[test]
 fn an_observation_answered_with_defer_or_wait_is_replayed() {
     for wait in [false, true] {
@@ -368,8 +369,20 @@ fn an_observation_answered_with_defer_or_wait_is_replayed() {
         } else {
             e.defer(c).unwrap();
         }
+        // Commits the answer and stops before the next decision.
+        assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::BudgetSpent);
+        let log = e.god().events_of::<WorldEvent>().unwrap();
+        assert!(
+            log.iter()
+                .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c)),
+            "wait: {wait}: the observation is not in the log"
+        );
+        let (fp, now) = (fingerprint_of(&e), e.now());
+        let mut e = Engine::open(e.into_store(), None).unwrap();
+        assert_eq!((fingerprint_of(&e), e.now()), (fp, now), "wait: {wait}");
+
+        // The reopened world goes on to an intent and is replayed once more.
         assert_eq!(e.run_until_decision(Span::hours(3)).unwrap().stopped, StopReason::NeedDecision);
-        // An intent after a second observation, at another place.
         let go = e
             .observe(c)
             .unwrap()

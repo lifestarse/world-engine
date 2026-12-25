@@ -2,7 +2,7 @@
 //! shelter (bug 7.1 fixed: building finishes, taking cover is a state).
 
 use crate::error::LinkResult;
-use crate::ids::{FireId, LinkId, PortFail, PortId, Target};
+use crate::ids::{LinkId, PortFail, PortId, Target};
 use crate::registry::{Feature, Link, LinkRegistry, LinkWorld, PortCall, PortFn, PortReply, Primitive};
 use crate::scene::Scene;
 use serde::{Deserialize, Serialize};
@@ -157,17 +157,8 @@ fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     }
     let dest = if c.destination != Target::None { c.destination.clone() } else { c.patient.clone() };
     if matches!(dest, Target::Fire(_) | Target::House) || c.method.as_deref() == Some("fire") {
-        let target = match dest {
-            Target::Fire(_) | Target::House => dest,
-            // the nearest lit fire the quench can reach (ties by id), else the nearest lit one
-            _ => {
-                let offered = crate::fire::acts::quench_targets(s, a);
-                let me = s.pos(a);
-                let mut lit: Vec<(f64, FireId)> = s.fire.fires.iter().filter(|(_, f)| f.lit()).map(|(id, f)| (me.map_or(f64::MAX, |p| p.dist(f.at) - f.radius_m), *id)).collect();
-                lit.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-                lit.iter().find(|(_, id)| offered.contains(&Target::Fire(*id))).or(lit.first()).map_or(Target::None, |(_, id)| Target::Fire(*id))
-            }
-        };
+        // no fire named: fire.quench itself picks the nearest one it can put out
+        let target = if matches!(dest, Target::Fire(_) | Target::House) { dest } else { Target::None };
         return quench(crate::registry::standard(), s, a, target);
     }
     let n = have.min((c.amount.unwrap_or(f64::from(have)).round() as u32).max(1));
@@ -379,6 +370,7 @@ mod tests {
     use super::*;
     use crate::fire::{acts::new_source, FireBody, FireLabel, PlaceFire};
     use crate::fixtures::{add, give, scene};
+    use crate::ids::FireId;
     use we_contracts::scales::ItemKind;
     use we_core::geo::Xy;
     use we_environ::fire::sources::SourceKind;
@@ -407,6 +399,55 @@ mod tests {
         assert!(r.ok && r.finished, "{r:?}");
         assert!(!s.fire.fires[&fire].lit());
         assert!(!s.has_gap("water.pour_no_quench"));
+    }
+
+    /// A lit 500 W flame (small: it goes out without a water test) x metres along the arena.
+    fn small_fire(s: &mut Scene, id: FireId, x: f64, label: FireLabel) {
+        let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
+        src.power_w = Some(500.0);
+        s.fire.fires.insert(id, PlaceFire { body: FireBody::Source(src), at: Xy::new(x, 5.0), label, radius_m: 0.0 });
+    }
+
+    /// A pour on "fire" with no fire named, and the lit fires that remain.
+    fn pour_on_fire(s: &mut Scene, a: ActorId) -> (PortReply, Vec<FireId>) {
+        let flask = give(s, 1, "flask", ItemKind::Container, 1.0, a);
+        s.items.get_mut(&flask).unwrap().water_units = 2;
+        let r = port_pour(s, a, &PortCall { method: Some("fire".into()), ..Default::default() });
+        let lit = s.fire.fires.iter().filter(|(_, f)| f.lit()).map(|(id, _)| *id).collect();
+        (r, lit)
+    }
+
+    #[test]
+    fn a_pour_on_fire_quenches_the_nearest_fire_not_the_lowest_id() {
+        let mut s = scene("pour-nearest");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        small_fire(&mut s, FireId::Kindled(1), 5.6, FireLabel::Campfire);
+        small_fire(&mut s, FireId::Kindled(2), 5.3, FireLabel::Campfire);
+        let (r, lit) = pour_on_fire(&mut s, a);
+        assert!(r.ok, "{r:?}");
+        assert_eq!(lit, vec![FireId::Kindled(1)]);
+    }
+
+    #[test]
+    fn a_pour_on_fire_skips_burning_clothes_which_are_quenched_by_person() {
+        let mut s = scene("pour-cloth");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        small_fire(&mut s, FireId::Cloth(1), 5.1, FireLabel::BurningCloth);
+        small_fire(&mut s, FireId::Thing(1), 5.4, FireLabel::BurningThing);
+        let (r, lit) = pour_on_fire(&mut s, a);
+        assert!(r.ok, "{r:?}");
+        assert_eq!(lit, vec![FireId::Cloth(1)]);
+    }
+
+    #[test]
+    fn a_pour_on_fire_out_of_reach_is_refused_and_keeps_the_water() {
+        let mut s = scene("pour-far");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        small_fire(&mut s, FireId::Kindled(1), 15.0, FireLabel::Campfire);
+        let (r, lit) = pour_on_fire(&mut s, a);
+        assert_eq!((r.ok, r.reason), (false, Some(PortFail::NoReach)));
+        assert_eq!(lit, vec![FireId::Kindled(1)]);
+        assert_eq!(s.items.values().map(|x| x.water_units).sum::<u32>(), 2);
     }
 
     #[test]

@@ -585,6 +585,13 @@ fn level_of(x: f64, thresholds: &[f64]) -> u8 {
     thresholds.iter().filter(|&&t| x >= t).count() as u8
 }
 
+/// Sleep level 0..5 of an awake-equivalent of `awake_min` minutes on a world day of `day_min` minutes
+/// (s06 3.2: `SLEEP_LEVEL_H` hours of a 24 h day, stretched with the day; an edge belongs to the higher
+/// level). It is the level of the sleep pressure, asleep or not; `NeedsView::sleep_level` is 0 in sleep.
+pub fn sleep_level_of(awake_min: f64, day_min: f64) -> u8 {
+    level_of(awake_min, &SLEEP_LEVEL_H.map(|h| h * 60.0 * day_min / EARTH_DAY_MIN))
+}
+
 /// Slow needs of one organism.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -644,8 +651,7 @@ impl Needs {
         let s = self.sleep.s_at(t);
         let asleep = self.sleep.asleep_at(t);
         let awake_min = awake_equiv_min(s);
-        let sleep_th: Vec<f64> = SLEEP_LEVEL_H.iter().map(|h| h * 60.0 * k).collect();
-        let sleep_level = if asleep { 0 } else { level_of(awake_min, &sleep_th) };
+        let sleep_level = if asleep { 0 } else { sleep_level_of(awake_min, day_min) };
         let food_th: Vec<f64> = FOOD_LEVEL_DAYS.iter().map(|d| d * EARTH_DAY_MIN * k).collect();
         let food_level = level_of(r.owed_min(), &food_th);
         let lethal = r.lethal_pct();
@@ -822,6 +828,13 @@ mod tests {
         let t20 = 20.0 * 60.0;
         assert_eq!(n.view(t20 - 1.0, 0.0, 1440.0, &p).sleep_level, 0);
         assert_eq!(n.view(t20, 0.0, 1440.0, &p).sleep_level, 1);
+        // Every edge belongs to the higher level, and stretches with the world day.
+        for (i, h) in [20.0, 28.0, 40.0, 52.0, 72.0].into_iter().enumerate() {
+            for (day_min, m) in [(1440.0, h * 60.0), (2880.0, h * 120.0)] {
+                assert_eq!(sleep_level_of(m - 1.0, day_min) as usize, i, "{h} h, day {day_min}");
+                assert_eq!(sleep_level_of(m, day_min) as usize, i + 1, "{h} h, day {day_min}");
+            }
+        }
     }
 
     #[test]

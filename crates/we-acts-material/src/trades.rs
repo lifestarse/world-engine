@@ -757,6 +757,12 @@ fn recipient_of(f: &TradesFrame, c: &TradesClass) -> Option<EntityId> {
     f.roles.get("recipient").cloned().or_else(|| if c.patient == "person" { f.roles.get("patient").cloned() } else { None })
 }
 
+/// The client of a frame: its recipient, or the patient in a class that serves a person (never the
+/// load of a porter). None when the act names none.
+pub(crate) fn client_of(f: &TradesFrame) -> Option<EntityId> {
+    record(&f.target).and_then(|c| recipient_of(f, &c))
+}
+
 /// judge(frame, facts) -> refusal reason (s12 3.4.2).
 pub fn judge(f: &TradesFrame, facts: &TradesFacts) -> Option<String> {
     let Some(c) = record(&f.target) else { return Some("unknown".into()) };

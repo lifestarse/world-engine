@@ -15,7 +15,7 @@
 //! is detached (unless `--keep`) and the world is closed (snapshot), also after an error; the error
 //! then names every one of these steps that failed too, and the stopped scenes. With `--dry-run`
 //! all of it happens on an in-memory copy.
-use crate::commands::{close, Io, Outcome};
+use crate::commands::{close, with_stopped_scenes, Io, Outcome};
 use crate::error::CliError;
 use crate::json::{person_text, val};
 use serde_json::{json, Value};
@@ -112,10 +112,7 @@ fn session_error(errors: [(&str, Option<CliError>); 3], failed: &[SceneFailure])
     for (step, e) in errors {
         first.detail.push_str(&format!("; the {step} also failed: {e}"));
     }
-    if !failed.is_empty() {
-        first.detail.push_str(&format!("; scenes stopped by a link error: {}", val(failed)));
-    }
-    Some(first)
+    Some(with_stopped_scenes(first, failed))
 }
 
 /// The observe session over any store.
@@ -251,50 +248,63 @@ pub fn cmd_observe(a: &crate::args::ObserveArgs, io: &mut Io<'_>) -> Result<Outc
     Ok(Outcome::value(v))
 }
 
+/// The scene a link error stops, shared by the tests of `we observe`, `we run` and `we serve`.
 #[cfg(test)]
-pub(crate) mod tests {
+pub(crate) mod fixture {
     use super::*;
-    use crate::error::EXIT_RUNTIME;
-    use std::io::Write;
     use we_contracts::genesis::GenesisSpec;
     use we_contracts::keys::SceneKey;
     use we_contracts::scales::{CastTier, SceneKind};
     use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::id::{ActorId, WorldSeed};
-    use we_core::record::{MemStore, Shared};
     use we_links::{Link, LinkId, LinkRegistry, Moves, Point, Scene, SceneEvent};
     use we_world::{BodyFilter, EngineConfig};
 
-    /// A link that rejects the resolution of every moment (w2 3.1 link errors).
-    struct RejectsResolution;
+    /// A link that rejects every scene at one point (w2 3.1 link errors): before the inputs of its
+    /// second moment, or at the resolution of its first.
+    struct RejectsAt(Point);
 
-    impl Link for RejectsResolution {
+    impl Link for RejectsAt {
         fn id(&self) -> LinkId {
             // Perception runs at every scene point.
             LinkId::Perception
         }
+        fn before_inputs(&self, s: &mut Scene) -> Result<(), String> {
+            if self.0 == Point::BeforeInputs && s.moment >= 1 {
+                return Err("rejected".to_string());
+            }
+            Ok(())
+        }
         fn resolve(&self, _s: &mut Scene, _moves: &Moves) -> Result<Vec<SceneEvent>, String> {
-            Err("rejected".to_string())
+            if self.0 == Point::Resolve {
+                return Err("rejected".to_string());
+            }
+            Ok(vec![])
         }
     }
 
-    /// An engine with an open scene of two that a link error stops as soon as its first moment is
-    /// resolved, the failure it will report, and a person of the cast.
-    pub(crate) fn engine_failing_at_resolution<S: EventStore>(store: S) -> (Engine<S>, SceneFailure, PersonId) {
+    /// An engine with an open scene that a link error stops at `point` (`BeforeInputs` or
+    /// `Resolve`), the failure it will report, and the four people of the world: the first two are
+    /// the cast, the others are outside the scene.
+    pub(crate) fn engine_with_a_failing_scene<S: EventStore>(
+        store: S,
+        point: Point,
+    ) -> (Engine<S>, SceneFailure, Vec<PersonId>) {
+        assert!(matches!(point, Point::BeforeInputs | Point::Resolve), "{point:?}");
         let spec = GenesisSpec {
             persons: 4,
             ..Default::default()
         };
         let mut e = Engine::genesis(WorldSeed(61), &spec, EngineConfig::bare(), store).unwrap();
-        let links: Vec<Box<dyn Link>> = vec![Box::new(RejectsResolution)];
+        let links: Vec<Box<dyn Link>> = vec![Box::new(RejectsAt(point))];
         e.set_links(Box::leak(Box::new(LinkRegistry::build(links).unwrap())));
-        let cast: Vec<PersonId> = e
+        let people: Vec<PersonId> = e
             .candidates(&BodyFilter::default())
             .into_iter()
             .map(|c| c.person)
-            .take(2)
             .collect();
-        let place = e.god().state().whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+        let cast = [ActorId::Person(people[0]), ActorId::Person(people[1])];
+        let place = e.god().state().whereabouts.place_of(cast[0]).unwrap();
         let scene = e
             .open_scene(SceneSpec {
                 key: SceneKey::new("t.reject").unwrap(),
@@ -304,8 +314,8 @@ pub(crate) mod tests {
                 step: Span::minutes(1),
                 cast: cast
                     .iter()
-                    .map(|p| CastRole {
-                        actor: ActorId::Person(*p),
+                    .map(|a| CastRole {
+                        actor: *a,
                         tier: CastTier::Lead,
                         side: None,
                         group: None,
@@ -318,16 +328,26 @@ pub(crate) mod tests {
                 beats: vec![],
             })
             .unwrap();
-        // The moment waits for the decision of whoever controls this person.
-        assert!(e.god().scene(scene).unwrap().scene.actors[&ActorId::Person(cast[0])].able());
+        // A moment waits for the decision of whoever controls the first of the cast.
+        assert!(e.god().scene(scene).unwrap().scene.actors[&cast[0]].able());
         let failure = SceneFailure {
             scene,
             link: LinkId::Perception,
-            point: Point::Resolve,
+            point,
             error: "rejected".to_string(),
         };
-        (e, failure, cast[0])
+        (e, failure, people)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::engine_with_a_failing_scene;
+    use super::*;
+    use crate::error::EXIT_RUNTIME;
+    use std::io::Write;
+    use we_core::record::{MemStore, Shared};
+    use we_links::Point;
 
     /// The moment waits for the observed person, so the decision itself resolves it and stops the
     /// scene. It is the last decision of the session: no step report follows it.
@@ -339,11 +359,11 @@ pub(crate) mod tests {
             (true, "{\"wait_ms\":60000}\n"),
             (true, "{\"choice\":\"wait\"}\n"),
         ] {
-            let (mut e, want, who) = engine_failing_at_resolution(MemStore::new());
+            let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
             let mut input: &[u8] = answer.as_bytes();
             let mut out: Vec<u8> = Vec::new();
             let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-            let v = observe_on(&mut e, who, 1, interactive, Span::minutes(30), false, &mut io).unwrap();
+            let v = observe_on(&mut e, people[0], 1, interactive, Span::minutes(30), false, &mut io).unwrap();
             assert_eq!(v["decisions"], 1, "{answer:?}: {v}");
             assert_eq!(v["failed"], json!([val(&want)]), "{answer:?}: {v}");
         }
@@ -368,15 +388,16 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_session_names_the_failed_close_and_the_stopped_scenes() {
         let store = Shared::new(MemStore::new());
-        let (mut e, want, who) = engine_failing_at_resolution(store.clone());
+        let (mut e, want, people) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
         let mut input: &[u8] = b"";
         let mut out = BreaksAtTheDecision(store);
         let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-        let err = observe_on(&mut e, who, 1, false, Span::minutes(30), false, &mut io).unwrap_err();
+        let err = observe_on(&mut e, people[0], 1, false, Span::minutes(30), false, &mut io).unwrap_err();
         // The session's own error keeps its code and exit.
         assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
         assert!(err.detail.starts_with("output closed"), "{err}");
-        assert!(err.detail.contains("the close also failed: store: "), "{err}");
+        // The close keeps the code of the store error (`StoreError::Io`).
+        assert!(err.detail.contains("the close also failed: io: "), "{err}");
         assert!(err.detail.contains("injected append failure"), "{err}");
         assert!(err.detail.contains(&json!([val(&want)]).to_string()), "{err}");
     }
@@ -401,7 +422,8 @@ pub(crate) mod tests {
     /// The scene fails while the observed person, who is not in it, lives on.
     #[test]
     fn the_final_result_lists_the_scenes_a_link_error_stopped() {
-        let (mut e, want, outsider) = crate::commands::tests::engine_with_a_failing_scene();
+        let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::BeforeInputs);
+        let outsider = people[2];
         let mut input: &[u8] = b"";
         let mut out: Vec<u8> = Vec::new();
         let mut io = Io { input: &mut input, out: &mut out, pretty: false };

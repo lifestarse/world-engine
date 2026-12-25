@@ -298,10 +298,15 @@ impl<S: EventStore> Engine<S> {
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;
             }
         }
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            for (k, v) in &sheet.memory.skills {
-                act.skills.insert(*k, f64::from(*v));
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                for (k, v) in &sheet.memory.skills {
+                    act.skills.insert(*k, f64::from(*v));
+                }
             }
+            // Nobody, or a person without a body: no skills to read.
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
@@ -322,6 +327,13 @@ impl<S: EventStore> Engine<S> {
         }
         facts.act = act;
         facts
+    }
+
+    /// A person whose stored data make no character sheet: a gap, once per person. His act is
+    /// judged without skills.
+    fn no_sheet(&mut self, person: PersonId, e: &we_sim::SimError) {
+        let ev = we_sim::action::sheet_gap(&mut self.st, person, e);
+        self.log_sim(ev.into_iter().collect());
     }
 
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
@@ -444,8 +456,12 @@ impl<S: EventStore> Engine<S> {
             scene.map(|r| r.spec.step_seconds()),
         );
         let mut sheets = BTreeMap::new();
-        if let Some(sheet) = we_sim::action::sheet_of(&self.st, &self.or, person, now) {
-            sheets.insert(actor, sheet);
+        match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
+            Ok(Some(sheet)) => {
+                sheets.insert(actor, sheet);
+            }
+            Ok(None) => {}
+            Err(e) => self.no_sheet(person, &e),
         }
         let roller = we_acts::system::SheetRoller {
             judge: &self.or.judge,
@@ -1036,6 +1052,32 @@ mod tests {
         );
     }
 
+    /// A person whose stored data make no sheet acts without skills, and that is reported, once.
+    #[test]
+    fn a_free_act_without_a_sheet_is_a_gap() {
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let job = serde_json::from_value(serde_json::json!({
+            "person": who,
+            "occupation": "clerk",
+            "hirer": we_contracts::effect::Party::World,
+            "wage": 0,
+            "period_days": 7,
+            "paid_to": 0,
+            "state": "employed",
+            "years": -1.0
+        }))
+        .unwrap();
+        e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+        let gaps = |e: &Engine<we_core::record::MemStore>| {
+            e.st.gaps.seen().filter(|(code, _)| code.as_str() == "sim.action.sheet").count()
+        };
+        assert_eq!(gaps(&e), 0);
+        use we_contracts::scales::Role;
+        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
+        e.dispatch_free(c, who, &cut);
+        assert_eq!(gaps(&e), 1);
+    }
+
     #[test]
     fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
         // s11 3.5: grasping or eating a thing owned by another (not mine) is Stole with that owner
@@ -1531,7 +1573,53 @@ mod long_act_tests {
     fn leaving_by_schedule_breaks_off_the_long_act() {
         let (mut e, c, p, id) = scene(63);
         start(&mut e, c, p);
-        // p1 is a second whose shift is due at the next moment, somewhere else.
+        shift_due(&mut e, p, id);
+        go_on(&mut e, c);
+        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
+        assert_eq!(
+            ends(&e, p[1]),
+            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
+        );
+        assert!(e.st.acts.processes.is_empty());
+    }
+
+    /// Who leaves the scene takes his captivity as it stands with him at once: one taken in the
+    /// scene is a captive of the world, one set free in it is none, also after the scene's end.
+    #[test]
+    fn a_leaver_takes_his_captivity_as_it_stands_with_him() {
+        use we_links::society::{Captive, CaptiveState};
+        for taken in [true, false] {
+            let (mut e, c, p, id) = scene(63);
+            let me = ActorId::Person(p[1]);
+            let held = Captive {
+                captor: ActorId::Person(p[0]),
+                state: CaptiveState::Accepted,
+                since_min: 0,
+                bound: false,
+                disarmed: false,
+                guarded_by: None,
+            };
+            if taken {
+                let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+                s.society.captives.insert(me, held.clone());
+            } else {
+                // Brought in as a captive, released here: the scene no longer has him.
+                e.link.captives.insert(me, held.clone());
+            }
+            shift_due(&mut e, p, id);
+            for x in c {
+                e.submit(x, Intent::wait()).unwrap();
+            }
+            assert_eq!(ends(&e, p[1]), vec![format!("left:{:?}", LeftReason::Schedule)]);
+            let want = taken.then_some(&held);
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: as he leaves");
+            e.close_scene(id, "test", None).unwrap();
+            assert_eq!(e.link.captives.get(&me), want, "taken {taken}: after the scene");
+        }
+    }
+
+    /// p1 is a second whose shift is due at the next moment, somewhere else.
+    fn shift_due(e: &mut Engine<MemStore>, p: [PersonId; 2], id: SceneId) {
         e.scenes.get_mut(&id).unwrap().spec.cast[1].tier = CastTier::Second;
         let at = e.scenes[&id].next_time();
         let lt = e.st.clock_of(p[1]).local(at);
@@ -1553,13 +1641,6 @@ mod long_act_tests {
             1,
             "the set-up: p1 leaves by schedule at the next moment"
         );
-        go_on(&mut e, c);
-        assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
-        assert_eq!(
-            ends(&e, p[1]),
-            vec!["stopped".to_string(), format!("left:{:?}", LeftReason::Schedule)]
-        );
-        assert!(e.st.acts.processes.is_empty());
     }
 
     /// What a family re-check of a long act leaves in the engine's cached adapters is state a

@@ -152,6 +152,8 @@ pub enum ActorError {
 /// (`NeedsView::awake_min`) beyond the normal waking span of 16 h, both on a 24 h day (a longer world
 /// day stretches the span, as it does the sleep levels of s06 3.2). Sleep pays it off, so a sleeper
 /// still owes what he has not slept off; `NeedsView::sleep_level` is no use here, it is 0 in sleep.
+/// `body::sleep_level` reads it back on the s06 3.2 scale: the debt plus those 16 h against
+/// 20/28/40/52/72 h.
 pub fn sleep_debt_h(awake_min: f64, day_min: f64) -> f64 {
     (awake_min * EARTH_DAY_MIN / day_min - NORM_WAKE).max(0.0) / 60.0
 }
@@ -160,7 +162,7 @@ pub fn sleep_debt_h(awake_min: f64, day_min: f64) -> f64 {
 /// `BodyScene::asleep_min`, the minutes slept when the scene started, negative for one who fell
 /// asleep after it. The scene clock is added when a sound is heard, so the figure is the same whenever
 /// it is read: for the cast at the open, for a newcomer, and for one who dozes off in the scene. An
-/// awake person has no entry.
+/// awake person has no entry. The host has stepped the bodies to the scene's time (see `actor_of`).
 pub fn load_sleep(s: &mut Scene, st: &WorldState) {
     let start_min = s.start.total_ms() as f64 / 60_000.0;
     let ids: Vec<ActorId> = s.actors.keys().copied().collect();
@@ -174,7 +176,9 @@ pub fn load_sleep(s: &mut Scene, st: &WorldState) {
     }
 }
 
-/// A scene actor of a world person at `now` (we-world request 4, w3 3.2): standing at 'pos', with the
+/// A scene actor of a world person at `now` (we-world request 4, w3 3.2). It reads the body as it
+/// stands and steps nothing, so the host first steps the body to `now`: outside scenes a body lags at
+/// its last daily tick, and its sleep and blood alcohol are those of that minute. Standing at 'pos', with the
 /// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs
 /// (hunger, thirst, sleep debt), blood alcohol, life, consciousness, blood loss and wounds, the
 /// occupation, the mind's skill sheet and the languages. Scene placement (facing, side, group), gear
@@ -204,7 +208,7 @@ pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: 
     }
     // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
     a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-    a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| skills.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();
+    a.sheet.skills = skills.pairs().into_iter().collect();
     a.job = p.core.occupation.clone();
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
@@ -287,6 +291,26 @@ mod tests {
         // a day twice as long has a waking span twice as long
         assert_eq!(sleep_debt_h(32.0 * 60.0, 2880.0), 0.0);
         assert_eq!(sleep_debt_h(60.0 * 60.0, 2880.0), 14.0);
+    }
+
+    /// The debt reaches the wake threshold on the owner's scale of s06 3.2 (20/28/40/52/72 h awake,
+    /// level 0..5), for a sleeper too: 3 dB a level (s06 3.21).
+    #[test]
+    fn the_sleep_level_of_a_sleeper_has_the_thresholds_of_the_spec() {
+        for (awake_h, level) in [(19.0, 0), (20.0, 1), (28.0, 2), (30.0, 2), (40.0, 3), (52.0, 4), (72.0, 5)] {
+            let (st, or, who) = world_of(|b, now| {
+                b.needs.sleep = SleepAnchor::awake(now - awake_h * 60.0, s_norm()).apply_sleep(now, 480.0, None);
+            });
+            let (s, id) = cast(&st, &or, who);
+            let a = &s.actors[&id];
+            assert!(a.asleep);
+            assert_eq!(crate::body::sleep_level(a.needs.as_ref()), level, "{awake_h} h awake: {:?}", a.needs);
+        }
+        // on a day twice as long the thresholds are twice as far
+        for (awake_h, level) in [(38.0, 0), (40.0, 1), (60.0, 2), (104.0, 4)] {
+            let n = crate::scene::NeedsSnap { sleep_debt_h: sleep_debt_h(awake_h * 60.0, 2880.0), ..Default::default() };
+            assert_eq!(crate::body::sleep_level(Some(&n)), level, "{awake_h} h awake on a 48 h day");
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 ## Changes inside we-cli's own manifest
 
 - `we-links` added to `[dev-dependencies]` of `crates/we-cli/Cargo.toml` (an existing workspace dependency), only for
-  the tests: `src/commands.rs` and `src/observe.rs` build a `LinkRegistry` with a link that rejects a scene, to test
-  that `run` and `observe` report the `SceneFailure`, and `src/error.rs` builds an `ActorError`. The shipped crate
+  the tests: the test fixture `observe::fixture` in `src/observe.rs` builds a `LinkRegistry` with a link that rejects a
+  scene; the tests of `src/commands.rs`, `src/observe.rs` and `src/serve.rs` use it to check that `run`, `observe` and
+  `serve` report the `SceneFailure`, and `src/error.rs` builds an `ActorError`. The shipped crate
   still depends only on core, contracts and world (ARCHITECTURE.md 4).

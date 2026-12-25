@@ -4,7 +4,7 @@
 use crate::error::LinkResult;
 use crate::ids::{LinkId, PortFail, PortId, Target};
 use crate::registry::{LawCase, Link, PortCall, PortFn, PortReply};
-use crate::scene::Scene;
+use crate::scene::{Scene, SceneItem};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::{GoodId, ItemId};
 use we_contracts::scales::{ItemState, PersonSlot};
@@ -32,6 +32,13 @@ fn party(a: ActorId) -> Party {
         Some(p) => Party::Person(p),
         None => Party::World,
     }
+}
+
+/// Moves an item to a slot, or to none (on the ground). The worn flag follows the slot, as in
+/// `SceneItem::from_item`: an item is worn exactly while it is in the Worn slot.
+fn set_slot(x: &mut SceneItem, slot: Option<PersonSlot>) {
+    x.slot = slot;
+    x.worn = slot == Some(PersonSlot::Worn);
 }
 
 fn free_hand(s: &mut Scene, a: ActorId, i: ItemId) -> bool {
@@ -78,7 +85,7 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             }
             if let Some(x) = s.items.get_mut(&i) {
                 x.holder = Some(a);
-                x.slot = Some(PersonSlot::Hand);
+                set_slot(x, Some(PersonSlot::Hand));
                 x.at = None;
             }
         }
@@ -90,7 +97,7 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             let at = if verb == "throw" { me.map(|p| crate::geom::clamp_arena(we_core::geo::Xy::new(p.x + 5.0, p.y), s.side_m)) } else { me };
             if let Some(x) = s.items.get_mut(&i) {
                 x.holder = None;
-                x.slot = None;
+                set_slot(x, None);
                 x.at = at;
             }
             s.effects.push(Effect::ItemMoved { item: i, to: we_contracts::items::ItemAt::Place { slot: we_contracts::scales::PlaceSlot::Place, holder: s.place, pos: at } });
@@ -111,8 +118,7 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             }
             if let Some(x) = s.items.get_mut(&i) {
                 x.holder = Some(to);
-                x.slot = Some(PersonSlot::Hand);
-                x.worn = false;
+                set_slot(x, Some(PersonSlot::Hand));
             }
             if let Ok(g) = GoodId::new(it.spec.clone()) {
                 s.effects.push(Effect::Thing { from: party(a), to: party(to), good: g, count: 1 });
@@ -120,8 +126,7 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
         }
         "wear" => {
             if let Some(x) = s.items.get_mut(&i) {
-                x.worn = true;
-                x.slot = Some(PersonSlot::Worn);
+                set_slot(x, Some(PersonSlot::Worn));
             }
             unhand(s, a, i);
         }
@@ -130,14 +135,13 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
                 return PortReply::fail(PortFail::NoBody);
             }
             if let Some(x) = s.items.get_mut(&i) {
-                x.worn = false;
-                x.slot = Some(PersonSlot::Hand);
+                set_slot(x, Some(PersonSlot::Hand));
             }
         }
         "stow" => {
             unhand(s, a, i);
             if let Some(x) = s.items.get_mut(&i) {
-                x.slot = Some(PersonSlot::Bag);
+                set_slot(x, Some(PersonSlot::Bag));
             }
         }
         "hide" | "search" => {}
@@ -303,6 +307,39 @@ mod tests {
         let x = &s.items[&i];
         assert_eq!((x.holder, x.slot, x.worn), (Some(b), Some(PersonSlot::Hand), false));
         assert!(s.actors[&b].holds(i) && !s.actors[&a].holds(i));
+    }
+
+    fn act(s: &mut Scene, a: ActorId, prim: &str, i: ItemId) -> PortReply {
+        port_act(s, a, &PortCall { primitive: Primitive::Prim(prim.into()), patient: Target::Item(i), ..PortCall::default() })
+    }
+
+    #[test]
+    fn a_worn_item_put_down_or_thrown_is_no_longer_worn_nor_for_who_picks_it_up() {
+        for prim in ["place", "throw"] {
+            let mut s = scene("put-worn");
+            let a = add(&mut s, 1, 5.0, 5.0);
+            // a throw lands 5 m along x
+            let b = add(&mut s, 2, if prim == "throw" { 10.0 } else { 5.5 }, 5.0);
+            let i = coat(&mut s, a, PersonSlot::Worn);
+            assert!(act(&mut s, a, prim, i).ok);
+            let x = &s.items[&i];
+            assert_eq!((x.holder, x.slot, x.worn), (None, None, false), "{prim}");
+            assert!(act(&mut s, b, "grasp", i).ok);
+            let x = &s.items[&i];
+            assert_eq!((x.holder, x.slot, x.worn), (Some(b), Some(PersonSlot::Hand), false), "{prim}");
+        }
+    }
+
+    #[test]
+    fn ones_own_worn_item_taken_in_hand_or_stowed_is_no_longer_worn() {
+        for (prim, slot) in [("grasp", PersonSlot::Hand), ("stow", PersonSlot::Bag)] {
+            let mut s = scene("own-worn");
+            let a = add(&mut s, 1, 5.0, 5.0);
+            let i = coat(&mut s, a, PersonSlot::Worn);
+            assert!(act(&mut s, a, prim, i).ok);
+            let x = &s.items[&i];
+            assert_eq!((x.holder, x.slot, x.worn), (Some(a), Some(slot), false), "{prim}");
+        }
     }
 
     #[test]

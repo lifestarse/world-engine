@@ -1,5 +1,6 @@
 //! [NEW] (p3 8 "Event scheduler"): ordered sky, tide and calendar events in a time window, derived purely
-//! from the closed forms (replayable). NPC schedules subscribe instead of polling.
+//! from the closed forms (replayable). It is meant for schedules that subscribe instead of polling, but
+//! nothing in the running world calls [`events_between`] yet (OPEN in requests/we-world.md).
 //!
 //! Output order is total: (t, kind rank, subject), so the same window always gives the same list, and
 //! splitting a window gives the concatenation of the parts (events at the cut belong to the later part:

@@ -673,6 +673,23 @@ impl Ledger {
         Ok(bucket.iter().filter(|r| touched.contains(&r.id)).any(|r| m.alive_at(r, t)))
     }
 
+    /// \[NEW\] A rehearsal of the memory the actor goes by: only the record his belief stands on. What it
+    /// has replaced is left to fade, where `rehearse` would refresh a former value along with the present
+    /// one. False when he holds no belief about the fact, or this instant is already in the record.
+    pub fn rehearse_held(&mut self, a: ActorId, fact: &FactId, t: Instant) -> KResult<bool> {
+        self.check_alive(a, t)?;
+        let Some(held) = self.belief(a, fact, t).map(|b| b.record.id) else { return Ok(false) };
+        let Some(rec) = self.minds.get_mut(&a).and_then(|m| m.records.get_mut(fact)).and_then(|b| b.iter_mut().find(|r| r.id == held)) else { return Ok(false) };
+        if rec.t >= t || rec.rehearsals.contains(&t) {
+            return Ok(false);
+        }
+        let pos = rec.rehearsals.partition_point(|m| *m < t);
+        rec.rehearsals.insert(pos, t);
+        rec.cold = false;
+        self.advance(t);
+        Ok(true)
+    }
+
     /// s08 3.1.4 `suspend`.
     pub fn suspend(&mut self, a: ActorId, t: Instant) -> KResult<()> {
         let mem = self.minds.entry(a).or_default();

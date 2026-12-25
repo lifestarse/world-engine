@@ -447,7 +447,7 @@ mod things_t {
         x.cash.insert(p(HERO), 10);
         x.things.insert(p(OLGA), BTreeMap::from([("soap".to_string(), 4)]));
         x.prices.insert("soap".into(), 4);
-        let f = XFrame::new(XCls::Buy, p(HERO)).p(XEnt::Counted("soap".into())).src(XEnt::Person(p(OLGA))).amount(1);
+        let f = XFrame::new(XCls::Buy, p(HERO)).p(XEnt::Counted(we_contracts::keys::GoodId::new("soap").expect("valid key"))).src(XEnt::Person(p(OLGA))).amount(1);
         let mut f1 = f.clone();
         f1.amount = None;
         // A named price of 1 is below the floor (0.85 x 4 = 3).

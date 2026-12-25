@@ -946,6 +946,42 @@ pub(crate) mod tests {
         assert_eq!(bad.id_leaks(), l);
     }
 
+    /// Every entity id kind that this crate can name is caught and redacted in its real text form, and
+    /// ID_TAGS holds exactly those tags plus "ev" (EvidenceId of we-perception, checked there).
+    #[test]
+    fn id_tags_cover_every_entity_id() {
+        use crate::keys::*;
+        let texts = [
+            PersonId(0xa1).to_string(),
+            CreatureId(0xa1).to_string(),
+            ItemId(0xa1).to_string(),
+            PlaceId(0xa1).to_string(),
+            SceneId(0xa1).to_string(),
+            ProcessId(0xa1).to_string(),
+            GroupId(0xa1).to_string(),
+            PlanetId(0xa1).to_string(),
+            WoundId(0xa1).to_string(),
+            DoorId(0xa1).to_string(),
+            SideId(0xa1).to_string(),
+            ZoneId(0xa1).to_string(),
+            ExitId(0xa1).to_string(),
+            UnitId(0xa1).to_string(),
+            OrderId(0xa1).to_string(),
+            ObligationId(0xa1).to_string(),
+            TraceId(0xa1).to_string(),
+        ];
+        for t in &texts {
+            assert!(has_id_text(t), "{t}");
+            assert_eq!(redact_ids(&format!("saw.{t}, then left")), "saw.?, then left", "{t}");
+        }
+        let mut want: Vec<&str> = texts.iter().map(|t| t.split_once('_').unwrap().0).collect();
+        want.push("ev");
+        want.sort_unstable();
+        let mut have = ID_TAGS.to_vec();
+        have.sort_unstable();
+        assert_eq!(have, want);
+    }
+
     #[test]
     fn intent_id_text_redacted() {
         let o = sample_obs();

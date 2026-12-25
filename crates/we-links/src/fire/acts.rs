@@ -807,10 +807,6 @@ fn water_held(s: &Scene, a: ActorId) -> Vec<ItemId> {
 }
 
 /// What the actor can quench now (the quench offer rows).
-pub fn quench_targets(s: &Scene, a: ActorId) -> Vec<Target> {
-    offer_quench(s, a)
-}
-
 fn offer_quench(s: &Scene, a: ActorId) -> Vec<Target> {
     if !s.actor(a).is_some_and(|x| x.able()) {
         return vec![];
@@ -981,8 +977,20 @@ fn apply_flee(s: &mut Scene, a: ActorId, _i: &Intent) -> ActionResult {
 
 // ------------------------------------------------------------------ ports
 
+/// The fire of `ids` whose edge is nearest to the actor (ties by id).
+fn nearest_fire(s: &Scene, a: ActorId, ids: impl Iterator<Item = FireId>) -> Option<FireId> {
+    let p = s.pos(a)?;
+    ids.filter_map(|id| s.fire.fires.get(&id).map(|f| (p.dist(f.at) - f.radius_m, id))).min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))).map(|(_, id)| id)
+}
+
 fn nearest_lit_in_reach(s: &Scene, a: ActorId) -> Option<FireId> {
-    s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id).next()
+    nearest_fire(s, a, s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id))
+}
+
+/// The nearest fire the actor is offered to quench. Burning clothes and the burning room are fires of
+/// their own, quenched as a person and as the house, so they are never picked here.
+fn nearest_quenchable(s: &Scene, a: ActorId) -> Option<FireId> {
+    nearest_fire(s, a, offer_quench(s, a).into_iter().filter_map(|t| if let Target::Fire(id) = t { Some(id) } else { None }))
 }
 
 /// fire.heat: query "is a lit fire in reach?" or heat an item in a pot (boil, melt, warm).
@@ -1096,10 +1104,12 @@ fn port_feed(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
 fn port_set(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     via(apply_set, ActionId::FireSet, s, a, c)
 }
+/// fire.quench: the fire, person, thing or house named as patient or destination; with neither, the
+/// nearest fire the actor can quench (none: refused, nothing in reach).
 fn port_quench(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     let mut c2 = c.clone();
-    if c2.patient == Target::None {
-        if let Some(f) = nearest_lit_in_reach(s, a) {
+    if c2.patient == Target::None && c2.destination == Target::None {
+        if let Some(f) = nearest_quenchable(s, a) {
             c2.patient = Target::Fire(f);
         }
     }

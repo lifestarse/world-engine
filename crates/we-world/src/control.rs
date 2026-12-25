@@ -176,6 +176,10 @@ pub fn life_stage(or: &we_sim::oracles::WorldOracles, species: Option<SpeciesId>
     LIFE_STAGES[timing.stage_index(age_y).min(3)]
 }
 
+/// Bound of the passes of one `settle`: a world that never comes to rest at an instant must not
+/// hang the engine.
+const SETTLE_PASSES: u32 = 4096;
+
 impl<S: EventStore> Engine<S> {
     /// Living, embodied, uncontrolled persons matching the filter, in id order.
     pub fn candidates(&self, f: &BodyFilter) -> Vec<Embodiable> {
@@ -375,11 +379,22 @@ impl<S: EventStore> Engine<S> {
     /// Runs everything that can run without the clock: due scene moments, expired deferrals and
     /// scripted controllers at their decision points. True when anything ran.
     pub(crate) fn settle(&mut self) -> Result<bool, EngineError> {
+        let mut any = self.settle_world()?;
+        for _ in 0..SETTLE_PASSES {
+            if !self.drive_scripted()? {
+                break;
+            }
+            any = true;
+        }
+        Ok(any)
+    }
+
+    /// The part of `settle` that asks nobody: due scene moments and expired deferrals.
+    fn settle_world(&mut self) -> Result<bool, EngineError> {
         let mut any = false;
-        for _ in 0..4096 {
+        for _ in 0..SETTLE_PASSES {
             let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
-            progress |= self.drive_scripted();
             if !progress {
                 break;
             }
@@ -406,9 +421,12 @@ impl<S: EventStore> Engine<S> {
         !due.is_empty()
     }
 
-    fn drive_scripted(&mut self) -> bool {
+    /// Asks each scripted controller at a decision point once, in id order. The world settles
+    /// after every decision, before the next controller looks: replay settles after each logged
+    /// decision too, so both see the same world.
+    fn drive_scripted(&mut self) -> Result<bool, EngineError> {
         if self.replaying {
-            return false;
+            return Ok(false);
         }
         let due: Vec<ControllerId> = self
             .sessions
@@ -420,6 +438,10 @@ impl<S: EventStore> Engine<S> {
             .collect();
         let mut progress = false;
         for c in due {
+            // The decision of an earlier controller may have changed this one's situation.
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+                continue;
+            }
             let Ok((obs, changed)) = self.observe_session(c) else {
                 continue;
             };
@@ -439,9 +461,10 @@ impl<S: EventStore> Engine<S> {
                 Decision::Defer => self.defer_inner(c),
                 Decision::Wait(span) => self.wait_inner(c, span),
             }
+            self.settle_world()?;
             progress = true;
         }
-        progress
+        Ok(progress)
     }
 
     /// The observation of a controller at the current instant (ARCHITECTURE.md 9.4). Outside a
@@ -856,5 +879,139 @@ impl<S: EventStore> Engine<S> {
             listeners: there.len() as u32,
             cut,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EngineConfig;
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
+    use we_core::id::WorldSeed;
+    use we_core::record::MemStore;
+
+    /// Leaves the scene by the first exit, then answers `then`.
+    struct Script {
+        leave: bool,
+        then: Decision,
+    }
+
+    impl Controller for Script {
+        fn decide(&mut self, obs: &Observation) -> Decision {
+            if std::mem::take(&mut self.leave) {
+                return Decision::Act(Intent::pick(first_exit(obs)));
+            }
+            self.then.clone()
+        }
+    }
+
+    fn first_exit(obs: &Observation) -> MoveId {
+        obs.menu
+            .iter()
+            .find(|m| m.verb.as_str() == "leave" && m.target.is_some())
+            .map(|m| m.id)
+            .expect("an exit")
+    }
+
+    /// A world whose head is free, at a place with an exit; nobody is controlled.
+    fn world() -> (Engine<MemStore>, PersonId) {
+        let mut spec: we_contracts::genesis::GenesisSpec =
+            serde_json::from_str("{}").expect("default genesis spec");
+        spec.persons = 6;
+        let mut e = Engine::genesis(WorldSeed(85), &spec, EngineConfig::bare(), MemStore::new())
+            .expect("bare genesis");
+        let head = e.info().head.expect("a head");
+        e.run_until_decision(Span::hours(8)).expect("run");
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        e.run_until_decision(Span::hours(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        e.detach(c).expect("detach");
+        (e, head)
+    }
+
+    /// Opens a scene of `who` alone, at his place, whose first moment is due now.
+    fn open_alone(e: &mut Engine<MemStore>, who: PersonId) {
+        let actor = ActorId::Person(who);
+        let place = e.st.whereabouts.place_of(actor).expect("a placed person");
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.alone").expect("key"),
+            kind: SceneKind::Daily,
+            place,
+            start: e.now(),
+            step: Span::seconds(30),
+            cast: vec![CastRole {
+                actor,
+                tier: CastTier::Lead,
+                side: None,
+                group: None,
+                at_m: None,
+                face_deg: None,
+            }],
+            ends: vec![],
+            max_moments: 20,
+            beats: vec![],
+        })
+        .expect("scene");
+    }
+
+    /// Two scripted controllers due at one instant: the first leaves his scene to the place where
+    /// the second stands. The second looks after the first has arrived, live and on replay.
+    #[test]
+    fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
+        // Where the exit leads: a dry run of the same world.
+        let (mut dry, head) = world();
+        let c = dry.attach(head, ControlMode::External).expect("attach");
+        open_alone(&mut dry, head);
+        dry.run_until_decision(Span::ZERO).expect("run");
+        let id = first_exit(&dry.observe(c).expect("observation"));
+        let to = match dry.sessions[&c].menu.iter().find(|m| m.id == id).map(|m| &m.kind) {
+            Some(MenuKind::Leave { to }) => *to,
+            other => panic!("the exit row is {other:?}"),
+        };
+
+        for then in [Decision::Defer, Decision::Wait(Span::minutes(90))] {
+            let (mut e, first) = world();
+            let second = e
+                .candidates(&BodyFilter::default())
+                .into_iter()
+                .map(|x| x.person)
+                .find(|p| *p != first)
+                .expect("a second person");
+            // He stands there, free now. No input does this: the snapshot of `close` keeps it.
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(second), to));
+            let now = e.st.now.minute().0;
+            let p = e.st.people.get_mut(second).expect("the second person");
+            let old = std::mem::replace(&mut p.plan.busy_until, now);
+            e.st.schedule_wake(second, Some(old));
+            e.close().expect("snapshot");
+
+            let script = |leave| Box::new(Script { leave, then: then.clone() });
+            let c1 = e.attach(first, ControlMode::Scripted(script(true))).expect("attach");
+            let c2 = e.attach(second, ControlMode::Scripted(script(false))).expect("attach");
+            open_alone(&mut e, first);
+            e.run_until_decision(Span::ZERO).expect("run");
+
+            assert_eq!(e.st.whereabouts.place_of(ActorId::Person(first)), Some(to));
+            let log = e.god().events_of::<WorldEvent>().expect("log");
+            assert!(log
+                .iter()
+                .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c2)));
+            assert!(
+                e.sessions[&c2].handles.contains_key(&HKey::Actor(ActorId::Person(first))),
+                "{then:?}: the second looked before the first arrived"
+            );
+            let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+            let mut again = Engine::open(e.into_store(), None).expect("the save opens");
+            // Reopened sessions have lost their in-process controllers; that mark is state.
+            again.reattach(c1, script(false)).expect("reattach");
+            again.reattach(c2, script(false)).expect("reattach");
+            assert_eq!(
+                (again.fingerprint().expect("fingerprint"), again.now()),
+                (fp, at),
+                "{then:?}"
+            );
+        }
     }
 }

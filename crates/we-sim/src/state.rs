@@ -28,8 +28,11 @@ use we_mind::person::money::{Accounts, Stock};
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
 
-/// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1").
-pub const SAVE_FORMAT: u32 = 1;
+/// Save format of the we-sim snapshot (w1 2: "Rust restarts at 1"). 2: `PlanExt` lost the
+/// counters `ate_kcal` and `drank_ml`, which a format-1 save would drop in silence, and the
+/// checks and contests of acts roll under `we_checks::resolve::act_key`, so a world continued
+/// from a format-1 save would get other dice than the build that wrote it.
+pub const SAVE_FORMAT: u32 = 2;
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
 
@@ -645,6 +648,25 @@ impl WorldState {
     /// Alive persons living at a site, in id order.
     pub fn residents(&self, site: SiteId) -> Vec<PersonId> {
         self.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).map(|(id, _)| id).collect()
+    }
+}
+
+#[cfg(test)]
+mod save_format_tests {
+    use super::*;
+
+    /// A format-1 save (`PlanExt` with the intake counters, act dice under the old key) still
+    /// decodes, so only its number can refuse it.
+    #[test]
+    fn a_format_1_save_is_refused_by_its_format() {
+        let st = WorldState::new(WorldSeed(7), Instant::at_minute(0));
+        let bytes = st.snapshot().expect("snapshot");
+        let back = WorldState::restore(&bytes).expect("this build's own format");
+        assert_eq!(back.snapshot().expect("snapshot"), bytes);
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        old["format"] = 1.into();
+        let old = serde_json::to_vec(&old).expect("bytes");
+        assert_eq!(WorldState::restore(&old).err(), Some(SimError::Snapshot(format!("format 1 is not {SAVE_FORMAT}"))));
     }
 }
 

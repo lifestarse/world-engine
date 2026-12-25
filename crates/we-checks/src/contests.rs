@@ -439,6 +439,38 @@ mod tests {
         assert_eq!(j.force_vs_force_with(&me, &other, &s, &k, &plain).unwrap(), j.force_vs_force(&me, &other, &s, &k).unwrap());
     }
 
+    /// p6 3.13 with w1 8.7: the contest's own shift (force ratio, plausibility) and the modifier of the
+    /// active side's context add up, and the check clamps the sum, not the parts, to -60..60.
+    #[test]
+    fn the_contest_shift_adds_to_the_own_modifier() {
+        let j = Judge::standard();
+        let s = src(9);
+        let k = RollKey::new("sum");
+        let own = |m: f64| CheckCtx::default().with_modifier(m);
+
+        // A quarter of the grip at the same mass: force ratio 4, shift 15 * log2(4) = 30.
+        let strong = adult(1);
+        let mut weak = adult(2);
+        weak.body.grip_kg /= 4.0;
+        let force = |a: &Actor, b: &Actor, m: f64| {
+            let r = j.force_vs_force_with(a, b, &s, &k, &own(m)).unwrap();
+            assert!(!r.auto);
+            (r.a_check.unwrap().plan.mods.situation, r.b_check.unwrap().plan.mods.situation)
+        };
+        for (m, as_strong, as_weak) in [(0.0, 30.0, -30.0), (-20.0, 10.0, -50.0), (20.0, 50.0, -10.0), (50.0, 60.0, 20.0), (-50.0, -20.0, -60.0)] {
+            let (mine, theirs) = force(&strong, &weak, m);
+            assert!((mine - as_strong).abs() < 1e-9 && (theirs + 30.0).abs() < 1e-9, "strong {m}: {mine} {theirs}");
+            let (mine, theirs) = force(&weak, &strong, m);
+            assert!((mine - as_weak).abs() < 1e-9 && (theirs - 30.0).abs() < 1e-9, "weak {m}: {mine} {theirs}");
+        }
+
+        for (m, plausibility, want) in [(0.0, 5.0, 5.0), (-20.0, 5.0, -15.0), (20.0, -30.0, -10.0), (40.0, 40.0, 60.0), (-40.0, -40.0, -60.0)] {
+            let r = j.lie_vs_insight_with(&strong, &weak, &s, &k, plausibility, 7.0, &own(m)).unwrap();
+            assert_eq!(r.lie.unwrap().plan.mods.situation, want, "lie {m} {plausibility}");
+            assert_eq!(r.probe.unwrap().plan.mods.situation, 7.0, "probe {m} {plausibility}");
+        }
+    }
+
     #[test]
     fn unconscious_listener() {
         // p6 6.28

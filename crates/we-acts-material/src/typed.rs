@@ -34,7 +34,8 @@ pub const LAND_STEP_S: f64 = 3600.0;
 
 /// [NEW] 'what' of the symbolic row of a chained trades step the engine did not run: 'key' is the
 /// class that has to run it ("body_care:shave_other", "tr.take_payment"), 'delta' the trades class
-/// that owes it, 'who' the client (s12 3.4.2 "caller runs the other family").
+/// that owes it, 'who' the client, None when the act names none (s12 3.4.2 "caller runs the other
+/// family").
 pub const REF_STEP: &str = "ref";
 /// [NEW] 'what' of the symbolic row of an act the engine delegates (tr.shift); 'key' and 'delta' are
 /// the delegating class.
@@ -164,11 +165,8 @@ fn trades_outcome(frame: &trades::TradesFrame, facts: &trades::TradesFacts, degr
     if r.done == Some(false) {
         return effects;
     }
-    let (role, who) = match frame.roles.get("recipient") {
-        Some(e) => ("recipient", Some(e.clone())),
-        None => ("patient", frame.roles.get("patient").cloned()),
-    };
-    let row = |what: &str, key: String| MatEffect::Symbolic { who: who.clone(), role: role.into(), what: what.into(), key, delta: class.clone() };
+    let client = trades::client_of(frame);
+    let row = |what: &str, key: String| MatEffect::Symbolic { who: client.clone(), role: "recipient".into(), what: what.into(), key, delta: class.clone() };
     if r.reason.as_deref() == Some("delegate") {
         effects.push(row(DELEGATED, class.clone()));
         return effects;
@@ -355,6 +353,28 @@ mod handoff_tests {
             let e = outcome_typed(&t, Some(Degree::Success), &NoDice, None);
             assert_eq!(left(&e), want.iter().map(|s| (REF_STEP, *s, key)).collect::<Vec<_>>(), "{key}");
         }
+    }
+
+    /// (role, who) of every chained step of a successful act with only a patient bound.
+    fn clients(key: &str, patient: EntityId) -> Vec<(String, Option<EntityId>)> {
+        let frame = trades::frame(key, BTreeMap::from([("patient".to_string(), patient)]), None).unwrap();
+        let t = Typed::Trades { frame, facts: trades::TradesFacts::new(me()) };
+        outcome_typed(&t, Some(Degree::Success), &NoDice, None)
+            .into_iter()
+            .filter_map(|e| match e {
+                MatEffect::Symbolic { who, role, what, .. } if what == REF_STEP => Some((role, who)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With no recipient bound, a person patient is the client; a load or a thing for sale is not.
+    #[test]
+    fn a_chained_step_never_names_the_load_as_the_client() {
+        for key in ["tr.porter", "tr.make_for_sale"] {
+            assert_eq!(clients(key, EntityId::Item(ItemId(5))), vec![("recipient".to_string(), None::<EntityId>); 2], "{key}");
+        }
+        assert_eq!(clients("tr.shave_client", client()), vec![("recipient".to_string(), Some(client())); 2]);
     }
 
     #[test]

@@ -176,8 +176,8 @@ fn contests_use_opposed_rolls() {
             let mut r = crate::tests::req(me, verb);
             r.versus = Some(ActorId::Person(other));
             let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
-            let mine = crate::action::sheet_of(&st, &or, me, start).expect("my sheet");
-            let theirs = crate::action::sheet_of(&st, &or, other, start).expect("their sheet");
+            let mine = crate::action::sheet_of(&st, &or, me, start).expect("my sheet").expect("a body");
+            let theirs = crate::action::sheet_of(&st, &or, other, start).expect("their sheet").expect("a body");
             let (out, _) = crate::action::run(&mut st, &or, &mut NoExecutor, &r, None);
             assert!(out.n > 0, "{verb}: {:?}", out.verdict);
             let dice = DiceSource::new(st.seed, DiceScope::Act);

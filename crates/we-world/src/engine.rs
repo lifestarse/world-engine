@@ -736,16 +736,21 @@ impl<S: EventStore> Engine<S> {
         self.run_mode(target, many, false)
     }
 
-    /// Defers every waiting external controller; the number deferred.
+    /// Defers every waiting external controller, in id order; the number deferred. The world
+    /// settles after each, as the replay of each `Deferred` row does: the moments of two scenes
+    /// due at one instant are resolved in the same order in both.
     fn defer_waiting(&mut self) -> Result<u64, EngineError> {
-        let w = self.waiting();
-        for c in &w {
-            self.defer_inner(*c);
-        }
-        if !w.is_empty() {
+        let mut n = 0;
+        for c in self.waiting() {
+            // A moment resolved for an earlier one can have taken this decision away.
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+                continue;
+            }
+            self.defer_inner(c);
             self.settle()?;
+            n += 1;
         }
-        Ok(w.len() as u64)
+        Ok(n)
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is

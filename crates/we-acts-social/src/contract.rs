@@ -243,25 +243,27 @@ pub struct LowerCtx<'a> {
     pub ids: &'a mut dyn IdSource,
 }
 
-fn val_json(v: &Val) -> serde_json::Value {
+/// None = the value has no JSON form (a non-finite number).
+fn val_json(v: &Val) -> Option<serde_json::Value> {
     use serde_json::Value as J;
-    match v {
+    Some(match v {
         Val::Bool(b) => J::Bool(*b),
         Val::Int(i) => J::from(*i),
-        Val::Num(x) => serde_json::Number::from_f64(*x).map_or(J::Null, J::Number),
+        Val::Num(x) => J::Number(serde_json::Number::from_f64(*x)?),
         Val::Text(s) => J::String(s.clone()),
         Val::Ent(e) => J::String(e.fact_word()),
         Val::Ents(es) => J::Array(es.iter().map(|e| J::String(e.fact_word())).collect()),
-    }
+    })
 }
 
-/// Knowledge value of a 'Known' row: true when it carries no fields, else the field map.
-pub fn known_value(vs: &Vals) -> SimpleValue {
+/// Knowledge value of a 'Known' row: true when it carries no fields, else the field map. None when a
+/// field is not simple data (a non-finite number): the row is then kept, never told as a bare "true".
+pub fn known_value(vs: &Vals) -> Option<SimpleValue> {
     if vs.is_empty() {
-        return SimpleValue::flag(true);
+        return Some(SimpleValue::flag(true));
     }
-    let m: serde_json::Map<String, serde_json::Value> = vs.iter().map(|(k, v)| (k.clone(), val_json(v))).collect();
-    SimpleValue::new(serde_json::Value::Object(m)).unwrap_or_else(|_| SimpleValue::flag(true))
+    let m: serde_json::Map<String, serde_json::Value> = vs.iter().map(|(k, v)| Some((k.clone(), val_json(v)?))).collect::<Option<_>>()?;
+    SimpleValue::new(serde_json::Value::Object(m)).ok()
 }
 
 /// Memory source of a 'Known' key: "said.*" heard, "saw.*" seen, "reckon:*" or source=inferred inferred.
@@ -312,7 +314,7 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
         }
         SocEffect::Known { who, key, vals } => {
             let fact = FactId::new(key.clone()).ok()?;
-            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals), topic: None }, source: KnowSource { kind: known_source(key, vals), from: None } }]
+            vec![Effect::Learn { who: person(*who)?, fact: FactRef { fact, value: known_value(vals)?, topic: None }, source: KnowSource { kind: known_source(key, vals), from: None } }]
         }
         SocEffect::Move { who, target: Some(Ent::Place(pl)), finished: true, .. } => vec![Effect::Move { who: *who, to: Location { place: *pl, pos: None } }],
         SocEffect::State { who: Ent::Place(pl), key, on: true, vals } if vals.is_empty() => vec![Effect::PlaceState { place: *pl, from: None, to: StateKey::new(key.clone()).ok()? }],

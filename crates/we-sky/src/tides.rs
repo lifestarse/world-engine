@@ -699,7 +699,7 @@ fn check_interval(t0: f64, t1: f64) -> SkyResult<()> {
 }
 
 /// High and low waters in the half-open window [t0, t1) (p3 3.9; a window of more than
-/// MAX_TOTAL_SCAN_STEPS steps is refused).
+/// MAX_TOTAL_SCAN_STEPS steps, or too far from the epoch to tell its steps apart, is refused).
 pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> SkyResult<Vec<TideExtremum>> {
     check_interval(t0, t1)?;
     let fastest = c
@@ -714,17 +714,10 @@ pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> 
     // extrema with t0 <= t < t1 are kept: an extremum near either end is still bracketed, and two
     // adjacent windows share grid points and brackets, so splitting a window gives exactly the
     // concatenation of the parts (events.rs).
-    let k0 = (t0 / step).floor() - 1.0;
-    let k1 = (t1 / step).ceil() + 1.0;
-    let count = k1 - k0;
-    if !(count.is_finite()) || count > MAX_TOTAL_SCAN_STEPS as f64 {
-        return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
-    }
-    let count = count as usize;
-    let ts: Vec<f64> = (0..=count).map(|i| (k0 + i as f64) * step).collect();
+    let ts: Vec<f64> = lattice_indices(t0, t1, step, 1.0, MAX_TOTAL_SCAN_STEPS)?.map(|k| k as f64 * step).collect();
     let zs: Vec<f64> = ts.iter().map(|&x| height_m(sys, c, x)).collect();
     let mut out = Vec::new();
-    for i in 1..count {
+    for i in 1..ts.len() - 1 {
         let high = zs[i] >= zs[i - 1] && zs[i] > zs[i + 1];
         let low = zs[i] <= zs[i - 1] && zs[i] < zs[i + 1];
         if !(high || low) {
@@ -745,7 +738,7 @@ pub fn tide_extrema(sys: &PlanetSystem, c: &CoastResponse, t0: f64, t1: f64) -> 
 /// Largest index magnitude of a lattice scan: 2^53, up to which every integer is exact in f64.
 const MAX_LATTICE_INDEX: f64 = 9_007_199_254_740_992.0;
 
-/// Indices k of the lattice `k step` that cover the angles [lo, hi], widened by `pad` on each side.
+/// Indices k of the lattice `k step` that cover the angles or times [lo, hi], widened by `pad` on each side.
 /// Both checks are made in f64, before the cast to i64 (which saturates, so padding after it would
 /// overflow). More than `max_steps` steps are refused as `ScanTooLong`; a short window so far from the
 /// epoch that neighbouring indices are no longer distinct in f64 is refused as an invalid time.
@@ -757,7 +750,7 @@ pub(crate) fn lattice_indices(lo: f64, hi: f64, step: f64, pad: f64, max_steps: 
         return Err(SkyError::ScanTooLong { steps: if count.is_finite() { count as u64 } else { u64::MAX } });
     }
     if k0.abs().max(k1.abs()) > MAX_LATTICE_INDEX {
-        return Err(invalid("t1", "window too far from the epoch to resolve the moon or sun angle"));
+        return Err(invalid("t1", "window too far from the epoch to resolve the steps of the scan"));
     }
     Ok(k0 as i64..=k1 as i64)
 }
@@ -892,5 +885,16 @@ mod tests {
             let r = spring_neap(&sys, 0, t0, t1);
             assert!(matches!(r, Err(SkyError::Invalid(_))), "[{t0}, {t1}]: {r:?}");
         }
+    }
+
+    #[test]
+    fn a_tide_window_past_the_exact_index_range_is_refused_and_a_runaway_one_too() {
+        let sys = earth();
+        let c = coast_response(&sys, &CoastPoint { lat: 30.0, lon: 40.0, ..Default::default() }).unwrap();
+        for (t0, t1) in [(1e25, 1.000_000_000_000_001e25), (-1.000_000_000_000_001e25, -1e25)] {
+            let r = tide_extrema(&sys, &c, t0, t1);
+            assert!(matches!(r, Err(SkyError::Invalid(_))), "[{t0}, {t1}]: {r:?}");
+        }
+        assert_eq!(tide_extrema(&sys, &c, 0.0, 1e300), Err(SkyError::ScanTooLong { steps: u64::MAX }));
     }
 }

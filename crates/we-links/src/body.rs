@@ -43,9 +43,12 @@ pub fn needs_pain(n: &crate::scene::NeedsSnap) -> f64 {
     0.3 * x * x
 }
 
-/// Sheet sleep level 0..3 from the sleep debt, h (one level per 8 h of debt) // [unverified]
+/// Sleep level 0..5 of s06 3.2 from the sleep debt: 16 h (a normal waking span) plus the debt, against
+/// the thresholds of we-body on a 24 h day (the debt is already in such hours). It holds for a sleeper
+/// too, who still owes the debt: s06 3.21 raises his wake threshold by it (DECISIONS.md 28).
 pub fn sleep_level(n: Option<&crate::scene::NeedsSnap>) -> u8 {
-    n.map_or(0, |n| (n.sleep_debt_h / 8.0).floor().clamp(0.0, 3.0) as u8)
+    use we_body::needs::{sleep_level_of, EARTH_DAY_MIN, NORM_WAKE};
+    n.map_or(0, |n| sleep_level_of(n.sleep_debt_h * 60.0 + NORM_WAKE, EARTH_DAY_MIN))
 }
 
 fn params() -> &'static we_body::params::BodyParams {

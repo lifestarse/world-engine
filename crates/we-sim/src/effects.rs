@@ -126,6 +126,25 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
 
 type StateKeyOf = we_contracts::keys::StateKey;
 
+/// When the act of `who` behind a batch applied at `at` began: a batch is applied when its act ends, and
+/// its Time effect says how long the act took. Without one the batch is a moment of its own.
+fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
+    let spent = effects.iter().rev().find_map(|e| match e {
+        Effect::Time { who: ActorId::Person(w), spent } if *w == who => Some(spent.0.max(0)),
+        _ => None,
+    });
+    at.saturating_add(we_core::time::Span(-spent.unwrap_or(0)))
+}
+
+/// Whose body this effect starts a course in (a sleep, a drink), which runs from the moment of the act.
+fn starts_a_course(e: &Effect) -> Option<PersonId> {
+    match e {
+        Effect::Need { who, need: NeedKey::Sleep, delta } if *delta > 0 => Some(*who),
+        Effect::Intox { who: ActorId::Person(p), .. } => Some(*p),
+        _ => None,
+    }
+}
+
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
 /// tie causes). On `Err` nothing was applied: every fallible condition (items, place states,
 /// whereabouts, unknown persons, knowledge values) is checked over the whole batch first, and the
@@ -176,7 +195,7 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
         let bases = crate::kin::bases_among(st, &tied);
         let events = {
             let mut stores = MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut st.accounts, ties: &mut st.ties, obligations: &mut st.obligations };
-            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(|e| SimError::Effects(e.to_string()))?
+            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(SimError::Mind)?
         };
         for (id, m) in minds {
             if let Some(p) = st.people.get_mut(id) {
@@ -190,11 +209,19 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
         }
         out.extend(events.into_iter().map(SimEvent::Mind));
     }
+    // [NEW] A body is stepped once a day, so between two steps its clock stands at the last midnight. A
+    // sleep and a drink run from the start of their act: the body is first brought there, or a sleep
+    // of ten in the evening would have been slept by the morning before, and the drink burnt off.
+    // Before the loop, which logs the effort of this very act for the next step.
+    for pid in effects.iter().filter_map(starts_a_course).collect::<BTreeSet<PersonId>>() {
+        out.extend(crate::daily::catch_up_person(st, or, pid, act_start(effects, pid, at)));
+    }
     // 2. Everything else, in order.
     for e in effects {
         match e {
             Effect::Need { who, need, delta } => {
                 let ctx = st.step_ctx(*who, at);
+                let began = act_start(effects, *who, at).minute().0;
                 let Some(p) = st.people.get_mut(*who) else { continue };
                 let mut sink = Vec::new();
                 match need {
@@ -231,12 +258,12 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
                             b.fall_asleep(Some(f64::from(*delta)), None, &ctx, &mut sink);
                         }
-                        p.ext.woke = now + i64::from((*delta).max(0));
+                        p.ext.woke = began + i64::from((*delta).max(0));
                     }
                     NeedKey::Fatigue => {
                         p.ext.met_min += i64::from(*delta);
                         // Minutes the effort covered: the action's own Time effect in this batch.
-                        let cover = effects.iter().find_map(|x| match x {
+                        let cover = effects.iter().rev().find_map(|x| match x {
                             Effect::Time { who: ActorId::Person(w), spent } if w == who => Some(spent.as_minutes_ceil()),
                             _ => None,
                         });

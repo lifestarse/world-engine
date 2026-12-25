@@ -50,7 +50,7 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
         .knowledge
         .memory(we_core::id::ActorId::Person(head))
         .expect("memory");
-    assert!(mem.records.keys().any(|k| k.as_str() == "home.settlement"));
+    assert!(mem.records.keys().any(|k| k.as_str() == "home.city"));
     let fp0 = fingerprint_of(&e);
 
     // Same inputs, same world; and it lives on the same way.
