@@ -212,6 +212,8 @@ world act is not re-run). Any other intent clears `busy`.
 3. **Bodies**: for each cast member `open_body(person.body, body_profile, skills 0..100, now_min)`; a person without a
    body profile -> gap `body.<id>: no body profile` and no body. The person's body section gets `scene_held = true`
    so the daily life tick does not also progress wounds (no double counting).
+   Rust: the world steps bodies at the day boundary only, so the engine first brings each cast body from its cursor to
+   the open as the daily tick would, and again to the first moment if the scene starts later (`Engine::step_bodies_to`).
 4. **Environment** (before the arena: seating needs the light): §3.6.
 5. **Arena**: `area = place.area_m2`; none -> gap `arena: place has no area`, no arena (perception falls back to
    "everyone perceives everything", fight is impossible: gap `fight: no arena`).
@@ -434,6 +436,8 @@ add_touch(percepts, contacts):
 #### 3.6.6 Notice rule for the fight (`stage_notice`)
 An observer *notices* a source iff he has a percept on it via **Sight or Touch** with level != none. Hearing
 alone is not enough (steps and clang behind the back give neither defence nor tracking of a retreating enemy).
+The scene's perception pass looks all round, so a sight percept counts only inside the visual field (s08 3.9), judged
+from the facing; a beast sees all round. Code: `we_links::fight::notices` (DECISIONS 26).
 (`stage_seen.fight_seen`, the older any-channel filter, is dead code kept for two tests — [DROP].)
 
 #### 3.6.7 Per-viewer merge and fallback (`stage_view.perceived / noticed`)
@@ -738,7 +742,8 @@ Extra action keys from subsystems for this moment (e.g. wound pressing) are merg
 1. **Holds in water**: `holds = {holder: target}` from fight moves with key in `{hold, drag}` and from swim verbs
    HoldOther whose target resolves to exactly one body. For sorted holders: `hold_in_water(holder, target)`
    (marks live one step); failure with a cause other than `not_in_water` -> event `hold_failed{cause}`.
-2. For bodies sorted by id: `(body, events) = advance(body, step_s, env_of(a), action[a], rng)`; body gaps and peer errors
+2. For bodies sorted by id: `(body, events) = advance(body, step_s, env_of(a), action[a], rng)`, exactly
+   one step, for the bodies stand at the start of the moment already (§3.2 item 3); body gaps and peer errors
    -> scene gaps (each once per body); events -> `{actor, kind, cause}`; then **doze**.
 3. `t_s = (moment + 1) * step_s`; then `sync_fight_sheets` (§3.15).
 
@@ -820,7 +825,7 @@ conditions and positions.**
 
 `body_faint(events)` after a packet:
 * event code `fainted` or `collapsed` (failed shock save) on a conscious body: `unconscious_s = FAINT_ON_S`,
-  `loc_cause = shock`, posture `stand|kneel|sit -> lie_down`;
+  `loc_cause = shock` (asphyxia after a choke; `Body::faint_from_fight(cause)`), posture `stand|kneel|sit -> lie_down`;
 * event `shock` whose apply-ops clear the `fainted` status, on a body with `loc_cause == shock`: `unconscious_s = 0`,
   cause removed. A body unconscious for another cause (e.g. drowning, 5 s) is left untouched.
 
@@ -831,7 +836,8 @@ Waking after the fight is the body's job (`SHOCK_WAKE_S`).
 `sheet.conditions = actor_sheet(body).conditions + {k: old.conditions[k] for k in FIGHT_CONDS}` (prone, grabbed, fainted...).
 Then status flags (sorted list per fighter):
 ~~~
-under   = body.in_water and body.head_under            (no body -> cleared)
+under   = body.in_water and body.head_under            (no body -> the fight's own Under is kept; its body port
+                                                        surfaces it, DECISIONS 26)
 drowned = set (never cleared) if  (not alive and cause == drowning)
                                or (extra.final and in_water and cause in {None, drowning})
 fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shock
@@ -839,6 +845,19 @@ fainted = cleared if conscious ; set if alive, unconscious and loc_cause == shoc
 Tests (test_stage_faint): final death by blood loss/wound/asphyxia is not drowned; a body lacking `cause`/`in_water` is not
 drowned; on land `under` is cleared and `drowned` kept (status == [drowned]); an alive body fainted from drowning is
 not `drowned`.
+
+Breath in water and blood have the same single owner. For a fighter with a body (`SceneActor.world_body`) the fight's
+port neither sinks nor drowns him and runs no breath clock in water (`KernelPorts.water_breath_elsewhere`; on land that
+clock is the choke's), and it does not advance his blood loss (`KernelPorts.blood_elsewhere`): he bleeds to death only in
+the body's own step. The sync does not touch `ActorSheet.body`. A dive or a shove under in the fight reaches the body as
+the request `BodyAction.head_under`: the body holds its breath, comes up before that runs out or when he makes a move up
+(float, swim, stand), and the sync writes his Under back. A choke (`choked` row) loads the body's chest compression for the moment; the faint it brings has the cause
+asphyxia and ends by the fight's `woke` row or by the body itself; the `woke` row also sets the body's hypoxia debt to 0
+(s06 3.11). A body whose blood loss alone keeps it unconscious is not woken by either: its faint goes on with the cause
+blood_loss, and no `Fainted{woke}` is logged (s06 test 28). The sheet and statuses of a fighter who left the scene are not
+synced: the fight keeps him as he was. A fighter the fight killed dies in his body with the
+cause of the `died` row (DECISIONS 26). All three go through the body: `faint_from_fight(cause)`, `wake_from_fight`,
+`die_from_fight(cause)`.
 
 ### 3.16 Water of a water place (`stage_water`)
 
@@ -995,6 +1014,8 @@ log = scene.close(world)
 `Utterance{speaker, volume, to, cut}`, `Heard{listener, level}`, `Introduced{listener, who}`, `FightEvent(..)`,
 `MoveFailed{actor, cause}`, `Felt{target, event}`, `BodyEvent{kind, cause}` (vomit, seizure, faint, woke, fell_asleep,
 hold_failed, death), `GearSideMove{actor, item, slot}`, `Witnessed{act, by}`, `TieDeed{kind, actor, perceivers}`, `Gap{name}`.
+An admission asked for from outside (`Engine::admit`) is logged first as the input `AdmitRequested{person}`, also when it is
+refused; `ActorAdmitted` is its outcome, as it is of a visitor's admission, and is not replayed.
 
 ---
 

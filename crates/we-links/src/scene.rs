@@ -151,6 +151,12 @@ pub struct SceneActor {
     /// Monthly income for the status rule (None = unknown).
     #[serde(default)]
     pub income: Option<f64>,
+    /// \[NEW\] A simulated world body stands behind this actor: it owns his breath, his head and his
+    /// drowning in water, and his blood (w3 3.15), so the fight's body port leaves them alone: it neither bleeds
+    /// his sheet nor lets him die of blood loss. False = the fight has no other owner for them (a beast, a
+    /// hand-built actor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub world_body: bool,
 }
 
 impl SceneActor {
@@ -158,7 +164,7 @@ impl SceneActor {
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
             id,
-            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() },
+            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() },
             pos: Some(pos),
             facing: Compass::new(0.0),
             side: None,
@@ -199,6 +205,7 @@ impl SceneActor {
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
             kin: BTreeMap::new(),
             income: None,
+            world_body: false,
         }
     }
     pub fn height_m(&self) -> f64 {
@@ -392,7 +399,7 @@ pub enum SceneEventKind {
     LawCase { offence: String },
     ProcessDone { kind: String },
     /// A fight row (s10 event): its code, and the fight's own data on it: forced (a forced-phase row),
-    /// the weapon used and the body part struck.
+    /// the weapon used, the body part struck, and the cause the fight gave (of a death, a faint, a sinking).
     Fight {
         code: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -401,6 +408,8 @@ pub enum SceneEventKind {
         weapon: Option<WeaponKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<we_core::scale::BodyPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
     },
     Gesture,
     Drank,
@@ -490,7 +499,8 @@ impl ActionResult {
     }
 }
 
-/// An engine-side diagnostic (w2 5: never agent input).
+/// A missing input a link met (w2 5: never agent input). The world copies every row into its permanent gap
+/// ledger as `core.gap`, so a refusal the rules ask for or a mark of a link's own does not belong here.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Diag {
     pub link: LinkId,
@@ -503,12 +513,15 @@ pub struct Diag {
 pub struct RawFightFact {
     pub code: String,
     pub actor: Option<ActorId>,
+    /// Whom the fact threatens: the target of a strike; for `swept` and `into_water` the body in the water, who
+    /// is the actor too.
     pub target: Option<ActorId>,
     pub weapon: Option<WeaponKey>,
     /// Hit probability of the strike (0..1), when known.
     pub p_hit: Option<f64>,
-    /// Water depth and flow of a swept / into-water fact.
+    /// Water depth of a swept / into-water fact; None = unknown.
     pub depth_m: Option<f64>,
+    /// Speed of its current, known also when its direction is not; None = no depth, so no water told of.
     pub flow_ms: Option<f64>,
     /// Target aware of the attack (miss / parry / dodge count only then).
     pub aware: bool,
@@ -590,6 +603,7 @@ pub struct Scene {
     pub events: Vec<SceneEvent>,
     /// Effects for the world, applied by the world layer at moment or scene end.
     pub effects: Vec<Effect>,
+    /// The gaps of the scene (`Scene::gap`).
     pub diag: Vec<Diag>,
 }
 
@@ -663,7 +677,7 @@ impl Scene {
         self.rng.sub(parts).die("d100", 100)
     }
 
-    /// Records a diagnostic once per (link, code, subject).
+    /// Records a missing input once per (link, code, subject); it reaches the world's gap ledger.
     pub fn gap(&mut self, link: LinkId, code: &str, subject: impl std::fmt::Display) {
         let d = Diag { link, code: code.to_string(), subject: subject.to_string() };
         if !self.diag.contains(&d) {

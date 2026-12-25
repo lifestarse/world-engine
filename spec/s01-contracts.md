@@ -461,8 +461,13 @@ pub struct StepAction {
 pub enum Posture { Stand, Kneel, Sit, LieDown, LieUp, Swim }
 pub enum HeadPos { Above, MouthIn, Under }
 pub enum SwimMode { Tread, Swim, HoldOther }
-pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater }
+pub enum BodyEnvEvent { Faint, Death, Drowned, Hypothermia, ReleasedGrip, Gasp, Woke, Aspirate, Heatstroke, ColdShock, HandsNumb, OutOfWater, Under, Surfaced }
 // every event carries {kind, cause, at_s}
+// Under / Surfaced come from the fight's body port (env_advance, 3.13; full rules s10 5.3 step 7; DECISIONS 26).
+// Under: an unconscious body sank face down (a dive or a shove under is the fight's own move, not reported here).
+// Surfaced: the head of a body with the status Under came up. The port MUST report it when such a body is out of the
+// water: the fight's body_env step does not clear Under on land by itself.
+pub enum Airway { Open /*default*/, Water /*status Under, in water*/, Compressed /*choked by a holder*/ }  // place_env.airway of env_advance (3.13; DECISIONS 26)
 ~~~
 
 **BodySceneState** (Python `BodyScene`, fields fixed by `BODY_SCENE_FIELDS`):
@@ -587,7 +592,7 @@ pub struct EnvPoint {             // engine-only numbers; agents receive words/k
     pub smoke: Option<SmokeAt>,
 }
 pub struct WaterAt {
-    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Compass,
+    pub depth_m: f64, pub flow_ms: f64, pub flow_dir_deg: Option<Compass>,   // None with a flow = unknown, never assumed
     pub temp_c: Option<f64>, pub temp_gap: Option<String>,   // why temp_c is missing
     pub bottom: String, pub kind: String, pub wade: WadeLevel,
     pub lake_depth_m: Option<f64>,   // area-weighted mean lake depth > 0; None = unknown / not a lake (never guessed)
@@ -932,7 +937,7 @@ pub struct StrikeGear { pub weapon: String /*"fist" for bare hand*/, pub item: O
 
 pub struct FightState {          // typed version of the Python "Any" fields
     pub arena: FightArena,       // pos {id: [x,y]}, facing_deg {id: angle}, places {place: {pos, r_m, kind: ground|water|edge|door|gap|exit, beyond?, drop_m?, line?}}
-    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills
+    pub bodies: BTreeMap<ActorId, ActorSheet>,     // physics check sheet: id, body, conditions, wounds, blood_lost_l, skills, body-environment state (DECISIONS 26)
     pub info: BTreeMap<ActorId, CombatantInfo>,   // kind person|beast, width_m?, species?, natural weapons?, buoyancy_n?
     pub sides: BTreeMap<ActorId, SideId>,
     pub gear: BTreeMap<ActorId, Gear>,            // hands [item|None..], worn [physics armour], carried [item..]
@@ -941,8 +946,8 @@ pub struct FightState {          // typed version of the Python "Any" fields
     pub covers: BTreeMap<ActorId, ActorId>,       // protected -> protector
     pub formations: BTreeMap<SideId, Formation>,
     pub zones: BTreeMap<ZoneId, ZoneHold>,        // {holder: side, places: [..]}
-    pub env: FightEnv,                            // lux, footing, situation + body_env inputs
-    pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned
+    pub env: FightEnv,                            // lux, footing, situation?, blow_db? (one melee blow at 1 m, dB; None = silent), ambient_db? (background, dB; None = the checks' quiet default) + body_env inputs, validated by FightState::check (DECISIONS 26)
+    pub status: BTreeMap<ActorId, BTreeSet<Status>>,  // Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed, Dead
     pub forced: BTreeMap<ActorId, ForcedMove>,
     pub turns: BTreeMap<ActorId, TurnBudget>,     // start_turn budget {action, reaction, move_m}
     pub rear: BTreeMap<ActorId, RearInfo>,        // {of: neighbours, facing: {neighbour: angle at breach}}
@@ -973,7 +978,7 @@ check(sheet, skill, source, key, difficulty=Average, tool, env, advantage, disad
 opposed(active, passive) -> {active_won, ..}; force_vs_force(a, b, source, key) -> {a_wins, force_a_n, force_b_n};
 save_shock(sheet, source, key) -> effect none|holds|faint|collapse|dead; subkey(parts..) -> key;
 capacities(sheet) -> {reaction, strength, ..}; vital_status(sheet) -> ok|wounded|shock|unconscious|dead;
-passive_attention(observer, signal, env) -> {possible, score}; effective_force_n(sheet) -> N;
+passive_attention(observer, signal{distance_m, size_m, occluded, source_db?, ambient_db?}, env) -> {possible, score}; effective_force_n(sheet) -> N;
 start_turn(sheet, round_s) -> {action, reaction, move_m}; spend(turn, what, amount=1); stand_up(sheet, turn, round_s)
 (costs half the movement budget); add_condition(sheet, name, until_s, level=1); remove_condition(sheet, name);
 WEAPONS table ("fist" gives arm reach); strike_wound(attacker, defender, weapon, source, key, defense, anticipated,
@@ -981,11 +986,12 @@ advantage, disadvantage, defense_disadvantage, armor, env, distance_m) -> {hit, 
 striker_wound (hand bruise), striker_sheet}; aid(helper, patient, bandage|tourniquet, source, key) -> {done, sheet, reason};
 fall_wound(sheet, height_m, surface, source, key); step_seconds(kind) (fight = physics round_s);
 duration_s(duration_key, sheet); drag_plan(carriers, load{mass_kg, buoyancy_n, medium}, env) -> {speed_m_s (0 = cannot), force_n, need_n};
-hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env, seconds, source, key, effort) -> {sheet, events};
-water_at(env, pos) -> {depth_m, flow_m_s:[vx,vy]} | None (land); swim_speed_m_s(sheet, water) (still water, skill 0..100);
+hold(sheet, what{kind, mass_kg}) -> {grip_n}; env_advance(sheet, place_env{body_env, statuses, posture, airway}, seconds, source, key, effort) -> {sheet, events};
+water_at(env, pos) -> {depth_m (0 = dry), flow_m_s:[vx,vy], undirected_ms? (speed of a current of unknown direction)} | None (the map
+has no answer: depth and flow of env's body environment hold, land if that has no depth; s10 5.2); swim_speed_m_s(sheet, water) (still water, skill 0..100);
 head_under(sheet, water, posture); move_speed_m_s(sheet, walk|run|sprint) (0 if grabbed or incapable; step = m/s * step_s);
 rel_angle(arena, observer, other) -> RelRaw; distance(arena, a, b); push_chain(formation, actor) -> rank behind;
-morale(state, actor, events) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);
+morale(state, actor, events, source, key) -> {effect steady|shaken|panic, until_s?}; species_can(card, action, age) -> (bool, reason);
 natural_weapons(info, sheet) -> [weapon records with mass_kg, speed_m_s, reach_m, kind].
 
 ### 3.14 Sides, groups, orders, captivity (social.py)
@@ -1276,10 +1282,8 @@ pub struct WorldConfig {
     pub body: BodyConfig,
     pub perception: PerceptionConfig,      // values owned by the perception spec (sim/perception/tables.py, observer.py)
     pub fight: FightConfig,
-    pub layout: LayoutConfig,              // all Option: unset => the mechanic reports a gap
-    pub places: PlacesConfig,
-    pub transport: TransportConfig,
-    pub residents: ResidentsConfig,
+    pub space: SpaceConfig,                // layout, places, transport, residents: Option / map fields with the
+                                           // s09 2.10 [NEW] defaults (DECISIONS.md 22); set to None/{} => pending, gap
     pub env: EnvConfig,                    // mud_rain_mm: Option<f64>
     pub fire: FireConfig,                  // crackle_db_1m: Option<f64>
     pub hazards: HazardsConfig,            // grain_demand_elasticity: Option<f64> (negative)

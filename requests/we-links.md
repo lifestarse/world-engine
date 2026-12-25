@@ -51,3 +51,19 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 - DONE (we-world pass 4, first half): `SceneItem::from_item(&we_contracts::items::Item, holder)` maps id, spec, kind, mass, state, grips, holder, slot, worn, place position, soak (when wet), the weapon key and the torch flag. Test `a_scene_item_is_built_from_a_world_item`. we-world `load_gear` can use it. Still open: the scene-end fold-back of scene items into the world item registry.
 - DONE (we-world item 4, first half): `population::actor_of(st, or, pid, pos, now) -> Option<SceneActor>` builds the actor from the stored body profile, the body's posture, sleep, pain, needs, life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the languages. This is the same reading we-world does today in scene.rs cast seating plus `load_actor`. Test `a_scene_actor_is_built_from_a_world_person`. Still open: folding the scene body state back into `we_body::Body` at close. Today that goes only through `Scene.effects`, and a direct fold-back would apply wounds twice unless we-world stops applying the wound effects.
 - `hazards::harm_step` now records the gap `hazards.no_settle` when a host sets the site facts without the settlement figures, instead of silently using a one-resident disc and a 24 h day (test `a_host_set_site_without_settlement_figures_is_a_gap`).
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+- RESOLVED: item 3. The hook is `FightPorts::morale(state, actor, events, rng)` (we-contracts); `ScenePorts::morale` keeps the w2 3.11 person
+  rule (fear_intensity, MoraleEventKind, Traits from we-mind, which we-fight may not depend on) and now draws its save on the stream the fight
+  passes (`ScenePorts.stream` is gone). Creatures fall back to the kernel rule, which now also reads the moment's events.
+  `self_wounded` takes `we_body::bleeding::wound_lethality` with the fighter's own blood volume, and the severity table only for a wound that
+  cannot be judged, and as the floor of a burn or a frostbite (test `a_burn_that_does_not_bleed_frightens`). A newcomer's old wounds are noted with
+  `body::note_wounds` (tests `the_old_wounds_of_a_newcomer_are_not_new`, and `the_wounds_of_an_admitted_person_are_no_new_wounds` in we-world).
+  The rule is tested by `own_wounds_frighten_by_the_body_physics_and_the_table_is_the_fallback`. The morale port and the scene fear step share the rule,
+  `body::worst_new_lethality` (tests `a_closed_bruise_frightens_nobody_and_a_mortal_wound_does`, `the_worst_new_wound_is_judged_by_the_body_physics`).
+- Fight gap events are recorded as scene gaps with their code and subject (test `a_gap_of_the_fight_reaches_the_scene_with_its_code_and_fighter`).
+  we-world passes every scene gap on to the world gap ledger (`Engine::scene_gaps`), so they outlive the scene.
+- RESOLVED: an ally who faints or dies outside the fight, or after the fear phase of a moment, frightens his side in the next moment, once
+  (tests `an_ally_who_falls_outside_the_fight_frightens_his_side_once`, `a_comrade_who_falls_after_the_fear_phase_counts_in_the_next_moment_only`).
+- RESOLVED: a hold out of reach ends by the fight's release rule (test `a_captive_is_free_when_his_holder_leaves`).

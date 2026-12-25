@@ -4,7 +4,7 @@ use crate::codes::{Code, Sound};
 use crate::ctx::Cx;
 use crate::defense::gap_ev;
 use crate::ops::{Ev, Op};
-use crate::options::in_water;
+use crate::options::{in_water, water_here};
 use crate::predicates::*;
 use crate::turns::{budget, Budgets};
 use serde_json::json;
@@ -28,7 +28,7 @@ pub fn drag_dest(cx: &Cx, st: &FightState, body: ActorId) -> Option<ZoneId> {
         .iter()
         .filter(|(_, pl)| {
             if wet {
-                !matches!(pl.kind, FightPlaceKind::Water | FightPlaceKind::Edge) && cx.p.water_at(&st.env, pl.pos).is_none_or(|w| w.depth_m <= 0.0)
+                !matches!(pl.kind, FightPlaceKind::Water | FightPlaceKind::Edge) && water_here(cx, st, pl.pos).is_none()
             } else {
                 pl.kind == FightPlaceKind::Exit
             }
@@ -125,7 +125,7 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
             ops.push(Op::Pos(*c, Xy::new(pc.x + dx, pc.y + dy)));
         }
     }
-    let dry = cx.p.water_at(&st.env, to).is_none_or(|w| w.depth_m <= 0.0);
+    let dry = water_here(cx, st, to).is_none();
     let exit = pl.kind == FightPlaceKind::Exit;
     if arrived && (dry || exit) {
         ops.push(Op::Status(body, FightStatus::Under, false));

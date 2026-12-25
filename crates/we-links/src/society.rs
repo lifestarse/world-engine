@@ -97,6 +97,14 @@ pub struct SocietyScene {
     /// Deeds of the fight in scene order (w2 3.9 law at scene end), recorded by the fight link.
     #[serde(default)]
     pub deeds: Vec<Deed>,
+    /// (Holder, captive) -> how many deeds were recorded when the holder first choked the captive: the
+    /// place of that attack in the order of the deeds. A choke itself is no law code (w2 3.9).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "we_contracts::validate::pairs")]
+    pub choked_since: BTreeMap<(ActorId, ActorId), usize>,
+    /// Captive -> the last choke he suffered, as the killing it is if he dies of it. The choke death of a
+    /// world body has no `died` row, so it is judged from here at scene end (`note_body_deaths`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "we_contracts::validate::pairs")]
+    pub last_choke: BTreeMap<ActorId, Deed>,
     /// Median (reference) monthly income of the scene's settlement for the status rule.
     #[serde(default)]
     pub median_income: Option<f64>,
@@ -187,7 +195,7 @@ pub struct Deed {
     pub offence: String,
     pub actor: ActorId,
     pub victim: ActorId,
-    /// The victim had struck the actor before the actor first struck the victim in this scene.
+    /// The victim had struck or choked the actor before the actor first did so to the victim in this scene.
     pub self_defence: bool,
     /// Observers who had perceived the actor by the time of the deed (alive, not actor or victim).
     pub witnesses: Vec<ActorId>,
@@ -198,17 +206,68 @@ pub fn law_of_code(code: &str) -> Option<&'static str> {
     Some(match code {
         "hit" | "free_strike" => "struck",
         "wound" => "wounded",
-        "died" => "killed",
+        "died" => KILLED,
         _ => return None,
     })
+}
+
+/// The offence of a death (w2 3.9 `LAW_OF_CODE`).
+const KILLED: &str = "killed";
+
+/// Cause of a `died` row that only a choke gives (the body port's asphyxia on land).
+const ASPHYXIA: &str = "asphyxia";
+
+/// The first attack of `by` on `on` in this scene, as its place in the order of the deeds: a deed, or
+/// the first choke, which comes before the deed recorded next.
+fn first_attack(so: &SocietyScene, by: ActorId, on: ActorId) -> Option<(usize, u8)> {
+    let choke = so.choked_since.get(&(by, on)).map(|n| (*n, 0));
+    let deed = so.deeds.iter().position(|d| d.actor == by && d.victim == on).map(|i| (i, 1));
+    choke.into_iter().chain(deed).min()
+}
+
+/// The deed `offence` of `actor` on `victim` as it stands now: its self-defence flag and witnesses.
+fn deed_now(s: &Scene, offence: &str, actor: ActorId, victim: ActorId) -> Deed {
+    // self-defence: the victim attacked (struck or choked) the actor before the actor first
+    // attacked the victim (an aggressor does not gain it by being struck back) \[NEW\] refinement
+    // of "victim already struck the actor"
+    let self_defence = match (first_attack(&s.society, victim, actor), first_attack(&s.society, actor, victim)) {
+        (Some(v), Some(a)) => v < a,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    let mut witnesses: Vec<ActorId> = s
+        .society
+        .seen
+        .iter()
+        .filter(|(o, set)| **o != actor && **o != victim && set.contains(&actor) && s.actor(**o).is_some_and(|x| x.alive))
+        .map(|(o, _)| *o)
+        .collect();
+    witnesses.sort();
+    Deed { moment: s.moment, minute: s.minute, offence: offence.to_string(), actor, victim, self_defence, witnesses }
 }
 
 /// Records the deeds of one fight moment (called by the fight link after each moment).
 /// A hit or free strike: the striker struck the target. A wound event names the wounded as actor
 /// and the striker as target (a striker's own wound, flagged `striker`, is no deed). A death is
-/// a killing by the last one who struck or wounded the dead in this scene; a death nobody caused
-/// (bleeding without a striker, drowning alone) is no deed.
+/// a killing by the last one who struck or wounded the dead in this scene, but a death by asphyxia
+/// is a killing by the one who choked the dead in this moment, whoever struck him before. A death
+/// nobody caused (bleeding without a striker, drowning alone) is no deed. A person who dies in his
+/// world body has no `died` row: `note_body_deaths` judges that death.
 pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent]) {
+    let choker_of = |dead: ActorId| events.iter().find(|e| e.code.as_str() == we_fight::Code::Choked.key() && e.target.as_ref().and_then(|t| t.actor()) == Some(dead)).and_then(|e| e.actor);
+    // a choke lasts the whole moment, so it comes before the blows of its moment, though its row
+    // stands after them
+    for e in events.iter().filter(|e| e.code.as_str() == we_fight::Code::Choked.key()) {
+        if let (Some(h), Some(c)) = (e.actor, e.target.as_ref().and_then(|t| t.actor())) {
+            let n = s.society.deeds.len();
+            s.society.choked_since.entry((h, c)).or_insert(n);
+            // the first holder of the moment answers for it, as for a `died` row (`choker_of`)
+            if h != c && s.society.last_choke.get(&c).is_none_or(|k| k.moment != s.moment) {
+                let k = deed_now(s, KILLED, h, c);
+                s.society.last_choke.insert(c, k);
+            }
+        }
+    }
     for e in events {
         let Some(off) = law_of_code(e.code.as_str()) else { continue };
         let data = e.data.get();
@@ -229,33 +288,55 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
             }
             _ => {
                 let Some(dead) = e.actor else { continue };
-                let Some(killer) = s.society.deeds.iter().rev().find(|d| d.victim == dead && d.actor != dead).map(|d| d.actor) else { continue };
+                let killer = if data.get("cause").and_then(|v| v.as_str()) == Some(ASPHYXIA) {
+                    choker_of(dead)
+                } else {
+                    s.society.deeds.iter().rev().find(|d| d.victim == dead && d.actor != dead).map(|d| d.actor)
+                };
+                let Some(killer) = killer else { continue };
                 (killer, dead)
             }
         };
         if actor == victim {
             continue;
         }
-        // self-defence: the victim struck the actor before the actor first struck the victim (an
-        // aggressor does not gain it by being struck back) \[NEW\] refinement of "victim already
-        // struck the actor"
-        let first_by_victim = s.society.deeds.iter().position(|d| d.actor == victim && d.victim == actor);
-        let first_by_actor = s.society.deeds.iter().position(|d| d.actor == actor && d.victim == victim);
-        let self_defence = match (first_by_victim, first_by_actor) {
-            (Some(v), Some(a)) => v < a,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        let mut witnesses: Vec<ActorId> = s
-            .society
-            .seen
-            .iter()
-            .filter(|(o, set)| **o != actor && **o != victim && set.contains(&actor) && s.actor(**o).is_some_and(|x| x.alive))
-            .map(|(o, _)| *o)
-            .collect();
-        witnesses.sort();
-        s.society.deeds.push(Deed { moment: s.moment, minute: s.minute, offence: off.to_string(), actor, victim, self_defence, witnesses });
+        let d = deed_now(s, off, actor, victim);
+        s.society.deeds.push(d);
     }
+}
+
+/// The killing behind the death of `dead` in his world body, by the body's own cause: the last wound
+/// a fighter gave him for a death of blood loss or of a wound (a blow that left no wound bleeds
+/// nobody), the last choke for asphyxia (on land only a choke shuts a body's breath). The killing is
+/// that act, so it keeps the act's time, witnesses and self-defence. None for any other cause, when no
+/// fighter did it, and when the fight told the death itself.
+fn body_killing(so: &SocietyScene, dead: ActorId, cause: we_body::types::DeathCause) -> Option<Deed> {
+    use we_body::types::DeathCause as D;
+    if so.deeds.iter().any(|d| d.offence == KILLED && d.victim == dead) {
+        return None;
+    }
+    let act = match cause {
+        D::BloodLoss | D::Wound => so.deeds.iter().rev().find(|d| d.offence == "wounded" && d.victim == dead),
+        D::Asphyxia => so.last_choke.get(&dead),
+        D::Drowning | D::Hypothermia | D::Heatstroke | D::Alcohol | D::Poison | D::Sepsis | D::Illness(_) | D::Thirst | D::Starvation | D::Age => None,
+    }?;
+    Some(Deed { offence: KILLED.to_string(), ..act.clone() })
+}
+
+/// Records the killings of the persons who died in their world bodies (scene end). The body owns the
+/// blood and the breath in water (w3 3.15) and keeps its own oxygen debt of a choke, so such a death can
+/// come in the body's step, where the fight has no `died` row for it.
+pub fn note_body_deaths(s: &mut Scene, st: &we_sim::WorldState) {
+    let killed: Vec<Deed> = s
+        .actors
+        .values()
+        .filter(|x| !x.alive)
+        .filter_map(|x| {
+            let body = st.people.get(x.id.person()?)?.body.as_ref()?;
+            body_killing(&s.society, x.id, body.vit.death_cause?)
+        })
+        .collect();
+    s.society.deeds.extend(killed);
 }
 
 /// Law cases of the scene's fight deeds: one case per (actor, victim, offence), the first deed's
@@ -485,15 +566,12 @@ impl Link for SocietyLink {
         }
         Ok(())
     }
-    /// Holding actors do not flee.
+    /// Order bookkeeping and the surrender rows. That a holder does not flee is the rule of the space
+    /// and fight links (`holds_ground`): nothing is unknown there, so it leaves no gap.
     fn resolve(&self, s: &mut Scene, moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
         let mut out = Vec::new();
         crate::social::fade_orders(s, moves);
         for (a, m) in moves {
-            // the space and fight links keep a holder in place; the diag records the refused flight
-            if (m.verb.as_deref() == Some("flee") || m.fight.as_deref() == Some("flee")) && holds_ground(s, *a) {
-                s.diag.push(crate::scene::Diag { link: LinkId::Society, code: "hold.no_flee".into(), subject: a.to_string() });
-            }
             if m.verb.as_deref() == Some("surrender") {
                 out.push(SceneEvent::new(SceneEventKind::Captive { state: "surrendered".into() }, Some(*a), s.moment));
             }
@@ -506,6 +584,7 @@ impl Link for SocietyLink {
         }
         // law (w2 3.9): fight deeds and the cases of the item ports go to the world law directly
         // (with the scene's witnesses), then become cases at once (we-sim take_new is idempotent)
+        note_body_deaths(s, w.state);
         let mut cases = deed_cases(s);
         cases.extend(std::mem::take(&mut s.society.cases));
         let mut recorded = false;
@@ -535,5 +614,204 @@ impl Link for SocietyLink {
             ActionDecl { id: ActionId::CaptiveRelease, offer: Some(offer_mine), apply: apply_release, hidden: false },
         ]);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::*;
+    use crate::scene::MoveRec;
+    use we_contracts::actions::{CodeKey, TargetRef};
+    use we_contracts::fight::{FightEvent, Grab, SheetCondition};
+    use we_contracts::keys::ConditionKey;
+    use we_contracts::scales::GrabWhat;
+    use we_contracts::simple::SimpleValue;
+
+    fn row(code: &str, actor: ActorId, target: Option<ActorId>, data: serde_json::Value) -> FightEvent {
+        FightEvent { code: CodeKey::new(code).unwrap(), actor: Some(actor), target: target.map(TargetRef::Actor), forced: false, part: None, sound: None, moment: 0, data: SimpleValue::new(data).unwrap() }
+    }
+    fn hit(by: ActorId, on: ActorId) -> FightEvent {
+        row("hit", by, Some(on), serde_json::json!({}))
+    }
+    fn choked(by: ActorId, on: ActorId) -> FightEvent {
+        row(we_fight::Code::Choked.key(), by, Some(on), serde_json::json!({"why": "down"}))
+    }
+    fn died(who: ActorId, cause: &str) -> FightEvent {
+        row("died", who, None, serde_json::json!({ "cause": cause }))
+    }
+
+    /// Holder, captive and a third person in one scene.
+    fn three() -> (Scene, ActorId, ActorId, ActorId) {
+        let mut s = scene("choke-law");
+        let h = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let c = add_side(&mut s, 2, 5.5, 5.0, 2);
+        let x = add_side(&mut s, 3, 15.0, 15.0, 1);
+        (s, h, c, x)
+    }
+
+    fn deeds(s: &Scene) -> Vec<(&str, ActorId, ActorId, bool)> {
+        s.society.deeds.iter().map(|d| (d.offence.as_str(), d.actor, d.victim, d.self_defence)).collect()
+    }
+
+    #[test]
+    fn a_choke_held_to_the_death_is_a_killing_by_the_holder() {
+        // through the resolver: the captive lies choked out in the grip, a second short of the choke
+        // death; once nobody has struck him, once a third person has
+        for struck_before in [false, true] {
+            let (mut s, h, c, x) = three();
+            assert!(crate::fight::open_fight(&mut s));
+            if struck_before {
+                note_fight_deeds(&mut s, &[hit(x, c)]);
+            }
+            let sheet = &mut s.actors.get_mut(&c).unwrap().sheet;
+            for k in [we_fight::ops::cond::GRABBED, we_fight::ops::cond::PRONE, we_fight::ops::cond::FAINTED] {
+                sheet.conditions.insert(ConditionKey::new(k).unwrap(), SheetCondition { level: 1, until_s: None });
+            }
+            sheet.body.breath_held_s = Some(we_fight::kernel::CHOKE_DEATH_S - 1.0);
+            sheet.body.choke_out_s = Some(0.0);
+            let f = s.fight.as_mut().unwrap();
+            f.status.entry(c).or_default().extend([FightStatus::Fainted, FightStatus::Grabbed]);
+            f.grabbed.insert(h, Grab { target: c, what: GrabWhat::Body, item: None });
+            let keep: Moves = [(h, MoveRec { fight: Some("keep".into()), target: Target::Actor(c), ..MoveRec::default() })].into();
+            let ev = crate::fight::run_moment(&mut s, &keep);
+            let by_choke = |e: &SceneEvent| e.actor == Some(c) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(k), .. } if code == "died" && k == ASPHYXIA);
+            assert!(ev.iter().any(by_choke), "{ev:?}");
+            let killed: Vec<_> = deed_cases(&s).into_iter().filter(|k| k.offence == "killed").map(|k| (k.actor, k.victim, k.self_defence)).collect();
+            assert_eq!(killed, vec![(h, Some(c), false)], "struck before: {struck_before}");
+        }
+    }
+
+    #[test]
+    fn a_death_of_another_cause_stays_with_the_last_striker() {
+        let (mut s, h, c, x) = three();
+        note_fight_deeds(&mut s, &[hit(x, c), choked(h, c), died(c, "blood_loss")]);
+        assert_eq!(deeds(&s), vec![("struck", x, c, false), ("killed", x, c, false)]);
+    }
+
+    #[test]
+    fn a_choker_gains_no_self_defence_from_the_blows_of_his_captive() {
+        // the captive strikes back in the very moment the choke begins: his row stands first
+        let (mut s, h, c, _) = three();
+        note_fight_deeds(&mut s, &[hit(c, h), choked(h, c)]);
+        note_fight_deeds(&mut s, &[choked(h, c), died(c, ASPHYXIA)]);
+        assert_eq!(deeds(&s), vec![("struck", c, h, true), ("killed", h, c, false)]);
+        // who was struck first and then chokes the striker defends himself
+        let (mut s, h, c, _) = three();
+        note_fight_deeds(&mut s, &[hit(c, h)]);
+        note_fight_deeds(&mut s, &[choked(h, c), died(c, ASPHYXIA)]);
+        assert_eq!(deeds(&s), vec![("struck", c, h, false), ("killed", h, c, true)]);
+    }
+
+    #[test]
+    fn the_order_of_the_first_choke_survives_a_save() {
+        let (mut s, h, c, _) = three();
+        let empty = serde_json::to_string(&s.society).unwrap();
+        assert!(!empty.contains("choked_since") && !empty.contains("last_choke"), "no choke, no field");
+        note_fight_deeds(&mut s, &[choked(h, c)]);
+        let back: SocietyScene = serde_json::from_str(&serde_json::to_string(&s.society).unwrap()).unwrap();
+        assert_eq!(back, s.society);
+        assert_eq!(back.choked_since, BTreeMap::from([((h, c), 0)]));
+        assert_eq!(back.last_choke[&c].actor, h);
+    }
+
+    fn wound(on: ActorId, by: ActorId) -> FightEvent {
+        row("wound", on, Some(by), serde_json::json!({"severity": 4}))
+    }
+
+    /// Two fighters and a bystander who are persons of a world, with their world bodies.
+    fn embodied() -> (Scene, we_sim::WorldState, crate::registry::LinkWorldData, [ActorId; 3]) {
+        let (mut st, data) = world();
+        let site = we_core::id::SiteId { cell: we_core::id::CellId(1), nth: 0 };
+        st.add_site(we_sim::SiteState::new(site, 50.0, 10.0, st.now));
+        let mut s = scene("body-death-law");
+        s.site = Some(site);
+        let ids = [("law.a", 5.0), ("law.b", 5.5), ("law.c", 15.0)].map(|(key, x)| {
+            let p = st.add_person(&we_sim::WorldOracles::bare(), we_sim::PersonInit::new(key, site)).unwrap().0;
+            let a = ActorId::Person(p);
+            s.actors.insert(a, crate::scene::SceneActor::person(a, we_core::geo::Xy::new(x, 5.0)));
+            a
+        });
+        (s, st, data, ids)
+    }
+
+    /// The body tick of the world: the person dies in his own body, and the scene copy follows.
+    fn dies_in_the_body(s: &mut Scene, st: &mut we_sim::WorldState, who: ActorId, cause: we_body::types::DeathCause) {
+        let b = st.people.get_mut(who.person().unwrap()).unwrap().body.as_mut().expect("a body");
+        assert!(b.die_from_fight(cause, &mut Vec::new()));
+        s.actor_mut(who).unwrap().alive = false;
+    }
+
+    #[test]
+    fn who_bleeds_to_death_in_his_world_body_was_killed_by_the_one_who_wounded_him() {
+        let (mut s, mut st, mut data, [a, b, c]) = embodied();
+        let reg = begin(&mut s, &mut st, &mut data);
+        s.society.seen.entry(c).or_default().insert(a);
+        note_fight_deeds(&mut s, &[hit(a, b), wound(b, a)]);
+        let cut_at = s.minute;
+        // a blow without a wound does not make its striker the killer
+        note_fight_deeds(&mut s, &[hit(c, b)]);
+        // he dies a minute later: the killing keeps the time and the witnesses of the wound
+        for _ in 0..10 {
+            s.advance_clock();
+        }
+        assert!(s.minute > cut_at);
+        dies_in_the_body(&mut s, &mut st, b, we_body::types::DeathCause::BloodLoss);
+        let mut w = LinkWorld::new(&mut st, &mut data);
+        reg.scene_end(&mut s, &mut w, None).unwrap();
+        let killed: Vec<&LawCase> = data.law_queue.iter().filter(|k| k.offence == KILLED).collect();
+        assert_eq!(killed, vec![&LawCase { minute: cut_at, offence: KILLED.into(), actor: a, victim: Some(b), witnesses: vec![c], self_defence: false }]);
+        let raw: Vec<_> = st.society.raw.iter().filter(|r| r.kind == OffenceKind::Killed).map(|r| (r.actor, r.victim, r.victim_alive)).collect();
+        assert_eq!(raw, vec![(a.person().unwrap(), b.person(), false)]);
+    }
+
+    #[test]
+    fn a_choke_death_in_the_world_body_is_a_killing_by_the_last_holder() {
+        let (mut s, mut st, _, [a, b, c]) = embodied();
+        note_fight_deeds(&mut s, &[choked(c, b)]);
+        s.advance_clock();
+        // b had struck a before a took him by the neck
+        note_fight_deeds(&mut s, &[hit(b, a)]);
+        note_fight_deeds(&mut s, &[choked(a, b)]);
+        assert_eq!(deeds(&s), vec![("struck", b, a, false)], "a choke alone is no deed");
+        // who sees the holder only afterwards is no witness of the choke
+        s.society.seen.entry(c).or_default().insert(a);
+        dies_in_the_body(&mut s, &mut st, b, we_body::types::DeathCause::Asphyxia);
+        note_body_deaths(&mut s, &st);
+        assert_eq!(deeds(&s), vec![("struck", b, a, false), (KILLED, a, b, true)]);
+        assert!(s.society.deeds[1].witnesses.is_empty());
+    }
+
+    #[test]
+    fn a_body_death_is_one_killing_and_only_by_what_the_fight_did() {
+        use we_body::types::DeathCause as D;
+        // the fight told the death itself (a shock death): no second killing
+        let (mut s, mut st, _, [a, b, _]) = embodied();
+        note_fight_deeds(&mut s, &[hit(a, b), wound(b, a), died(b, "shock")]);
+        dies_in_the_body(&mut s, &mut st, b, D::Wound);
+        note_body_deaths(&mut s, &st);
+        assert_eq!(deeds(&s).iter().filter(|d| d.0 == KILLED).count(), 1);
+        // a cause the fight did not bring, and a death nobody had a hand in, are no killings
+        for (rows, cause) in [(true, D::Drowning), (true, D::Asphyxia), (false, D::BloodLoss)] {
+            let (mut s, mut st, _, [a, b, _]) = embodied();
+            if rows {
+                note_fight_deeds(&mut s, &[hit(a, b), wound(b, a)]);
+            }
+            dies_in_the_body(&mut s, &mut st, b, cause);
+            note_body_deaths(&mut s, &st);
+            assert!(deeds(&s).iter().all(|d| d.0 != KILLED), "{cause:?}: {:?}", s.society.deeds);
+        }
+    }
+
+    #[test]
+    fn a_flight_refused_by_a_hold_order_is_no_gap() {
+        let (mut s, h, ..) = three();
+        s.society.holding.insert(h, true);
+        for m in [MoveRec { verb: Some("flee".into()), ..MoveRec::default() }, MoveRec { fight: Some("flee".into()), ..MoveRec::default() }] {
+            let moves: Moves = [(h, m)].into();
+            SocietyLink.resolve(&mut s, &moves).unwrap();
+            assert!(holds_ground(&s, h));
+            assert!(s.diag.is_empty(), "{:?}", s.diag);
+        }
     }
 }

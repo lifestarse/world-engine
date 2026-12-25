@@ -634,7 +634,7 @@ fn scene_aid_follows_the_body_rule() {
     use we_contracts::fight::ActorSheet;
     use we_contracts::scales::{AidKind, Treatment, WoundKind};
     use we_core::scale::BodyPart;
-    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() };
+    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() };
     let wound = |id: u64, part: BodyPart, bleed: f64| {
         let mut w = Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, 2, start());
         w.bleed_ml_min = bleed;

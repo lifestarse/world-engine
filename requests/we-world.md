@@ -183,3 +183,19 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   release were checked by hand (both pass against the same json); there is no CI config in the repo to enforce
   it, and no aarch64 machine was available.
 
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
+
+- RESOLVED: the gaps the links note in a scene (`Scene.diag`, fight gaps such as `fight.morale.save` included) go to the world gap
+  ledger, and to the log as `core.gap` the first time: after the scene start, at the end of every moment and at the close
+  (`Engine::scene_gaps`; tests `a_refused_fear_save_reaches_the_world_and_outlives_the_scene` and
+  `a_gap_noted_after_the_last_moment_is_told_at_the_close`; a refused start: `a_refused_start_still_tells_its_gaps`). Fingerprints of worlds with scenes move.
+- RESOLVED: a save point of another snapshot format is refused as a version mismatch before the record is rewound
+  (`RollbackError::VersionMismatch`; test `a_save_point_of_another_snapshot_format_is_not_restored`).
+- RESOLVED: a body whose cursor is behind the scene is brought up to it before the scene touches it (`Engine::step_bodies_to` at the open, at
+  an admission and before a due moment), in the dwelling's air as in the daily tick, or in the water only for a body already in it; the
+  wounds and faints of a moment run for that moment only. Tests `what_a_moment_does_to_a_body_hours_behind_runs_for_that_moment_only`,
+  `the_time_before_a_water_scene_is_not_spent_in_its_water`, `the_cast_of_a_scene_that_starts_later_is_brought_up_to_its_first_moment`,
+  `a_body_that_dies_before_the_scene_is_a_recorded_death`. Fingerprints of worlds with scenes opened after the day boundary move.
+- RESOLVED: a refused admission is replayed too. `Engine::admit` logs the input `AdmitRequested` before the attempt, because the person lives up to
+  now first and may die on the way; `ActorAdmitted` is an outcome row only, and replay checks it against the replayed outcome. Tests
+  `a_refused_admission_that_ended_in_a_death_replays_from_the_log`, `an_admission_by_the_visitor_upkeep_is_not_replayed_as_an_input`.

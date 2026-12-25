@@ -1,13 +1,15 @@
 //! Fear checks of the scene (w2 3.3, 3.6, 3.10, 3.11): one composure save (p6 3.15, we-checks) per
 //! threat, keyed by the scene stream, and the threat intensities of each kind.
 
+use crate::fight::{composure_save, senseless, SaveRefused};
+use crate::ids::LinkId;
 use crate::scene::{Scene, SceneEvent, SceneEventKind};
 use std::sync::OnceLock;
-use we_checks::dice::{DiceScope, DiceSource, RollKey};
-use we_checks::saves::SaveEffect;
+use we_checks::dice::RollKey;
 use we_checks::Judge;
 use we_contracts::fight::ActorSheet;
 use we_contracts::scales::FearState;
+use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 use we_core::rng::KeyPart;
 
@@ -57,26 +59,26 @@ pub fn intensity(t: &Threat, height_m: f64) -> f64 {
     }
 }
 
-/// One fear save of a sheet at intensity 0..100 under a scene key. Errors (an invalid sheet) give Steady.
-pub fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> FearState {
-    let Ok(actor) = we_fight::kernel::actor_of(sheet) else { return FearState::Steady };
-    let src = DiceSource::from_root(s.rng, DiceScope::Scene);
-    let k = RollKey::new(("fear", key));
-    match judge().save_fear(&actor, x.clamp(0.0, 100.0), &src, &k) {
-        Ok(r) => match r.effect {
-            SaveEffect::Panic => FearState::Panic,
-            SaveEffect::Shaken => FearState::Shaken,
-            _ => FearState::Steady,
-        },
-        Err(_) => FearState::Steady,
+/// One fear save of a sheet at intensity 0..100 under a scene key. A refused sheet
+/// ('body.fear.sheet') or a refused save ('body.fear.save') is a gap: it says nothing about the
+/// actor's nerve, so it is unknown, not Steady.
+pub fn save(s: &Scene, sheet: &ActorSheet, x: f64, key: impl KeyPart) -> Known<FearState> {
+    let gap = |code| Known::Gap(Gap::new(code).about(sheet.actor));
+    match composure_save(sheet, x.clamp(0.0, 100.0), s.rng, &RollKey::new(("fear", key))) {
+        Ok(r) => Known::Value(r),
+        Err(SaveRefused::Sheet) => gap("body.fear.sheet"),
+        Err(SaveRefused::Save) => gap("body.fear.save"),
     }
 }
 
 /// Fear check of an actor against a threat; raises the actor's fear state (never lowers it in a
-/// scene) and returns the event when the result is Shaken or Panic.
+/// scene) and returns the event when the result is Shaken or Panic. Who is out cold or dead, by the
+/// actor, the sheet or the fight (`fight::senseless`), fears nothing. An unknown save leaves the fear
+/// state as it was and is recorded as a gap of the body link (the owner of fear checks, w2 3.10),
+/// whichever link asked.
 pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyPart) -> Option<SceneEvent> {
     let a = s.actors.get(&who)?;
-    if !a.alive || a.unconscious {
+    if !a.alive || a.unconscious || senseless(s, who) {
         return None;
     }
     let x = (intensity(t, a.height_m()) + shift).clamp(0.0, 100.0);
@@ -84,7 +86,13 @@ pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyP
         return None;
     }
     let sheet = a.sheet.clone();
-    let r = save(s, &sheet, x, key);
+    let r = match save(s, &sheet, x, key) {
+        Known::Value(r) => r,
+        Known::Gap(g) => {
+            s.gap(LinkId::Body, g.code.as_str(), who);
+            return None;
+        }
+    };
     let a = s.actors.get_mut(&who)?;
     if r > a.fear {
         a.fear = r;
@@ -100,6 +108,67 @@ pub fn check(s: &mut Scene, who: ActorId, t: &Threat, shift: f64, key: impl KeyP
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add, add_side, scene};
+    use crate::scene::{BeastInfo, SceneActor};
+    use we_contracts::fight::SheetCondition;
+    use we_contracts::keys::{ConditionKey, SideId};
+    use we_contracts::scales::FightStatus;
+    use we_core::geo::Xy;
+    use we_core::id::CreatureId;
+
+    #[test]
+    fn a_refused_sheet_is_a_gap_not_a_calm_actor() {
+        let mut s = scene("fear_sheet");
+        let (bad, good) = (add(&mut s, 1, 5.0, 5.0), add(&mut s, 2, 7.0, 5.0));
+        let a = s.actors.get_mut(&bad).unwrap();
+        a.sheet.mass_kg = f64::NAN;
+        a.fear = FearState::Shaken;
+        let t = Threat::Strike { lethality: 1.0 };
+        assert_eq!(check(&mut s, bad, &t, 0.0, "k"), None);
+        assert!(s.has_gap_for("body.fear.sheet", bad), "{:?}", s.diag);
+        assert_eq!(s.actors[&bad].fear, FearState::Shaken, "an unknown save leaves the fear as it was");
+        // a valid sheet is judged: the same threat frightens in some of the rolls, with no gap
+        let n = (0..100u64).filter(|i| check(&mut s, good, &t, 0.0, ("k", *i)).is_some()).count();
+        assert!(n > 0);
+        assert!(!s.has_gap_for("body.fear.sheet", good) && !s.has_gap("body.fear.save"), "{:?}", s.diag);
+    }
+
+    #[test]
+    fn a_refused_save_is_a_gap_not_a_calm_actor() {
+        let mut s = scene("fear_save");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        // a shift that is no number: the save refuses the intensity
+        assert_eq!(check(&mut s, a, &Threat::Raw(60.0), f64::NAN, "k"), None);
+        assert!(s.has_gap_for("body.fear.save", a), "{:?}", s.diag);
+        assert_eq!(s.actors[&a].fear, FearState::Steady);
+    }
+
+    #[test]
+    fn a_beast_out_cold_fears_nothing() {
+        // the scene's `unconscious` follows a world body: a beast's faint shows only in the fight and on its sheet
+        let afraid = |faint: fn(&mut Scene, ActorId)| {
+            let mut s = scene("fear_senseless");
+            add_side(&mut s, 1, 8.0, 5.0, 1);
+            let wolf = ActorId::Creature(CreatureId(7));
+            let mut x = SceneActor::person(wolf, Xy::new(5.0, 5.0));
+            x.side = Some(SideId(2));
+            x.beast = Some(BeastInfo::default());
+            s.actors.insert(wolf, x);
+            assert!(crate::fight::open_fight(&mut s));
+            faint(&mut s, wolf);
+            (0..100u64).filter(|i| check(&mut s, wolf, &Threat::Raw(100.0), 0.0, ("k", *i)).is_some()).count()
+        };
+        assert!(afraid(|_, _| {}) > 0, "awake");
+        let by_status = afraid(|s, a| {
+            s.fight.as_mut().unwrap().status.entry(a).or_default().insert(FightStatus::Fainted);
+        });
+        assert_eq!(by_status, 0);
+        let by_sheet = afraid(|s, a| {
+            let k = ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
+            s.actors.get_mut(&a).unwrap().sheet.conditions.insert(k, SheetCondition { level: 1, until_s: None });
+        });
+        assert_eq!(by_sheet, 0);
+    }
 
     #[test]
     fn intensities() {

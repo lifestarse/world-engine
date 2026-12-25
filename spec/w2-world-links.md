@@ -656,7 +656,7 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** for each observer and each perceived present source: best sight step, hearing level → `guess(side_obs, spec,
   sight, heard, specs, relations)` → Own|Enemy|Unknown. Percepts unchanged.
 * **Order** (offer iff someone present is under actor's command by group or job `command_power > 0`): needs speech; addressee by
-  name or all; `heard = hears(actor, present, volume)` (none → gap, fail); understood = heard ∧ language full (or unknown);
+  name or all; `heard = hears(actor, present, volume)` (none → fail; an order nobody hears is no missing data, so no gap); understood = heard ∧ language full (or unknown);
   `command.reaches` → recorded with relation word per recipient. Orders fade by `until` and for a recipient after their next move.
 * **Address own (hearten/hold/charge/incite) / intimidate one enemy** (offer only in fight; intimidate one row per enemy):
   hearers = same side (or the single target), with `trust` from ties, heard = level words, understood; `weight =
@@ -667,7 +667,13 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
   release (tie "spared"). Persisted to world.
 * **scene_end:** captives to world; fight events from log: engagement tally (`OUT_OF_CODE: died/drowned→dead, wound→wounded,
   fled→fled`, captured = held) per side group; law: `LAW_OF_CODE: hit→struck, wound→wounded, died→killed`;
-  `self_defence = victim already struck the actor`; witnesses = observers who saw the actor; `law.consequences`.
+  `self_defence = the victim struck, wounded or choked the actor before the actor first did so to the victim` (an aggressor does not
+  gain it by being struck back); a choke is no law code of its own, but the first one counts as an attack, before the blows of its
+  moment. Killer: a death by asphyxia is a killing by the holder who choked the dead in that moment, any other death by the last one
+  who struck or wounded him; nobody → no case. A person who dies in his world body has no `died` row: at scene end his killing is the
+  last choke (asphyxia) or the last wound (blood loss, wound), with that act's time, witnesses and self-defence; any other cause →
+  no case (deviation from the Python rule "victim already struck the actor", DECISIONS 26). Witnesses = observers who saw the
+  actor; `law.consequences`.
 
 ### 3.10 Body glue (link_body)
 
@@ -676,7 +682,9 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **perceive:** asleep body with any percept flagged "woke" → wake (cause noise). **wake_fn** for perception: per call
   `wake(st, level_db, roll(key "wake:{actor}:{seconds}:{counter}"), noise_db)` (sleep phase, ambient masking).
 * **resolve:** (a) idle fight packet → forced events; (b) take & clear `fight_facts`; (c) new wound ids since last moment →
-  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality) → `fear_check(threat, key
+  threat = max over new wounds of `threat_level(strike, {wound})` (100 × wound lethality, by the rule of
+  `self_wounded` in 3.11: physics first, the table as fallback and as the floor of a burn or a frostbite, lethality 0 = no check; the wounds an
+  actor brings in, at scene start or on a later admission, are not new) → `fear_check(threat, key
   "fear:{actor}:{moment}")` → Fear events; (d) raw-fact threats: strike codes `{hit, free_strike, miss, parried, dodged}` on a
   target not wounded this moment (miss/parry/dodge only if aware) → `weapon_aimed{p_hit, wounds_expected = expected_strike_wounds(
   weapon_phys, impact_speed, target_mass, body, armor)}`; water codes `{swept, into_water}` → `water{depth, flow}`; worst per
@@ -694,12 +702,17 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **scene ports** (scene_start, removed at scene_end): aid, drag_plan, hold grip, duration_s, swim speed, move speed (locomotion
   env: surface → TERRAIN key, slope = tan(slope_deg), indoors, lux; worn armour mass Σ ARMOR_MASS_KG), head_under, env_advance, morale.
 * **morale port:** requires info traits/stress/cohesion and dice. Events: `own_fell_near{count, of}` (allies with codes fell/died/
-  fainted/collapsed/drowned), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
+  fainted/collapsed/drowned, those who fell after the fear phase of the moment before, and those who fainted or died
+  outside the fight since its last moment, in the world body or by a hazard, or passed out from blood loss alone, between two
+  moments or inside the last one; each fall once, DECISIONS 26), `dark` if `skill_modifier(lux) < 0`, `water` if standing in water, `self_wounded{lethality}` (max of
   own wounds this moment: physics `wound_lethality`, else table `fight.self_wound_lethality = (0.0, 0.05, 0.15, 0.35, 0.6, 0.9)` by
-  severity 0..5), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
+  severity 0..5; for a burn or a frostbite, which never bleeds, the higher of the two; a wound of lethality 0, such as a closed bruise that does not bleed, raises no event, so on its own it
+  causes no fear check, DECISIONS 26), plus space morale extras (first of each kind). No events → no fear check. `x = fear_intensity(...) + fear_shift`,
   clamp [0,100]; `save_fear(sheet, save_input(x), dice, dkey(fight, fear, moment, actor))`; effect ≠ none → returned.
-* **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground.
-* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach.
+* **before_inputs:** fight env `setdefault` lux, surface, slope_deg from place ground. A fighter who left the scene is Fled; his
+  body takes no part in the fight's moments (DECISIONS 26).
+* **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach, by the fight's
+  release rule: the last body hold also ends the captive's Grabbed status and condition, and the world hears it.
 * **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, eats, hungry = alive ∧
   full_min ≤ minute, mass_kg, weapons}` and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
   (`from_scene`, clamped).
