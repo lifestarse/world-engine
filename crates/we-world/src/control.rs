@@ -637,6 +637,10 @@ impl<S: EventStore> Engine<S> {
             .and_then(|id| self.scenes.get(&id))
             .map(|run| run.time_of(run.scene.moment + 1));
         s.defer_until = Some(in_scene.unwrap_or(now.saturating_add(Span::hours(1))));
+        if in_scene.is_none() {
+            // As in `apply_intent`: what he was told belongs to the decision he has now given away.
+            s.inbox = Inbox::default();
+        }
         let _ = self.st.set_control(person, ControlKind::Npc);
         self.emit(WorldEvent::Deferred {
             controller: c,
@@ -656,6 +660,7 @@ impl<S: EventStore> Engine<S> {
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {
         self.note_unknown_light(c);
+        let asked = self.sessions.get(&c).is_some_and(|s| self.needs_decision(s));
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };
@@ -681,6 +686,11 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         } else {
+            // As in `apply_intent`: the next decision shows what comes from here on. A wait added while
+            // he is still busy answers nothing: the result he was not asked after yet stays.
+            if let Some(s) = self.sessions.get_mut(&c).filter(|_| asked) {
+                s.inbox = Inbox::default();
+            }
             self.busy(person, minutes);
         }
     }
@@ -693,6 +703,10 @@ impl<S: EventStore> Engine<S> {
             .get_mut(&c)
             .ok_or(ControlError::NotAttached(c))?;
         let person = s.person;
+        if on && !s.autopilot {
+            // As in `defer_inner`: the old result does not come back after the hours of habit.
+            s.inbox = Inbox::default();
+        }
         s.autopilot = on;
         s.defer_until = None;
         let _ = self.st.set_control(
@@ -1686,6 +1700,65 @@ mod tests {
             })
             .collect();
         assert_eq!(said, vec![from]);
+    }
+
+    /// The result of an act is shown at the next decision and not again after a wait, a deferral or a
+    /// time on the autopilot. Live and on replay.
+    #[test]
+    fn a_result_is_not_shown_again_after_a_wait_or_habit() {
+        type Hand = fn(&mut Engine<MemStore>, ControllerId);
+        let hands: [(&str, Hand); 3] = [
+            ("wait", |e, c| e.wait(c, Span::minutes(10)).expect("wait")),
+            ("defer", |e, c| e.defer(c).expect("defer")),
+            ("autopilot", |e, c| {
+                e.set_autopilot(c, true).expect("on");
+                e.run_until_decision(Span::hours(1)).expect("run");
+                e.set_autopilot(c, false).expect("off");
+            }),
+        ];
+        for (how, hand) in hands {
+            let (mut e, head) = world();
+            let c = e.attach(head, ControlMode::External).expect("attach");
+            let obs = e.observe(c).expect("observation");
+            let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+            e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
+            e.run_until_decision(Span::std_days(1)).expect("run");
+            assert_eq!(e.waiting(), vec![c], "{how}");
+            assert_eq!(e.observe(c).expect("observation").results.len(), 1, "{how}: told once");
+
+            hand(&mut e, c);
+            e.run_until_decision(Span::std_days(2)).expect("run");
+            assert_eq!(e.waiting(), vec![c], "{how}");
+            let results = e.observe(c).expect("observation").results;
+            assert!(results.is_empty(), "{how}: {results:?}");
+
+            e.run_until_decision(Span::ZERO).expect("run");
+            let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+            let again = Engine::open(e.into_store(), None).expect("the save opens");
+            assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
+        }
+    }
+
+    /// A moment that brings the person nothing new does not repeat what the moment before it brought.
+    #[test]
+    fn a_quiet_moment_does_not_repeat_the_last_result() {
+        let (mut e, head) = world();
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        open_alone(&mut e, head);
+        e.run_until_decision(Span::ZERO).expect("run");
+        let obs = e.observe(c).expect("observation");
+        let palm = obs.menu.iter().find(|m| m.verb.as_str() == "show_palm").expect("a link action");
+        e.submit(c, Intent::pick(palm.id)).expect("submit");
+        e.run_until_decision(Span::minutes(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        assert_eq!(e.observe(c).expect("observation").results.len(), 1, "told once");
+
+        e.submit(c, Intent::wait()).expect("submit");
+        e.run_until_decision(Span::minutes(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        assert_eq!(e.scenes.len(), 1, "still in the scene");
+        let results = e.observe(c).expect("observation").results;
+        assert!(results.is_empty(), "{results:?}");
     }
 
     /// Two scripted controllers due at one instant: the first leaves his scene to the place where
