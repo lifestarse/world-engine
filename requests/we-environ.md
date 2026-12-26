@@ -11,7 +11,7 @@ Until then we-environ exposes `water::temp_gap_hours(&Hydro, Option<&WaterTempSt
 s09 3.19 says 90 materials with 26 wood_* species rows. The reference data file
 (books/ryu-an/engine/sim/space/data/materials.json) has 87 rows and 25 wood_* rows, and the embedded
 crates/we-environ/data/materials.json has the same rows with the same cells, plus the property keys added for the
-contact laws (DECISIONS 70). No rows were dropped. Please either
+contact laws (DECISIONS 70), so it is no longer that file byte for byte. No rows were dropped. Please either
 correct the spec count to 87/25 or record that in DECISIONS.md. The crate now asserts exactly 87/25, in build.rs
 (validation at build time) and in the tests (`materials::MATERIAL_ROWS`, `WOOD_SPECIES_ROWS`).
 
@@ -42,3 +42,20 @@ If no other crate uses it, it can be dropped from [workspace.dependencies].
 - RESOLVED: `WaterAt.flow_to` is optional: without a direction from the hydrology `water_at` leaves it None and no longer invents north.
 - OPEN: `Hydro::from_sample` has no flow direction, because the we-planet `Sample` gives no downstream bearing of the river. A real direction
   needs that field.
+
+## Numbers missing for the contact laws (2026-12-26, chunk r3-contact, DECISIONS 70)
+
+The contact law (`we_environ::contact`) names each of these in `not_known` when it needs one, except where a line says
+otherwise. No cell of the table has a stand-in value; where the law uses something else instead, the line says so. A number
+needs a source that was opened, not a figure from memory.
+
+- OPEN: `flake_force` of limestone, sandstone and granite. Until then a blow at the rim of such a stone answers "not known".
+- OPEN: every number of `grass` and `hide` (`rho_solid`, `e_pa`, `tens_split`, `hard_pa`, `cut_j_m2`).
+- OPEN: `cut_j_m2` of every wood but `wood_pine_red` and `wood_pine_scots`; both hold values measured on Scots pine.
+- OPEN: wear of an edge per metre of cut (`edge.wear`), and the angle of the rim after a flake or a split (`<limit>.rim_deg`).
+- OPEN, not named in an answer: a measured edge radius of a fresh flint flake. The tip is taken as half a grain [unverified].
+- OPEN, not named in an answer: the wedging of a blade across the grain. The compression strength across the grain stands in
+  for the pressure on the faces [unverified], so depths of a cut are upper bounds.
+- OPEN, not named in an answer: the splitting (Brazilian) strength of flint. `tens_split` of flint holds bending values.
+- OPEN, not named in an answer: which force measurement of flakes is right. The two in the literature differ by 1.5 to 3 times; the
+  law uses the load cell of Dibble and Rezek (points of Li et al. 2022, Fig. 5).

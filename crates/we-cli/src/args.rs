@@ -36,6 +36,8 @@ pub enum Cmd {
     Rollback(RollbackArgs),
     /// Undecided configuration keys and the default configuration.
     Config(ConfigArgs),
+    /// \[NEW\] The ordinary physical laws, tried without a world.
+    Laws(LawsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -229,6 +231,42 @@ pub struct ConfigArgs {
     pub config: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+pub struct LawsArgs {
+    #[command(subcommand)]
+    pub what: LawsWhat,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LawsWhat {
+    /// What happens when two described things meet, by the ordinary laws.
+    ///
+    /// The answer names the limit that gave first (null: none did, or a number is missing), what is
+    /// left of both things and the pieces. A number that the laws lack is named in `not_known`.
+    #[command(after_long_help = TRY_HELP)]
+    Try {
+        /// JSON file: the things `a` and `b` and how they are brought together (`drive`).
+        file: PathBuf,
+    },
+}
+
+/// The long help of `we laws try`; its example is a file that the command accepts.
+const TRY_HELP: &str = r#"Example: a flint hammerstone strikes a flint core 6 mm behind its rim.
+
+{
+  "a": {"kg": 0.6, "matter": {"mat": "flint",
+    "form": {"l_m": 0.076, "w_m": 0.076, "t_m": 0.076, "round": true}}},
+  "b": {"kg": 1.0, "matter": {"mat": "flint", "rim_deg": 75,
+    "form": {"l_m": 0.09, "w_m": 0.07, "t_m": 0.062}}},
+  "drive": {"how": "blow", "speed_m_s": 3.0, "body_kg": 75, "rim_m": 0.006}
+}
+
+Sizes are in metres, longest first; "mat" is a row of the material table.
+A thing may have "water_kg_per_kg", and its matter an "edge" with "tip_m",
+"angle_deg" and "len_m".
+Other drives: "press" with "force_n"; "bend" (of b) with "force_n", "span_m"
+and "one_end". "with_edge": true in a blow or a press: the edge of a goes first."#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +313,19 @@ mod tests {
             }
         }
         assert!(Cli::try_parse_from(["we", "observe", "d"]).is_err());
+    }
+
+    #[test]
+    fn laws_try_takes_one_file() {
+        match Cli::try_parse_from(["we", "laws", "try", "two.json"]).unwrap().cmd {
+            Cmd::Laws(LawsArgs { what: LawsWhat::Try { file } }) => {
+                assert_eq!(file, PathBuf::from("two.json"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "try"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "try", "a", "b"]).is_err());
     }
 
     #[test]

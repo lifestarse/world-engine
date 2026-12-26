@@ -9,6 +9,7 @@
 //! * [`dispatch`]: the act-family registry and dispatcher.
 //! * [`policy`]: `NpcPolicy`, a utility chooser that is a `Controller`.
 //! * [`persist`]: load, replay, rollback. [`god`]: the read-only god view.
+//! * [`laws`]: the contact law on two described things, without a world.
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -24,6 +25,7 @@ pub mod events;
 pub mod faint;
 pub mod genesis;
 pub mod god;
+pub mod laws;
 pub mod moment;
 pub mod observe;
 pub mod persist;

@@ -2,7 +2,8 @@
 //! `we serve` (10.4).
 //!
 //! * [`args`]: the clap command line.
-//! * [`commands`]: `new`, `run`, `inspect`, `verify`, `rollback`, `config`, `serve`.
+//! * [`commands`]: `new`, `run`, `inspect`, `verify`, `rollback`, `config`, `serve`,
+//!   `laws`.
 //! * [`observe`]: `we observe` (embodiment from the command line).
 //! * [`serve`]: the protocol envelope over `we_world::Engine` (no sockets, no async).
 //! * [`inspect`]: the god view selectors shared by `we inspect` and the `inspect` op.

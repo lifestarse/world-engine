@@ -1636,7 +1636,8 @@ pub enum Effect {
 `we_cosmos::PlanetModel` is the read-only, `Arc`-shared bundle of everything derived for the world's planet:
 `{ refs, host: HostStar, system: StarSystem, planet: Arc<Planet>, sky: Arc<PlanetSystem>,
 weather: Arc<WeatherEngine>, conditions: PlanetConditions, biosphere }`. `we-sim` adds the society-dependent
-oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`. Systems receive `&WorldOracles`; nothing in it
+oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`, and the numbers of the physical laws of the world with the
+material table (`WorldOracles::laws`, DECISIONS.md 70). Systems receive `&WorldOracles`; nothing in it
 is serialized. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
 boundaries and cell areas of s04 B.2 through the port method `PlanetHandle::columns` (`PlanetColumns` in
 `we-contracts`), which `we_cosmos::SurfaceHandle` fills from the generated planet.
@@ -1811,6 +1812,10 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Large or licensed tables | O*NET work activities for trades (DWA 2 087 rows, IWA, GWA, rules; CC BY 4.0), the Earth real-name bank (Wikidata CC0) | `data/<pack>/` at the workspace root, outside the binaries | optional `DataPack` given with `--data-dir`; listed hashes are verified; a missing pack disables the feature and logs a gap |
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
+The numbers of the physical laws are a table in code (`we_contracts::laws::Num`), and `EngineConfig.world_laws` names those
+of a world that differ. Only the empty set, the ordinary world, runs in this build; every entry is refused with a reason
+(DECISIONS.md 70).
+
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
 embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. The stamp
 is `we_core::data::data_hash` over the data files of all crates (`EMBEDDED_DATA` in
@@ -1889,7 +1894,8 @@ myworld/
   genesis-defining key (`EngineConfig::WORLD_KEYS`) nor the home or genesis year derived from the seed: genesis
   tests the home with the body model under `cfg.sim`, so a `sim` override that moves the home or the year is
   refused with `LoadError::WorldKeys` before anything is written; the same difference under the saved `sim` is
-  `LoadError::Drift`. Only the tail logged before the override may diverge. A read-only open writes nothing.
+  `LoadError::Drift`. The law numbers of a world (`world_laws`, 10.1) are such a genesis-defining key; an ordinary world
+  has no such key in its save. Only the tail logged before the override may diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
@@ -1932,6 +1938,7 @@ we verify   <dir> [--replay]                                   # chain, anchor, 
                                                                # snapshot format, names generator
 we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
+we laws try <file>                                             # what happens when two described things meet; no save
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
@@ -1940,6 +1947,10 @@ format, error code `version_mismatch`, or of another names generator, error code
 snapshot or a commit; DECISIONS.md 20; for `config --dir` also a save whose snapshot a live writer kept replacing
 during the read, error code `busy`). All output is JSON or JSON lines unless `--pretty` is given; there is
 no prose output.
+
+`laws try` reads a `ContactTry` (`we_contracts::matter`; `we laws try --help` shows one) and prints the answer of the contact
+law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read or describes no valid
+meeting is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code

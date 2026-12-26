@@ -45,7 +45,8 @@ pub fn merge(base: &mut Value, over: Value) {
     }
 }
 
-fn read_json(path: &Path, what: &'static str) -> Result<Value, CliError> {
+/// The JSON value of an input file; a file that cannot be read or parsed is a usage error `what`.
+pub(crate) fn read_json(path: &Path, what: &'static str) -> Result<Value, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CliError::usage(what, format!("{}: {e}", path.display())))?;
     serde_json::from_str(&text)

@@ -1119,3 +1119,101 @@ fn a_run_reports_everyone_who_died_not_only_controlled_people() {
     assert!(again.iter().all(|d| !deaths.contains(d)), "{r2}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A flint hammerstone of 0.6 kg strikes a core of 1 kg, 6 mm behind its rim of 75 degrees.
+fn blow_on_a_core(mat: &str) -> Value {
+    json!({
+        "a": {"kg": 0.6, "matter": {
+            "mat": "flint",
+            "form": {"l_m": 0.076, "w_m": 0.076, "t_m": 0.076, "round": true},
+        }},
+        "b": {"kg": 1.0, "matter": {
+            "mat": mat,
+            "form": {"l_m": 0.073, "w_m": 0.073, "t_m": 0.072},
+            "rim_deg": 75.0,
+        }},
+        "drive": {"how": "blow", "speed_m_s": 3.0, "body_kg": 75.0, "rim_m": 0.006},
+    })
+}
+
+/// Writes `text` to a file in `dir` and tries it; returns the exit code and the raw output.
+fn laws_try(dir: &Path, text: &str) -> (i32, String) {
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("try.json");
+    std::fs::write(&file, text).unwrap();
+    let mut out: Vec<u8> = Vec::new();
+    let code = run_cli(["we", "laws", "try", &s(&file)], &mut std::io::empty(), &mut out);
+    (code, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn laws_try_tells_what_happens_when_two_things_meet() {
+    let dir = tmp("laws-try");
+    // 4.6 J are brought, this flake needs 2.1 J and its rim is crushed from 8.8 J on.
+    let text = blow_on_a_core("flint").to_string();
+    let (code, out) = laws_try(&dir, &text);
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((&v["ok"], &v["laws"]), (&json!(true), &json!("ordinary")), "{v}");
+    let r = &v["result"];
+    assert_eq!(r["first"], "flake", "{v}");
+    let pieces = r["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 1, "{v}");
+    let kg = |x: &Value| x.as_f64().expect("a mass");
+    let (piece, core) = (kg(&pieces[0]["kg"]), kg(&r["b"]["thing"]["kg"]));
+    assert!(piece > 0.0 && core < 1.0, "{v}");
+    let after = kg(&r["a"]["thing"]["kg"]) + core + piece + kg(&r["fines_kg"]);
+    assert!((after - 1.6).abs() < 1e-12, "{after} kg after the blow: {v}");
+    // The same file gives the same bytes.
+    assert_eq!(laws_try(&dir, &text), (code, out));
+
+    // Nobody measured the flaking force of sandstone: that is an answer, not a failure.
+    let (code, out) = laws_try(&dir, &blow_on_a_core("sandstone").to_string());
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["result"]["first"], Value::Null, "{v}");
+    assert_eq!(v["result"]["not_known"], json!(["sandstone.flake_force"]), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn laws_try_refuses_a_bad_file_as_a_usage_error() {
+    let dir = tmp("laws-try-bad");
+    let mut no_edge = blow_on_a_core("flint");
+    no_edge["drive"] = json!({"how": "press", "force_n": 50.0, "with_edge": true});
+    let mut label = blow_on_a_core("flint");
+    label["a"]["matter"]["sharp"] = json!(true);
+    let cases = [
+        (no_edge.to_string(), "drive.with_edge"),
+        (label.to_string(), "sharp"),
+        ("{nope".to_string(), "try.json"),
+    ];
+    for (text, reason) in cases {
+        let (code, out) = laws_try(&dir, &text);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!((code, &v["ok"], &v["exit"]), (1, &json!(false), &json!(1)), "{v}");
+        assert_eq!(v["error"]["code"], "contact", "{v}");
+        assert!(v["error"]["detail"].as_str().unwrap().contains(reason), "{reason}: {v}");
+    }
+    let absent = dir.join("absent.json");
+    let (code, v) = we1(&["laws", "try", &s(&absent)]);
+    assert_eq!((code, &v["error"]["code"]), (1, &json!("contact")), "{v}");
+    assert!(v["error"]["detail"].as_str().unwrap().contains("absent.json"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The example in the long help is a file that the command takes, and it gives a flake.
+#[test]
+fn the_example_in_the_help_of_laws_try_works() {
+    let dir = tmp("laws-try-help");
+    let (code, v) = we1(&["laws", "try", "--help"]);
+    assert_eq!(code, 0, "{v}");
+    let help = v["help"].as_str().unwrap();
+    let (from, to) = (help.find('{').unwrap(), help.rfind('}').unwrap());
+    let (code, out) = laws_try(&dir, &help[from..=to]);
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["result"]["first"], "flake", "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
