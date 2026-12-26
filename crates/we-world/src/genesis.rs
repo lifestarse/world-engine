@@ -1534,12 +1534,13 @@ mod tests {
     }
 
     /// goldens:G6: the owner of a settlement in a year is a country of that year, also when the country
-    /// that held it at the start of the world has died by then.
+    /// that held it at the start of the world has died by then. Seed 7: a country dies in its map history
+    /// (that of seed 1 keeps the same five countries, so it has no case to test).
     #[test]
     fn a_settlement_follows_its_owner_when_its_country_dies() {
         let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
         let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
-        let d = derive(WorldSeed(1), &spec, &cfg).unwrap();
+        let d = derive(WorldSeed(7), &spec, &cfg).unwrap();
         let (map, home) = (d.map.clone().unwrap(), d.home.clone().unwrap().city_id);
         let polity = MapPolity::new(d.society.clone().unwrap(), d.model.clone().unwrap(), spec, cfg.tech.clone(), d.year, d.map.as_deref());
         let y0 = d.year.floor() as i64;
@@ -1558,7 +1559,7 @@ mod tests {
             let lost = |s: &&we_contracts::world::Settlement| s.country_id.is_some_and(|id| !lives(id)) && now.owners.contains_key(&s.settlement_id);
             map.settlements.iter().find(lost).map(|s| (s.settlement_id, s.country_id, year))
         });
-        let (site, old, year) = fallen.expect("a country dies within 500 years (seed 1)");
+        let (site, old, year) = fallen.expect("a country dies within 500 years (seed 7)");
         assert_ne!(polity.site_polity(site, year), old);
         assert_eq!(old.and_then(|id| polity.facts(id, year)), None, "a dead country has no facts");
     }

@@ -192,7 +192,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
 
-- FIXED IN CODE, NOT BUILT YET (goldens:G6, chunk r1-far-skip-rollup; nothing compiled or run, so not verified): a far long skip (over
+- FIXED IN CODE, NO FULL GREEN RUN YET (goldens:G6, chunk r1-far-skip-rollup; results of the first run in requests/we-sim.md,
+  "Integration v3, chunk r1-far-skip-rollup"): a far long skip (over
   `far_threshold_years`) used to run nothing of ARCHITECTURE 7.2 for its Statistical sites. They now settle one timeline
   year after the other (`we_sim::daily`, DECISIONS 60): polity and planetary tier, population, `Rollup` and
   `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
@@ -202,30 +203,33 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     of the matrix asserts that somebody lives there. The save keeps the epoch: `SNAPSHOT_FORMAT` 14 -> 15.
   - OPEN: later generations take their jobs from the tech tier and size rank of the genesis year
     (`genesis::roster`). Needed: a tech tier of the site that follows the timeline.
-  - The +1000 y window needs `sim.rollup`, `sim.rolled_up`, `sim.war_declared` and `hazard:cataclysm` events for both
-    planet seeds. Whether both seeds have a war in the window is only known after a run: a missing one is a finding to
-    explain, not a need to drop.
-  - Tests through the public API, not built yet: tests/residents.rs
+  - The +1000 y window needs `sim.rollup`, `sim.rolled_up` and `hazard:cataclysm` events for both planet seeds, and
+    `sim.war_declared` for seed 2 (249 in the first run). Seed 1 had none in that run, and the reason is its map, not
+    the polity tier: the home country is one province and had no neighbour in any sampled year (every 40th of 400), and
+    without a decision from outside `we_society::polity` starts wars only between neighbours. The wars of that planet are
+    between other countries.
+  - Tests through the public API: tests/residents.rs
     (`a_far_skip_leaves_living_newcomers_in_the_window_and_the_dead_stay_dead`,
     `the_window_after_a_far_skip_is_filled_around_the_survivors`,
     `newcomers_of_an_unwatched_settlement_wait_for_an_observer`) and tests/determinism.rs
     (`a_far_skip_of_the_same_world_ends_in_the_same_world`, `the_yearly_rows_of_a_far_skip_are_in_time_order`: it needs a war
-    and a cataclysm of the home within 80 years for planet seed 1, inferred from other tests and not observed).
+    and a cataclysm of the home within 80 years, so it runs planet seed 2, whose home country is at war from year 26; with
+    seed 1 it failed, for the reason above. A trial run with seed 2 passed).
   - OPEN (order of the log only, no effect on the state): `Engine::retier` logs the `LodChanged` and `SiteLod` rows of a
     promotion at the instant of the return and after them the rows of the hazard catch-up up to the last yearly step
     (`hazards_to_cursor`) together with those of `settle_missed`, sorted by time, which carry the earlier instants of
     that step and of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
     days first would order a far skip; for `Engine::watch` on a Statistical site the log already stands at the present.
-  - Also fixed in code, not built yet: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
+  - Also fixed in code: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
     r1-far-skip-rollup").
-  - Goldens: the keys expected to move, each with its reason, are in the same section of requests/we-sim.md. None blessed.
+  - Goldens: the keys that moved, each with its reason, are in the same section of requests/we-sim.md. None blessed.
     One more reason for `.y1000`: the local hazards of the last year now fall on the survivors at the return, not on
     generation 1 at the next local midnight.
   - To time at the build: `MapPolity` reads one `Society::genesis_counts` (new method of the port, without names) per year, 999 in that window.
-  - Also fixed in code, not built yet: replay skipped `Detached` rows with `died: true`, so a controller that left after
+  - Also fixed in code: replay skipped `Detached` rows with `died: true`, so a controller that left after
     the death of its person came back when the save was reopened without a closing snapshot. Every `Detached` row is a
     replayed input now (test `a_controlled_death_in_a_far_skip_is_reported_once_and_replayed`).
-  - Also fixed in code, not built yet: `Engine::long_skip` refreshes the place graphs before its fold (test
+  - Also fixed in code: `Engine::long_skip` refreshes the place graphs before its fold (test
     `a_fold_starts_with_the_homes_of_its_first_day`). A skip that folds can move if a home changed since the last
     standard midnight. The `.y1` windows fold only on a planet with a very short day (requests/we-sim.md, same section).
 - OPEN (aarch64 only): ARCHITECTURE 11.6 asks the matrix to match on x86_64 and aarch64 and in debug and release.

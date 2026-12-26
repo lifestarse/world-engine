@@ -219,12 +219,15 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
     // A dependent eats its own stock first (a few days of food), then its own cash, and only then from the
     // purse of the head. A month is far longer than its stock, so most have less at the end in both runs;
     // up to a third may differ by who holds the last purchase of the household when the month ends.
+    // The sum of all moves by its cash. Its food at the end is no measure: it counts pieces, one piece of
+    // groceries cooks into three portions, and what a member buys is its own also when the head pays, so
+    // a purchase shortly before the end leaves more pieces than the month began with.
     assert!(members >= 2, "the reference household has dependents");
     let [live_share, skip_share] = per(spent, members);
     assert!(live_share >= 0.5 && skip_share >= 0.5, "dependents who spend: {live_share} live, {skip_share} skipped");
     assert!((live_share - skip_share).abs() <= 1.0 / 3.0, "dependents who spend: {live_share} live, {skip_share} skipped");
     for (run, (cash, food)) in ["live", "skip"].into_iter().zip(left) {
-        assert!(cash < had.0 && food <= had.1, "{run}: the purse of the dependents is frozen: {had:?} -> ({cash}, {food})");
+        assert!(cash < had.0, "{run}: the purse of the dependents is frozen: {had:?} -> ({cash}, {food})");
     }
 }
 

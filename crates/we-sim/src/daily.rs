@@ -975,15 +975,13 @@ fn is_statistical(st: &WorldState, site: SiteId) -> bool {
     st.sites.get(site).is_some_and(|s| s.lod == Lod::Statistical)
 }
 
-/// Earliest boundary of any site in `(after, until]`: a local midnight, of a Statistical site only the
-/// last one of a timeline year (`year_ends`) and those its hurt and ill live to (`unwell_days`).
+/// Earliest local midnight of any site in `(after, until]`. Those of a Statistical site count too, although no
+/// daily pipeline runs there: its people age at each of them (`statistical_bodies`). Inside a slice that
+/// ageing would come after the NPC turns of the whole slice, so the order in which the world's gap log keeps
+/// their gaps would depend on how the advance is cut. The midnights of `year_ends` and `unwell_days` are
+/// among them.
 pub fn next_boundary(st: &WorldState, after: Instant, until: Instant) -> Option<Instant> {
-    let next = |s: &crate::state::SiteState| {
-        let clock = s.clock(st.epoch);
-        if s.lod == Lod::Statistical { year_ends(clock, after, until).next() } else { clock.days_between(after, until).next() }
-    };
-    let unwell = unwell_days(st, after, |s| is_statistical(st, s).then_some(until)).map(|(t, ..)| t);
-    st.sites.values().filter_map(|s| next(s).map(|(_, t)| t)).chain(unwell).min()
+    st.sites.values().filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
 }
 
 /// Runs the daily pipeline of every simulated site for every local-day boundary in
@@ -1547,8 +1545,7 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
         st.now = t;
     }
-    // The year of a Statistical site and the ageing of its people bring rows of instants before the slice they
-    // are settled in.
+    // The year of a Statistical site brings rows of instants before the slice it is settled in.
     out.sort_by_key(|(t, _)| *t);
     Ok(out)
 }

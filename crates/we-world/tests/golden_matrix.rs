@@ -117,9 +117,12 @@ fn golden_matrix() {
     // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
     // `we_sim::daily`): a Rollup and a RolledUp row each, the wars of its country (polity tier,
     // `sim.war_declared`) and the cataclysms that reach it (planetary tier, `hazard:cataclysm`).
+    // Seed 2 pins the wars. Seed 1 cannot: its home country is one province that borders no other
+    // country, and without a player's decision the polity simulator (`we_society::polity`) starts wars
+    // only between neighbours, so the wars of that planet are all between other countries.
     // Everybody who lived at the start dies in it; at its end a new generation of the roster lives in the
-    // home settlement (DECISIONS 60). A seed that lacks a tier event is a finding to explain first (a
-    // country without neighbours has no wars), not a need to drop.
+    // home settlement (DECISIONS 60). A seed that lacks a tier event is a finding to explain first
+    // (as the wars of seed 1 above), not a need to drop.
     let planet_windows = |needs_d30: &'static [&'static str],
                           needs_y1: &'static [&'static str],
                           needs_y1000: &'static [&'static str]| {
@@ -170,7 +173,6 @@ fn golden_matrix() {
                 "sim.person_died",
                 "sim.rollup",
                 "sim.rolled_up",
-                "sim.war_declared",
                 "hazard:cataclysm",
             ],
         ),

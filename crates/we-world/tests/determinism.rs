@@ -108,8 +108,11 @@ fn a_far_skip_of_the_same_world_ends_in_the_same_world() {
     assert!(lived == rows_after(&b, back), "the logs after two far skips of one seed differ");
 }
 
-/// Years of the far skip of `the_yearly_rows_of_a_far_skip_are_in_time_order`: the home country of planet
-/// seed 1 fights a war within 60 years (`polity_facts_come_from_the_polity_simulator`).
+/// Planet seed of the far skip of `the_yearly_rows_of_a_far_skip_are_in_time_order`: its home country has
+/// neighbours to fight. The home country of seed 1 borders no other country and has no war.
+const FAR_SEED: u64 = 2;
+
+/// Years of that far skip: the home country of `FAR_SEED` is at war from year 26.
 const FAR_YEARS: i64 = 80;
 
 /// What a far skip of a planet world logged.
@@ -124,7 +127,7 @@ struct FarRun {
 }
 
 fn far_run() -> FarRun {
-    let mut e = full(1, 3);
+    let mut e = full(FAR_SEED, 3);
     let (home, from, start) = (e.info().home_site, e.now(), e.head());
     let before = wars_of(&e, home);
     let r = e.advance(Span::years(FAR_YEARS).unwrap()).unwrap();
