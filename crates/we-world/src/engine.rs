@@ -76,6 +76,11 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its family judged it
 /// alone (`Process.alone`). An older save with a deferred port call cannot be read, and
 /// one without would replay its land and element acts under other effect rules.
+/// 13 (DECISIONS.md 52): the layout is that of 12, but a load derives the society from the real
+/// planet columns (deposits, rivers, lakes, plate boundaries, cell areas), which gives other sites,
+/// maps, homes and polities than under format 12, `genesis_home` draws the occupations of the
+/// known people under the new key `("job", pid)` of the RNG domain `society.home`, and relatives
+/// live only in settlements that pass the livability test.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -85,7 +90,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 12;
+pub const SNAPSHOT_FORMAT: u32 = 13;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1894,6 +1899,29 @@ mod tests {
         }
     }
 
+    /// Format 12 has today's layout, but its society was not derived from the planet columns and its
+    /// known people have no drawn occupation (DECISIONS.md 52). Every field decodes, so only the number
+    /// refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_planet_columns_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(12);
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(12)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 12");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
     /// A snapshot of another format may lack fields of this one: the format number is the reason
     /// told, not the first missing field. In this build's own format a missing field is damage.
     #[test]
@@ -2061,7 +2089,7 @@ mod tests {
         assert_ne!(save, engine);
         e.close().expect("close writes a snapshot");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::NamesGenerator { save: s, engine: g }) => {
+            Err(LoadError::NamesGenerator { save: s, engine: g }) => {
                 assert_eq!((s, g), (save, engine));
             }
             other => panic!("expected a names generator mismatch, got {:?}", other.map(|_| ())),
@@ -2089,7 +2117,7 @@ mod tests {
             .commit(Some(SnapshotWrite { bytes: old, keep: false }))
             .expect("the record takes any snapshot bytes");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+            Err(LoadError::VersionMismatch { save, engine }) => {
                 assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
                 assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
             }

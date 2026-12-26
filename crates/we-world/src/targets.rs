@@ -120,14 +120,17 @@ mod tests {
     use crate::genesis::derive;
     use std::collections::BTreeSet;
     use we_contracts::genesis::{ChronicleConfig, GenesisSpec, TechConfig, TechTier};
+    use we_contracts::polity::SocietyWorld;
+    use we_contracts::ports::Society;
     use we_cosmos::life::tables::PLANS;
     use we_cosmos::life::BIO_EPOCH_YEARS;
     use we_cosmos::service::CosmosConfig;
-    use we_society::civ::Stores;
+    use we_society::Surface;
 
     const SEED: WorldSeed = WorldSeed(1);
 
-    /// The genesis world of the seed, as the society engine sees it.
+    /// The genesis world of the seed, as the society engine sees it: the stores come from the
+    /// columns of the generated planet, read through the `PlanetHandle` port.
     fn world() -> (Arc<PlanetCosmosService>, CivWorld) {
         let cosmos = Arc::new(PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap());
         let spec = GenesisSpec::default();
@@ -135,7 +138,10 @@ mod tests {
         let c = cosmos.try_conditions(&r).unwrap();
         let life = we_cosmos::life::LifeService::new(we_contracts::world::LifeConfig { human_share: 0.01 }, None).unwrap();
         let b = life.genesis_biosphere(&c, &spec, cosmos.try_snapshot_year(&r).unwrap()).unwrap();
-        (cosmos, CivWorld::new(&c, &b, Stores::UNKNOWN))
+        let handle = cosmos.try_planet(&r).unwrap();
+        let surface = Surface::from_handle(&*handle, &c).unwrap();
+        let w = CivWorld::new(&c, &b, surface.stores());
+        (cosmos, w)
     }
 
     /// The planet ids a provider of this radius has to list for 'w': every planet of the home
@@ -309,7 +315,8 @@ mod tests {
         let Some((spec, d)) = got else { panic!("no tier has a home: {errs:?}") };
         let (m, society) = (d.model.unwrap(), d.society.unwrap());
         let year = we_contracts::world::CosmicYear(d.year);
-        let (tier, _) = society.try_genesis_tech(&*m.surface, &m.conditions, m.biosphere.as_ref().unwrap(), &spec, year, d.year as i64 + 100).unwrap();
+        let world = SocietyWorld { planet: &*m.surface, conditions: &m.conditions, biosphere: m.biosphere.as_ref().unwrap(), tech: &cfg.tech };
+        let (tier, _) = society.genesis_tech(&world, &spec, year, d.year as i64 + 100).unwrap();
         assert_eq!(tier, spec.tech);
     }
 }

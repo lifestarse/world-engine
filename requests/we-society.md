@@ -98,11 +98,68 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   polity invariants and see wars).
 - Each fix above was checked by mutation: reverting the implementation (old muster loop, old substring court, Fixed
   genesis mode, zero state guard) makes its new test fail.
-- OPEN (upstream, not fixable here): item 3 / `Stores::UNKNOWN` (needs PlanetHandle resource columns or
-  `attach_planet` from we-world); known people of a genesis home have no occupation (KnownPerson in we-contracts has
-  no occupation field; we-world genesis gives only the head one); `PolityWorld::state_card_at` (needs recorded
-  yearly state snapshots; we-sim's PolityTimeline records them meanwhile).
+- OPEN (upstream, not fixable here): `PolityWorld::state_card_at` (needs recorded yearly state snapshots; we-sim's
+  PolityTimeline records them meanwhile). Item 3 / `Stores::UNKNOWN` and the missing occupation of known people,
+  both listed here before, are resolved in chunk r1-society-port-planet below.
 - OPEN: items 1-4, 6, 9-12.
+
+## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
+
+Written from reading the code. A first test run was made on 2026-12-26; its failures are fixed by reading and not run
+again yet (requests/we-world.md, same chunk). No golden was blessed. RESOLVED below means done in the code of the
+branch. Decision and deviations: DECISIONS.md 52.
+
+- RESOLVED: item 1 - the `Society` port is fallible (`Result<_, we_contracts::polity::SocietyFault>`); the
+  degenerate-home / empty-map / clamped-roll fallbacks of the port impl are gone (`empty_map` deleted). The faults of
+  the space branch are `SocietyFault::Targets` (the targets cannot be listed) and `SocietyFault::NoTargetProvider`.
+  Tests: `engine::tests::{the_port_refuses_a_home_it_cannot_place, a_bad_key_of_the_household_pack_is_refused,
+  the_space_branch_needs_a_provider_and_asks_it_once}`, we-contracts `port_stubs::society_contracts`.
+- RESOLVED: item 2 - port methods take `SocietyWorld { planet, conditions, biosphere, tech }` (tech =
+  `WorldConfig.tech`) and return the lore: `MapLore`, `StateLore`, `HistoryOrigin`, `RestartCause` and the site
+  reason enum (`SiteReason`, re-exported as `geo::Reason`) moved to `we_contracts::polity` unchanged.
+  `MapLore.species` is the genesis species a home was placed for (None for a map without a home). The tech timeline is
+  the port method `genesis_tech`; the inherent `try_genesis_tech` and `try_genesis_home_where` are gone (the port's
+  `genesis_home` takes the test of the coordinates, which holds for the home and for the settlements of the relatives who
+  live elsewhere: test `engine::tests::relatives_live_only_where_the_caller_lets_people_live`).
+  The `tech` of `SocietyEngine::new(tech, names)` remains the tech of the inherent `try_*` API only.
+  Tests: `engine::tests::{the_port_reads_the_world_tech, genesis_follows_the_configured_tech_tier}`, we-world
+  `genesis::tests::the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration`.
+- RESOLVED: item 3 / spec-society:SOC-6 - `PlanetHandle::columns() -> PlanetColumns` (cell areas, sea, lake, ice,
+  river, flow, next, plate boundary, volcano, seven resources; validated by `PlanetColumns::errors`), implemented
+  by we-cosmos `SurfaceHandle` over the we-planet columns. `Surface::from_handle` reads them (fallible:
+  `SocietyError::Planet`); the estimates, `Surface.rich`, `Stores::UNKNOWN`, `Surface::from_planet` and
+  `SocietyEngine::attach_planet` are deleted. we-planet is now a dev-dependency of we-society.
+  Tests: `surface::tests::port_surface_reads_the_planet_columns`, `civ::tests::stores_come_from_the_planet_columns`,
+  `engine::tests::the_port_refuses_a_planet_with_broken_columns`, we-contracts `port_stubs::planet_columns_catch_bad_rows`,
+  we-cosmos `service::tests::columns_carry_the_planet_resources_and_rivers`.
+- RESOLVED: items 9 and 12 - port methods `polity`, `genesis_polity` (-> `Box<dyn PolityQuery>`: now, year,
+  advance, state_of, states, state_card -> `PolityCard`, events_for (an unknown place is an error), ledger) and `coexistence`. `PEvent`,
+  `PKind`, `Scope`, `PCause`, `LedgerRow`, `LawCode`, `LandLaw`, `PlaceRef` (= `PolityPlace`) and the coexistence records
+  moved to `we_contracts::polity` (same serde form). `PolityCard.land` is the land law of the state. Not on the port:
+  monthly/daily rows, figures, LOD views (still `PolityWorld` inherent).
+  Tests: `engine::tests::{the_port_polity_facade_and_coexistence_follow_the_engine,
+  the_port_polity_refuses_a_genesis_biosphere_and_a_bad_gift}`,
+  `world::tests::{events_of_an_unknown_place_are_an_error, a_state_of_the_running_year_is_known_once_it_is_founded}`, we-contracts
+  `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}`, we-world
+  `tests/genesis_full.rs` `polity_facts_come_from_the_polity_simulator`.
+- OPEN: `polity`, `coexistence`, `events_for` and `ledger` of the port have no caller outside tests yet; the running world
+  reads only `genesis_polity` and its state cards.
+- RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
+  partner, cousin, friend, neighbour and landlord from the F.5 job rows open where they live (`household::person_job`,
+  keyed `("job", pid)`), and for the colleague and boss, who work with the head, from the rows open at the home whose
+  workplace is the head's (`household::coworker_job`, same key; never empty, the head's own row is one of them); none for
+  children and grandparents ([NEW] [unverified], s04b F.5, DECISIONS.md 52). we-world genesis copies it to the known
+  people of the home.
+  Tests: `household::tests::{person_job_draws_only_open_rows, person_job_is_deterministic_and_keyed_by_the_person,
+  coworker_job_draws_every_row_of_the_workplace_and_no_other, known_person_works_covers_every_drawn_relation}`,
+  `engine::tests::known_people_of_a_home_have_occupations`, we-contracts
+  `world::tests::known_person_occupation_is_optional_and_round_trips`, we-world
+  `genesis::tests::known_people_bring_their_occupation_into_the_world` and `tests/genesis_full.rs`
+  `known_people_of_the_home_keep_their_occupations`.
+- OPEN: the other inherent `try_*` queries and the tech of `SocietyEngine::new` have no caller outside the tests of
+  src/engine.rs. Request: move those tests to the port, then delete both.
+- OPEN: item 11, the consumer only. Items 4 and 6 and the provider of item 11 are resolved and item 10 is met (chunk
+  r1-species-profile below). The older "OPEN: items ..." lines above are out of date.
 
 ## Integration v3, coordinator round 1 status (2026-12-24, chunk r1-names)
 
@@ -135,7 +192,8 @@ Upstream API needs found while implementing we-society. Each has a local workaro
     genesis map, and another names service changes both; then remove the exception from ARCHITECTURE.md 10.2 and
     DECISIONS 24.
   - Owner: we-society.
-- OPEN: items 1-4, 6, 9-12 (in item 2 only the constructor signature was updated).
+- OPEN: item 11, the consumer only (items 1-3, 9 and 12: chunk r1-society-port-planet above; items 4, 6, 10 and the
+  provider of item 11: chunk r1-species-profile below).
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
@@ -174,9 +232,7 @@ Decision and deviations: DECISIONS.md 41.
   `Heritage.diaspora` is never read, and the `Civ::overview` of s04b 4b does not exist. Request: a query on `SocietyEngine`
   (for example `try_civ_overview(h, c, b, year)` with the live colonies and their target paths) together with its we-world
   reader (god view, inspect or history facts).
-- OPEN: the infallible `Society` port (items 1, 2, 9 and 12) also hides the new `NoTargetProvider` and `Targets` errors:
-  `political_map`, `genesis_map` and `genesis_home` answer them with an empty map. Only the `try_*` methods report them.
-  Request: make the port methods return a `Result`, as was done for `PlanetCosmos` and `Life`.
-- Unchanged by this chunk, OPEN: items 1, 2, 3, 9 and 12.
+- RESOLVED by chunk r1-society-port-planet (DECISIONS.md 52): items 1, 2, 3, 9 and 12. The port also reports the new
+  `NoTargetProvider` and `Targets` errors (`SocietyFault`).
 - Unchanged by this chunk, but already met: item 10 - `hist::params_hash` uses `we_core::canon::blake2b64`, and a test in
   `hist.rs` expects the Python value `8c7c59cef594cb8e`. The "OPEN: items ... 9-12" lines above are out of date for it.

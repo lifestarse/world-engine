@@ -294,7 +294,12 @@ pub struct ScenePoint {
     pub country_id: Option<i64>, pub country_name: Option<String>,
     pub local_people: u64, pub tech: String,
 }
-pub struct KnownPerson { pub person_id: String, pub name: String, pub relation: String, pub settlement_id: i64, pub city: String }
+pub struct KnownPerson {
+    pub person_id: String, pub name: String, pub relation: String, pub settlement_id: i64, pub city: String,
+    // [NEW] (DECISIONS.md 52) both optional, default None, omitted when None
+    pub sex: Option<Sex>,                // None = not given by the source
+    pub occupation: Option<String>,      // s04b F.5; None = no occupation (a child, a grandparent) or not given by the source
+}
 /// Python: FirstHome (the heroine's starting household). Rust: generic starting household of ANY person.
 pub struct HomeSetup {
     pub city_id: i64, pub city_kind: String, pub housing: String,
@@ -1457,7 +1462,20 @@ pub trait PlanetHandle {                         // the real planet surface mode
     fn nearest(&self, lat: f64, lon: f64) -> u32;
     fn sample(&self, lat: f64, lon: f64) -> SurfaceSample;          // includes lake_depth_m: Option<f64>
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel /*City*/, n: u32 /*33*/) -> RefinedPatch;
+    fn columns(&self) -> PlanetColumns;          // [NEW] (DECISIONS.md 52) the per-cell columns of s04 B.2
     fn fingerprint(&self) -> String;
+}
+// [NEW] (DECISIONS.md 52) One entry per cell in every column, card().cells entries, indexed by cell id. area_frac is
+// non-negative and sums to 1, flow_km3y is finite and >= 0, next is a cell of the planet, volcano and resources lie in 0..1.
+// Columns that break a rule are refused (SocietyFault::Planet), never replaced by assumed values.
+pub struct PlanetColumns {
+    pub area_frac: Vec<f64>,                     // share of the planet's surface area
+    pub sea: Vec<bool>, pub lake: Vec<bool>, pub ice: Vec<bool>, pub river: Vec<bool>,   // a lake is not sea
+    pub flow_km3y: Vec<f64>, pub next: Vec<Option<CellId>>,   // discharge; downstream cell, None at a sink or on the sea
+    pub boundary: Vec<PlateBoundary>,            // None | Collision | Subduction | IslandArc | Ridge | Rift | Transform
+    pub volcano: Vec<f64>,                       // hotspot intensity
+    pub fertile_soil: Vec<f64>, pub fresh_water: Vec<f64>, pub iron: Vec<f64>, pub copper: Vec<f64>,
+    pub tin: Vec<f64>, pub salt: Vec<f64>, pub coal: Vec<f64>,   // resource richness
 }
 // [NEW] (DECISIONS.md 41) PlanetCosmos and Life are fallible. A port never folds bad input into another value and
 // never panics on it: the caller gets the cause and passes it on.
@@ -1494,13 +1512,45 @@ pub trait Life {                                  // constructed as Life::new(Li
     fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;       // uses p.mass_kg; does not affect memory
 }
 // PlacementFn(seed, ref, epoch, slot, share) -> bool; default uniform.
-pub trait Society {
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[String]) -> PoliticalMap;   // MUST pass population_errors
-    fn genesis_home(&self, planet, c, b, spec: &GenesisSpec, year) -> (PoliticalMap, HomeSetup);   // MUST pass population_errors and home_setup_errors
-    fn scene_point(&self, planet, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint;
-    fn genesis_map(&self, planet, c, b, spec, home_year: CosmicYear, year: CosmicYear) -> PoliticalMap;  // same history as genesis_home at home_year
-    fn point_at(&self, planet, m, lat: f64, lon: f64) -> ScenePoint;            // nearest settlement + local density here
-    fn trip(&self, planet, m, from: &ScenePoint, settlement_id: i64) -> Result<Trip { km, minutes, mode }, NoLandRoute>;
+// [NEW] (DECISIONS.md 52) Society is fallible: an input with no answer is an error, never an empty map or a degenerate home.
+pub struct SocietyWorld<'a> {                     // the world a query is about
+    pub planet: &'a dyn PlanetHandle, pub conditions: &'a PlanetConditions, pub biosphere: &'a Biosphere,
+    pub tech: &'a TechConfig,                     // WorldConfig.tech: the source of every tech tier (s04b C.5)
+}
+pub enum SocietyFault {                           // s04b F.2-F.4, C.3.4, C.5 rule 6; s04 A.3.10, B.5
+    BadYear, NoSpecies, GenesisBiosphere, NoSites, SpeciesMissing, UnknownSettlement, NoSettlement, BadRoll, NoHome,
+    TechMismatch { want: TechTier, have: TechTier },
+    Gift(String), HistoryUnavailable(String), Household(String),
+    Planet(String),                               // the planet columns are inconsistent
+    Targets(String), NoTargetProvider,            // space branch: the targets cannot be listed / no provider was given
+    Polity(String),
+}
+pub trait Society {                               // MapLore: s04b F.2 step 7
+    fn political_map(&self, w: &SocietyWorld, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;   // MUST pass population_errors
+    // MUST pass population_errors and home_setup_errors; site_ok(lat, lon), when given, must accept the centre of the home settlement and of every settlement a known person lives in
+    fn genesis_home(&self, w: &SocietyWorld, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>)
+        -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
+    fn genesis_map(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear)
+        -> Result<(PoliticalMap, MapLore), SocietyFault>;                       // same history as genesis_home at home_year
+    // tier of the genesis species at home_year and its steps (year, tier) in (floor(home_year), to]
+    fn genesis_tech(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear, to: i64)
+        -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault>;   // nearest settlement + local density here
+    fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip { km, minutes, mode }, NoLandRoute>;
+    // the s04 B.5 polity world, run on from the history behind political_map / genesis_map
+    fn polity(&self, w: &SocietyWorld, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    fn genesis_polity(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    fn coexistence(&self, w: &SocietyWorld, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault>;   // s04 8.9
+}
+pub trait PolityQuery: Send {                     // [NEW] (DECISIONS.md 52) s04 B.5 facade: time only runs forward, no query reads the future
+    fn now(&self) -> f64; fn year(&self) -> i64;
+    fn advance(&mut self, years: f64) -> Result<(), SocietyFault>;              // years >= 0
+    fn state_of(&self, cell: CellId) -> Option<u32>;                            // the simulator's own state number, not a map country id
+    fn states(&self, alive_only: bool) -> Vec<u32>;
+    fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault>;
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault>;  // [t0, t1), never beyond now; unknown place = error (UnknownSettlement, or Polity for a state or province), not an empty list
+    fn ledger(&self, id: u32, year: i64) -> Option<LedgerRow>;                  // the B.5 yearly row, finished years only (not the 4.4 envelope)
 }
 pub trait SceneHandle {
     fn minute(&self) -> WorldMinute; fn fatal(&self) -> Option<FatalInfo>; fn request(&self) -> &SceneRequest;

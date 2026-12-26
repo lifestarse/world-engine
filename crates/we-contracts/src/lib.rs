@@ -22,6 +22,7 @@ pub mod genesis;
 pub mod items;
 pub mod keys;
 pub mod perception;
+pub mod polity;
 pub mod ports;
 pub mod scales;
 pub mod scene;

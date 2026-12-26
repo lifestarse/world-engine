@@ -334,6 +334,10 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   not the reason. In seed 4 the wildfires of d171 and d187 each light a home. `hazard:place_damaged` in
   `planet_s1_p8.d30` still holds (3 events). A bless adds four new keys, which have no old value: `planet_s4_p8.genesis`,
   `.d1`, `.d30` and `.y1`; until then `golden_matrix` fails on them.
+  Changed by chunk r1-society-port-planet (DECISIONS.md 52): the scenario is now `planet_s12_p8`. With the real planet
+  columns the home of seed 4 lies elsewhere, and a flood drowns all 8 residents on day 29.5, so no lived-in home is
+  left to burn. In seed 12 the wildfires of d228 and d233 each light a home, and one person dies in the year (run of
+  2026-12-26, before the relatives were kept out of unlivable settlements).
 - The `.y1` windows of matrix.json contain a long skip of up to 400 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts

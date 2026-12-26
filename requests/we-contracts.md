@@ -139,6 +139,24 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   (we-fight 4/6 and we-body 10 DONE since: see the status of r1-fight-ports and r1-fight-records at the end. The others
   stay open.)
 
+## Integration v3 round 1 (chunk r1-society-port-planet)
+
+- DONE: we-society 1/2/9/12 port change (new module `polity`, `Society` methods take `SocietyWorld` and
+  return `Result<_, SocietyFault>`), we-society 3 (`PlanetHandle::columns`, `PlanetColumns`, `PlateBoundary`).
+  Implemented in we-society, we-cosmos and the port stubs; used by we-world genesis. Decision and deviations:
+  DECISIONS.md 52. `PolityQuery::events_for` is fallible: an unknown place is an error.
+- RESOLVED: truth:T3 - `KnownPerson.occupation` (serde default, skipped when None), filled by we-society for everybody
+  of a genesis home except children and grandparents: requests/we-society.md, same chunk.
+- DONE, also on the port: `genesis_tech` (the tech timeline), `MapLore.species` (the genesis species of a home),
+  `SocietyFault::{Targets, NoTargetProvider}` (the space branch) and `PolityCard.land` (`LandLaw`).
+  Tests: `port_stubs::{society_contracts, planet_columns_catch_bad_rows}`,
+  `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}` and
+  `world::tests::known_person_occupation_is_optional_and_round_trips`; the tests of the implementations are listed in
+  requests/we-society.md, same chunk.
+- With this the `Society` part of "Port signatures" in the v2 list above is done; `FightPorts` and we-body 10 stay.
+- Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
+  blessed.
+
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
 - RESOLVED: item 1 follow-up (pairs adapters) - DECISIONS.md 23 records that `pairs` / `opt_pairs` stay the
@@ -186,9 +204,7 @@ Of the "Not done here" list in the v2 section:
 - DONE: the `PlanetCosmos` and `Life` part of "Port signatures" (we-cosmos 1/2/6) - every method except `cache_info` returns
   `PortResult` (`error::PortError`), and `Life::genesis_body` takes `&SpeciesProfile`. we-cosmos 6 is settled by the call order
   documented on `PlanetCosmos::genesis_world`, not by a signature. Test: `port_stubs::planet_and_cosmos_contracts`.
-- Not part of this chunk: the `Society` port (we-society 1/2/9/12), whose methods are still infallible except `trip`
-  (since this chunk that also hides `SocietyError::NoTargetProvider` and `SocietyError::Targets` as an empty map; use the
-  `SocietyEngine::try_*` methods until the port returns a `Result`);
+- Not part of this chunk: the `Society` port (we-society 1/2/9/12; done by chunk r1-society-port-planet, DECISIONS.md 52);
   `FightPorts` (we-fight 4/6); we-body 10; and the other entries of that list.
 - Remaining limit: `BodyDraft.sex` is still the two-valued `Sex`, although the profile names the species' own sex system.
 

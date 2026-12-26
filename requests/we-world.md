@@ -129,7 +129,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - PARTLY: we-cli life stage - `Embodiable.life_stage`, `we_world::life_stage(age)`, `GodView::life_stage(pid)`; test `candidates_and_the_god_view_give_the_same_life_stage`. Corrected in integration v3 (DECISIONS.md 41): on the human timing (12 / 18 / 55) for every species, because the person model gives everybody human ages; OPEN: the species' own timing comes with requests/we-sim.md item 41.
 - RESOLVED (finding from the demo): a scene opened in a house struck by lightning up to 30 days before lit a fresh room fire (`hazard_fires` read `HazardLedger.burning`, kept for `ledger_days`), and the household died of heatstroke at 6-13 C air (extra heat 9 kW). `BurningPlace.until` (end of the fire event) and `BurningPlace::burning_at`; `we_links::fire::acts::hazard_fires` skips a burnt-out place.
 - NOT MET: item 10 (speed; was marked PARTLY here, corrected in integration v3, finding E1: the target misses by 2-3 orders of magnitude, numbers in the v3 section below). Done in this round: cataclysm queries: `candidate_chains` filters events by reference (no clone of every event of the 200-year lookback) and tests the latitude gap before the full distance; `CataclysmWorld::day_at` answers the daily step in one scan instead of four. Same results (fingerprints unchanged, test `a_day_query_finds_every_node_the_samples_find`). Release: 30 days of seed 42 (9 people) take about 6.8 s, of which about 2.9 s is the first cataclysm query of a process (building the chains of 200 years); a 40-person year with `run --live` takes about 65 s.
-- OPEN: items 3-7 (polity facts for genesis worlds, SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions. Since then the builder half of item 4 is done, see the r1-dead-won section below.
+- OPEN: items 4-7 (SceneActor builder, place-graph owner, fight options, Facts builder) and the pass 2-5 additions. Since then the builder half of item 4 is done, see the r1-dead-won section below. Item 3 (polity facts for genesis worlds), listed here before, is resolved: see chunk r1-society-port-planet below.
 
 ## Integration v3: act registry cache (spec-acts ACTS-10)
 
@@ -466,6 +466,27 @@ Read from the code only; nothing of this was built or run yet.
 - DONE: the builder half of item 4 - `Engine::load_actor` seats the cast and admits later arrivals through
   `we_links::population::actor_of`, and passes on the gap of a species the biosphere does not list. OPEN: folding the scene body state back into
   `we_body::Body` at close.
+
+## Integration v3 round 1 status (2026-12-25, chunk r1-society-port-planet)
+
+- RESOLVED: item 3 - `genesis::MapPolity` reads army, guard, law, land law, conscription, food, wars and allies from the
+  polity simulator (requests/_external-review.md C2), now through the port, `Society::genesis_polity` (DECISIONS.md 52).
+  The older status lines above that list item 3 as open are out of date. Test: tests/genesis_full.rs
+  `polity_facts_come_from_the_polity_simulator`.
+- RESOLVED: the society now reads the real planet columns, so the homes of the planet worlds move. Besides the
+  fingerprints (list in DECISIONS.md 52), the event kinds that tests/golden_matrix.rs requires in the windows of
+  `planet_s1_p8`, `planet_s2_p8` and `planet_s12_p8` (for example `hazard:place_damaged`) depend on where the home lies.
+  If one is missing, find out why before the list is changed. The first run (2026-12-26) found one missing:
+  `hazard:place_burning` in `planet_s4_p8.y1`. The home of seed 4 had moved from 43.93/12.89 to -25.71/-16.77, where a flood
+  drowns all 8 residents on day 29.5, and a wildfire lights only a lived-in home. The need stays and the scenario is
+  now seed 12 (`planet_s12_p8`). With the relatives rule of the next item every window of seeds 1, 2 and 12 meets its
+  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md).
+- RESOLVED in code, needs a run: a relative who lives away from the genesis home was placed without the livability test
+  the home itself has to pass, and died of heatstroke on day 3 (seed 42, tests/determinism.rs
+  `the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes`). The test now holds for his settlement too
+  (DECISIONS.md 52). Test: we-society `engine::tests::relatives_live_only_where_the_caller_lets_people_live`.
+- OPEN: in a world with `harsh_home` (no tried settlement passed, for example seed 43 with 24 persons on this branch) the
+  relatives are not tested either, so they can still die of the weather there; the gap `world.genesis.harsh_home` says so.
 
 ## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)
 

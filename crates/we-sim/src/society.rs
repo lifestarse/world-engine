@@ -6,23 +6,12 @@ use crate::oracles::{PolityFacts, PolityOracle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::keys::PolityId;
-use we_contracts::world_acts::LevyWay;
-use we_society::culture::Conscription;
-use we_society::world::StateCard;
+use we_contracts::polity::PolityCard;
 use we_society::{PolityError, PolityWorld};
 
 /// Share of a state's army that keeps the peace, spread over its provinces (one guard record per
 /// settlement of a province) \[NEW\] \[unverified\].
 pub const GUARD_SHARE_OF_ARMY: f64 = 0.05;
-
-/// The levy way of a we-society conscription law.
-pub fn levy_way(c: Conscription) -> LevyWay {
-    match c {
-        Conscription::Levy => LevyWay::Levy,
-        Conscription::Feudal => LevyWay::Feudal,
-        Conscription::Standing => LevyWay::Standing,
-    }
-}
 
 /// Guards per settlement record of a state \[NEW\]: a share of the army over the provinces.
 pub fn guard_of(army: f64, provinces: usize) -> u32 {
@@ -32,18 +21,18 @@ pub fn guard_of(army: f64, provinces: usize) -> u32 {
     (army * GUARD_SHARE_OF_ARMY / provinces.max(1) as f64).round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
-/// Facts of one state card.
-pub fn facts_of(card: &StateCard) -> PolityFacts {
+/// Facts of one state card (the Society port's polity card).
+pub fn facts_of(card: &PolityCard) -> PolityFacts {
     PolityFacts {
         polity: PolityId(card.id),
         population: card.population,
         army: if card.army.is_finite() && card.army > 0.0 { card.army.round() as u64 } else { 0 },
         wars: card.wars.iter().map(|w| PolityId(*w)).collect(),
         allies: card.allies.iter().map(|a| PolityId(*a)).collect(),
-        conscription: levy_way(card.laws.conscription),
+        conscription: card.conscription,
         guard: guard_of(card.army, card.provinces.len()),
-        law: Some(card.laws.code),
-        land: Some(card.laws.land),
+        law: Some(card.law),
+        land: Some(card.land),
         food_months: card.food.is_finite().then_some(card.food),
     }
 }
@@ -63,7 +52,7 @@ impl PolityTimeline {
         let mut row = BTreeMap::new();
         for id in w.states(true) {
             let card = w.state_card(id)?;
-            row.insert(PolityId(id), facts_of(&card));
+            row.insert(PolityId(id), facts_of(&PolityCard::from(&card)));
         }
         self.years.insert(w.year(), row);
         Ok(())
@@ -96,6 +85,7 @@ impl PolityOracle for PolityTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_contracts::world_acts::LevyWay;
 
     #[test]
     fn guard_is_a_share_of_the_army_per_province() {
@@ -103,13 +93,15 @@ mod tests {
         assert_eq!(guard_of(f64::NAN, 3), 0);
         assert_eq!(guard_of(1000.0, 0), 50);
         assert_eq!(guard_of(1000.0, 5), 10);
-        assert_eq!(levy_way(Conscription::Standing), LevyWay::Standing);
+        assert_eq!(LevyWay::from(we_society::culture::Conscription::Standing), LevyWay::Standing);
     }
 
     #[test]
     fn the_facts_carry_the_laws_of_the_card() {
         use we_society::culture::{LandLaw, LawCode};
+        use we_society::culture::Conscription;
         use we_society::polity::{Gov, Laws};
+        use we_society::world::StateCard;
         let card = |land| StateCard {
             id: 3,
             name: "s".into(),
@@ -149,7 +141,7 @@ mod tests {
             neighbours: vec![4],
         };
         for land in [LandLaw::Communal, LandLaw::Feudal, LandLaw::Private] {
-            let f = facts_of(&card(land));
+            let f = facts_of(&PolityCard::from(&card(land)));
             assert_eq!((f.land, f.law, f.conscription), (Some(land), Some(LawCode::Written), LevyWay::Feudal));
         }
     }

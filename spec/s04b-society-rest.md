@@ -376,6 +376,7 @@ Runs when `(mask & SHIPS != 0 || colonies non-empty) && targets present`. `targe
 [NEW] (DECISIONS.md 41) In Rust the targets come through the port `civ::space::TargetProvider`, set with
 `SocietyEngine::with_targets`. we-society has no provider of its own outside its tests; `ChronicleConfig.space` on without one is the
 error `NoTargetProvider`, and a provider that cannot list its targets fails the query (`TargetError`): never an empty or invented sky.
+[NEW] (DECISIONS.md 52) The `Society` port reports both too, as `SocietyFault::NoTargetProvider` and `SocietyFault::Targets`.
 * Target record `SpaceTarget {key, path, system, ly, same, born, dies, ocean, minds_from}`: `key` = planet id, `path` = its address
   path, `system` = its star system, `born` / `dies` = absolute years, `minds_from: Option` = absolute year from which the target
   can have minds of its own (None = never).
@@ -826,8 +827,10 @@ Rust: `tier = civ.tech_tier(lead, year)`; `total = civ_people(civ_fill)` when `S
    lower index).
 6. Settlement tier: Empty if total == 0, Capital, else `tier_of(urban)`; is_port = site reasons contain Harbor or Coast.
    Provinces and countries (sorted by id) aggregate people; `by_species`; `unclaimed` = people in unowned provinces.
-7. Must pass `population_errors` (s01 3.5). Also return `MapLore` (Python `lore_of`): language key per province, laws per
-   country, tech tier - Rust: fields of the map or a query on the polity state, not a side cache keyed by object id.
+7. Must pass `population_errors` (s01 3.5). [NEW] (DECISIONS.md 52) The port returns `MapLore` (Python `lore_of`) next to the
+   map, not from a side cache keyed by object id: language, faith and kinship per province; level, law, house, faith, founding
+   year, capital province, war and army share per state; site reasons per settlement; the history fingerprint and where that
+   history starts; the genesis species (with a genesis home only). The tech tier is `PoliticalMap.tech`.
 
 ### F.3 Places inside a settlement
 
@@ -878,9 +881,13 @@ RAIL_TIERS (`minutes = max(1, ceil(km / 120 × 60))`), else walking at `4.2 × 1
    (exponential race = sampling proportional to weight). For the first 40 settlements, up to 24 spots each:
    `u = min(draw[home.spot](id, k), 0.999999)`; `roll = u × share` (town) or `share + u (1 - share)`; take
    `point_at(scene_point(roll))` and accept if it is still in that settlement, on land, local people > 0 and not on a river.
-   None found -> error.
+   None found -> error. [NEW] With a caller's test of the coordinates (site_ok), the first 160 settlements are looked at
+   instead of 40, and only one that passes the test can be the home (DECISIONS.md 52).
 4. Neighbour settlements for relatives: one per distinct coordinate pair, not the home's coordinates, same landmass,
    population > 0, with the species; sorted by (other country, distance, id); first 16.
+   [NEW] With a caller's test of the coordinates (site_ok), a relative whose drawn settlement is refused lives in the next
+   settlement of this list (in list order, round to the start) that passes; when none passes, the household is drawn with no
+   neighbour settlements (DECISIONS.md 52).
 5. Household details (F.5); the place language = province language of the home; currency language = that of the capital's
    province.
 
@@ -908,6 +915,13 @@ All draws `u(k) = draw[home.life](seed, k...)`. Settlement rank = index of `tier
   `savings = floor(income × 3 × u("savings")^2 / step) × step`.
 * People: relatives + colleague, boss, friend, neighbour (+ landlord if rented); sex of each from the relation (`person_sex`:
   fixed for gendered terms, else `draw[home.sex](pid) < 0.5 -> F`).
+  [NEW, unverified] (DECISIONS.md 52) `KnownPerson.occupation`: parents, siblings, partner (husband, wife), cousin, friend,
+  neighbour, landlord, colleague and boss have one; children and grandparents have none (the record knows no ages). It is the
+  weighted pick of the Job bullet, with
+  `u = draw[home]("job", pid)`, over the built-in pack's rows open where the person lives: tier of the map, rank and site reasons
+  of that settlement, in town = the household's own flag at home, `urban > rural` in a neighbour settlement. The colleague and
+  the boss work with the head: the same draw over only those rows open at the home settlement whose workplace kind is the head's
+  (never empty: the head's own row is one of them). Keyed by the person, so it moves no draw of the household.
 * Belongings: phone, keys, documents, the work item, a transit pass (town) or torch (countryside), a coat (t_mean < 8 C) / fan
   (> 22 C) / raincoat, plus `2 + floor(3 u("things"))` of 14 personal things ordered by `u("thing", x)`. Address: street name
   (names subsystem), house `1 + floor(120 u)`, flat `1 + floor(80 u)` in town only.
@@ -963,7 +977,8 @@ pub fn address_group(status_w: f64, hearers: &[Hearer], kind: AddressKind,
 pub fn side_specs(members: &BTreeMap<SideId, Vec<Vec<SideSign>>>, tasks: &BTreeMap<SideId, TaskKey>) -> BTreeMap<SideId, SideSpec>;
 pub fn build_groups(roles: &[(PersonId, SideId, GroupId)], scores: &BTreeMap<PersonId, f64>) -> BTreeMap<GroupId, GroupSpec>;
 // --- service (F): implements s01 trait Society ----------------------------------------------------------------
-impl Society for SocietyEngine { political_map, genesis_home, genesis_map, scene_point, point_at, trip }
+impl Society for SocietyEngine { political_map, genesis_home, genesis_map, genesis_tech, scene_point, point_at, trip,
+                                 polity, genesis_polity, coexistence }   // [NEW] fallible, SocietyFault (DECISIONS.md 52, s01 4.1)
 pub fn polity_seed(c: &PlanetConditions, b: &Biosphere) -> u64;
 pub fn household(seed: u64, home: &SettlementView, in_town: bool, tags: &[SiteTag], t_mean_c: f64, near: &[SettlementView],
                  pack: &HouseholdPack) -> HouseholdDraft;   // F.5; names filled by we-names
@@ -1104,8 +1119,8 @@ E - muster, command, engagement:
 F - service:
 1. **F-1 Handover artefact.** The 100-year province handover to the next 2000-year block exists only because of the block
    simulator; dropped with it (s04 7-2).
-2. **F-2 Side caches keyed by object identity** (`id(m)` for lore and name cards, weakref finalisers). Rust: lore is part of the
-   map / polity state; names are pure functions of (language, key).
+2. **F-2 Side caches keyed by object identity** (`id(m)` for lore and name cards, weakref finalisers). Rust: lore is returned
+   with the map (F.2 step 7); names are pure functions of (language, key).
 3. **F-3 Earth-2026 anchor for every genesis**: 55 people per km2 of land regardless of tier or species. Rust: anchor only for the
    Modern tier; otherwise civ_people / Emergent capacity.
 4. **F-4 Modern job list in engine code** (Russian job and housing words). Rust: data packs per tier; types only in code.
