@@ -10,7 +10,7 @@ use we_core::time::{Instant, LocalDay, Span};
 use we_mind::person::work::{attendance, JobState, WorkEvent};
 
 /// Judges local day `day` for every employed resident with a shift that began when the person already
-/// decided for itself (`PlanExt::acts_from`).
+/// decided for itself (`PlanExt::acts_from`). Who is in custody is not judged.
 pub fn judge_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let cal = crate::time::week_calendar(st.seed);
@@ -22,6 +22,12 @@ pub fn judge_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     }
     let Some(clock) = st.sites.get(site).map(|s| s.clock(st.epoch)) else { return out };
     for pid in st.residents(site) {
+        // DECISIONS 66: a prisoner cannot come to work. The law step holds and frees people at a local midnight,
+        // after this one, so whoever is held now was held on the whole of `day`, its release at this midnight
+        // included, and who is arrested at this midnight is still judged for `day`.
+        if crate::law::in_custody(st, pid) {
+            continue;
+        }
         let mut fx: Vec<Effect> = Vec::new();
         let mut row = None;
         let mut incidents = Vec::new();
@@ -167,5 +173,60 @@ mod tests {
 
         let ev = run(&mut st, clock.day_start(LocalDay(day.0 + 2)));
         assert_eq!(judged(&ev, me), [next(day)]);
+    }
+
+    /// DECISIONS 66: a worker in prison on an Active site is not absent from work, up to and with the last day
+    /// before the release, whoever drives him. The first day in freedom is judged again.
+    #[test]
+    fn a_prisoner_is_not_absent_from_work() {
+        use crate::law::{accept, in_custody, surrender, LawCase, LawStep, LawStepKind, RawCase};
+        use crate::state::ControlKind;
+        use we_contracts::effect::OffenceKind;
+        use we_mind::person::work::{Shift, WeekMask};
+        use we_society::culture::LawCode;
+        let mut or = oracles(true);
+        or.cfg.prison_days = 3;
+        or.mind.work.fire_after = Some(2);
+        for control in [ControlKind::Npc, ControlKind::External(we_contracts::keys::ControllerId(1))] {
+            let (mut st, ids) = world(51, &or);
+            let me = ids[0];
+            for (_, p) in st.people.iter_mut() {
+                p.core.dies = Instant::MAX;
+            }
+            st.set_control(me, control).expect("control");
+            st.sites.get_mut(site_a()).expect("site").law_code = Some(LawCode::Codified);
+            let (now, clock) = (st.now, st.clock_of(me));
+            let local = clock.local(now);
+            let p = st.people.get_mut(me).expect("me");
+            p.ext.home = Some(PlaceId(61));
+            let job = p.econ.job.as_mut().expect("job");
+            job.place = Some(PlaceId(60));
+            job.workdays = WeekMask(0x7f);
+            job.shift = Shift::new(local.day_minutes / 3, local.day_minutes * 2 / 3, local.day_minutes);
+            apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: PlaceId(61), pos: None } }], None, now).expect("move");
+            let raw = RawCase { at: now, kind: OffenceKind::Tortured, actor: me, victim: Some(ids[1]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
+            st.society.cases.push(LawCase { n: 1, raw, site: site_a(), steps, done: Vec::new(), held: true, held_day: Some(local.day), sentence: None, fine: None, release_day: None, death: false, closed: false });
+            st.society.captives.insert(me, accept("guard", surrender(me, "", now), now).expect("held"));
+
+            // The court sits at the first midnight; the sentence ends three days later.
+            let free_day = LocalDay(local.day.0 + 4);
+            let run = |st: &mut WorldState, until: Instant| crate::daily::advance(st, &or, &mut NoExecutor, until).expect("advance");
+            let judged = |ev: &[SimEvent]| -> Vec<LocalDay> {
+                ev.iter().filter_map(|e| match e {
+                    SimEvent::Attendance { who, day, .. } if *who == me => Some(*day),
+                    _ => None,
+                }).collect()
+            };
+            let ev = run(&mut st, clock.day_start(free_day));
+            assert!(!in_custody(&st, me) && st.society.cases[0].closed, "{control:?}: released");
+            assert_eq!(judged(&ev), Vec::<LocalDay>::new(), "{control:?}");
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::FineUnpaid { .. } | SimEvent::Mind(we_mind::events::MindEvent::WorkIncident(_)))), "{control:?}: {ev:?}");
+            let job = st.people.get(me).and_then(|p| p.econ.job.as_ref()).expect("job");
+            assert_eq!((job.strikes, job.state), (0, JobState::Employed), "{control:?}");
+
+            let ev = run(&mut st, clock.day_start(LocalDay(free_day.0 + 1)));
+            assert_eq!(judged(&ev), [free_day], "{control:?}");
+        }
     }
 }

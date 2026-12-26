@@ -2598,7 +2598,7 @@ mod duration_tests {
         assert!(seconds(st, &or, &req(me, "stand")) > 0.0);
         // laid down by an act of the world
         let (mut st, me) = postman(&or, 0.0);
-        assert!(run(&mut st, &or, &mut LocalExecutor, &req(me, "lie"), None).0.done);
+        assert!(run(&mut st, &or, &mut LocalExecutor, &req(me, "lie_down"), None).0.done);
         assert!(seconds(st, &or, &req(me, "stand")) > 0.0);
         let (st, me) = postman(&or, 0.0);
         assert_eq!(seconds(st, &or, &req(me, "stand")), 0.0);
