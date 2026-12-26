@@ -268,7 +268,8 @@ Still open (new):
     with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
-40. OPEN - we-sim (follows from DECISIONS 29, off-screen clocks; found by reading, not run): a prisoner on an Active
+40. RESOLVED (2026-12-26, DECISIONS 66, not built; hazards-places#13, #14): `law::free` passes the custody off screen, test
+    `law::tests::a_released_prisoner_does_not_live_the_custody_again`. The request was: a prisoner on an Active
     site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
     `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
@@ -633,10 +634,12 @@ What had to hold before the bless, and did:
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
 - OPEN (requests/we-space.md 7, 8; DECISIONS.md 62): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so
   anybody can pick up any mass; the judge only counts free hands (`gear::hands_free`), not for take_off and not for the
-  receiver of a hand_over. The seconds of the item verbs come from `action::duration_s` (take 2, hand_over 3, draw 1.5 for
-  every slot; none for put, throw, hide_item, put_on, take_off, search and stow), not from `we_body::timing::item_seconds`, so
-  cold or hurt hands do not slow them. Wanted: the hold and load check in `item_act`, the seconds from `item_seconds` for the
-  actor's timing view, and a `LocalExecutor` test in which a too heavy thing is refused.
+  receiver of a hand_over. put, throw, hide_item, put_on, take_off, search and stow have no `duration_key`, so they take no time.
+  Wanted: the hold and load check in `item_act`, the seconds of these verbs from `we_body::timing::item_seconds`, and a
+  `LocalExecutor` test in which a too heavy thing is refused.
+- RESOLVED (2026-12-26, not built; DECISIONS.md 69): the verbs with a `duration_key` (stand, strike, drag_out, dive, bandage, tourniquet,
+  the door verbs, take, pick_up, hand_over, draw) take the seconds of the actor's own body (`action::person_seconds`, w1 3.7.5), a
+  draw those of the slot the thing is in. The table `action::duration_s` is deleted. Tests: `action::duration_tests`.
 
 ### Goldens this chunk moves
 
@@ -681,3 +684,18 @@ above except the outdoor workplaces, which came later and were blessed on their 
   `sim.polity.years_unavailable` the range when the facts are back; `SiteState.polity_lost` holds an open loss. The casualties of a year without
   facts are kept on purpose: the daily pipeline has them too. Tests: `polity::tests::{years_without_facts_are_one_range_with_their_reason,
   a_fault_of_the_society_is_named_in_the_gap, unknown_guards_are_a_gap}`.
+
+## Integration v3 round 2, daily pipeline (2026-12-26; not built yet; DECISIONS.md 66)
+
+- RESOLVED (far-skip-rollup#40): a shift that began before the person decided for itself (`PlanExt.acts_from`) is not judged. Test:
+  `work::tests::a_shift_that_began_before_the_focus_is_not_judged`.
+- RESOLVED (far-skip-rollup#22): no off-screen talks at minutes lived on screen. Test:
+  `contacts::tests::the_hours_lived_on_screen_have_no_second_talks`.
+- RESOLVED (far-skip-rollup#0): the population of a settlement is the count of its year (`PolityOracle::site_people`), read before the
+  muster. Tests: `daily::fold_tests::{a_settlement_has_the_people_of_its_year, the_people_of_a_year_do_not_depend_on_the_skip}`.
+- RESOLVED (dead-won#1): sleep is read on the clock of the body (`Person::body_min`) in scenes and next door. Tests: we-links
+  `the_sleep_phase_does_not_count_the_days_of_a_fold`, we-world `a_neighbour_is_awake_by_the_clock_of_the_moment`.
+- OPEN - we-sim (known limits of DECISIONS 66; found by reading, not run): the day a skip begins in runs the economy of a whole off-screen
+  day on top of the part lived on screen, and a day that begins off screen and ends in focus has no talks for its first part.
+- Goldens that move: every fingerprint (`acts_from`, `SNAPSHOT_FORMAT` 17); the planet worlds also by the people of their
+  settlements; windows with a skip also by the attendance and the talks of the days at its ends.
