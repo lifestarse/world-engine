@@ -22,9 +22,9 @@ pub fn judge_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Loca
     }
     let Some(clock) = st.sites.get(site).map(|s| s.clock(st.epoch)) else { return out };
     for pid in st.residents(site) {
-        // DECISIONS 66: a prisoner cannot come to work. The law step holds and frees people at a local midnight,
-        // after this one, so whoever is held now was held on the whole of `day`, its release at this midnight
-        // included, and who is arrested at this midnight is still judged for `day`.
+        // DECISIONS 66: a prisoner cannot come to work. The law step arrests and frees at a local midnight, and
+        // runs after the attendance of that midnight. So whoever is held now was held all through `day`, also
+        // when he is about to be freed, and who is about to be arrested is still judged for `day`.
         if crate::law::in_custody(st, pid) {
             continue;
         }
