@@ -400,7 +400,17 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     // that lands on another place does nothing here. The scene place stays in the building the graph has
     // it in, since a roof strike picks buildings. A place the graph does not know is one more place.
     let home = s.hazards.homes.iter().find(|p| p.id == s.place).and_then(|p| p.home);
-    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home, ground_burns: s.place_kind.is_some_and(hz::ground_burns), class, roof };
+    let ground_burns = match s.place_kind {
+        Some(kind) => hz::ground_burns(kind),
+        None => {
+            // a scene set by the host without its place kind; only a wildfire front outdoors reads the ground
+            if outdoor(s) && starting.iter().any(|e| matches!(e.data, HazardKind::WildfireReach { .. })) {
+                s.gap(LinkId::Hazards, "hazards.no_place_kind", format!("{:?}", s.place));
+            }
+            false
+        }
+    };
+    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home, ground_burns, class, roof };
     let places: Vec<PlaceInfo> = s.hazards.homes.iter().copied().filter(|p| p.id != s.place).chain([here]).collect();
     let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
@@ -1491,6 +1501,8 @@ mod tests {
         let fire = HazardKind::WildfireReach { fire: "f1".to_string(), fuel: we_hazards::physics::sky::Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 0.0, bldg_p: 1.0 };
         let (mut st, mut link) = world_at_site(vec![now_event("wildfire_reach.d0.f1", fire)]);
         let mut s = scene("wildfire");
+        // an outdoor place burns only if its ground does
+        s.place_kind = Some(we_contracts::scales::PlaceKind::Field);
         s.site = Some(SITE);
         let a = add(&mut s, 1, 5.0, 5.0);
         begin(&mut s, &mut st, &mut link);
@@ -1501,6 +1513,30 @@ mod tests {
         HazardsLink.scene_end(&mut s, &mut LinkWorld::new(&mut st, &mut link).with_oracles(&or), None).unwrap();
         let applied = &st.sites.get(SITE).unwrap().hazards.applied;
         assert!(!applied.contains_key("wildfire_reach.d0.f1"), "{applied:?}");
+    }
+
+    /// Whether a front burns an outdoor scene depends on the kind of its place: a missing one is a gap,
+    /// not ground that quietly does not burn. Indoors the ground is not read.
+    #[test]
+    fn a_wildfire_at_an_outdoor_scene_without_a_place_kind_is_a_gap() {
+        use we_contracts::scales::PlaceKind;
+        let id = "wildfire_reach.d0.f1";
+        // (the gap is noted, the person is driven out and so left to the daily step)
+        let run = |mut s: Scene, kind: Option<PlaceKind>| {
+            let fire = HazardKind::WildfireReach { fire: "f1".to_string(), fuel: we_hazards::physics::sky::Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 0.0, bldg_p: 0.0 };
+            let (mut st, mut link) = world_at_site(vec![now_event(id, fire)]);
+            s.place_kind = kind;
+            s.site = Some(SITE);
+            add(&mut s, 1, 5.0, 5.0);
+            begin(&mut s, &mut st, &mut link);
+            let evs = harm_step(&mut s);
+            assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })), "the front is announced");
+            (s.has_gap("hazards.no_place_kind"), !s.hazards.applied.contains_key(id))
+        };
+        assert_eq!(run(scene("front_unknown"), None), (true, false));
+        assert_eq!(run(scene("front_field"), Some(PlaceKind::Field)), (false, true));
+        assert_eq!(run(scene("front_street"), Some(PlaceKind::Street)), (false, false));
+        assert_eq!(run(room("front_room"), None), (false, false));
     }
 
     /// Thunder starts no public event, but its lightning harm needs the site: a missing one is a gap.

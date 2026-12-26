@@ -2179,6 +2179,7 @@ mod tests {
         x.place = Some(here);
         x.present = vec![p(1), p(2), p(3), p(4)];
         x.watchers = watchers.iter().map(|w| Watcher { id: p(*w), sees: true }).collect();
+        x.timing = timing(&crate::tests::Hands(1.0), p(1));
         x
     }
     fn sheets(ids: &[u64]) -> JudgePhysics {

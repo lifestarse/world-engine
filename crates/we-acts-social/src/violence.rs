@@ -2066,6 +2066,7 @@ mod tests {
     fn resisted() -> VFacts {
         let mut x = VFacts::new(VActor::person(ME));
         x.patient = Some(VPatient::person(FOE, 0.5));
+        x.timing = Timing::of(&crate::tests::Hands(1.0), ME);
         x
     }
 
@@ -2130,6 +2131,7 @@ mod tests {
         let phys = JudgePhysics::new(WorldSeed(5)).with_sheet(ME, 30.0, &[(SkillId::WRESTLING, 50)]).with_sheet(FOE, 30.0, &[(SkillId::WRESTLING, 50)]);
         let mut x = VFacts::new(VActor::person(ME));
         x.actor.held_by.push(FOE);
+        x.timing = Timing::of(&crate::tests::Hands(1.0), ME);
         let mut seen = BTreeSet::new();
         for n in 0..100 {
             let (raw, _) = raw_of(VCls::BreakFree, &x, &phys, n);
