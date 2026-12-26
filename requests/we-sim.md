@@ -146,7 +146,7 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   purse (`household`: a member plans with and pays from its own then the head's cash and goods;
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
-  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are RESOLVED, not built: see the
+  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are RESOLVED (built and tested at 454b529): see the
   r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
@@ -184,7 +184,7 @@ New requests:
       (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
       every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
       verbs, from wherever the person stands.
-    - Hazard harm, the place: RESOLVED on fix/r1-space-place-graph, not built (DECISIONS.md 63). Before it,
+    - Hazard harm, the place: RESOLVED on fix/r1-space-place-graph, built and tested at 454b529 (DECISIONS.md 63). Before it,
       `hazards::local_day` put every resident at home (`PersonInfo.place =
       hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
       place graph is not rebuilt yet) and `wide::house_fires` took everyone with the address, whatever
@@ -215,7 +215,7 @@ New requests:
     parents' profiles) for `make_profile` in `add_person` and births.
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
-    RESOLVED, not built, with a derived graph instead of a stored one: see the r1-space-place-graph section below.
+    RESOLVED (built and tested at 454b529), with a derived graph instead of a stored one: see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
@@ -593,24 +593,24 @@ What had to hold before the bless, and did:
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED, not built: item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
+- RESOLVED (built and tested at 454b529): item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
   whereabouts registry, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
   site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
-- RESOLVED, not built: outdoor occupations (workplace Field, Water, Road, Wild) work outdoors in the site graph, so the daily
+- RESOLVED (built and tested at 454b529): outdoor occupations (workplace Field, Water, Road, Wild) work outdoors in the site graph, so the daily
   hazard pass meets them in the open (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`;
   DECISIONS.md 63).
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
-- RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
+- RESOLVED (built and tested at 454b529): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
   in the house fires.
-- RESOLVED, not built: `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
+- RESOLVED (built and tested at 454b529): `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
   the gap `sim.hazards.no_place`.
 - OPEN: a guest in a burning home is not harmed by the fire.
-- RESOLVED, not built: days caught up after a site leaves the Statistical tier find its people at home in all three hazard
+- RESOLVED (built and tested at 454b529): days caught up after a site leaves the Statistical tier find its people at home in all three hazard
   passes: `stand_of` reads the registry only for a day its people were stepped through (`DayMode::Watched`; tests
   `s12_a_day_caught_up_later_finds_people_at_home`, `s12_the_people_of_folded_days_are_at_home`).
 - OPEN: squad members on Active sites still use a registry place that nobody updates.
@@ -623,10 +623,14 @@ What had to hold before the bless, and did:
   cold or hurt hands do not slow them. Wanted: the hold and load check in `item_act`, the seconds from `item_seconds` for the
   actor's timing view, and a `LocalExecutor` test in which a too heavy thing is refused.
 
-### Goldens this chunk may move (from reading the code)
+### Goldens this chunk moves
 
 Against the goldens of main. The goldens of this branch were re-derived in 0fd7e41 (BLESS_LOG.md) and cover all that is
-above except the outdoor workplaces, which came later: no golden was run or blessed since.
+above except the outdoor workplaces, which came later. The golden tests ran at 454b529 without a bless:
+
+- OPEN, to review and bless: the outdoor workplaces move 8 keys of matrix.json: `planet_s1_p8` and `planet_s2_p8` `d30`, `y1`,
+  `y1000`, and `planet_s12_p8` `d30`, `y1`. genesis.json, scenes.json and the other 10 keys keep the values of 0fd7e41. With
+  `places::work_kind` always `Work` (a throwaway run, undone) all keys have the values of 0fd7e41.
 
 | golden | keys | why |
 |---|---|---|
@@ -635,7 +639,7 @@ above except the outdoor workplaces, which came later: no golden was run or bles
 | scenes.json | `fight_seed12`, `controlled_seed9` | the same |
 | matrix.json | `d1`, `d30`, `y1`, `y1000` of the planet worlds | also the hazard step, below |
 | genesis.json | `after_30h` | also the hazard step |
-| matrix.json, genesis.json, scenes.json | any key whose world has a resident with an outdoor occupation | outdoor workplaces (after 0fd7e41): place kind, light, area and link of `work.*`, exposure and harm at work |
+| matrix.json | the 8 keys above | outdoor workplaces (after 0fd7e41, not blessed): place kind, light, area and link of `work.*`, exposure and harm at work |
 | scenes.json | `fight_seed12`, `controlled_seed9` | also if a timed hand act is in them: it now takes `caps.fine` |
 
 - `SNAPSHOT_FORMAT` goes 15 -> 16 (we-world engine.rs). It is part of the snapshot bytes, so every snapshot fingerprint moves.

@@ -9,18 +9,19 @@ use we_contracts::keys::SceneKey;
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::{CastTier, EntityKind, PendingKind, SceneKind, SpeechAct, Volume};
 use we_contracts::scene::{CastRole, SceneSpec};
+use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, SceneId};
 use we_core::record::MemStore;
 use we_core::time::Span;
 use we_world::{BodyFilter, ControlMode, Engine, StopReason, WorldEvent};
 
-fn lead(p: PersonId) -> CastRole {
+fn lead(p: PersonId, at: Xy) -> CastRole {
     CastRole {
         actor: ActorId::Person(p),
         tier: CastTier::Lead,
         side: None,
         group: None,
-        at_m: None,
+        at_m: Some(at),
         face_deg: None,
     }
 }
@@ -32,6 +33,9 @@ fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
         .collect()
 }
 
+/// Opens a talk where `cast[0]` is, the members in a row 1 m apart. That place may be an outdoor
+/// workplace, where the seating rule puts strangers as far apart as they still see each other
+/// (w3 3.3): too far to understand a question said at normal volume.
 fn open_talk(e: &mut Engine<MemStore>, cast: &[PersonId], max: u32) -> SceneId {
     let place = e
         .god()
@@ -45,7 +49,11 @@ fn open_talk(e: &mut Engine<MemStore>, cast: &[PersonId], max: u32) -> SceneId {
         place,
         start: e.now(),
         step: Span::seconds(30),
-        cast: cast.iter().map(|p| lead(*p)).collect(),
+        cast: cast
+            .iter()
+            .enumerate()
+            .map(|(i, p)| lead(*p, Xy::new(2.0 + i as f64, 2.0)))
+            .collect(),
         ends: vec![],
         max_moments: max,
         beats: vec![],

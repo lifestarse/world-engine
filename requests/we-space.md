@@ -36,8 +36,8 @@ Each one has a local workaround in we-space; none of them blocks the build.
 
 ## r1-space-place-graph status (2026-12-25)
 
-The branch was last built at 8048c1f / 0fd7e41 (golden runs of we-world, BLESS_LOG.md). The edits after that (grips in the hold
-check, seconds of throwing and dressing) are not built.
+Built and tested at 454b529, the grips in the hold check and the seconds of throwing and dressing included. The goldens that
+moved after 0fd7e41 are in requests/we-sim.md (r1-space-place-graph).
 
 - RESOLVED: items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 61).
 - RESOLVED: item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills

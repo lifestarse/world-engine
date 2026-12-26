@@ -631,13 +631,13 @@ stays open.
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED, not built: item 5 (REQ-WORLD-5) - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
+- RESOLVED (built and tested at 454b529): item 5 (REQ-WORLD-5) - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
   `WorldOracles::place_graph`; `Address` is the one of we-contracts (DECISIONS.md 61), and `we_sim::homes::Address` named in
   item 5 no longer exists. A workplace has the kind and light of the `workplace` of its occupation (`places::work_kind`,
   DECISIONS.md 63).
 - OPEN: farmers have their own Field `work.farmer` beside the site place `field`; outdoor workplaces keep the 40 m link of the
   workshops; occupations with the workplace Home (weaver, healer, midwife) still get a separate building.
-- RESOLVED, not built: `pending_seconds` takes its seconds from `we_links::timing::PersonTiming` and no longer builds the
+- RESOLVED (built and tested at 454b529): `pending_seconds` takes its seconds from `we_links::timing::PersonTiming` and no longer builds the
   `TimingView` itself (DECISIONS.md 64).
 - OPEN, we-contracts / we-society: `HomeSetup.address` is free text built from the street name (we-society engine.rs), while
   the homes of the world have a typed `Address` from `we_sim::homes`. The two do not name the same dwelling. Wanted: an
