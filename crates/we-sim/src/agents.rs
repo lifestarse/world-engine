@@ -6,7 +6,7 @@ use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::{road_gaps, WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
 use crate::sky::{OutsideGround, MUD_GAP, SNOW_GAP};
-use crate::state::{ControlKind, WorldState};
+use crate::state::WorldState;
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::ActionRequest;
@@ -29,10 +29,9 @@ pub const STEP_MAX: usize = 64;
 pub fn actors(st: &WorldState, site: Option<SiteId>) -> Vec<PersonId> {
     st.people
         .iter()
-        .filter(|(_, p)| p.core.alive && p.control == ControlKind::Npc && p.body.is_some() && p.ext.squad.is_none() && p.scene_held.is_none())
         .filter(|(_, p)| site.is_none_or(|s| s == p.core.site))
         .filter(|(_, p)| st.sites.get(p.core.site).is_some_and(|s| s.lod == Lod::Active))
-        .filter(|(id, _)| !crate::law::in_custody(st, *id))
+        .filter(|(id, _)| crate::contacts::goes_about(st, *id))
         .map(|(id, _)| id)
         .collect()
 }
@@ -770,5 +769,168 @@ mod sleep_tests {
         st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body").wake(we_body::types::Cause::Forced, &ctx, &or.body, &mut Vec::new());
         let left = pressure(&st, woken);
         assert!(left >= RESTED_MIN && left < evening, "{left}");
+    }
+}
+
+/// spec-world:WSPEC-06 through the real queue. `role_road_minutes` has its own test
+/// (`tests_v2::wspec06_roles_pay_their_road`), which passes whether or not the queue asks for the
+/// road. These tests fail without the `road_minutes` override of `impl DailyWorld for Daily`: the
+/// default of the trait is 0, so every request would run at the decision minute.
+#[cfg(test)]
+mod wspec06_tests {
+    use super::*;
+    use crate::action::NoExecutor;
+    use crate::tests::{oracles, world};
+    use std::sync::Arc;
+    use we_contracts::effect::{Effect, Location};
+    use we_core::id::{ActorId, PlaceId};
+    use we_mind::agency::queue::AgencyEvent;
+    use we_mind::person::work::{Shift, WeekMask};
+
+    const HOME: PlaceId = PlaceId(71);
+    const WORK: PlaceId = PlaceId(70);
+    /// Every way of the site in minutes, and the whole minutes a walker pays for it.
+    const ROAD: f64 = 17.4;
+    const PAID: i64 = 18;
+
+    /// Every way of the site takes the same time.
+    struct Road(f64);
+    impl crate::oracles::RoadOracle for Road {
+        fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &WalkPace) -> Option<f64> {
+            Some(self.0)
+        }
+    }
+
+    /// A cook who decides now, with no need and nothing owed, standing at `stands`; the shift begins
+    /// in `to_shift` minutes, today is a workday, and nobody else has a turn for a day.
+    fn worker(road: f64, to_shift: u32, stands: PlaceId) -> (WorldState, WorldOracles, PersonId) {
+        let mut or = oracles(false);
+        or.roads = Some(Arc::new(Road(road)));
+        let (mut st, ids) = world(27, &or);
+        let me = ids[0];
+        let now = st.now;
+        let lt = st.clock_of(me).local(now);
+        for id in ids.iter().filter(|id| **id != me) {
+            st.people.get_mut(*id).expect("neighbour").plan.busy_until = now.minute().0 + 1440;
+        }
+        let p = st.people.get_mut(me).expect("me");
+        assert_eq!(p.plan.busy_until, now.minute().0, "the turn is due now");
+        p.ext.home = Some(HOME);
+        let job = p.econ.job.as_mut().expect("a cook has a job");
+        job.place = Some(WORK);
+        job.shift = Shift::new(lt.minute + to_shift, lt.minute + to_shift + 480, lt.day_minutes);
+        job.workdays = WeekMask(0x7f);
+        let stand = [Effect::Move { who: ActorId::Person(me), to: Location { place: stands, pos: None } }];
+        crate::effects::apply_effects(&mut st, &or, &stand, None, now).expect("move");
+        (st, or, me)
+    }
+
+    /// What one turn did; all minutes count from the decision.
+    #[derive(Debug, PartialEq)]
+    struct Turn {
+        verb: String,
+        start: i64,
+        end: i64,
+        busy: i64,
+        place: Option<PlaceId>,
+    }
+
+    fn turn(verb: &str, start: i64, end: i64, busy: i64, place: PlaceId) -> Turn {
+        Turn { verb: verb.to_string(), start, end, busy, place: Some(place) }
+    }
+
+    /// The one turn of `me` that `run_npcs` takes at the present minute.
+    fn take_turn(st: &mut WorldState, or: &WorldOracles, me: PersonId) -> Turn {
+        let now = st.now;
+        let pm = now.minute().0;
+        let (turns, ev) = run_npcs(st, or, &mut NoExecutor, now, 8);
+        assert_eq!(turns, 1, "only this person is due");
+        let acts: Vec<(String, i64, i64)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                SimEvent::Action { actor, verb, done: true, start, end, .. } if *actor == ActorId::Person(me) => Some((verb.as_str().to_string(), start.minute().0 - pm, end.minute().0 - pm)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts.len(), 1, "{ev:?}");
+        let (verb, start, end) = acts.into_iter().next().expect("one action");
+        let busy = st.people.get(me).expect("me").plan.busy_until - pm;
+        Turn { verb, start, end, busy, place: st.whereabouts.place_of(ActorId::Person(me)) }
+    }
+
+    /// A day awake that calls for sleep at once: the minutes since the person woke and the pressure of the
+    /// body, which are the two sides of the need (we-mind `scores`).
+    fn tire(st: &mut WorldState, pid: PersonId) {
+        const AWAKE: i64 = 1190;
+        let now = st.now;
+        let p = st.people.get_mut(pid).expect("me");
+        p.ext.woke = now.minute().0 - AWAKE;
+        let b = p.body.as_mut().expect("a body");
+        let t = b.now_min() + now.since(p.cursor).as_seconds_f64() / 60.0;
+        b.needs.sleep = we_body::needs::SleepAnchor::awake(t - AWAKE as f64, we_body::needs::s_norm());
+    }
+
+    /// A worker at home whose shift runs already: the work starts at the decision minute plus the
+    /// road, and the slot covers both. With a road of 0 the same world starts the work at once, so the
+    /// 18 minutes come from the road alone. Without the override both runs start at 0.
+    #[test]
+    fn wspec06_the_queue_runs_work_at_pm_plus_road() {
+        for (road, paid) in [(ROAD, PAID), (0.0, 0)] {
+            let (mut st, or, me) = worker(road, 0, HOME);
+            assert_eq!(take_turn(&mut st, &or, me), turn("work", paid, paid + 240, paid + 240, WORK), "road {road}");
+        }
+    }
+
+    /// The shift begins in 18 minutes and the road takes 18: the person leaves now and arrives in the
+    /// first minute of the shift. Without the override the work is asked for before the shift, is
+    /// refused (`place.closed`), and the person does something else.
+    #[test]
+    fn wspec06_who_leaves_in_time_starts_with_the_shift() {
+        let (mut st, or, me) = worker(ROAD, PAID as u32, HOME);
+        let today = st.clock_of(me).local(st.now).day;
+        assert_eq!(take_turn(&mut st, &or, me), turn("work", PAID, PAID + 240, PAID + 240, WORK));
+        let p = st.people.get(me).expect("me");
+        let begins = p.econ.job.as_ref().and_then(|j| j.shift).expect("shift").start;
+        assert_eq!(p.ext.arrived_work, Some((today, begins)), "the attendance record is the arrival");
+    }
+
+    /// The way home is paid like the way to work, and a role done where the person stands starts at
+    /// the decision minute although every way takes 18 minutes.
+    #[test]
+    fn wspec06_only_a_role_done_elsewhere_waits_for_the_road() {
+        // at work already
+        let (mut st, or, me) = worker(ROAD, 0, WORK);
+        assert_eq!(take_turn(&mut st, &or, me), turn("work", 0, 240, 240, WORK));
+        // thirst is met on the spot (a slot is at least 30 minutes)
+        for stands in [HOME, WORK] {
+            let (mut st, or, me) = worker(ROAD, 0, stands);
+            let pm = st.now.minute().0;
+            st.people.get_mut(me).expect("me").ext.last_drink = pm - 1000;
+            assert_eq!(take_turn(&mut st, &or, me), turn("drink", 0, 5, 30, stands));
+        }
+        // sleep is at home
+        for (stands, paid) in [(HOME, 0), (WORK, PAID)] {
+            let (mut st, or, me) = worker(ROAD, 0, stands);
+            tire(&mut st, me);
+            assert_eq!(take_turn(&mut st, &or, me), turn("sleep", paid, paid + 480, paid + 480, HOME));
+        }
+    }
+
+    /// The queue's own report over the `Daily` world: `Chosen` keeps the decision minute, and its
+    /// minutes are the road plus the work.
+    #[test]
+    fn wspec06_the_chosen_minutes_include_the_road() {
+        for (road, paid) in [(ROAD, 18), (0.0, 0)] {
+            let (mut st, or, me) = worker(road, 0, HOME);
+            let pm = st.now.minute().0;
+            let ids = actors(&st, None);
+            let mut plans = BTreeMap::from([(me, st.people.get(me).expect("me").plan.clone())]);
+            let mut exec = NoExecutor;
+            let mut w = Daily::new(&mut st, &or, &mut exec, ids);
+            let rep = we_mind::step_people(&mut w, &mut plans, pm, 8, &or.mind);
+            let verb = VerbKey::new("work").expect("verb");
+            assert_eq!(rep.events, vec![AgencyEvent::Chosen { pid: me, verb, role: Some(Role::Work), target: None, pm, minutes: paid + 240 }], "road {road}");
+            assert_eq!(plans[&me].busy_until, pm + i64::from(paid) + 240, "road {road}");
+        }
     }
 }

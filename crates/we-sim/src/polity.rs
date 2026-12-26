@@ -3,6 +3,7 @@
 use crate::det::{stream, D_LAW};
 use crate::events::SimEvent;
 use crate::law::Drafted;
+use crate::life::apply_deaths;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
@@ -106,13 +107,21 @@ pub fn muster_size(army: u64, site_pop: u64, country_pop: u64) -> u32 {
 }
 
 /// Daily refresh of one site (w1 3.22.2): reads the country, notices new and ended wars, posts
-/// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20).
+/// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20). The first
+/// refresh of a timeline year also reads who owns the site in that year (`change_owner`), at every level of
+/// detail: a dead country has no facts, so its site would never hear of the end of its wars.
 pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
+    let year = at.year();
+    let Some(s) = st.sites.get(site) else { return out };
+    if s.polity_now.as_ref().map(|n| n.year) != Some(year) {
+        if let Some(owner) = or.polity.as_ref().and_then(|p| p.site_polity(site, year)) {
+            out.extend(change_owner(st, site, owner, at));
+        }
+    }
     let Some(s) = st.sites.get(site) else { return out };
     let Some(polity) = s.polity else { return out };
     let site_pop = s.population;
-    let year = at.year();
     let facts = match or.polity.as_ref().and_then(|p| p.facts(polity, year)) {
         Some(f) => f,
         None => {
@@ -157,23 +166,7 @@ pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalD
         }
     }
     for e in ended {
-        out.push(SimEvent::WarEnded { site, enemy: e });
-        let back: Vec<PersonId> = st.society.drafted.iter().filter(|(_, d)| d.enemy == e).map(|(p, _)| *p).collect();
-        for pid in back {
-            let home = st.people.get(pid).map(|p| p.core.site);
-            if home != Some(site) {
-                continue;
-            }
-            st.society.drafted.remove(&pid);
-            if let Some(p) = st.people.get_mut(pid) {
-                p.ext.squad = None;
-                p.plan.where_ = WhereLabel::Home;
-                p.plan.goal = None;
-            }
-            // A soldier is fed and sleeps off screen at any level of detail (`daily`), so the needs
-            // go along with the clock.
-            crate::daily::pass_off_screen(st, pid, at);
-        }
+        out.push(end_war(st, site, e, at));
     }
     if let Some(s) = st.sites.get_mut(site) {
         if facts.law.is_some() {
@@ -185,6 +178,85 @@ pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalD
         s.polity_now = Some(PolityNow { year, polity, wars: facts.wars, allies: facts.allies, army: facts.army, conscription: facts.conscription, guard: facts.guard, since });
     }
     out
+}
+
+/// The war of a site against `enemy` is over (w1 8.10): its soldiers from this site come home.
+fn end_war(st: &mut WorldState, site: SiteId, enemy: PolityId, at: Instant) -> SimEvent {
+    let back: Vec<PersonId> = st.society.drafted.iter().filter(|(_, d)| d.enemy == enemy).map(|(p, _)| *p).collect();
+    for pid in back {
+        let home = st.people.get(pid).map(|p| p.core.site);
+        if home != Some(site) {
+            continue;
+        }
+        st.society.drafted.remove(&pid);
+        if let Some(p) = st.people.get_mut(pid) {
+            p.ext.squad = None;
+            p.plan.where_ = WhereLabel::Home;
+            p.plan.goal = None;
+        }
+        // A soldier is fed and sleeps off screen at any level of detail (`daily`), so the needs
+        // go along with the clock.
+        crate::daily::pass_off_screen(st, pid, at);
+    }
+    SimEvent::WarEnded { site, enemy }
+}
+
+/// \[NEW\] (goldens:G6) The yearly polity step of a site in a long skip (ARCHITECTURE.md 7.2, the
+/// Statistical tier, `daily::statistical_year`), called once per site and timeline year at the last local
+/// midnight `at` of that year, after the natural deaths up to `at` (`life::settle_deaths_at`): the
+/// `refresh` of that year, which also reads its owner, then the war casualties of the `days` days that end
+/// at `at`.
+pub(crate) fn refresh_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, days: u32) -> Vec<SimEvent> {
+    let mut out = refresh(st, or, site, day, at);
+    let lost = casualties_of_year(st, or, site, at.year(), days);
+    for (pid, _) in &lost {
+        // the clock and the needs of the fallen stop at the death, like those of everyone who dies off screen
+        crate::daily::pass_off_screen(st, *pid, at);
+    }
+    out.extend(apply_deaths(st, &lost, at));
+    out
+}
+
+/// The site belongs to `owner` from now on; nothing happens when it already does. The wars of the old
+/// country end here with it, also one the new country fights against the same enemy: that is a war of its
+/// own, which the `refresh` that called this declares, dates and musters for. Without this the soldiers of a dead
+/// country would stay drafted, at worst against the country they now live in.
+fn change_owner(st: &mut WorldState, site: SiteId, owner: PolityId, at: Instant) -> Vec<SimEvent> {
+    let Some(s) = st.sites.get_mut(site) else { return Vec::new() };
+    if s.polity == Some(owner) {
+        return Vec::new();
+    }
+    s.polity = Some(owner);
+    let wars = s.polity_now.take().map(|old| old.wars).unwrap_or_default();
+    wars.into_iter().map(|e| end_war(st, site, e, at)).collect()
+}
+
+/// Share of the soldiers lost in `days` days at a daily loss of `p_day`: 1 - (1 - p_day)^days.
+fn loss_over(p_day: f64, days: u32) -> f64 {
+    if !(p_day > 0.0) || days == 0 {
+        return 0.0;
+    }
+    if p_day >= 1.0 {
+        return 1.0;
+    }
+    -we_core::math::exp_m1(f64::from(days) * we_core::math::ln_1p(-p_day))
+}
+
+/// \[NEW\] War casualties of `days` days of a timeline year among the drafted of a site: one keyed roll
+/// per soldier and year. Unlike `casualties` it does not ask for a squad: the step stands at the end of
+/// its days, so who is drafted in it has served in them. Squads form on the first simulated day
+/// (`enlist`).
+fn casualties_of_year(st: &WorldState, or: &WorldOracles, site: SiteId, year: i64, days: u32) -> Vec<(PersonId, String)> {
+    let p = loss_over(or.cfg.war_loss_per_day, days);
+    let s = stream(st.seed, D_LAW).sub("war_loss_year").sub(year);
+    st.society
+        .drafted
+        .keys()
+        .copied()
+        .filter(|pid| st.people.get(*pid).is_some_and(|x| x.core.alive && x.core.site == site))
+        .filter(|pid| s.unit(*pid) < p)
+        .map(|pid| (pid, "war".to_string()))
+        .collect()
 }
 
 /// War casualties among the drafted of a site \[NEW\] (w1 8.10): one keyed roll per soldier and day.
@@ -534,11 +606,16 @@ mod tests {
         assert_eq!((UNIT_SIZE, COMPANY), (10, 100));
     }
 
+    /// Facts of a country at war with the given ones.
+    fn facts(polity: PolityId, wars: &[PolityId]) -> crate::oracles::PolityFacts {
+        crate::oracles::PolityFacts { polity, population: 10_000, army: 400, wars: wars.iter().copied().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, land: None, food_months: None }
+    }
+
     /// Oracles whose country (of site a) is at war or at peace.
     fn country(at_war: bool) -> WorldOracles {
-        let enemy = PolityId(2);
+        let enemies = [PolityId(2)];
         let mut t = crate::society::PolityTimeline::new();
-        t.insert(0, crate::oracles::PolityFacts { polity: PolityId(1), population: 10_000, army: 400, wars: at_war.then_some(enemy).into_iter().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, land: None, food_months: None });
+        t.insert(0, facts(PolityId(1), if at_war { &enemies[..] } else { &[] }));
         let mut or = crate::tests::oracles(true);
         // nobody falls: the test follows the soldiers home
         or.cfg.war_loss_per_day = 0.0;
@@ -613,6 +690,212 @@ mod tests {
             st.fingerprint().expect("fp")
         };
         assert_eq!(run(&[2880]), run(&[1200, 1680]));
+    }
+
+    /// A timeline that also knows who owns the sites in the listed years.
+    struct Owned {
+        timeline: crate::society::PolityTimeline,
+        owners: BTreeMap<i64, PolityId>,
+    }
+    impl crate::oracles::PolityOracle for Owned {
+        fn facts(&self, polity: PolityId, year: i64) -> Option<crate::oracles::PolityFacts> {
+            crate::oracles::PolityOracle::facts(&self.timeline, polity, year)
+        }
+        fn site_polity(&self, _site: SiteId, year: i64) -> Option<PolityId> {
+            self.owners.get(&year).copied()
+        }
+    }
+
+    /// Oracles of (year, country, its wars) rows and (year, owner of the sites) rows.
+    fn history(rows: &[(i64, PolityId, &[PolityId])], owners: &[(i64, PolityId)], war_loss_per_day: f64) -> WorldOracles {
+        let mut timeline = crate::society::PolityTimeline::new();
+        for (year, polity, wars) in rows {
+            timeline.insert(*year, facts(*polity, wars));
+        }
+        let mut or = crate::tests::oracles(false);
+        or.cfg.war_loss_per_day = war_loss_per_day;
+        or.polity = Some(std::sync::Arc::new(Owned { timeline, owners: owners.iter().copied().collect() }));
+        or
+    }
+
+    /// The test world with site a in country 1 and two men of an age to serve among its people.
+    fn men() -> (WorldState, [PersonId; 2]) {
+        let (mut st, ids) = crate::tests::world(44, &crate::tests::oracles(false));
+        st.sites.get_mut(crate::tests::site_a()).expect("a").polity = Some(PolityId(1));
+        for pid in [ids[0], ids[2]] {
+            let core = &mut st.people.get_mut(pid).expect("p").core;
+            core.sex = Some(Sex::Male);
+            core.dies = Instant::at_minute(50 * we_core::time::MINUTES_PER_YEAR);
+        }
+        (st, [ids[0], ids[2]])
+    }
+
+    /// The local midnight in the first weeks of a timeline year at which the tests run the yearly step.
+    fn step_of(st: &WorldState, year: i64) -> (LocalDay, Instant) {
+        let clock = st.sites.get(crate::tests::site_a()).expect("a").clock(st.epoch);
+        let day = clock.local(Instant::at_minute(year * we_core::time::MINUTES_PER_YEAR + 20_000)).day;
+        let at = clock.day_start(day);
+        assert_eq!(at.year(), year);
+        (day, at)
+    }
+
+    /// The yearly step of site a in the given year.
+    fn year_step(st: &mut WorldState, or: &WorldOracles, year: i64) -> Vec<SimEvent> {
+        let (day, at) = step_of(st, year);
+        refresh_year(st, or, crate::tests::site_a(), day, at, 365)
+    }
+
+    /// Declarations (true) and ends (false) of wars, in the order of the events.
+    fn wars(ev: &[SimEvent]) -> Vec<(bool, PolityId)> {
+        ev.iter()
+            .filter_map(|e| match e {
+                SimEvent::WarDeclared { enemy, .. } => Some((true, *enemy)),
+                SimEvent::WarEnded { enemy, .. } => Some((false, *enemy)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_war_of_some_years_is_declared_once_and_ended_once() {
+        let (home, enemy) = (PolityId(1), PolityId(2));
+        let or = history(&[(0, home, &[]), (1, home, &[enemy]), (2, home, &[enemy]), (3, home, &[])], &[], 0.0);
+        let (mut st, men) = men();
+        let mut seen = Vec::new();
+        for year in 0..4 {
+            let ev = year_step(&mut st, &or, year);
+            seen.push(wars(&ev));
+            let serves = year == 1 || year == 2;
+            assert!(men.iter().all(|p| st.society.drafted.contains_key(p) == serves), "year {year}");
+            assert_eq!(st.sites.get(crate::tests::site_a()).expect("a").polity_now.as_ref().map(|n| n.year), Some(year));
+        }
+        assert_eq!(seen, [vec![], vec![(true, enemy)], vec![], vec![(false, enemy)]]);
+        assert!(st.society.drafted.is_empty());
+    }
+
+    /// Country 1 dies in its war with country 2. Whoever takes the site, the soldiers of that war are
+    /// released: under the old enemy, and under a third country with a war of its own against it.
+    #[test]
+    fn a_site_whose_country_ended_follows_the_new_owner() {
+        let (dead, enemy, heir) = (PolityId(1), PolityId(2), PolityId(3));
+        let site = crate::tests::site_a();
+        for (owner, its_wars) in [(enemy, vec![]), (heir, vec![]), (heir, vec![enemy])] {
+            let case = format!("{owner:?} at war with {its_wars:?}");
+            let or = history(&[(1, dead, &[enemy]), (2, owner, &its_wars)], &[(1, dead), (2, owner)], 0.0);
+            let (mut st, men) = men();
+            assert_eq!(wars(&year_step(&mut st, &or, 1)), [(true, enemy)], "{case}");
+            let at = step_of(&st, 1).1;
+            enlist(&mut st, site, at);
+            assert!(men.iter().all(|p| st.people.get(*p).expect("p").ext.squad.is_some()), "{case}");
+
+            let ev = year_step(&mut st, &or, 2);
+            let mut want = vec![(false, enemy)];
+            want.extend(its_wars.iter().map(|e| (true, *e)));
+            assert_eq!(wars(&ev), want, "{case}");
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{case}: {ev:?}");
+            let day = step_of(&st, 2).0;
+            let s = st.sites.get(site).expect("a");
+            assert_eq!(s.polity, Some(owner), "{case}");
+            let now = s.polity_now.as_ref().expect("facts");
+            assert_eq!((now.year, now.polity), (2, owner), "{case}");
+            assert_eq!(now.since, its_wars.iter().map(|e| (*e, day)).collect::<BTreeMap<_, _>>(), "{case}: a new war has a new date");
+            for pid in men {
+                let p = st.people.get(pid).expect("p");
+                assert!(p.ext.squad.is_none() && p.plan.where_ == WhereLabel::Home, "{case}: {pid:?} left the old army");
+                let want = its_wars.first().map(|e| Drafted { day, enemy: *e });
+                assert_eq!(st.society.drafted.get(&pid).copied(), want, "{case}: {pid:?}");
+            }
+        }
+    }
+
+    /// The same on simulated days: the first refresh in the new year reads its owner, without a yearly step.
+    #[test]
+    fn the_first_refresh_of_a_year_follows_the_owner() {
+        use we_core::sched::Lod;
+        let (dead, enemy, heir) = (PolityId(1), PolityId(2), PolityId(3));
+        let site = crate::tests::site_a();
+        let or = history(&[(1, dead, &[enemy]), (2, heir, &[])], &[(1, dead), (2, heir)], 0.0);
+        let (mut st, men) = men();
+        st.set_site_lod(site, Lod::Active).expect("lod");
+        let clock = st.sites.get(site).expect("a").clock(st.epoch);
+        let new_year = Instant::at_minute(2 * we_core::time::MINUTES_PER_YEAR);
+        let last = clock.local(new_year.saturating_add(we_core::time::Span::ms(-1))).day;
+        let step = |st: &mut WorldState, k: i64, year: i64| {
+            let day = LocalDay(last.0 + k);
+            let at = clock.day_start(day);
+            assert_eq!(at.year(), year);
+            let ev = refresh(st, &or, site, day, at);
+            assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { .. })), "{ev:?}");
+            enlist(st, site, at);
+            wars(&ev)
+        };
+        assert_eq!(step(&mut st, 0, 1), [(true, enemy)]);
+        assert!(men.iter().all(|p| st.people.get(*p).expect("p").ext.squad.is_some()));
+
+        assert_eq!(step(&mut st, 1, 2), [(false, enemy)]);
+        let s = st.sites.get(site).expect("a");
+        assert_eq!(s.polity, Some(heir));
+        assert_eq!(s.polity_now.as_ref().map(|n| (n.year, n.polity)), Some((2, heir)));
+        assert!(st.society.drafted.is_empty(), "the soldiers are released");
+        for pid in men {
+            let p = st.people.get(pid).expect("p");
+            assert!(p.ext.squad.is_none() && p.plan.where_ == WhereLabel::Home, "{pid:?} left the old army");
+        }
+        assert!(step(&mut st, 2, 2).is_empty(), "nothing new on the next day");
+    }
+
+    /// An oracle that knows no owners leaves the site where it is, and the dead country is a gap.
+    #[test]
+    fn a_site_of_unknown_owner_keeps_its_polity() {
+        let (home, enemy) = (PolityId(1), PolityId(2));
+        let or = history(&[(1, home, &[enemy])], &[], 0.0);
+        let (mut st, _) = men();
+        year_step(&mut st, &or, 1);
+        let ev = year_step(&mut st, &or, 2);
+        assert!(matches!(&ev[..], [SimEvent::Gap { code }] if code.starts_with("sim.polity.unavailable")), "{ev:?}");
+        assert_eq!(st.sites.get(crate::tests::site_a()).expect("a").polity, Some(home));
+    }
+
+    #[test]
+    fn the_loss_of_many_days_is_the_loss_of_each() {
+        let mut left = 1.0;
+        for _ in 0..365 {
+            left *= 1.0 - 0.0005;
+        }
+        assert!((loss_over(0.0005, 365) - (1.0 - left)).abs() < 1e-12);
+        assert!((loss_over(0.0005, 1) - 0.0005).abs() < 1e-15);
+        assert_eq!([loss_over(1.0, 0), loss_over(1.0, 9), loss_over(2.0, 9), loss_over(0.0, 9), loss_over(f64::NAN, 9)], [0.0, 1.0, 1.0, 0.0, 0.0]);
+    }
+
+    /// Soldiers fall in the year of their muster already, at the step, and nobody else does.
+    #[test]
+    fn the_yearly_step_takes_the_casualties_of_its_days() {
+        let or = history(&[(1, PolityId(1), &[PolityId(2)])], &[], 1.0);
+        let (day, at) = step_of(&men().0, 1);
+        for (days, fall) in [(0, false), (365, true)] {
+            let (mut st, men) = men();
+            let ev = refresh_year(&mut st, &or, crate::tests::site_a(), day, at, days);
+            let dead: Vec<PersonId> = ev.iter().filter_map(|e| match e { SimEvent::PersonDied { who, at: t, cause } if *t == at && cause == "war" => Some(*who), _ => None }).collect();
+            let drafted: Vec<PersonId> = st.society.drafted.keys().copied().collect();
+            assert!(men.iter().all(|p| drafted.contains(p)));
+            assert_eq!(dead, if fall { drafted } else { Vec::new() }, "{days} days");
+            for pid in &dead {
+                let p = st.people.get(*pid).expect("p");
+                assert_eq!((p.core.alive, p.core.dies, p.plan.busy_until), (false, at, at.minute().0), "{pid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn equal_states_have_equal_years() {
+        let (home, enemy) = (PolityId(1), PolityId(2));
+        let or = history(&[(1, home, &[enemy]), (2, home, &[enemy]), (3, enemy, &[])], &[(3, enemy)], 0.002);
+        let run = || {
+            let (mut st, _) = men();
+            let ev: Vec<SimEvent> = (1..4).flat_map(|y| year_step(&mut st, &or, y)).collect();
+            (ev, st.fingerprint().expect("fp"))
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]

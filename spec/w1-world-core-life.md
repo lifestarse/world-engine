@@ -791,6 +791,10 @@ All prices are fractions of the *reference monthly income* `base_income` = the h
   `appraisal.apply_perceived` to its ties (only what was perceived shifts a tie). Returns who moved.
 * **decay**: once per world day (3.15) `ties.decay(book, now, day_min)` with half-lives in world days
   (fear 7, respect 90, grudge 30; close/trust/debt do not decay).
+* [NEW] (DECISIONS 60) **off-screen talks**: on a local day nobody acted on (8.4) the talks come right before the decay.
+  When a person talks and to whom are the choices the NPC queue (3.14) would make over that day, with every need met
+  off screen; each talk applies the talk rule above to both sides, with the same time gap. Soldiers in a squad,
+  prisoners, controlled persons and the cast of a scene take no part.
 
 ### 3.14 NPC scheduler (life_agents)
 
@@ -856,8 +860,8 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
    So the body integrates **continuously on every clock move**, not once a day.
    [Rust, DECISIONS.md 53: after its step each living person's body, adults included, is aged to the absolute identity
    age, `Body::grow_to` (s06 8.10), every day and not at birthdays or monthly, so children grow and the age-bound
-   norms of adults follow; also at the end of a folded stretch (the skipped days of a catch-up, the rollup), where no
-   body steps. A body held by a scene is left alone and catches up at the next
+   norms of adults follow; also at each folded day and at the end of a fold, where no healthy
+   body steps, and at every local midnight of a Statistical site (DECISIONS.md 60). A body held by a scene is left alone and catches up at the next
    daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are
    not aged.]
 4. Knowledge upkeep (only if the head has a body): `got = upkeep.tick(ledger, clock, state, minutes_per_year, day_min)`;
@@ -1084,7 +1088,7 @@ household stock (3.18.3); then **wild places** by the biome of the settlement ce
 new ids and links touching them are added).
 [NEW] (DECISIONS 29) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
 serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
-standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start or
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start,
 right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
 Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
 A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;
@@ -1345,6 +1349,8 @@ else the neutral-word hash rule. No names service or no language -> None.
   not `1 / n`; the rest of the strikes fall on roofs that are not modelled. Collapse and ember ignition follow the
   building class of the home (collapse under ash: its roof class). Slides (landslide, mudflow, avalanche) keep the
   uniform draw of the places they hit.
+  [NEW] (DECISIONS 60) A folded day of a long skip runs the same daily step, with its rows, harm and fear. The years of a
+  Statistical site have no local hazards; their cataclysms are settled once per timeline year, without fear (8.4).
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
@@ -1789,7 +1795,21 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
 * **Scene** (metres, seconds) - scene subsystem.
 * **Active settlement(s)**: full scheduler for all materialised persons, place graph, whereabouts.
 * **Background**: persons elsewhere advance by closed-form daily summaries (fed, paid, aged; hazards catch-up as in
-  3.28) - the principled version of `offscreen_fed`.
+  3.28) - the principled version of `offscreen_fed`. They also talk (3.13).
+* **Folded days** (DECISIONS 60): the days of a long skip beyond the catch-up horizon. Each of the first
+  `ROLLUP_EXACT_DAYS` = 3660 runs, in the order of 8.6, bodies (only of people with an open wound or an illness), talks
+  and ties decay, hazards, economy and weather. Weather and hazard rows are logged on their own day; background days,
+  skill gains and tie changes are not. For the days beyond that wages, other incomes and rents are paid exactly
+  by whole periods (what cannot be paid stays owed) and only the living costs are sampled (7 days, scaled); only the
+  cataclysms are settled, and people with an open wound or an illness live their days in their bodies until they are well.
+* **Statistical** (DECISIONS 60): every site in a skip over `far_threshold_years`. Besides the days of the hurt and the
+  ill (below), one step per timeline year, at the last local midnight of the year, so it does not depend on how a skip is
+  split: natural deaths, cataclysms, owner and wars of the year (8.10), population growth, one `Rollup` and one
+  `RolledUp` row. Nobody works, buys or talks. No cash moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
+  As long as somebody there has an open wound or an illness, the site also steps at each local midnight: the natural
+  deaths up to it, then the day in the bodies of the hurt and the ill (nobody infects anybody), at the same midnights in
+  a fold and in slices. This includes the days of the last, unfinished year. When the site is in focus again, its local
+  hazards are caught up to the last yearly step (3.28) and the days since it are settled as off-screen days.
 A person keeps one state struct across tiers; tier changes are explicit events.
 
 ### 8.5 Persons as first-class, born and stored [NEW]
@@ -1798,6 +1818,10 @@ Add the obviously missing demographic mechanics: births in households (fertility
 marriage/household formation, moving out, natural death already exists, inheritance of the dwelling and cash.
 Residents of a building are materialised lazily with stable ids (3.16) and may be evicted from memory when
 unobserved and unchanged (re-derivable).
+[NEW] (DECISIONS 60) At the end of every far skip a new generation of the resident roster fills the home settlement up to
+the number of persons of the genesis spec, around the survivors: natural keys `gen.<g>.hh.<k>.*` (genesis:
+`genesis.hh.<k>.*`), ages drawn for the instant of the return. The snapshot keeps generation, instant and the number of
+residents already there (`Snapshot.roster`, `SNAPSHOT_FORMAT` 15), because the seed alone does not give them.
 
 ### 8.6 Daily pipeline as an explicit ordered system list
 `DailySystem` trait with `fn day(&mut World, LocalDay)`; fixed order: arrivals, bodies, knowledge upkeep, ties decay,
@@ -1825,6 +1849,9 @@ shops have stock (ties into trades/crafts specs).
 Demobilisation when a war leaves `state.wars` (squad dissolved, kit kept or returned by law), casualties from
 `war.army` losses applied to drafted persons proportionally (keyed roll), desertion as an action; sentences with
 durations; guard pursuit as a process; bail/fines from the law table.
+[NEW] (DECISIONS 60) A Statistical year rolls the casualties once per soldier, with p = 1 - (1 - `war_loss_per_day`)^days.
+The owner of a settlement is read on its first refresh of each year, on simulated, off-screen and missed days as in a
+Statistical year. When it changes, the wars of the old country end for the settlement and its soldiers come home.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;

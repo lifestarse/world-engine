@@ -315,7 +315,9 @@ impl TieBook {
         out
     }
 
-    /// Rewrite every decaying scale to its value at now; drop sparse scales that reach a base of 0.
+    /// Drops the sparse scales that have faded to a base of 0. Value and anchor of the others stay:
+    /// `scale_at` reads them lazily, and rewriting the rounded value at every call would stop the decay as
+    /// soon as the loss between two calls is under half a point (DECISIONS 60).
     pub fn decay(&mut self, now: i64, bases: &dyn TieBases, day_min: u32, cfg: &TieConfig) {
         for (a, row) in self.0.iter_mut() {
             for (b, tie) in row.iter_mut() {
@@ -326,11 +328,8 @@ impl TieBook {
                         continue;
                     }
                     let base = bases.base(*a, *b, axis);
-                    let v = scale_at(tie, axis, now, base, day_min, cfg);
-                    if v == 0 && base == 0 {
+                    if base == 0 && scale_at(tie, axis, now, base, day_min, cfg) == 0 {
                         tie.sparse.remove(&k);
-                    } else if tie.sparse.get(&k).is_some_and(|(old, m)| *old != v || *m < now) {
-                        tie.sparse.insert(k, (v, now));
                     }
                 }
             }
@@ -531,12 +530,39 @@ mod tests {
         d.shift_scale(A, B, TieAxis::Fear, 20, 0, &NoBases, 1440, &c);
         assert_eq!(d.value(A, B, TieAxis::Fear, 7 * 1440, &NoBases, 1440, &c), 10);
         d.decay(7 * 1440, &NoBases, 1440, &c);
-        assert_eq!(d.get(A, B).unwrap().sparse[&TieScale::Fear], (10, 7 * 1440));
+        assert_eq!(d.get(A, B).unwrap().sparse[&TieScale::Fear], (20, 0), "value and anchor stay");
+        assert_eq!(d.value(A, B, TieAxis::Fear, 7 * 1440, &NoBases, 1440, &c), 10);
         d.decay(1_000 * 1440, &NoBases, 1440, &c);
         assert!(d.get(A, B).unwrap().sparse.is_empty());
         let rows = b.rows(0, &NoBases, 1440, &c);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].grudge, 30);
+    }
+
+    /// However often the daily pass calls `decay`, a scale fades by its half-life: the loss between two
+    /// calls is mostly under half a point and must not be rounded away.
+    #[test]
+    fn frequent_decay_calls_do_not_stop_the_decay() {
+        let c = cfg();
+        for step in [720, 1440] {
+            let mut book = TieBook::default();
+            let mut tie = Tie::new(0, 0, 0);
+            for k in [TieScale::Grudge, TieScale::Respect, TieScale::Fear] {
+                tie.sparse.insert(k, (60, 0));
+            }
+            book.insert(A, B, tie);
+            let untouched = book.clone();
+            for now in (step..=330 * 1440).step_by(step as usize) {
+                book.decay(now, &NoBases, 1440, &c);
+                for axis in [TieAxis::Grudge, TieAxis::Respect, TieAxis::Fear] {
+                    let value = |b: &TieBook| b.value(A, B, axis, now, &NoBases, 1440, &c);
+                    assert_eq!(value(&book), value(&untouched), "{axis:?} at minute {now}, a call every {step} minutes");
+                }
+            }
+            assert_eq!(book.value(A, B, TieAxis::Grudge, 330 * 1440, &NoBases, 1440, &c), 0);
+            let left: Vec<TieScale> = book.get(A, B).unwrap().sparse.keys().copied().collect();
+            assert_eq!(left, [TieScale::Respect], "the faded scales are gone");
+        }
     }
 
     #[test]

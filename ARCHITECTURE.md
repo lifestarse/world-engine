@@ -1493,7 +1493,20 @@ Rules:
   demotes every site to Background, and over more than `far_threshold` (default 5 years) to Statistical:
   only the polity and planetary tiers run; persons that matter are kept through ledger identities and
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
-  `Rollup` rows written for what was not simulated in detail).
+  `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 60):
+  * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
+    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
+    moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well, in a
+    step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths. All bodies age at
+    each local midnight.
+  * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
+    catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
+    folded day ages the bodies, runs them (only those of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
+    logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold wages, incomes and
+    rents are paid by whole periods, the living costs are sampled and only cataclysms run.
+  * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
+    366 local days) and the days since it as missed days; then a new generation of residents fills the home
+    settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
 
 ### 7.3 Level of detail
 
@@ -1514,6 +1527,9 @@ Rules:
   identity exists". Unobserved, unchanged materialised persons may be evicted (they re-derive identically).
 * **Promotion and demotion are events** (`world.lod_changed`). Demotion folds unsimulated detail into a
   ledger `Rollup`; promotion runs the closed-form catch-up (needs, money, age) from the person's cursor.
+  A Statistical site that comes back into focus first catches up its local hazards to its cursor
+  (`Engine::hazards_to_cursor`), then settles its missed local days as off-screen days
+  (`we_sim::daily::settle_missed`), before anybody new is materialised.
 * **Scenes open automatically** (w3 8.10) when fine resolution matters: hostile stances within mutual
   detection range, a body entering water, a pursuit, a death-risk hazard event at an Active site, or a
   controller asking for one. They close by the end rules of w3 3.17. Several scenes run at once if their
@@ -1810,8 +1826,9 @@ myworld/
   head.anchor          { seq, hash }                       written tmp + fsync + rename after every commit
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
-                       state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
-                       ended, acts_ext }   (acts_ext is absent while empty; the agenda is part of state)
+                       roster: RosterEpoch, state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
+                       ended, acts_ext, places }   (acts_ext is absent while empty, places while the place graphs
+                       in use are those of the state; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK
@@ -1880,7 +1897,7 @@ myworld/
   but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
   format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
-  1 here too. `SNAPSHOT_FORMAT` covers everything the snapshot
+  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it

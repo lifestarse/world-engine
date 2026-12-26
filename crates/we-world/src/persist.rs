@@ -82,7 +82,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         same_home(&snap, &cfg, &derived)?;
-        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, &snap.state)?;
+        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, snap.roster)?;
         let mut e = Engine {
             cfg,
             seed: snap.seed,
@@ -218,11 +218,7 @@ impl<S: EventStore> Engine<S> {
                     return Err(format!("attach gave controller {c:?}, the log {controller:?}"));
                 }
             }
-            WorldEvent::Detached {
-                controller,
-                died: false,
-                ..
-            } => {
+            WorldEvent::Detached { controller, .. } => {
                 self.detach(*controller).map_err(|e| format!("detach: {e}"))?;
             }
             WorldEvent::Observed { controller } => {
@@ -467,7 +463,7 @@ impl WorldEvent {
         matches!(
             self,
             WorldEvent::Attached { .. }
-                | WorldEvent::Detached { died: false, .. }
+                | WorldEvent::Detached { .. }
                 | WorldEvent::IntentSubmitted { .. }
                 | WorldEvent::Observed { .. }
                 | WorldEvent::Deferred { .. }

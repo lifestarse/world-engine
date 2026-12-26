@@ -1533,6 +1533,8 @@ pub trait Society {                               // MapLore: s04b F.2 step 7
     fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     fn genesis_map(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear)
         -> Result<(PoliticalMap, MapLore), SocietyFault>;                       // same history as genesis_home at home_year
+    // [NEW] (DECISIONS.md 60) the countries, people and settlement owners of genesis_map at the same arguments, without its names
+    fn genesis_counts(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault>;
     // tier of the genesis species at home_year and its steps (year, tier) in (floor(home_year), to]
     fn genesis_tech(&self, w: &SocietyWorld, spec: &GenesisSpec, home_year: CosmicYear, to: i64)
         -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;

@@ -110,8 +110,8 @@ below stays open.
   body cues convert the event with it (`scene::body_event_codes`; the cause comes from the we-body event). `cause`,
   `at_s` and the IllnessId of FellIll/Recovered are not in the contract record. 34 of the 40 contract kinds come from
   a we-body event; Unconscious, IllDeath, PoisonDeath, Panic, Shaken and Hangover have no we-body kind.
-- RESOLVED: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
-  rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
+- RESOLVED: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the days and the end of a fold and at the
+  local midnights of Statistical sites (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
   now all or nothing (test `a_refused_grow_to_changes_nothing`), stops the growth at `GROWTH_END_Y` also inside one call,
   and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
   the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,

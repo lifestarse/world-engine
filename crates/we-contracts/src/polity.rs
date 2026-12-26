@@ -7,7 +7,7 @@
 use crate::genesis::{TechConfig, TechTier};
 use crate::keys::SpeciesId;
 use crate::ports::PlanetHandle;
-use crate::world::{Biosphere, PlanetConditions};
+use crate::world::{Biosphere, PlanetConditions, PoliticalMap};
 use crate::world_acts::LevyWay;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -151,6 +151,33 @@ pub struct StateLore {
     pub capital_province: ProvinceId,
     pub at_war_with: Option<PolityId>,
     pub army_share: f64,
+}
+
+/// \[NEW\] One country of a map without its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountryCount {
+    pub country_id: PolityId,
+    /// The cell of the capital settlement.
+    pub capital: CellId,
+    pub population: u64,
+}
+
+/// \[NEW\] The people and the borders of a map without a single name (`Society::genesis_counts`): its
+/// countries in the map's order and the country of every settlement (none on a map without people).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GenesisCounts {
+    pub countries: Vec<CountryCount>,
+    pub owners: BTreeMap<SiteId, PolityId>,
+}
+
+impl GenesisCounts {
+    /// The counts a map holds. `m` passes population_errors: every capital is a settlement of the map.
+    pub fn of(m: &PoliticalMap) -> GenesisCounts {
+        GenesisCounts {
+            countries: m.countries.iter().filter_map(|k| Some(CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id)?.cell, population: k.population })).collect(),
+            owners: m.settlements.iter().filter_map(|s| Some((s.settlement_id, s.country_id?))).collect(),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ polity facade (s04 B.5)

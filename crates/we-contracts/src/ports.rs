@@ -9,7 +9,7 @@ use crate::control::Observation;
 use crate::error::PortResult;
 use crate::genesis::{GenesisSpec, GiftKey, TechTier};
 use crate::keys::*;
-use crate::polity::{Coexistence, MapLore, PolityQuery, SocietyFault, SocietyWorld};
+use crate::polity::{Coexistence, GenesisCounts, MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use crate::scales::*;
 use crate::world::*;
 use std::sync::Arc;
@@ -109,6 +109,9 @@ pub trait Society {
     fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.
     fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// The countries, their people and the owner of every settlement of `genesis_map` at the same
+    /// arguments (`GenesisCounts::of` that map), without its names and its lore.
+    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault>;
     /// The tech timeline of the genesis world: the tier of the genesis species at `home_year` and its
     /// steps (year, new tier) in (floor(home_year), to], ascending by year. The same tech source as the
     /// maps (`SocietyWorld.tech`): the tier equals `genesis_map(.., home_year, home_year)`'s `tech`.

@@ -1,7 +1,7 @@
 //! The body model wired into the world layer: bodies age with their persons (life:WB-07) and a wound
 //! outside the schema is a gap of the world (requests:REQ-SIM-29). Each test fails without its fix.
 use crate::action::NoExecutor;
-use crate::daily::{advance_minutes, catch_up, rollup, wound_row_gap, WOUND_ROW_GAP};
+use crate::daily::{advance_minutes, catch_up, fold_timed, wound_row_gap, WOUND_ROW_GAP};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::{Creature, PersonInit, WorldState};
@@ -101,21 +101,20 @@ fn wb07_a_newborn_lives_and_grows() {
 
 #[test]
 fn wb07_folded_days_age_the_body() {
-    // The fold itself, before any daily tick could catch up.
-    let or = oracles(false);
+    // The fold itself, before any daily tick could catch up: with no catch-up days it reaches its end.
+    let mut or = oracles(false);
+    or.cfg.max_catchup_days = 0;
     let (mut st, ids) = quiet_world(64, &or);
     let (child, held) = (ids[4], ids[3]);
     st.people.get_mut(held).expect("held").scene_held = Some(SceneId(1));
     let (cm0, held_age) = (body(&st, child).profile.cm, body(&st, held).profile.age);
     let to = st.now.saturating_add(Span::minutes(DAY * 100));
-    rollup(&mut st, to);
+    assert!(!fold_timed(&mut st, &or, to).is_empty());
     assert_body_age(&st, child, to);
     assert!(body(&st, child).profile.cm > cm0);
     assert_eq!(body(&st, held).profile.age, held_age, "a scene owns the body it holds");
 
     // The days a catch-up skips (here all of them).
-    let mut or = oracles(false);
-    or.cfg.max_catchup_days = 0;
     let (mut st, ids) = quiet_world(64, &or);
     let until = st.now.saturating_add(Span::minutes(DAY * 30));
     let ev = catch_up(&mut st, &or, until);

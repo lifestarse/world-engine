@@ -83,6 +83,8 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// live only in settlements that pass the livability test.
 /// 14: `EnvPoint.humidity` of an open scene (`Scene.env`, `Scene.outside`) is a share 0..1; format 13 and
 /// older stored percent, and the scene would read 60 % as the share 60.0 until the next world minute.
+/// 15 (DECISIONS.md 60): `Snapshot.roster`, the generation of residents that fills the home settlement
+/// (`genesis::RosterEpoch`): after a far skip it cannot be derived from the seed.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -92,7 +94,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 14;
+pub const SNAPSHOT_FORMAT: u32 = 15;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +173,8 @@ pub(crate) struct Snapshot {
     pub spec: GenesisSpec,
     pub cfg: EngineConfig,
     pub info: GenesisInfo,
+    /// Which generation of residents the roster of the home settlement is (the roster itself is derived).
+    pub roster: genesis::RosterEpoch,
     /// The world state (the whereabouts registry included; its transient movement log is not saved).
     pub state: WorldState,
     pub link: LinkWorldData,
@@ -221,6 +225,7 @@ struct SnapshotRef<'a> {
     spec: &'a GenesisSpec,
     cfg: &'a EngineConfig,
     info: &'a GenesisInfo,
+    roster: genesis::RosterEpoch,
     state: &'a WorldState,
     link: &'a LinkWorldData,
     scenes: Vec<&'a SceneRun>,
@@ -256,7 +261,8 @@ pub struct Engine<S: EventStore> {
     /// Derived: the place graph of every site with materialised people, as of the last
     /// `refresh_places` (saved only while the state has moved on: `Snapshot.places`).
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
-    /// Derived: the statistical resident roster of the home settlement (owner decision 10).
+    /// The statistical resident roster of the home settlement (owner decision 10): derived from the seed,
+    /// the spec and its epoch, and the snapshot keeps the epoch.
     pub(crate) roster: genesis::Roster,
     pub(crate) record: Record<S>,
     /// Replay of a save: nothing is appended to the record.
@@ -370,7 +376,7 @@ impl<S: EventStore> Engine<S> {
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
         let (st, sim_events, info) = genesis::populate(seed, spec, &cfg, &derived, &or)?;
-        let roster = genesis::roster(seed, spec, &cfg, &derived, &st)?;
+        let roster = genesis::roster(seed, spec, &cfg, &derived, genesis::first_epoch(&derived, &st))?;
         let mut e = Engine {
             cfg,
             seed,
@@ -502,6 +508,7 @@ impl<S: EventStore> Engine<S> {
             spec: &self.spec,
             cfg: &self.cfg,
             info: &self.info,
+            roster: self.roster.epoch,
             state: &self.st,
             link: &self.link,
             scenes: self.scenes.values().collect(),
@@ -794,9 +801,17 @@ impl<S: EventStore> Engine<S> {
         f
     }
 
-    /// Re-evaluates the tier of every site: focus sites are Active, the others Background.
-    /// Statistical sites stay Statistical until they enter the focus (ARCHITECTURE.md 7.3).
+    /// Re-evaluates the tier of every site (`retier`) and materialises the residents near the observers.
     pub(crate) fn reassign_lod(&mut self) {
+        self.retier();
+        self.materialise_near_observed();
+    }
+
+    /// Focus sites are Active, the others Background. Statistical sites stay Statistical until they enter
+    /// the focus (ARCHITECTURE.md 7.3). What such a site missed, the local hazards of its yearly steps
+    /// (`hazards_to_cursor`) and the days since the last of them, is settled at once, by the people who
+    /// lived it: whoever is materialised after this did not.
+    fn retier(&mut self) {
         let focus = self.focus();
         let plan: Vec<(SiteId, Lod)> = self
             .st
@@ -813,10 +828,63 @@ impl<S: EventStore> Engine<S> {
                 (want != s.lod).then_some((id, want))
             })
             .collect();
+        let back: Vec<SiteId> = plan
+            .iter()
+            .map(|(site, _)| *site)
+            .filter(|site| self.st.sites.get(*site).is_some_and(|s| s.lod == Lod::Statistical))
+            .collect();
         for (site, lod) in plan {
             self.set_lod(site, lod);
         }
-        self.materialise_near_observed();
+        if !back.is_empty() {
+            self.refresh_places();
+            let before = self.links_day();
+            let mut past = self.hazards_to_cursor(&back);
+            past.extend(we_sim::daily::settle_missed(&mut self.st, &self.or));
+            past.sort_by_key(|(t, _)| *t);
+            self.log_sim_at(past);
+            self.clock_moved(before);
+        }
+    }
+
+    /// \[NEW\] (DECISIONS 60) Brings the local hazards of `sites` up to their cursors (`daily_done`). The
+    /// yearly step of a Statistical site moves the cursor and not the hazard ledger, and the next daily
+    /// pass applies every day the ledger is behind to whoever lives there by then. A skip that ends
+    /// before the next local midnight leaves no missed day to do that in time. A ledger that was never
+    /// stepped starts with the day of its first pass and has nothing to catch up.
+    fn hazards_to_cursor(&mut self, sites: &[SiteId]) -> Vec<(Instant, SimEvent)> {
+        let mut out = Vec::new();
+        for site in sites {
+            let Some(s) = self.st.sites.get(*site) else {
+                continue;
+            };
+            let at = s.daily_done;
+            // the local day that ended at the cursor
+            let day = we_core::time::LocalDay(s.clock(self.st.epoch).local(at).day.0 - 1);
+            if s.hazards.state.day.is_some_and(|last| last < day.0) {
+                let ev = we_sim::hazards::local_day(&mut self.st, &self.or, *site, day, at);
+                out.extend(ev.into_iter().map(|e| (at, e)));
+            }
+        }
+        out
+    }
+
+    /// \[NEW\] (goldens:G6, DECISIONS 60) The return from a far skip: a new generation of residents fills the
+    /// home settlement around those who still live there. The deaths of the skip must be settled.
+    fn next_generation(&mut self) {
+        let epoch = genesis::next_epoch(self.roster.epoch, &self.st, self.roster.site, self.st.now);
+        let planned = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, epoch);
+        self.take_generation(epoch.generation, planned);
+    }
+
+    /// Takes a planned generation into use. One that cannot be planned is a gap in the log: the roster
+    /// stays that of the generation before, of which only those are still materialised whose life span has
+    /// not ended, so nobody dead comes back and the settlement may stay empty.
+    fn take_generation(&mut self, generation: u32, planned: Result<genesis::Roster, GenesisError>) {
+        match planned {
+            Ok(roster) => self.roster = roster,
+            Err(e) => self.gap("world.residents.generation", format!("generation {generation}: {e}")),
+        }
     }
 
     /// Materialises the roster households near the observed agents (owner decision 10, w1 8.5):
@@ -832,15 +900,15 @@ impl<S: EventStore> Engine<S> {
         for s in self.sessions.values() {
             if let Some(p) = self.st.people.get(s.person) {
                 if p.core.alive && p.core.site == site {
-                    anchors.insert(genesis::Roster::position(&p.core.natural));
+                    anchors.insert(self.roster.position(&p.core.natural));
                 }
             }
         }
-        let (start, now) = (self.derived.start(), self.st.now);
+        let now = self.st.now;
         let mut events = Vec::new();
         let mut new = BTreeSet::new();
         for i in self.roster.near(&anchors) {
-            match genesis::materialise_household(&mut self.st, &self.or, &self.roster, i, start, now, &mut events) {
+            match genesis::materialise_household(&mut self.st, &self.or, &self.roster, i, now, &mut events) {
                 Ok(ids) => new.extend(ids),
                 Err(e) => {
                     if let Some(g) = self.st.gap("world.residents.materialise", format!("household {i}:{e}")) {
@@ -1149,16 +1217,21 @@ impl<S: EventStore> Engine<S> {
     /// the focus is promoted again at the end; detail inside the skip is folded. The day upkeep of the
     /// acts store is brought up to the last midnight of the skip, once, at its end (DECISIONS 49).
     ///
-    /// The days that are not folded run the daily pipeline, which reads the homes of the place
-    /// graphs (`ext.home`: who a hazard finds in which building). So the graphs are brought up to
-    /// date before the first of these days (at the start of the skip, or right after its fold: no
-    /// standard midnight in general), at every later standard midnight, as in the master loop, and
-    /// at the end of the skip: who lost a home before or in the skip is judged at the new one from
-    /// the next of these on (DECISIONS 29). The fold comes first and by itself, because its end depends on the end of the
-    /// skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up to the target
-    /// itself, so the facade work it owes is done at its end (`clock_moved`) and does not wait for a
-    /// slice that may not come. A far skip has no daily pipeline (every site is Statistical), runs in
-    /// one piece and refreshes the graphs only at its end.
+    /// Folded days and the days after them run hazards and the economy, which read the homes of the
+    /// place graphs (`ext.home`: who a hazard finds in which building, who shares a purse). So the
+    /// graphs are brought up to date at the start of the skip, right after its fold (no standard
+    /// midnight in general), at every later standard midnight, as in the master loop, and at the end of
+    /// the skip: who lost a home before or in the skip is judged at the new one from the next of these
+    /// on (DECISIONS 29). Inside the fold they stay as they are; its hazards find a home taken since by
+    /// themselves (`we_sim::hazards`). The fold comes first and by itself, because its end depends on
+    /// the end of the skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up
+    /// to the target itself, so the facade work it owes is done at its end (`clock_moved`) and does not
+    /// wait for a slice that may not come. A far skip has no daily pipeline: every site is Statistical and
+    /// settles its timeline years (`we_sim::daily`: polity, cataclysms, population). It runs in one piece
+    /// and refreshes the graphs only at its end. There the sites in focus settle the local
+    /// hazards of the last days of these years and what is left of their last year as missed days
+    /// (`retier`), and then a new generation of residents fills the places of the dead
+    /// (`next_generation`); a site out of focus stays Statistical.
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -1192,7 +1265,12 @@ impl<S: EventStore> Engine<S> {
         }
         if far {
             self.advance_world(target);
+            if !self.ended {
+                self.retier();
+                self.next_generation();
+            }
         } else {
+            self.refresh_places();
             let before = self.links_day();
             let folded = we_sim::daily::fold_timed(&mut self.st, &self.or, target);
             self.log_sim_at(folded);
@@ -1243,6 +1321,10 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
+        }
+        if snap.roster != self.roster.epoch {
+            self.roster = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, snap.roster)
+                .map_err(|e| e.to_string())?;
         }
         self.st = snap.state;
         self.link = snap.link;
@@ -1590,7 +1672,7 @@ mod tests {
 
     /// A panic of the last night of a long skip is no reason to flee in the hours before it: the
     /// personal clocks go along with the skip (`we_sim::daily::advance_timed`), so nobody acts them
-    /// out again. A near skip settles that night itself, a far one leaves it to the next advance.
+    /// out again. A near skip settles that night on the way, a far one at its end, as a missed day.
     #[test]
     fn a_panic_inside_a_long_skip_is_not_fled_from_in_the_hours_before_it() {
         for (days, far) in [(45, false), (2200, true)] {
@@ -1625,7 +1707,7 @@ mod tests {
                     acted += 1;
                 }
                 assert!(acted > 0, "{case}: life goes on");
-                // The stored anchor, read after the advance that settles the night of a far skip.
+                // The stored anchor: the fear itself has faded by now.
                 afraid += e
                     .st
                     .residents(site)
@@ -1638,6 +1720,69 @@ mod tests {
         }
     }
 
+    /// A world of penniless brothers of a rich head, each in a house of his own; the head comes first.
+    fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
+        use we_core::units::Money;
+        use we_sim::Relation;
+        let mut e = bare(seed, 6);
+        let people: Vec<PersonId> = e.st.residents(e.info.home_site);
+        let head = *people.first().expect("residents");
+        for pid in &people {
+            let p = e.st.people.get_mut(*pid).expect("resident");
+            p.econ = we_mind::Econ::default();
+            p.core.relation = Some(Relation::Brother);
+            p.core.head = Some(head);
+        }
+        let h = e.st.people.get_mut(head).expect("head");
+        h.econ.wallet.cash = Money(1_000_000_000);
+        h.core.relation = Some(Relation::Head);
+        h.core.head = None;
+        let gaps = we_sim::homes::assign(&mut e.st);
+        e.log_sim(gaps);
+        e.refresh_places();
+        let homes: BTreeSet<PlaceId> = people
+            .iter()
+            .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
+            .collect();
+        assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
+        (e, people)
+    }
+
+    /// Who moved since the last standard midnight lives at the new home from the first day of a long
+    /// skip, folded days included: brothers who moved in with the head eat from his purse in the fold.
+    #[test]
+    fn a_fold_starts_with_the_homes_of_its_first_day() {
+        let run = |refreshed: bool| {
+            let (mut e, people) = penniless_brothers(74);
+            e.or.cfg.max_catchup_days = 40;
+            let (head, kin) = people.split_first().expect("residents");
+            let address = e.st.people.get(*head).expect("head").ext.address.clone();
+            assert!(address.is_some(), "the head has an address");
+            for pid in kin {
+                e.st.people.get_mut(*pid).expect("brother").ext.address = address.clone();
+            }
+            assert!(e.graphs != e.graphs_of_state(), "the graphs still have the old homes");
+            if refreshed {
+                e.refresh_places();
+            }
+            e.advance(Span::std_days(100)).expect("advance");
+            let folded: Vec<i64> = e
+                .god()
+                .events_of::<SimEvent>()
+                .expect("events")
+                .into_iter()
+                .filter_map(|ev| match ev {
+                    SimEvent::RolledUp { net_cash, .. } => Some(net_cash),
+                    _ => None,
+                })
+                .collect();
+            (folded, e.fingerprint().expect("fingerprint"))
+        };
+        let (folded, world) = run(false);
+        assert_eq!(folded.len(), 1, "one fold: {folded:?}");
+        assert_eq!((folded, world), run(true));
+    }
+
     /// The place graphs follow the homes at every midnight of a long skip, not only at its start and
     /// end. Penniless brothers of a rich head live in houses of their own and go hungry, until a quake
     /// inside the skip brings every house down and the head takes them in. A purse is shared under one
@@ -1645,32 +1790,11 @@ mod tests {
     /// after the quake on.
     #[test]
     fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
-        use we_core::units::Money;
-        use we_sim::Relation;
         let mut fed = 0;
         for seed in 74..78 {
-            let mut e = bare(seed, 6);
-            let people: Vec<PersonId> = e.st.residents(e.info.home_site);
+            let (mut e, people) = penniless_brothers(seed);
             // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
             let (head, kin) = people.split_first().expect("residents");
-            for pid in &people {
-                let p = e.st.people.get_mut(*pid).expect("resident");
-                p.econ = we_mind::Econ::default();
-                p.core.relation = Some(Relation::Brother);
-                p.core.head = Some(*head);
-            }
-            let h = e.st.people.get_mut(*head).expect("head");
-            h.econ.wallet.cash = Money(1_000_000_000);
-            h.core.relation = Some(Relation::Head);
-            h.core.head = None;
-            let gaps = we_sim::homes::assign(&mut e.st);
-            e.log_sim(gaps);
-            e.refresh_places();
-            let homes: BTreeSet<PlaceId> = people
-                .iter()
-                .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
-                .collect();
-            assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
 
             let quake = quakes(&mut e, &[5]) + 5;
             e.advance(Span::std_days(45)).expect("advance");
@@ -1695,6 +1819,219 @@ mod tests {
             }
         }
         assert!(fed > 0, "a head and a brother live through one of the quakes");
+    }
+
+    /// goldens:G6: a far skip outlives everybody. At its end a new generation lives in the home settlement,
+    /// and it did not live the days before it came: the missed days of the last year are settled first. The
+    /// generation belongs to the save: a snapshot, a replay and a rollback bring back the right one.
+    #[test]
+    fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
+        let mut e = bare(74, 20);
+        let home = e.info.home_site;
+        let first = e.roster.epoch;
+        assert_eq!(first.generation, 0);
+        let sp = e.save_point().expect("save point");
+        let young = e.fingerprint().expect("fingerprint");
+
+        let back = e.st.now.saturating_add(Span::years(1000).expect("1000 years"));
+        e.advance(back.since(e.st.now)).expect("skip");
+        assert_eq!(e.st.now, back);
+        assert_eq!(e.roster.epoch, genesis::RosterEpoch { generation: 1, at: back, base: 0 });
+        let living: BTreeSet<PersonId> = e.st.residents(home).into_iter().collect();
+        assert!(!living.is_empty(), "somebody lives in the settlement");
+        for pid in &living {
+            let core = &e.st.people.get(*pid).expect("resident").core;
+            assert!(core.natural.starts_with("gen.1.hh."), "{}", core.natural);
+        }
+        let s = e.st.sites.get(home).expect("home site");
+        assert_eq!(s.lod, Lod::Active);
+        assert!(back.since(s.daily_done) < Span::std_days(1), "no missed day is left for the newcomers");
+
+        // The tail of the log is replayed, the skip included; then the same from a snapshot.
+        let fp = e.fingerprint().expect("fingerprint");
+        let replayed = Engine::open(e.record.store().clone(), None).expect("replay");
+        assert_eq!(replayed.roster, e.roster);
+        assert_eq!(replayed.fingerprint().expect("fingerprint"), fp);
+        e.close().expect("close");
+        let mut again = Engine::open(e.record.store().clone(), None).expect("open");
+        assert_eq!(again.roster, e.roster);
+        assert_eq!(again.fingerprint().expect("fingerprint"), fp);
+
+        e.advance(Span::hours(1)).expect("advance");
+        again.advance(Span::hours(1)).expect("advance");
+        assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+        let lived = |ev: &SimEvent| matches!(ev, SimEvent::Background { who, .. } if living.contains(who));
+        let evs = e.god().events_of::<SimEvent>().expect("events");
+        assert!(!evs.iter().any(lived), "a newcomer lived days before it came");
+
+        e.rollback(sp).expect("rollback");
+        assert_eq!(e.roster.epoch, first);
+        assert_eq!(e.fingerprint().expect("fingerprint"), young);
+    }
+
+    /// DECISIONS 60: a far skip that ends between the last local midnight of a year and the next one leaves
+    /// no missed day. The local hazards before that midnight are settled all the same before the new
+    /// generation comes: they hit those who still live there, and no newcomer at the next daily pass.
+    #[test]
+    fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a_far_skip() {
+        for years in [7, 1000] {
+            let mut e = bare(74, 20);
+            let home = e.info.home_site;
+            // The ledger is in use before the skip, as in a world that has run for some days.
+            quakes(&mut e, &[]);
+            e.advance(Span::std_days(2)).expect("advance");
+            let s = e.st.sites.get(home).expect("home site");
+            assert!(s.hazards.state.day.is_some(), "the daily pass has run");
+
+            let clock = s.clock(e.st.epoch);
+            let next_year = Instant::at_minute((e.st.now.year() + years + 1) * MINUTES_PER_YEAR);
+            let last = clock.local(next_year.saturating_add(Span::ms(-1))).day;
+            let midnight = clock.day_start(last);
+            let hit_day = last.0 - 1;
+            let today = clock.local(e.st.now).day.0;
+            quakes(&mut e, &[hit_day - today]);
+            let quake = format!("quake.d{hit_day}.test");
+            let back = midnight.saturating_add(Span::hours(10));
+            e.advance(back.since(e.st.now)).expect("skip");
+            assert_eq!(e.st.now, back);
+            let skips = e.god().events_of::<WorldEvent>().expect("events");
+            assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })), "{years} years");
+
+            let s = e.st.sites.get(home).expect("home site");
+            assert_eq!(s.daily_done, midnight, "{years} years: no missed day after the yearly step");
+            assert_eq!(s.hazards.state.day, Some(hit_day), "{years} years");
+            assert!(s.hazards.done.contains(&quake), "{years} years");
+            let newcomers: Vec<PersonId> = e
+                .st
+                .residents(home)
+                .into_iter()
+                .filter(|p| e.st.people.get(*p).expect("resident").core.natural.starts_with("gen.1."))
+                .collect();
+
+            // Over the next local midnight, the first daily pass the newcomers live through.
+            let next = clock.day_start(we_core::time::LocalDay(last.0 + 1));
+            e.advance(next.since(back) + Span::minutes(1)).expect("advance");
+            let s = e.st.sites.get(home).expect("home site");
+            assert_eq!(s.hazards.state.day, Some(last.0), "{years} years");
+            let met = s.hazards.applied.get(&quake).cloned().unwrap_or_default();
+            for pid in &newcomers {
+                assert!(!met.contains(pid), "{years} years: {pid:?} met a quake from before it came");
+                let lost = e.st.people.get(*pid).expect("newcomer").ext.displaced.as_ref();
+                assert!(lost.is_none_or(|d| d.cause != "quake"), "{years} years: {pid:?} lost a home to it");
+            }
+            if years == 1000 {
+                assert!(!newcomers.is_empty(), "a new generation came");
+            } else {
+                assert!(!met.is_empty(), "the quake hits those who lived through the skip");
+            }
+        }
+    }
+
+    /// The households of a new generation that nobody has observed yet are the same people in the saved
+    /// world and in the one opened from the save: only the epoch in the snapshot tells who they are.
+    #[test]
+    fn a_save_after_a_far_skip_materialises_the_same_newcomers() {
+        use crate::control::ControlMode;
+        let mut e = bare(74, 300);
+        e.advance(Span::years(1000).expect("1000 years")).expect("skip");
+        e.close().expect("close");
+        let mut again = Engine::open(e.record.store().clone(), None).expect("open");
+        let known: BTreeSet<PersonId> = e.st.people.keys().collect();
+        // Controlling the last materialised household brings in the households after it.
+        let last = format!("gen.1.hh.{}.head", genesis::RESIDENT_WINDOW - 1);
+        let last = we_sim::det::person_id(e.st.seed, &last);
+        let newcomers = |e: &mut Engine<MemStore>| -> Vec<(PersonId, String, Option<String>)> {
+            e.attach(last, ControlMode::External).expect("attach");
+            e.st.people
+                .iter()
+                .filter(|(id, _)| !known.contains(id))
+                .map(|(id, p)| (id, p.core.natural.clone(), p.core.name.clone()))
+                .collect()
+        };
+        let came = newcomers(&mut e);
+        assert!(!came.is_empty(), "households beyond the window are still to come");
+        assert!(came.iter().all(|(_, natural, _)| natural.starts_with("gen.1.hh.")), "{came:?}");
+        assert_eq!(newcomers(&mut again), came);
+        assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+    }
+
+    /// A generation that cannot be planned is reported in the log and does not replace the roster.
+    #[test]
+    fn a_generation_that_cannot_be_planned_is_a_logged_gap() {
+        let mut e = bare(74, 4);
+        let before = e.roster.clone();
+        e.take_generation(1, Err(GenesisError::Sim("no household job".into())));
+        assert_eq!(e.roster, before);
+        e.commit(false, false).expect("commit");
+        let gaps: Vec<Option<String>> = e
+            .god()
+            .events_of::<we_core::event::GapReported>()
+            .expect("events")
+            .into_iter()
+            .filter(|g| g.code == "world.residents.generation")
+            .map(|g| g.subject)
+            .collect();
+        let why = GenesisError::Sim("no household job".into());
+        assert_eq!(gaps, [Some(format!("generation 1: {why}"))]);
+    }
+
+    /// A controlled person who dies in a far skip: the death is logged at an instant of the skip, the
+    /// run reports it once, and the controller can leave. A replay of the log ends in the same world,
+    /// before and after the controller left.
+    #[test]
+    fn a_controlled_death_in_a_far_skip_is_reported_once_and_replayed() {
+        let mut e = bare(74, 4);
+        let head = e.info.head.expect("head");
+        let c = e.attach(head, crate::control::ControlMode::External).expect("attach");
+        // Without the autopilot the engine waits for the controller instead of skipping.
+        e.set_autopilot(c, true).expect("autopilot");
+        let from = e.st.now;
+        let back = from.saturating_add(Span::years(200).expect("200 years"));
+        let r = e.advance(back.since(from)).expect("skip");
+        assert_eq!((r.now, r.stopped), (back, StopReason::ControlledPersonDied(c)));
+        assert!(r.waiting.is_empty(), "nobody decides for the dead: {:?}", r.waiting);
+        assert_eq!(e.roster.epoch.generation, 1);
+        assert!(!e.st.residents(e.info.home_site).is_empty(), "life goes on around the dead");
+        let died: Vec<Instant> = e
+            .god()
+            .events(EventSeq(1), EventSeq(u64::MAX))
+            .expect("events")
+            .into_iter()
+            .filter(|(_, ev)| {
+                matches!(ev.decode::<SimEvent>(), Ok(Some(SimEvent::PersonDied { who, .. })) if who == head)
+            })
+            .map(|(_, ev)| ev.at)
+            .collect();
+        assert!(matches!(died[..], [at] if from < at && at < back), "{died:?}");
+        let same = |e: &Engine<MemStore>| {
+            let replayed = Engine::open(e.record.store().clone(), None).expect("replay");
+            assert_eq!(replayed.sessions, e.sessions);
+            assert_eq!(replayed.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+        };
+        same(&e);
+
+        e.detach(c).expect("detach");
+        let r = e.advance(Span::hours(1)).expect("advance");
+        assert_eq!(r.stopped, StopReason::BudgetSpent, "the death was reported already");
+        assert!(e.sessions.is_empty() && e.reported_dead.is_empty());
+        same(&e);
+    }
+
+    /// Who lives through a far skip stays, and the new generation takes the free places only.
+    #[test]
+    fn a_new_generation_leaves_the_places_of_the_survivors() {
+        let mut e = bare(74, 20);
+        let home = e.info.home_site;
+        e.advance(Span::std_days(2200)).expect("skip");
+        assert_eq!(e.roster.epoch.generation, 1);
+        let living = e.st.residents(home);
+        let survivors = living
+            .iter()
+            .filter(|p| !e.st.people.get(**p).expect("resident").core.natural.starts_with("gen.1."))
+            .count() as u32;
+        assert!(survivors > 0, "six years do not empty a settlement");
+        assert_eq!(e.roster.epoch.base, survivors);
+        assert_eq!(e.roster.persons(), 20u32.saturating_sub(survivors));
     }
 
     /// With `max_catchup_days` 0 the fold of a long skip ends on the target and leaves no daily slice.

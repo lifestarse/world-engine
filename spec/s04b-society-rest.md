@@ -977,7 +977,7 @@ pub fn address_group(status_w: f64, hearers: &[Hearer], kind: AddressKind,
 pub fn side_specs(members: &BTreeMap<SideId, Vec<Vec<SideSign>>>, tasks: &BTreeMap<SideId, TaskKey>) -> BTreeMap<SideId, SideSpec>;
 pub fn build_groups(roles: &[(PersonId, SideId, GroupId)], scores: &BTreeMap<PersonId, f64>) -> BTreeMap<GroupId, GroupSpec>;
 // --- service (F): implements s01 trait Society ----------------------------------------------------------------
-impl Society for SocietyEngine { political_map, genesis_home, genesis_map, genesis_tech, scene_point, point_at, trip,
+impl Society for SocietyEngine { political_map, genesis_home, genesis_map, genesis_counts, genesis_tech, scene_point, point_at, trip,
                                  polity, genesis_polity, coexistence }   // [NEW] fallible, SocietyFault (DECISIONS.md 52, s01 4.1)
 pub fn polity_seed(c: &PlanetConditions, b: &Biosphere) -> u64;
 pub fn household(seed: u64, home: &SettlementView, in_town: bool, tags: &[SiteTag], t_mean_c: f64, near: &[SettlementView],

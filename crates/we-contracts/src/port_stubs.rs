@@ -559,6 +559,9 @@ impl Society for ToySociety {
         let lore = Self::lore(&m);
         Ok((m, lore))
     }
+    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault> {
+        Ok(GenesisCounts::of(&self.genesis_map(w, spec, home_year, year)?.0))
+    }
     fn genesis_tech(&self, _w: &SocietyWorld<'_>, spec: &GenesisSpec, _home_year: CosmicYear, _to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault> {
         Ok((spec.tech, vec![]))
     }
@@ -780,6 +783,9 @@ fn society_contracts() {
     assert_eq!(gm2, gm, "same history as genesis_home");
     assert_eq!(home_lore.species, Some(b.species[0].species_id), "the home names its genesis species");
     assert_eq!(map_lore.species, None, "a map without a home has no genesis species");
+    let counts = ToySociety.genesis_counts(&w, &spec, b.year, b.year).unwrap();
+    assert_eq!(counts, GenesisCounts::of(&gm), "the counts of the genesis map");
+    assert_eq!((counts.countries.len(), counts.owners.len()), (gm.countries.len(), gm.settlements.len()));
     // The tech timeline agrees with the genesis map, for a tier other than the default too.
     for tech in [spec.tech, TechTier::Bronze] {
         let asked = GenesisSpec { tech, ..spec.clone() };
