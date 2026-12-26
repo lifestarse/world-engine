@@ -1876,14 +1876,25 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        // Who was killed in the moment he chose to leave did not get out: the body stays here.
-        leaving.retain(|(a, _)| {
-            let alive = run.scene.actors.get(a).is_some_and(|x| x.alive);
-            if let (false, Some(v)) = (alive, views.get_mut(a)) {
-                v.feel = Feel::Stopped;
-            }
-            alive
+        // Who died, fainted or fell asleep in the moment he chose to leave did not get out: he lies here,
+        // also when the links had let him through the door before his body gave way (DECISIONS.md 68).
+        let (stay, leaving): (Vec<_>, Vec<_>) = leaving.into_iter().partition(|(a, _)| {
+            run.scene.actors.get(a).is_none_or(|x| !x.alive || x.unconscious || x.asleep)
         });
+        for (a, _) in stay {
+            we_links::space::exit_undo(&mut run.scene, a);
+            // A death is told as such (above).
+            if run.scene.actors.get(&a).is_some_and(|x| x.alive) {
+                self.emit(WorldEvent::MoveFailed {
+                    scene: id,
+                    actor: a,
+                    cause: "exit.senseless".into(),
+                });
+            }
+            if let Some(v) = leave_view(Feel::Stopped, None) {
+                views.insert(a, v);
+            }
+        }
         // Leaving (w3 3.14): the door lets only so many through in a moment, the others are held.
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
@@ -2194,6 +2205,20 @@ impl<S: EventStore> Engine<S> {
             }
             // The listeners the link asks are those who hear these words.
             intent.volume = Some(volume);
+        }
+        if matches!(action, ActionId::Draw | ActionId::Stow) {
+            // Hand work does not ask what is under the feet.
+            let (at, ground) = (run.next_time(), we_body::locomotion::MoveEnv::default());
+            let reaction_ms = self.reaction_of(a, at);
+            let timing = we_links::timing::PersonTiming::new(
+                &self.st,
+                &self.or,
+                a,
+                at,
+                &ground,
+                reaction_ms,
+            );
+            intent.hands = timing.map(|t| t.hand_seconds());
         }
         let res = self.links.apply(&mut run.scene, a, &intent)?;
         if !res.done {
@@ -3840,6 +3865,51 @@ mod body_wiring_tests {
         }
     }
 
+    /// s06 3.23: a draw and a stow in a scene take the hands of the world's body: cold ones are slower.
+    #[test]
+    fn cold_hands_draw_and_stow_slower_in_a_scene() {
+        const KNIFE: ItemId = ItemId(1_000_000);
+        // The seconds of the action, by the body table and by the scene.
+        let seconds = |action: ActionId, exposure: f64| -> (f64, f64) {
+            let (mut e, mut run, me) = rainy_scene(false);
+            let pid = me.person().unwrap();
+            let body = e.st.people.get_mut(pid).unwrap().body.as_mut().unwrap();
+            body.thermal.hand_exposure = exposure;
+            let mut knife = SceneItem::new(KNIFE, "knife", ItemKind::Weapon, 0.3);
+            knife.holder = Some(me);
+            knife.slot = Some(PersonSlot::Bag);
+            let x = run.scene.actors.get_mut(&me).unwrap();
+            x.hands = vec![None, None];
+            if action == ActionId::Stow {
+                knife.slot = Some(PersonSlot::Hand);
+                x.hands[0] = Some(KNIFE);
+                run.scene.touch.origin.insert(KNIFE, PersonSlot::Bag);
+            }
+            run.scene.items.insert(KNIFE, knife);
+            let at = run.next_time();
+            let ctx = e.st.step_ctx(pid, at);
+            let body = e.st.people.get(pid).unwrap().body.as_ref().unwrap();
+            let ground = we_body::locomotion::MoveEnv::default();
+            let view = body.timing_view(0.0, &ground, 240.0, &ctx, &e.or.body);
+            let key = if action == ActionId::Stow { "stow:bag" } else { "draw:bag" };
+            let table = we_body::timing::item_seconds(key, &view, &e.or.body).unwrap();
+            let id = run.id;
+            let knife = Target::Item(KNIFE);
+            let r = e.apply_link(&mut run, id, me, action, &knife, None, &mut Vec::new());
+            assert!(!r.unwrap().refused, "{action:?}");
+            // Longer than a moment of 6 s: the rest is what the hands still have to do.
+            let left = run.scene.touch.hand[&KNIFE].ready_s.unwrap();
+            (table, left + run.scene.step_s)
+        };
+        for action in [ActionId::Draw, ActionId::Stow] {
+            let (warm_table, warm) = seconds(action, 0.0);
+            let (cold_table, cold) = seconds(action, 1.0);
+            assert!((warm - warm_table).abs() < 1e-9, "{action:?}: {warm}, not {warm_table}");
+            assert!((cold - cold_table).abs() < 1e-9, "{action:?}: {cold}, not {cold_table}");
+            assert!(warm >= 8.0 && cold > 1.5 * warm, "{action:?}: {warm} -> {cold}");
+        }
+    }
+
     /// `Engine::pending_seconds` with the outside read for this act alone.
     fn act_seconds(
         e: &Engine<MemStore>,
@@ -4899,6 +4969,49 @@ mod tests {
             MenuKind::Free {
                 frame: Frame { class: ClassId::new(class).unwrap(), roles, amount: None },
             }
+        }
+    }
+
+    /// A free act that was tried and failed is no refusal: its view says how it went, nothing is told of
+    /// a failed move, and the scene log has it as not done. So for an act done within the moment and for
+    /// one that ends as a long act.
+    #[test]
+    fn a_failed_free_act_in_a_scene_is_not_refused() {
+        for (class, step_s, long) in [("look", 120, false), ("search", 10, true)] {
+            let mut s = Stage::new(step_s);
+            // Hardly an eye for things: many of his tries fail.
+            let me = s.a[0].person().unwrap();
+            let mind = &mut s.e.st.people.get_mut(me).unwrap().mind;
+            mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
+            let mut failed = 0;
+            for _ in 0..36 {
+                let kind = if s.going() { MenuKind::Continue } else { s.act(class, s.loaf, None) };
+                s.moment(kind);
+                let view = s.e.sessions[&s.c[0]].inbox.results.last().expect("a view").clone();
+                assert_eq!((view.verb.as_str(), view.refusal), (class, None), "gaps {:?}", s.e.st.gaps);
+                let done = match view.feel {
+                    Feel::Going => {
+                        assert!(long, "{view:?}");
+                        true
+                    }
+                    Feel::Done | Feel::DoneSlow => true,
+                    Feel::Partial | Feel::Spoiled => false,
+                    other => panic!("{class}: {other:?}"),
+                };
+                let row = s.e.scenes[&s.id].log.last().expect("a moment in the log");
+                assert_eq!(row.outcomes.iter().map(|o| o.done).collect::<Vec<_>>(), [done], "{class}: {view:?}");
+                failed += usize::from(!done);
+            }
+            assert!(failed > 0, "{class}: no try failed: {:?}", s.e.st.acts.log);
+            let causes: Vec<String> = s
+                .e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| if let WorldEvent::MoveFailed { cause, .. } = w { Some(cause) } else { None })
+                .collect();
+            assert_eq!(causes, Vec::<String>::new(), "{class}");
         }
     }
 

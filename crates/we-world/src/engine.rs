@@ -92,7 +92,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 17 (DECISIONS.md 67): a site remembers since when and why the facts of its country are missing
 /// (`SiteState.polity_lost`), `polity_now.guard` holds the guards of the settlement itself, and whoever has
 /// a job at the workplace of another occupation works there, so the log after an older snapshot would be
-/// replayed under other rules.
+/// replayed under other rules. DECISIONS.md 69: an open scene keeps who left it in flight
+/// (`SocietyScene.left_fled`) and no draw times of its own (`LinkConfig.draw_s` is gone), and a hazard
+/// wound has one id in the scene and in the body.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -1207,7 +1209,8 @@ impl<S: EventStore> Engine<S> {
         }
         let m = at.minute().0;
         if m.rem_euclid(STD_DAY_MINUTES) == 0 {
-            self.acts_day(at, m.div_euclid(STD_DAY_MINUTES));
+            let day = m.div_euclid(STD_DAY_MINUTES);
+            self.acts_day(at, day, day - 1);
             self.reassign_lod();
             self.refresh_places();
             // The registry's movement log is transient (not saved): keep it bounded to the current day.
@@ -1292,10 +1295,12 @@ impl<S: EventStore> Engine<S> {
         }
         // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
         // the last midnight passed: the families catch up the days before it, so what is done after the
-        // skip finds the plots, fires and traces of its own day.
+        // skip finds the plots, fires and traces of its own day. The acts in the log were done before the
+        // skip, on the day it began.
         let day = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
-        if day > from.minute().0.div_euclid(STD_DAY_MINUTES) {
-            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day);
+        let began = from.minute().0.div_euclid(STD_DAY_MINUTES);
+        if day > began {
+            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day, began);
         }
         self.reassign_lod();
         self.refresh_places();

@@ -471,11 +471,14 @@ pub struct Intent {
     pub target: Target,
     pub volume: Option<Volume>,
     pub amount: Option<f64>,
+    /// \[NEW\] Seconds of the hand work of draw and stow for the body of the actor as he is now, set by the
+    /// host for these two (the links do not see the world's body, w2 3.12). None = not known.
+    pub hands: Option<crate::timing::HandSeconds>,
 }
 
 impl Intent {
     pub fn new(action: ActionId, target: Target) -> Intent {
-        Intent { action, target, volume: None, amount: None }
+        Intent { action, target, volume: None, amount: None, hands: None }
     }
 }
 

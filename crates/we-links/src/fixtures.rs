@@ -1,8 +1,9 @@
 //! Test fixtures: a hand-built world and scene (ARCHITECTURE 13: every scene system runs against
 //! a hand-built 'Scene' fixture).
 
+use crate::ids::{ActionId, Target};
 use crate::registry::{LinkRegistry, LinkWorld, LinkWorldData};
-use crate::scene::{Scene, SceneActor, SceneItem};
+use crate::scene::{Intent, Scene, SceneActor, SceneItem};
 use we_contracts::env::{EnvPoint, GroundAt};
 use we_contracts::keys::{ItemId, PlaceId, SideId};
 use we_contracts::scales::{Footing, ItemKind, ItemState, PersonSlot, SceneKind, Surface};
@@ -98,6 +99,13 @@ pub fn give(s: &mut Scene, n: u64, spec: &str, kind: ItemKind, kg: f64, to: Acto
     let h = a.hands.iter_mut().find(|h| h.is_none()).expect("a free hand");
     *h = Some(id);
     id
+}
+
+/// A draw or stow of an item by somebody with the hands of the reference body, as the host hands it over.
+pub fn by_hand(action: ActionId, item: ItemId) -> Intent {
+    let p = we_body::params::BodyParams::default();
+    let hands = crate::timing::HandSeconds::of(&we_body::timing::TimingView::reference(&p), &p);
+    Intent { hands: Some(hands), ..Intent::new(action, Target::Item(item)) }
 }
 
 /// A lit torch (0.5 kg timber, 45 min) in the hand of an actor.
