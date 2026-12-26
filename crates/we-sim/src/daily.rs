@@ -1030,10 +1030,11 @@ fn settle_days(st: &mut WorldState, or: &WorldOracles, until: Instant, missed: b
             continue;
         }
         let mode = if lod >= Lod::Active && !missed { DayMode::Watched } else { DayMode::OffScreen };
+        // First, because a muster of the day counts the people of its year.
+        out.extend(grow_population(st, or, site, t).map(|e| (t, e)));
         for sys in DAILY_PIPELINE {
             out.extend(sys.run_as(st, or, site, day, t, mode).into_iter().map(|e| (t, e)));
         }
-        grow_population(st, site, t);
         if let Some(s) = st.sites.get_mut(site) {
             s.daily_done = t;
         }
@@ -1049,24 +1050,35 @@ pub const ROLLUP_SAMPLE_DAYS: u32 = 7;
 /// where an advance is split; only in folds longer than this the living costs are sampled and scaled.
 pub const ROLLUP_EXACT_DAYS: u32 = 3660;
 /// Yearly population growth of a settlement \[NEW\] \[unverified\]: 0.1 % (pre-modern long-run
-/// growth was about 0.04-0.1 % a year).
+/// growth was about 0.04-0.1 % a year). It holds within a year, and over years nobody has counted.
 pub const POP_GROWTH_PER_YEAR: f64 = 0.001;
 
 /// Sets the population of a site to its closed-form value at `t` \[NEW\] (see `PopAnchor`):
-/// `round(base * exp(POP_GROWTH_PER_YEAR * std_years(t - at)))`. Applied at every daily boundary
-/// and at the end of every fold, it depends only on `t`, never on how an advance was split.
-pub fn grow_population(st: &mut WorldState, site: SiteId, t: Instant) {
-    let Some(s) = st.sites.get_mut(site) else { return };
-    let anchor = match s.pop_anchor {
-        Some(a) if a.last == s.population => a,
-        Some(_) => crate::state::PopAnchor { base: s.population, at: t, last: s.population },
-        None => crate::state::PopAnchor { base: s.population, at: s.pop_since.unwrap_or(t).min(t), last: s.population },
+/// `round(base * exp(POP_GROWTH_PER_YEAR * std_years(t - at)))`. In a year whose people the polity oracle
+/// knows (`PolityOracle::site_people`) the base is that count at the start of the year, or at the start of the
+/// world in its first year, so a settlement goes the way of its country (DECISIONS 66). Applied at every
+/// daily boundary and every yearly step before the polity reads it, and at the end of every fold, it depends
+/// only on `t`, never on how an advance was split. Returns the gap when the count of the year is refused.
+pub fn grow_population(st: &mut WorldState, or: &WorldOracles, site: SiteId, t: Instant) -> Option<SimEvent> {
+    let (counted, gap) = match or.polity.as_ref().map(|p| p.site_people(site, t.year())) {
+        Some(Ok(n)) => (n, None),
+        None => (None, None),
+        Some(Err(why)) => (None, st.gap("sim.population.unavailable", format!("{site:?}: {why}"))),
+    };
+    let origin = st.epoch.origin;
+    let s = st.sites.get_mut(site)?;
+    let anchor = match (counted, s.pop_anchor) {
+        (Some(n), _) => crate::state::PopAnchor { base: n, at: Instant::at_minute(t.year().saturating_mul(MINUTES_PER_YEAR)).max(origin), last: n },
+        (None, Some(a)) if a.last == s.population => a,
+        (None, Some(_)) => crate::state::PopAnchor { base: s.population, at: t, last: s.population },
+        (None, None) => crate::state::PopAnchor { base: s.population, at: s.pop_since.unwrap_or(t).min(t), last: s.population },
     };
     let years = t.since(anchor.at).as_minutes_floor().max(0) as f64 / we_core::time::STD_YEAR_MIN as f64;
     let grown = (anchor.base as f64 * we_core::math::exp(POP_GROWTH_PER_YEAR * years)).round();
     let pop = if grown.is_finite() && grown >= 0.0 && grown < u64::MAX as f64 { grown as u64 } else { anchor.base };
     s.population = pop;
     s.pop_anchor = Some(crate::state::PopAnchor { last: pop, ..anchor });
+    gap
 }
 
 fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
@@ -1250,9 +1262,9 @@ fn statistical_step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: L
 /// \[NEW\] (goldens:G6, ARCHITECTURE.md 7.2) The Statistical tier of a site: the time from its cursor to
 /// `at`, the last local midnight of a timeline year (`year_ends`), in one step. Only the polity and the
 /// planetary tier run: natural deaths, the cataclysms of the span (`hazards::cataclysm_span`), the
-/// country of the year with its wars and their dead (`polity::refresh_year`: the step stands at the end
-/// of the year whose days it settles, so nobody falls on days the daily pipeline settles later), and the
-/// growth of the population. Nobody works, buys or talks, so no cash moves, and the paydays and rents of
+/// people of the year (`grow_population`) and its country with its wars and their dead
+/// (`polity::refresh_year`: the step stands at the end of the year whose days it settles, so nobody falls on
+/// days the daily pipeline settles later). Nobody works, buys or talks, so no cash moves, and the paydays and rents of
 /// these days lapse (`lapse_dues`). Only the hurt and the ill live their days, until they are well; they
 /// have lived them when the year is settled (`statistical_step`). The step writes one `Rollup` and one
 /// `RolledUp` row. What is left of the last year of a skip is settled as missed days when the site is
@@ -1264,6 +1276,7 @@ fn statistical_year(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: L
     let days = u32::try_from(day.0 - first.0 + 1).unwrap_or(u32::MAX);
     let mut out = settle_off_screen(st, site, at);
     out.extend(crate::hazards::cataclysm_span(st, or, site, from, at));
+    out.extend(grow_population(st, or, site, at).map(|e| (at, e)));
     out.extend(crate::polity::refresh_year(st, or, site, day, at, days).into_iter().map(|e| (at, e)));
     rest_bodies(st, site, at, |_| true);
     for pid in st.residents(site) {
@@ -1310,9 +1323,9 @@ fn sampled_days(st: &mut WorldState, or: &WorldOracles, site: SiteId, first: Loc
     (out, net_cash)
 }
 
-/// The end of a rolled-up stretch of a site: its population at `at`, its cursor and its two rows.
+/// The end of a rolled-up stretch of a site, whose people are those of `at` (`grow_population`): its cursor and
+/// its two rows.
 fn close_rollup(st: &mut WorldState, site: SiteId, (from, to): (LocalDay, LocalDay), at: Instant, days: u32, before: u64, net_cash: i64) -> Vec<(Instant, SimEvent)> {
-    grow_population(st, site, at);
     let Some(s) = st.sites.get_mut(site) else { return Vec::new() };
     s.daily_done = at;
     vec![(at, SimEvent::Rollup { site, from, to }), (at, SimEvent::RolledUp { site, days, population: (before, s.population), net_cash })]
@@ -1389,6 +1402,7 @@ fn fold_sites(st: &mut WorldState, or: &WorldOracles, sites: &[(SiteId, Instant)
             f.net_cash = f.net_cash.saturating_add(net);
             st.now = st.now.max(f.at);
         }
+        out.extend(grow_population(st, or, f.site, f.at).map(|e| (f.at, e)));
         out.extend(close_rollup(st, f.site, (f.first, f.last), f.at, f.days, f.population, f.net_cash));
     }
     out.sort_by_key(|(t, _)| *t);
@@ -1412,6 +1426,7 @@ pub(crate) fn pass_off_screen(st: &mut WorldState, pid: PersonId, to: Instant) {
         return;
     }
     p.plan.busy_until = to;
+    p.ext.acts_from = Instant::at_minute(to);
     let x = &mut p.ext;
     for anchor in [&mut x.last_meal, &mut x.last_drink, &mut x.woke, &mut x.last_wash, &mut x.last_talk] {
         *anchor += to - old;
@@ -2584,6 +2599,87 @@ mod fold_tests {
                 assert!(st.people.get(pid).expect("p").ext.squad.is_none(), "{lod:?}: {pid:?} left the old army");
             }
         }
+    }
+
+    /// The people of site a in years 0 to 3, beside another history; nothing is recorded after them.
+    struct Census(Arc<dyn crate::oracles::PolityOracle>);
+    const PEOPLE: [u64; 4] = [900, 2000, 300, 5000];
+    impl crate::oracles::PolityOracle for Census {
+        fn facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+            self.0.facts(polity, year)
+        }
+        fn site_guard(&self, site: SiteId, year: i64) -> Result<u64, PolityUnavailable> {
+            self.0.site_guard(site, year)
+        }
+        fn site_people(&self, site: SiteId, year: i64) -> Result<Option<u64>, PolityUnavailable> {
+            if site != site_a() {
+                return Ok(None);
+            }
+            usize::try_from(year).ok().and_then(|y| PEOPLE.get(y)).map(|n| Some(*n)).ok_or(PolityUnavailable::NotRecorded)
+        }
+    }
+
+    fn counted(max_catchup_days: u32) -> WorldOracles {
+        let mut or = one_war(max_catchup_days);
+        or.polity = Some(Arc::new(Census(or.polity.take().expect("a history"))));
+        or
+    }
+
+    /// far-skip-rollup#0, DECISIONS 66: a settlement has the people its country's history counts there, not a
+    /// growth of its own, and a muster takes its share of them in the same year.
+    #[test]
+    fn a_settlement_has_the_people_of_its_year() {
+        let or = counted(400);
+        let (_, ev) = far(&or, &[3 * MINUTES_PER_YEAR + 100 * 1440]);
+        let rows = |site: SiteId| -> Vec<(u64, u64)> {
+            ev.iter().filter_map(|(_, e)| match e { SimEvent::RolledUp { site: s, population, .. } if *s == site => Some(*population), _ => None }).collect()
+        };
+        let ends: Vec<u64> = rows(site_a()).iter().map(|r| r.1).collect();
+        assert_eq!(ends.len(), 3);
+        for (n, counted) in ends.iter().zip(PEOPLE) {
+            // the count of the year and the growth of at most one year
+            assert!((counted..=counted + counted / 500 + 1).contains(n), "{ends:?}");
+        }
+        let sizes: Vec<u32> = ev.iter().filter_map(|(_, e)| match e { SimEvent::Mustered { site, size, .. } if *site == site_a() => Some(*size), _ => None }).collect();
+        assert_eq!(sizes, [80], "400 soldiers of 10 000 people, 2002 of them here");
+        // Where nobody counts, the closed growth goes on.
+        let b = rows(site_b());
+        assert!(b.windows(2).all(|w| w[0].1 == w[1].0 && w[1].1 > w[0].1), "{b:?}");
+    }
+
+    /// The count of a year does not depend on the level of detail of the skip or on how it is split. A year whose count is
+    /// refused is a gap, told once, and the settlement grows on from the last count.
+    #[test]
+    fn the_people_of_a_year_do_not_depend_on_the_skip() {
+        let or = counted(5);
+        let whole = 3 * MINUTES_PER_YEAR + 100 * 1440;
+        let run = |lod: Lod, steps: &[i64]| {
+            let (mut st, _) = world(44, &or);
+            st.sites.get_mut(site_a()).expect("a").polity = Some(PolityId(1));
+            for site in [site_a(), site_b()] {
+                st.set_site_lod(site, lod).expect("lod");
+            }
+            for m in steps {
+                let until = st.now.saturating_add(Span::minutes(*m));
+                advance_timed(&mut st, &or, &mut NoExecutor, until).expect("advance");
+            }
+            st.set_site_lod(site_a(), Lod::Active).expect("lod");
+            settle_missed(&mut st, &or);
+            st
+        };
+        let people = |st: &WorldState| st.sites.get(site_a()).map(|s| (s.population, s.pop_anchor)).expect("a");
+        let mut st = run(Lod::Statistical, &[whole]);
+        assert_eq!(people(&st).0, 5001, "a hundred days after a count of 5000");
+        let cut = 500 * 1440 + 77;
+        for (lod, steps) in [(Lod::Statistical, vec![cut, whole - cut]), (Lod::Background, vec![whole]), (Lod::Background, vec![cut, whole - cut])] {
+            assert_eq!(people(&run(lod, &steps)), people(&st), "{lod:?} {steps:?}");
+        }
+
+        let later = Instant::at_minute(4 * MINUTES_PER_YEAR + 1440);
+        let gap = grow_population(&mut st, &or, site_a(), later);
+        assert!(matches!(&gap, Some(SimEvent::Gap { code }) if code.starts_with("sim.population.unavailable") && code.ends_with("nothing is recorded for the year")), "{gap:?}");
+        assert_eq!(grow_population(&mut st, &or, site_a(), later), None, "told once");
+        assert_eq!(people(&st).0, 5005, "a year of growth from the last count");
     }
 }
 

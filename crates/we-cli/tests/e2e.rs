@@ -1072,6 +1072,18 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
 }
 
 #[test]
+fn a_run_longer_than_one_run_may_be_is_a_usage_error() {
+    let dir = tmp("too_long");
+    new_bare(&dir, 7, 2);
+    let (code, r) = we1(&["run", &s(&dir), "--years", "10001", "--quiet"]);
+    assert_eq!((code, &r["error"]["code"]), (1, &json!("span_too_long")), "{r}");
+    // The save is as it was, and a shorter run goes on from it.
+    let (code, r) = we1(&["run", &s(&dir), "--minutes", "10", "--quiet"]);
+    assert_eq!(code, 0, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_run_reports_everyone_who_died_not_only_controlled_people() {
     // life:WB-14: a 120-year-old head with nobody controlling them lives at most 21 more years.
     let dir = tmp("deaths");

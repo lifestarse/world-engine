@@ -358,7 +358,7 @@ impl WeatherOracle for ConstWeather {
 /// together, both under the world's tech (`SocietyWorld.tech`):
 /// * the counts of the political map by calendar year (`Society::genesis_counts`: the same genesis
 ///   history read at another year, without its names): which countries exist, their ids (the ids sites
-///   and persons carry), their population and which of them owns each settlement;
+///   and persons carry), their population, which of them owns each settlement and how many people it has;
 /// * the polity simulator of the genesis world (`Society::genesis_polity`), started at
 ///   the home year with the genesis map's people and run only forward (asking for an earlier year
 ///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, law code and food stock of a country, and

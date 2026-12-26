@@ -1265,7 +1265,8 @@ non-empty task, else none.
 person -> unknown (the day is **not judged**, gap "no place events"); first "arrived" at the work place -> its local
 minute; events but no arrival -> known, None (absent). `(job, events) = work.attendance(job, arrived, true)`
 (lateness, absence, deduction, warning, dismissal; `sim/person/work`); money effects of the events are applied
-(deduction from the worker, credit to the employer if it has an economy); on "fired": remove salary dues (kinds
+(deduction from the worker, credit to the employer if it has an economy). [NEW] (DECISIONS 66) A shift that began before
+the person decided for itself (the end of a skip, a site that came into focus, a release, a newcomer) is not judged. On "fired": remove salary dues (kinds
 "зарплата"/"доход") and set `job.state = Fired` so payroll stops. No double pay: salary is only ever paid by
 `money.settle`.
 
@@ -1818,8 +1819,8 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
   cataclysms are settled, and people with an open wound or an illness live their days in their bodies until they are well.
 * **Statistical** (DECISIONS 60): every site in a skip over `far_threshold_years`. Besides the days of the hurt and the
   ill (below), one step per timeline year, at the last local midnight of the year, so it does not depend on how a skip is
-  split: natural deaths, cataclysms, owner and wars of the year (8.10), population growth, one `Rollup` and one
-  `RolledUp` row. Nobody works, buys or talks. No cash moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
+  split: natural deaths, cataclysms, the people of the site in the history of that year (DECISIONS 66), owner and wars of
+  the year (8.10), one `Rollup` and one `RolledUp` row. Nobody works, buys or talks. No cash moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
   As long as somebody there has an open wound or an illness, the site also steps at each local midnight: the natural
   deaths up to it, then the day in the bodies of the hurt and the ill (nobody infects anybody), at the same midnights in
   a fold and in slices. This includes the days of the last, unfinished year. When the site is in focus again, its local

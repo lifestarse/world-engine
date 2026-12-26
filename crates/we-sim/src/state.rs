@@ -180,6 +180,10 @@ pub struct PlanExt {
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
+    /// \[NEW\] (DECISIONS 66) From when on this person has decided for itself: since it came into the world,
+    /// or since the end of the last hours that went by without a decision (`daily::pass_off_screen`). A shift
+    /// that began before is not judged (`work::judge_day`).
+    pub acts_from: Instant,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
@@ -218,6 +222,17 @@ pub struct Person {
     pub cursor: Instant,
     pub scene_held: Option<SceneId>,
     pub card: Option<GuestCard>,
+}
+
+impl Person {
+    /// \[NEW\] The world instant `at` in minutes of the body's own clock, the one its sleep, wounds and
+    /// illnesses are dated by. A fold moves `cursor` and leaves that clock behind (`daily::rest_bodies`), so
+    /// the two are the same instant and a world minute must not be compared with a body minute. None without
+    /// a body.
+    pub fn body_min(&self, at: Instant) -> Option<f64> {
+        let b = self.body.as_ref()?;
+        Some(b.now_min() + at.since(self.cursor).as_seconds_f64() / 60.0)
+    }
 }
 
 /// A non-person organism known to the world layer (details live in we-body / we-links).
@@ -323,8 +338,9 @@ pub struct SiteState {
 }
 
 /// Closed-form population growth anchor of a site \[NEW\]: `population(t) = round(base *
-/// exp(g * std_years(t - at)))`. A population changed by another system (the written value
-/// differs from `last`) re-anchors at the instant of the next update.
+/// exp(g * std_years(t - at)))`. In a year whose people the polity oracle knows the anchor is that count at
+/// the start of the year (DECISIONS 66). In any other year a population changed by another system (the
+/// written value differs from `last`) re-anchors at the instant of the next update.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PopAnchor {
     pub base: u64,
@@ -643,7 +659,7 @@ impl WorldState {
             mind: MindState::fresh(self.seed, pid, m),
             econ,
             plan: Plan { busy_until: m, where_: WhereLabel::Home, goal: None },
-            ext: PlanExt { last_meal: m, last_drink: m, woke: m, last_wash: m, last_talk: m, trail: vec![(init.site, born)], ..PlanExt::default() },
+            ext: PlanExt { last_meal: m, last_drink: m, woke: m, last_wash: m, last_talk: m, acts_from: now, trail: vec![(init.site, born)], ..PlanExt::default() },
             langs: Vec::new(),
             literacy: None,
             control: init.control,

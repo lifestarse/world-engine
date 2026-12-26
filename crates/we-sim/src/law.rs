@@ -442,7 +442,7 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
                             }
                         }
                         case.fine = Some(Money(cut));
-                        free(st, actor);
+                        free(st, actor, at);
                         case.closed = true;
                     }
                     None => out.extend(st.gap("sim.law.fine_share_undecided", "world.law.fine_share")),
@@ -464,7 +464,7 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
         }
         // Custody has a duration [NEW].
         if case.held && !case.closed && case.release_day.is_some_and(|d| day >= d) {
-            free(st, actor);
+            free(st, actor, at);
             case.closed = true;
             out.push(SimEvent::Law { case: case.n, step: "released".to_string() });
         }
@@ -481,11 +481,21 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
     out
 }
 
-fn free(st: &mut WorldState, actor: PersonId) {
+/// Lets a prisoner go at `at`. The NPC loop leaves out who is in custody, so his personal clock stands at the
+/// arrest: he was fed and slept in prison, and the clock and the needs go to the release with him
+/// (`daily::pass_off_screen`). The clock of a person driven by a controller on an Active site is his
+/// controller's.
+fn free(st: &mut WorldState, actor: PersonId, at: Instant) {
     if let Some(c) = st.society.captives.remove(&actor) {
         if let Ok(c) = release(c, "law") {
             st.society.captives.insert(actor, c);
         }
+    }
+    let driven = st.people.get(actor).is_some_and(|p| {
+        matches!(p.control, crate::state::ControlKind::External(_)) && st.sites.get(p.core.site).is_some_and(|s| s.lod >= we_core::sched::Lod::Active)
+    });
+    if !driven {
+        crate::daily::pass_off_screen(st, actor, at);
     }
 }
 
@@ -545,5 +555,59 @@ mod tests {
         assert_eq!(sentence_for(&raw(OffenceKind::Tortured), LawCode::Written), Sentence::Fine);
         assert_eq!(sentence_for(&raw(OffenceKind::Killed), LawCode::Custom), Sentence::Death);
         assert_eq!(offence_of(&raw(OffenceKind::Trespassed), LawCode::Custom).map(|o| o.offence), Some("trespass".to_string()));
+    }
+
+    /// hazards-places#13, #14: who comes out of prison on an Active site was fed and slept there. He goes on
+    /// from the release, after a fine as after a prison sentence, and does not act out the days in custody.
+    #[test]
+    fn a_released_prisoner_does_not_live_the_custody_again() {
+        use crate::action::NoExecutor;
+        use crate::state::ControlKind;
+        use crate::tests::{oracles, site_a, world};
+        let mut or = oracles(true);
+        or.cfg.fine_permille = Some(100);
+        or.cfg.prison_days = 3;
+        let driver = ControlKind::External(we_contracts::keys::ControllerId(1));
+        // The court sits at the first midnight after the arrest; a prison sentence ends three days later.
+        for (kind, midnights, control) in [(OffenceKind::Stole, 1, ControlKind::Npc), (OffenceKind::Tortured, 4, ControlKind::Npc), (OffenceKind::Tortured, 4, driver)] {
+            let (mut st, ids) = world(51, &or);
+            let me = ids[2];
+            for (_, p) in st.people.iter_mut() {
+                p.core.dies = Instant::MAX;
+            }
+            st.set_control(me, control).expect("control");
+            st.sites.get_mut(site_a()).expect("site").law_code = Some(LawCode::Codified);
+            let (now, clock) = (st.now, st.clock_of(me));
+            let raw = RawCase { at: now, kind, actor: me, victim: Some(ids[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
+            st.society.cases.push(LawCase { n: 1, raw, site: site_a(), steps, done: Vec::new(), held: true, held_day: Some(clock.local(now).day), sentence: None, fine: None, release_day: None, death: false, closed: false });
+            st.society.captives.insert(me, accept("guard", surrender(me, "", now), now).expect("held"));
+            let needs = |st: &WorldState| {
+                let p = st.people.get(me).expect("me");
+                [p.ext.last_meal, p.ext.last_drink, p.ext.woke, p.ext.last_wash, p.ext.last_talk].map(|m| p.plan.busy_until - m)
+            };
+            let hungry = needs(&st);
+            let free_at = clock.day_start(LocalDay(clock.local(now).day.0 + midnights));
+            let run = |st: &mut WorldState, until: Instant| crate::daily::advance(st, &or, &mut NoExecutor, until).expect("advance");
+            let acts = |ev: &[SimEvent]| -> Vec<Instant> {
+                ev.iter().filter_map(|e| match e {
+                    SimEvent::Action { actor, start, .. } if *actor == ActorId::Person(me) => Some(*start),
+                    _ => None,
+                }).collect()
+            };
+            let ev = run(&mut st, free_at);
+            assert!(!in_custody(&st, me) && st.society.cases[0].closed, "{kind:?}: released");
+            assert_eq!(acts(&ev), Vec::<Instant>::new(), "{kind:?}: nobody acts in custody");
+            let clock_at = st.people.get(me).expect("me").plan.busy_until;
+            if control != ControlKind::Npc {
+                assert_eq!(clock_at, now.minute().0, "the controller owns the clock");
+                continue;
+            }
+            assert_eq!(clock_at, free_at.minute().0, "{kind:?}");
+            assert_eq!(needs(&st), hungry, "{kind:?}: he was fed and slept in prison");
+            let starts = acts(&run(&mut st, free_at.saturating_add(Span::std_days(1))));
+            assert!(!starts.is_empty(), "{kind:?}: he lives on");
+            assert!(starts.iter().all(|t| *t >= free_at), "{kind:?}: {starts:?} before {free_at:?}");
+        }
     }
 }

@@ -27,6 +27,12 @@ fn lives_at(st: &WorldState, pid: PersonId, m: i64) -> bool {
     st.people.get(pid).is_some_and(|p| p.core.born <= t && t < p.core.dies)
 }
 
+/// Whether minute `m` is one the person can spend off screen: it lives (`lives_at`), and what it did on screen
+/// ended by then. A site that leaves the focus in the middle of a day has lived the hours before already.
+fn off_screen_at(st: &WorldState, pid: PersonId, m: i64) -> bool {
+    lives_at(st, pid, m) && st.people.get(pid).is_some_and(|p| p.ext.onscreen.is_none_or(|end| end <= Instant::at_minute(m)))
+}
+
 /// The minutes in `[start, end)`, one local day, at which a person starts a talk: the choices of the NPC
 /// queue (`best_roles`: windows of the day, needs, traits, mood) one after the other, each lasting as long
 /// as its verb. A choice that only counts minutes of a need would miss the free hours, in which a talkative
@@ -95,7 +101,8 @@ pub(crate) fn talk(st: &mut WorldState, or: &WorldOracles, a: PersonId, b: Perso
 /// Lives the talks of the residents of `site` on the local day `day` that ended at `at`, the boundary
 /// the daily pipeline runs at. The caller decides that the day was off screen. The talks are planned
 /// from the state and the day alone, so the result does not depend on how a skip is split, as long as
-/// the callers name a day the same way. The need anchors stay as they are (`daily::pass_off_screen` moves them).
+/// the callers name a day the same way. Nobody talks or is talked to at a minute that lies before the end of what
+/// he did on screen (DECISIONS 66). The need anchors stay as they are (`daily::pass_off_screen` moves them).
 pub(crate) fn off_screen_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else { return out };
@@ -103,11 +110,11 @@ pub(crate) fn off_screen_day(st: &mut WorldState, or: &WorldOracles, site: SiteI
     // The world may have been created in the middle of its first day.
     let created = st.epoch.origin.minute().0;
     for (m, pid) in planned_talks(st, or, &ids, day_min, day, at) {
-        if m < created || !lives_at(st, pid, m) {
+        if m < created || !off_screen_at(st, pid, m) {
             continue;
         }
-        let living: Vec<PersonId> = ids.iter().copied().filter(|o| lives_at(st, *o, m)).collect();
-        let view = crate::agents::agent_view(st, or, &living, pid, m);
+        let there: Vec<PersonId> = ids.iter().copied().filter(|o| off_screen_at(st, *o, m)).collect();
+        let view = crate::agents::agent_view(st, or, &there, pid, m);
         if let Some(other) = talk_target(&view, &or.mind) {
             out.extend(talk(st, or, pid, other, m));
         }
@@ -226,6 +233,38 @@ mod tests {
             assert_eq!(live(&mut st, &or, 10), Vec::<SimEvent>::new(), "{case}: nobody is left to talk to");
             assert!(st.ties.get(a, b).is_none() && st.ties.get(b, a).is_none(), "{case}");
         }
+    }
+
+    /// DECISIONS 66: a day that began on screen adds only the talks after the last act on screen, and nobody
+    /// talks to one who was on screen until the end of the day.
+    #[test]
+    fn the_hours_lived_on_screen_have_no_second_talks() {
+        let mut or = oracles(false);
+        // every talk counts, so each one is four tie changes
+        or.mind.ties.talk_gap_min = 0;
+        let (start, a, b) = two_neighbours(&or);
+        let ids = start.residents(site_a());
+        let day_min = start.sites.get(site_a()).expect("site").day_min;
+        // a day with talks at two minutes, on screen until just after the first of them
+        let mut plans = days(&start, 10).into_iter().map(|(day, at)| {
+            let planned: Vec<i64> = planned_talks(&start, &or, &ids, day_min, day, at).into_iter().map(|(m, _)| m).collect();
+            (day, at, planned)
+        });
+        let (day, at, planned) = plans.find(|(_, _, p)| p.first() < p.last()).expect("a day with two talks");
+        let end = planned[0] + 1;
+        let later = planned.iter().filter(|m| **m >= end).count();
+        assert!(later > 0 && later < planned.len(), "{planned:?}");
+        let run = |until_a: Option<i64>, until_b: Option<i64>| {
+            let mut st = start.clone();
+            for (pid, m) in [(a, until_a), (b, until_b)] {
+                st.people.get_mut(pid).expect("person").ext.onscreen = m.map(Instant::at_minute);
+            }
+            off_screen_day(&mut st, &or, site_a(), day, at).len()
+        };
+        assert_eq!(run(None, None), 4 * planned.len());
+        assert_eq!(run(Some(end), Some(end)), 4 * later);
+        assert_eq!(run(None, Some(at.minute().0)), 0, "the only neighbour was on screen all day");
+        assert_eq!(run(Some(at.minute().0), None), 0);
     }
 
     /// One rule with the queue (life:WB-12): who is more talkative than the average talks in every free

@@ -210,10 +210,8 @@ impl<'a> Daily<'a> {
 /// body without stepping it. Who still lies in a sleep has not slept it off: it is the pressure he went to
 /// bed with. None without a body.
 fn sleep_pressure(p: &crate::state::Person, at: Instant) -> Option<u32> {
-    let b = p.body.as_ref()?;
-    // On the body's own clock, which a fold leaves behind the world's.
-    let t = b.now_min() + at.since(p.cursor).as_seconds_f64() / 60.0;
-    let s = &b.needs.sleep;
+    let t = p.body_min(at)?;
+    let s = &p.body.as_ref()?.needs.sleep;
     // Less than a minute is the rounding of the anchor: that sleep is over.
     let abed = s.asleep && s.since <= t && s.until - t >= 1.0;
     Some(we_body::needs::awake_equiv_min(if abed { s.s0 } else { s.s_at(t) }) as u32)

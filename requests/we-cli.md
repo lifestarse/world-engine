@@ -90,3 +90,10 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 - RESOLVED (branch fix/r2-world; far-skip-rollup#25): `anchor_lag` had no reader. A run whose head anchor could not be written said nothing, and `we verify` always printed null, because a read-only store never set the field. Now the final object of `new`, `run`, `observe` and `rollback --to` and the serve responses to `info`, `close` and `quit` have `anchor_lag` (null: nothing is behind), and `DirStore::open_read_only` reads it from the files. Tests: `an_anchor_that_cannot_be_written_is_in_the_result_and_in_verify` (src/commands.rs), `the_final_result_names_an_anchor_that_could_not_be_written` (src/observe.rs), `an_anchor_that_could_not_be_written_is_named_until_it_catches_up` (src/serve.rs), we-core `a_read_only_open_reads_the_lag_from_the_files`. A serve session that ends with its input has no response after its last commit; `we verify` shows that lag.
 - RESOLVED (branch fix/r2-world; space-place-graph#28): a store that fails while a save is opened is the error of the store (a full disk: code `io`, exit 4), no longer `replay`, exit 2. Tests: we-world `a_store_failure_while_opening_is_not_a_failed_replay` (persist.rs), `a_store_that_fails_during_the_open_is_a_runtime_failure` (src/store.rs).
 - NOTE: these tests have not been compiled or run by the team that wrote them.
+
+## Round 2, team daily (2026-12-26; not built)
+
+- RESOLVED (far-skip-rollup#1; DECISIONS.md 66): a run of more than `MAX_RUN_YEARS` (10 000 years) is refused before the world changes: exit 1,
+  code `span_too_long`. Tests: `a_run_longer_than_one_run_may_be_is_a_usage_error` (tests/e2e.rs),
+  `a_span_that_is_too_long_is_a_usage_error` (src/error.rs), we-world `a_run_longer_than_the_limit_is_refused_and_changes_nothing`.
+- OPEN: like a span beyond the clock range, it is refused after the open, so a `--config` of that run is stored.

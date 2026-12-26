@@ -1495,7 +1495,8 @@ Rules:
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
   `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 60):
   * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
-    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
+    cataclysms, the people the history of its country counts there in the year (DECISIONS.md 66), the country with its
+    wars, one `Rollup` and one `RolledUp` row. No cash
     moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well, in a
     step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths. All bodies age at
     each local midnight.
@@ -1507,6 +1508,8 @@ Rules:
   * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
     366 local days) and the days since it as missed days; then a new generation of residents fills the home
     settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
+  * One `advance` or `run_until_decision` covers at most `MAX_RUN_YEARS` = 10 000 years, because the rows of a skip
+    stay in memory until its commit. A longer one is `EngineError::SpanTooLong` before anything changes (DECISIONS.md 66).
 
 ### 7.3 Level of detail
 
@@ -1902,7 +1905,8 @@ myworld/
   but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
   format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
-  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` covers everything the snapshot
+  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` 17
+  (DECISIONS.md 66, 67, 69) adds `PlanExt.acts_from` and `SiteState.polity_lost`, among others. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
@@ -1937,7 +1941,9 @@ during the read, error code `busy`). All output is JSON or JSON lines unless `--
 no prose output.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
-the configuration of `--config` / `--save-every`.
+the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
+`span_too_long`, 7.2), found once the clock of the save is known; with `--live` the limit does not apply, because the run is cut
+into short ones.
 
 `verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
 exit 3 also without `--replay`, which adds a full read-only open of the world. A save without a snapshot is the

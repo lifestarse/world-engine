@@ -203,6 +203,7 @@ pub fn engine_code(e: &EngineError) -> &'static str {
         EngineError::Sim(_) => "sim",
         EngineError::Snapshot(_) => "snapshot",
         EngineError::Scene(s) => scene_code(s),
+        EngineError::SpanTooLong { .. } => "span_too_long",
         EngineError::Commit(_) => "commit_failed",
     }
 }
@@ -217,11 +218,13 @@ impl From<AttachError> for CliError {
     }
 }
 
-/// A failure of the engine itself (a step, a snapshot): never a usage error.
+/// A failure of the engine itself (a step, a snapshot) is a runtime failure. Only a span no run may cover is
+/// the user's mistake.
 impl From<EngineError> for CliError {
     fn from(e: EngineError) -> CliError {
         match e {
             EngineError::Store(s) => CliError::from(s),
+            EngineError::SpanTooLong { .. } => CliError::usage(engine_code(&e), e.to_string()),
             other => CliError::runtime(engine_code(&other), other.to_string()),
         }
     }
@@ -429,6 +432,14 @@ mod tests {
             CliError::from(EngineError::Store(StoreError::Locked)).exit,
             EXIT_RUNTIME
         );
+    }
+
+    /// far-skip-rollup#1: a span no run may cover is a bad argument, not a failed engine.
+    #[test]
+    fn a_span_that_is_too_long_is_a_usage_error() {
+        let e = CliError::from(EngineError::SpanTooLong { max_years: we_world::engine::MAX_RUN_YEARS });
+        assert_eq!((e.exit, e.code), (EXIT_USAGE, "span_too_long"));
+        assert!(e.detail.contains("at most 10000 years"), "{e}");
     }
 
     /// An engine failure inside a controller call keeps the engine's own code ("snapshot",

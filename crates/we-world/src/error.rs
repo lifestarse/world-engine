@@ -151,6 +151,10 @@ pub enum EngineError {
     Snapshot(String),
     #[error("scene: {0}")]
     Scene(#[from] SceneError),
+    /// A run over more time than one run may cover (`engine::MAX_RUN_YEARS`): the caller's mistake, nothing
+    /// was changed.
+    #[error("one run covers at most {max_years} years; split a longer time into several runs")]
+    SpanTooLong { max_years: i64 },
     /// The journal could not be committed after a step: the world moved in memory but its rows
     /// are not durable, and the engine refuses further inputs until a commit succeeds
     /// (requests/_external-review.md B3).
