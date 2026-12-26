@@ -67,7 +67,7 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
   gap. Done in we-sim: see the r1-body-wiring section below.
 - NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, env, reaction_ms, ctx, params)`. A caller times an
   action with `timing::action_seconds(kind, &body.timing_view(..), params)`; the wrapper `Body::action_seconds` was
-  deleted, since only its own tests used it. The port itself is RESOLVED (built and tested at 454b529): see the r1-space-place-graph section
+  deleted, since only its own tests used it. The port itself is RESOLVED (merge 0b40d43): see the r1-space-place-graph section
   below.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
 - OPEN on 2026-12-20: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10. The current list ends the
@@ -207,6 +207,6 @@ What is marked OPEN below stays open.
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (built and tested at 454b529): the `BodyTiming` port of we-acts-social 6 (`timing::timed_seconds`; DECISIONS.md 64), `Body::hold_limits` and
+- RESOLVED (merge 0b40d43): the `BodyTiming` port of we-acts-social 6 (`timing::timed_seconds`; DECISIONS.md 64), `Body::hold_limits` and
   `timing::item_seconds` for we-space 7 and 8, and hand work counts the cold once (`TimingView::fine_hands` = `caps.fine`;
   DECISIONS.md 62).

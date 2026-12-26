@@ -36,19 +36,20 @@ Each one has a local workaround in we-space; none of them blocks the build.
 
 ## r1-space-place-graph status (2026-12-25)
 
-Built and tested at 454b529, the grips in the hold check and the seconds of throwing and dressing included. The goldens that
+Merged into main in 0b40d43 (2026-12-26): `wecargo test --workspace --no-fail-fast` on the merged tree: 4020 passed, 0 failed,
+3 ignored, goldens included. The goldens that
 moved after 0fd7e41 are in requests/we-sim.md (r1-space-place-graph).
 
-- RESOLVED: items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 61; for the parent rule see
+- RESOLVED (merge 0b40d43): items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 61; for the parent rule see
   the known limit in the next line).
 - Known limit (item 5): the site graph of we-world (`places::site_graph`) has one place per dwelling, no stairs and no parents, so
   the parent rule and the addresses of buildings with flats ("s3.h7") apply only to graphs of the we-space generator
   (`build_places`, `add_dwelling`), which only tests of we-space call so far.
-- RESOLVED: item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills
+- RESOLVED (merge 0b40d43): item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills
   both for sight and touch, the general pass of we-perception fills `dist_m` (it does not know the place).
   Known limit: they are filled in the scenes of the world, but their only reader, `view::place_view_percepts`, is called only by
   tests so far.
-- PARTLY: items 7, 8 - the upstream part is there: `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 62);
+- PARTLY (merge 0b40d43): items 7, 8 - the upstream part is there: `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 62);
   `items::HoldCtx` holds the limits as data, `ITEM_SECONDS` is deleted. But only tests call `ItemRegistry::act` and
   `ItemOutcome::seconds`, so the item verbs of a running world follow neither table yet.
 - OPEN, we-sim (items 7, 8): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so anybody can pick up any

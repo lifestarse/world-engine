@@ -185,7 +185,7 @@ New requests:
       (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
       every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
       verbs, from wherever the person stands.
-    - Hazard harm, the place: RESOLVED on fix/r1-space-place-graph, built and tested at 454b529 (DECISIONS.md 63). Before it,
+    - Hazard harm, the place: RESOLVED (merge 0b40d43; DECISIONS.md 63). Before it,
       `hazards::local_day` put every resident at home (`PersonInfo.place =
       hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
       place graph is not rebuilt yet) and `wide::house_fires` took everyone with the address, whatever
@@ -217,7 +217,7 @@ New requests:
     parents' profiles) for `make_profile` in `add_person` and births.
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
-    RESOLVED (built and tested at 454b529) for the address and the graph, with a derived graph instead of a stored one. The
+    RESOLVED (merge 0b40d43) for the address and the graph, with a derived graph instead of a stored one. The
     outdoor part of S12 stays partly: outdoor harm does not reach outdoor workers yet, see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
@@ -596,14 +596,14 @@ What had to hold before the bless, and did:
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (built and tested at 454b529): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
+- RESOLVED (merge 0b40d43): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
   whereabouts registry at the end of the day, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
   site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
-- RESOLVED (built and tested at 454b529): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
+- RESOLVED (merge 0b40d43): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
   their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
   checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass does not meet the workers there yet: next line.
 - OPEN (stubs:S12 stays partly): a hazard meets people where they stand at the end of its day, because the movements of the
@@ -613,13 +613,13 @@ What had to hold before the bless, and did:
   pruned after each daily pass, and the place of each person at the start of each event. Test through `daily::advance` with
   NPC workers: a storm at 14:00 hurts who was at an outdoor workplace then and is home by midnight, and spares who was indoors
   at 14:00 and is outdoors at midnight. This changes the snapshot layout and moves goldens.
-- RESOLVED (built and tested at 454b529): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
+- RESOLVED (merge 0b40d43): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
   in the house fires.
-- RESOLVED (built and tested at 454b529): `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
+- RESOLVED (merge 0b40d43): `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
   the gap `sim.hazards.no_place`.
 - OPEN: a guest in a burning home is not harmed by the fire.
-- RESOLVED (built and tested at 454b529): days caught up after a site leaves the Statistical tier find its people at home in all three hazard
+- RESOLVED (merge 0b40d43): days caught up after a site leaves the Statistical tier find its people at home in all three hazard
   passes: `stand_of` reads the registry only for a day its people were stepped through (`DayMode::Watched`; tests
   `s12_a_day_caught_up_later_finds_people_at_home`, `s12_the_people_of_folded_days_are_at_home`).
 - OPEN: squad members on Active sites still use a registry place that nobody updates.
