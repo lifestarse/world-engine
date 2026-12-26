@@ -1910,7 +1910,7 @@ mod tests {
 
             // Over the next local midnight, the first daily pass the newcomers live through.
             let next = clock.day_start(we_core::time::LocalDay(last.0 + 1));
-            e.advance(next.since(back).saturating_add(Span::minutes(1))).expect("advance");
+            e.advance(next.since(back) + Span::minutes(1)).expect("advance");
             let s = e.st.sites.get(home).expect("home site");
             assert_eq!(s.hazards.state.day, Some(last.0), "{years} years");
             let met = s.hazards.applied.get(&quake).cloned().unwrap_or_default();
