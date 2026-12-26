@@ -74,7 +74,8 @@ pub struct Matter {
     pub form: Form,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<Edge>,
-    /// Outer angle between the struck face and the side at the usable rim, degrees; None = rounded all over.
+    /// Outer angle between the struck face and the side at the usable rim, degrees; None = rounded all over, or
+    /// not known (after a split): a blow at the rim (`Drive::Blow::rim_m`) then has the gap `b.rim_deg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rim_deg: Option<f64>,
 }
@@ -86,6 +87,7 @@ impl Record for Matter {
         if let Some(x) = &self.edge {
             e.nested(x);
         }
+        e.rule(self.edge.is_some_and(|x| x.len_m > self.form.l_m), "matter.edge", "no longer than the thing");
         e.opt_positive("matter.rim_deg", self.rim_deg);
         e.rule(self.rim_deg.is_some_and(|x| x >= 180.0), "matter.rim_deg", "below 180");
         e.finish()
@@ -240,11 +242,13 @@ impl Record for After {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContactOut {
-    /// The limit that gave way; None = none did, or `not_known` says why it cannot be told.
+    /// The limit that gave way. None = none did, if `not_known` is empty or holds only `edge.wear` and
+    /// `flake.half_of_core` (they leave the end of the meeting known); with any other name it cannot be told.
     pub first: Option<Limit>,
     /// Energy brought in, J; None = not known or no such number for this drive.
     pub energy_j: Option<f64>,
-    /// Largest force, N; None = not known.
+    /// Force of the drive, N; None = not known. Of a blow: the force it reaches against a contact that holds, also
+    /// where a limit below it gave. Of a press or a bend: the force it was given. Of a cut: the force at its end.
     pub peak_n: Option<f64>,
     pub a: After,
     pub b: After,
@@ -377,6 +381,7 @@ mod tests {
         assert_eq!(wrong(|x| x.matter.edge = Some(Edge { tip_m: 0.0, ..EDGE })), ["edge.tip_m"]);
         assert_eq!(wrong(|x| x.matter.edge = Some(Edge { angle_deg: 180.0, ..EDGE })), ["edge.angle_deg"]);
         assert_eq!(wrong(|x| x.matter.edge = Some(Edge { len_m: f64::NAN, ..EDGE })), ["edge.len_m"]);
+        assert_eq!(wrong(|x| x.matter.edge = Some(Edge { len_m: 0.11, ..EDGE })), ["matter.edge"]);
     }
 
     #[test]

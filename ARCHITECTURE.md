@@ -129,7 +129,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | # | Crate | Wave | Responsibility | Specs | Depends on (workspace) | LoC |
 |---|---|---|---|---|---|---|
 | 1 | `we-core` | 0 | Ids, time, keyed RNG, math and float policy, units, geo, universal scales, gaps, errors, canonical serialization and fingerprints, event log, record and ledger, tables, scheduler primitives, config and data helpers | s02 (2.1-2.4, 3.1-3.3, record and ledger tests of 6), s01 (2, 3.19 rules, 3.20) | - | 5 500 |
-| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks. No simulation logic | s01 | core | 4 200 |
+| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks, the numbers of the physical laws (`laws`) and described things (`matter`, both DECISIONS.md 70). No simulation logic | s01 | core | 4 200 |
 | 3 | `we-astro` | 1 | `stars`: cosmology, stellar evolution, galaxy census, transients, radiation, eras, night sky. `orbits`: elements, secular theory, system generator, small bodies, encounters, collisions, optional N-body | p1, p2 | core | 8 200 |
 | 4 | `we-sky` | 1 | `system`: spin, moons, calendar. `sky`: sun and moon positions, light state, insolation, illuminance. `tides`. `weather`: climate-driven hourly/daily/monthly weather and storms. One calendar for all of it | p3, p4, p6 (3.17) | core | 6 900 |
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
@@ -150,7 +150,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
-| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `config` | section 10 of this document | core, contracts, world | 1 500 |
+| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, world | 1 500 |
 
 Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
@@ -1949,8 +1949,8 @@ during the read, error code `busy`). All output is JSON or JSON lines unless `--
 no prose output.
 
 `laws try` reads a `ContactTry` (`we_contracts::matter`; `we laws try --help` shows one) and prints the answer of the contact
-law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read or describes no valid
-meeting is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
+law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read, describes no valid
+meeting, names a material that is no row of the table or gives no finite answer is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code

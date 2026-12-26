@@ -3,8 +3,8 @@
 //! The size of a flake follows from the depth of the blow behind the rim (PD) and the angle of the rim
 //! (EPA), not from the strength of the blow: more energy never gives a bigger piece. The stone changes the
 //! force only, not the shape (Dogandzic et al. 2020, read in Li et al. 2022). All coefficients come through
-//! [`Laws`]; outside the range in which the flakes were measured the answer is a named gap, and so is the
-//! force on a wet stone.
+//! [`Laws`]; the ranges in which the flakes were measured stand here, beside the fits. Outside them the answer
+//! is a named gap, and so is the force on a wet stone. Every number that is missing is named, not only the first.
 //!
 //! What is weak here:
 //! - The tables of Dibble and Rezek 2009 could not be opened (named gap). The fits are our own, derived from
@@ -15,6 +15,7 @@
 //!   they disagree: the mass is up to twice what a box of those sizes holds.
 
 use super::edge::strength;
+use super::{known, name, Gaps};
 use we_contracts::laws::{Laws, Missing, Num};
 use we_contracts::matter::{Edge, Form, Thing};
 use we_core::math;
@@ -26,9 +27,6 @@ const DEPTH_MM: std::ops::RangeInclusive<f64> = 1.5..=16.0;
 /// Masses of the glass flakes with a measured force, g: from 0.2 (Bustos-Perez and McPherron 2026) over
 /// 0.8 to 51 (Li et al. 2022) to 67 (Lin et al. 2025).
 const FORCE_G: std::ops::RangeInclusive<f64> = 0.2..=67.0;
-/// From this share of the core on, the core comes apart rather than loses a flake \[NEW\], a choice of this
-/// engine.
-const HALF: f64 = 0.5;
 
 /// A piece at the rim and what it takes to detach it.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -44,15 +42,28 @@ pub struct FlakeNeed {
 }
 
 /// The piece that a blow `depth_m` behind a rim of `rim_deg` takes off `core`. `Ok(None)` = the piece would
-/// be half of the core or more: this law does not hold there, splitting decides.
-pub fn flake(core: &Thing, rim_deg: f64, depth_m: f64, laws: &Laws) -> Result<Option<FlakeNeed>, Missing> {
+/// be half of the core or more: this law does not hold there, splitting decides. The rim runs along the longest
+/// extent of the core, so a blow as deep as the middle one lands beside the struck face \[NEW\].
+pub fn flake(core: &Thing, rim_deg: f64, depth_m: f64, laws: &Laws) -> Result<Option<FlakeNeed>, Gaps> {
     let depth_mm = depth_m * 1000.0;
+    let mut gaps = Gaps::new();
     if !RIM_DEG.contains(&rim_deg) {
-        return Err(Missing("flake.rim_range".into()));
+        name(&mut gaps, "flake.rim_range");
     }
     if !DEPTH_MM.contains(&depth_mm) {
-        return Err(Missing("flake.depth_range".into()));
+        name(&mut gaps, "flake.depth_range");
     }
+    if depth_m >= core.matter.form.w_m {
+        name(&mut gaps, "flake.depth_beyond_core");
+    }
+    let holds = gaps.is_empty();
+    let mat = &core.matter.mat;
+    let rho = known(laws.prop(mat, "rho_solid"), &mut gaps);
+    let force = known(strength(core, laws, "flake_force"), &mut gaps);
+    let grain_m = known(laws.prop(mat, "grain_m"), &mut gaps);
+    let (Some(rho), true) = (rho, holds) else {
+        return Err(gaps);
+    };
     let size_m = |k: Num, depth: Num, rim: Num| math::exp(laws.num(k)) * math::powf(depth_mm, laws.num(depth)) * math::powf(rim_deg, laws.num(rim)) / 1000.0;
     let free = Form::sorted(
         size_m(Num::FlakeLenK, Num::FlakeLenDepth, Num::FlakeLenRim),
@@ -67,16 +78,18 @@ pub fn flake(core: &Thing, rim_deg: f64, depth_m: f64, laws: &Laws) -> Result<Op
     let cbrt_g = laws.num(Num::FlakeM0) + laws.num(Num::FlakeMDepth) * depth_mm + laws.num(Num::FlakeMRim) * rim_deg + laws.num(Num::FlakeMBoth) * depth_mm * rim_deg;
     // Mass of the same piece in glass, g: the force was measured against it.
     let glass_g = math::powi(cbrt_g, 3) * kept;
-    let mat = &core.matter.mat;
-    let kg = glass_g / 1000.0 * laws.prop(mat, "rho_solid")? / laws.num(Num::GlassRho);
-    if kg >= HALF * core.kg {
+    let kg = glass_g / 1000.0 * rho / laws.num(Num::GlassRho);
+    if kg >= laws.num(Num::FlakeCoreShare) * core.kg {
         return Ok(None);
     }
     if !FORCE_G.contains(&glass_g) {
-        return Err(Missing("flake.force_range".into()));
+        name(&mut gaps, "flake.force_range");
     }
-    let need_n = laws.num(Num::FlakeForceK) * math::powf(glass_g, laws.num(Num::FlakeForceP)) * strength(core, laws, "flake_force")?;
-    let coarse = form.t_m < laws.num(Num::GrainsPerPiece) * laws.prop(mat, "grain_m")?;
+    let (Some(force), Some(grain_m), true) = (force, grain_m, gaps.is_empty()) else {
+        return Err(gaps);
+    };
+    let need_n = laws.num(Num::FlakeForceK) * math::powf(glass_g, laws.num(Num::FlakeForceP)) * force;
+    let coarse = form.t_m < laws.num(Num::GrainsPerPiece) * grain_m;
     Ok(Some(FlakeNeed { kg, form, need_n, need_j: need_n * laws.num(Num::CrackOpenM), coarse }))
 }
 
@@ -107,11 +120,11 @@ mod tests {
         stone(mat, 50.0, 0.5, 0.4, 0.3)
     }
 
-    fn strike_in(table: &MaterialTable, core: &Thing, rim_deg: f64, depth_mm: f64) -> Result<Option<FlakeNeed>, Missing> {
+    fn strike_in(table: &MaterialTable, core: &Thing, rim_deg: f64, depth_mm: f64) -> Result<Option<FlakeNeed>, Gaps> {
         flake(core, rim_deg, depth_mm / 1000.0, &Laws::new(&LawSet::default(), table))
     }
 
-    fn strike(core: &Thing, rim_deg: f64, depth_mm: f64) -> Result<Option<FlakeNeed>, Missing> {
+    fn strike(core: &Thing, rim_deg: f64, depth_mm: f64) -> Result<Option<FlakeNeed>, Gaps> {
         strike_in(materials::table(), core, rim_deg, depth_mm)
     }
 
@@ -217,7 +230,7 @@ mod tests {
                             assert!(p.l_m <= c.l_m && p.w_m <= c.w_m && p.t_m <= c.t_m, "{p:?} from {c:?}");
                         }
                         Ok(None) => splits += 1,
-                        Err(e) => assert_eq!(e, Missing("flake.force_range".into())),
+                        Err(e) => assert!(e == ["flake.force_range"] || e == ["flake.depth_beyond_core"], "{e:?}"),
                     }
                 }
             }
@@ -228,19 +241,30 @@ mod tests {
     #[test]
     fn outside_the_measured_range_the_answer_is_a_named_gap() {
         let core = big("flint");
-        let gap = |rim, pd| strike(&core, rim, pd).unwrap_err().0;
+        let gap = |rim, pd| strike(&core, rim, pd).unwrap_err();
         for rim in [54.9, 85.1, f64::NAN] {
-            assert_eq!(gap(rim, 6.0), "flake.rim_range");
+            assert_eq!(gap(rim, 6.0), ["flake.rim_range"]);
         }
         for pd in [1.4, 16.1, f64::NAN] {
-            assert_eq!(gap(75.0, pd), "flake.depth_range");
+            assert_eq!(gap(75.0, pd), ["flake.depth_range"]);
         }
         // 0.08 g and 211 g: inside the range of the sizes, outside that of the forces.
         for (rim, pd) in [(55.0, 1.5), (85.0, 16.0)] {
-            assert_eq!(gap(rim, pd), "flake.force_range");
+            assert_eq!(gap(rim, pd), ["flake.force_range"]);
         }
         // The ends themselves belong to the range.
         assert!(strike(&core, 85.0, 1.5).is_ok() && strike(&core, 55.0, 16.0).is_ok());
+        assert_eq!(strike(&big("sandstone"), 90.0, 20.0).unwrap_err(), ["flake.rim_range", "flake.depth_range", "sandstone.flake_force"], "all of them");
+    }
+
+    #[test]
+    fn a_blow_beside_the_stone_takes_no_flake() {
+        // A bar 12 mm wide: 11 mm behind its rim there is still stone, at 12 mm there is none.
+        let bar = stone("flint", 0.5, 1.4, 0.012, 0.0116);
+        assert!(strike(&bar, 75.0, 11.0).is_ok());
+        for pd in [12.0, 16.0] {
+            assert_eq!(strike(&bar, 75.0, pd).unwrap_err(), ["flake.depth_beyond_core"]);
+        }
     }
 
     /// The grain decides, not the name: flint with the grain of sandstone crumbles.
@@ -257,9 +281,10 @@ mod tests {
 
     #[test]
     fn a_missing_material_number_is_named() {
-        assert_eq!(strike(&big("sandstone"), 65.0, 6.0), Err(Missing("sandstone.flake_force".into())));
+        assert_eq!(strike(&big("sandstone"), 65.0, 6.0).unwrap_err(), ["sandstone.flake_force"]);
+        assert_eq!(strike(&big("hide"), 65.0, 6.0).unwrap_err(), ["hide.rho_solid", "hide.flake_force", "hide.grain_m"]);
         for key in ["rho_solid", "flake_force", "grain_m"] {
-            assert_eq!(strike_in(&flint_with(key, PropValue::None), &big("flint"), 65.0, 6.0), Err(Missing(format!("flint.{key}"))));
+            assert_eq!(strike_in(&flint_with(key, PropValue::None), &big("flint"), 65.0, 6.0), Err(vec![format!("flint.{key}")]));
         }
     }
 
@@ -268,7 +293,7 @@ mod tests {
     fn the_force_at_the_rim_of_a_wet_stone_is_a_gap() {
         let mut core = big("flint");
         core.water_kg_per_kg = 0.01;
-        assert_eq!(strike(&core, 65.0, 6.0), Err(Missing("flint.flake_force_wet".into())));
+        assert_eq!(strike(&core, 65.0, 6.0).unwrap_err(), ["flint.flake_force_wet"]);
         let mut t = materials::table().clone();
         let row = t.0.get_mut(&MaterialKey::new("flint").unwrap()).unwrap();
         let cell = row[&PropKey::new("flake_force").unwrap()].clone();

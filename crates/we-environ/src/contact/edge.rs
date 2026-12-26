@@ -17,8 +17,11 @@
 //! Water. The numbers of the table are dry ones, those of wood hold at 12 % moisture. Wood from fibre saturation on has
 //! the green column of the wood table; any other strength of a wet thing is a gap, `<property>_wet`, never the dry one.
 //!
+//! A law names every number that it lacks, not only the first one.
+//!
 //! All sizes are taken as checked (`Record` of the things).
 
+use super::{known, Gaps};
 use crate::fire::fuel::WOOD_FSP_PCT;
 use crate::materials::{bar_bend_n, wood_reg, WoodReg};
 use we_contracts::laws::{Laws, Missing, Num};
@@ -30,15 +33,18 @@ const JANKA_AREA_M2: f64 = 1e-4;
 /// Table values of wood_reg for strength are in kPa.
 const PA_PER_KPA: f64 = 1000.0;
 
-/// Specific gravity and hardwood flag; None = a number is missing, so the wood formulas do not apply.
-fn wood(t: &Thing, laws: &Laws) -> Option<(f64, bool)> {
-    let mat = &t.matter.mat;
-    Some((laws.prop(mat, "g").ok()?, laws.prop(mat, "hardwood").ok()? >= 0.5))
+/// Whether the thing is wood: its row has a cell for g, the specific gravity of the wood formulas, be it a number or
+/// a named gap. The name is not read.
+pub fn is_wood(t: &Thing, laws: &Laws) -> bool {
+    laws.lists(&t.matter.mat, "g")
 }
 
-/// Whether the wood formulas apply: the row has the numbers g and hardwood. The name is not read.
-pub fn is_wood(t: &Thing, laws: &Laws) -> bool {
-    wood(t, laws).is_some()
+/// What the wood formulas ask of a wood: specific gravity and hardwood flag.
+fn wood(t: &Thing, laws: &Laws) -> Result<(f64, bool), Gaps> {
+    let mut gaps = Gaps::new();
+    let g = known(laws.prop(&t.matter.mat, "g"), &mut gaps);
+    let hardwood = known(laws.prop(&t.matter.mat, "hardwood"), &mut gaps);
+    g.zip(hardwood).map(|(g, hardwood)| (g, hardwood >= 0.5)).ok_or(gaps)
 }
 
 /// Water at or above fibre saturation: the green column of the wood table, else the 12 % column.
@@ -51,12 +57,21 @@ fn green_share(key: WoodReg, g: f64, hardwood: bool) -> f64 {
     wood_reg(key, g, hardwood, true) / wood_reg(key, g, hardwood, false)
 }
 
-/// A number of the row that water changes. The table value holds for a dry thing, for a row with g (some wood) below
-/// fibre saturation. With more water the law asks for `<key>_wet`, so a row without it is a named gap.
+/// Strength of a wood along the grain, of which the table has the value at 12 % moisture: from fibre saturation on it
+/// falls by the green to dry ratio of the wood table.
+fn grain_pa(t: &Thing, laws: &Laws, key: &str, reg: WoodReg) -> Result<f64, Gaps> {
+    let mut gaps = Gaps::new();
+    let dry_pa = known(laws.prop(&t.matter.mat, key), &mut gaps);
+    let share = if is_wet(t) { known(wood(t, laws), &mut gaps).map(|(g, hardwood)| green_share(reg, g, hardwood)) } else { Some(1.0) };
+    dry_pa.zip(share).map(|(pa, share)| pa * share).ok_or(gaps)
+}
+
+/// A number of the row that water changes. The table value holds for a dry thing, for wood below fibre saturation.
+/// With more water the law asks for `<key>_wet`, so a row without it is a named gap.
 /// The cell `wet_share` of limestone is not read: it does not say which strength was measured.
 pub fn strength(t: &Thing, laws: &Laws, key: &str) -> Result<f64, Missing> {
     let mat = &t.matter.mat;
-    let wet = if laws.prop(mat, "g").is_ok() { is_wet(t) } else { t.water_kg_per_kg > 0.0 };
+    let wet = if is_wood(t, laws) { is_wet(t) } else { t.water_kg_per_kg > 0.0 };
     if wet {
         laws.prop(mat, &format!("{key}_wet"))
     } else {
@@ -65,22 +80,30 @@ pub fn strength(t: &Thing, laws: &Laws, key: &str) -> Result<f64, Missing> {
 }
 
 /// Pressure that leaves a dent, Pa: for wood the side hardness, otherwise hard_pa of the row.
-pub fn hardness_pa(t: &Thing, laws: &Laws) -> Result<f64, Missing> {
-    match wood(t, laws) {
-        Some((g, hardwood)) => Ok(wood_reg(WoodReg::Hardness, g, hardwood, is_wet(t)) / JANKA_AREA_M2),
-        None => strength(t, laws, "hard_pa"),
+pub fn hardness_pa(t: &Thing, laws: &Laws) -> Result<f64, Gaps> {
+    if !is_wood(t, laws) {
+        return Ok(strength(t, laws, "hard_pa")?);
     }
+    let (g, hardwood) = wood(t, laws)?;
+    Ok(wood_reg(WoodReg::Hardness, g, hardwood, is_wet(t)) / JANKA_AREA_M2)
+}
+
+/// Pressure of the opened target on a face of the blade, Pa: its compression strength across the grain.
+fn face_pa(t: &Thing, laws: &Laws) -> Result<f64, Gaps> {
+    if !is_wood(t, laws) {
+        return Ok(strength(t, laws, "comp_perp")?);
+    }
+    let (g, hardwood) = wood(t, laws)?;
+    Ok(wood_reg(WoodReg::CompPerp, g, hardwood, is_wet(t)) * PA_PER_KPA)
 }
 
 /// Elastic modulus, Pa: for wood along the grain (moe, from fibre saturation on times the green to dry ratio),
 /// otherwise e_pa.
-pub fn elastic_pa(t: &Thing, laws: &Laws) -> Result<f64, Missing> {
-    match wood(t, laws) {
-        Some((g, hardwood)) => {
-            let dry_pa = laws.prop(&t.matter.mat, "moe")?;
-            Ok(if is_wet(t) { dry_pa * green_share(WoodReg::Moe, g, hardwood) } else { dry_pa })
-        }
-        None => strength(t, laws, "e_pa"),
+pub fn elastic_pa(t: &Thing, laws: &Laws) -> Result<f64, Gaps> {
+    if is_wood(t, laws) {
+        grain_pa(t, laws, "moe", WoodReg::Moe)
+    } else {
+        Ok(strength(t, laws, "e_pa")?)
     }
 }
 
@@ -136,14 +159,15 @@ impl Resistance {
 }
 
 /// None = the blade is no harder than the target: its tip is crushed before the target opens.
-fn resistance(a: &Thing, edge: &Edge, b: &Thing, laws: &Laws) -> Result<Option<Resistance>, Missing> {
-    let surface = strength(b, laws, "cut_j_m2")?;
-    let face_pa = match wood(b, laws) {
-        Some((g, hardwood)) => wood_reg(WoodReg::CompPerp, g, hardwood, is_wet(b)) * PA_PER_KPA,
-        None => strength(b, laws, "comp_perp")?,
+fn resistance(a: &Thing, edge: &Edge, b: &Thing, laws: &Laws) -> Result<Option<Resistance>, Gaps> {
+    let mut gaps = Gaps::new();
+    let surface = known(strength(b, laws, "cut_j_m2"), &mut gaps);
+    let face_pa = known(face_pa(b, laws), &mut gaps);
+    let target_pa = known(hardness_pa(b, laws), &mut gaps);
+    let blade_pa = known(hardness_pa(a, laws), &mut gaps);
+    let (Some(surface), Some(face_pa), Some(target_pa), Some(blade_pa)) = (surface, face_pa, target_pa, blade_pa) else {
+        return Err(gaps);
     };
-    let target_pa = hardness_pa(b, laws)?;
-    let blade_pa = hardness_pa(a, laws)?;
     if blade_pa <= target_pa {
         return Ok(None);
     }
@@ -182,13 +206,13 @@ fn cut_to(a: &Thing, edge: &Edge, b: &Thing, r: &Resistance, free_m: f64) -> Opt
 }
 
 /// The edge of `a` pressed into `b`; None = the force does not open it, or the blade is no harder than `b`.
-pub fn cut_by_force(a: &Thing, edge: &Edge, b: &Thing, force_n: f64, laws: &Laws) -> Result<Option<Cut>, Missing> {
+pub fn cut_by_force(a: &Thing, edge: &Edge, b: &Thing, force_n: f64, laws: &Laws) -> Result<Option<Cut>, Gaps> {
     Ok(resistance(a, edge, b, laws)?.and_then(|r| cut_to(a, edge, b, &r, r.depth_by_force(force_n))))
 }
 
 /// The edge of `a` driven into `b` until the energy is spent: energy / length = A d + B d^2 / 2
 /// while the tip holds. None as in `cut_by_force`.
-pub fn cut_by_energy(a: &Thing, edge: &Edge, b: &Thing, energy_j: f64, laws: &Laws) -> Result<Option<Cut>, Missing> {
+pub fn cut_by_energy(a: &Thing, edge: &Edge, b: &Thing, energy_j: f64, laws: &Laws) -> Result<Option<Cut>, Gaps> {
     Ok(resistance(a, edge, b, laws)?.and_then(|r| cut_to(a, edge, b, &r, r.depth_by_energy(energy_j))))
 }
 
@@ -200,20 +224,12 @@ pub fn dent_m(force_n: f64, r_m: f64, hard_pa: f64) -> f64 {
 /// Force that breaks `b` in bending, N: at mid-span between two supports, or at the free end of a bar held at one
 /// end (a quarter of it). The grain of wood runs along its length; from fibre saturation on, its strength falls by the
 /// green to dry ratio of the wood table.
-pub fn break_n(b: &Thing, span_m: f64, one_end: bool, laws: &Laws) -> Result<f64, Missing> {
-    let mat = &b.matter.mat;
+pub fn break_n(b: &Thing, span_m: f64, one_end: bool, laws: &Laws) -> Result<f64, Gaps> {
     let form = &b.matter.form;
-    let mor_pa = match laws.prop(mat, "g") {
-        // A row with g is some wood: without the hardwood flag its wet strength is a gap, not the dry one.
-        Ok(g) if is_wet(b) => {
-            let dry_pa = laws.prop(mat, "mor")?;
-            dry_pa * green_share(WoodReg::Mor, g, laws.prop(mat, "hardwood")? >= 0.5)
-        }
-        _ => strength(b, laws, "mor")?,
-    };
+    let mor_pa = if is_wood(b, laws) { grain_pa(b, laws, "mor", WoodReg::Mor)? } else { strength(b, laws, "mor")? };
     // A round section d resists as a rectangle 3 pi d / 16 wide and d high: both have the modulus pi d^3 / 32.
     let width_m = if form.round { 3.0 * math::PI * form.t_m / 16.0 } else { form.w_m };
-    let mid_span = bar_bend_n(mor_pa, width_m, form.t_m, span_m).ok_or_else(|| Missing(format!("{mat}: bending with this section and span")))?;
+    let mid_span = bar_bend_n(mor_pa, width_m, form.t_m, span_m).ok_or_else(|| Missing("snap.section".into()))?;
     Ok(if one_end { mid_span / 4.0 } else { mid_span })
 }
 
@@ -255,6 +271,9 @@ mod tests {
     }
     fn near(x: f64, want: f64, share: f64) {
         assert!((x / want - 1.0).abs() < share, "{x} against {want}");
+    }
+    fn gaps<T>(names: &[&str]) -> Result<T, Gaps> {
+        Err(names.iter().map(|&x| x.to_owned()).collect())
     }
     fn pushed(edge: &Edge, b: &Thing, force_n: f64, laws: &Laws) -> Option<Cut> {
         cut_by_force(&blade("flint"), edge, b, force_n, laws).unwrap()
@@ -356,8 +375,9 @@ mod tests {
             let out = contact(&blade("flint"), &stone, &bend, laws);
             assert_eq!((out.first, &out.b.thing, out.pieces.len()), (None, &stone, 0));
             assert_eq!(out.not_known, ["limestone.mor_wet"]);
-            assert_eq!(hardness_pa(&stone, laws), Err(Missing("limestone.hard_pa_wet".into())));
-            assert_eq!(elastic_pa(&stone, laws), Err(Missing("limestone.e_pa_wet".into())));
+            assert_eq!(hardness_pa(&stone, laws), gaps(&["limestone.hard_pa_wet"]));
+            // Its wet stiffness was measured: 39.5 GPa * 31.1 / 33.2.
+            near(elastic_pa(&stone, laws).unwrap(), 37.0e9, 1e-3);
 
             // The work of cutting was measured on air-dry wood: it holds below fibre saturation only.
             let press = Drive::Press { force_n: PUSH_N, with_edge: true };
@@ -465,16 +485,27 @@ mod tests {
     #[test]
     fn a_missing_number_is_named() {
         ordinary(|laws| {
-            let gap = |mat: &str| cut_by_force(&blade("flint"), &KEEN, &block(mat), PUSH_N, laws).unwrap_err().0;
-            assert_eq!(gap("hide"), "hide.cut_j_m2");
-            assert_eq!(gap("wood_oak_white"), "wood_oak_white.cut_j_m2");
-            assert_eq!(cut_by_energy(&blade("hide"), &KEEN, &block("wood_pine_red"), BLOW_J, laws), Err(Missing("hide.hard_pa".into())));
-            assert_eq!(break_n(&block("hide"), 0.5, false, laws), Err(Missing("hide.mor".into())));
+            let cut = |b: &Thing| cut_by_force(&blade("flint"), &KEEN, b, PUSH_N, laws);
+            assert_eq!(cut(&block("hide")), gaps(&["hide.cut_j_m2", "hide.comp_perp", "hide.hard_pa"]), "all of them, not the first");
+            assert_eq!(cut(&block("wood_oak_white")), gaps(&["wood_oak_white.cut_j_m2"]));
+            assert_eq!(cut_by_energy(&blade("hide"), &KEEN, &block("wood_pine_red"), BLOW_J, laws), gaps(&["hide.hard_pa"]));
+            assert_eq!(break_n(&block("hide"), 0.5, false, laws), gaps(&["hide.mor"]));
             assert!(break_n(&block("adobe"), 0.5, false, laws).is_ok());
-            assert_eq!(break_n(&wet(block("adobe")), 0.5, false, laws), Err(Missing("adobe.mor_wet".into())));
+            assert_eq!(break_n(&wet(block("adobe")), 0.5, false, laws), gaps(&["adobe.mor_wet"]));
+            assert_eq!(break_n(&block("adobe"), f64::INFINITY, false, laws), gaps(&["snap.section"]));
             // A log of no named species breaks dry; how much weaker it is wet depends on what wood it is.
             assert!(break_n(&block("log"), 0.5, false, laws).is_ok());
-            assert_eq!(break_n(&wet(block("log")), 0.5, false, laws), Err(Missing("log.hardwood".into())));
+            assert_eq!(break_n(&wet(block("log")), 0.5, false, laws), gaps(&["log.hardwood"]));
+            // It is wood all the same: its hardness asks for the kind of wood, not for the number of a stone.
+            for mat in ["log", "wood"] {
+                assert_eq!(hardness_pa(&block(mat), laws), Err(vec![format!("{mat}.hardwood")]));
+                assert!(elastic_pa(&block(mat), laws).is_ok(), "{mat}");
+            }
+            // The work of cutting Scots pine was measured on air-dry wood; what else a cut into it needs is not known.
+            let mut scots = block("wood_pine_scots");
+            scots.water_kg_per_kg = 0.12;
+            assert_eq!(cut(&scots), gaps(&["wood_pine_scots.g", "wood_pine_scots.hardwood"]));
+            assert_eq!(break_n(&wet(scots), 0.5, false, laws), gaps(&["wood_pine_scots.mor", "wood_pine_scots.g", "wood_pine_scots.hardwood"]));
         });
         // The work of cutting alone is not enough: the pressure on the faces is a gap of its own.
         let mut t = MaterialTable::default();
@@ -483,7 +514,7 @@ mod tests {
         let set = LawSet::default();
         let laws = Laws::new(&set, &t);
         assert!(!is_wood(&block("wood_like"), &laws), "a name is not a number");
-        assert_eq!(cut_by_force(&blade("flint"), &KEEN, &block("wood_like"), PUSH_N, &laws), Err(Missing("wood_like.comp_perp".into())));
+        assert_eq!(cut_by_force(&blade("flint"), &KEEN, &block("wood_like"), PUSH_N, &laws), gaps(&["wood_like.comp_perp", "wood_like.hard_pa"]));
     }
 
     #[test]
@@ -514,6 +545,8 @@ mod tests {
             near(break_n(&thing("wood_pine_red", 1.0, 0.03, 0.01), 0.4, false, laws).unwrap(), 380.0, 1e-9);
             // Wet: 109700 * 0.46^1.02 / (168700 * 0.46) = 0.640.
             near(break_n(&wet(stick), 0.5, false, laws).unwrap() / f, 0.640, 0.001);
+            // Flint, small beams of 37.9 to 49.24 MPa: 2 * 43.57e6 * 0.02 * 0.01^2 / (3 * 0.15).
+            near(break_n(&thing("flint", 0.2, 0.02, 0.01), 0.15, false, laws).unwrap(), 387.3, 1e-3);
         });
     }
 

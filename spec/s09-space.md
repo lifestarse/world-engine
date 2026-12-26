@@ -979,7 +979,9 @@ reed, stone/granite/limestone/sandstone, brick, concrete(_rc), mineral_wool, ste
 lead, ceramic, flint, bone, horn, fibres and textiles, leather, rope, wax, resin, glue, dye, salt, ash, water, soap, paper,
 ...). Properties: G, rho, lam, mor, moe, shear, tens, tens_perp, comp, comp_perp, char, char_ec5, hardwood, k_ic, t_ig_c,
 krc, refl, lam_meas, comp_cyl, comp_tn996, comp_wet_share, comp_masonry, wet_share, yield, rho_stem, areal_kg_m2, c_p,
-heat, loi. **Embed at build time** (\`include_str!\` + serde, validated in a build script); keep the src strings.
+heat, loi; for the contact laws (DECISIONS 70) rho_solid (kg/m3), e_pa, tens_split, hard_pa (Pa), grain_m (m), flake_force
+(multiple of the force on soda-lime glass), cut_j_m2 (J/m2), e_pa_wet (Pa): keys of their own, so the empty rho, lam, comp and refl
+cells stay empty. **Embed at build time** (\`include_str!\` + serde, validated in a build script); keep the src strings.
 trees.json — {plots: {name: {biome, n1, n60, d50_cm, biomass_t_ha, src}}, zones: {name: {n1, src}}, src} (Lutz 2018);
 service_life.json — {table_3_2: {class: {sheltered|above|ground: {v: [lo, hi|null], src}}}, species_class: {}}
 (FWPA TDG 05, AS 5604: e.g. class 1 sheltered 50+, above 40+, ground 25+ years). Embed both.

@@ -11,9 +11,9 @@ use crate::json::{
     years_span,
 };
 use crate::store::{
-    base_config, config_from, fork, genesis_from, open_dir, open_engine, read_json,
-    read_world_file, saved_config, saved_snapshot, snapshot_config, snapshot_format,
-    snapshot_names_generator, snapshot_seed, snapshot_spec, write_world_file,
+    base_config, config_from, fork, genesis_from, open_dir, open_engine, read_world_file,
+    saved_config, saved_snapshot, snapshot_config, snapshot_format, snapshot_names_generator,
+    snapshot_seed, snapshot_spec, write_world_file,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -752,13 +752,19 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 }
 
 /// `we laws try`: what happens when the two things of the file meet, by the ordinary laws. A file that
-/// is not a valid `ContactTry` is a usage error; a number that the laws lack is part of the answer.
+/// is not a valid `ContactTry`, names an unknown material or gives no finite answer is a usage error; a
+/// number that the laws lack is part of the answer.
 pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
     match &a.what {
         LawsWhat::Try { file } => {
-            let input: ContactTry = we_contracts::from_value(read_json(file, "contact")?)
-                .map_err(|e| CliError::usage("contact", format!("{}: {e}", file.display())))?;
-            let out = we_world::laws::try_contact(&LawSet::default(), &input);
+            let refuse = |why: String| {
+                CliError::usage("contact", format!("{}: {why}", file.display()))
+            };
+            // Read from the text and not from a JSON value: a key given twice is refused.
+            let text = std::fs::read_to_string(file).map_err(|e| refuse(e.to_string()))?;
+            let input: ContactTry = we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
+            let out = we_world::laws::try_contact(&LawSet::default(), &input)
+                .map_err(|e| refuse(e.to_string()))?;
             Ok(Outcome::value(
                 json!({"ok": true, "laws": "ordinary", "result": val(&out)}),
             ))

@@ -4,7 +4,9 @@
 //! its source string) and converted to the contracts `MaterialTable` with typed source marks.
 //! The rows are those of the Python reference file. The numbers of the contact laws (`rho_solid`, `e_pa`, `tens_split`, `grain_m`,
 //! `hard_pa`, `flake_force`, `cut_j_m2`) are keys added to some of these rows, with cells that were there before unchanged
-//! (DECISIONS.md 70). Units: kg/m3, Pa, Pa, m, Pa, multiple of the force on soda-lime glass, J/m2.
+//! (DECISIONS.md 70). Units: kg/m3, Pa, Pa, m, Pa, multiple of the force on soda-lime glass, J/m2. The plain key is the number of
+//! the dry thing, `<key>_wet` that of the wet one. These laws also read `mor`, `moe`, `comp_perp`, `G` and `hardwood`; where a
+//! row of theirs had no such cell, it was added as well.
 //!
 //! The two companion tables (`trees.json`, Lutz et al. 2018; `service_life.json`, FWPA TDG 05 / AS 5604) are embedded too.
 
@@ -548,17 +550,16 @@ mod tests {
 
     #[test]
     fn every_number_of_the_contact_laws_is_marked_or_a_named_gap() {
-        const ROCK: &[&str] = &["rho_solid", "e_pa", "tens_split", "grain_m", "hard_pa", "flake_force"];
-        const SOFT: &[&str] = &["rho_solid", "e_pa", "tens_split", "hard_pa", "cut_j_m2"];
+        const NO_WOOD: &[&str] = &["rho_solid", "e_pa", "tens_split", "grain_m", "hard_pa", "flake_force", "mor", "comp_perp", "cut_j_m2"];
         const WOOD: &[&str] = &["g", "hardwood", "moe", "mor", "cut_j_m2"];
         let rows = [
-            ("flint", ROCK),
-            ("limestone", ROCK),
-            ("sandstone", ROCK),
-            ("granite", ROCK),
+            ("flint", NO_WOOD),
+            ("limestone", NO_WOOD),
+            ("sandstone", NO_WOOD),
+            ("granite", NO_WOOD),
             ("wood_pine_red", WOOD),
-            ("grass", SOFT),
-            ("hide", SOFT),
+            ("grass", NO_WOOD),
+            ("hide", NO_WOOD),
         ];
         for (mat, props) in rows {
             for prop in props {
@@ -576,7 +577,11 @@ mod tests {
             assert!(cell(mat, "flake_force").v.is_none(), "{mat}.flake_force");
         }
         for mat in ["grass", "hide"] {
-            assert!(SOFT.iter().all(|p| cell(mat, p).v.is_none()), "{mat}");
+            assert!(NO_WOOD.iter().all(|p| cell(mat, p).v.is_none()), "{mat}");
+        }
+        // the contact laws know a wood by its cell g, with a number or without one
+        for (mat, row) in table().0.iter().filter(|(k, _)| k.as_str().starts_with("wood_")) {
+            assert!(row.contains_key(&prop_key("g").unwrap()) && row.contains_key(&prop_key("hardwood").unwrap()), "{mat}");
         }
         // SI units: a value left in g/cm3, MPa, GPa or mm breaks one of these
         for mat in ["flint", "limestone", "sandstone", "granite"] {
@@ -586,7 +591,12 @@ mod tests {
             assert!(tens.0 > 1e6 && tens.1 < hard.0 && hard.1 < e.0 && e.1 < 1e11, "{mat}: {tens:?} {hard:?} {e:?}");
             assert!(grain.0 >= 1e-6 && grain.1 <= 1e-3, "{mat}: {grain:?}");
         }
+        // the wet limestone is softer than the dry one, by the ratio of one block of it
+        let (dry, wet) = (mid(table(), "limestone", "e_pa").unwrap(), mid(table(), "limestone", "e_pa_wet").unwrap());
+        assert!((wet / dry - 31.1 / 33.2).abs() < 1e-3, "{wet} against {dry}");
+        // measured on Scots pine, carried over to red pine: the cell says so
         assert_eq!(cell("wood_pine_red", "cut_j_m2").v, cell("wood_pine_scots", "cut_j_m2").v);
+        assert!(cell("wood_pine_red", "cut_j_m2").src.contains("[unverified]") && !cell("wood_pine_scots", "cut_j_m2").src.contains("[unverified]"));
     }
 
     /// The choice of construction, the dwelling and the daylight read these cells: a number in one of them would

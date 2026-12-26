@@ -46,16 +46,21 @@ If no other crate uses it, it can be dropped from [workspace.dependencies].
 ## Numbers missing for the contact laws (2026-12-26, chunk r3-contact, DECISIONS 70)
 
 The contact law (`we_environ::contact`) names each of these in `not_known` when it needs one, except where a line says
-otherwise. No cell of the table has a stand-in value; where the law uses something else instead, the line says so. A number
-needs a source that was opened, not a figure from memory.
+otherwise. Where a cell or the law uses something else instead, the line says so. The plain key is the number of the dry thing: a
+value measured on fresh hide or green grass belongs in the `_wet` key. A number needs a source that was opened, not a figure from memory.
 
 - OPEN: `flake_force` of limestone, sandstone and granite. Until then a blow at the rim of such a stone answers "not known".
-- OPEN: every number of `grass` and `hide` (`rho_solid`, `e_pa`, `tens_split`, `hard_pa`, `cut_j_m2`).
-- OPEN: `cut_j_m2` of every wood but `wood_pine_red` and `wood_pine_scots`; both hold values measured on Scots pine.
+- OPEN: every number of `grass` and `hide` (`rho_solid`, `e_pa`, `tens_split`, `hard_pa`, `cut_j_m2`, `comp_perp`, `mor`, `grain_m`,
+  `flake_force`).
+- OPEN: `mor` of sandstone and granite; `comp_perp` and `cut_j_m2` of flint, limestone, sandstone and granite.
+- OPEN: `G`, `hardwood`, `moe` and `mor` of `wood_pine_scots`, without which its `cut_j_m2` is of no use, and of `wood_hemlock_w`,
+  `wood_pine_ww`, `wood_pine_south`, `wood_spruce_red`, `wood_oak_red_n`, `wood_maple_sugar` and `wood_tulip`; `hardwood` of `wood` and `log`.
+- OPEN: `cut_j_m2` of every wood but `wood_pine_red` and `wood_pine_scots`; both hold values measured on Scots pine,
+  a stand-in for red pine that its cell marks [unverified].
 - OPEN: wear of an edge per metre of cut (`edge.wear`), and the angle of the rim after a flake or a split (`<limit>.rim_deg`).
 - OPEN: wet strengths: `mor_wet`, `hard_pa_wet`, `e_pa_wet`, `tens_split_wet`, `flake_force_wet` of the stones (`mor_wet` also of brick
-  and adobe), and `cut_j_m2_wet` of every wood (the shipped values were measured at about 12 % moisture or air-dry). Until then a
-  wet stone, and a cut into wood from fibre saturation on, answer `<material>.<property>_wet`. The cell `wet_share` 0.9 of limestone
+  and adobe), of which only limestone has `e_pa_wet`; every `_wet` key of `grass` and `hide`; and `cut_j_m2_wet` of every
+  wood (the shipped values were measured at about 12 % moisture or air-dry). Until then a wet stone, and a cut into wood from fibre saturation on, answer `<material>.<property>_wet`. The cell `wet_share` 0.9 of limestone
   does not say which strength it was measured on; check NBS T349 before it is used.
 - OPEN: the length of the slit that an edge shorter than the target leaves (`cut.shorter_than_target`): the answer has only the depth.
 - OPEN: what becomes of an edge that does not go in, because the force is too small or the blade no harder than the target

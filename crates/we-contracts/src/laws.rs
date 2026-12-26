@@ -1,7 +1,8 @@
 //! The place where physical laws read their numbers \[NEW\].
 //!
-//! Every number that is not a property of a material stands in one table, [`Num::ordinary`], with its
-//! range, unit, source and mark. A world may carry a [`LawSet`] that names other values; this build reads
+//! Every coefficient and threshold that is not a property of a material stands in one table,
+//! [`Num::ordinary`], with its range, unit, source and mark. The range in which a fit was measured and the
+//! geometry of a test or of a section are no numbers of a world: they stand beside the formula. A world may carry a [`LawSet`] that names other values; this build reads
 //! only the ordinary set, so every entry of a set is refused with a reason ([`LawSet::refusals`]). A law
 //! takes its numbers through [`Laws`]: a missing material property is a named gap, never a default.
 //!
@@ -55,6 +56,8 @@ scale!(
         CrushExcessJ => "crush_excess_j",
         /// Density of the glass on which the flake mass was measured.
         GlassRho => "glass_rho",
+        /// From this share of the core on, a piece is no flake: the core comes apart.
+        FlakeCoreShare => "flake_core_share",
         /// A clean flake is at least this many grains thick; a thinner one crumbles.
         GrainsPerPiece => "grains_per_piece",
         /// Point-load splitting: tensile stress = this * F / D^2.
@@ -92,7 +95,7 @@ const fn only(value: f64, unit: &'static str, mark: LawMark, src: &'static str) 
 
 /// Fit of the 150 controlled glass flakes; every size of a flake comes from it.
 const GLASS_FLAKES: &str = "own least squares on 150 glass flakes, Lin et al. 2022, PLoS ONE 17(1) e0262920, S1 File; EPA 55 to 85 deg, PD 1.5 to 16 mm, angle of blow 20 deg";
-const GLASS_FORCE: &str = "own log-log fit to the 35 points of Li et al. 2022, J. Archaeol. Method Theory, Fig. 5 (0.8 to 51 g); range from the fits of Lin et al. 2025 (Zenodo 14776263) and of the hemisphere data of Bustos-Perez and McPherron 2026";
+const GLASS_FORCE: &str = "own log-log fit to the 35 points of Li et al. 2022, J. Archaeol. Method Theory, Fig. 5 (0.8 to 51 g); range over the other glass fits: 323 m^0.632 on the Levallois cores of Lin et al. 2025, 424 m^0.562 = the law of Dibble and Rezek 2009 as coded there (Zenodo 14776263), 519 m^0.504 to 705 m^0.417 on the hemispheres of Bustos-Perez and McPherron 2026";
 
 impl Num {
     /// The value of an ordinary world.
@@ -113,11 +116,12 @@ impl Num {
             Num::FlakeThickK => only(-0.820, "ln mm", Derived, GLASS_FLAKES),
             Num::FlakeThickDepth => only(0.922, "1", Derived, GLASS_FLAKES),
             Num::FlakeThickRim => only(0.067, "1", Derived, GLASS_FLAKES),
-            Num::FlakeForceK => within(472.0, 424.0, 519.0, "N at 1 g", Derived, GLASS_FORCE),
-            Num::FlakeForceP => within(0.526, 0.504, 0.562, "1", Derived, GLASS_FORCE),
+            Num::FlakeForceK => within(472.0, 323.0, 705.0, "N at 1 g", Derived, GLASS_FORCE),
+            Num::FlakeForceP => within(0.526, 0.417, 0.632, "1", Derived, GLASS_FORCE),
             Num::CrackOpenM => within(0.00076, 0.00076, 0.0013, "m", Unverified, "4.4 J of experts on flint (Nonaka, Bril, Rein 2010, Table 7) / (1.73 * 472 * 41^0.526 N); the 41 g of that flake stand only in the plan of this work; upper end without the flint multiplier 1.73"),
             Num::CrushExcessJ => within(6.7, 3.6, 6.7, "J", Unverified, "Nonaka, Bril, Rein 2010: odds of platform crushing x1.24 per J, 19 % of expert flakes at 4.4 J and 61 % of novice flakes at 10.1 J, so even odds lie 3.6 to 6.7 J above 4.4 J; the odds had one reader"),
             Num::GlassRho => only(2500.0, "kg/m3", Unverified, "textbook value of soda-lime glass, not read"),
+            Num::FlakeCoreShare => only(0.5, "1", Unverified, "[NEW] choice of this engine: a piece of half the core or more is a split, not a flake"),
             Num::GrainsPerPiece => only(30.0, "1", Unverified, "[NEW] choice of this engine: a crack runs smoothly only through a piece much thicker than a grain"),
             Num::PointLoad => within(0.9, 0.89, 1.78, "1", ReadTwice, "Zhang et al. 2026, Particuology 118, Eq (2), quoting Hiramatsu and Oka 1966; range from Pejchal et al. 2017, J Mech Phys Solids 99, Eq (1)"),
             Num::PoissonStone => within(0.2, 0.11, 0.25, "1", Derived, "rounded middle of flint 0.11 to 0.14 (Aliyu et al. 2019, Table 2) and of the means of basalt, granite, quartzite, limestone and sandstone 0.15 to 0.25 (Amadei, CVEN 5768 Notes 5, Table 2)"),
@@ -146,10 +150,18 @@ impl LawSet {
     }
 }
 
-/// A material property that the table does not have, as `material.property`.
+/// A named gap: `material.property` for a number that the table does not have, `law.reason` where a law does not
+/// hold.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("no number for {0}")]
 pub struct Missing(pub String);
+
+/// One gap as a list of gaps, so that a law which collects several can pass on a single one.
+impl From<Missing> for Vec<String> {
+    fn from(m: Missing) -> Vec<String> {
+        vec![m.0]
+    }
+}
 
 /// What a law reads: the numbers of the world and the material table.
 #[derive(Copy, Clone)]
@@ -174,6 +186,10 @@ impl<'a> Laws<'a> {
         let (lo, hi) = self.mats.prop(mat, &prop).bounds().ok_or_else(missing)?;
         Ok((lo + hi) / 2.0)
     }
+    /// Whether the row has a cell for this property at all, be it a number or a gap: a gap has its reason as source.
+    pub fn lists(&self, mat: &MaterialKey, key: &str) -> bool {
+        PropKey::new(key).is_ok_and(|k| !self.mats.prop(mat, &k).is_none() || !self.mats.source(mat, &k).is_empty())
+    }
 }
 
 #[cfg(test)]
@@ -192,7 +208,8 @@ mod tests {
         }
     }
 
-    /// The table against other numbers of the same sources: a mistyped coefficient fails here.
+    /// The table against other numbers of the same sources: a coefficient of the wrong size or sign fails here. The
+    /// scatter of the flakes is wide, so the exact values are held by the hand values in `we_environ::contact::flake`.
     #[test]
     fn flake_numbers_agree_with_the_group_means_of_the_source() {
         let v = |n: Num| n.ordinary().value;
@@ -208,6 +225,16 @@ mod tests {
         for (g, n) in [(10.0, 1548.0), (50.0, 3824.0)] {
             let f = v(Num::FlakeForceK) * powf(g, v(Num::FlakeForceP));
             assert!((f / n - 1.0).abs() < 0.084, "{g} g: {f} N against {n} N");
+        }
+    }
+
+    /// k and p of the glass fits that the source names; the shipped fit lies among them.
+    #[test]
+    fn the_range_of_the_flake_force_spans_the_fits_it_names() {
+        let (k, p) = (Num::FlakeForceK.ordinary(), Num::FlakeForceP.ordinary());
+        for (fit_k, fit_p) in [(323.0, 0.632), (424.0, 0.562), (519.0, 0.504), (705.0, 0.417)] {
+            assert!(k.lo <= fit_k && fit_k <= k.hi && p.lo <= fit_p && fit_p <= p.hi, "{fit_k} m^{fit_p}");
+            assert!(k.src.contains(&format!("{fit_k} m^{fit_p}")), "{fit_k} m^{fit_p}: {}", k.src);
         }
     }
 
@@ -239,7 +266,7 @@ mod tests {
         let mut t = MaterialTable::default();
         let row = t.0.entry(flint.clone()).or_default();
         row.insert(PropKey::new("rho").unwrap(), MaterialCell { v: PropValue::Range(2400.0, 2700.0), marks: vec![SourceMark::Primary], src: "x".into() });
-        row.insert(PropKey::new("grain_m").unwrap(), MaterialCell { v: PropValue::None, marks: vec![], src: String::new() });
+        row.insert(PropKey::new("grain_m").unwrap(), MaterialCell { v: PropValue::None, marks: vec![], src: "no number: x".into() });
 
         let ordinary = LawSet::default();
         let laws = Laws::new(&ordinary, &t);
@@ -248,6 +275,8 @@ mod tests {
         assert_eq!(laws.prop(&flint, "grain_m"), Err(Missing("flint.grain_m".into())), "empty cell");
         assert_eq!(laws.prop(&flint, "hard_pa"), Err(Missing("flint.hard_pa".into())), "absent cell");
         assert_eq!(laws.prop(&flint, "Bad Key"), Err(Missing("flint.Bad Key".into())), "malformed key");
+        assert!(laws.lists(&flint, "rho") && laws.lists(&flint, "grain_m"), "a gap with its reason is a cell too");
+        assert!(!laws.lists(&flint, "hard_pa") && !laws.lists(&flint, "Bad Key"));
         let chalk = MaterialKey::new("chalk").unwrap();
         let gap = laws.prop(&chalk, "rho").unwrap_err();
         assert_eq!(gap.to_string(), "no number for chalk.rho", "absent row");

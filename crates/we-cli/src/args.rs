@@ -241,8 +241,10 @@ pub struct LawsArgs {
 pub enum LawsWhat {
     /// What happens when two described things meet, by the ordinary laws.
     ///
-    /// The answer names the limit that gave first (null: none did, or a number is missing), what is
-    /// left of both things and the pieces. A number that the laws lack is named in `not_known`.
+    /// The answer names the limit that gave first, what is left of both things and the pieces. A number
+    /// that the laws lack is named in `not_known`. A `first` of null means that nothing gave way if
+    /// `not_known` is empty or holds only `edge.wear` and `flake.half_of_core`; with any other name it
+    /// cannot be told.
     #[command(after_long_help = TRY_HELP)]
     Try {
         /// JSON file: the things `a` and `b` and how they are brought together (`drive`).
@@ -262,6 +264,7 @@ const TRY_HELP: &str = r#"Example: a flint hammerstone strikes a flint core 6 mm
 }
 
 Sizes are in metres, longest first; "mat" is a row of the material table.
+"rim_m" is how far behind the rim of b the blow lands, "rim_deg" the angle there.
 A thing may have "water_kg_per_kg", and its matter an "edge" with "tip_m",
 "angle_deg" and "len_m".
 Other drives: "press" with "force_n"; "bend" (of b) with "force_n", "span_m"
