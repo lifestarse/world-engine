@@ -698,4 +698,4 @@ stays open.
   fight ends after the same 24 moments, but as `fled` (before: `side_stopped`, the fighter off the arena was not counted as fled), and the
   pursuit opens. With `space::flee_the_fight` switched off the old value comes back.
 - `scene_goldens` (tests/stage_env.rs) follows that: it asks for the end `fled` and for the pursuit with both fighters, and pins the world when
-  the pursuit waits for its first decision. `fight_scene_events` counts the rows of the fight scene only. OPEN: scenes.json is not blessed yet.
+  the pursuit waits for its first decision. `fight_scene_events` counts the rows of the fight scene only. `fight_seed12` is blessed with its reason in BLESS_LOG.md.
