@@ -96,6 +96,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// (`SocietyScene.left_fled`) and no draw times of its own (`LinkConfig.draw_s` is gone), and a hazard
 /// wound has one id in the scene and in the body. DECISIONS.md 66: a person keeps since when it decides for
 /// itself (`PlanExt.acts_from`), and the population anchor of a site is the count of its year.
+/// DECISIONS.md 65: the whereabouts registry keeps the movements since the last hazard pass
+/// (`WhereaboutsRegistry.trail`), a tracked wildfire knows whether it was seen from the town
+/// (`Wildfire.seen`), and hazards meet people where they were at the hour of the event.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -191,7 +194,7 @@ pub(crate) struct Snapshot {
     pub info: GenesisInfo,
     /// Which generation of residents the roster of the home settlement is (the roster itself is derived).
     pub roster: genesis::RosterEpoch,
-    /// The world state (the whereabouts registry included; its transient movement log is not saved).
+    /// The world state (the whereabouts registry included, with the movements since the last hazard pass).
     pub state: WorldState,
     pub link: LinkWorldData,
     pub scenes: Vec<SceneRun>,
@@ -1223,8 +1226,6 @@ impl<S: EventStore> Engine<S> {
             self.acts_day(at, day, day - 1);
             self.reassign_lod();
             self.refresh_places();
-            // The registry's movement log is transient (not saved): keep it bounded to the current day.
-            self.st.whereabouts.prune_before(at);
         }
         if self.cfg.auto_scenes && m.rem_euclid(60) == 0 {
             self.auto_scenes();
@@ -1380,10 +1381,10 @@ fn next_on_grid(now: Instant, grid: i64) -> Instant {
     Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }
 
-/// Moves an actor to a place at once (the registry's `place` is for first placement only).
+/// Moves an actor to a place at once, now (the registry's `place` is for first placement only).
 pub(crate) fn put(st: &mut WorldState, a: ActorId, to: PlaceId) -> bool {
-    st.whereabouts.remove(a);
-    st.whereabouts.place(a, to, None, None).is_ok()
+    st.whereabouts.relocate(a, to, None, st.now);
+    st.whereabouts.place_of(a) == Some(to)
 }
 
 /// Version triple of this build (manifest of a save).

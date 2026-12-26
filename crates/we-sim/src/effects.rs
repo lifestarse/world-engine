@@ -532,11 +532,8 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
                 }
             }
             Effect::Move { who, to } => {
-                // A placed person is moved (removed and placed again); the precheck refused one in transit.
-                st.whereabouts.remove(*who);
-                if let Err(x) = st.whereabouts.place(*who, to.place, to.pos, Some(at)) {
-                    out.extend(st.gap("sim.effects.move", format!("{who:?}:{x}")));
-                }
+                // The precheck refused one in transit.
+                st.whereabouts.relocate(*who, to.place, to.pos, at);
                 if let ActorId::Person(pid) = who {
                     note_arrival(st, *pid, to.place, at);
                 }

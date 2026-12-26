@@ -19,7 +19,7 @@ Each one has a local workaround in we-space; none of them blocks the build.
 
 - RESOLVED: item 1 - `TravelMode::Bicycle`; `TransportMode::Bicycle` maps to it and `TransportMode::of_travel` maps back.
 - RESOLVED: item 6 - `math::asin` and `math::cbrt` stay exported.
-- RESOLVED: whereabouts - `WhereaboutsRegistry.people` serialises as pairs, its event buffer is not part of the snapshot, `rows()` / `from_rows()` added.
+- RESOLVED: whereabouts - `WhereaboutsRegistry.people` serialises as pairs, `rows()` / `from_rows()` added. Its events are part of the snapshot since DECISIONS.md 65 (the trail).
 - OPEN: items 2-5, 7, 8.
 
 ## Integration round 3 status (2026-12-20)

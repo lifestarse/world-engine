@@ -150,7 +150,7 @@ pub struct Whereabout { pub person: PersonId, pub place: PlaceId /* or departure
                         pub pos: Option<(f64, f64)>, pub transit: Option<Transit> }
 pub enum MoveEventKind { Placed, Left, Arrived }
 pub struct MoveEvent { pub t: WorldMinute, pub person: PersonId, pub kind: MoveEventKind, pub place: PlaceId, pub to: Option<PlaceId> }
-pub struct WhereaboutsRegistry { people: BTreeMap<PersonId, Whereabout>, events: Vec<MoveEvent> }
+pub struct WhereaboutsRegistry { people: BTreeMap<PersonId, Whereabout>, trail: BTreeMap<PersonId, Vec<MoveEvent>> } // [NEW] trail: saved (3.6)
 \`\`\`
 
 ### 2.5 Arena (\`contracts/arena.py\`)
@@ -598,6 +598,12 @@ This is the engine's "go to" action menu.
   plan.busy_until > t → (false, busy, from=busy); place given and not there (or not arriving there) → (false, elsewhere);
   else free.
 - events_since(t, place?): events with t ≥ t and (place == p or to == p).
+- [NEW] (DECISIONS 65) The events are kept per person in time order (the trail) and are part of a save. The last one agrees with
+  the row: an event at an earlier time than events already noted takes their place. relocate(person, to, t): at once, events
+  Left (if he stood elsewhere) and Placed. depart(person, t): leaves for another site, the row goes, event Left without a `to`.
+  spot_at(person, t): the place of the last event up to t; on the way after a Left; away (not at this site) after a depart and at any
+  time before one; before the first event kept, the place that event names. prune_before(t, whom) drops the events before t
+  except the last one of each person; the world calls it per site after the hazard pass of each local day.
 Test: start_move at 10 for 0.5 min → arrive 11; settle(10) nothing; settle(11) arrives; events [placed, left, arrived].
 
 ### 3.7 Public places (\`public.py\`)
@@ -1067,7 +1073,8 @@ impl WhereaboutsRegistry {
     pub fn settle(&mut self, now: WorldMinute) -> Vec<MoveEvent>;    // arrivals in (arrive, person) order
     pub fn who_at(&self, place: &PlaceId) -> Vec<PersonId>; pub fn where_is(&self, p: &PersonId) -> Option<&Whereabout>;
     pub fn free_at(&self, p: &PersonId, t: WorldMinute, plans: &Plans, place: Option<&PlaceId>) -> (bool, Option<NotFree>);
-    pub fn events_since(&self, t: WorldMinute, place: Option<&PlaceId>) -> &[MoveEvent];
+    pub fn events_since(&self, t: WorldMinute, place: Option<&PlaceId>) -> Vec<&MoveEvent>;
+    pub fn relocate(..); pub fn depart(..); pub fn spot_at(&self, p, t) -> Option<Spot>; pub fn prune_before(..); // [NEW] 3.6
 }
 // --- public places & transport
 pub fn hours_of(kind: PlaceKind, day_min: u32, cfg: &SpaceConfig) -> Option<(u32, u32)>;

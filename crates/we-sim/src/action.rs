@@ -1155,7 +1155,7 @@ fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor,
         Handler::Travel => match (target_site(req).and_then(|t| site_km(st, or, st.people.get(pid).map(|p| p.core.site)?, t).map(|km| (t, km))), level_ms(st, or, pid, start).filter(|ms| *ms > 0.0)) {
             (Some((t, km)), Some(ms)) => {
                 let minutes = trip_minutes(km, ms);
-                st.whereabouts.remove(ActorId::Person(pid));
+                st.whereabouts.depart(ActorId::Person(pid), start);
                 if let Some(p) = st.people.get_mut(pid) {
                     p.core.site = t;
                     // The dwelling stays behind, and the record of a lost one with it: both name places

@@ -111,6 +111,8 @@ pub struct Wildfire {
     pub area_ha: f64,
     pub ros_m_s: f64,
     pub front_m: f64,
+    /// \[NEW\] Its smoke has risen above the horizon of the town: people know of it (DECISIONS 65).
+    pub seen: bool,
     pub at: bool,
     pub out: bool,
 }
@@ -341,7 +343,7 @@ pub enum TreeChoice {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HazardParams {
-    /// Plume top for the smoke horizon, m [unverified].
+    /// Highest plume top, m: it sets how far fires are tracked at all [unverified].
     pub plume_top_m: f64,
     pub max_fires: usize,
     pub burial_death: f64,

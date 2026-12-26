@@ -309,7 +309,7 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
         if let Some(pl) = place {
             // The id of a newborn is new, so a row it already has is a fault: the row stands and
             // the refusal is a gap.
-            if let Err(e) = st.whereabouts.place(ActorId::Person(who), pl, None, None) {
+            if let Err(e) = st.whereabouts.place(ActorId::Person(who), pl, None, Some(at)) {
                 out.extend(st.gap("sim.vital.place", format!("{who:?}:{e}")));
             }
         }

@@ -3,6 +3,8 @@
 //! `we_environ::fire::fuel` and reused here.
 
 pub use we_environ::fire::fuel::{emc_pct, ignition_probability, ros_m_s, Fuel, IgnitionTool};
+use we_environ::fire::fuel::wood_ncv_dry_j_kg;
+use we_environ::fire::radiant::RADIATIVE_FRACTION;
 use we_core::math::{exp, ln, norm_cdf, powf, PI};
 use we_planet::ChannelLaw;
 
@@ -10,6 +12,12 @@ use we_planet::ChannelLaw;
 pub const M_SAT: f64 = 35.0;
 /// Cloud-to-ground share of flashes (Latham & Williams 2001).
 pub const LCC_SHARE: f64 = 0.2;
+/// \[NEW\] Share of the flames a long-continuing-current flash lights that become a spreading fire; the rest
+/// burn out in the struck tree or a patch of duff, or are put out by the rain of the same storm (DECISIONS 65).
+/// Calibrated: about 4e-5 spreading fires (4 ha or more) per ground flash (contiguous US: about 25 million
+/// ground flashes and 10 000 lightning fires a year, a tenth of which reach 4 ha), a mean Schroeder ignition
+/// probability of 0.07 in the thunder hours, 4e-5 / (0.2 x 0.07) = 0.003 \[unverified\].
+pub const LCC_SPREAD_SHARE: f64 = 0.003;
 /// Ground flash density per thunder hour, flashes/km2 (MacGorman et al. 1984; IEEE Std 1410, linearised
 /// per thunder hour, s10 9.4 calibration) [unverified].
 pub const FLASH_PER_THUNDER_HOUR: f64 = 0.054;
@@ -72,6 +80,23 @@ pub fn lightning_ignition_p(fuel: Option<Fuel>, m: f64, air_c: f64) -> f64 {
     match fuel {
         Some(f) => LCC_SHARE * ignition_probability(air_c, m, IgnitionTool::Flame, f),
         None => 0.0,
+    }
+}
+/// \[NEW\] Probability that a ground flash starts a fire that spreads (DECISIONS 65): a long continuing current
+/// (`lightning_ignition_p`) x the Schroeder probability that the fuel takes a brand x `LCC_SPREAD_SHARE`.
+pub fn lightning_fire_p(fuel: Fuel, m: f64, air_c: f64) -> f64 {
+    lightning_ignition_p(Some(fuel), m, air_c) * ignition_probability(air_c, m, IgnitionTool::Ember, fuel) * LCC_SPREAD_SHARE
+}
+/// \[NEW\] Height the smoke of a fire of `burn_kg_s` rises to, m: final rise of a buoyant plume in neutral air
+/// (Briggs 1971 in Hanna, Briggs & Hosker 1982): F = g Q_c / (pi c_p rho T) = 8.8e-6 Q_c m4/s3 with the
+/// convective heat Q_c in W; 21.425 F^0.75 / u below F = 55, 38.71 F^0.6 / u from there on, wind at least 1 m/s.
+pub fn smoke_rise_m(burn_kg_s: f64, moisture_pct: f64, wind_ms: f64) -> f64 {
+    let f = 8.8e-6 * burn_kg_s.max(0.0) * wood_ncv_dry_j_kg(moisture_pct) * (1.0 - RADIATIVE_FRACTION);
+    let u = wind_ms.max(1.0);
+    if f < 55.0 {
+        21.425 * powf(f, 0.75) / u
+    } else {
+        38.71 * powf(f, 0.6) / u
     }
 }
 /// Strike attraction radius, m (Eriksson 1987, median 30 kA): 0.84 30^0.74 max(0.5, h)^0.6.
@@ -254,6 +279,21 @@ mod tests {
         assert!(fire_danger(Some(Fuel::Grass), 4.0, 10.0) > fire_danger(Some(Fuel::Grass), 4.0, 0.0));
         assert_eq!(lightning_ignition_p(Some(Fuel::Grass), 40.0, 30.0), 0.0);
         assert_eq!(lightning_ignition_p(None, 4.0, 30.0), 0.0);
+        // Few flashes on dry litter start a spreading fire, none on wet litter.
+        let dry = lightning_fire_p(Fuel::Litter, 8.0, 25.0);
+        assert!((1e-5..1e-3).contains(&dry), "{dry}");
+        assert!(lightning_fire_p(Fuel::Litter, 16.0, 25.0) < dry);
+        assert_eq!(lightning_fire_p(Fuel::Litter, 30.0, 25.0), 0.0);
+    }
+
+    #[test]
+    fn smoke_rises_with_the_heat_and_leans_in_the_wind() {
+        assert_eq!(smoke_rise_m(0.0, 8.0, 3.0), 0.0);
+        let campfire = smoke_rise_m(0.002, 8.0, 3.0);
+        assert!((1.0..30.0).contains(&campfire), "{campfire} m");
+        let front = smoke_rise_m(500.0, 8.0, 3.0);
+        assert!(front > 1000.0, "{front} m");
+        assert!(smoke_rise_m(500.0, 8.0, 6.0) < front);
     }
 
     #[test]

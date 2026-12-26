@@ -56,3 +56,10 @@
    The engine follows s10, and w2 3.6 and w2 "Config parameters" now record -0.3 without a gap as a provisional exception
    (DECISIONS 29). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
    `we config --pending` as `sim.hazards.grain_demand_elasticity` (we-world `EngineConfig::pending`).
+7. RESOLVED (branch fix/r2-world, not built yet; NEW:wildfire-rate, DECISIONS.md 65): lightning lit eight fires near every town in each
+   dry thunder hour, because s10 3.5 took the flame probability (1 for all dry fuel) as the chance of a fire. The chance is now
+   that of a fire that spreads (`lightning_fire_p`), a fire is told once, when its smoke is first seen, and thunder only when it struck
+   somebody. Tests: `lightning_fires_of_a_temperate_year_are_few`, `a_far_fire_is_told_when_its_smoke_is_seen`, we-sim
+   `a_season_of_storms_is_not_a_rumour_a_day`.
+   OPEN, owner: check `LCC_SPREAD_SHARE = 0.003` and the US figures behind it (quoted from memory, [unverified]).
+   OPEN: in timber a fire may burn for a season (100 h fuels dry for weeks), so fronts may still reach a taiga town too often.

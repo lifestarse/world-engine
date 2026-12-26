@@ -147,8 +147,7 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
   through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are in the hazard pass (built and tested at
-  454b529), but people meet a hazard where they stand at the end of its day, so S12 stays partly: see the
-  r1-space-place-graph section below).
+  454b529), and people meet a hazard where they were at its own minute: see the r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
   sleep growth), stubs:S13 (turn/knock/ring/look_out answer no_engine), stubs:S14 (economy day
@@ -223,7 +222,7 @@ New requests:
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
     RESOLVED (merge 0b40d43) for the address and the graph, with a derived graph instead of a stored one. The
-    outdoor part of S12 stays partly: outdoor harm does not reach outdoor workers yet, see the r1-space-place-graph section below.
+    outdoor part of S12 reaches outdoor workers since DECISIONS.md 65, see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
@@ -603,23 +602,24 @@ What had to hold before the bless, and did:
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (merge 0b40d43): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
+- RESOLVED (merge 0b40d43): item 35 (REQ-WORLD-5, and the places of stubs:S12) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
-  whereabouts registry at the end of the day, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
+  whereabouts registry, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
   site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - RESOLVED (merge 0b40d43): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
   their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
-  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass does not meet the workers there yet: next line.
-- OPEN (stubs:S12 stays partly): a hazard meets people where they stand at the end of its day, because the movements of the
-  registry are not saved (`WhereaboutsRegistry.events` is `#[serde(skip)]`). The pass runs at local midnight. Shifts lie between
-  07:00 and 17:00 and NPCs go home to eat and sleep, so as a rule they are at home then, and outdoor harm does not reach
-  outdoor workers yet; it reaches who is still outdoors at midnight. Wanted: the movements of the day in the saved state,
-  pruned after each daily pass, and the place of each person at the start of each event. Test through `daily::advance` with
-  NPC workers: a storm at 14:00 hurts who was at an outdoor workplace then and is home by midnight, and spares who was indoors
-  at 14:00 and is outdoors at midnight. This changes the snapshot layout and moves goldens.
+  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass meets the workers there: next line.
+- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#0, #16, stubs:S12; DECISIONS.md 65): a hazard meets each person
+  where he was at the start of the event. The whereabouts registry saves the movements of everybody (its trail), and a site
+  forgets those of its people after its daily pass. House fires have a minute of their own, the shelter of a cataclysm is
+  weighted by time. Tests: `a_storm_of_the_afternoon_meets_people_where_they_were_then` (through `daily::advance`),
+  `a_house_fire_meets_people_at_its_own_minute`, `a_cataclysm_shelters_for_the_hours_under_a_roof`.
+- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#4): `sim.hazards.no_place` is one gap per person and site, in
+  all three hazard passes and in the yearly step; a traveller between two sites is none. Test: `s12_each_lost_person_is_one_gap`.
+- OPEN: a walk of an NPC is one `Effect::Move` at its end, so a hazard meets who is walking at the place he set out from.
 - RESOLVED (merge 0b40d43): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
   in the house fires.

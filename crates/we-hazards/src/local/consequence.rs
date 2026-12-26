@@ -671,9 +671,24 @@ fn threat_at(ev: &HazardEvent, im: &Impact, place: Option<&PlaceInfo>, height_m:
     expected_lethality(ev, place.is_some_and(|p| p.indoor), at(&im.collapsed), share, height_m, params).max(fire)
 }
 
-/// Apply one due event. `day_start` is the first minute of the day being settled: an event that
-/// started before it (a catch-up) harms as usual but frightens nobody now.
-fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_start: AbsMinute, out: &mut Vec<WorldEffect>) {
+/// \[NEW\] Where a person is at the minute an event reaches the settlement (`daily_at`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PersonSpot {
+    /// In a place of the settlement.
+    In(PlaceId),
+    /// In no place of it, under the open sky.
+    Open,
+    /// Not in the settlement: its events do not reach him.
+    Away,
+}
+
+/// Where each person is at a ledger minute.
+pub type Stands<'a> = &'a dyn Fn(&PersonInfo, AbsMinute) -> PersonSpot;
+
+/// Apply one due event to the people where they are when it starts (`stands`). `day_start` is the first
+/// minute of the day being settled: an event that started before it (a catch-up) harms as usual but
+/// frightens nobody now.
+fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, stands: Stands<'_>, ev: &HazardEvent, day_start: AbsMinute, out: &mut Vec<WorldEffect>) {
     // the start, not `ev.day`: a tsunami can arrive on the day after its quake
     let fresh = ev.start >= day_start;
     let eid = ev.id.clone();
@@ -713,7 +728,13 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
         }
         _ => {}
     }
-    out.push(WorldEffect::Rumour { event: eid.clone(), cause, strength: strength_of(&ev.data) });
+    // Thunder is weather. It is told only when it struck somebody (after the harm, below).
+    let rumour = WorldEffect::Rumour { event: eid.clone(), cause, strength: strength_of(&ev.data) };
+    let told_if_struck = matches!(ev.data, HazardKind::Thunder { .. });
+    if !told_if_struck {
+        out.push(rumour.clone());
+    }
+    let mut struck = false;
     let places = sorted_places(ctx.places);
     let im = impact_of(ev, &places, ctx.settle_km, ctx.site.g_m_s2, ctx.dice, ctx.params, &ledger.burning);
     for p in &places {
@@ -741,8 +762,13 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
     people.sort_by_key(|p| p.id);
     let done = ledger.applied.entry(eid.clone()).or_default().clone();
     for who in people.iter().filter(|p| p.alive && !p.in_scene && !done.contains(&p.id)) {
-        let place = who.place.and_then(|id| places.iter().find(|p| p.id == id));
+        let place = match stands(who, ev.start) {
+            PersonSpot::In(id) => places.iter().find(|p| p.id == id),
+            PersonSpot::Open => None,
+            PersonSpot::Away => continue,
+        };
         let o = harm(ev, &im, who.id, place, who.height_m, who.mass_kg, ctx.dice, ctx.params);
+        struck |= o != HarmOutcome::None;
         ledger.applied.entry(eid.clone()).or_default().insert(who.id);
         if fresh && !matches!(o, HarmOutcome::Death(_)) {
             let lethality = threat_at(ev, &im, place, who.height_m, ctx.params);
@@ -751,6 +777,9 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
             }
         }
         effects_of(out, who, place, o, ev, fresh, ledger);
+    }
+    if told_if_struck && struck {
+        out.push(rumour);
     }
     // Displacement: the home (or a room of it) lost (`DISPLACE_LEVEL`) on this event's day, wherever the
     // person is, once per person and home. Lighter damage of the home place does not hide a wrecked
@@ -771,8 +800,15 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
     }
 }
 
-/// Step the settlement up to `day` and apply due consequences.
+/// Step the settlement up to `day` and apply due consequences to people who stay where
+/// `PersonInfo.place` has them (None = in the open).
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect> {
+    daily_at(ledger, ctx, day, &|who, _| who.place.map_or(PersonSpot::Open, PersonSpot::In))
+}
+
+/// \[NEW\] `daily` for people who move: each event meets them where `stands` has them at its start
+/// (DECISIONS 65).
+pub fn daily_at(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay, stands: Stands<'_>) -> Vec<WorldEffect> {
     let mut out = Vec::new();
     let day_min = ctx.day_min.max(1);
     let first = match ledger.state.day {
@@ -813,7 +849,7 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
     let mut due: Vec<HazardEvent> = ledger.events.iter().filter(|e| e.start < now && !ledger.done.contains(&e.id)).cloned().collect();
     due.sort_by(|a, b| a.start.cmp(&b.start).then(a.id.cmp(&b.id)));
     for e in due {
-        apply(ledger, ctx, &e, day * day_min, &mut out);
+        apply(ledger, ctx, stands, &e, day * day_min, &mut out);
         ledger.done.insert(e.id.clone());
     }
     // prune: only after applying, so every pruned event is already in `done`.
