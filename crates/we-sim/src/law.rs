@@ -380,10 +380,16 @@ pub fn take_new(st: &mut WorldState) -> Vec<SimEvent> {
 
 /// Custody: is this person held right now (the judge's custody law reads it, w1 7.8).
 pub fn in_custody(st: &WorldState, pid: PersonId) -> bool {
-    st.society.captives.get(&pid).is_some_and(is_held)
+    held_since(st, pid).is_some()
 }
 
-/// Advances the open cases of one site (w1 3.24 `step`) at the start of local day `day`.
+/// The instant of the arrest of a person who is held right now; None for who is free.
+pub fn held_since(st: &WorldState, pid: PersonId) -> Option<Instant> {
+    st.society.captives.get(&pid).filter(|c| is_held(c)).map(|c| c.since)
+}
+
+/// Advances the open cases of one site (w1 3.24 `step`) at `at`, an instant of local day `day`: at the start of
+/// the day (daily pipeline) and at the end of every scene of the site.
 pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let code = code_of(st, site);
@@ -413,8 +419,13 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
                     }
                 }
                 LawStepKind::Guard if here && !case.held => {
-                    if let Ok(c) = accept("guard", surrender(actor, "", at), at) {
-                        st.society.captives.insert(actor, c);
+                    // Who is in custody for another case already stays held since that arrest.
+                    if !in_custody(st, actor) {
+                        if let Ok(c) = accept("guard", surrender(actor, "", at), at) {
+                            st.society.captives.insert(actor, c);
+                        }
+                    }
+                    if in_custody(st, actor) {
                         case.held = true;
                         case.held_day = Some(day);
                     }
@@ -484,11 +495,15 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
 /// Lets a prisoner go at `at`. The NPC loop leaves out who is in custody, so his personal clock stands at the
 /// arrest: he was fed and slept in prison, and the clock and the needs go to the release with him
 /// (`daily::pass_off_screen`). The clock of a person driven by a controller on an Active site is his
-/// controller's.
+/// controller's. Everybody decides for himself again only from the release on: a scene that ends just past a
+/// midnight frees before the attendance of that midnight is judged (`work::judge_day`).
 fn free(st: &mut WorldState, actor: PersonId, at: Instant) {
     if let Some(c) = st.society.captives.remove(&actor) {
         if let Ok(c) = release(c, "law") {
             st.society.captives.insert(actor, c);
+            if let Some(p) = st.people.get_mut(actor) {
+                p.ext.acts_from = at;
+            }
         }
     }
     let driven = st.people.get(actor).is_some_and(|p| {
@@ -555,6 +570,25 @@ mod tests {
         assert_eq!(sentence_for(&raw(OffenceKind::Tortured), LawCode::Written), Sentence::Fine);
         assert_eq!(sentence_for(&raw(OffenceKind::Killed), LawCode::Custom), Sentence::Death);
         assert_eq!(offence_of(&raw(OffenceKind::Trespassed), LawCode::Custom).map(|o| o.offence), Some("trespass".to_string()));
+    }
+
+    /// DECISIONS 66: a guard who comes for a second deed of a prisoner does not make the custody begin anew.
+    #[test]
+    fn a_second_case_leaves_the_arrest_where_it_was() {
+        use crate::tests::{oracles, site_a, world};
+        let or = oracles(true);
+        let (mut st, ids) = world(51, &or);
+        let me = ids[2];
+        let (first, second) = (st.now, st.now.saturating_add(Span::minutes(1)));
+        let day = st.clock_of(me).local(first).day;
+        for (n, at) in [(1, first), (2, second)] {
+            let raw = RawCase { at, kind: OffenceKind::Stole, actor: me, victim: Some(ids[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            let steps = vec![LawStep { kind: LawStepKind::Guard, after: Some(Span::ZERO) }];
+            st.society.cases.push(LawCase { n, raw, site: site_a(), steps, done: Vec::new(), held: false, held_day: None, sentence: None, fine: None, release_day: None, death: false, closed: false });
+            step(&mut st, &or, site_a(), day, at);
+            assert_eq!(held_since(&st, me), Some(first), "case {n}");
+            assert!(st.society.cases.iter().all(|c| c.held), "case {n}");
+        }
     }
 
     /// hazards-places#13, #14: who comes out of prison on an Active site was fed and slept there. He goes on
