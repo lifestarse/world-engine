@@ -3038,8 +3038,8 @@ impl<S: EventStore> Engine<S> {
     /// breaks off the action the `released` had before the scene if their fear calls for flight, as
     /// the daily pass does: a panic calms below the flee threshold within minutes, so a plan that
     /// ran on until the evening would hide it from every decision. The fear need not come from the
-    /// scene: a household fire of the daily pass frightens a held person too, but cannot interrupt
-    /// them while the scene holds them. So call it after `release`, with everybody released.
+    /// scene: a person can bring it into the scene, and nothing interrupts them while the scene
+    /// holds them. So call it after `release`, with everybody released.
     fn act_on_fear(
         &mut self,
         s: &mut Scene,
@@ -5512,16 +5512,16 @@ mod outcome_tests {
         e.st.people.get_mut(who).unwrap().econ.job = Some(job);
     }
 
-    /// Stores a fear of 90 that no hazard of a scene raised, as the daily pass does.
+    /// Stores a fear of 90 that no hazard of a scene raised.
     fn panic_outside_the_scene(e: &mut Engine<MemStore>, who: PersonId) {
         let now = e.st.now.minute().0;
         let mind = &mut e.st.people.get_mut(who).unwrap().mind;
         we_mind::effects::raise_fear(mind, who, now, 90.0, &e.or.mind);
     }
 
-    /// spec-mind-perc:F4: the household fires of the daily pass frighten a person a scene holds, but
-    /// cannot interrupt them. The scene's own hazards raised nothing, and still the old action is
-    /// broken off when the scene ends: the person gets out of the burnt house at that minute.
+    /// spec-mind-perc:F4: a fear the scene did not raise cannot interrupt a person it holds. The old
+    /// action is broken off when the scene ends: the person gets out of the house that burnt
+    /// meanwhile at that minute. (The fire itself frightens nobody a scene holds, DECISIONS 63.)
     #[test]
     fn a_household_fire_breaks_off_the_plan_when_the_scene_ends() {
         let mut e = bare(62, 5);

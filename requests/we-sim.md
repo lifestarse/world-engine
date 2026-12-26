@@ -184,15 +184,15 @@ New requests:
       (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
       every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
       verbs, from wherever the person stands.
-    - Hazard harm, the place: OPEN. `hazards::local_day` puts every resident at home (`PersonInfo.place =
+    - Hazard harm, the place: RESOLVED on fix/r1-space-place-graph, not built (DECISIONS.md 63). Before it,
+      `hazards::local_day` put every resident at home (`PersonInfo.place =
       hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
-      place graph is not rebuilt yet) and `wide::house_fires` takes everyone with the address, whatever
-      `st.whereabouts` says, so harm and fear are judged at home also for who was elsewhere. Needs the place
-      graph of item 35.
+      place graph is not rebuilt yet) and `wide::house_fires` took everyone with the address, whatever
+      `st.whereabouts` said, so harm and fear were judged at home also for who was elsewhere.
     - Hazards inside a scene: DONE (merge 105d71a). we-links stores the fear when a person leaves
       (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
-      that the daily pass stored during the scene (household fires) breaks off the old action too.
+      that the scene did not raise breaks off the old action too.
     - The other way round: DONE (merge 105d71a). A controlled person outside a scene is shown the state of
       the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
       (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
