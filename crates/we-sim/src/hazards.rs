@@ -288,7 +288,8 @@ pub(crate) fn was_lived(st: &WorldState, site: SiteId, at: Instant) -> bool {
 /// trail of the whereabouts registry tells where he was then (`spot_at`). None = any other day: nobody moved
 /// its people and the registry tells of another time, so they are at home (`home_on`), but who is held by a
 /// scene is where it has him. The registry can still have a person in a home he lost before the day, until
-/// the place graph is rebuilt: he lives in the next one by then.
+/// the place graph is rebuilt, and the trail still tells of it when the day is judged after that: he lives in
+/// the next one by then (`lost_before`).
 pub(crate) fn stand_of(st: &WorldState, graph: Option<&PlaceGraph>, places: &[SitePlace], pid: PersonId, day: LocalDay, when: Option<Instant>) -> Stand {
     let Some(p) = st.people.get(pid) else { return Stand::Unknown };
     let home = home_on(st.seed, p, day);
@@ -314,8 +315,16 @@ pub(crate) fn stand_of(st: &WorldState, graph: Option<&PlaceGraph>, places: &[Si
     match spot {
         Some(x) => Stand::In(x),
         None if graph.is_some_and(|g| g.place(here).is_ok()) => Stand::Road,
+        None if lost_before(p, here, day) => home.and_then(find).map_or(Stand::Unknown, Stand::In),
         None => Stand::Unknown,
     }
+}
+
+/// \[NEW\] Whether `place` is the last home `p` lost, and he lost it before the local day `day` (DECISIONS 65). The
+/// place graph is rebuilt at a standard midnight, inside a local day: for the hours before it the trail has
+/// him in a home the new graph does not know any more.
+fn lost_before(p: &Person, place: PlaceId, day: LocalDay) -> bool {
+    p.ext.displaced.as_ref().is_some_and(|d| d.home == Some(place) && d.day < day)
 }
 
 /// Whether `place` is the home place `home` or belongs to it in the graph (`home_of`).
@@ -2138,6 +2147,38 @@ mod tests {
         assert!(matches!(stand_of(&st, graph, &places, ids[0], day, now), Stand::In(p) if p.id == next && p.indoor));
         assert!(matches!(stand_of(&st, graph, &places, ids[1], day, now), Stand::Road));
         assert!(matches!(stand_of(&st, graph, &places, ids[2], day, now), Stand::In(p) if p.id == FIELD && !p.indoor));
+    }
+
+    /// DECISIONS 65: the place graph is rebuilt in the middle of a local day, and the day is judged by the new
+    /// one. Who was registered in the home he had lost before the day is under the roof of the next one in the
+    /// hours before the rebuild too, and is no gap; anybody else in a place the graph does not know is one.
+    #[test]
+    fn a_home_lost_before_a_rebuild_inside_the_day_leaves_nobody_in_no_place() {
+        let (mut st, or, ids) = in_the_field(Lod::Active);
+        let day = LocalDay(today(&st).0 + 1);
+        let (from, to) = (clock_start(&st, day), end_of(&st, day));
+        let rebuilt = from.saturating_add(Span::ms(to.since(from).as_ms() / 2));
+        let old = Address { street: 1, house: 1, flat: None };
+        let ruin = PlaceId(900);
+        // The graph in use is the new one: it has the next home (HOUSE) and not the ruin.
+        for (pid, on) in [(ids[0], day.0 - 1), (ids[1], day.0)] {
+            st.people.get_mut(pid).expect("p").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(on), cause: "quake".to_string(), from: old, home: Some(ruin) });
+        }
+        for pid in &ids[..3] {
+            st.whereabouts.relocate(ActorId::Person(*pid), ruin, None, from);
+            st.whereabouts.relocate(ActorId::Person(*pid), HOUSE, None, rebuilt);
+        }
+        let graph = or.place_graph(site_a());
+        let places = site_places(&st, graph, site_a(), day);
+        let morning = Some(from.saturating_add(Span::minutes(42)));
+        let stand = |pid: PersonId, when: Option<Instant>| stand_of(&st, graph, &places, pid, day, when);
+        assert!(matches!(stand(ids[0], morning), Stand::In(p) if p.id == HOUSE && p.indoor));
+        assert_eq!(shelter_over(&st, graph, &places, ids[0], day, Some((from, to))), (HOME_SHELTER, false));
+        // lost at the end of this day, so not before it; and somebody who never lived there
+        for pid in [ids[1], ids[2]] {
+            assert!(matches!(stand(pid, morning), Stand::Unknown), "{pid:?}");
+            assert!(matches!(stand(pid, Some(rebuilt)), Stand::In(p) if p.id == HOUSE), "{pid:?}");
+        }
     }
 
     /// space-place-graph#0: the exposure of a cataclysm is an integral over the day, so a roof shelters for the
