@@ -89,6 +89,17 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// `address`, and the percepts of an open scene carry `dist_m` and `place`. The hazard step reads all
 /// places of the graph in use and meets people where they stand, so the log after an older snapshot would
 /// also be replayed under other rules.
+/// 17 (DECISIONS.md 67): a site remembers since when and why the facts of its country are missing
+/// (`SiteState.polity_lost`), `polity_now.guard` holds the guards of the settlement itself, and whoever has
+/// a job at the workplace of another occupation works there, so the log after an older snapshot would be
+/// replayed under other rules. DECISIONS.md 69: an open scene keeps who left it in flight
+/// (`SocietyScene.left_fled`) and no draw times of its own (`LinkConfig.draw_s` is gone), and a hazard
+/// wound has one id in the scene and in the body. DECISIONS.md 66: a person keeps since when it decides for
+/// itself (`PlanExt.acts_from`), the record of a captive when his custody ended (`Captive.until`), and the
+/// population anchor of a site is the count of its year.
+/// DECISIONS.md 65: the whereabouts registry keeps the movements since the last hazard pass
+/// (`WhereaboutsRegistry.trail`), a tracked wildfire knows whether it was seen from the town
+/// (`Wildfire.seen`), and hazards meet people where they were at the hour of the event.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -98,7 +109,12 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 16;
+pub const SNAPSHOT_FORMAT: u32 = 17;
+
+/// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
+/// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
+/// longer time takes several runs, each committed.
+pub const MAX_RUN_YEARS: i64 = 10_000;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +195,7 @@ pub(crate) struct Snapshot {
     pub info: GenesisInfo,
     /// Which generation of residents the roster of the home settlement is (the roster itself is derived).
     pub roster: genesis::RosterEpoch,
-    /// The world state (the whereabouts registry included; its transient movement log is not saved).
+    /// The world state (the whereabouts registry included, with the movements since the last hazard pass).
     pub state: WorldState,
     pub link: LinkWorldData,
     pub scenes: Vec<SceneRun>,
@@ -734,8 +750,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Rebuilds the place graphs from the state, takes them into use and puts people without a
-    /// place at their home. This moves people, so it runs at fixed instants and inputs only, never
-    /// at a load (`load_snapshot`).
+    /// place at their home. Who has another home in the new graph is registered there and does not
+    /// move (DECISIONS 65). This changes where people are, so it runs at fixed instants and inputs
+    /// only, never at a load (`load_snapshot`).
     pub(crate) fn refresh_places(&mut self) {
         let graphs = self.graphs_of_state();
         let mut moves: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
@@ -754,23 +771,26 @@ impl<S: EventStore> Engine<S> {
             }
         }
         for (pid, at, home) in moves {
-            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
-            let known = here.is_some_and(|h| {
-                self.st
-                    .people
-                    .get(pid)
-                    .and_then(|p| graphs.get(&p.core.site))
-                    .is_some_and(|g| g.place(h).is_some())
+            let Some(g) = self.st.people.get(pid).and_then(|p| graphs.get(&p.core.site)) else {
+                continue;
+            };
+            // The home of the graph used until now: `ext.home` names a later one after two losses.
+            let registered = self
+                .graphs
+                .get(&g.graph.settlement)
+                .and_then(|old| old.home_of.get(&pid))
+                .copied();
+            // Another home in the new graph is no movement, so this comes before `put`.
+            we_sim::hazards::register_home(&mut self.st, pid, registered, home, |h| {
+                g.place(h).is_some()
             });
-            if !known {
+            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
+            if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
             }
-            if let Some(p) = self.st.people.get_mut(pid) {
-                p.ext.home = home;
-                if let (Some(job), Some(g)) = (p.econ.job.as_mut(), graphs.get(&p.core.site)) {
-                    if job.place.is_none() {
-                        job.place = g.work_of.get(&pid).copied();
-                    }
+            if let Some(job) = self.st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut()) {
+                if job.place.is_none() {
+                    job.place = g.work_of.get(&pid).copied();
                 }
             }
         }
@@ -815,7 +835,7 @@ impl<S: EventStore> Engine<S> {
     /// the focus (ARCHITECTURE.md 7.3). What such a site missed, the local hazards of its yearly steps
     /// (`hazards_to_cursor`) and the days since the last of them, is settled at once, by the people who
     /// lived it: whoever is materialised after this did not.
-    fn retier(&mut self) {
+    pub(crate) fn retier(&mut self) {
         let focus = self.focus();
         let plan: Vec<(SiteId, Lod)> = self
             .st
@@ -1019,7 +1039,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
-    /// degraded; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
+    /// degraded, and with `EngineError::SpanTooLong` for more than `MAX_RUN_YEARS` at once, before anything
+    /// is changed; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
     /// its rows stay pending and the engine is degraded). Any other engine error inside the loop
     /// stops it where it happened and is returned as is: nothing more is emitted or committed, so
     /// the journal ends at the last good commit and the world in memory is part-way through the
@@ -1033,6 +1054,10 @@ impl<S: EventStore> Engine<S> {
         self.refuse_if_degraded().map_err(EngineError::Commit)?;
         let ev0 = self.events;
         let start = self.st.now;
+        let minutes = target.since(start).as_minutes_floor();
+        if many && !self.replaying && minutes > MAX_RUN_YEARS * MINUTES_PER_YEAR {
+            return Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS });
+        }
         let mut deferred = 0u64;
         // Whether the run changed the world without moving the clock (see `Advanced` below).
         let mut changed = false;
@@ -1040,7 +1065,6 @@ impl<S: EventStore> Engine<S> {
             changed |= self.settle()?;
             deferred += self.defer_waiting()?;
         }
-        let minutes = target.since(start).as_minutes_floor();
         if many
             && !self.replaying
             && minutes > self.cfg.skip_threshold_days * STD_DAY_MINUTES
@@ -1203,11 +1227,10 @@ impl<S: EventStore> Engine<S> {
         }
         let m = at.minute().0;
         if m.rem_euclid(STD_DAY_MINUTES) == 0 {
-            self.acts_day(at, m.div_euclid(STD_DAY_MINUTES));
+            let day = m.div_euclid(STD_DAY_MINUTES);
+            self.acts_day(at, day, day - 1);
             self.reassign_lod();
             self.refresh_places();
-            // The registry's movement log is transient (not saved): keep it bounded to the current day.
-            self.st.whereabouts.prune_before(at);
         }
         if self.cfg.auto_scenes && m.rem_euclid(60) == 0 {
             self.auto_scenes();
@@ -1288,10 +1311,12 @@ impl<S: EventStore> Engine<S> {
         }
         // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
         // the last midnight passed: the families catch up the days before it, so what is done after the
-        // skip finds the plots, fires and traces of its own day.
+        // skip finds the plots, fires and traces of its own day. The acts in the log were done before the
+        // skip, on the day it began.
         let day = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
-        if day > from.minute().0.div_euclid(STD_DAY_MINUTES) {
-            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day);
+        let began = from.minute().0.div_euclid(STD_DAY_MINUTES);
+        if day > began {
+            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day, began);
         }
         self.reassign_lod();
         self.refresh_places();
@@ -1361,10 +1386,10 @@ fn next_on_grid(now: Instant, grid: i64) -> Instant {
     Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }
 
-/// Moves an actor to a place at once (the registry's `place` is for first placement only).
+/// Moves an actor to a place at once, now (the registry's `place` is for first placement only).
 pub(crate) fn put(st: &mut WorldState, a: ActorId, to: PlaceId) -> bool {
-    st.whereabouts.remove(a);
-    st.whereabouts.place(a, to, None, None).is_ok()
+    st.whereabouts.relocate(a, to, None, st.now);
+    st.whereabouts.place_of(a) == Some(to)
 }
 
 /// Version triple of this build (manifest of a save).
@@ -1874,6 +1899,52 @@ mod tests {
         (e, people)
     }
 
+    /// DECISIONS 65: a rebuilt place graph gives a household another home. They were at home all the time, so
+    /// the new home is where they are and where they were before the rebuild, and nobody has moved. That
+    /// holds too when `ext.home` names a later home than the one of the old graph (two losses).
+    #[test]
+    fn a_rebuild_gives_a_new_home_without_a_movement() {
+        for twice in [false, true] {
+            let mut e = bare(74, 6);
+            let (site, head) = (e.info.home_site, e.info.head.expect("head"));
+            let old = e.graphs[&site].home_of[&head];
+            let who = ActorId::Person(head);
+            assert!(put(&mut e.st, who, old));
+            let before = e.st.now;
+            let span = (before.saturating_add(Span::minutes(-1)), before.saturating_add(Span::std_days(2)));
+            let moves = e.st.whereabouts.moves_between(who, span.0, span.1);
+
+            let used: BTreeSet<_> = e.st.people.iter().filter_map(|(_, p)| p.ext.address).collect();
+            let address = e.st.people.get(head).and_then(|p| p.ext.address).expect("address");
+            let mut free = address;
+            while used.contains(&free) {
+                free.house += 1;
+            }
+            let ruin = PlaceId(1);
+            assert!(e.graphs[&site].place(ruin).is_none(), "the set-up");
+            for pid in e.st.residents(site) {
+                let ext = &mut e.st.people.get_mut(pid).expect("resident").ext;
+                if ext.address == Some(address) {
+                    ext.address = Some(free);
+                    if twice {
+                        ext.home = Some(ruin);
+                    }
+                }
+            }
+            e.st.now = before.saturating_add(Span::minutes(300));
+            e.refresh_places();
+
+            let new = e.graphs[&site].home_of[&head];
+            assert!(new != old && e.graphs[&site].place(old).is_none(), "twice {twice}: the old home is gone");
+            let trail = &e.st.whereabouts;
+            assert_eq!(trail.place_of(who), Some(new), "twice {twice}");
+            let then = before.saturating_add(Span::minutes(100));
+            assert_eq!(trail.spot_at(who, then), Some(we_space::whereabouts::Spot::At(new)), "twice {twice}");
+            assert_eq!(trail.moves_between(who, span.0, span.1), moves, "twice {twice}: nobody moved");
+            assert_eq!(e.st.people.get(head).and_then(|p| p.ext.home), Some(new), "twice {twice}");
+        }
+    }
+
     /// Who moved since the last standard midnight lives at the new home from the first day of a long
     /// skip, folded days included: brothers who moved in with the head eat from his purse in the fold.
     #[test]
@@ -2051,6 +2122,27 @@ mod tests {
                 assert!(!met.is_empty(), "the quake hits those who lived through the skip");
             }
         }
+    }
+
+    /// far-skip-rollup#1, DECISIONS 66: a run over more than `MAX_RUN_YEARS` is refused before anything
+    /// happens; the limit itself is not.
+    #[test]
+    fn a_run_longer_than_the_limit_is_refused_and_changes_nothing() {
+        let mut e = bare(74, 4);
+        let state = |e: &Engine<MemStore>| (e.st.now, e.events, e.fingerprint().expect("fingerprint"));
+        let before = state(&e);
+        let limit = MAX_RUN_YEARS * MINUTES_PER_YEAR;
+        for defers in [true, false] {
+            let span = Span::minutes(limit + 1);
+            let r = if defers { e.advance(span) } else { e.run_until_decision(span) };
+            assert!(matches!(r, Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS })), "{r:?}");
+            assert_eq!(state(&e), before);
+        }
+        // A world that has ended stops at once, so the limit is asked without living it.
+        e.cfg.skip_threshold_days = limit;
+        e.ended = true;
+        let r = e.advance(Span::minutes(limit)).expect("the limit is allowed");
+        assert_eq!((r.stopped, r.now), (StopReason::WorldEnded, before.0));
     }
 
     /// The households of a new generation that nobody has observed yet are the same people in the saved
@@ -2336,6 +2428,35 @@ mod tests {
             other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
         }
         assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(15)));
+    }
+
+    /// A person of format 16 does not say since when it decides for itself (`PlanExt.acts_from`, DECISIONS.md
+    /// 66). The number refuses the save; under this build's number the missing field makes the snapshot
+    /// unreadable, not a person who has decided since minute 0.
+    #[test]
+    fn a_snapshot_from_before_the_own_decisions_is_a_version_mismatch() {
+        fn strip(v: &mut serde_json::Value) -> usize {
+            match v {
+                serde_json::Value::Object(m) => usize::from(m.remove("acts_from").is_some()) + m.values_mut().map(strip).sum::<usize>(),
+                serde_json::Value::Array(a) => a.iter_mut().map(strip).sum(),
+                _ => 0,
+            }
+        }
+        let (store, bytes) = save_of_format(16);
+        match Engine::open(store, None) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 16");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(strip(&mut old) > 0, "every person has the field");
+        let bytes = |v: &serde_json::Value| serde_json::to_vec(v).expect("bytes");
+        assert_eq!(Snapshot::decode(&bytes(&old)).err(), Some(SnapshotError::Format(16)));
+        old["format"] = serde_json::json!(SNAPSHOT_FORMAT);
+        let err = Snapshot::decode(&bytes(&old)).err();
+        assert!(matches!(&err, Some(SnapshotError::Decode(m)) if m.contains("acts_from")), "{err:?}");
     }
 
     /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).

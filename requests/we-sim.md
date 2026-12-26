@@ -10,7 +10,7 @@ Pass 3 status: items 3 (muster rules: `levy_rule`, `draft_eligible`, `muster_siz
 Pass 2 status: items 1 (qualify/sentence now call `we_society::law::qualify` + `CulturePack::default_pack()`), 2 (`we_sim::society::PolityTimeline` records `PolityWorld` state cards per year and implements `PolityOracle`), 5 (`we_sim::weather::EngineWeather` implements `WeatherOracle` over `PlanetModel.weather`), 10 (`we_sim::kin::kin_bases`) and 17 (indexmap dropped from the we-sim manifest) are resolved inside we-sim. The rest stand.
 
 ## New in pass 2
-18. we-society: `StateCard` has no guard strength; we-sim derives guards as 5% of the army per province (`society::GUARD_SHARE_OF_ARMY`, unverified). A real per-settlement guard figure is wanted.
+18. RESOLVED (DECISIONS.md 67, society-port-planet#24; not built yet): the guard of a site is that of its settlement card (`PolityOracle::site_guard` over `PolityQuery::settlement_guard`); `GUARD_SHARE_OF_ARMY`, `guard_of` and `PolityFacts.guard` are gone. Test: `polity::tests::an_offence_meets_the_guard_of_its_settlement`.
 19. we-society: `PolityWorld` answers only its current year; a read-only `state_card_at(id, year)` over history would let `PolityTimeline` avoid advancing a world copy.
 20. we-hazards: `daily` steps house fires itself; we-sim passes no hearths because its own household fires are rolled per address in `wide`. A flag to disable the internal house-fire roll would make this explicit.
 
@@ -38,7 +38,7 @@ Each item has a local workaround in we-sim; none blocks the build.
    table can be dropped.
 2. Polity facts per year. we-sim reads wars, allies, conscription and guard strength through its own
    `PolityOracle` trait (`oracles.rs`). Wanted: an adapter from `we_society::polity::PolityState` / history to
-   `PolityFacts { polity, population, army, wars, allies, conscription, guard }` (or the trait implemented upstream).
+   `PolityFacts { polity, population, army, wars, allies, conscription }` (or the trait implemented upstream).
 3. Muster cards. `guests::materialize(GuestSource::Muster, ..)` takes a ready `MusterCard`; the roster generator
    (`we_society::muster`) is not called from we-sim.
 4. Sides / engagement. `polity::sides_for`, `stance`, `apply_engagement` are local; they should become thin calls
@@ -133,7 +133,7 @@ we-space place graphs); daily illness exposure from people in the same place.
 - RESOLVED: item 24 - `Effect::ItemHidden { item, hidden }` (owner Space); `hide_item` lays the item down and hides it, other moves of a hidden item show it again. Test in `store_effects_are_applied_and_checked_before_writing`.
 - RESOLVED: item 8 (doc line on `DailyWorld::view`).
 - RESOLVED (findings from the demo): (a) `sim.work.deduction_failed` - a fine now takes at most the cash on hand; (b) the real cause: no NPC was ever walked to its workplace, so every employed NPC was judged absent every workday (strikes in the hundreds) and fined. An NPC's finished `work` act now counts as its arrival (`arrived_work`); in a 40-person year 4872 attendances arrived, 9 absent.
-- OPEN: law bridge, polity facts by year (2, 19), guard strength (18), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
+- OPEN: law bridge, polity facts by year (2, 19), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
 
 ## Integration v2, we-sim fixer attempt 1 (2026-12-21)
 
@@ -147,8 +147,7 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
   through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are in the hazard pass (built and tested at
-  454b529), but people meet a hazard where they stand at the end of its day, so S12 stays partly: see the
-  r1-space-place-graph section below).
+  454b529), and people meet a hazard where they were at its own minute: see the r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
   sleep growth), stubs:S13 (turn/knock/ring/look_out answer no_engine), stubs:S14 (economy day
@@ -174,6 +173,11 @@ New requests:
     steps a resting adult at 14 C then sweats about 6 l a day and dies of thirst on day 2, so it
     was reverted. Please add the evaporative and respiratory heat losses (ISO 7730 terms) or fix
     the constants, so that clothing can follow a comfort reference.
+    PARTLY: the warm branch of we-body has the respiratory and skin diffusion losses (`thermal::insensible_w_m2`), so the
+    body has a comfort band: at rest in still air it neither shivers nor sweats from 0.55 to 2.2-2.6 clo at 14 C and from 0 to
+    0.9-1.3 clo at 21 C, by humidity. Only the shivering edge (`we_checks::cold`) counts none. `dress_clo` takes the lower edge
+    on purpose (DECISIONS.md 21). OPEN: what ISO 7730 clothing needs, the area factor in the dry path and sweat litres that
+    use the vapour permeability of the clothing (`thermal::clothed_eff` is still (1 - rh)/(1 + clo)).
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
     - Hazard harm, the fear: RESOLVED (merge 105d71a; spec-mind-perc:F4) in we-sim (`hazards::frighten`, called for local hazards, household
@@ -218,13 +222,14 @@ New requests:
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
     RESOLVED (merge 0b40d43) for the address and the graph, with a derived graph instead of a stored one. The
-    outdoor part of S12 stays partly: outdoor harm does not reach outdoor workers yet, see the r1-space-place-graph section below.
+    outdoor part of S12 reaches outdoor workers since DECISIONS.md 65, see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
     fuel) and clothing from owned gear instead of the universal hearth floor and `dress_clo`
-    optimiser; w1 7.3 says one outside sample also indoors, so the sheltered day needs an owner
-    decision recorded in DECISIONS.md (outside this crate). (The WSPEC-09 half is done in attempt 2.)
+    optimiser. The deviation from w1 7.3 (one outside sample also indoors) is recorded in DECISIONS.md 21, and the
+    place graph is there (`WorldOracles::place_graph`); OPEN are the dwelling, the fuel and the owned clothing.
+    (The WSPEC-09 half is done in attempt 2.)
 
 ## Integration v2, we-sim fixer attempt 2 (2026-12-21)
 
@@ -262,7 +267,9 @@ Still open (new):
     with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
-40. OPEN - we-sim (follows from DECISIONS 29, off-screen clocks; found by reading, not run): a prisoner on an Active
+40. RESOLVED (2026-12-26, DECISIONS 66, not built; hazards-places#13, #14): `law::free` passes the custody off screen, test
+    `law::tests::a_released_prisoner_does_not_live_the_custody_again`; so does the entry into a scene (`law::pass_custody`), test
+    we-world `a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody`. The request was: a prisoner on an Active
     site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
     `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
@@ -423,6 +430,9 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   columns the home of seed 4 lies elsewhere, and a flood drowns all 8 residents on day 29.5, so no lived-in home is
   left to burn. In seed 12 the wildfires of d228 and d233 each light a home, and one person dies in the year (run of
   2026-12-26, before the relatives were kept out of unlivable settlements).
+  Changed by chunk r2-world (DECISIONS.md 65): the scenario is now `planet_s15_p8`. Lightning fires are rarer and
+  nothing burns in seed 12 within the year. In seed 15 lightning lights a workshop in the settlement of a relative
+  44 days after the genesis (`lightning_fire.d56.h15`); it is no wildfire front and no home.
 - The `.y1` windows of matrix.json contain a long skip of 335 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts
@@ -596,23 +606,24 @@ What had to hold before the bless, and did:
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (merge 0b40d43): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
+- RESOLVED (merge 0b40d43): item 35 (REQ-WORLD-5, and the places of stubs:S12) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
-  whereabouts registry at the end of the day, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
+  whereabouts registry, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
   site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
 - RESOLVED (merge 0b40d43): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
   their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
-  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass does not meet the workers there yet: next line.
-- OPEN (stubs:S12 stays partly): a hazard meets people where they stand at the end of its day, because the movements of the
-  registry are not saved (`WhereaboutsRegistry.events` is `#[serde(skip)]`). The pass runs at local midnight. Shifts lie between
-  07:00 and 17:00 and NPCs go home to eat and sleep, so as a rule they are at home then, and outdoor harm does not reach
-  outdoor workers yet; it reaches who is still outdoors at midnight. Wanted: the movements of the day in the saved state,
-  pruned after each daily pass, and the place of each person at the start of each event. Test through `daily::advance` with
-  NPC workers: a storm at 14:00 hurts who was at an outdoor workplace then and is home by midnight, and spares who was indoors
-  at 14:00 and is outdoors at midnight. This changes the snapshot layout and moves goldens.
+  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass meets the workers there: next line.
+- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#0, #16, stubs:S12; DECISIONS.md 65): a hazard meets each person
+  where he was at the start of the event. The whereabouts registry saves the movements of everybody (its trail), and a site
+  forgets those of its people after its daily pass. House fires have a minute of their own, the shelter of a cataclysm is
+  weighted by time. Tests: `a_storm_of_the_afternoon_meets_people_where_they_were_then` (through `daily::advance`),
+  `a_house_fire_meets_people_at_its_own_minute`, `a_cataclysm_shelters_for_the_hours_under_a_roof`.
+- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#4): `sim.hazards.no_place` is one gap per person and site, in
+  all three hazard passes and in the yearly step; a traveller between two sites is none. Test: `s12_each_lost_person_is_one_gap`.
+- OPEN: a walk of an NPC is one `Effect::Move` at its end, so a hazard meets who is walking at the place he set out from.
 - RESOLVED (merge 0b40d43): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
   in the house fires.
@@ -627,10 +638,12 @@ What had to hold before the bless, and did:
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
 - OPEN (requests/we-space.md 7, 8; DECISIONS.md 62): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so
   anybody can pick up any mass; the judge only counts free hands (`gear::hands_free`), not for take_off and not for the
-  receiver of a hand_over. The seconds of the item verbs come from `action::duration_s` (take 2, hand_over 3, draw 1.5 for
-  every slot; none for put, throw, hide_item, put_on, take_off, search and stow), not from `we_body::timing::item_seconds`, so
-  cold or hurt hands do not slow them. Wanted: the hold and load check in `item_act`, the seconds from `item_seconds` for the
-  actor's timing view, and a `LocalExecutor` test in which a too heavy thing is refused.
+  receiver of a hand_over. put, throw, hide_item, put_on, take_off, search and stow have no `duration_key`, so they take no time.
+  Wanted: the hold and load check in `item_act`, the seconds of these verbs from `we_body::timing::item_seconds`, and a
+  `LocalExecutor` test in which a too heavy thing is refused.
+- RESOLVED (2026-12-26, not built; DECISIONS.md 69): the verbs with a `duration_key` (stand, strike, drag_out, dive, bandage, tourniquet,
+  the door verbs, take, pick_up, hand_over, draw) take the seconds of the actor's own body (`action::person_seconds`, w1 3.7.5), a
+  draw those of the slot the thing is in. The table `action::duration_s` is deleted. Tests: `action::duration_tests`.
 
 ### Goldens this chunk moves
 
@@ -667,3 +680,36 @@ above except the outdoor workplaces, which came later and were blessed on their 
   address keeps its JSON form, and the bare world has no planet model, so its hazard step stops at a gap as before. If one of
   these moves for another reason, it is a regression.
 - `Percept.dist_m` and `Percept.place` are saved inside an open scene. They are the other reason for format 16.
+
+## Integration v3 round 2, polity (2026-12-26; not built yet)
+
+- RESOLVED (DECISIONS.md 67; society-port-planet#2, #16, far-skip-rollup#15): `PolityOracle::facts`, `site_guard` and `site_polity` return
+  a `Result` with the reason (`PolityUnavailable`), and the gaps name it. `sim.polity.unavailable` has the first year without facts,
+  `sim.polity.years_unavailable` the range when the facts are back or another reason or country begins a new loss; `SiteState.polity_lost` holds an open loss. The casualties of a year without
+  facts are kept on purpose: the daily pipeline has them too. Tests: `polity::tests::{years_without_facts_are_one_range_with_their_reason,
+  a_fault_of_the_society_is_named_in_the_gap, unknown_guards_are_a_gap}`.
+
+## Integration v3 round 2, daily pipeline (2026-12-26; not built yet; DECISIONS.md 66)
+
+- RESOLVED (far-skip-rollup#40): a shift that began before the person decided for itself (`PlanExt.acts_from`) is not judged. Test:
+  `work::tests::a_shift_that_began_before_the_focus_is_not_judged`.
+- RESOLVED (last review of this branch): a shift that began in custody is not judged, whoever drives the prisoner, and earns no wage; the
+  record of a captive keeps the end of the custody (`Captive.until`), so a release just past midnight does not wipe the day of the arrest; of
+  two cases against one prisoner the last to end frees him. Tests: `work::tests::{a_prisoner_is_not_absent_from_work,
+  an_arrest_after_the_start_of_the_shift_leaves_the_day_judged, a_release_before_the_attendance_leaves_the_last_day_of_custody_out,
+  a_release_past_midnight_leaves_the_day_of_the_arrest_judged, a_prisoner_draws_no_wage_for_the_days_in_custody,
+  the_sampled_days_of_a_fold_pay_no_wage_for_the_sentence}`, `law::tests::a_prisoner_of_two_cases_is_freed_by_the_last_to_end`.
+- RESOLVED (far-skip-rollup#22): no off-screen talks at minutes lived on screen. Test:
+  `contacts::tests::the_hours_lived_on_screen_have_no_second_talks`.
+- RESOLVED (far-skip-rollup#0): the population of a settlement is the count of its year (`PolityOracle::site_people`), read before the
+  muster. Tests: `daily::fold_tests::{a_settlement_has_the_people_of_its_year, the_people_of_a_year_do_not_depend_on_the_skip}`.
+- RESOLVED (dead-won#1): sleep is read on the clock of the body (`Person::body_min`) in scenes and next door. Tests: we-links
+  `the_sleep_phase_does_not_count_the_days_of_a_fold`, we-world `a_neighbour_is_awake_by_the_clock_of_the_moment`.
+- OPEN - we-sim (known limits of DECISIONS 66; found by reading, not run): the day a skip begins in runs the economy of a whole off-screen
+  day on top of the part lived on screen, and a day that begins off screen and ends in focus has no talks for its first part.
+- OPEN - we-sim / we-mind (known limit of DECISIONS 66; found by reading, not run): a prisoner of a site out of focus lives the ordinary
+  background day (`agency::background::background_day`): the row says he worked, the skill of his job is used and grows, and he buys his food
+  from his own purse. Needed: `BackgroundCtx` says that he is in custody, and such a day has no work and no shopping. The wage is right already.
+- Goldens that move: every fingerprint (`acts_from`, `SNAPSHOT_FORMAT` 17); the planet worlds also by the people of their
+  settlements; windows with a skip also by the attendance and the talks of the days at its ends; windows with a prisoner also by his
+  attendance on an Active site, his paydays at every level of detail but Statistical, and the case that frees him.

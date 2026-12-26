@@ -19,7 +19,7 @@ Each one has a local workaround in we-space; none of them blocks the build.
 
 - RESOLVED: item 1 - `TravelMode::Bicycle`; `TransportMode::Bicycle` maps to it and `TransportMode::of_travel` maps back.
 - RESOLVED: item 6 - `math::asin` and `math::cbrt` stay exported.
-- RESOLVED: whereabouts - `WhereaboutsRegistry.people` serialises as pairs, its event buffer is not part of the snapshot, `rows()` / `from_rows()` added.
+- RESOLVED: whereabouts - `WhereaboutsRegistry.people` serialises as pairs, `rows()` / `from_rows()` added. Its events are part of the snapshot since DECISIONS.md 65 (the trail).
 - OPEN: items 2-5, 7, 8.
 
 ## Integration round 3 status (2026-12-20)
@@ -51,19 +51,18 @@ moved after 0fd7e41 are in requests/we-sim.md (r1-space-place-graph).
   tests so far.
 - PARTLY (merge 0b40d43): items 7, 8 - the upstream part is there: `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 62);
   `items::HoldCtx` holds the limits as data, `ITEM_SECONDS` is deleted. But only tests call `ItemRegistry::act` and
-  `ItemOutcome::seconds`, so the item verbs of a running world follow neither table yet.
+  `ItemOutcome::seconds`, so the item verbs of a running world do not ask the hold limits yet.
 - OPEN, we-sim (items 7, 8): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so anybody can pick up any
   mass. The judge only counts the free hands of the species (`gear::hands_free`) for take, pick_up, hand_over, put_on and
-  draw, not for take_off, and nobody checks the receiver of a hand_over. The seconds come from `action::duration_s`
-  (take 2, hand_over 3, draw 1.5 for every slot; no time for put, throw, hide_item, put_on, take_off, search and stow),
-  not from `item_seconds`, so cold or hurt hands do not slow these verbs.
+  draw, not for take_off, and nobody checks the receiver of a hand_over. put, throw, hide_item, put_on, take_off, search and
+  stow take no time. RESOLVED (2026-12-26, not built): take, pick_up, hand_over and draw take the seconds of the actor's body
+  (requests/we-sim.md, DECISIONS.md 69).
 - OPEN, we-world (item 7): the act pipeline does not ask `Body::hold_limits` either. `BodyCaps.lift_kg` is never set outside
   tests, so `grasp` and `carry` pass for any mass; the craft acts and `el.carry_water` use 40 kg times the strength, and
   `XFacts::can_hold` of we-acts-social 25 kg without a row in `XFacts.hold`. What is wanted is in requests/we-world.md
   (r1-space-place-graph).
-- OPEN, we-links (item 8): draw and stow of a scene (touch.rs) take their seconds from `LinkConfig.draw_s` (sheath 1, belt 1.5,
-  back 4, bag 5), the same for every body. The body table has sheath 1.5, belt 1, back 3, bag 8, and stow = 1.5 times draw.
-  Wanted: `item_seconds` for the body of the actor, and `LinkConfig.draw_s` deleted.
+- RESOLVED (2026-12-26, not built), we-links (item 8): draw and stow of a scene take the `item_seconds` of the actor's body;
+  `LinkConfig.draw_s` is deleted (requests/we-links.md, DECISIONS.md 69).
 - OPEN, we-contracts / we-society: `HomeSetup.address` is still free text, not an `Address` (requests/we-world.md).
 - RESOLVED: a thing of two grips needs two free hands. `HoldLimits::can_hold` knows only the hands in use, so the hold check of
   `ItemRegistry::act` adds the grips of the new thing and compares them with `HoldLimits.hands` (test

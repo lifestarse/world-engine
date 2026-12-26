@@ -4,7 +4,7 @@ use crate::det::{stream, D_LAW};
 use crate::events::SimEvent;
 use crate::law::Drafted;
 use crate::life::apply_deaths;
-use crate::oracles::WorldOracles;
+use crate::oracles::{PolityUnavailable, WorldOracles};
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,9 +50,20 @@ pub struct PolityNow {
     pub allies: BTreeSet<PolityId>,
     pub army: u64,
     pub conscription: LevyWay,
+    /// The guards of this settlement (`PolityOracle::site_guard`).
     pub guard: u32,
     /// First local day each open war was seen.
     pub since: BTreeMap<PolityId, LocalDay>,
+}
+
+/// \[NEW\] The years in which the facts of a site's country are missing (`SiteState.polity_lost`): a long
+/// skip asks once per year, and the log keeps every gap once, so the site remembers when it began.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolityLost {
+    pub polity: PolityId,
+    /// The first timeline year without facts.
+    pub from: i64,
+    pub why: String,
 }
 
 /// One muster notice (w1 3.22.2).
@@ -110,26 +121,40 @@ pub fn muster_size(army: u64, site_pop: u64, country_pop: u64) -> u32 {
 /// muster notices, drafts the eligible, demobilises when a war ends \[NEW\] (w1 8.10, bug 7.20). The first
 /// refresh of a timeline year also reads who owns the site in that year (`change_owner`), at every level of
 /// detail: a dead country has no facts, so its site would never hear of the end of its wars.
+///
+/// \[NEW\] Without facts of the country the site keeps what it last knew of it, its wars included, and the
+/// missing years are two gaps (`lose_facts`, `end_loss`).
 pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let year = at.year();
     let Some(s) = st.sites.get(site) else { return out };
     if s.polity_now.as_ref().map(|n| n.year) != Some(year) {
-        if let Some(owner) = or.polity.as_ref().and_then(|p| p.site_polity(site, year)) {
-            out.extend(change_owner(st, site, owner, at));
+        match or.polity.as_ref().map(|p| p.site_polity(site, year)) {
+            Some(Ok(Some(owner))) => out.extend(change_owner(st, site, owner, at)),
+            // Nobody knows the owner of the year: the site keeps its country.
+            None | Some(Ok(None)) => {}
+            Some(Err(why)) => out.extend(st.gap("sim.polity.owner_unavailable", format!("{site:?}: {why}"))),
         }
     }
     let Some(s) = st.sites.get(site) else { return out };
     let Some(polity) = s.polity else { return out };
     let site_pop = s.population;
-    let facts = match or.polity.as_ref().and_then(|p| p.facts(polity, year)) {
-        Some(f) => f,
-        None => {
-            out.extend(st.gap("sim.polity.unavailable", format!("{polity:?}")));
+    let facts = match or.polity_facts(polity, year) {
+        Ok(f) => f,
+        Err(why) => {
+            out.extend(lose_facts(st, site, polity, year, why.to_string()));
             return out;
         }
     };
+    out.extend(end_loss(st, site, year));
     let old = st.sites.get(site).and_then(|s| s.polity_now.clone());
+    let guard = match or.polity.as_ref().ok_or(PolityUnavailable::NoOracle).and_then(|p| p.site_guard(site, year)) {
+        Ok(n) => u32::try_from(n).unwrap_or(u32::MAX),
+        Err(why) => {
+            out.extend(st.gap("sim.polity.guard_unavailable", format!("{site:?}: {why}")));
+            old.as_ref().map_or(0, |o| o.guard)
+        }
+    };
     let old_wars: BTreeSet<PolityId> = old.as_ref().map(|o| o.wars.clone()).unwrap_or_default();
     let mut since: BTreeMap<PolityId, LocalDay> = old.map(|o| o.since).unwrap_or_default();
     since.retain(|e, _| facts.wars.contains(e));
@@ -175,9 +200,31 @@ pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalD
         if facts.land.is_some() {
             s.land_law = facts.land;
         }
-        s.polity_now = Some(PolityNow { year, polity, wars: facts.wars, allies: facts.allies, army: facts.army, conscription: facts.conscription, guard: facts.guard, since });
+        s.polity_now = Some(PolityNow { year, polity, wars: facts.wars, allies: facts.allies, army: facts.army, conscription: facts.conscription, guard, since });
     }
     out
+}
+
+/// The facts of the site's country are missing in `year`: one gap with the year and the reason when that
+/// begins, or when the country or the reason changes, and nothing for the days and years after it.
+fn lose_facts(st: &mut WorldState, site: SiteId, polity: PolityId, year: i64, why: String) -> Vec<SimEvent> {
+    let lost = st.sites.get(site).and_then(|s| s.polity_lost.as_ref());
+    if lost.is_some_and(|l| l.polity == polity && l.why == why) {
+        return Vec::new();
+    }
+    let mut out: Vec<SimEvent> = end_loss(st, site, year).into_iter().collect();
+    out.extend(st.gap("sim.polity.unavailable", format!("{polity:?} from {year}: {why}")));
+    if let Some(s) = st.sites.get_mut(site) {
+        s.polity_lost = Some(PolityLost { polity, from: year, why });
+    }
+    out
+}
+
+/// A loss of a site's country ends in `year`, the first year with facts again or the one in which the country or the
+/// reason changed (`lose_facts`): one gap with the range, `year` excluded.
+fn end_loss(st: &mut WorldState, site: SiteId, year: i64) -> Option<SimEvent> {
+    let lost = st.sites.get_mut(site)?.polity_lost.take()?;
+    st.gap("sim.polity.years_unavailable", format!("{site:?}:{:?}:{}..{year}", lost.polity, lost.from))
 }
 
 /// The war of a site against `enemy` is over (w1 8.10): its soldiers from this site come home.
@@ -552,8 +599,9 @@ mod tests {
             let mut t = crate::society::PolityTimeline::new();
             t.insert(
                 at.year(),
-                crate::oracles::PolityFacts { polity: PolityId(7), population: 10_000, army: 0, wars: BTreeSet::new(), allies: BTreeSet::new(), conscription: LevyWay::Levy, guard: 0, law, land, food_months: None },
+                crate::oracles::PolityFacts { polity: PolityId(7), population: 10_000, army: 0, wars: BTreeSet::new(), allies: BTreeSet::new(), conscription: LevyWay::Levy, law, land, food_months: None },
             );
+            t.insert_guard(at.year(), site, 0);
             let mut or = WorldOracles::bare();
             or.polity = Some(std::sync::Arc::new(t));
             refresh(&mut st, &or, site, LocalDay(0), at);
@@ -608,7 +656,7 @@ mod tests {
 
     /// Facts of a country at war with the given ones.
     fn facts(polity: PolityId, wars: &[PolityId]) -> crate::oracles::PolityFacts {
-        crate::oracles::PolityFacts { polity, population: 10_000, army: 400, wars: wars.iter().copied().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, land: None, food_months: None }
+        crate::oracles::PolityFacts { polity, population: 10_000, army: 400, wars: wars.iter().copied().collect(), allies: Default::default(), conscription: LevyWay::Levy, law: None, land: None, food_months: None }
     }
 
     /// Oracles whose country (of site a) is at war or at peace.
@@ -616,6 +664,7 @@ mod tests {
         let enemies = [PolityId(2)];
         let mut t = crate::society::PolityTimeline::new();
         t.insert(0, facts(PolityId(1), if at_war { &enemies[..] } else { &[] }));
+        t.insert_guard(0, crate::tests::site_a(), 0);
         let mut or = crate::tests::oracles(true);
         // nobody falls: the test follows the soldiers home
         or.cfg.war_loss_per_day = 0.0;
@@ -698,11 +747,14 @@ mod tests {
         owners: BTreeMap<i64, PolityId>,
     }
     impl crate::oracles::PolityOracle for Owned {
-        fn facts(&self, polity: PolityId, year: i64) -> Option<crate::oracles::PolityFacts> {
+        fn facts(&self, polity: PolityId, year: i64) -> Result<crate::oracles::PolityFacts, PolityUnavailable> {
             crate::oracles::PolityOracle::facts(&self.timeline, polity, year)
         }
-        fn site_polity(&self, _site: SiteId, year: i64) -> Option<PolityId> {
-            self.owners.get(&year).copied()
+        fn site_guard(&self, _site: SiteId, _year: i64) -> Result<u64, PolityUnavailable> {
+            Ok(0)
+        }
+        fn site_polity(&self, _site: SiteId, year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
+            Ok(self.owners.get(&year).copied())
         }
     }
 
@@ -854,6 +906,106 @@ mod tests {
         let ev = year_step(&mut st, &or, 2);
         assert!(matches!(&ev[..], [SimEvent::Gap { code }] if code.starts_with("sim.polity.unavailable")), "{ev:?}");
         assert_eq!(st.sites.get(crate::tests::site_a()).expect("a").polity, Some(home));
+    }
+
+    /// The codes of the gaps among the events.
+    fn gaps(ev: &[SimEvent]) -> Vec<String> {
+        ev.iter()
+            .filter_map(|e| match e {
+                SimEvent::Gap { code } => Some(code.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// far-skip-rollup#15: however many years a skip has without facts, the log says from which year on, why,
+    /// and until when; a second loss is told like the first.
+    #[test]
+    fn years_without_facts_are_one_range_with_their_reason() {
+        let (home, site) = (PolityId(1), crate::tests::site_a());
+        let or = history(&[(1, home, &[]), (5, home, &[]), (7, home, &[])], &[], 0.0);
+        let (mut st, _) = men();
+        let seen: Vec<Vec<String>> = (1..8).map(|y| gaps(&year_step(&mut st, &or, y))).collect();
+        let lost = |y: i64| vec![format!("sim.polity.unavailable:{home:?} from {y}: nothing is recorded for the year")];
+        let found = |from: i64, to: i64| vec![format!("sim.polity.years_unavailable:{site:?}:{home:?}:{from}..{to}")];
+        assert_eq!(seen, [vec![], lost(2), vec![], vec![], found(2, 5), lost(6), found(6, 7)]);
+        assert_eq!(st.sites.get(site).expect("a").polity_lost, None);
+    }
+
+    /// An oracle whose society refuses every question.
+    struct Refused(we_contracts::polity::SocietyFault);
+    impl crate::oracles::PolityOracle for Refused {
+        fn facts(&self, _polity: PolityId, _year: i64) -> Result<crate::oracles::PolityFacts, PolityUnavailable> {
+            Err(self.0.clone().into())
+        }
+        fn site_guard(&self, _site: SiteId, _year: i64) -> Result<u64, PolityUnavailable> {
+            Err(self.0.clone().into())
+        }
+        fn site_polity(&self, _site: SiteId, _year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
+            Err(self.0.clone().into())
+        }
+    }
+
+    /// society-port-planet#2, #16: the gaps name the fault of the society, on the first day only.
+    #[test]
+    fn a_fault_of_the_society_is_named_in_the_gap() {
+        let site = crate::tests::site_a();
+        let fault = we_contracts::polity::SocietyFault::HistoryUnavailable("no chronicle for the epoch".into());
+        let mut or = crate::tests::oracles(false);
+        or.polity = Some(std::sync::Arc::new(Refused(fault.clone())));
+        let (mut st, _) = men();
+        let (day, at) = step_of(&st, 1);
+        let want = [format!("sim.polity.owner_unavailable:{site:?}: {fault}"), format!("sim.polity.unavailable:{:?} from 1: {fault}", PolityId(1))];
+        assert_eq!(gaps(&refresh(&mut st, &or, site, day, at)), want);
+        assert!(refresh(&mut st, &or, site, LocalDay(day.0 + 1), at).is_empty(), "the next day adds nothing");
+        // A world without an oracle says so.
+        or.polity = None;
+        let ev = gaps(&refresh(&mut st, &or, site, day, at));
+        assert_eq!(ev.last().map(String::as_str), Some(format!("sim.polity.unavailable:{:?} from 1: the world has no polity oracle", PolityId(1)).as_str()));
+    }
+
+    /// society-port-planet#24: the guard of the settlement decides what follows an offence, not the army of
+    /// its country: a village without one spreads a rumour, a town with one detains the offender.
+    #[test]
+    fn an_offence_meets_the_guard_of_its_settlement() {
+        use crate::law::{LawStepKind, RawCase};
+        let site = crate::tests::site_a();
+        for (guard, detains) in [(0, false), (6, true)] {
+            let (mut st, ids) = crate::tests::world(44, &crate::tests::oracles(false));
+            st.sites.get_mut(site).expect("a").polity = Some(PolityId(1));
+            let (day, at) = step_of(&st, 1);
+            let mut t = crate::society::PolityTimeline::new();
+            t.insert(1, crate::oracles::PolityFacts { army: 100_000, ..facts(PolityId(1), &[]) });
+            t.insert_guard(1, site, guard);
+            let mut or = crate::tests::oracles(false);
+            or.polity = Some(std::sync::Arc::new(t));
+            assert!(gaps(&refresh(&mut st, &or, site, day, at)).is_empty());
+            assert_eq!(st.sites.get(site).expect("a").polity_now.as_ref().map(|n| u64::from(n.guard)), Some(guard));
+            let raw = RawCase { at, kind: we_contracts::effect::OffenceKind::Stole, actor: ids[0], victim: Some(ids[2]), witnesses: vec![ids[3]], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            crate::law::record_offence(&mut st, raw).expect("an offence");
+            crate::law::take_new(&mut st);
+            let kinds: Vec<LawStepKind> = st.society.cases[0].steps.iter().map(|s| s.kind).collect();
+            assert_eq!(kinds.contains(&LawStepKind::Guard), detains, "{guard} guards: {kinds:?}");
+            assert_eq!(kinds == [LawStepKind::Rumor], !detains, "{guard} guards: {kinds:?}");
+        }
+    }
+
+    /// A settlement whose guards are unknown is a gap and keeps those it last had.
+    #[test]
+    fn unknown_guards_are_a_gap() {
+        let site = crate::tests::site_a();
+        let mut t = crate::society::PolityTimeline::new();
+        for year in [1, 2] {
+            t.insert(year, facts(PolityId(1), &[]));
+        }
+        t.insert_guard(1, site, 9);
+        let mut or = crate::tests::oracles(false);
+        or.polity = Some(std::sync::Arc::new(t));
+        let (mut st, _) = men();
+        for (year, want) in [(1, vec![]), (2, vec![format!("sim.polity.guard_unavailable:{site:?}: nothing is recorded for the year")])] {
+            assert_eq!(gaps(&year_step(&mut st, &or, year)), want);
+            assert_eq!(st.sites.get(site).expect("a").polity_now.as_ref().map(|n| (n.year, n.guard)), Some((year, 9)));
+        }
     }
 
     #[test]

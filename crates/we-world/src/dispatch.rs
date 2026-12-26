@@ -26,7 +26,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
-use we_contracts::scales::{EntityKind, RefuseReason};
+use we_contracts::scales::{EntityKind, Feel, RefuseReason};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
@@ -482,6 +482,7 @@ impl<S: EventStore> Engine<S> {
             minutes: 1,
             seconds: 0.0,
             verb,
+            feel: Feel::Refused,
             refusal: None,
             by_leave: false,
         };
@@ -648,6 +649,7 @@ impl<S: EventStore> Engine<S> {
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
         let going = report.observation.going;
+        let feel = report.observation.feel;
         let refusal = report.observation.refused.as_ref().map(|r| r.reason);
         let mut seconds = report.ledger.seconds;
         // The way is charged when the act did move him: a failed one leaves him where he is.
@@ -698,6 +700,7 @@ impl<S: EventStore> Engine<S> {
             minutes,
             seconds: if seconds.is_finite() { seconds.max(0.0) } else { 0.0 },
             verb,
+            feel,
             refusal,
             by_leave: false,
         }
@@ -1285,9 +1288,11 @@ impl<S: EventStore> Engine<S> {
     /// dropped, the log of the day that ended is closed (only the rows of long acts still going
     /// stay) and its time use is logged as one world event when anything was done. The fires that
     /// acts lit burn down to the new day. `Engine::long_skip` calls it too, once, for the last midnight
-    /// the skip passed; the families then catch up the days before it. The food states and the water of things that are gone
+    /// the skip passed; the families then catch up the days before it. `closes` is the day the acts logged
+    /// since the last call were done on: the day before `day` at a midnight, the day a long skip began on,
+    /// for nobody acts during a skip. The food states and the water of things that are gone
     /// go too: the sync of a person's gear with the item registry removes items without an act.
-    pub(crate) fn acts_day(&mut self, at: Instant, day: i64) {
+    pub(crate) fn acts_day(&mut self, at: Instant, day: i64, closes: i64) {
         self.burn_elements(at);
         let items = &self.st.items;
         self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
@@ -1311,7 +1316,7 @@ impl<S: EventStore> Engine<S> {
             Err(e) => self.gap("world.acts.families", e),
         }
         self.st.acts.decay_traces(at);
-        let d = self.st.acts.close_day(&acts.catalog, day.saturating_sub(1));
+        let d = self.st.acts.close_day(&acts.catalog, closes);
         if !d.rows.is_empty() {
             self.emit(WorldEvent::ActsDay {
                 day: d.day,
@@ -1484,6 +1489,9 @@ pub(crate) struct FreeRun {
     /// Seconds the attempt took; 0 when it was refused before it began or they are unknown.
     pub seconds: f64,
     pub verb: String,
+    /// What the actor feels of it (s11 3.9): `Refused` only when nothing was tried, `Going` for a long act.
+    /// A failed roll is a `Partial`, `Spoiled` or `Hurt` one: it was tried, and it took its time.
+    pub feel: Feel,
     /// Why the act was refused: the reason of the act pipeline, or `BodyPosture` for a way his body
     /// cannot walk. None = not refused, a failed roll, or no reason of the body, the thing or the
     /// place (a road nobody knows, `by_leave`).
@@ -1675,6 +1683,59 @@ pub(crate) mod tests {
             roles: roles.iter().cloned().collect(),
             amount: None,
         }
+    }
+
+    /// A world as in `bread_and_knife` in which the person has hardly an eye for things, so that many of
+    /// his looks at the bread fail, and the frame of such a look: it takes nothing and changes nothing.
+    fn poor_eye(seed: u64) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, Frame) {
+        let (mut e, c, who, _, bread, _) = bread_and_knife(seed);
+        e.st.people.get_mut(who).unwrap().mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
+        (e, c, who, frame("look", &[(we_contracts::scales::Role::Patient, bread)]))
+    }
+
+    /// s11 3.9: a free act is felt by the degree of its roll. One that was tried and failed is not a
+    /// refused one, and a slow success is told from a full one.
+    #[test]
+    fn a_free_act_is_felt_by_its_degree() {
+        let (mut e, c, who, look) = poor_eye(72);
+        let mut seen = BTreeSet::new();
+        for _ in 0..200 {
+            let r = e.dispatch_free(c, who, &look);
+            assert_eq!(r.refusal, None, "gaps {:?}", e.st.gaps);
+            let degree = e.st.acts.log.last().unwrap().degree.expect("a look is rolled").value();
+            let felt = match degree {
+                2 | 3 => r.feel == Feel::Done,
+                1 => r.feel == Feel::DoneSlow,
+                -1 => r.feel == Feel::Partial,
+                _ => matches!(r.feel, Feel::Partial | Feel::Spoiled),
+            };
+            assert!(felt && r.done == (degree >= 1) && !r.going, "degree {degree}: {r:?}");
+            seen.insert(degree);
+        }
+        assert!(seen.contains(&1) && seen.contains(&-1), "{seen:?}");
+    }
+
+    /// The view of the controller says the same: his failed look is a try that came to little, with no
+    /// reason of a refusal.
+    #[test]
+    fn the_view_tells_a_failed_free_act_from_a_refused_one() {
+        use we_contracts::control::{Choice, Intent};
+        let (mut e, c, _, look) = poor_eye(72);
+        for _ in 0..40 {
+            e.run_until_decision(Span::minutes(5)).unwrap();
+            e.submit(c, Intent { choice: Choice::Free(look.clone()), ..Intent::wait() }).unwrap();
+            let row = e.st.acts.log.last().expect("the look is in the log");
+            let degree = row.degree.expect("a look is rolled").value();
+            let view = e.sessions[&c].inbox.results.last().expect("a view");
+            assert_eq!((view.verb.as_str(), view.refusal), ("look", None));
+            if degree >= 1 {
+                assert!(matches!(view.feel, Feel::Done | Feel::DoneSlow), "{degree}: {view:?}");
+                continue;
+            }
+            assert!(matches!(view.feel, Feel::Partial | Feel::Spoiled), "{degree}: {view:?}");
+            return;
+        }
+        panic!("no look failed: {:?}", e.st.acts.log);
     }
 
     #[test]
@@ -2058,6 +2119,7 @@ pub(crate) mod tests {
             minutes: 1,
             seconds: 0.0,
             verb: class.to_string(),
+            feel: Feel::Refused,
             refusal,
             by_leave: false,
         }
@@ -2651,7 +2713,7 @@ pub(crate) mod tests {
         }
         e.st.items.remove(gone);
         let at = e.st.now;
-        e.acts_day(at, 1);
+        e.acts_day(at, 1, 0);
         assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [bread]);
     }
 
@@ -2838,6 +2900,31 @@ pub(crate) mod tests {
         assert!(left.at == hand && left.mass_kg < 50.0, "{left:?}");
     }
 
+    /// The summary of the acts names the day they were done on, also when a long skip follows them: nobody
+    /// acts during the skip, so its one day boundary closes the day it began on.
+    #[test]
+    fn a_long_skip_closes_the_acts_of_the_day_it_began_on() {
+        use we_contracts::scales::Role;
+        const DAYS: i64 = 40;
+        let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+        let day = |e: &Engine<we_core::record::MemStore>| e.now().minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+        let began = day(&e);
+        e.dispatch_free(c, who, &frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]));
+        assert_eq!(e.st.acts.log.len(), 1);
+        assert!(DAYS > e.cfg.skip_threshold_days, "a long skip");
+        e.advance(we_core::time::Span::std_days(DAYS)).unwrap();
+        assert_eq!(day(&e), began + DAYS);
+        let days: Vec<(i64, u64)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| if let WorldEvent::ActsDay { day, acts, .. } = w { Some((day, acts)) } else { None })
+            .collect();
+        assert_eq!(days, [(began, 1)]);
+        assert!(e.st.acts.log.is_empty());
+    }
+
     /// The first act on the land dates its store, and a long skip ticks every day since: the ground that was
     /// plowed reverts for each of them, and the store is at today when the skip ends.
     #[test]
@@ -2922,13 +3009,13 @@ pub(crate) mod tests {
         let at = e.now();
         let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
         let known = e.or.weather.take();
-        e.acts_day(at, day);
+        e.acts_day(at, day, day - 1);
         assert_eq!(land_of(&e), Some(land.clone()), "nothing ticked");
         let misses = details(&e, "world.acts.daily");
         assert!(misses.len() == 1 && misses[0].contains(&format!("{:?}", TargetRef::Place(field))), "{misses:?}");
 
         e.or.weather = known;
-        e.acts_day(at, day + 1);
+        e.acts_day(at, day + 1, day);
         let after = land_of(&e).unwrap();
         assert_eq!(after.last_day, Some(day + 1));
         let [near, far] = [field, stray].map(TargetRef::Place);
@@ -2985,7 +3072,7 @@ pub(crate) mod tests {
         e.st.acts.family_state.insert(id, SimpleValue::of(&land).unwrap());
         let at = e.now();
         let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
-        e.acts_day(at, day);
+        e.acts_day(at, day, day - 1);
         assert!(details(&e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
         let after = land_of(&e).unwrap();
         assert_eq!(after.last_day, Some(day));
@@ -4368,7 +4455,8 @@ mod long_act_tests {
 
     /// A thing wrested from one or dropped by him in a scene is no longer his to act on, though the
     /// record still names him: neither in that scene, nor elsewhere once he left it, in the daily mode
-    /// or in a second scene. It stays with the one who has it now, or on the floor.
+    /// or in a second scene. It stays with the one who has it now, or on the floor; unless the one who has it
+    /// now is within arm's reach (s11 3.3, the next test).
     #[test]
     fn one_who_lost_a_thing_in_a_scene_cannot_lay_it_down() {
         use crate::control::{MenuKind, Pending};
@@ -4438,6 +4526,42 @@ mod long_act_tests {
             assert_eq!(scene.items.get(&knife).map(|x| x.holder), Some(has), "{case}: it stays where the scene has it");
             assert_eq!(scene.actors[&a].holds(knife), wrested, "{case}");
         }
+    }
+
+    /// A thing in the hand of somebody within arm's reach can be grasped (s11 3.3: held, or in reach and
+    /// grabbable), so the one it was wrested from can lay it down out of that hand: it is on the floor of
+    /// the scene, in the record and in the scene's copy, and the hand is empty.
+    #[test]
+    fn one_who_lost_a_thing_lays_it_down_out_of_a_hand_in_reach() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        use we_core::geo::Xy;
+        let (mut e, c, p, id, knife, _) = knife_scene(1);
+        let [a, b] = p.map(ActorId::Person);
+        let here = {
+            let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+            scene.items.get_mut(&knife).unwrap().holder = Some(a);
+            for (who, x, has) in [(a, 6.0, Some(knife)), (b, 6.5, None)] {
+                let actor = scene.actors.get_mut(&who).unwrap();
+                actor.hands[0] = has;
+                actor.hands[1] = None;
+                actor.pos = Some(Xy::new(x, 1.0));
+            }
+            scene.place
+        };
+        let release = on_thing(&mut e, c[1], "release", knife);
+        for (who, kind) in [(c[0], MenuKind::Wait), (c[1], MenuKind::Free { frame: release })] {
+            e.sessions.get_mut(&who).unwrap().pending = Some(Pending { kind, say: None, to: None });
+        }
+        e.settle().unwrap();
+        let last = e.st.acts.log.last().unwrap();
+        assert_eq!((last.actor, last.ok, &last.refusal), (b, true, &None));
+        let at = &e.st.items.get(knife).unwrap().at;
+        assert!(matches!(at, ItemAt::Place { slot: PlaceSlot::Place, holder, .. } if *holder == here), "{at:?}");
+        let scene = &e.scenes[&id].scene;
+        assert_eq!(scene.items[&knife].holder, None);
+        assert!(!scene.actors[&a].holds(knife) && !scene.actors[&b].holds(knife));
     }
 
     /// One who left the scene where a thing was wrested from him or dropped by him does not bring it

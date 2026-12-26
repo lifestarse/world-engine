@@ -159,6 +159,39 @@ fn chase_is_offered_only_in_fights_and_chase_scenes() {
     assert!(caught, "a runner catches a standing target 10 m away");
 }
 
+/// A chase chosen before the chaser fell does not carry him on: he stays where he is and catches
+/// nobody, whether the quarry stands a step away or still runs. An able chaser does catch.
+#[test]
+fn a_chaser_who_can_no_longer_act_neither_runs_nor_catches() {
+    use crate::scene::SceneActor;
+    let fallen: [(&str, fn(&mut SceneActor)); 5] = [("able", |_| {}), ("dead", |x| x.alive = false), ("senseless", |x| x.unconscious = true), ("asleep", |x| x.asleep = true), ("bound", |x| x.bound = true)];
+    for (name, change) in fallen {
+        for flees in [false, true] {
+            let mut s = scene("chase-fallen");
+            let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+            let b = add_side(&mut s, 2, 8.0, 5.0, 2);
+            s.kind = SceneKind::Chase;
+            crate::registry::standard().apply(&mut s, a, &crate::scene::Intent::new(ActionId::Chase, Target::Actor(b))).unwrap();
+            assert_eq!(s.space.chases.get(&a), Some(&b));
+            change(s.actor_mut(a).unwrap());
+            let from = s.pos(a).unwrap();
+            let mut moves = Moves::new();
+            if flees {
+                moves.insert(b, MoveRec { verb: Some("flee".into()), ..Default::default() });
+            }
+            let ev = space::chase_step(&mut s, &moves);
+            if name == "able" {
+                assert!(s.pos(a).unwrap().dist(from) > 0.0, "flees {flees}");
+                assert!(flees || ev.iter().any(|e| e.kind == SceneEventKind::Caught), "{ev:?}");
+                continue;
+            }
+            assert_eq!(s.pos(a), Some(from), "{name}, flees {flees}");
+            assert!(ev.is_empty(), "{name}, flees {flees}: {ev:?}");
+            assert!(s.space.chases.is_empty() && !s.space.chase_moved.contains(&a), "{name}, flees {flees}");
+        }
+    }
+}
+
 /// Who cannot run is offered no chase, and his refused flight from a fire is not a flight.
 #[test]
 fn who_cannot_run_neither_chases_nor_flees_a_fire() {

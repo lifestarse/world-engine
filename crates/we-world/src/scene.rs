@@ -441,6 +441,10 @@ impl<S: EventStore> Engine<S> {
         if let Some(pid) = persons.iter().find(|p| !self.person_lives(**p)) {
             return Err(SceneError::Spec(format!("{pid:?} died before the scene")));
         }
+        // The scene gives a prisoner back the clock of its end, so the custody before it goes by now.
+        for pid in &persons {
+            we_sim::law::pass_custody(&mut self.st, *pid, now);
+        }
         let id: SceneId = self.st.ids.alloc();
         let mut s = Scene::new(
             self.seed,
@@ -665,6 +669,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(slot) = self.st.scenes.get_mut(id) {
             slot.cast.push(actor);
         }
+        we_sim::law::pass_custody(&mut self.st, who, now);
         if let Some(p) = self.st.people.get_mut(who) {
             p.scene_held = Some(id);
         }
@@ -1221,7 +1226,9 @@ impl<S: EventStore> Engine<S> {
         // The decisions of the controllers are taken first, so that the order can read the
         // seconds of each act (w3 3.12 step 1).
         let mut decided: BTreeMap<ActorId, crate::control::Pending> = BTreeMap::new();
-        for a in run.scene.present() {
+        // Who is on the arena as the moment begins: their bodies live it, also of who leaves in it.
+        let began = run.scene.present();
+        for &a in &began {
             let Some(c) = a.person().and_then(|p| by_person.get(&p).copied()) else {
                 continue;
             };
@@ -1240,6 +1247,9 @@ impl<S: EventStore> Engine<S> {
         // Whose act was refused before anything of it was tried: the verb stays what he meant to do,
         // but his body does no work for it.
         let mut refused: BTreeSet<ActorId> = BTreeSet::new();
+        // Whose free act came to nothing, refused or tried in vain: the scene log counts it as not done.
+        // His view does not tell: `Partial` is also how a deed of a link that was done can feel.
+        let mut undone: BTreeSet<ActorId> = BTreeSet::new();
         let mut intents: Vec<MomentIntent> = Vec::new();
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
@@ -1412,7 +1422,7 @@ impl<S: EventStore> Engine<S> {
                                 if going {
                                     run.busy.insert(a, r.verb.clone());
                                 }
-                                if !r.done && !going {
+                                if r.feel == Feel::Refused {
                                     // Out of the scene only the Leave move takes him.
                                     let cause = if r.by_leave { "exit.by_leave" } else { "act.refused" };
                                     self.emit(WorldEvent::MoveFailed {
@@ -1425,19 +1435,16 @@ impl<S: EventStore> Engine<S> {
                                 // nowhere, a refused surrender makes no captive.
                                 if r.done || going {
                                     rec.verb = Some(r.verb.clone());
-                                } else if r.seconds <= 0.0 {
-                                    // An attempt that failed took its seconds and its effort.
-                                    refused.insert(a);
+                                } else {
+                                    undone.insert(a);
+                                    if r.seconds <= 0.0 {
+                                        // An attempt that failed took its seconds and its effort.
+                                        refused.insert(a);
+                                    }
                                 }
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
-                                    feel: if going {
-                                        Feel::Going
-                                    } else if !r.done {
-                                        Feel::Refused
-                                    } else {
-                                        Feel::Done
-                                    },
+                                    feel: r.feel,
                                     degree: None,
                                     refusal: r.refusal,
                                     issues: Vec::new(),
@@ -1616,6 +1623,9 @@ impl<S: EventStore> Engine<S> {
                 we_acts::ProcState::Going => Feel::Going,
                 we_acts::ProcState::Done => {
                     run.busy.remove(&rep.actor);
+                    if !matches!(rep.feel, Feel::Done | Feel::DoneSlow) {
+                        undone.insert(rep.actor);
+                    }
                     rep.feel
                 }
                 we_acts::ProcState::Stopped => {
@@ -1814,6 +1824,7 @@ impl<S: EventStore> Engine<S> {
             id,
             at,
             t_end,
+            &began,
             &fight_moves,
             &verb_of,
             &moves,
@@ -1873,20 +1884,32 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
-        // Who was killed in the moment he chose to leave did not get out: the body stays here.
-        leaving.retain(|(a, _)| {
-            let alive = run.scene.actors.get(a).is_some_and(|x| x.alive);
-            if let (false, Some(v)) = (alive, views.get_mut(a)) {
-                v.feel = Feel::Stopped;
-            }
-            alive
+        // Who died, fainted or fell asleep in the moment he chose to leave did not get out: he lies here,
+        // also when the links had let him through the door before his body gave way (DECISIONS.md 68).
+        let (stay, leaving): (Vec<_>, Vec<_>) = leaving.into_iter().partition(|(a, _)| {
+            run.scene.actors.get(a).is_none_or(|x| !x.alive || x.unconscious || x.asleep)
         });
+        for (a, _) in stay {
+            we_links::space::exit_undo(&mut run.scene, a);
+            // A death is told as such (above).
+            if run.scene.actors.get(&a).is_some_and(|x| x.alive) {
+                self.emit(WorldEvent::MoveFailed {
+                    scene: id,
+                    actor: a,
+                    cause: "exit.senseless".into(),
+                });
+            }
+            if let Some(v) = leave_view(Feel::Stopped, None) {
+                views.insert(a, v);
+            }
+        }
         // Leaving (w3 3.14): the door lets only so many through in a moment, the others are held.
         if !leaving.is_empty() {
             let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
             let held: BTreeSet<ActorId> = we_links::space::exit_held(&mut run.scene, &who);
             let free: Vec<ActorId> = who.iter().copied().filter(|a| !held.contains(a)).collect();
             let _ = we_links::space::exit_commit(&mut run.scene, &free);
+            we_links::fight::leave(&mut run.scene, &free);
             for (a, to) in &leaving {
                 if held.contains(a) {
                     self.emit(WorldEvent::MoveFailed {
@@ -1910,7 +1933,10 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
-        for (a, to) in self.schedule_leavers(&run, at) {
+        let by_schedule = self.schedule_leavers(&run, at);
+        let who: Vec<ActorId> = by_schedule.iter().map(|l| l.0).collect();
+        we_links::fight::leave(&mut run.scene, &who);
+        for (a, to) in by_schedule {
             run.busy.remove(&a);
             self.interrupt_in_scene(a, &mut run, at);
             self.leave_scene(&mut run.scene, a, Some(to), at);
@@ -1956,7 +1982,7 @@ impl<S: EventStore> Engine<S> {
                             before.perceives(viewer, **actor)
                         }
                     })
-                    .map(|(_, v)| log_outcome(v))
+                    .map(|(actor, v)| log_outcome(v, undone.contains(actor)))
                     .collect();
                 if !rows.is_empty() {
                     m.insert(viewer, rows);
@@ -1966,7 +1992,7 @@ impl<S: EventStore> Engine<S> {
         };
         // The moment for the scene log (w3 2, SceneLog).
         if run.log.len() < run.spec.max_moments as usize {
-            let outs: Vec<Outcome> = views.values().map(log_outcome).collect();
+            let outs: Vec<Outcome> = views.iter().map(|(a, v)| log_outcome(v, undone.contains(a))).collect();
             if let Ok(key) = SceneKey::new(run.spec.key.as_str()) {
                 run.log.push(Moment {
                     scene: key,
@@ -2187,6 +2213,20 @@ impl<S: EventStore> Engine<S> {
             }
             // The listeners the link asks are those who hear these words.
             intent.volume = Some(volume);
+        }
+        if matches!(action, ActionId::Draw | ActionId::Stow) {
+            // Hand work does not ask what is under the feet.
+            let (at, ground) = (run.next_time(), we_body::locomotion::MoveEnv::default());
+            let reaction_ms = self.reaction_of(a, at);
+            let timing = we_links::timing::PersonTiming::new(
+                &self.st,
+                &self.or,
+                a,
+                at,
+                &ground,
+                reaction_ms,
+            );
+            intent.hands = timing.map(|t| t.hand_seconds());
         }
         let res = self.links.apply(&mut run.scene, a, &intent)?;
         if !res.done {
@@ -2427,15 +2467,19 @@ impl<S: EventStore> Engine<S> {
 
     /// The body tick of a moment (w3 3.12.4): the world bodies of the present cast advance in
     /// place to the end of the moment (scenes run in place, w3 8.1, so there is nothing to fold
-    /// back on close). The bodies stand at the moment start already (`catch_up` at the open and at an
-    /// admission, `cast_to_moment` before the moment): what the moment did to them, a wound or a
-    /// faint, runs for this moment only. Holds in water, doze, the scene copy of the body.
+    /// back on close). So does the body of who was on the arena when the moment `began` and whom the
+    /// links have taken off it since: he can faint or die on the way out (DECISIONS.md 68). Who went in
+    /// an earlier moment is not stepped here. The bodies stand at the moment start already (`catch_up`
+    /// at the open and at an admission, `cast_to_moment` before the moment): what the moment did to
+    /// them, a wound or a faint, runs for this moment only. Holds in water, doze, the scene copy of the
+    /// body.
     fn body_tick(
         &mut self,
         run: &mut SceneRun,
         id: SceneId,
         at: Instant,
         t_end: Instant,
+        began: &[ActorId],
         fight_moves: &BTreeMap<ActorId, moment::MoveSpec>,
         verb_of: &BTreeMap<ActorId, String>,
         moves: &Moves,
@@ -2543,7 +2587,13 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // 2. Bodies by id.
-        let cast: Vec<ActorId> = run.scene.present();
+        let cast: Vec<ActorId> = run
+            .scene
+            .actors
+            .values()
+            .filter(|x| x.pos.is_some() || began.contains(&x.id))
+            .map(|x| x.id)
+            .collect();
         let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
         let mut unfit: Vec<String> = Vec::new();
         for a in &cast {
@@ -2767,9 +2817,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// People awake at `at` in the places linked to the scene place, not in the scene. Their bodies
-    /// stand at their last daily step, so their sleep is asked of the instant, not of the body's clock.
+    /// stand at their last daily step, so their sleep is asked of the instant, read on the clock of each
+    /// body (`Person::body_min`), not of the minute the body stands at.
     fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
-        let at_min = at.total_ms() as f64 / 60_000.0;
         self.graphs.get(&run.site).map_or(0, |g| {
             g.neighbours(run.spec.place)
                 .into_iter()
@@ -2785,7 +2835,8 @@ impl<S: EventStore> Engine<S> {
                                 x.core.alive
                                     && x.body
                                         .as_ref()
-                                        .is_some_and(|b| !b.needs.sleep.asleep_at(at_min))
+                                        .zip(x.body_min(at))
+                                        .is_some_and(|(b, t)| !b.needs.sleep.asleep_at(t))
                             })
                         })
                         .count() as u32
@@ -3021,7 +3072,8 @@ impl<S: EventStore> Engine<S> {
     /// the scene left on them now: the fear, while the scene still knows their state (at the end of
     /// the scene it would have calmed), and the events already settled for them, which a midnight
     /// before the end of the scene must not settle again. Their captivity goes to the world with them
-    /// (`society::leave`). The world acts for them from here on.
+    /// (`society::leave`). The fight of the scene has to know before (`fight::leave`), of everybody who
+    /// leaves in the moment at once. The world acts for them from here on.
     fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
         {
             let mut w =
@@ -3454,12 +3506,13 @@ fn body_cue_row(
 }
 
 
-/// The outcome row of a controller's move for the scene log.
-fn log_outcome(v: &OutcomeView) -> Outcome {
-    let done = matches!(
-        v.feel,
-        Feel::Done | Feel::DoneSlow | Feel::Partial | Feel::Going
-    );
+/// The outcome row of a controller's move for the scene log. `undone`: his free act came to nothing.
+fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
+    let done = !undone
+        && matches!(
+            v.feel,
+            Feel::Done | Feel::DoneSlow | Feel::Partial | Feel::Going
+        );
     let code = v.verb.as_str().to_string();
     let verdict = if done {
         Verdict::accept(None, None)
@@ -3830,6 +3883,51 @@ mod body_wiring_tests {
         }
     }
 
+    /// s06 3.23: a draw and a stow in a scene take the hands of the world's body: cold ones are slower.
+    #[test]
+    fn cold_hands_draw_and_stow_slower_in_a_scene() {
+        const KNIFE: ItemId = ItemId(1_000_000);
+        // The seconds of the action, by the body table and by the scene.
+        let seconds = |action: ActionId, exposure: f64| -> (f64, f64) {
+            let (mut e, mut run, me) = rainy_scene(false);
+            let pid = me.person().unwrap();
+            let body = e.st.people.get_mut(pid).unwrap().body.as_mut().unwrap();
+            body.thermal.hand_exposure = exposure;
+            let mut knife = SceneItem::new(KNIFE, "knife", ItemKind::Weapon, 0.3);
+            knife.holder = Some(me);
+            knife.slot = Some(PersonSlot::Bag);
+            let x = run.scene.actors.get_mut(&me).unwrap();
+            x.hands = vec![None, None];
+            if action == ActionId::Stow {
+                knife.slot = Some(PersonSlot::Hand);
+                x.hands[0] = Some(KNIFE);
+                run.scene.touch.origin.insert(KNIFE, PersonSlot::Bag);
+            }
+            run.scene.items.insert(KNIFE, knife);
+            let at = run.next_time();
+            let ctx = e.st.step_ctx(pid, at);
+            let body = e.st.people.get(pid).unwrap().body.as_ref().unwrap();
+            let ground = we_body::locomotion::MoveEnv::default();
+            let view = body.timing_view(0.0, &ground, 240.0, &ctx, &e.or.body);
+            let key = if action == ActionId::Stow { "stow:bag" } else { "draw:bag" };
+            let table = we_body::timing::item_seconds(key, &view, &e.or.body).unwrap();
+            let id = run.id;
+            let knife = Target::Item(KNIFE);
+            let r = e.apply_link(&mut run, id, me, action, &knife, None, &mut Vec::new());
+            assert!(!r.unwrap().refused, "{action:?}");
+            // Longer than a moment of 6 s: the rest is what the hands still have to do.
+            let left = run.scene.touch.hand[&KNIFE].ready_s.unwrap();
+            (table, left + run.scene.step_s)
+        };
+        for action in [ActionId::Draw, ActionId::Stow] {
+            let (warm_table, warm) = seconds(action, 0.0);
+            let (cold_table, cold) = seconds(action, 1.0);
+            assert!((warm - warm_table).abs() < 1e-9, "{action:?}: {warm}, not {warm_table}");
+            assert!((cold - cold_table).abs() < 1e-9, "{action:?}: {cold}, not {cold_table}");
+            assert!(warm >= 8.0 && cold > 1.5 * warm, "{action:?}: {warm} -> {cold}");
+        }
+    }
+
     /// `Engine::pending_seconds` with the outside read for this act alone.
     fn act_seconds(
         e: &Engine<MemStore>,
@@ -3853,12 +3951,13 @@ mod body_wiring_tests {
 
     /// The body tick of the next moment, in which nobody does anything.
     fn idle_tick(e: &mut Engine<MemStore>, run: &mut SceneRun) {
-        let (id, at) = (run.id, run.next_time());
+        let (id, at, began) = (run.id, run.next_time(), run.scene.present());
         e.body_tick(
             run,
             id,
             at,
             at.saturating_add(Span::seconds(6)),
+            &began,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &Moves::new(),
@@ -4166,6 +4265,67 @@ mod body_wiring_tests {
         assert_eq!(failed, want);
         let held = |a: ActorId| e.st.people.get(a.person().unwrap()).unwrap().scene_held;
         assert_eq!((held(me.0), held(other.0)), (Some(id), None));
+    }
+
+    /// Who faints in the moment he chose to leave does not walk out (DECISIONS.md 68): he lies where he
+    /// stood, in the scene and in the world, and is told that he got nowhere. The faint comes from the
+    /// body, after the links had let him through the door. With a little more blood in him he is gone.
+    #[test]
+    fn who_faints_in_the_moment_of_leaving_stays() {
+        use we_body::bleeding::FAINT_SHARE;
+        use we_body::types::{LocCause, Wound};
+        use we_contracts::scales::WoundKind;
+        use we_core::scale::BodyPart;
+        // The wound takes 60 ml in the moment of 6 s.
+        for (short_l, faints) in [(0.03, true), (0.3, false)] {
+            let (mut e, id, [me, other]) = driven_scene();
+            // Nobody presses on his wound.
+            e.sessions.get_mut(&other.1).unwrap().pending = Some(Pending { kind: MenuKind::Wait, say: None, to: None });
+            let who = me.0.person().unwrap();
+            let here = e.st.whereabouts.place_of(me.0).unwrap();
+            let now = e.st.now;
+            let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+            b.blood.lost_l = FAINT_SHARE * b.blood_volume_l() - short_l;
+            b.wounds.push(Wound::new(we_core::id::WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 5, 600.0, now));
+            assert!(!e.cannot_walk(me.0, now), "his legs carry him");
+            let end = e.scenes[&id].time_of(1);
+            let failed = leave_together(&mut e, id, &[me]);
+            assert_eq!(e.st.people.get(who).unwrap().cursor, end, "his body lived the moment");
+            let body = e.st.people.get(who).unwrap().body.as_ref().unwrap();
+            assert_eq!(body.vit.loc_cause, faints.then_some(LocCause::BloodLoss), "the set-up");
+            assert_eq!(e.st.people.get(who).unwrap().scene_held, faints.then_some(id));
+            assert_eq!(e.st.whereabouts.place_of(me.0) == Some(here), faints);
+            assert_eq!(failed.get(&me.0).map(String::as_str), faints.then_some("exit.senseless"));
+            let left = e.god().events_of::<WorldEvent>().unwrap().into_iter().any(|w| matches!(w, WorldEvent::ActorLeft { actor, .. } if actor == me.0));
+            assert_eq!(left, !faints);
+            if faints {
+                let s = &e.scenes[&id].scene;
+                assert!(s.pos(me.0).is_some() && !s.space.exited.contains(&me.0), "he lies on the arena");
+                let view = e.sessions[&me.1].inbox.results.last().expect("a view");
+                assert_eq!((view.verb.as_str(), view.feel, view.refusal), ("leave", Feel::Stopped, None));
+            }
+        }
+    }
+
+    /// w3 3.12.4: who runs off the arena lives the moment he runs in, though he is gone from it before the
+    /// bodies are stepped. The scene still holds him, but the moments after it are not his.
+    #[test]
+    fn who_runs_off_the_arena_lives_that_moment_and_no_later_one() {
+        let (mut e, id, [me, other]) = driven_scene();
+        let run = e.scenes.get_mut(&id).unwrap();
+        let end = run.time_of(1);
+        let edge = we_core::geo::Xy { x: 0.1, y: run.scene.side_m / 2.0 };
+        run.scene.set_pos(other.0, edge);
+        run.scene.actors.get_mut(&other.0).unwrap().run_ms = Some(3.0);
+        for next in ["flee", "wait"] {
+            for (c, verb) in [(me.1, "wait"), (other.1, next)] {
+                e.sessions.get_mut(&c).unwrap().pending = Some(act(verb));
+            }
+            e.resolve_moment(id).unwrap();
+            assert_eq!(e.scenes[&id].scene.present(), vec![me.0], "{next}: he is off the arena");
+            let p = e.st.people.get(other.0.person().unwrap()).unwrap();
+            assert_eq!((p.scene_held, p.cursor), (Some(id), end), "{next}");
+        }
     }
 
     /// Two at once are more than the door of a home lets through in a moment: they stay and are told.
@@ -4889,6 +5049,49 @@ mod tests {
             MenuKind::Free {
                 frame: Frame { class: ClassId::new(class).unwrap(), roles, amount: None },
             }
+        }
+    }
+
+    /// A free act that was tried and failed is no refusal: its view says how it went, nothing is told of
+    /// a failed move, and the scene log has it as not done. So for an act done within the moment and for
+    /// one that ends as a long act.
+    #[test]
+    fn a_failed_free_act_in_a_scene_is_not_refused() {
+        for (class, step_s, long) in [("look", 120, false), ("search", 10, true)] {
+            let mut s = Stage::new(step_s);
+            // Hardly an eye for things: many of his tries fail.
+            let me = s.a[0].person().unwrap();
+            let mind = &mut s.e.st.people.get_mut(me).unwrap().mind;
+            mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
+            let mut failed = 0;
+            for _ in 0..36 {
+                let kind = if s.going() { MenuKind::Continue } else { s.act(class, s.loaf, None) };
+                s.moment(kind);
+                let view = s.e.sessions[&s.c[0]].inbox.results.last().expect("a view").clone();
+                assert_eq!((view.verb.as_str(), view.refusal), (class, None), "gaps {:?}", s.e.st.gaps);
+                let done = match view.feel {
+                    Feel::Going => {
+                        assert!(long, "{view:?}");
+                        true
+                    }
+                    Feel::Done | Feel::DoneSlow => true,
+                    Feel::Partial | Feel::Spoiled => false,
+                    other => panic!("{class}: {other:?}"),
+                };
+                let row = s.e.scenes[&s.id].log.last().expect("a moment in the log");
+                assert_eq!(row.outcomes.iter().map(|o| o.done).collect::<Vec<_>>(), [done], "{class}: {view:?}");
+                failed += usize::from(!done);
+            }
+            assert!(failed > 0, "{class}: no try failed: {:?}", s.e.st.acts.log);
+            let causes: Vec<String> = s
+                .e
+                .god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| if let WorldEvent::MoveFailed { cause, .. } = w { Some(cause) } else { None })
+                .collect();
+            assert_eq!(causes, Vec::<String>::new(), "{class}");
         }
     }
 
@@ -5882,6 +6085,89 @@ mod outcome_tests {
         assert_eq!(unexplained(&e), Vec::<String>::new());
     }
 
+    /// w2 3.6: a wound a hazard gives in a scene has one id, on the scene's sheet and in the world's
+    /// body, so whoever presses it in the scene presses it in the body too.
+    #[test]
+    fn a_press_reaches_the_wound_a_hazard_gave_in_the_scene() {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::AidKind;
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut pressed = 0;
+        for k in 0..60 {
+            if pressed == 3 {
+                break;
+            }
+            let mut e = bare(62, 4);
+            let p = people(&e);
+            let site = e.st.people.get(p[0]).unwrap().core.site;
+            let place = e.graphs[&site].home_of[&p[0]];
+            e.st.sites.get_mut(site).unwrap().hazard_site =
+                Some(Site::flat(we_planet::Biome::Grassland));
+            let ctrl = [p[0], p[1]].map(|x| e.attach(x, ControlMode::External).unwrap());
+            let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+            let spec = daily(&mut e, place, &cast, 60);
+            let id = e.open_scene(spec).unwrap();
+            let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+            let start = we_links::hazards::window(s).0;
+            s.hazards.ledger.as_mut().unwrap().events.push(HazardEvent {
+                id: format!("quake.test.{k}"),
+                day: start.div_euclid(1440),
+                minute: start.rem_euclid(1440),
+                dur_min: 1,
+                near: true,
+                start,
+                data: HazardKind::Quake {
+                    mw: 7.0,
+                    dist_km: 10.0,
+                    mmi: 9.0,
+                    collapse: 0.5,
+                    main: true,
+                    level: 3,
+                },
+            });
+            let decide = |e: &mut Engine<MemStore>, kind: MenuKind| {
+                for c in ctrl {
+                    e.sessions.get_mut(&c).unwrap().pending =
+                        Some(crate::control::Pending { kind: kind.clone(), say: None, to: None });
+                }
+            };
+            decide(&mut e, MenuKind::Wait);
+            e.resolve_moment(id).unwrap();
+            let Some(run) = e.scenes.get(&id) else {
+                continue;
+            };
+            for (a, x) in &run.scene.actors {
+                let body = e.st.people.get(a.person().unwrap()).unwrap().body.as_ref().unwrap();
+                for w in x.sheet.wounds.iter().filter(|w| w.extra.contains_key("hazard")) {
+                    assert!(body.wounds.iter().any(|o| o.id == w.id), "quake {k}: {a:?}, {w:?}");
+                }
+            }
+            let press = MenuKind::Link { action: ActionId::PressWound, target: Target::Myself };
+            decide(&mut e, press);
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            // Whether the body took each press.
+            let taken: Vec<bool> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| {
+                    let (taken, effect) = match ev {
+                        SimEvent::Applied { effect, .. } => (true, effect),
+                        SimEvent::Routed { effect, .. } => (false, effect),
+                        _ => return None,
+                    };
+                    matches!(*effect, Effect::Aid { kind: AidKind::Press, .. }).then_some(taken)
+                })
+                .collect();
+            assert!(taken.iter().all(|x| *x), "quake {k}: {taken:?}");
+            assert!(e.st.gaps.seen().all(|(c, _)| c.as_str() != "sim.effects.aid"), "quake {k}");
+            pressed += usize::from(!taken.is_empty());
+        }
+        assert!(pressed > 0, "nobody could press a wound of the quake");
+    }
+
     /// w3 3.14: who is killed in the moment they chose to leave does not walk out: they left the
     /// scene once, by dying, and the body is where they were killed.
     #[test]
@@ -6242,6 +6528,47 @@ mod entry_tests {
         assert_eq!(e.link.captives.get(&actor), Some(&held));
     }
 
+    /// DECISIONS 66: a prisoner two days in custody comes into a scene, as its cast or later, and is freed at its end.
+    /// He was fed and slept in prison: neither the scene nor the release leaves him the hunger of the custody.
+    #[test]
+    fn a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody() {
+        use we_contracts::effect::OffenceKind;
+        use we_core::time::LocalDay;
+        use we_sim::law::{accept, in_custody, surrender, LawCase, LawStep, LawStepKind, RawCase, Sentence};
+        for admitted in [false, true] {
+            let (mut e, p) = world();
+            let me = p[2];
+            let now = e.st.now;
+            let arrest = now - Span::std_days(2);
+            let today = e.st.clock_of(me).local(now).day;
+            let x = e.st.people.get_mut(me).unwrap();
+            let site = x.core.site;
+            x.plan.busy_until = arrest.minute().0;
+            let old = arrest.minute().0 - 60;
+            (x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk) = (old, old, old, old, old);
+            let acts_from = x.ext.acts_from;
+            e.st.society.captives.insert(me, accept("guard", surrender(me, "", arrest), arrest).unwrap());
+            let raw = RawCase { at: arrest, kind: OffenceKind::Stole, actor: me, victim: Some(p[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
+            e.st.society.cases.push(LawCase { n: 1, raw, site, steps, done: Vec::new(), held: true, held_day: Some(LocalDay(today.0 - 2)), sentence: Some(Sentence::Prison), fine: None, release_day: Some(today), death: false, closed: false });
+
+            let id = if admitted {
+                let id = open(&mut e, &p[..2]).unwrap();
+                e.admit(id, me).unwrap();
+                id
+            } else {
+                open(&mut e, &p[..3]).unwrap()
+            };
+            e.close_scene(id, "test", None).unwrap();
+            assert!(!in_custody(&e.st, me) && e.st.society.cases[0].closed, "admitted {admitted}: released");
+            let x = e.st.people.get(me).unwrap();
+            assert_eq!(x.plan.busy_until, now.minute().0, "admitted {admitted}");
+            let fed = now.minute().0 - 60;
+            assert_eq!([x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk], [fed; 5], "admitted {admitted}");
+            assert_eq!(x.ext.acts_from, acts_from, "admitted {admitted}: he decided for himself up to the arrest");
+        }
+    }
+
     /// `who` fell asleep `lag` ago and his body was not stepped since. He is slept out: once awake
     /// he does not doze off again by himself.
     fn slept_out(e: &mut Engine<MemStore>, who: PersonId, lag: Span) {
@@ -6390,7 +6717,8 @@ mod entry_tests {
     }
 
     /// The body of a neighbour stands at its last daily step, inside his sleep: whether he is up is
-    /// asked of the instant of the moment.
+    /// asked of the instant of the moment, also when a fold has left the clock of his body more than a year
+    /// behind the world's.
     #[test]
     fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
         let (mut e, p) = world();
@@ -6401,11 +6729,12 @@ mod entry_tests {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(p[2]), next));
         let at = e.st.now;
         let from = at - Span::hours(6);
-        for (left_min, up) in [(-30.0, true), (30.0, false)] {
+        let folded = from - Span::std_days(400);
+        for (epoch, left_min, up) in [(from, -30.0, true), (from, 30.0, false), (folded, -30.0, true), (folded, 30.0, false)] {
             let x = e.st.people.get_mut(p[2]).unwrap();
             x.cursor = from;
             let b = x.body.as_mut().unwrap();
-            (b.epoch, b.t_s) = (from, 0.0);
+            (b.epoch, b.t_s) = (epoch, 0.0);
             b.needs.sleep = we_body::needs::SleepAnchor {
                 asleep: true,
                 since: b.now_min() - 60.0,
@@ -6414,7 +6743,7 @@ mod entry_tests {
                 q: None,
             };
             assert!(b.asleep());
-            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left");
+            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left, body clock from {epoch:?}");
         }
     }
 
@@ -7228,6 +7557,114 @@ mod fight_body_tests {
         panic!("no scene had a hit and a bandage of its wound");
     }
 
+    /// w3 3.17, w2 3.9: the last fighter of a side walks out of a live fight. The fight ends in flight in
+    /// that very moment, and the engagement record counts him as fled, with the wound he got in it.
+    #[test]
+    fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
+        for hurt in [false, true] {
+            let (mut e, id, a, b) = pair(SceneKind::Fight);
+            let (stays, leaves) = (ActorId::Person(a), ActorId::Person(b));
+            let to = e.graphs[&e.scenes[&id].site].street;
+            all_wait(&mut e, &[a]);
+            let run = e.scenes.get_mut(&id).unwrap();
+            // Nothing holds him: no door to queue at.
+            run.scene.door_xy = None;
+            assert!(run.fight_opened && run.scene.fight_live());
+            if hurt {
+                let new = we_contracts::body::Wound::new(
+                    WoundId(9_001),
+                    Some(BodyPart::LeftArm),
+                    WoundKind::Cut,
+                    1,
+                    run.spec.start,
+                );
+                run.scene.actors.get_mut(&leaves).unwrap().sheet.wounds.push(new.clone());
+                run.scene.fight.as_mut().unwrap().bodies.get_mut(&leaves).unwrap().wounds.push(new);
+                let mut own = leg_cut(0.0, e.st.now);
+                (own.id, own.part, own.severity) = (WoundId(9_001), BodyPart::LeftArm, 1);
+                e.st.people.get_mut(b).unwrap().body.as_mut().unwrap().wounds.push(own);
+            }
+            let ctrl = e.attach(b, ControlMode::External).unwrap();
+            e.sessions.get_mut(&ctrl).unwrap().pending =
+                Some(Pending { kind: MenuKind::Leave { to }, say: None, to: None });
+            e.resolve_moment(id).unwrap();
+            assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+            e.commit(false, false).unwrap();
+            let events = e.god().events_of::<WorldEvent>().unwrap();
+            assert!(events.iter().any(|w| matches!(
+                w,
+                WorldEvent::ActorLeft { actor, reason: LeftReason::Go, .. } if *actor == leaves
+            )));
+            let ends: Vec<(String, Option<FightEndReason>)> = events
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => {
+                        Some((end, fight_reason))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, vec![("fled".to_string(), Some(FightEndReason::Fled))]);
+            let sides = &e.link.engagements.last().unwrap().sides;
+            assert_eq!(sides[&SideId(1)], [0; 4], "{stays:?} held the place");
+            assert_eq!(sides[&SideId(2)], [0, u32::from(hurt), 1, 0]);
+        }
+    }
+
+    /// w3 3.17, 8.10: the last fighter of a side flees by the fight move through the open door, in sight of
+    /// his enemy. The fight's own escape rule does not mark him, but he is off the arena: the fight ends in
+    /// flight in that moment, the record counts him as fled, and the pursuit opens.
+    #[test]
+    fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fight() {
+        let (mut e, id, a, b) = pair(SceneKind::Fight);
+        e.cfg.auto_scenes = true;
+        let (stays, flees) = (ActorId::Person(a), ActorId::Person(b));
+        all_wait(&mut e, &[a]);
+        let ctrl = e.attach(b, ControlMode::External).unwrap();
+        e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+            kind: MenuKind::Fight { key: "flee".into(), target: None },
+            say: None,
+            to: None,
+        });
+        let links = e.links;
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let door = sc.door_xy.expect("a door");
+        assert!(sc.door_open, "the set-up");
+        // Out of reach of a free strike, face to face.
+        let (at, from) = (Xy { x: door.x - 0.5, y: door.y }, Xy { x: door.x - 3.0, y: door.y });
+        sc.set_pos(flees, at);
+        sc.set_pos(stays, from);
+        sc.actors.get_mut(&stays).unwrap().facing = from.bearing_to(at).unwrap();
+        we_links::Link::before_inputs(&we_links::fight::FightLink, sc).unwrap();
+        links.perceive(sc, &mut BTreeMap::new()).unwrap();
+        // Control: he is seen, so the fight alone does not let him go.
+        let mut copy = sc.clone();
+        let rec = MoveRec { fight: Some("flee".into()), ..MoveRec::default() };
+        we_links::fight::run_moment(&mut copy, &Moves::from([(flees, rec)]));
+        assert!(!copy.fight.as_ref().unwrap().has_status(flees, FightStatus::Fled), "the set-up");
+        assert!(copy.pos(flees).is_some() && copy.fight_live(), "the set-up");
+        e.resolve_moment(id).unwrap();
+        assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+        e.commit(false, false).unwrap();
+        let ends: Vec<(String, Option<FightEndReason>)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => Some((end, fight_reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, vec![("fled".to_string(), Some(FightEndReason::Fled))]);
+        let sides = &e.link.engagements.last().unwrap().sides;
+        assert_eq!((sides[&SideId(1)], sides[&SideId(2)]), ([0; 4], [0, 0, 1, 0]));
+        let open = e.open_scenes();
+        assert_eq!(open.len(), 1, "the pursuit");
+        let run = &e.scenes[&open[0]];
+        assert_eq!((run.spec.kind, run.auto.as_deref()), (SceneKind::Chase, Some("fight.fled")));
+    }
+
     /// What was used up in the scene is still his in the world until the close; the gear of a person who
     /// comes back into the scene, or enters another one meanwhile, is loaded without it.
     #[test]
@@ -7541,11 +7978,13 @@ mod fight_body_tests {
             };
             let own = BTreeMap::from([(ca, own)]);
             let (at, t_end) = (run.time_of(i as u32), run.time_of(i as u32 + 1));
+            let began = run.scene.present();
             e.body_tick(
                 &mut run,
                 id,
                 at,
                 t_end,
+                &began,
                 &own,
                 &BTreeMap::new(),
                 &Moves::new(),

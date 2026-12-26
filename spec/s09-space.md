@@ -150,7 +150,7 @@ pub struct Whereabout { pub person: PersonId, pub place: PlaceId /* or departure
                         pub pos: Option<(f64, f64)>, pub transit: Option<Transit> }
 pub enum MoveEventKind { Placed, Left, Arrived }
 pub struct MoveEvent { pub t: WorldMinute, pub person: PersonId, pub kind: MoveEventKind, pub place: PlaceId, pub to: Option<PlaceId> }
-pub struct WhereaboutsRegistry { people: BTreeMap<PersonId, Whereabout>, events: Vec<MoveEvent> }
+pub struct WhereaboutsRegistry { people: BTreeMap<PersonId, Whereabout>, trail: BTreeMap<PersonId, Vec<MoveEvent>> } // [NEW] trail: saved (3.6)
 \`\`\`
 
 ### 2.5 Arena (\`contracts/arena.py\`)
@@ -598,6 +598,14 @@ This is the engine's "go to" action menu.
   plan.busy_until > t → (false, busy, from=busy); place given and not there (or not arriving there) → (false, elsewhere);
   else free.
 - events_since(t, place?): events with t ≥ t and (place == p or to == p).
+- [NEW] (DECISIONS 65) The events are kept per person in time order (the trail) and are part of a save. The last one agrees with
+  the row: an event at an earlier time than events already noted takes their place. relocate(person, to, t): at once, events
+  Left (if he stood elsewhere) and Placed. depart(person, t): leaves for another site, the row goes, event Left without a `to`.
+  spot_at(person, t): the place of the last event up to t; on the way after a Left; away (not at this site) after a depart and at any
+  time before one; before the first event kept, the place that event names. prune_before(t, whom) drops the events before t
+  except the last one of each person; the world calls it per site after the hazard pass of each local day.
+  rehome(person, old, new): a rebuilt place graph has another home for him; row and trail name `new` where they named `old`, no
+  event, he did not move.
 Test: start_move at 10 for 0.5 min → arrive 11; settle(10) nothing; settle(11) arrives; events [placed, left, arrived].
 
 ### 3.7 Public places (\`public.py\`)
@@ -948,7 +956,8 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
   [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit. hands_used is what is held before the act,
   without the thing itself. The grips are not added to the argument of can_hold (as s13 6.3.1 does with total grips − 1),
-  because can_hold also takes the mass limit from the free hands and a thing of two grips is borne by both.
+  because can_hold also takes the mass limit from the free hands and a thing of two grips is borne by both. The carry limit
+  is that of s06 3.5 and 3.7; for a body it replaces the mass limit of s03 3.34, and gravity is not counted yet (DECISIONS 62).
   cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from the one table,
   we_body::timing::item_seconds, for the actor's body (fine hands): take/pick_up, give and draw:* are the body actions of s06 3.23, stow = 1.5 · draw [unverified]; put 1, hide:place 4,
   hide:bag 2, search:place 60, search:person 20 s (the exchange classes of s13 6.2, 6.3.6); throw 1, wear 20, take_off 15 s
@@ -1066,7 +1075,8 @@ impl WhereaboutsRegistry {
     pub fn settle(&mut self, now: WorldMinute) -> Vec<MoveEvent>;    // arrivals in (arrive, person) order
     pub fn who_at(&self, place: &PlaceId) -> Vec<PersonId>; pub fn where_is(&self, p: &PersonId) -> Option<&Whereabout>;
     pub fn free_at(&self, p: &PersonId, t: WorldMinute, plans: &Plans, place: Option<&PlaceId>) -> (bool, Option<NotFree>);
-    pub fn events_since(&self, t: WorldMinute, place: Option<&PlaceId>) -> &[MoveEvent];
+    pub fn events_since(&self, t: WorldMinute, place: Option<&PlaceId>) -> Vec<&MoveEvent>;
+    pub fn relocate(..); pub fn rehome(..); pub fn depart(..); pub fn spot_at(&self, p, t) -> Option<Spot>; pub fn prune_before(..); // [NEW] 3.6
 }
 // --- public places & transport
 pub fn hours_of(kind: PlaceKind, day_min: u32, cfg: &SpaceConfig) -> Option<(u32, u32)>;

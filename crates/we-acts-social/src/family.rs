@@ -53,7 +53,7 @@ pub struct ClassMeta {
     /// The actor is the buyer, so the thing comes to him and is his (s13 6.3.3), when it is the named
     /// seller's (see 'purchase'). The core 'exchange' step knows only the giving side of a trade.
     pub to_actor: bool,
-    /// The actor sells the thing: when it is somebody else's, the sale is a theft from the owner (s13 6.3.4;
+    /// The actor sells the thing: when it is somebody else's, the sale is a theft from the owner (s13 6.3.5;
     /// see 'theft_by_sale'). The core qualification has no rule for 'exchange'.
     pub sells: bool,
 }
@@ -169,7 +169,7 @@ fn purchase<'p>(plan: &'p Plan, facts: &Facts, me: Option<we_core::id::ActorId>)
     if owner.is_some_and(|o| sellers.contains(&o)) { Ok(thing) } else { Err(Role::Patient) }
 }
 
-/// The theft in a class-table sale (s13 6.3.4, 'things::offences_of'): the actor sells a thing that is
+/// The theft in a class-table sale (s13 6.3.5, 'things::offences_of'): the actor sells a thing that is
 /// somebody else's. The owner who gets his own thing back, or who agreed to the sale, is no victim.
 fn theft_by_sale(plan: &Plan, facts: &Facts) -> Option<we_acts::Offence> {
     let thing = facts.entity(role_entity(plan, Role::Patient)?)?;
@@ -757,7 +757,7 @@ mod tests {
         assert_eq!(judged(&paf, "contest", vec![]), (true, None, None));
     }
 
-    /// s13 6.3.4 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.
+    /// s13 6.3.5 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.
     #[test]
     fn selling_a_thing_of_somebody_else_is_a_theft_from_the_owner() {
         let things = SocialFamily::things().unwrap();

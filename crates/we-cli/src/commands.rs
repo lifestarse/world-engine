@@ -151,6 +151,7 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
         }
     };
     let head = close(&mut e)?;
+    let anchor_lag = e.record().anchor_lag();
     write_world_file(dir, a.seed, &spec, &cfg)?;
     let info = e.info().clone();
     Ok(Outcome::value(json!({
@@ -159,6 +160,7 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
         "seed": a.seed,
         "now": val(&e.now()),
         "head": head,
+        "anchor_lag": anchor_lag,
         "fingerprint": val(&e.fingerprint()?),
         "genesis": val(&cfg.genesis),
         "home_site": site_text(info.home_site),
@@ -222,7 +224,8 @@ pub(crate) fn with_stopped_scenes(mut err: CliError, failed: &[SceneFailure]) ->
 /// unless `no_defer`; `progress` receives one JSON line per `advance` call. The returned object
 /// sums up every call: `failed` lists each scene a link error stopped (w2 3.1). The engine reports
 /// a failure once, so it is collected here whatever `progress` does with its line, and an error of
-/// any step, the close included, names the scenes stopped before it.
+/// any step, the close included, names the scenes stopped before it. `anchor_lag` says what the last
+/// commit, that of the close, could not finish after its rows were durable (null: nothing).
 pub fn run_to<S: EventStore>(
     e: &mut Engine<S>,
     target: Instant,
@@ -234,6 +237,7 @@ pub fn run_to<S: EventStore>(
     let res = advance_to(e, target, no_defer, slice, progress, &mut failed).and_then(|mut v| {
         v["ok"] = json!(true);
         v["head"] = json!(close(e)?);
+        v["anchor_lag"] = json!(e.record().anchor_lag());
         v["fingerprint"] = val(&e.fingerprint()?);
         Ok(v)
     });
@@ -493,7 +497,9 @@ fn replay_failed(e: &CliError) -> Value {
 /// `data` (manifest), `version_mismatch` (snapshot format) and `names_generator`. A save without a
 /// snapshot is the problem `empty`, one whose fields do not decode `snapshot` (the texts are in
 /// `snapshot_errors`); the snapshot of a save with the problem `version` or `data` is not decoded,
-/// so it has neither. A `match` that could not be compared is null, never true.
+/// so it has neither. A `match` that could not be compared is null, never true. `record.anchor_lag` is
+/// what the last commit left undone (an anchor behind the head, a snapshot not renamed yet), read from
+/// the files. It is no problem: the next writer catches it up.
 pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     let store = DirStore::open_read_only(&a.dir)?;
     let want = we_world::engine::versions();
@@ -719,6 +725,7 @@ pub fn cmd_rollback(a: &RollbackArgs) -> Result<Outcome, CliError> {
         "from": val(&before),
         "now": val(&e.now()),
         "head": head,
+        "anchor_lag": e.record().anchor_lag(),
         "fingerprint": val(&e.fingerprint()?),
     })))
 }
@@ -831,7 +838,7 @@ mod tests {
     fn new_save(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("we-cli-cmd-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        cmd_new(&NewArgs {
+        let out = cmd_new(&NewArgs {
             dir: Some(dir.clone()),
             out: None,
             seed: 78,
@@ -842,6 +849,8 @@ mod tests {
             persons: Some(2),
         })
         .unwrap();
+        let v = out.value.expect("a result");
+        assert_eq!(v.get("anchor_lag"), Some(&Value::Null), "{v}");
         dir
     }
 
@@ -1375,6 +1384,54 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "store"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An anchor that cannot be written after a durable commit does not fail the command, so the result
+    /// says so, and `verify` reads it from the files as long as it lasts.
+    #[test]
+    fn an_anchor_that_cannot_be_written_is_in_the_result_and_in_verify() {
+        let dir = new_save("anchor-lag");
+        let mut record = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let bytes = record.load_snapshot().unwrap().expect("a snapshot");
+        let to = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq.0;
+        drop(record);
+        let run = || {
+            let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+            let mut io = Io {
+                input: &mut input,
+                out: &mut out,
+                pretty: false,
+            };
+            cmd_run(&run_args(&dir, 1, None), &mut io).unwrap().value.expect("a summary")
+        };
+        let rollback = || {
+            let args = RollbackArgs {
+                dir: dir.clone(),
+                to: Some(to),
+            };
+            cmd_rollback(&args).unwrap().value.expect("a result")
+        };
+        // A directory in place of the temporary file of the anchor: the old anchor stays.
+        let blocked = dir.join("head.anchor.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        for (name, v) in [("run", run()), ("rollback", rollback())] {
+            assert_eq!(v["ok"], true, "{name}: {v}");
+            let lag = v["anchor_lag"].as_str().unwrap_or_default();
+            assert!(lag.contains("anchor not written"), "{name}: {v}");
+        }
+        let (exit, v) = verify(&dir, true);
+        assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
+        let lag = v["record"]["anchor_lag"].as_str().unwrap_or_default();
+        let head = v["record"]["head"].as_u64().expect("a head");
+        assert_eq!(lag, format!("anchor at row {to}, head at row {head}"), "{v}");
+        // The next writer catches it up.
+        std::fs::remove_dir(&blocked).unwrap();
+        for (name, v) in [("run", run()), ("rollback", rollback())] {
+            assert_eq!(v.get("anchor_lag"), Some(&Value::Null), "{name}: {v}");
+        }
+        let (_, v) = verify(&dir, false);
+        assert_eq!(v["record"].get("anchor_lag"), Some(&Value::Null), "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

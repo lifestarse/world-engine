@@ -21,6 +21,7 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 
 13. **Perceive point now opens with a sensing pass.** `pipeline::SENSE = [Hazards, Perception]` (new `Link::sense` hook) fills the raw percepts (hazard cues, base sight and hearing with the sleepers' wake rolls, gestures) before the w2 3.1 chain `[Acts witness, Body wake, Perception attention, Society guess]` runs. Without it, wake and witness ran on an empty map. If ARCHITECTURE.md lists the Perceive systems, it could mention the pre-pass.
 14. **we-environ / we-contracts: air pressure at a point.** The quench uses the boiling point of water at `Scene.air_bar` (default 1.01325 bar, host-set; None = 100 C with the gap `fire.no_air_pressure`). An air pressure on `EnvPoint` would let the scene read it from the environment.
+15. **we-world: the `space` configuration of a world.** OPEN. `WorldActionContext::new` fills in `SpaceConfig::default()`, and the engine configuration has no `space` section, so no running world can set a `space` key (DECISIONS.md 22). Nothing outside tests builds the context yet. Its first production caller should add the section and pass it in, with a test that a changed opening hour changes the answer.
 
 ## Integration round 1 status (2026-12-20)
 
@@ -122,7 +123,9 @@ Decision and deviations: DECISIONS.md 41.
 
 ## r1-space-place-graph status (2026-12-25)
 
-- OPEN (requests/we-space.md 8; DECISIONS.md 62): `apply_draw` and `apply_stow` (touch.rs) take their seconds from
-  `LinkConfig.draw_s` (sheath 1, belt 1.5, back 4, bag 5), the same for every body. The body table
-  (`we_body::timing::item_seconds`) has sheath 1.5, belt 1, back 3, bag 8, and stow = 1.5 times draw. Wanted: the seconds of the
-  actor's body from that table, `LinkConfig.draw_s` deleted, and a scene test in which cold hands draw slower.
+- RESOLVED (2026-12-26, not built; requests/we-space.md 8; DECISIONS.md 69): `apply_draw` and `apply_stow` (touch.rs) take the seconds
+  of the actor's body from the body table (`we_body::timing::item_seconds`; stow = 1.5 times draw). The host puts them on the
+  intent (`Intent.hands`, `timing::HandSeconds`); without them the action is refused with the gap `hands.draw_s` or
+  `hands.stow_s`. `LinkConfig.draw_s` is deleted. Tests: `poor_hands_draw_and_stow_slower`,
+  `a_draw_without_the_seconds_of_the_hands_is_refused_with_a_gap`, we-world `cold_hands_draw_and_stow_slower_in_a_scene`.
+  Known limit: the resolve order (`stage::action_kind`) still takes the belt for every draw.

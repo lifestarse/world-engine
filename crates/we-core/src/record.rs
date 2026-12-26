@@ -165,7 +165,7 @@ pub trait EventStore {
     fn anchor(&self) -> Result<Option<Head>, StoreError>;
     fn manifest(&self) -> Result<Option<Versions>, StoreError>;
     /// Set when the anchor could not be written, or the current snapshot not put in place, after a durable
-    /// commit; both catch up on the next write.
+    /// commit; both catch up on the next write. A store that is opened read-only says what its files show.
     fn anchor_lag(&self) -> Option<String> {
         None
     }
@@ -651,14 +651,33 @@ impl DirStore {
         }
     }
 
-    /// Open without the lock and without repairs; every write is refused.
+    /// Open without the lock and without repairs; every write is refused. `anchor_lag` is read from the
+    /// files. Beside a live writer it can be a commit that is just being finished.
     pub fn open_read_only(dir: &Path) -> Result<DirStore, StoreError> {
         if !dir.join("log").is_dir() {
             return Err(StoreError::Io(format!("no store in {}", dir.display())));
         }
         let mut s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: true, lock: None, anchor_lag: None };
         s.head = s.scan_head(false)?;
+        s.anchor_lag = s.lag_in_files();
         Ok(s)
+    }
+
+    /// What the last durable commit left undone, as the files show it. A missing or malformed anchor is no
+    /// lag but damage: `Record::open` and `Record::verify` report it.
+    fn lag_in_files(&self) -> Option<String> {
+        let mut lag: Vec<String> = Vec::new();
+        match self.committed_pending() {
+            Ok(Some(_)) => lag.push("snapshot rename pending".into()),
+            Ok(None) => {}
+            Err(e) => lag.push(format!("pending snapshot unreadable: {e}")),
+        }
+        if let Ok(Some(a)) = self.anchor() {
+            if a.seq < self.head.seq {
+                lag.push(format!("anchor at row {}, head at row {}", a.seq.0, self.head.seq.0));
+            }
+        }
+        (!lag.is_empty()).then(|| lag.join("; "))
     }
 
     fn segments(&self) -> Result<Vec<u64>, StoreError> {
@@ -786,7 +805,7 @@ impl DirStore {
         if let Ok(Some(a)) = self.anchor() {
             if a.seq < self.head.seq {
                 if let Err(e) = self.write_anchor(self.head) {
-                    self.anchor_lag = Some(e.to_string());
+                    self.anchor_lag = Some(format!("anchor not written: {e}"));
                 }
             }
         }
@@ -938,7 +957,7 @@ impl EventStore for DirStore {
         let last = &rows[rows.len() - 1];
         self.head = Head { seq: last.seq, hash: last.hash };
         if let Err(e) = self.write_anchor(self.head) {
-            lag.push(e.to_string());
+            lag.push(format!("anchor not written: {e}"));
         }
         self.anchor_lag = (!lag.is_empty()).then(|| lag.join("; "));
         Ok(self.head)
@@ -1186,7 +1205,7 @@ impl<S: EventStore> Record<S> {
         self.store
     }
     /// Failure to write the anchor or to put the snapshot in place after a durable commit, if any (catches
-    /// up on the next write).
+    /// up on the next write). Over a read-only `DirStore`: the same state, read from the files.
     pub fn anchor_lag(&self) -> Option<String> {
         self.store.anchor_lag()
     }
@@ -1975,6 +1994,43 @@ mod tests {
         assert!(r.anchor_lag().is_some_and(|l| l.contains("snapshot rename pending")), "{:?}", r.anchor_lag());
         assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
         (d, r)
+    }
+
+    /// A read-only open did not live through the failed write: it reads the lag from the files.
+    #[test]
+    fn a_read_only_open_reads_the_lag_from_the_files() {
+        let lag = |d: &Path| {
+            let r = Record::open(DirStore::open_read_only(d).unwrap()).unwrap();
+            assert_eq!(r.read_only_reason(), None);
+            assert!(r.verify().ok, "a lag is no damage: {:?}", r.verify());
+            r.anchor_lag()
+        };
+        let (d, r) = with_failed_rename("lag-in-files");
+        assert_eq!(lag(&d), Some("snapshot rename pending".to_string()));
+        std::fs::remove_dir(d.join("snapshot.json")).unwrap();
+        drop(r);
+        // A writable open finishes the rename.
+        let mut r = Record::open(DirStore::open(&d).unwrap()).unwrap();
+        assert_eq!(lag(&d), None);
+        // A directory in place of the temporary file of the anchor: the old anchor stays.
+        let blocked = d.join("head.anchor.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let old = r.head().seq;
+        r.add_events([note(2, "b")]);
+        r.commit(None).unwrap();
+        let live = r.anchor_lag().expect("the anchor could not be written");
+        assert!(live.starts_with("anchor not written: "), "{live}");
+        assert_eq!(lag(&d), Some(format!("anchor at row {}, head at row {}", old.0, r.head().seq.0)));
+        std::fs::remove_dir(&blocked).unwrap();
+        r.add_events([note(3, "c")]);
+        r.commit(None).unwrap();
+        assert_eq!((r.anchor_lag(), lag(&d)), (None, None));
+        // A pending file that cannot be read is named, and the log still opens.
+        std::fs::create_dir(d.join("snapshot.json.pending")).unwrap();
+        let ro = DirStore::open_read_only(&d).unwrap();
+        assert!(ro.anchor_lag().is_some_and(|l| l.starts_with("pending snapshot unreadable: ")), "{:?}", ro.anchor_lag());
+        drop(r);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -67,7 +67,8 @@ pub struct BeastInfo {
     #[serde(default)]
     pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
-    /// Minute until which the beast is fed (hungry = alive and full_min <= minute).
+    /// Minute until which the beast is fed (hungry in a fight = alive, a carnivore and full_min <= minute,
+    /// `fight::beast_drive`).
     pub full_min: i64,
     pub tame: bool,
     pub restrained: bool,
@@ -470,11 +471,14 @@ pub struct Intent {
     pub target: Target,
     pub volume: Option<Volume>,
     pub amount: Option<f64>,
+    /// \[NEW\] Seconds of the hand work of draw and stow for the body of the actor as he is now, set by the
+    /// host for these two (the links do not see the world's body, w2 3.12). None = not known.
+    pub hands: Option<crate::timing::HandSeconds>,
 }
 
 impl Intent {
     pub fn new(action: ActionId, target: Target) -> Intent {
-        Intent { action, target, volume: None, amount: None }
+        Intent { action, target, volume: None, amount: None, hands: None }
     }
 }
 

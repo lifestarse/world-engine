@@ -6,7 +6,7 @@ use crate::law::SocietyStore;
 use crate::life;
 use crate::oracles::WorldOracles;
 use crate::patch::PatchRun;
-use crate::polity::{PolityNow, SquadMembership};
+use crate::polity::{PolityLost, PolityNow, SquadMembership};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::body::{Body, StepCtx};
@@ -180,6 +180,10 @@ pub struct PlanExt {
     pub last_talk: i64,
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
+    /// \[NEW\] (DECISIONS 66) From when on this person has decided for itself: since it came into the world,
+    /// or since the end of the last hours that went by without a decision (`daily::pass_off_screen`). A shift that
+    /// began before is not judged (`work::judge_day`). Custody does not move it: `law::Captive` keeps its hours.
+    pub acts_from: Instant,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
@@ -218,6 +222,17 @@ pub struct Person {
     pub cursor: Instant,
     pub scene_held: Option<SceneId>,
     pub card: Option<GuestCard>,
+}
+
+impl Person {
+    /// \[NEW\] The world instant `at` in minutes of the body's own clock, the one its sleep, wounds and
+    /// illnesses are dated by. A fold moves `cursor` and leaves that clock behind (`daily::rest_bodies`), so
+    /// the two are the same instant and a world minute must not be compared with a body minute. None without
+    /// a body.
+    pub fn body_min(&self, at: Instant) -> Option<f64> {
+        let b = self.body.as_ref()?;
+        Some(b.now_min() + at.since(self.cursor).as_seconds_f64() / 60.0)
+    }
 }
 
 /// A non-person organism known to the world layer (details live in we-body / we-links).
@@ -275,6 +290,9 @@ pub struct SiteState {
     pub hazards: we_hazards::local::HazardLedger,
     pub wide: crate::wide::WideState,
     pub polity_now: Option<PolityNow>,
+    /// \[NEW\] Since when, and why, the facts of the site's country are missing; None = they are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polity_lost: Option<PolityLost>,
     /// Wild patch simulation of the open country at this site, when one is active. `advance`
     /// steps it with the world clock while its focus body is alive.
     pub patch: Option<PatchRun>,
@@ -320,8 +338,9 @@ pub struct SiteState {
 }
 
 /// Closed-form population growth anchor of a site \[NEW\]: `population(t) = round(base *
-/// exp(g * std_years(t - at)))`. A population changed by another system (the written value
-/// differs from `last`) re-anchors at the instant of the next update.
+/// exp(g * std_years(t - at)))`. In a year whose people the polity oracle knows the anchor is that count at
+/// the start of the year (DECISIONS 66). In any other year a population changed by another system (the
+/// written value differs from `last`) re-anchors at the instant of the next update.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PopAnchor {
     pub base: u64,
@@ -350,7 +369,7 @@ impl SiteState {
     }
     /// A site with defaults: Background tier, medieval tech, 24 h day.
     pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant) -> SiteState {
-        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
+        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, polity_lost: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
     }
     /// Local clock of the site.
     pub fn clock(&self, epoch: Epoch) -> DayClock {
@@ -640,7 +659,7 @@ impl WorldState {
             mind: MindState::fresh(self.seed, pid, m),
             econ,
             plan: Plan { busy_until: m, where_: WhereLabel::Home, goal: None },
-            ext: PlanExt { last_meal: m, last_drink: m, woke: m, last_wash: m, last_talk: m, trail: vec![(init.site, born)], ..PlanExt::default() },
+            ext: PlanExt { last_meal: m, last_drink: m, woke: m, last_wash: m, last_talk: m, acts_from: now, trail: vec![(init.site, born)], ..PlanExt::default() },
             langs: Vec::new(),
             literacy: None,
             control: init.control,

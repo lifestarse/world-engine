@@ -842,6 +842,7 @@ fn a_full_world_on_a_coarse_planet_answers_planet_weather_and_polity() {
     let (code, pol) = we1(&["inspect", &s(&save), "polity", &polity.to_string()]);
     assert_eq!(code, 0, "{pol}");
     assert!(pol["result"]["facts"]["population"].as_u64().unwrap() > 0);
+    assert_eq!(pol["result"]["unavailable"], json!(null));
     let (_, wx) = we1(&[
         "inspect",
         &s(&save),
@@ -1067,6 +1068,18 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     assert_eq!(t(2) - t(1), 1440, "{out:?}");
     // Two steps in a row without a decision: the second defers the first's decision.
     assert!(t(5) > t(3), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_run_longer_than_one_run_may_be_is_a_usage_error() {
+    let dir = tmp("too_long");
+    new_bare(&dir, 7, 2);
+    let (code, r) = we1(&["run", &s(&dir), "--years", "10001", "--quiet"]);
+    assert_eq!((code, &r["error"]["code"]), (1, &json!("span_too_long")), "{r}");
+    // The save is as it was, and a shorter run goes on from it.
+    let (code, r) = we1(&["run", &s(&dir), "--minutes", "10", "--quiet"]);
+    assert_eq!(code, 0, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

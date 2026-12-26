@@ -1331,6 +1331,13 @@ mod tests {
         let lies = |h: i64| store.traces_at(PlaceId(3), ctx.now + Span::hours(h), None).iter().any(|(t, _)| t.key.as_str() == "offcuts");
         assert!(lies(0) && lies(47));
         assert!(!lies(48));
+        // s11 3.9: the cut ends with a release, a step without a risk, so the wound of a bad slip is the
+        // family's own; he feels it all the same.
+        let slip = FixedRoller(Rolled::Degree(Degree::Fumble));
+        let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(20), step_s: None, roller: &slip, observers: &[] };
+        let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
+        assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == person(7))), "{:?}", rep.effects);
+        assert_eq!(rep.observation.feel, we_contracts::scales::Feel::Hurt);
     }
 
     /// s11 PY-BUG-4 and PY-BUG-10 on the real data classes: a name that resolved to nothing is refused

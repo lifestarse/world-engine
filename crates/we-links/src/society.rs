@@ -144,11 +144,14 @@ pub struct SocietyScene {
     /// the tally counts only wounds gained since).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
-    /// Who left the scene with a wound gained in it (see `leave`). Kept as a fact, not as wound ids: the
-    /// body numbers a hazard wound anew (a fight wound keeps its id, `WoundSpec.id`), so he may come back
-    /// with other ids.
+    /// Who left the scene with a wound gained in it (see `leave`). Kept as a fact, not as wound ids: he
+    /// may come back with the wound healed, or not at all, and it stays a wound of this scene.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub left_wounded: std::collections::BTreeSet<ActorId>,
+    /// Who is out of the scene and fled its fight (`crate::fight::leave`): he walked out while it was live
+    /// or had fled it before.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub left_fled: std::collections::BTreeSet<ActorId>,
 }
 
 /// The kin term of b to a from the world's households (w2 3.9 address, \[NEW\] mapping): the
@@ -533,12 +536,18 @@ fn wounded_here(s: &Scene, x: &SceneActor) -> bool {
 }
 
 /// Engagement tally per side: dead, wounded, fled, captured. Wounded = a wound gained in this
-/// scene (`wounded_here`); a wound he brought when he joined it is no battle wound.
+/// scene (`wounded_here`); a wound he brought when he joined it is no battle wound. Who left the scene
+/// counts as he left it: wounded here (`left_wounded`), fled (`left_fled`). His captivity went to the
+/// world with him (`leave`).
 pub fn tally(s: &Scene) -> Engagement {
     let mut e = Engagement { scene: s.key.clone(), minute: s.minute, sides: BTreeMap::new() };
     for (a, side) in &s.society.start_sides {
         let row = e.sides.entry(*side).or_insert([0; 4]);
-        let Some(x) = s.actor(*a) else { continue };
+        let Some(x) = s.actor(*a) else {
+            row[1] += u32::from(s.society.left_wounded.contains(a));
+            row[2] += u32::from(s.society.left_fled.contains(a));
+            continue;
+        };
         if !x.alive {
             row[0] += 1;
         } else if wounded_here(s, x) {
@@ -564,6 +573,7 @@ pub fn join(s: &mut Scene, data: &crate::registry::LinkWorldData, a: ActorId) {
     let side = x.side;
     let wounds = x.sheet.wounds.iter().map(|w| w.id).collect();
     let back = s.society.start_wounds.insert(a, wounds).is_some();
+    s.society.left_fled.remove(&a);
     if let Some(sd) = side {
         s.society.start_sides.entry(a).or_insert(sd);
     }
@@ -596,7 +606,7 @@ pub fn join(s: &mut Scene, data: &crate::registry::LinkWorldData, a: ActorId) {
 /// An actor leaves the scene before it ends; called while he is still among its actors. His
 /// captivity as it stands now (none when he was released here) goes to the world at once and out of
 /// the scene, so the scene end cannot overwrite what happens to him elsewhere. That he was wounded
-/// here is kept for the tally should he come back.
+/// here is kept for the tally, also should he come back.
 pub fn leave(s: &mut Scene, data: &mut crate::registry::LinkWorldData, a: ActorId) {
     let Some(x) = s.actor(a) else { return };
     if wounded_here(s, x) {
@@ -980,6 +990,60 @@ mod tests {
         assert!(!data.captives.contains_key(&foe), "the scene does not write the old captivity back");
     }
 
+    /// The dead, wounded, fled and captured of a side.
+    fn counts(s: &Scene, side: u64) -> [u32; 4] {
+        tally(s).sides[&SideId(side)]
+    }
+
+    #[test]
+    fn who_left_the_scene_is_counted_as_he_left_it() {
+        let (mut st, mut data) = world();
+        let mut s = scene("leavers");
+        let stays = add_side(&mut s, 1, 5.0, 5.0, 1);
+        let hurt_one = add_side(&mut s, 3, 5.6, 5.0, 2);
+        let whole = add_side(&mut s, 4, 6.0, 5.0, 3);
+        begin(&mut s, &mut st, &mut data);
+        assert!(crate::fight::open_fight(&mut s));
+        hurt(&mut s, hurt_one, 9_001);
+        crate::fight::leave(&mut s, &[hurt_one]);
+        walk_out(&mut s, &mut data, hurt_one);
+        assert_eq!(counts(&s, 2), [0, 1, 1, 0], "wounded, and he fled a live fight");
+        // sides 1 and 3 still fight: whoever leaves now flees too, unhurt
+        crate::fight::leave(&mut s, &[whole]);
+        walk_out(&mut s, &mut data, whole);
+        assert_eq!(counts(&s, 3), [0, 0, 1, 0]);
+        assert!(!s.fight_live());
+        // the last one leaves a fight that is over
+        crate::fight::leave(&mut s, &[stays]);
+        walk_out(&mut s, &mut data, stays);
+        assert_eq!(counts(&s, 1), [0; 4]);
+        close(&mut s, &mut st, &mut data);
+        assert_eq!(data.engagements.last().unwrap().sides, tally(&s).sides);
+        // back in the scene he has not fled any more; his wound of it stays
+        come_back(&mut s, &data, 3, &[]);
+        assert_eq!(counts(&s, 2), [0, 1, 0, 0]);
+    }
+
+    /// Both sides walk out in one moment: each of them left a live fight, whoever is named first.
+    #[test]
+    fn those_who_leave_a_fight_in_one_moment_all_fled_it() {
+        for turned in [false, true] {
+            let (mut st, mut data) = world();
+            let mut s = scene("leave-together");
+            let mut who = [add_side(&mut s, 1, 5.0, 5.0, 1), add_side(&mut s, 3, 5.6, 5.0, 2)];
+            begin(&mut s, &mut st, &mut data);
+            assert!(crate::fight::open_fight(&mut s));
+            if turned {
+                who.reverse();
+            }
+            crate::fight::leave(&mut s, &who);
+            for a in who {
+                walk_out(&mut s, &mut data, a);
+            }
+            assert_eq!((counts(&s, 1), counts(&s, 2)), ([0, 0, 1, 0], [0, 0, 1, 0]));
+        }
+    }
+
     #[test]
     fn a_returner_counts_as_wounded_only_for_wounds_of_this_scene() {
         let (mut st, mut data) = world();
@@ -988,7 +1052,7 @@ mod tests {
         let here = add_side(&mut s, 3, 5.6, 5.0, 2);
         let there = add_side(&mut s, 4, 6.0, 5.0, 3);
         begin(&mut s, &mut st, &mut data);
-        // wounded in the scene; the body gives a wound of a hazard another id
+        // wounded in the scene, and back without that wound
         hurt(&mut s, here, 9_001);
         walk_out(&mut s, &mut data, here);
         come_back(&mut s, &data, 3, &[1]);

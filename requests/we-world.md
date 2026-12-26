@@ -51,9 +51,13 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    (strike or approach the nearest enemy, withdraw, flee, surrender, stand). Wanted:
    `we_links::fight::options_of(&Scene, ActorId) -> Vec<MoveOption>`.
 
-7. **we-acts: no `Facts` builder from the world or a scene.** The dispatcher starts from `Facts::human()`,
-   adjusts pain and sleep from the body and adds the entities the frame names. Wanted: `Facts` from
-   `(WorldState, PersonId)` and from `(Scene, ActorId)`.
+7. **we-acts: no `Facts` builder from the world or a scene.** RESOLVED for a person (r1-act-facts-fields,
+   requests/we-acts.md; act-facts-fields#43): `Engine::act_facts_without` (dispatch.rs) builds the facts from `(WorldState, PersonId)`:
+   species, body, hands, load, things, place. `Engine::own_facts` does the same for a person in a scene, without
+   the things that were dropped or wrested from him there. The species card starts from `we_acts::human_facts()`;
+   `Facts::human()` is gone. Otherwise the facts are those of the world: an open scene reaches them only by the things its
+   links moved. OPEN: facts for an actor of a scene who is no person (a beast); no act of his goes through the acts
+   pipeline today.
 
 8. **we-cosmos -> we-hazards adapter.** `PlanetModel::cataclysm_planet` and
    `we_hazards::cataclysm::PlanetInput` are different types; we-world converts through a serde re-read
@@ -396,8 +400,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `the_way_out_of_a_scene_starts_at_the_place_of_the_scene`.
 - DONE: while a scene is open, acts and the gear of a cast member follow the scene's copy of a thing its links moved
   (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
-  it down, and does not bring it into a second scene or back into the first. Tests:
-  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
+  it down, unless who has it now is within arm's reach (s11 3.3), and does not bring it into a second scene or back into the first. Tests:
+  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_lays_it_down_out_of_a_hand_in_reach`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
 - DONE: a thing dropped or wrested in a scene and taken back by the one its record still names is his again in the scene
   (`Engine::moves_of`, `Engine::note_moves`, `Engine::refresh_gear`; DECISIONS 28). Tests:
   `a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there`,
@@ -518,7 +522,8 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   `hazard:place_burning` in `planet_s4_p8.y1`. The home of seed 4 had moved from 43.93/12.89 to -25.71/-16.77, where a flood
   drowns all 8 residents on day 29.5, and a wildfire lights only a lived-in home. The need stays and the scenario is
   now seed 12 (`planet_s12_p8`). With the relatives rule of the next item every window of seeds 1, 2 and 12 meets its
-  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md).
+  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md). Since chunk r2-world the
+  scenario is seed 15 (`planet_s15_p8`), because fires are rarer (DECISIONS.md 65).
 - RESOLVED (merge 9328eef): a relative who lives away from the genesis home was placed without the livability test
   the home itself has to pass, and died of heatstroke on day 3 (seed 42, tests/determinism.rs
   `the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes`). The test now holds for his settlement too
@@ -654,3 +659,43 @@ stays open.
   thing; without a row `XFacts::can_hold` (we-acts-social things.rs) takes 25 kg. May move goldens.
 - OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
   its key "work.smith" is.
+
+## Integration v3 round 2, polity and genesis (2026-12-26; not built yet; DECISIONS.md 67)
+
+- RESOLVED (society-port-planet#50, #51, #53): the colleague and the boss of the head have the head's workplace, also with another trade, and a
+  workplace of the site graph stands while somebody has a job there. This changes "one workplace per occupation" of item 5. Tests:
+  `genesis::tests::the_colleague_and_the_boss_work_in_the_heads_building`, tests/genesis_full.rs `known_people_of_the_home_keep_their_occupations`.
+- RESOLVED (society-port-planet#0): every settlement has a reference income in the money of its country, from the home income. Test:
+  `genesis::tests::settlements_pay_on_the_scale_of_their_country`.
+- RESOLVED (society-port-planet#2, #16, far-skip-rollup#15): `MapPolity` keeps every `SocietyFault` and gives it to the gap. Test:
+  `genesis::tests::a_fault_of_the_society_is_named_by_the_polity_gap`.
+- Goldens that move: all of matrix.json, genesis.json and the snapshot keys of scenes.json (`SNAPSHOT_FORMAT` 17); the planet worlds also by the
+  guards, the reference incomes away from home and the workplaces of the colleague and the boss.
+
+## Integration v3 round 2, acts (2026-12-26; not built yet; DECISIONS.md 68)
+
+- RESOLVED (act-facts-fields#57): a free act is felt by the degree of its roll (`FreeRun.feel`). A failed try was shown as `refused` and logged as
+  a failed move `act.refused`; now only an act that was not tried is. The scene log counts a try that came to nothing as not done. Tests:
+  `a_free_act_is_felt_by_its_degree`, `the_view_tells_a_failed_free_act_from_a_refused_one`, `a_failed_free_act_in_a_scene_is_not_refused`.
+- RESOLVED (hazards-places#4): who dies, faints or falls asleep in the moment he chose to leave stays in the scene, a living one with the failed
+  move `exit.senseless`. Tests: `who_faints_in_the_moment_of_leaving_stays`, we-links `who_faints_before_he_gets_away_stays`,
+  `who_did_not_get_out_after_all_is_back_on_the_arena`. The body of who leaves the arena lives that moment too
+  (`Engine::body_tick`; test `who_runs_off_the_arena_lives_that_moment_and_no_later_one`). The result `stopped` of who was killed while leaving is told too (hazards-places#11 of
+  _r2_left_for_later.json).
+- RESOLVED (family-state-world#88): the row `ActsDay` after a long skip names the day the acts were done on, the one the skip began on, and
+  not the last day of the skip. Test: `a_long_skip_closes_the_acts_of_the_day_it_began_on`.
+- RESOLVED (far-skip-rollup#36): `attach` settles the missed days of a dormant site before the person is the controller's, so he talks and is
+  talked to in them. Test: tests/skip_live.rs `who_is_taken_after_a_far_skip_has_lived_the_missed_days`.
+- OPEN: nobody perceives a faint in the doorway in the moment it happens. `tell_body_events` and `seen_outcomes` (scene.rs) use the
+  percepts taken after the links took the leaver off the arena, so his `BodyEvent` has an empty `seen_by` and the others
+  see him lying there only from the next moment on.
+- OPEN: a fighter who goes through the door by the fight move `flee` (or over the edge) and faints or falls asleep in the body tick of
+  the same moment stays off the arena. `resolve_moment` calls `space::exit_undo` only for the chosen leavers (`leaving`,
+  DECISIONS.md 68). As the last of his side he then counts as removed by force (`won`), not as fled.
+- Of these only the body step of who leaves the arena can move a golden key: one whose window has a scene somebody leaves or
+  flees. The same holds for a live fight whose last fighter of a side goes off the arena: it now ends in that moment, not one later
+  (DECISIONS.md 69). Checked in the build step at 3f71f08: matrix.json and genesis.json stay, `fight_seed12` of scenes.json moves. That
+  fight ends after the same 24 moments, but as `fled` (before: `side_stopped`, the fighter off the arena was not counted as fled), and the
+  pursuit opens. With `space::flee_the_fight` switched off the old value comes back.
+- `scene_goldens` (tests/stage_env.rs) follows that: it asks for the end `fled` and for the pursuit with both fighters, and pins the world when
+  the pursuit waits for its first decision. `fight_scene_events` counts the rows of the fight scene only. `fight_seed12` is blessed with its reason in BLESS_LOG.md.

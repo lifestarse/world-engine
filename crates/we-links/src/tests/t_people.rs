@@ -133,17 +133,18 @@ fn belted(s: &mut Scene, n: u64, spec: &str, kind: ItemKind, slot: PersonSlot, w
 fn draw_waits_until_ready_and_stow_returns_to_the_slot() {
     let (mut st, mut data) = world();
     let mut s = scene("hands");
-    s.step_s = 1.0;
+    s.step_s = 1.5;
     let a = add(&mut s, 1, 5.0, 5.0);
     let sword = belted(&mut s, 1, "sword", ItemKind::Weapon, PersonSlot::Sheath, a);
     let shield = belted(&mut s, 2, "shield", ItemKind::Shield, PersonSlot::Back, a);
     let r = begin(&mut s, &mut st, &mut data);
     assert_eq!(offered(&s, a, ActionId::Draw).len(), 2);
     // a sword from the sheath is in the hand within the moment
-    let d = r.apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(sword))).unwrap();
+    let d = r.apply(&mut s, a, &by_hand(ActionId::Draw, sword)).unwrap();
     assert!(d.done && s.actors[&a].holds(sword));
     // a shield from the back takes longer: not in the hand until ready
-    let d2 = r.apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(shield))).unwrap();
+    s.step_s = 1.0;
+    let d2 = r.apply(&mut s, a, &by_hand(ActionId::Draw, shield)).unwrap();
     assert!(!d2.done && d2.seconds.unwrap() > d.seconds.unwrap());
     assert!(!s.actors[&a].holds(shield));
     let mut waited = 0;
@@ -152,13 +153,14 @@ fn draw_waits_until_ready_and_stow_returns_to_the_slot() {
         s.advance_clock();
         waited += 1;
     }
-    assert_eq!(waited, 3, "4 s draw: ready after three more 1 s moments");
-    // stow: back to where it came from
-    assert!(r.apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(sword))).unwrap().done);
+    assert_eq!(waited, 2, "3 s draw: ready after two more 1 s moments");
+    // stow: back to where it came from (2.25 s into the sheath, 4.5 s onto the back)
+    s.step_s = 3.0;
+    assert!(r.apply(&mut s, a, &by_hand(ActionId::Stow, sword)).unwrap().done);
     assert_eq!(s.items[&sword].slot, Some(PersonSlot::Sheath));
     assert!(!s.actors[&a].holds(sword));
     // a stow in progress at scene end is completed and 'ready' is dropped
-    let d3 = r.apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(shield))).unwrap();
+    let d3 = r.apply(&mut s, a, &by_hand(ActionId::Stow, shield)).unwrap();
     assert!(!d3.done);
     let mut w = LinkWorld::new(&mut st, &mut data);
     r.scene_end(&mut s, &mut w, None).unwrap();
@@ -169,6 +171,47 @@ fn draw_waits_until_ready_and_stow_returns_to_the_slot() {
     let d4 = r.apply(&mut s, a, &Intent::new(ActionId::Drop, Target::Item(stick))).unwrap();
     assert!(d4.done && d4.seconds == Some(s.config.drop_s));
     assert_eq!(s.items[&stick].at, s.pos(a));
+}
+
+/// s06 3.23: the hands of the actor decide how long a draw and a stow last: a moment of 3 s is enough
+/// for sound hands to take a shield from the back, poor hands need two. A stow has its own, longer time.
+#[test]
+fn poor_hands_draw_and_stow_slower() {
+    use crate::timing::HandSeconds;
+    let p = we_body::params::BodyParams::default();
+    let sound = we_body::timing::TimingView::reference(&p);
+    let poor = we_body::timing::TimingView { fine_hands: 0.5, ..sound.clone() };
+    for (view, draw, stow, moments) in [(sound, 3.0, 4.5, 1), (poor, 6.0, 9.0, 2)] {
+        let mut s = scene("poor-hands");
+        s.step_s = 3.0;
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let shield = belted(&mut s, 2, "shield", ItemKind::Shield, PersonSlot::Back, a);
+        let act = |action| Intent { hands: Some(HandSeconds::of(&view, &p)), ..Intent::new(action, Target::Item(shield)) };
+        let d = reg().apply(&mut s, a, &act(ActionId::Draw)).unwrap();
+        assert_eq!((d.seconds, d.done), (Some(draw), moments == 1));
+        let mut passed = 1;
+        while !s.actors[&a].holds(shield) && passed < 10 {
+            s.advance_clock();
+            reg().before_inputs(&mut s).unwrap();
+            passed += 1;
+        }
+        assert_eq!(passed, moments);
+        assert_eq!(reg().apply(&mut s, a, &act(ActionId::Stow)).unwrap().seconds, Some(stow));
+    }
+}
+
+/// Whose hands nobody knows draws and stows nothing: a gap, no stand-in time.
+#[test]
+fn a_draw_without_the_seconds_of_the_hands_is_refused_with_a_gap() {
+    for (action, slot, gap) in [(ActionId::Draw, PersonSlot::Back, "hands.draw_s"), (ActionId::Stow, PersonSlot::Hand, "hands.stow_s")] {
+        let mut s = scene("no-hands-known");
+        let a = add(&mut s, 1, 5.0, 5.0);
+        let thing = if slot == PersonSlot::Hand { give(&mut s, 2, "shield", ItemKind::Shield, 1.5, a) } else { belted(&mut s, 2, "shield", ItemKind::Shield, slot, a) };
+        let r = reg().apply(&mut s, a, &Intent::new(action, Target::Item(thing))).unwrap();
+        assert!(!r.done && r.reason.is_some(), "{r:?}");
+        assert!(s.has_gap(gap) && s.touch.hand.is_empty());
+        assert_eq!(s.items[&thing].slot, Some(slot));
+    }
 }
 
 // ---------------------------------------------------------------- language and hearing

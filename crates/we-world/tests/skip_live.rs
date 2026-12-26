@@ -15,7 +15,7 @@ use we_mind::person::money::{good, goods};
 use we_mind::person::ties::{TieAxis, TieBases};
 use we_mind::person::verbs::verb;
 use we_sim::SimEvent;
-use we_world::{Engine, EngineConfig, WorldEvent};
+use we_world::{ControlMode, Engine, EngineConfig, WorldEvent};
 
 const SEED: u64 = 42;
 const PERSONS: u32 = 9;
@@ -271,4 +271,44 @@ fn a_skipped_month_has_the_weather_and_hazards_of_a_lived_one() {
             assert!(l.abs_diff(s) <= 1 + l.max(s) / 2, "seed {seed}: {kind}: {l} live, {s} skipped");
         }
     }
+}
+
+/// The days a far skip left unlived at a dormant site are settled when an observer comes. If he comes by
+/// taking a person, that person has lived those days like everybody there: he talked and was talked to, as
+/// in the same world with an observer who takes nobody.
+#[test]
+fn who_is_taken_after_a_far_skip_has_lived_the_missed_days() {
+    // More than the 5 years of a far skip, and most of a year that no yearly step covers.
+    const FAR_DAYS: i64 = 2100;
+    let dormant = || {
+        let mut e = bare(SEED, PERSONS);
+        let first = e.god().state().people.values().next().expect("a resident").core.site;
+        e.watch(first, false).expect("nobody watches");
+        e.advance(Span::std_days(FAR_DAYS)).expect("a far skip");
+        let far = e.god().events_of::<WorldEvent>().expect("rows").iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. }));
+        assert!(far, "the set-up");
+        (e, first)
+    };
+    // The talks of these people before now.
+    let talks = |e: &Engine<MemStore>, ids: &[PersonId]| -> Vec<(Instant, PersonId)> {
+        talk_changes(e).into_iter().filter(|(at, a)| *at < e.now() && ids.contains(a)).collect()
+    };
+    let (mut watched, home) = dormant();
+    let ids: Vec<PersonId> = watched.god().state().people.iter().filter(|(_, p)| p.core.alive).map(|(id, _)| id).collect();
+    let before = talks(&watched, &ids);
+    watched.watch(home, true).expect("an observer");
+    watched.run_until_decision(Span::ZERO).expect("the settled days are committed");
+    let lived = talks(&watched, &ids);
+    assert!(lived.len() > before.len(), "the missed days have talks");
+    let who = lived[before.len()..]
+        .iter()
+        .map(|(_, a)| *a)
+        .find(|a| watched.god().state().people.get(*a).is_some_and(|p| p.core.alive))
+        .expect("somebody who talked and lives");
+
+    let (mut taken, _) = dormant();
+    taken.attach(who, ControlMode::External).expect("he can be taken");
+    taken.run_until_decision(Span::ZERO).expect("the settled days are committed");
+    assert_eq!(talks(&taken, &ids), lived, "the talks of the missed days");
+    assert_eq!(closeness(&taken, &ids), closeness(&watched, &ids), "the ties");
 }

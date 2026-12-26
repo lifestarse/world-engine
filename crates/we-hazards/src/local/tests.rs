@@ -683,7 +683,7 @@ fn catch_up_applies_every_stepped_day() {
 #[test]
 fn distant_fire_cues() {
     let mut l = HazardLedger::new();
-    l.state.fires.push(Wildfire { id: "wf1".into(), day0: 0, dist_km: 5.0, bearing_deg: 90.0, fuel: Fuel::Grass, head_m: 5000.0, area_ha: 500.0, ros_m_s: 1.0, front_m: 2000.0, at: false, out: false });
+    l.state.fires.push(Wildfire { id: "wf1".into(), day0: 0, dist_km: 5.0, bearing_deg: 90.0, fuel: Fuel::Grass, head_m: 5000.0, area_ha: 500.0, ros_m_s: 1.0, front_m: 2000.0, seen: true, at: false, out: false });
     let out = OutsideWeather { thunder: false, wind_ms: 5.0, wind_from_deg: 90.0, daylight: false };
     let c = scene_cues(&l, (0, 60), &PlaceView { place: None, indoor: false, window: false }, &out);
     assert!(c.iter().any(|c| c.cue == CueKind::GlowFar));
@@ -691,6 +691,83 @@ fn distant_fire_cues() {
     let upwind = OutsideWeather { wind_from_deg: 270.0, ..out };
     let c = scene_cues(&l, (0, 60), &PlaceView { place: None, indoor: true, window: false }, &upwind);
     assert!(c.is_empty());
+    // a fire whose smoke is still below the horizon shows neither smoke nor glow
+    l.state.fires[0].seen = false;
+    let c = scene_cues(&l, (0, 60), &PlaceView { place: None, indoor: false, window: false }, &upwind);
+    assert!(c.is_empty(), "{c:?}");
+}
+
+/// NEW:wildfire-rate (DECISIONS 65): a temperate forest with 30 thunder days of two rainy thunder hours a year
+/// (about 3 ground flashes per km2) has a few spreading lightning fires a year inside the smoke horizon of a
+/// town, and the town is told of each at most once. The flame probability alone lit eight in every
+/// thunder hour, 480 a year.
+#[test]
+fn lightning_fires_of_a_temperate_year_are_few() {
+    const YEARS: i64 = 20;
+    let site = Site::flat(Biome::TemperateForest);
+    let t = no_tables();
+    let d = dice(12);
+    let mut st = new_state();
+    let (mut told, mut thunder) = (Vec::new(), 0);
+    for day in 0..365 * YEARS {
+        let n = day % 365;
+        let (winter, storm) = (!(90..335).contains(&n), (120..270).contains(&n) && n % 5 == 0);
+        let hours: Vec<HazardHour> = (0..24)
+            .map(|h| {
+                let light = (8..20).contains(&h);
+                let wet = !winter && n % 5 == 0 && (15..21).contains(&h);
+                let (temp, rh) = match (winter, light) {
+                    (true, true) => (-2.0, 80.0),
+                    (true, false) => (-8.0, 80.0),
+                    (false, true) => (24.0, if wet { 90.0 } else { 45.0 }),
+                    (false, false) => (13.0, if wet { 90.0 } else { 80.0 }),
+                };
+                HazardHour { wind_ms: 3.0, wind_dir_deg: (day * 97 % 360) as f64, rain_mm: if wet { 2.0 } else { 0.0 }, snow_mm: if winter { 0.05 } else { 0.0 }, thunder: storm && (h == 15 || h == 16), ..hour(temp, rh) }
+            })
+            .collect();
+        for e in step(&mut st, &site, &t, &hours, &MonthClimate::default(), day, &d) {
+            match e.data {
+                HazardKind::Wildfire { fire, .. } => told.push(fire),
+                HazardKind::Thunder { hours, .. } => {
+                    assert_eq!((hours, e.minute, e.dur_min), (2, 15 * 60, 120), "the storm lasts its own hours");
+                    thunder += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(thunder, 30 * YEARS);
+    let per_year = |n: usize| n as f64 / YEARS as f64;
+    let lit = per_year(st.fire_n as usize);
+    assert!((1.0..=10.0).contains(&lit), "{lit} fires lit a year");
+    let rows = per_year(told.len());
+    assert!((0.5..=10.0).contains(&rows), "{rows} fires told a year");
+    assert_eq!(told.iter().collect::<BTreeSet<_>>().len(), told.len(), "each fire is told once");
+}
+
+/// NEW:wildfire-rate: a far fire is told at the hour its smoke first rises above the horizon of the town, not when
+/// the flash lights it, and never again; one that rain puts out before is never told.
+#[test]
+fn a_far_fire_is_told_when_its_smoke_is_seen() {
+    let site = Site::flat(Biome::TemperateForest);
+    let (t, d) = (no_tables(), dice(1));
+    let dry = HazardHour { wind_ms: 3.0, ..hour(25.0, 40.0) };
+    let run = |days: &[HazardHour]| {
+        let mut st = new_state();
+        for day in 0..10 {
+            step(&mut st, &site, &t, &day_of(dry.clone()), &MonthClimate::default(), day, &d);
+        }
+        st.fires.push(Wildfire { id: "wf1".into(), day0: 10, dist_km: 40.0, bearing_deg: 180.0, fuel: Fuel::Litter, head_m: 0.0, area_ha: 0.0, ros_m_s: 0.0, front_m: 0.0, seen: false, at: false, out: false });
+        let told: Vec<i64> = (10..).zip(days).flat_map(|(day, h)| step(&mut st, &site, &t, &day_of(h.clone()), &MonthClimate::default(), day, &d)).filter(|e| e.data.code() == "wildfire").map(|e| e.start).collect();
+        (told, st)
+    };
+    let (told, st) = run(&[dry.clone(), dry.clone(), dry.clone(), dry.clone()]);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0] > 10 * 1440 + 360, "a fire just lit is too small to see: {told:?}");
+    assert!(st.fires[0].seen);
+    let rain = HazardHour { rain_mm: 3.0, wind_ms: 3.0, ..hour(12.0, 95.0) };
+    let (told, st) = run(&[rain.clone(), rain.clone(), rain]);
+    assert!(told.is_empty() && st.fires.is_empty(), "{told:?}");
 }
 
 #[test]
@@ -1174,6 +1251,40 @@ fn thunder_and_storm_trees_hit_only_outdoors() {
         let (fx, _) = day5(HazardLedger::new(), &mixed_places(), &people, data.clone());
         assert_eq!(harmed_ids(&fx), BTreeSet::from([1, 3]), "{data:?}: {fx:?}");
     }
+}
+
+/// space-place-graph#0: an event meets each person where he is when it starts, whatever place the settlement
+/// has for him; it does not reach who is away. Thunder that struck nobody is not told, a strike is.
+#[test]
+fn an_event_meets_people_where_they_are_at_its_minute() {
+    let people = [person_at(1, HALL, Some(HALL)), person_at(2, FIELD, Some(HALL)), person_at(3, FIELD, Some(HALL))];
+    let site = Site::flat(Biome::Grassland);
+    let (t, d, params) = (no_tables(), dice(5), HazardParams::default());
+    let w = FixedWeather(hour(15.0, 60.0), MonthClimate::default());
+    let places = mixed_places();
+    let ctx = SettlementCtx { site: &site, tables: &t, weather: &w, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &d, params: &params };
+    let run = |minute: i64, data: HazardKind| {
+        let mut l = HazardLedger::new();
+        l.state.day = Some(4);
+        l.events.push(ev_at("only.d5.x", 5, minute, 60, data));
+        // The first is in the field from noon on, the second until noon; the third has gone.
+        let stands = |p: &PersonInfo, at: AbsMinute| match (p.id.0, at < 5 * 1440 + 720) {
+            (1, true) | (2, false) => PersonSpot::In(HALL),
+            (3, _) => PersonSpot::Away,
+            _ => PersonSpot::In(FIELD),
+        };
+        let fx = daily_at(&mut l, &ctx, 5, &stands);
+        let met: Vec<u64> = l.applied["only.d5.x"].iter().map(|p| p.0).collect();
+        assert_eq!(met, [1, 2], "who is away is not met");
+        (harmed_ids(&fx), fx.iter().any(|e| matches!(e, WorldEffect::Rumour { .. })))
+    };
+    let trees = HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+    let thunder = |ng: f64| HazardKind::Thunder { hours: 1, ng };
+    for data in [trees, thunder(1e6)] {
+        assert_eq!(run(600, data.clone()), (BTreeSet::from([2]), true), "{data:?}");
+        assert_eq!(run(840, data.clone()), (BTreeSet::from([1]), true), "{data:?}");
+    }
+    assert_eq!(run(840, thunder(0.0)), (BTreeSet::new(), false), "thunder that struck nobody is weather");
 }
 
 /// A person away from a destroyed home loses it without being hurt by its collapse.

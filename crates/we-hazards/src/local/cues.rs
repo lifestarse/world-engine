@@ -145,7 +145,7 @@ pub fn scene_cues(ledger: &HazardLedger, window: (AbsMinute, AbsMinute), place: 
         }
     }
     for f in ledger.state.fires.iter().filter(|f| !f.at && !f.out) {
-        if sees_out {
+        if sees_out && f.seen {
             let k = if outside.daylight { CueKind::SmokeFar } else { CueKind::GlowFar };
             out.push(cue(k, Channel::Sight, CueLevel::Figure, CueBearing::Ahead, None));
         }

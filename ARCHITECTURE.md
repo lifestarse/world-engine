@@ -135,7 +135,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
 | 6 | `we-names` | 1 | Procedural proto-languages and daughters, word and name generation, optional real-name bank, orthography and inflection plugins, name registry | s05 (all but the approximate quantities of 3.12) | core | 3 800 |
 | 7 | `we-planet` | 1 | Star/body/interior/atmosphere records, icosphere grid, plates, relief, sea level, erosion, climate, hydrology, biomes, resources, sub-cell sampling, channel geometry, validation, fingerprint | s03 (planet half: 2.1-2.7, 3.1-3.25, 4.1) | core | 5 000 |
-| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.5-2.6, 3.4-3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
+| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.6, 3.5, 3.8, 3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
 | 9 | `we-body` | 2 | One organism: generation, needs, reserves, exertion, thermal, immersion, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs, animals | s06 | core, contracts, checks | 9 500 |
 | 10 | `we-perception` | 2 | `senses`: five channels at discrete levels, attention, bearing, recognition, labels, language understanding. `knowledge`: sealed per-agent ledger, forgetting, telling, rumor, experiments, `AgentPort` | s08 | core, contracts, checks | 6 500 |
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
@@ -1495,7 +1495,8 @@ Rules:
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
   `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 60):
   * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
-    cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
+    cataclysms, the people the history of its country counts there in the year (DECISIONS.md 66), the country with its
+    wars, one `Rollup` and one `RolledUp` row. No cash
     moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well, in a
     step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths. All bodies age at
     each local midnight.
@@ -1507,6 +1508,8 @@ Rules:
   * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
     366 local days) and the days since it as missed days; then a new generation of residents fills the home
     settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
+  * One `advance` or `run_until_decision` covers at most `MAX_RUN_YEARS` = 10 000 years, because the rows of a skip
+    stay in memory until its commit. A longer one is `EngineError::SpanTooLong` before anything changes (DECISIONS.md 66).
 
 ### 7.3 Level of detail
 
@@ -1564,7 +1567,7 @@ pub struct WorldState {
     pub people: Table<PersonId, Person>,           // materialised persons (Lod >= Background)
     pub creatures: Table<CreatureId, Creature>,
     pub sites: Table<SiteId, SiteState>,           // per settlement: lod, day cursor, place graph overlay, hazard ledger,
-                                                   //   snow and water temperature cells, land store, price shocks
+                                                   //   snow and water temperature cells, price shocks
     pub items: ItemRegistry,                       // we-space
     pub whereabouts: WhereaboutsRegistry,          // we-space
     pub ties: TieBook,                             // we-mind
@@ -1574,7 +1577,8 @@ pub struct WorldState {
     pub society: SocietyStore,                     // we-society (law cases, captives, musters, groups, kin graph)
     pub names: NameRegistry,                       // we-names (overrides + language splits; empty today: nothing in the
                                                    //   running world writes it, DECISIONS.md 24, OPEN in requests/we-names.md)
-    pub acts: ActsStore,                           // we-acts (traces, processes, roll counters)
+    pub acts: ActsStore,                           // we-acts (traces, processes, roll counters, family states: the land
+                                                   //   store is one)
     pub scenes: Table<SceneId, SceneSlot>,         // opaque to we-sim; the Scene struct lives in we-links
     pub agenda: Agenda<Wake>,
     pub gaps: GapLog,
@@ -1872,7 +1876,11 @@ myworld/
   was interrupted or failed, the last `Snapshot` mark of the log names the pending file (rows may follow it): a
   writable open finishes the rename, a read-only open reads the pending file and changes nothing. A live writer
   reports the failure through `anchor_lag` and finishes the rename before its next append, which is refused
-  (`StoreError::Io`) while the rename still fails. Any other pending file is an orphan.
+  (`StoreError::Io`) while the rename still fails. Any other pending file is an orphan. A head anchor that could
+  not be written is reported the same way and catches up on the next commit or writable open. A read-only open
+  reads `anchor_lag` from the files: a committed pending snapshot, an anchor behind the head.
+* A store that fails while `Engine::open` commits the `Resumed` row is `LoadError::Store` (CLI: exit 4 for an I/O
+  error), not `LoadError::Replay`, which is only for a log that does not replay.
 * The configuration of a save is the one in its current snapshot. Opening with a changed configuration writes a
   snapshot together with the `Resumed` row, and a rollback to a save point of another configuration writes one
   together with the `RolledBack` row (the engine keeps its own configuration), so later rows are replayed under
@@ -1897,7 +1905,9 @@ myworld/
   but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
   format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
-  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` covers everything the snapshot
+  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` 17
+  (DECISIONS.md 65, 66, 67, 69) adds `WhereaboutsRegistry.trail`, `Wildfire.seen`, `PlanExt.acts_from`,
+  `Captive.until`, `SiteState.polity_lost` and `SocietyScene.left_fled`, and drops `LinkConfig.draw_s`. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
@@ -1932,7 +1942,9 @@ during the read, error code `busy`). All output is JSON or JSON lines unless `--
 no prose output.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
-the configuration of `--config` / `--save-every`.
+the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
+`span_too_long`, 7.2), found once the clock of the save is known; with `--live` the limit does not apply, because the run is cut
+into short ones.
 
 `verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
 exit 3 also without `--replay`, which adds a full read-only open of the world. A save without a snapshot is the
@@ -1944,6 +1956,12 @@ names generator, seed, spec and cfg are neither compared nor reported as `snapsh
 nothing could be compared (a snapshot that is damaged, missing, or of another build or format, a field that does
 not decode, or a save whose manifest.json disagrees with the log). Save points that cannot be listed are the problem
 `kept_missing`, with the text in `record.save_points.error`.
+
+`anchor_lag` in the final object of `new`, `run`, `observe` and `rollback --to` says what the last commit could not
+finish after its rows were durable (10.2), or is null. The command still succeeds: no row is lost, but until the
+anchor catches up the rows after it are not protected against a cut tail. `verify` has the state of the files in
+`record.anchor_lag`. It is no problem of the save (exit 0), and beside a live writer it can be a commit that is
+just being finished.
 
 A manifest.json that names this build but disagrees with the manifest row of the log is a damaged save, not a
 save of another build: `verify` and every command that opens the world or reads its saved configuration report
@@ -1963,6 +1981,8 @@ replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from`
 them. `unsubscribe` gives them up; a new subscription starts at the head.
 A response, success or failure, also has `"failed":[{scene, link, point, error}]` when a link error stopped
 scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
+The responses to `info`, `close` and `quit` have `anchor_lag` (10.3). A session that ends with its input instead of
+`quit` has no response after its last commit; `we verify` shows a lag of that commit.
 
 ~~~text
 -> {"id":1,"op":"hello"}

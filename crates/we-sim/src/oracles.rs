@@ -6,6 +6,7 @@ use std::sync::Arc;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::PolityId;
+use we_contracts::polity::SocietyFault;
 use we_contracts::scales::{LinkKind, PlaceMedium};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world_acts::LevyWay;
@@ -21,8 +22,6 @@ pub struct PolityFacts {
     pub wars: BTreeSet<PolityId>,
     pub allies: BTreeSet<PolityId>,
     pub conscription: LevyWay,
-    /// Guards per settlement record (0 = no guard: the guard step of a law case cannot detain).
-    pub guard: u32,
     /// Law code of the country (sentences of its courts); None = unknown, the customary default applies.
     #[serde(default)]
     pub law: Option<we_society::culture::LawCode>,
@@ -34,16 +33,46 @@ pub struct PolityFacts {
     pub food_months: Option<f64>,
 }
 
+/// \[NEW\] Why a polity question has no answer. The text is the subject of a gap, and gaps are told apart
+/// by their subject, so it names no year.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PolityUnavailable {
+    #[error("the world has no polity oracle")]
+    NoOracle,
+    #[error("nothing is recorded for the year")]
+    NotRecorded,
+    #[error("the year is before the home year")]
+    BeforeHome,
+    #[error("the planet has no biosphere")]
+    NoBiosphere,
+    #[error("the country is not on the map of the year")]
+    NotOnMap,
+    #[error("no living state owns the capital of the country")]
+    NoState,
+    /// The society model refused the question.
+    #[error(transparent)]
+    Society(#[from] SocietyFault),
+}
+
 /// Bridge to the polity model of we-society (implemented in we-world).
 pub trait PolityOracle {
-    /// State of a country in a timeline year; None = unavailable (a gap is recorded by the caller).
-    fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts>;
+    /// State of a country in a timeline year, or why there is none (the caller records a gap).
+    fn facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable>;
+    /// \[NEW\] The guards of one settlement in a timeline year (s04 B.5, w1 3.24 `settlement_ctx`). 0 = the
+    /// place keeps none: the guard step of a law case cannot detain.
+    fn site_guard(&self, site: SiteId, year: i64) -> Result<u64, PolityUnavailable>;
     /// \[NEW\] (goldens:G6) The country that owns a site in a timeline year. `polity::refresh` reads it on the
     /// first refresh of a site in each timeline year, at every level of detail: in the daily pipeline, on
-    /// missed days and in the yearly step of a long skip. None = this oracle does not know the owners by
-    /// year; the site then keeps the polity it has.
-    fn site_polity(&self, _site: we_core::id::SiteId, _year: i64) -> Option<PolityId> {
-        None
+    /// missed days and in the yearly step of a long skip. Ok(None) = no owner is known in that year (the
+    /// default: an oracle that does not know the owners by year); the site then keeps the polity it has.
+    fn site_polity(&self, _site: SiteId, _year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
+        Ok(None)
+    }
+    /// \[NEW\] (DECISIONS 66) The people of a site in a timeline year, from the same history as the people of
+    /// the countries (`daily::grow_population`). Ok(None) = they are not known by year (the default); the site
+    /// then grows on at the closed rate.
+    fn site_people(&self, _site: SiteId, _year: i64) -> Result<Option<u64>, PolityUnavailable> {
+        Ok(None)
     }
 }
 
@@ -312,6 +341,11 @@ impl WorldOracles {
     /// No planet model, no polity, no weather: every dependent read yields a gap.
     pub fn bare() -> WorldOracles {
         WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default() }
+    }
+
+    /// \[NEW\] The facts of a country in a timeline year, or why there are none.
+    pub fn polity_facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+        self.polity.as_ref().ok_or(PolityUnavailable::NoOracle)?.facts(polity, year)
     }
 
     /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which

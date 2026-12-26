@@ -483,8 +483,7 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     k.holder = Some(a);
     k.slot = Some(PersonSlot::Bag);
     s.items.insert(ItemId(3), k.clone());
-    s.config.draw_s.insert("bag".into(), 10.0);
-    assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(ItemId(3)))).unwrap().done, "a bag draw takes two moments");
+    assert!(!reg().apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(3))).unwrap().done, "a bag draw (8 s) takes two moments");
     {
         let mut w = LinkWorld::new(&mut st, &mut data);
         crate::touch::TouchLink.scene_end(&mut s, &mut w, None).unwrap();
@@ -517,13 +516,11 @@ fn a_two_handed_weapon_takes_both_hands() {
     k.holder = Some(a);
     k.slot = Some(PersonSlot::Belt);
     s.items.insert(ItemId(2), k);
-    s.config.draw_s.insert("back".into(), 2.0);
-    s.config.draw_s.insert("belt".into(), 1.0);
-    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Draw, Target::Item(ItemId(1)))).unwrap().done);
+    assert!(reg().apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(1))).unwrap().done);
     assert_eq!(s.actors[&a].hands, vec![Some(ItemId(1)), Some(ItemId(1))]);
     assert_eq!(s.actors[&a].free_hands(), 0);
     assert!(offered(&s, a, ActionId::Draw).is_empty(), "no hand left for the knife");
-    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Stow, Target::Item(ItemId(1)))).unwrap().done);
+    assert!(reg().apply(&mut s, a, &by_hand(ActionId::Stow, ItemId(1))).unwrap().done);
     assert_eq!(s.actors[&a].free_hands(), 2);
 }
 

@@ -254,7 +254,6 @@ impl<S: EventStore> Engine<S> {
                 true
             }
         };
-        let _ = self.st.set_control(who, ControlKind::External(c));
         self.sessions.insert(
             c,
             Session {
@@ -277,7 +276,11 @@ impl<S: EventStore> Engine<S> {
             controller: c,
             person: who,
         });
-        self.reassign_lod();
+        // The session brings his site into the focus. The days a dormant site missed are settled then, and he
+        // lived them by himself like everybody there: he is the controller's only from here on.
+        self.retier();
+        let _ = self.st.set_control(who, ControlKind::External(c));
+        self.materialise_near_observed();
         self.refresh_places();
         // He may stand at a decision point already, and nothing settles before he looks.
         self.bodies_to_clock();
@@ -790,7 +793,7 @@ impl<S: EventStore> Engine<S> {
             minutes = r.minutes.max(1);
             result = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                 verb: v,
-                feel: if r.done { Feel::Done } else { Feel::Refused },
+                feel: r.feel,
                 degree: None,
                 refusal: r.refusal,
                 issues: issues.to_vec(),

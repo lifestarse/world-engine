@@ -11,7 +11,8 @@
 //!
 //! \[NEW\] Other external controllers of the save that the engine waits for meanwhile are
 //! deferred to the NPC policy, so a stale session never blocks the clock. The final object lists
-//! under `failed` every scene a link error stopped during the session (w2 3.1). At the end the session
+//! under `failed` every scene a link error stopped during the session (w2 3.1), and under `anchor_lag`
+//! what the last commit could not finish after its rows were durable. At the end the session
 //! is detached (unless `--keep`) and the world is closed (snapshot), also after an error; the error
 //! then names every one of these steps that failed too, and the stopped scenes. With `--dry-run`
 //! all of it happens on an in-memory copy.
@@ -221,6 +222,7 @@ pub fn observe_on<S: EventStore>(
         "attached": attached,
         "now": val(&e.now()),
         "head": head,
+        "anchor_lag": e.record().anchor_lag(),
         "fingerprint": val(&e.fingerprint()?),
     }))
 }
@@ -400,6 +402,21 @@ mod tests {
         assert!(err.detail.contains("the close also failed: io: "), "{err}");
         assert!(err.detail.contains("injected append failure"), "{err}");
         assert!(err.detail.contains(&json!([val(&want)]).to_string()), "{err}");
+    }
+
+    #[test]
+    fn the_final_result_names_an_anchor_that_could_not_be_written() {
+        let store = Shared::new(MemStore::new());
+        let (mut e, _, people) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
+        // The anchor of every commit of the first session fails, that of the second none.
+        for (fails, want) in [(u32::MAX, json!("injected anchor write failure")), (0, Value::Null)] {
+            store.0.borrow_mut().fail_next_anchor_writes(fails);
+            let mut input: &[u8] = b"";
+            let mut out: Vec<u8> = Vec::new();
+            let mut io = Io { input: &mut input, out: &mut out, pretty: false };
+            let v = observe_on(&mut e, people[2], 1, false, Span::minutes(5), false, &mut io).unwrap();
+            assert_eq!(v.get("anchor_lag"), Some(&want), "{v}");
+        }
     }
 
     #[test]

@@ -220,6 +220,9 @@ pub struct Percept {
     traits: Vec<(TraitKey, TraitValue)>,   // traits distinguishable at this level
     flags: Vec<PerceptFlag>,
     strength: f64,                         // sight: angular size in thresholds; hearing: SNR dB; internal only
+    dist_m: Option<f64>,                   // [NEW] distance to the source, sight and touch only (None for the other channels); internal only
+    place: Option<PlaceId>,                // [NEW] place of the source, filled by the scene pass of sight and touch; the general pass does
+                                           // not know it (None); internal only
 }
 pub struct Utterance { speaker: AgentId, pos: Pos, db_1m: f64, t0: f64 /*s within moment, default 0*/, t1: f64 /*default 1*/,
                        medium: Medium, lang: Option<LangId>, to: Vec<AgentId> }

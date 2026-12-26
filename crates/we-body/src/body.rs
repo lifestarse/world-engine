@@ -1261,7 +1261,7 @@ impl Body {
         self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
     }
     /// Maximal force of a hand at these capacities, N (s06 3.5). The strength holds the effort and the
-    /// cold hands already, so both factors are 1.
+    /// cold hands already, so both factors are 1 (each counts once, DECISIONS 59).
     fn force_of(&self, caps: &Capacities) -> f64 {
         exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
     }
@@ -1862,6 +1862,11 @@ mod tests {
         // where the water sets the pace, the legs do not matter and the effort still does (s06 3.6)
         let wade = MoveEnv { depth_m: 1.0, ..MoveEnv::default() };
         check("wade", effort, &|v| speed_ms(v, Gait::Walk, &wade, &p));
+        // the force of the hands holds the effort once too (s06 3.5)
+        let force = |b: &Body| b.timing_view(0.0, &flat, 240.0, &ctx, &p).max_force_n;
+        let share = exertion::effort_mods(0.0, &p).strength * exhausted;
+        let (r, s) = (force(&rested), force(&spent));
+        assert!(r > 0.0 && (s / r - share).abs() < 1e-9, "force: {s} of {r}, not {share}");
         // the split keeps the capacity whole, and a dash runs at it
         for (body, view) in [(&rested, &a), (&spent, &b)] {
             let caps = body.caps(&ctx, &p);

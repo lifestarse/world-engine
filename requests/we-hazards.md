@@ -56,3 +56,17 @@
    The engine follows s10, and w2 3.6 and w2 "Config parameters" now record -0.3 without a gap as a provisional exception
    (DECISIONS 29). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
    `we config --pending` as `sim.hazards.grain_demand_elasticity` (we-world `EngineConfig::pending`).
+7. RESOLVED (branch fix/r2-world, not built yet; NEW:wildfire-rate, DECISIONS.md 65): lightning lit eight fires near every town in each
+   dry thunder hour, because s10 3.5 took the flame probability (1 for all dry fuel) as the chance of a fire. The chance is now
+   that of a fire that spreads (`lightning_fire_p`), a fire is told once, when its smoke is first seen, and thunder only when it struck
+   somebody. Tests: `lightning_fires_of_a_temperate_year_are_few`, `a_far_fire_is_told_when_its_smoke_is_seen`, we-sim
+   `a_season_of_storms_is_not_a_rumour_a_day`.
+   OPEN, owner: check `LCC_SPREAD_SHARE = 0.003` and the US figures behind it (quoted from memory, [unverified]).
+   OPEN: in timber a fire may burn for a season (100 h fuels dry for weeks), so fronts may still reach a taiga town too often.
+8. OPEN - we-hazards / we-sim / we-world (known limit of DECISIONS 65, older than that entry; found by reading, not run): who is held by a scene
+   at local midnight is left out for all hazards of the day (`PersonInfo.in_scene` in `local::consequence::apply`; `roll_cataclysm` of we-sim has
+   the same filter). A storm at 14:00 does not reach whoever comes into a scene at 22:00 that is still open at midnight, and the scene settles
+   only events from its own start on (we-links `hazards::harm_step`). Needed: the state keeps since when a scene holds a person
+   (`Person.scene_held` has only the id), the daily pass leaves him out only for events from then on, judges the earlier ones by his trail and
+   writes the harm into the open scene's copy of him, and the cataclysm roll takes the part of the day before the scene. s10 3.10 has to say so
+   too. With a test of a storm before and one after the start of a scene that is open at midnight.

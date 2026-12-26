@@ -9,7 +9,7 @@ use crate::scene::{ActionResult, Intent, Moves, Scene, SceneEvent, SceneEventKin
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::keys::{SideId, ZoneId};
-use we_contracts::scales::{Feel, Posture, SceneKind};
+use we_contracts::scales::{Feel, FightStatus, Posture, SceneKind};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_space::crowd::{self, CrowdEvent};
@@ -215,6 +215,34 @@ pub fn exit_held(s: &mut Scene, leaving: &[ActorId]) -> BTreeSet<ActorId> {
     held.into_iter().collect()
 }
 
+/// Brings back who went out in this moment and turned out not to have got away: the world bodies are
+/// stepped after the links, and he fainted or fell asleep on the way. He is on the arena again, where he
+/// set out, and has not fled his fight. No effect on who did not go out.
+pub fn exit_undo(s: &mut Scene, a: ActorId) {
+    if !s.space.exited.remove(&a) {
+        return;
+    }
+    s.space.exited_to.remove(&a);
+    if let Some((x, y)) = s.space.scene_xy.remove(&a) {
+        s.set_pos(a, Xy::new(x, y));
+        if let Some(st) = s.fight.as_mut().and_then(|f| f.status.get_mut(&a)) {
+            st.remove(&FightStatus::Fled);
+        }
+    }
+}
+
+/// Who is off the arena has fled the fight, however he went: through the door, through an exit of the arena
+/// or over its edge. The fight is told in that very moment, so that the end rules of the moment see it
+/// without him. The fight's own escape rule marks only who got out of his enemies' sight.
+fn flee_the_fight(s: &mut Scene) {
+    let Some(f) = s.fight.as_mut() else { return };
+    for a in s.actors.values().filter(|x| x.pos.is_none()).map(|x| x.id) {
+        if f.sides.contains_key(&a) {
+            f.status.entry(a).or_default().insert(FightStatus::Fled);
+        }
+    }
+}
+
 /// Commits the door plan of the moment (resolve): those let through leave the arena, the held get
 /// DoorJam events; the carry for the next moment is settled.
 pub fn exit_commit(s: &mut Scene, leaving: &[ActorId]) -> Vec<SceneEvent> {
@@ -293,10 +321,11 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
 }
 
 /// Run speed of an actor who can run, m/s. None = he does not run a step: the speed is unknown (no
-/// body) or 0 (a leg that carries nobody, DECISIONS.md 54). Wherever he stands, at the edge of the
-/// arena or in the doorway too, his flight takes him nowhere.
+/// body) or 0 (a leg that carries nobody, DECISIONS.md 54), or he is dead, or the fight of this moment
+/// left him senseless before he got away. Wherever he stands, at the edge of the arena or in the doorway
+/// too, his flight takes him nowhere.
 fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
-    s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0)
+    s.actor(a).filter(|x| x.alive)?.run_ms.filter(|v| v.is_finite() && *v > 0.0 && !crate::fight::senseless(s, a))
 }
 
 /// The gap of who has to run now while nobody knows how fast: he stays, and the missing figure is
@@ -340,11 +369,14 @@ pub fn disengage_exposed(s: &Scene, who: ActorId) -> Vec<ActorId> {
 
 /// Chase step (w2 3.7.3): for each chaser (by id) and its quarry:
 /// * quarry gone from the arena -> GotAway;
+/// * \[NEW\] the chaser cannot act (dead, senseless, asleep or bound) -> he stays where he is and his
+///   chase is over, with no event: the quarry neither was caught nor got away by running;
 /// * quarry stays and the chaser's move budget reaches it (distance - catch) -> the chaser closes
 ///   in and Caught;
 /// * quarry not staying -> enemies behind its back get BackExposed events (once per pair), then
 ///   one we-space chase step over the moment (sub-steps, no tunnelling; speeds per water zone; a
-///   quarry that runs by a flight verb flees along its flight route, else holds its ground);
+///   quarry that runs by a flight verb flees along its flight route, else, or when it is dead or
+///   senseless by now, it stays where it is);
 /// * caught -> Caught; else escaped (the chaser neither sees nor hears it) -> GotAway.
 pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let mut out = Vec::new();
@@ -358,6 +390,11 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             s.space.chases.remove(&p);
             continue;
         };
+        // the fight is resolved before: whom it knocked out in this moment only the sheet and the fight tell
+        if !s.actor(p).is_some_and(|x| x.able() && !x.bound) || crate::fight::senseless(s, p) {
+            s.space.chases.remove(&p);
+            continue;
+        }
         let hp = s.actor(p).map_or(geom::DEFAULT_HEIGHT_M, |x| x.height_m());
         let catch = we_space::pursuit::catch_m(hp);
         if quarry_stays(s, q, moves) {
@@ -379,7 +416,8 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
                 s.space.exposed.insert(q);
             }
         }
-        let runs = !quarry_stays(s, q, moves) && !crate::society::holds_ground(s, q) && moves.get(&q).is_some_and(|m| matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")));
+        let up = s.actor(q).is_some_and(|x| x.alive) && !crate::fight::senseless(s, q);
+        let runs = up && !quarry_stays(s, q, moves) && !crate::society::holds_ground(s, q) && moves.get(&q).is_some_and(|m| matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")));
         tell_unknown_run(s, p);
         if runs {
             tell_unknown_run(s, q);
@@ -638,10 +676,16 @@ impl Link for SpaceLink {
         if !(s.step_s > 0.0) {
             return Err("space.resolve needs step_s > 0".to_string());
         }
+        // who goes after the fight is over has not fled it (`fight::leave` asks for it)
+        let live = s.fight_live();
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
-        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed in
-        // this moment does neither
-        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some())).map(|(a, _)| *a).collect();
+        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed or
+        // knocked senseless in this moment does neither
+        let mut leavers: Vec<ActorId> = moves
+            .iter()
+            .filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some()) && !crate::fight::senseless(s, **a))
+            .map(|(a, _)| *a)
+            .collect();
         let mut late: Vec<ActorId> = Vec::new();
         for (a, m) in moves {
             if m.fight.as_deref() != Some("flee") || !s.actor(*a).is_some_and(|x| x.alive) || leavers.contains(a) || crate::society::holds_ground(s, *a) {
@@ -665,6 +709,9 @@ impl Link for SpaceLink {
         out.extend(exit_commit(s, &leavers));
         out.extend(contagion(s, moves));
         out.extend(zones(s));
+        if live {
+            flee_the_fight(s);
+        }
         Ok(out)
     }
     /// Scene metres of everybody still on the arena (the world folds them back).
@@ -704,6 +751,14 @@ mod tests {
         ev.iter().any(|e| e.kind == SceneEventKind::GotAway && e.actor == Some(a))
     }
 
+    /// Knocked out by the fight of this moment: the sheet has it, the world body does not know yet.
+    fn knock_out(s: &mut Scene, a: ActorId) {
+        let key = we_contracts::keys::ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
+        let x = s.actors.get_mut(&a).unwrap();
+        x.sheet.conditions.insert(key, we_contracts::fight::SheetCondition { level: 1, until_s: None });
+        assert!(x.able(), "the set-up");
+    }
+
     #[test]
     fn who_cannot_run_does_not_get_away_from_the_edge_he_stands_on() {
         let wall = Xy::new(20.0, 10.0);
@@ -728,6 +783,87 @@ mod tests {
             assert_eq!(s.pos(me), (!gone).then_some(beside), "run {run_ms:?}");
             assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
         }
+    }
+
+    /// Links are resolved in order, the fight before the space: whom the fight of this moment left fainted
+    /// goes nowhere, neither by the door he had chosen nor by flight through it.
+    #[test]
+    fn who_faints_before_he_gets_away_stays() {
+        let beside = Xy::new(19.8, 10.0);
+        let leave = MoveRec { verb: Some("leave".into()), ..Default::default() };
+        let run = MoveRec { verb: Some("flee".into()), ..Default::default() };
+        let flee = MoveRec { fight: Some("flee".into()), ..Default::default() };
+        for mv in [leave, run, flee] {
+            for fainted in [false, true] {
+                let (mut s, _, me) = at_the_wall(beside, Some(3.0));
+                if fainted {
+                    knock_out(&mut s, me);
+                }
+                let ev = SpaceLink.resolve(&mut s, &Moves::from([(me, mv.clone())])).unwrap();
+                assert_eq!(s.pos(me), fainted.then_some(beside), "{mv:?}, fainted {fainted}: {ev:?}");
+                assert!(!fainted || (!s.space.exited.contains(&me) && !got_away(&ev, me)), "{mv:?}: {ev:?}");
+            }
+        }
+    }
+
+    /// Who was let through the door and did not get away after all is back where he set out; nobody else is
+    /// moved.
+    #[test]
+    fn who_did_not_get_out_after_all_is_back_on_the_arena() {
+        let beside = Xy::new(19.8, 10.0);
+        let (mut s, foe, me) = at_the_wall(beside, Some(3.0));
+        exit_commit(&mut s, &[me]);
+        assert!(s.space.exited.contains(&me) && s.pos(me).is_none(), "the set-up");
+        let there = s.pos(foe);
+        for a in [me, foe] {
+            exit_undo(&mut s, a);
+        }
+        assert_eq!((s.pos(me), s.pos(foe)), (Some(beside), there));
+        assert!(s.space.exited.is_empty() && s.space.scene_xy.is_empty());
+    }
+
+    /// The last of a side goes off the arena in his enemy's sight: by the fight move `flee` or by his own
+    /// choice through the door, or over the edge. The fight is over in flight in that very moment. Who goes
+    /// when it was over before has not fled it.
+    #[test]
+    fn who_goes_off_the_arena_has_fled_a_live_fight_in_that_moment() {
+        use we_contracts::fight::FightOutcome;
+        use we_contracts::scales::FightEndReason;
+        let by_fight = MoveRec { fight: Some("flee".into()), ..Default::default() };
+        let by_door = MoveRec { verb: Some("leave".into()), ..Default::default() };
+        let over_the_edge = MoveRec { verb: Some("flee".into()), ..Default::default() };
+        for mv in [by_fight, by_door, over_the_edge] {
+            for over in [false, true] {
+                let (mut s, foe, me) = at_the_wall(Xy::new(19.8, 10.0), Some(3.0));
+                assert!(crate::fight::open_fight(&mut s), "the set-up");
+                if over {
+                    s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(FightStatus::Surrendered);
+                }
+                assert_eq!(s.fight_live(), !over, "the set-up");
+                SpaceLink.resolve(&mut s, &Moves::from([(me, mv.clone())])).unwrap();
+                assert_eq!(s.pos(me), None, "{mv:?}");
+                let f = s.fight.as_ref().unwrap();
+                assert_eq!((f.has_status(me, FightStatus::Fled), f.has_status(foe, FightStatus::Fled)), (!over, false), "{mv:?}, over {over}");
+                assert!(!s.fight_live(), "{mv:?}, over {over}");
+                if !over {
+                    let Some(FightOutcome::End(end)) = crate::fight::outcome_of(&s, Some(0)) else { panic!("{mv:?}: no end") };
+                    assert_eq!((end.reason, end.losses.fled), (FightEndReason::Fled, vec![me]), "{mv:?}");
+                }
+            }
+        }
+    }
+
+    /// Who did not get out after all is still in his fight.
+    #[test]
+    fn who_did_not_get_out_after_all_has_not_fled_the_fight() {
+        let (mut s, _, me) = at_the_wall(Xy::new(19.8, 10.0), Some(3.0));
+        assert!(crate::fight::open_fight(&mut s), "the set-up");
+        let leave = MoveRec { verb: Some("leave".into()), ..Default::default() };
+        SpaceLink.resolve(&mut s, &Moves::from([(me, leave)])).unwrap();
+        assert!(!s.fight_live(), "the set-up");
+        exit_undo(&mut s, me);
+        assert!(!s.fight.as_ref().unwrap().has_status(me, FightStatus::Fled));
+        assert!(s.fight_live());
     }
 
     /// In a chase the pursuer runs, and the quarry only when he flees: whose speed is unknown then is
@@ -772,5 +908,48 @@ mod tests {
         assert!(!got_away(&ev, me), "{ev:?}");
         assert!(ev.iter().any(|e| e.kind == SceneEventKind::Caught && e.actor == Some(foe) && e.target == Target::Actor(me)), "{ev:?}");
         assert_eq!(s.pos(me), Some(wall));
+    }
+
+    /// A chaser knocked out by the fight of the same moment does not run on: he catches nobody and his
+    /// chase is over, whether the quarry stands or flees.
+    #[test]
+    fn a_chaser_knocked_out_in_this_moment_neither_runs_nor_catches() {
+        for flees in [false, true] {
+            for fainted in [false, true] {
+                let (mut s, foe, me) = at_the_wall(Xy::new(13.0, 10.0), Some(3.0));
+                s.actors.get_mut(&foe).unwrap().run_ms = Some(4.0);
+                s.space.chases.insert(foe, me);
+                let from = s.pos(foe);
+                if fainted {
+                    knock_out(&mut s, foe);
+                }
+                let moves = Moves::from([(me, MoveRec { verb: flees.then(|| "flee".into()), ..Default::default() })]);
+                let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
+                assert_eq!(s.pos(foe) == from, fainted, "flees {flees}, fainted {fainted}: {ev:?}");
+                if fainted {
+                    assert!(s.space.chases.is_empty() && !s.space.chase_moved.contains(&foe), "flees {flees}");
+                    assert!(!ev.iter().any(|e| e.kind == SceneEventKind::Caught), "flees {flees}: {ev:?}");
+                }
+            }
+        }
+    }
+
+    /// A chased man who chose to flee and was killed or knocked out before he ran stays where he fell,
+    /// even beside the door.
+    #[test]
+    fn a_quarry_struck_down_in_this_moment_does_not_get_away() {
+        let beside = Xy::new(19.8, 10.0);
+        let struck: [(&str, fn(&mut Scene, ActorId)); 3] = [("up", |_, _| {}), ("fainted", knock_out), ("dead", |s, a| s.actors.get_mut(&a).unwrap().alive = false)];
+        for (name, strike) in struck {
+            let (mut s, foe, me) = at_the_wall(beside, Some(3.0));
+            s.space.chases.insert(foe, me);
+            strike(&mut s, me);
+            let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+            let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
+            let gone = name == "up";
+            assert_eq!(got_away(&ev, me), gone, "{name}: {ev:?}");
+            assert_eq!(s.pos(me), (!gone).then_some(beside), "{name}");
+            assert_eq!(s.space.chase_moved.contains(&me), gone, "{name}");
+        }
     }
 }

@@ -198,6 +198,38 @@ pub fn weighted<T: Copy>(rows: &[(T, f64)], u: f64) -> Option<T> {
     rows.last().map(|r| r.0)
 }
 
+/// The money scale of a country (F.5): incomes there are multiples of `base`, in whole steps.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CountryMoney {
+    /// 1, 10 or 100.
+    pub unit: f64,
+    /// Monthly income at job wage 1, before the settlement and the person.
+    pub base: f64,
+}
+
+impl CountryMoney {
+    /// The draw of a country of the world with this seed (`engine::polity_seed`).
+    pub fn of(seed: u64, country: u32) -> CountryMoney {
+        let k = |x: &'static str| stream(seed, DOM_HOME).unit(("country", country, x));
+        let unit = [1.0, 10.0, 100.0][((3.0 * k("unit")) as usize).min(2)];
+        CountryMoney { unit, base: (900.0 + 3300.0 * k("wealth")) * unit }
+    }
+
+    /// The step incomes are rounded down to.
+    pub fn step(self) -> f64 {
+        10.0 * self.unit
+    }
+
+    /// \[NEW\] What somebody who earns `income` here earns for the same work in the country with `other`.
+    pub fn income_in(self, income: i64, other: CountryMoney) -> i64 {
+        if self == other {
+            return income;
+        }
+        let step = other.step();
+        step.max((income as f64 * (other.base / self.base) / step).floor() * step) as i64
+    }
+}
+
 impl Household {
     /// Draw with the built-in packs.
     pub fn draw(i: &HomeInput<'_>) -> Result<Household, PackError> {
@@ -261,10 +293,8 @@ impl Household {
         }
         let (housing, rented) = weighted(&housing, u(&life, "housing")).unwrap_or(("rented_room", true));
         // Money (per country).
-        let k = |x: &'static str| stream(i.seed, DOM_HOME).unit(("country", i.country, x));
-        let unit = [1.0, 10.0, 100.0][((3.0 * k("unit")) as usize).min(2)];
-        let base = (900.0 + 3300.0 * k("wealth")) * unit;
-        let step = 10.0 * unit;
+        let money = CountryMoney::of(i.seed, i.country);
+        let (base, step) = (money.base, money.step());
         let income = (step).max((base * job.wage * (0.75 + 0.07 * i.rank as f64) * (0.85 + 0.3 * u(&life, "income")) / step).floor() * step);
         let rent = if rented { step.max((income * (0.2 + 0.18 * u(&life, "rent")) * if i.in_town { 1.0 } else { 0.7 } / step).floor() * step) } else { 0.0 };
         let us = u(&life, "savings");
@@ -542,6 +572,27 @@ mod tests {
         assert_eq!(weighted(&rows, 0.39).map(|j| j.occupation.as_str()), Some("any"));
         assert_eq!(weighted(&rows, 0.41).map(|j| j.occupation.as_str()), Some("farmer"));
         assert!(weighted::<&JobSpec>(&[], 0.5).is_none());
+    }
+
+    /// The same household in another country earns what `income_in` says, up to the rounding of both to
+    /// whole steps; in its own country exactly what it earns.
+    #[test]
+    fn an_income_moves_between_countries_with_their_money() {
+        let mut units = std::collections::BTreeSet::new();
+        for country in 0..30u32 {
+            let home = |country: u32| {
+                let i = HomeInput { seed: 5, tier: TechTier::Medieval, in_town: false, capital: false, rank: 1, reasons: &[], near: 0, country, t_mean_c: 10.0 };
+                Household::draw(&i).unwrap().income
+            };
+            let (here, there) = (CountryMoney::of(5, 0), CountryMoney::of(5, country));
+            let (got, want) = (here.income_in(home(0), there) as f64, home(country) as f64);
+            let slack = there.step() + here.step() * there.base / here.base;
+            assert!((got - want).abs() <= slack, "country {country}: {got} for {want}");
+            assert_eq!(got % there.step(), 0.0);
+            assert_eq!(there.income_in(home(country), there), home(country));
+            units.insert(there.unit as i64);
+        }
+        assert_eq!(units.len(), 3, "every scale is met: {units:?}");
     }
 
     #[test]

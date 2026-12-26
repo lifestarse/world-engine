@@ -83,12 +83,12 @@ Upstream API needs found while implementing we-society. Each has a local workaro
   the polity world of a genesis world (same genesis world, history and population anchor as `try_genesis_map`; a genesis
   biosphere is allowed). Map country ids are history labels; a map place's state is `PolityWorld::state_of(cell)`.
   Request to we-world: back `MapPolity::facts` with it (army, wars, allies from `state_card`, guard from `StateCard.guard`,
-  law from `laws.code`, food_months from `food`).
+  law from `laws.code`, food_months from `food`). The guard is now read per settlement, `PolityQuery::settlement_guard` (DECISIONS.md 67).
 - NEW (for we-sim law): `StateCard.guard` (sum of the state's settlement card guards, s04 B.5) and
   `law::{PunishmentKind, punishment_kind, punishment_of, sentence}`: an explicit table for the D.3 punishment keys
   (fine-type keys are fines; `fine_and_beating` and `blood_feud_or_great_wergild` are no longer long custody; an
   unknown key is a gap `society.law.punish_key`). Request to we-sim: use these instead of `GUARD_SHARE_OF_ARMY`
-  and the local `sentence_of_key` (which maps blood feud to death). `PolityWorld::state_card_at(id, year)` is not
+  (done, per settlement: DECISIONS.md 67) and the local `sentence_of_key` (which maps blood feud to death). `PolityWorld::state_card_at(id, year)` is not
   implemented (it needs recorded yearly state snapshots).
 - FIXED: genesis uses the configured tech mode in Schedule and Chronicle mode, and checks `tech_tier(species, year) ==
   spec.tech` (fire cap included) in every mode (s04b C.5 rule 6). Fixed mode keeps the [NEW] override "spec.tech
@@ -137,15 +137,18 @@ Decision and deviations: DECISIONS.md 52.
 - RESOLVED: items 9 and 12 - port methods `polity`, `genesis_polity` (-> `Box<dyn PolityQuery>`: now, year,
   advance, state_of, states, state_card -> `PolityCard`, events_for (an unknown place is an error), ledger) and `coexistence`. `PEvent`,
   `PKind`, `Scope`, `PCause`, `LedgerRow`, `LawCode`, `LandLaw`, `PlaceRef` (= `PolityPlace`) and the coexistence records
-  moved to `we_contracts::polity` (same serde form). `PolityCard.land` is the land law of the state. Not on the port:
-  monthly/daily rows, figures, LOD views (still `PolityWorld` inherent).
+  moved to `we_contracts::polity` (same serde form). `PolityCard.land` is the land law of the state. Not on the port
+  (still `PolityWorld` inherent, to be added when a consumer needs them): monthly/daily rows, figures, LOD views, roads, the
+  summary, `province_of`, the settlement cards (prices, crafts, market, walls, crime, authority), and of the state card its
+  government, factions, treaties, cells and area. Settlement and province numbers are those of the genesis map, state numbers
+  the simulator's own (test `engine::tests::the_place_numbers_of_the_polity_port_are_those_of_the_genesis_map`).
   Tests: `engine::tests::{the_port_polity_facade_and_coexistence_follow_the_engine,
   the_port_polity_refuses_a_genesis_biosphere_and_a_bad_gift}`,
   `world::tests::{events_of_an_unknown_place_are_an_error, a_state_of_the_running_year_is_known_once_it_is_founded}`, we-contracts
   `polity::tests::{laws_keep_their_snake_case_form, a_polity_card_round_trips_through_json}`, we-world
   `tests/genesis_full.rs` `polity_facts_come_from_the_polity_simulator`.
-- OPEN: `polity`, `coexistence`, `events_for` and `ledger` of the port have no caller outside tests yet; the running world
-  reads only `genesis_polity` and its state cards.
+- OPEN: `political_map`, `scene_point`, `point_at`, `trip`, `polity`, `coexistence`, `PolityQuery::states`, `events_for` and
+  `ledger` of the port have no caller outside tests yet; the running world reads only `genesis_polity` and its state cards.
 - RESOLVED: truth:T3 - `KnownPerson.occupation: Option<PropKey>`; genesis_home draws it for parents, siblings,
   partner, cousin, friend, neighbour and landlord from the F.5 job rows open where they live (`household::person_job`,
   keyed `("job", pid)`), and for the colleague and boss, who work with the head, from the rows open at the home whose

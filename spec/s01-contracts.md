@@ -903,7 +903,7 @@ pub struct ItemGeometry { pub length_m: Option<f64>, pub width_m: Option<f64>, p
                           pub mat: Option<MaterialKey> /*never guessed from the item's name*/ }
 ~~~
 
-**Space owner values** (`space.OWNER`, all currently **unset**): layout areas (m2) for room, kitchen, hall, stairs,
+**Space owner values** (`space.OWNER`, all **unset** in Python; the Rust defaults are in s09 2.10, DECISIONS.md 22): layout areas (m2) for room, kitchen, hall, stairs,
 yard, dorm_room, dorm_hall; rooms per flat/house (unset => 1); floors for town/big_city; hide_spots and cover per
 place kind; public opening hours per kind (when not derivable from worker shifts); residents per flat (unset => 1),
 flats per floor; transport kmh / capacity / interval_min / first_min / last_min / fare_permille (of income) per mode
@@ -1324,7 +1324,8 @@ pub struct WorldConfig {
     pub perception: PerceptionConfig,      // values owned by the perception spec (sim/perception/tables.py, observer.py)
     pub fight: FightConfig,
     pub space: SpaceConfig,                // layout, places, transport, residents: Option / map fields with the
-                                           // s09 2.10 [NEW] defaults (DECISIONS.md 22); set to None/{} => pending, gap
+                                           // s09 2.10 [NEW] defaults; set to None/{} => pending, the mechanic takes
+                                           // the s09 fallback (DECISIONS.md 22)
     pub env: EnvConfig,                    // mud_rain_mm: Option<f64>
     pub fire: FireConfig,                  // crackle_db_1m: Option<f64>
     pub hazards: HazardsConfig,            // grain_demand_elasticity: Option<f64> (negative)
@@ -1340,7 +1341,7 @@ impl WorldConfig {
 ~~~
 Rules: (1) a field with a Python *proposed* value gets that value as its `Default` and provenance Proposed;
 (2) a Python `register` key with no value becomes `Option<T>` = None by default, and the mechanic that needs it returns
-a `Gap` instead of guessing; (3) dotted Python key `a.b.c` maps to field path `a.b_c` (kept in a static
+a `Gap` instead of guessing (the `space` keys take the fallbacks of s09 instead [NEW], DECISIONS.md 22); (3) dotted Python key `a.b.c` maps to field path `a.b_c` (kept in a static
 `KEY_MAP: &[(&str, &str)]` so old JSON settings can be imported); (4) no runtime mutation — tests build a config value.
 
 **BodyConfig defaults** (from the 94 `body.*` proposed values found by the static scan; all units SI unless stated):
@@ -1435,8 +1436,9 @@ draw/stow weapon); self_wound_lethality (0.0, 0.05, 0.15, 0.35, 0.6, 0.9) by sev
 attention_class ranks threat 6, focus 5, moving 4, addressed 3, named 3, familiar 2, new 1; meets_by_relation 10;
 recog_close_div 200.0. The remaining 25 `perception.*` keys take their values from `sim/perception/tables.py` /
 `observer.py` (see the perception spec).
-**Unset (Option, gap when None)**: all layout.*, places.*, public.hours, residents.*, transport.*, env.mud_rain_mm,
-fire.crackle_db_1m, hazards.grain_demand_elasticity, law.death, law.fine_share, body.substances, body.threat_kinds.
+**Unset (Option, gap when None)**: env.mud_rain_mm, fire.crackle_db_1m, hazards.grain_demand_elasticity, law.death,
+law.fine_share, body.substances, body.threat_kinds. The `space` keys (layout, places, transport, residents) are not unset:
+they have the s09 2.10 defaults (DECISIONS.md 22).
 
 ### 3.20 Determinism primitives used by every contract consumer (sim/core/hashing.py, physics/checks/dice.py)
 
@@ -1554,6 +1556,8 @@ pub trait Society {                               // MapLore: s04b F.2 step 7
     fn coexistence(&self, w: &SocietyWorld, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault>;   // s04 8.9
 }
 pub trait PolityQuery: Send {                     // [NEW] (DECISIONS.md 52) s04 B.5 facade: time only runs forward, no query reads the future
+    // numbers: a settlement is its index in PoliticalMap.settlements of the genesis map of the same world, a province its
+    // ProvinceId there; a state number is the simulator's own, not a CountryId of the map
     fn now(&self) -> f64; fn year(&self) -> i64;
     fn advance(&mut self, years: f64) -> Result<(), SocietyFault>;              // years >= 0
     fn state_of(&self, cell: CellId) -> Option<u32>;                            // the simulator's own state number, not a map country id

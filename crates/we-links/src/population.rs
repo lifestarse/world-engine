@@ -193,14 +193,15 @@ pub fn sleep_debt_h(awake_min: f64, day_min: f64) -> f64 {
 /// `BodyScene::asleep_min`, the minutes slept when the scene started, negative for one who fell
 /// asleep after it. The scene clock is added when a sound is heard, so the figure is the same whenever
 /// it is read: for the cast at the open, for a newcomer, and for one who dozes off in the scene. An
-/// awake person has no entry. The host has stepped the bodies to the scene's time (see `actor_of`).
+/// awake person has no entry. The host has stepped the bodies to the scene's time (see `actor_of`). The
+/// start of the scene is read on the clock of each body (`Person::body_min`), as its sleep is.
 pub fn load_sleep(s: &mut Scene, st: &WorldState) {
-    let start_min = s.start.total_ms() as f64 / 60_000.0;
     let ids: Vec<ActorId> = s.actors.keys().copied().collect();
     for a in ids {
-        let Some(b) = a.person().and_then(|pid| st.people.get(pid)).and_then(|p| p.body.as_ref()) else { continue };
+        let Some(p) = a.person().and_then(|pid| st.people.get(pid)) else { continue };
+        let (Some(b), Some(start)) = (p.body.as_ref(), p.body_min(s.start)) else { continue };
         if b.asleep() {
-            s.body.asleep_min.insert(a, start_min - b.needs.sleep.since);
+            s.body.asleep_min.insert(a, start - b.needs.sleep.since);
         } else {
             s.body.asleep_min.remove(&a);
         }
@@ -374,7 +375,9 @@ mod tests {
         let (mut s, id) = cast(&st, &or, who);
         assert!(!s.body.asleep_min.contains_key(&id), "awake: no phase");
         // he dozes off 20 min into the scene; 30 min later he has slept 30 min, not 50
-        let b = st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("a body");
+        let p = st.people.get_mut(who).expect("the sleeper");
+        p.cursor = p.cursor.saturating_add(Span::minutes(50));
+        let b = p.body.as_mut().expect("a body");
         let from = b.now_min() + 20.0;
         b.t_s += 50.0 * 60.0;
         b.needs.sleep = b.needs.sleep.apply_sleep(from, 480.0, None);
@@ -386,6 +389,29 @@ mod tests {
         b.needs.sleep = b.needs.sleep.wake_at(b.now_min());
         load_sleep(&mut s, &st);
         assert!(!s.body.asleep_min.contains_key(&id));
+    }
+
+    /// A fold leaves the clock of the body behind the world's (`we_sim::daily::fold_timed`): who fell asleep an
+    /// hour before the scene has slept an hour, not the days of the fold.
+    #[test]
+    fn the_sleep_phase_does_not_count_the_days_of_a_fold() {
+        let (mut st, mut or, who) = world_of(|_, _| {});
+        or.cfg.max_catchup_days = 5;
+        st.people.get_mut(who).expect("the sleeper").core.dies = Instant::MAX;
+        let until = st.now.saturating_add(Span::std_days(20));
+        we_sim::daily::fold_timed(&mut st, &or, until);
+        let p = st.people.get_mut(who).expect("the sleeper");
+        let since_step = st.now.since(p.cursor).as_seconds_f64() / 60.0;
+        let b = p.body.as_mut().expect("a body");
+        let lag = st.now.total_ms() as f64 / 60_000.0 - b.now_min();
+        assert!(lag > 10.0 * 1440.0, "the fold leaves the body {lag} min behind");
+        b.needs.sleep = SleepAnchor::awake(b.now_min() - NORM_WAKE, s_norm()).apply_sleep(b.now_min() - 60.0, 480.0, None);
+        assert!(b.asleep());
+        let (mut s, id) = cast(&st, &or, who);
+        s.start = st.now;
+        load_sleep(&mut s, &st);
+        let slept = s.body.asleep_min[&id];
+        assert!((slept - 60.0 - since_step).abs() < 1e-3, "{slept} min asleep");
     }
 
     /// spec-mind-perc:F4: an actor built from a world person has the state of its stored fear at its

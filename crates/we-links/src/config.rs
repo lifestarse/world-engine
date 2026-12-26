@@ -50,8 +50,6 @@ pub struct LinkConfig {
     pub hazard_lead_min: i64,
     /// \[NEW\] Drop duration, s (w2 7.13: MTM release + move, replaces the grab time). // [unverified]
     pub drop_s: f64,
-    /// Draw durations, s, by slot (w2 3.12 timing.action_seconds) // [unverified]
-    pub draw_s: BTreeMap<String, f64>,
     /// Sound loss through the walls of the scene room, dB (w2 3.8: from the building type of the
     /// place; None = the fallback `perception::WALL_LOSS_DB` with a gap).
     pub wall_loss_db: Option<f64>,
@@ -75,14 +73,6 @@ pub struct LinkConfig {
 
 impl Default for LinkConfig {
     fn default() -> Self {
-        let draw_s: BTreeMap<String, f64> = [
-            ("sheath".to_string(), 1.0), // [unverified]
-            ("belt".to_string(), 1.5),   // [unverified]
-            ("back".to_string(), 4.0),   // [unverified] shield from the back takes longer
-            ("bag".to_string(), 5.0),    // [unverified]
-        ]
-        .into_iter()
-        .collect();
         LinkConfig {
             crackle_db_1m: None,
             substances: BTreeMap::new(),
@@ -95,7 +85,6 @@ impl Default for LinkConfig {
             item_ignition_kw_m2: 12.5,
             hazard_lead_min: 60,
             drop_s: 0.8,
-            draw_s,
             wall_loss_db: None,
             door_loss_db: crate::perception::DOOR_LOSS_DB,
             perception: we_perception::PerceptionConfig::default(),

@@ -36,7 +36,7 @@ pub fn u01(dice: &DiceSource, parts: impl KeyPart) -> f64 {
     dice.unit(&RollKey::new(("hz", parts)))
 }
 
-/// Smoke horizon: how far a 1 km plume top is visible on a sphere, km (Earth ~ 112.9 km).
+/// Smoke horizon: how far a plume top is visible on a sphere, km (Earth, 1 km ~ 112.9 km).
 pub fn horizon_km(radius_km: f64, plume_top_m: f64) -> f64 {
     sqrt(2.0 * radius_km * 1000.0 * plume_top_m) / 1000.0
 }
@@ -159,6 +159,8 @@ pub fn step_day(
     let max_fires = params.max_fires;
 
     let (mut gust_max, mut gust_h, mut ros_max, mut thunder_h) = (0.0f64, 0usize, 0.0f64, 0u32);
+    // The first and the last hour with thunder.
+    let mut thunder_span: Option<(usize, usize)> = None;
     let (mut snow_day, mut rain_on_snow) = (0.0, 0.0);
     let mut raw_inputs = Vec::with_capacity(n_h);
     let mut rains = Vec::with_capacity(n_h);
@@ -200,9 +202,10 @@ pub fn step_day(
         // 6. thunder
         if row.thunder {
             thunder_h += 1;
+            thunder_span = Some((thunder_span.map_or(h, |(first, _)| first), h));
             let flash = flashes_per_km2(f64::from(thunder_h), params.flash_exponent) - flashes_per_km2(f64::from(thunder_h - 1), params.flash_exponent);
             if let (Some(fuel), false) = (site.fuel, covered) {
-                let rho = flash * lightning_ignition_p(Some(fuel), state.fuel_m(fuel), temp);
+                let rho = flash * lightning_fire_p(fuel, state.fuel_m(fuel), temp);
                 if rho > 0.0 {
                     let mut r2 = settle_km * settle_km;
                     for k in 0..max_fires {
@@ -213,10 +216,10 @@ pub fn step_day(
                             break;
                         }
                         state.fire_n += 1;
+                        // Nobody in town knows of it before its smoke is seen (7).
                         let id = format!("wf{}", state.fire_n);
                         let bearing = round_to(360.0 * u01(dice, (day, "ignb", h as u32, k as u32)), 1);
-                        state.fires.push(Wildfire { id: id.clone(), day0: day, dist_km: round_to(r, 3), bearing_deg: bearing, fuel, head_m: 0.0, area_ha: 0.0, ros_m_s: 0.0, front_m: 0.0, at: false, out: false });
-                        out.push(&id, h as i64 * 60, 1, false, HazardKind::Wildfire { fire: id.clone(), dist_km: round_to(r, 2), bearing, cause: IgnitionCause::Lightning });
+                        state.fires.push(Wildfire { id, day0: day, dist_km: round_to(r, 3), bearing_deg: bearing, fuel, head_m: 0.0, area_ha: 0.0, ros_m_s: 0.0, front_m: 0.0, seen: false, at: false, out: false });
                     }
                     state.fires.sort_by(|a, b| a.dist_km.total_cmp(&b.dist_km).then(a.id.cmp(&b.id)));
                     state.fires.truncate(max_fires);
@@ -251,6 +254,11 @@ pub fn step_day(
             f.front_m = f.head_m / lb;
             if !f.at {
                 f.dist_km = (f.dist_km - toward * 3.6).max(0.0);
+                let top = smoke_rise_m(fire_burn_kg_s(head, f.front_m, f.fuel), m, wind).min(params.plume_top_m);
+                if !f.seen && f.dist_km <= horizon_km(site.radius_km, top) {
+                    f.seen = true;
+                    out.push(&f.id, h as i64 * 60, 1, false, HazardKind::Wildfire { fire: f.id.clone(), dist_km: round_to(f.dist_km, 2), bearing: f.bearing_deg, cause: IgnitionCause::Lightning });
+                }
                 if f.dist_km <= settle_km {
                     f.at = true;
                     let tm = state.fuel.get(&Fuel::Timber).copied().unwrap_or(M_INIT);
@@ -271,8 +279,8 @@ pub fn step_day(
     let hn3: f64 = state.hn.iter().sum();
 
     // 3. thunder
-    if thunder_h > 0 {
-        out.push("all", 0, day_min, true, HazardKind::Thunder { hours: thunder_h, ng: round_to(flashes_per_km2(f64::from(thunder_h), params.flash_exponent), 4) });
+    if let Some((first, last)) = thunder_span {
+        out.push("all", first as i64 * 60, (last - first + 1) as i64 * 60, true, HazardKind::Thunder { hours: thunder_h, ng: round_to(flashes_per_km2(f64::from(thunder_h), params.flash_exponent), 4) });
     }
     // 4. storm
     let lvl = wind_damage(gust_max);

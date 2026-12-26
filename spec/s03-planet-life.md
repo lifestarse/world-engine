@@ -1675,11 +1675,11 @@ pub struct Uniform;  pub struct Scaled<P: Placement> { pub base: P, pub suitable
 
 pub struct LifeService { /* config, placement, LRU cache (4096) */ }
 impl LifeService {
-    pub fn new(config: LifeConfig, placement: Option<Box<dyn Placement>>) -> Self;
+    pub fn new(config: LifeConfig, placement: Option<Box<dyn Placement>>) -> CosmosResult<LifeService>;
     pub fn may_have_humans(&self, r: &PlanetRef, year: f64) -> bool;
     pub fn biosphere(&self, c: &PlanetConditions, year: f64) -> Option<Biosphere>;
     pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> CosmosResult<Biosphere>; // template only, shares (1.0)
-    pub fn species(&self, c: &PlanetConditions, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
+    pub fn species(&self, c: &PlanetConditions, year: f64, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
     pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<BodyFacts>;
     pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> CosmosResult<BodyDraft>;   // [NEW] the stream key replaces (seed, key)
     // [NEW] (DECISIONS.md 41) sex and age from the spec when given, else drawn; a sex the species has no body for is an error

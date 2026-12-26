@@ -512,6 +512,30 @@ fn social_qualification() {
 }
 
 #[test]
+fn an_owner_who_gets_his_thing_back_is_not_robbed() {
+    // DECISIONS.md 68 (s11 3.5 tags every 'transfer_possession' of a thing that is not the actor's): given to
+    // its owner it is no theft; given to anybody else, or to nobody known, it is one.
+    let c = cat();
+    let (owner, other) = (person(2), person(3));
+    let mut loan = held(entity(EntityKind::Thing, &["grabbable"]));
+    loan.owner = Some(owner);
+    let mut f = kitchen().with_entity(item(10), loan);
+    for who in [owner, other] {
+        f = f.with_entity(EntityId::Actor(who), entity(EntityKind::Person, &["alive"]));
+    }
+    let stolen = vec![Offence { kind: OffenceKind::Stole, victim: owner }];
+    for (to, want) in [(Some(owner), vec![]), (Some(other), stolen.clone()), (None, stolen)] {
+        let mut roles = vec![(Role::Patient, item(10))];
+        roles.extend(to.map(|who| (Role::Recipient, EntityId::Actor(who))));
+        let plan = plan_of(&c, &frame("transfer_possession", &roles));
+        assert_eq!(quals(&c, &plan, &f, &JudgeRules::default()), want, "to {to:?}");
+    }
+    // Taking it out of the owner's hands stays a theft, whoever is named beside it.
+    let grasp = plan_of(&c, &frame("grasp", &[(Role::Patient, item(10)), (Role::Recipient, EntityId::Actor(owner))]));
+    assert_eq!(quals(&c, &grasp, &f, &JudgeRules::default()).len(), 1);
+}
+
+#[test]
 fn putting_on_what_another_owns_takes_it() {
     // DECISIONS.md 28 (s11 3.5 does not list 'wear'): a cloak that is not in the hand is taken before it is
     // put on, so it is a theft like 'grasp'.
@@ -1221,6 +1245,51 @@ fn a_family_hook_is_told_the_actor_and_the_act_number() {
     assert_eq!(rep.events.iter().filter(|e| matches!(e, ActEvent::WoundInflicted { actor, victim, .. } if *actor == person(5) && *victim == person(5))).count(), 2, "{:?}", rep.events);
 }
 
+/// A family whose act wounds this body when it goes badly wrong.
+struct Reckless(Vec<ClassDef>, ActorId);
+impl ActFamily for Reckless {
+    fn id(&self) -> FamilyId {
+        FamilyId::new("reckless").unwrap()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.0
+    }
+    fn outcome_extra(&self, _: &Plan, _: Degree, _: &Facts, actor: ActorId, n: u64, out: &mut Vec<ActEffect>) {
+        out.push(ActEffect::Wound { who: self.1, by: actor, n, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor });
+    }
+}
+
+#[test]
+fn a_wound_by_the_family_hook_is_felt_as_hurt() {
+    // s11 3.9: the actor's own wound is felt as hurt. The last step of the plan (a release) has no risk, so
+    // the wound comes from the family alone, after the core has judged the feeling.
+    let me = person(1);
+    for (victim, degree, want) in [(me, Degree::Fumble, Feel::Hurt), (me, Degree::Failure, Feel::Partial), (person(2), Degree::Fumble, Feel::Partial)] {
+        let plan = "cut(patient,instrument) > release(patient=instrument)";
+        let reckless = Reckless(vec![ClassDef::new("hack", &FamilyId::new("reckless").unwrap(), plan, 1.0).unwrap()], victim);
+        let mut fams = Families::new();
+        fams.register(&reckless).unwrap();
+        let c = fams.catalog().unwrap();
+        let f = kitchen();
+        let roller = FixedRoller(Rolled::Degree(degree));
+        let hack = frame("hack", &[(Role::Patient, item(1)), (Role::Instrument, item(2))]);
+        let wounded = |es: &[ActEffect]| es.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == victim));
+        // At once.
+        let rep = ActsStore::new().attempt(&ctx(&c, &fams, &roller, None, &[]), &mut IdAlloc::default(), me, &f, &hack);
+        assert!(wounded(&rep.effects), "{:?}", rep.effects);
+        assert_eq!((rep.observation.feel, rep.observation.done), (want, false), "{victim:?} {degree:?}");
+        // As a long act he feels it when it ends.
+        let mut store = ActsStore::new();
+        let a = ctx(&c, &fams, &roller, Some(1.0), &[]);
+        let rep = store.attempt(&a, &mut IdAlloc::default(), me, &f, &hack);
+        assert_eq!(rep.observation.feel, Feel::Going);
+        let world = World { facts: f, tempo: 1.0, obs: vec![] };
+        let reps = store.advance_processes(&c, &JudgeRules::default(), &world, a.now + Span::seconds(60), 60.0);
+        assert!(wounded(&reps[0].effects), "{:?}", reps[0].effects);
+        assert_eq!((reps[0].state, reps[0].feel), (ProcState::Done, want), "{victim:?} {degree:?}");
+    }
+}
+
 #[test]
 fn an_attempt_that_burns_a_living_patient_wounds_the_patient() {
     // spec-acts ACTS-2 through the whole pipeline: effects, event and contract name the patient's body.
@@ -1240,6 +1309,38 @@ fn an_attempt_that_burns_a_living_patient_wounds_the_patient() {
     assert_eq!(told, vec![(me, other)]);
     let hurt: Vec<(ActorId, WoundKind)> = rep.contract.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { Some((*who, wound.kind)) } else { None }).collect();
     assert_eq!(hurt, vec![(other, WoundKind::Burn)], "the patient is wounded and the actor is not");
+}
+
+#[test]
+fn an_attempt_that_sews_a_living_patient_wounds_the_patient() {
+    // spec-acts ACTS-2: 'sew' (assemble) is how a cut of the rule reaches a living body.
+    let c = cat();
+    let fams = Families::new();
+    let roller = FixedRoller(Rolled::Degree(Degree::Fumble));
+    let (me, other) = (person(1), person(2));
+    let f = kitchen().with_entity(EntityId::Actor(other), entity(EntityKind::Person, &["alive"]));
+    let mut store = ActsStore::new();
+    let rep = store.attempt(&ctx(&c, &fams, &roller, None, &[]), &mut IdAlloc::default(), me, &f, &frame("sew", &[(Role::Patient, EntityId::Actor(other))]));
+    assert_eq!((rep.observation.refused.as_ref(), rep.ledger.degree), (None, Some(Degree::Fumble)));
+    assert_eq!(rep.observation.feel, Feel::Spoiled, "the actor is not told that he is hurt");
+    let wounds: Vec<&ActEffect> = rep.effects.iter().filter(|e| matches!(e, ActEffect::Wound { .. })).collect();
+    assert_eq!(wounds, vec![&ActEffect::Wound { who: other, by: me, n: rep.ledger.n, kind: ActWound::Cut, site: WoundSite::Body, severity: Severity::Minor }]);
+    let hurt: Vec<(ActorId, WoundKind)> = rep.contract.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { Some((*who, wound.kind)) } else { None }).collect();
+    assert_eq!(hurt, vec![(other, WoundKind::Cut)], "the patient is wounded and the actor is not");
+}
+
+/// DECISIONS 39: a living body has none of the props these primitives need, so no attempt gets as far as a
+/// mishap (`a_fumbled_cut_wounds_the_living_patient_not_the_actor` tests the rule without the judge).
+#[test]
+fn the_judge_refuses_to_cut_a_living_body() {
+    let c = cat();
+    let other = EntityId::Actor(person(2));
+    let mut f = kitchen().with_entity(other.clone(), entity(EntityKind::Person, &["alive"]));
+    f.place.props = vec![pk("fire")];
+    for class in ["cut", "ignite", "extinguish", "dismantle"] {
+        let r = judge(&c, &plan_of(&c, &frame(class, &[(Role::Patient, other.clone())])), &f);
+        assert_eq!((r.ok, r.reason, r.role), (false, Some(RefuseReason::ThingUnfit), Some(Role::Patient)), "{class}");
+    }
 }
 
 #[test]

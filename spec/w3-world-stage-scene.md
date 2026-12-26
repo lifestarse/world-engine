@@ -831,6 +831,8 @@ and is not his own `stow` -> `(item, slot, t_s)` recorded; reported once in the 
 * [Rust, DECISIONS.md 54: who cannot walk (his legs carry nobody: speed capacity 0; a speed of 0 that comes from deep
   water does not count) does not leave: a Go fails with `exit.cannot_walk`, he stays in the scene, keeps his position in
   the arena and does not count at the door; he does not leave by schedule either.]
+* [Rust, DECISIONS.md 68: who dies, faints or falls asleep in the moment he chose to leave does not get out: he lies where
+  he set out, a living one with the failed move `exit.senseless`, and his result is `stopped`.]
 * `present = cast - gone + visitors + (visitor let in)`.
 
 ### 3.15 Consciousness, fight sheets and drowning flags (`stage_faint`, `stage_fight_sync`)

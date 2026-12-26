@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_contracts::scales::Sex;
 use we_core::canon::Hash128;
+use we_core::id::SiteId;
 use we_core::math;
 
 /// Time ticks per year: exact fixed-point time, so ten steps of 0.1 are exactly one year (B.5 uses a
@@ -329,6 +330,12 @@ impl PolityWorld {
     fn border_province(&self, p: u32) -> bool {
         let o = self.sim.owner(p);
         self.geo().padj[p as usize].iter().any(|(q, _)| self.sim.owner(*q) != o)
+    }
+
+    /// \[NEW\] The number of the settlement at a site of the map (its cell and its place in the cell); None
+    /// for a site this geography does not have.
+    pub fn settlement_at(&self, site: SiteId) -> Option<u32> {
+        self.geo().sites.iter().position(|s| (s.cell, s.slot) == (site.cell.0, site.nth)).map(|i| i as u32)
     }
 
     /// settlement(id) card (B.5).

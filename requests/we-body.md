@@ -187,8 +187,10 @@ What is marked OPEN below stays open.
   we-fight `a_wound_effect_carries_the_id_of_the_wound_on_the_sheet` and
   `an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect`, we-sim `a_bandage_reaches_a_wound_of_the_same_batch` and
   `a_new_wound_never_replaces_another`, we-world `a_fight_bandage_reaches_a_wound_struck_in_the_same_moment`.
-  Still open: a hazard wound (we-links `hazards::put_wound`) has an id of its own on the scene's sheet, but its effect goes out without one,
-  so an aid of it before the sheets follow the body again is refused (the gap `sim.effects.aid`).
+  RESOLVED (2026-12-26, not built): a hazard wound of a scene goes out under the id of its row on the scene's sheet too (we-links
+  `hazards::hazard_wound_id` in `harm_step`), so an aid of it before the sheets follow the body again reaches it. Tests: we-links
+  `scene_harm_is_the_daily_harm_of_the_same_event` and `a_wound_without_expected_lethality_counts_for_a_panic`, we-world
+  `a_press_reaches_the_wound_a_hazard_gave_in_the_scene`.
   OPEN: nothing in the running world gives a person a bandage or a tourniquet, so a fight aid needs an item supplied from outside; until
   then the aid path of a fight runs only in tests. we-links `fight::sync_gear` takes an item as one only when its spec is exactly
   `bandage` or `tourniquet`, and without one `rescue::aid` answers `no_item`. World items come from two places. we-sim

@@ -10,17 +10,22 @@ use crate::oracles::{RoadTime, WalkPace, WorldOracles};
 use crate::state::{ControlKind, WorldState};
 use serde::Deserialize;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
+use we_body::params::BodyParams;
+use we_body::timing::{ActionKind, TimingView};
+use we_checks::body_ref::REF_REACTION_MS;
 use we_checks::resolve::{act_key, Role};
 use we_checks::senses::Signal;
 use we_checks::{Actor, CheckCtx, CheckError, Condition, DiceScope, DiceSource, Tool};
 use we_contracts::actions::{ActionRequest, CheckSpec, CodeKey, Cost, Outcome, TargetRef, Verdict, KEY_REPEAT};
 use we_contracts::effect::{Effect, Party};
+use we_contracts::items::ItemAt;
 use we_contracts::keys::{GoodId, VerbKey, HUMAN_SPECIES};
+use we_contracts::scales::PersonSlot;
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::SpeciesProfile;
 use we_contracts::world_acts::{ActTargetKind, HookResult};
 use we_core::gap::Gap;
-use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::scale::{Degree, Difficulty, SkillId};
 use we_core::time::{Instant, Span};
 use we_core::units::Money;
@@ -352,6 +357,8 @@ pub fn catalog_errors() -> Vec<String> {
 
 fn errors_in(entries: &[CatalogEntry]) -> Vec<String> {
     let mut out = Vec::new();
+    let params = BodyParams::default();
+    let view = TimingView::reference(&params);
     let mut seen = std::collections::BTreeSet::new();
     for c in entries {
         if !seen.insert(c.verb) {
@@ -366,30 +373,65 @@ fn errors_in(entries: &[CatalogEntry]) -> Vec<String> {
         if !VerbKey::is_valid(c.verb) {
             out.push(format!("bad verb key {}", c.verb));
         }
-        if c.duration_key.is_some_and(|d| duration_s(d).is_none()) {
+        if c.duration_key.is_some_and(|d| key_seconds(d, Some(PersonSlot::Belt), &view, &params).is_none()) {
             out.push(format!("unknown duration key {}", c.verb));
         }
     }
     out
 }
 
-/// Reference durations of short actions in seconds (w1 3.7.5 `timing.action_seconds`) \[unverified\].
-pub fn duration_s(key: &str) -> Option<f64> {
-    Some(match key {
-        "stand" => 2.0,
-        "strike" => 1.5,
-        "drag_1m" => 4.0,
-        "dive" => 3.0,
-        "bandage" => 120.0,
-        "tourniquet" => 45.0,
-        "open_door" | "close_door" => 3.0,
-        "key_in_lock" => 5.0,
-        "ring_door" => 2.0,
-        "take" => 2.0,
-        "hand_over" => 3.0,
-        "draw_weapon" => 1.5,
+/// Seconds of the short action behind a duration key for the body of `v` (w1 3.7.5
+/// `timing.action_seconds(actor, duration_key, item)`, s06 3.23). A draw takes the time of `slot`, the slot the
+/// thing is in. None = a key nobody knows, or a draw of a thing in no carry slot; infinite = the body cannot do it.
+fn key_seconds(key: &str, slot: Option<PersonSlot>, v: &TimingView, p: &BodyParams) -> Option<f64> {
+    let kind = match key {
+        "stand" => ActionKind::Rise,
+        "strike" => ActionKind::Strike,
+        "drag_1m" => ActionKind::Drag1m,
+        "dive" => ActionKind::Dive,
+        "bandage" => ActionKind::Bandage,
+        "tourniquet" => ActionKind::Tourniquet,
+        "open_door" => ActionKind::DoorOpen,
+        "close_door" => ActionKind::DoorClose,
+        "key_in_lock" => ActionKind::KeyInLock,
+        "ring_door" => ActionKind::Ring,
+        "take" => ActionKind::Take,
+        "hand_over" => ActionKind::HandOver,
+        "draw_weapon" => return we_body::timing::item_seconds(&format!("draw:{}", slot?), v, p),
         _ => return None,
-    })
+    };
+    Some(we_body::timing::action_seconds(&kind, v, p))
+}
+
+/// `key_seconds` for a person of the world as he is at `at`, with the gear he carries. Nobody knows how fast
+/// a person without a body is: he takes the time of the reference body.
+fn person_seconds(st: &WorldState, or: &WorldOracles, pid: PersonId, req: &ActionRequest, key: &str, at: Instant) -> Option<f64> {
+    let p = &or.body;
+    let person = st.people.get(pid);
+    let mut view = match person.and_then(|x| x.body.as_ref()) {
+        Some(b) => {
+            let ctx = st.step_ctx(pid, at);
+            let reaction_ms = REF_REACTION_MS / b.caps(&ctx, p).reaction.max(0.01);
+            // None of these actions is a walk, so the ground under him does not matter.
+            b.timing_view(crate::gear::gear_kg(st, pid), &MoveEnv::default(), reaction_ms, &ctx, p)
+        }
+        None => TimingView::reference(p),
+    };
+    // An act that laid him down is not told to the body (`PersonExt.posture`).
+    view.mover.lying |= person.and_then(|x| x.ext.posture).is_some_and(|to| to.is_lying());
+    let slot = thing_of(req).and_then(|i| st.items.get(i)).and_then(|it| match &it.at {
+        ItemAt::Person { slot, holder } if *holder == ActorId::Person(pid) => Some(*slot),
+        _ => None,
+    });
+    key_seconds(key, slot, &view, p)
+}
+
+/// The thing an item verb is about: the target, else the arg `item`.
+pub(crate) fn thing_of(req: &ActionRequest) -> Option<ItemId> {
+    match &req.target {
+        Some(TargetRef::Item(i)) => Some(*i),
+        _ => arg(req, "item").and_then(|v| serde_json::from_value(v.clone()).ok()),
+    }
 }
 
 /// Read-only world answers for the judge (w1 3.7.2).
@@ -1113,7 +1155,7 @@ fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor,
         Handler::Travel => match (target_site(req).and_then(|t| site_km(st, or, st.people.get(pid).map(|p| p.core.site)?, t).map(|km| (t, km))), level_ms(st, or, pid, start).filter(|ms| *ms > 0.0)) {
             (Some((t, km)), Some(ms)) => {
                 let minutes = trip_minutes(km, ms);
-                st.whereabouts.remove(ActorId::Person(pid));
+                st.whereabouts.depart(ActorId::Person(pid), start);
                 if let Some(p) = st.people.get_mut(pid) {
                     p.core.site = t;
                     // The dwelling stays behind, and the record of a lost one with it: both name places
@@ -1167,7 +1209,21 @@ fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor,
         Handler::Exchange(deal) => exchange(st, pid, target_person, req, deal),
         Handler::Port(p, fixed) => {
             let r = exec.execute(st, or, &PortCall { req, entry, port: p, fixed, degree, start });
-            let time = r.time.or_else(|| entry.duration_key.and_then(duration_s).and_then(|s| Span::from_seconds_f64(s).ok())).unwrap_or(Span::ZERO);
+            // The port's own time, else that of his body (w1 3.7.5). What the body cannot do is not done;
+            // a port that already refused keeps its reason.
+            let time = match (r.time, entry.duration_key) {
+                (Some(t), _) => t,
+                (None, None) => Span::ZERO,
+                (None, Some(key)) => match person_seconds(st, or, pid, req, key, start).map(Span::from_seconds_f64) {
+                    Some(Ok(t)) => t,
+                    Some(Err(_)) if r.ok => return Done::fail("body.impossible"),
+                    None if r.ok => {
+                        road_events.extend(st.gap("sim.action.no_seconds", format!("{pid:?}:{}", req.verb.as_str())));
+                        Span::ZERO
+                    }
+                    Some(Err(_)) | None => Span::ZERO,
+                },
+            };
             Done { ok: r.ok, effects: r.effects, time, reason: r.reason, error: None, things: r.things, money: r.money, keep: false, post: Vec::new() }
         }
     });
@@ -1665,7 +1721,7 @@ mod tests {
         assert_eq!((road(&st, Role::Sleep, now), road(&st, Role::Drink, now)), (WALK, 0));
         // custody lets a person sleep (a restoring verb), but where it is held; once released it goes home
         let held = crate::law::accept("guard", crate::law::surrender(me, "", now), now).expect("held");
-        let released = crate::law::release(held.clone(), "law").expect("released");
+        let released = crate::law::release(held.clone(), "law", now).expect("released");
         for (rec, to, minutes, place) in [(held, None, 0, STREET), (released, Some(h), WALK, h)] {
             let mut st = st.clone();
             let state = rec.state;
@@ -1745,10 +1801,12 @@ mod tests {
     fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
         let or = oracles(false);
         let (mut base, ids) = on_the_street(31, &or);
-        // the fire frightens only who is inside the burning home
+        // The fire frightens only who is inside the burning home when it breaks out, up to a day before the
+        // pass (DECISIONS 65): everybody has been at home since days before.
+        let since = base.now.saturating_add(Span::std_days(-3));
         for pid in &ids {
             let inside = home(&base, *pid);
-            put(&mut base, &or, *pid, inside);
+            base.whereabouts.relocate(ActorId::Person(*pid), inside, None, since);
         }
         let day = today(&base);
         let mut to_hosts = 0;
@@ -2446,6 +2504,124 @@ mod species_tests {
             let (_, ev) = run(&mut st, &or, &mut LocalExecutor, &req(who, "drink_alcohol"), None);
             assert_eq!(gaps(&ev), 0, "once");
         }
+    }
+}
+
+/// w1 3.7.5, s06 3.23: a short act without a time of its own takes the time of the actor's body.
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+    use crate::ports::LocalExecutor;
+    use crate::tests::{oracles, req, with_args, world};
+    use we_body::types::Wound;
+    use we_contracts::keys::SpecKey;
+    use we_contracts::scales::{ItemKind, ItemSize, Posture, WoundKind};
+    use we_core::id::WoundId;
+    use we_core::scale::BodyPart;
+
+    /// The postman of the shared world (27 years), his hands covered (0) or bare (1).
+    fn postman(or: &WorldOracles, hand_exposure: f64) -> (WorldState, PersonId) {
+        let (mut st, ids) = world(91, or);
+        body(&mut st, ids[2]).thermal.hand_exposure = hand_exposure;
+        (st, ids[2])
+    }
+
+    fn body(st: &mut WorldState, who: PersonId) -> &mut we_body::body::Body {
+        st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("body")
+    }
+
+    fn wounded(st: &mut WorldState, who: PersonId, severity: u8) {
+        let w = Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Cut, severity, 5.0, st.now);
+        body(st, who).wounds.push(w);
+    }
+
+    fn thing_in(st: &mut WorldState, who: PersonId, slot: PersonSlot) -> ItemId {
+        let (key, me) = (SpecKey::new("knife").expect("key"), ActorId::Person(who));
+        st.items.create(&mut st.ids, ItemKind::Weapon, key, 0.3, ItemSize::Small, ItemAt::Person { slot, holder: me }, Some(me))
+    }
+
+    /// Seconds of the act, which has to succeed.
+    fn seconds(mut st: WorldState, or: &WorldOracles, r: &ActionRequest) -> f64 {
+        let (out, ev) = run(&mut st, or, &mut LocalExecutor, r, None);
+        assert!(out.done, "{:?}", out.verdict);
+        assert!(!ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.action"))), "{ev:?}");
+        out.cost.seconds
+    }
+
+    #[test]
+    fn cold_hands_bandage_and_draw_slower() {
+        let or = oracles(false);
+        for verb in ["bandage", "draw"] {
+            let [warm, cold] = [0.0, 1.0].map(|exposure| {
+                let (mut st, me) = postman(&or, exposure);
+                wounded(&mut st, me, 2);
+                let knife = thing_in(&mut st, me, PersonSlot::Belt);
+                let r = if verb == "draw" { with_args(req(me, verb), serde_json::json!({ "item": knife })) } else { req(me, verb) };
+                seconds(st, &or, &r)
+            });
+            let table = if verb == "draw" { 1.0 } else { or.body.cfg.action_s.pressure_bandage };
+            assert!(warm >= table && warm < 1.5 * table, "{verb}: {warm}");
+            assert!(cold > 1.5 * warm && cold.is_finite(), "{verb}: {warm} -> {cold}");
+        }
+    }
+
+    #[test]
+    fn a_draw_takes_the_time_of_the_slot_the_thing_is_in() {
+        let or = oracles(false);
+        let from = |slot: PersonSlot| {
+            let (mut st, me) = postman(&or, 0.0);
+            let knife = thing_in(&mut st, me, slot);
+            seconds(st, &or, &with_args(req(me, "draw"), serde_json::json!({ "item": knife })))
+        };
+        let (belt, bag) = (from(PersonSlot::Belt), from(PersonSlot::Bag));
+        // whole milliseconds
+        assert!((bag - 8.0 * belt).abs() < 0.01, "{belt}, {bag}");
+        // a thing in no carry slot has no time: that is told
+        let (mut st, me) = postman(&or, 0.0);
+        let worn = thing_in(&mut st, me, PersonSlot::Worn);
+        let (out, ev) = run(&mut st, &or, &mut LocalExecutor, &with_args(req(me, "draw"), serde_json::json!({ "item": worn })), None);
+        assert!(out.done && out.cost.seconds == 0.0, "{out:?}");
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.action.no_seconds"))), "{ev:?}");
+    }
+
+    /// Who lies takes time to stand up, who does not needs none, and who has no leg to stand on stays down.
+    #[test]
+    fn who_cannot_rise_stays_down() {
+        let or = oracles(false);
+        let lying = |severity: Option<u8>| {
+            let (mut st, me) = postman(&or, 0.0);
+            body(&mut st, me).posture = Posture::LieDown;
+            if let Some(s) = severity {
+                wounded(&mut st, me, s);
+            }
+            (st, me)
+        };
+        let (st, me) = lying(None);
+        assert!(seconds(st, &or, &req(me, "stand")) > 0.0);
+        // laid down by an act of the world
+        let (mut st, me) = postman(&or, 0.0);
+        assert!(run(&mut st, &or, &mut LocalExecutor, &req(me, "lie_down"), None).0.done);
+        assert!(seconds(st, &or, &req(me, "stand")) > 0.0);
+        let (st, me) = postman(&or, 0.0);
+        assert_eq!(seconds(st, &or, &req(me, "stand")), 0.0);
+        let (mut st, me) = lying(Some(5));
+        let (out, _) = run(&mut st, &or, &mut LocalExecutor, &req(me, "stand"), None);
+        assert!(!out.done && out.effects.is_empty(), "{out:?}");
+        assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("body.impossible"));
+        assert_ne!(st.people.get(me).and_then(|p| p.ext.posture), Some(Posture::Stand));
+    }
+
+    #[test]
+    fn a_person_without_a_body_takes_the_time_of_the_reference_body() {
+        let or = oracles(false);
+        let (mut st, me) = postman(&or, 1.0);
+        let r = req(me, "take");
+        let own = person_seconds(&st, &or, me, &r, "take", st.now).expect("a known key");
+        st.people.get_mut(me).expect("postman").body = None;
+        let reference = person_seconds(&st, &or, me, &r, "take", st.now);
+        assert_eq!(reference, Some(or.body.cfg.action_s.take));
+        assert!(own > or.body.cfg.action_s.take, "cold hands of his own: {own}");
+        assert_eq!(person_seconds(&st, &or, me, &r, "no_such_key", st.now), None);
     }
 }
 

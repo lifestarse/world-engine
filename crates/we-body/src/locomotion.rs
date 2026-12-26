@@ -549,7 +549,9 @@ impl HoldLimits {
     /// Can the body take a thing of `kg` into its hands, with `held_kg` in them already and `hands_used`
     /// of them taken? False, in the order of s03 3.34: a mass that is not finite or not above 0; no usable
     /// hand; no free hand; too heavy, for the free hands \[NEW\] \[unverified\] or, together with what is
-    /// held, for the body. Sleep is not checked here: the caller refuses who is asleep (s13 6.3.1).
+    /// held, for the body. Only the order is that of s03 3.34: the mass limit is the carry limit of s06 3.5 and
+    /// 3.7, and gravity is not counted yet (DECISIONS 62). Sleep is not checked here: the caller refuses who is
+    /// asleep (s13 6.3.1).
     pub fn can_hold(&self, kg: f64, held_kg: f64, hands_used: u8) -> bool {
         if !kg.is_finite() || kg <= 0.0 {
             return false;

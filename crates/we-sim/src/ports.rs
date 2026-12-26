@@ -5,7 +5,7 @@
 //!
 //! `LocalExecutor` runs these alone; `WithLocal(inner)` asks the upper executor first and falls back
 //! to the local handler when the upper one has no engine for the port.
-use crate::action::{ActExecutor, PortCall};
+use crate::action::{thing_of, ActExecutor, PortCall};
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use we_contracts::actions::{CodeKey, TargetRef};
@@ -139,11 +139,7 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
             ok(vec![Effect::Intox { who: me, ethanol_g: g }])
         }
         "text.read" | "text.write" => {
-            let item = match call.req.target.as_ref() {
-                Some(TargetRef::Item(i)) => Some(*i),
-                _ => arg(call, "item").and_then(|v| serde_json::from_value(v.clone()).ok()),
-            };
-            let Some(item) = item else { return Some(fail("text.no_item")) };
+            let Some(item) = thing_of(call.req) else { return Some(fail("text.no_item")) };
             if st.items.get(item).is_none() {
                 return Some(fail("text.no_item"));
             }
@@ -204,13 +200,7 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
             ok(vec![Effect::Money { from: Party::Person(me_p), to: Party::Person(ob.creditor), amount: Money(left) }, Effect::Obligation { op: ObligationOp::Close { id: ob.id } }])
         }
         "item_act" => {
-            let item = match call.req.target.as_ref() {
-                Some(TargetRef::Item(i)) => *i,
-                _ => match arg(call, "item").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-                    Some(i) => i,
-                    None => return Some(fail("item.no_such")),
-                },
-            };
+            let Some(item) = thing_of(call.req) else { return Some(fail("item.no_such")) };
             let Some(it) = st.items.get(item) else { return Some(fail("item.no_such")) };
             let held = it.at.holder_actor() == Some(me);
             let lying = matches!(it.at, ItemAt::Place { .. });

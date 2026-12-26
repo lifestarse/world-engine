@@ -186,8 +186,6 @@
   "depends_on": [
    "we-core",
    "we-contracts",
-   "we-planet",
-   "we-cosmos",
    "we-names"
   ],
   "wave": 3,

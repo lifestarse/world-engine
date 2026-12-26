@@ -1,0 +1,3445 @@
+[
+ {
+  "id": "family-state-world#60",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs:315",
+   "crates/we-world/src/dispatch/typed.rs:546",
+   "requests/we-world.md:147"
+  ],
+  "effect": "A person carrying a filled pot walks as fast as with an empty one, and cannot drink the water in it.",
+  "fix": "In act_facts_without add `self.acts_ext.elements.water.get(&it.id).map_or(0.0, |w| w.kg)` to carried_kg. Leave the food half as the recorded open item.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#59",
+  "impact": "cleanup",
+  "files": [
+   "DECISIONS.md:317",
+   "crates/we-world/src/dispatch/elements.rs:531",
+   "crates/we-acts-material/src/elements/bind.rs:80"
+  ],
+  "effect": "With several pieces of wood at hand the first one is burnt, held before near, not the heaviest as the decision says.",
+  "fix": "Remove the line from DECISIONS 46, and delete heaviest_fuel or keep it only as a documented fallback for direct port calls. Alternatively choose the heaviest non-tinder piece in Binder::wood.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#35",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/society.rs:1",
+   "requests/we-society.md:101",
+   "requests/we-sim.md:10"
+  ],
+  "effect": "Nothing; the running world gets its state facts from MapPolity.",
+  "fix": "Delete record and record_years with the PolityWorld/PolityError import. Correct the module doc and the lines in requests/we-society.md:101 and requests/we-sim.md:10: no yearly cards are recorded, MapPolity runs the simulator from the home year.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/fight.rs:604",
+   "crates/we-fight/src/options.rs:114",
+   "DECISIONS.md:270",
+   "requests/we-fight.md:200"
+  ],
+  "effect": "In a fight, a person of a species that cannot run or swim is still offered the run and swim moves.",
+  "fix": "Short: add an OPEN line to requests/we-fight.md and correct the comment. Full: carry species and age on the scene actor, fill species and SpeciesCard from we_cosmos::life::biology::can(Run/Swim) in open_fight, and keep the template human without a card.",
+  "size": "medium"
+ },
+ {
+  "id": "act-facts-fields#59",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts/src/plan.rs",
+   "crates/we-acts/src/judge.rs",
+   "crates/we-acts-material/src/family.rs",
+   "crates/we-acts-social/src/family.rs",
+   "crates/we-contracts/src/control.rs",
+   "requests/we-acts.md"
+  ],
+  "effect": "A `feed` with an unresolved recipient is reported done and nothing changes hands.",
+  "fix": "In `frame_faults` also report the first `frame.unbound` entry with `u.role.is_none_or(Role::takes_entity)` as a new fault that refuses with ThingNotSeen and that role. Then drop the two family copies and add a we-acts attempt test with `feed`.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#16",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-acts-social/src/family.rs"
+  ],
+  "effect": "Nothing visible; bad keys are still refused when the family is built.",
+  "fix": "Add to the test: `assert!(class_trace(\"Not A Key\", 1.0).is_err())` and the same for 'smoke smell'.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#17",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/surround.rs"
+  ],
+  "effect": "Nothing visible; the code is right.",
+  "fix": "In the sample_hour test, build the sample with fog false and true, and assert that sample_hour(..).fog and outside_point(..).fog equal it.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#20",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts/src/judge.rs",
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Somebody who puts on a borrowed cloak from his own bag is recorded as a thief.",
+  "fix": "Give EntityFacts a serde-default flag `carried`, set in act_facts for every thing on the actor. Exempt wear when e.held or e.carried, and adjust the DECISIONS 28 sentence.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#21",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "A bow, crossbow, rope or plank drawn or held in a scene takes one hand, so the other hand can still hold a shield or a second weapon.",
+  "fix": "Set `x.grips = it.grips` in scene_item (or build it with SceneItem::from_item). In load_gear, fill `grips.max(1)` free hands as refresh_gear does.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#22",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "A person with both hands full in a scene can still pick up a third thing, which is then in no hand of the scene.",
+  "fix": "When a scene is given, let own_facts take the slot of each thing on the actor from the scene copy (held if the scene hands hold it) before building the hand slots.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#24",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs",
+   "crates/we-acts-material/src/food/engine.rs"
+  ],
+  "effect": "Food partly eaten while it dries or smokes gets some of the eaten mass back when the drying ends.",
+  "fix": "For held rows, scale the mass of now by planned mass / mass at the start (keep the start mass beside planned_from) instead of setting the absolute value.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#26",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "Meat roasted twice in overlapping acts ends as well cooked instead of burnt.",
+  "fix": "See effects-contract#28.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#27",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "Nothing visible; the code is right.",
+  "fix": "Add a scene test with a long food act that sets a food state: assert that the state lands with no `no food state it was planned from` gap. Add a second one that breaks it off and asserts planned_from is empty.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#28",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs",
+   "crates/we-acts-material/src/food/mod.rs"
+  ],
+  "effect": "Two overlapping cookings of one food give a state real cooking cannot give, such as fully cooked dough that is still dough, or unburnt double-roasted meat.",
+  "fix": "Land a held cooking through cook_apply(now, method, to.cook - from.cook), with the method kept beside planned_from, and keep rebased() for the other changes.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#29",
+  "impact": "none",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "Nothing an observer can see: the food is rotten either way.",
+  "fix": "If touched with effects-contract#28, land a ferment's spoil as max(now.spoil, to.spoil) instead of adding the difference.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#30",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs",
+   "requests/we-world.md"
+  ],
+  "effect": "Milk that goes bad while it ferments still becomes fresh soured milk.",
+  "fix": "When a held Made row lands, raise its food spoil by what its input in `from` spoiled since the start (keep the input state as planned_from does). Otherwise list the exception as OPEN in requests/we-world.md.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#31",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts/data/primitives.tsv",
+   "spec/s11-acts-framework.md",
+   "DECISIONS.md"
+  ],
+  "effect": "A person can take the cloak off somebody who is far away; it moves into that wearer's own hand.",
+  "fix": "Add `reach:patient` to doff and `reach:material` to mix, assemble and plant in primitives.tsv, with a [NEW] note in s11 3.1 and DECISIONS 28. Otherwise narrow that sentence and list the rows as OPEN.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#34",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-cli/src/serve.rs"
+  ],
+  "effect": "A person plays in the scene while the world lists him elsewhere, and a thing he takes by a long act there is silently not his.",
+  "fix": "In open_scene_inner, after the scene has started without error, call crate::engine::put(&mut self.st, a, spec.place) for every cast member whose place_of differs from spec.place, as admit does; adjust the test that relies on the split.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#35",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/effects.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add one case to the test: a batch [Transit of me, take] and a person in transit in the store must both leave the taking out.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#38",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add a test: a pot (el.carry_water) or parcel (tr.deliver with a destination) lying at the actor's place, acted on outside scenes towards a neighbouring place, must not be refused with ThingNoReach.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#43",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/engine.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/gear.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "After midnight the scene still shows the taken knife in the taker's hand although its record is gone, and an act that names it finds no such thing (gap world.dispatch.item).",
+  "fix": "In advance_world run it as self.with_open_gear(|e| we_sim::daily::advance_timed(&mut e.st, &e.or, &mut exec, until)), and add a test with a scene open over a local midnight.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#44",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/engine.rs"
+  ],
+  "effect": "The scene keeps a thing whose record the midnight sync removed.",
+  "fix": "The fix of #43.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#45",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/engine.rs"
+  ],
+  "effect": "The scene keeps a thing whose record the midnight sync removed.",
+  "fix": "The fix of #43.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#46",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/engine.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/DECISIONS.md"
+  ],
+  "effect": "The scene keeps a thing whose record the midnight sync removed, and a batch that changes that thing is refused with 'no item'.",
+  "fix": "The fix of #43.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#47",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-links/src/fight.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/requests/we-world.md"
+  ],
+  "effect": "A controlled person who has just wrested a knife is told he has no tool when he cuts something without naming the knife, and the hand that holds it counts as free.",
+  "fix": "In own_facts also collect the items whose scene copy (running scene first, then open ones) has holder == this person while the record names another, and pass them to act_facts_without to be added with held taken from the copy's slot and counted in the hands. Or fix the root: write the record from the scene's final holder (the OPEN entry), which removes the need.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#48",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-links/src/touch.rs"
+  ],
+  "effect": "He can draw in the first scene the knife that lies on the floor of the second.",
+  "fix": "In load_gear, when moved_copy(it, None) is Some because of another scene and s.items has the thing with holder == Some(actor), remove it from s.items before continuing.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#49",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/requests/we-world.md"
+  ],
+  "effect": "A person holding a wrested knife is told he has no tool.",
+  "fix": "The fix of #47; until then limit the DONE line in requests/we-world.md to the one who lost the thing.",
+  "size": "medium"
+ },
+ {
+  "id": "effects-contract#51",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add a test: start a long wear in the cloak stage, set the scene copy's holder to the other person and move them more than 0.7 m apart, run a moment, and expect the act to stop with the record unchanged.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#35",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/Cargo.toml",
+   "/mnt/C/Users/user/claude translator tool/world-engine/Cargo.lock"
+  ],
+  "effect": "Nothing changes in the world.",
+  "fix": "Remove `smallvec = { workspace = true }` (Cargo.toml line 16) and the \"smallvec\", line in the we-acts package of Cargo.lock (line 667). Keep the workspace dependency: other crates use it.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#8",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/Cargo.toml",
+   "/mnt/C/Users/user/claude translator tool/world-engine/Cargo.lock"
+  ],
+  "effect": "Nothing changes in the world.",
+  "fix": "Same as act-facts-fields#35.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#79",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/judge.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/system.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "A person who tries to boil water at home without a vessel is told that there is no fire, although the vessel is the certain lack and the fire of the room is unknown to the world.",
+  "fix": "In the start judgement of a plan with `alone` (ruling_of), when the core gate refuses with PlaceNoFire, ask the family's judge_extra and prefer its refusal if it also refuses. Leave the re-check in advance_going as it is. Add a we-world test: el.boil at home with no vessel and no act-made fire does not log PlaceNoFire.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#44",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/tests.rs"
+  ],
+  "effect": "None; an untested rule could break unnoticed.",
+  "fix": "In a_family_that_judges_alone_keeps_the_core_gate add: (1) an instrument owned by person 2 and not the actor's gives ledger.quals == [Stole, person 2]; (2) a species that cannot do `deform` (beast_caps) gives SpeciesCannot with alone true and false.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#30",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/tests.rs"
+  ],
+  "effect": "None; an untested rule could break unnoticed.",
+  "fix": "Covered by case (1) of family-state-world#44; also assert that the contract starts with the matching Effect::Offence.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#29",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/events.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/requests/we-acts.md"
+  ],
+  "effect": "A person burned or cut by somebody's slip has the wound, but nothing in the world says who caused it.",
+  "fix": "Shortest: record as OPEN in requests/we-acts.md that we-world drops report.events. Full fix: in dispatch_free_in and settle_long_act turn each WoundInflicted with victim != actor into a world event (and a memory of the victim).",
+  "size": "medium"
+ },
+ {
+  "id": "act-facts-fields#55",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/judge.rs"
+  ],
+  "effect": "None; the refusal works by reading but is not pinned.",
+  "fix": "Add a judge.rs test that calls judge directly: class sharpen, Patient = item 1 (grabbable, sharp), item 2 (grabbable, sharpener). With an unresolved Instrument expect ThingNotSeen, role Instrument, failed_step 0. With none expect ok and item 2 bound.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#60",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/judge.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-social/src/family.rs"
+  ],
+  "effect": "An act such as `bring` to a thing that has just ceased to exist is reported as done, and the carried thing is put down where the actor stands.",
+  "fix": "At the end of judge_with, when rules.named_tool_must_be_seen is on, refuse with ThingNotSeen and the role if frame.unbound has an entry whose role is None or takes_entity(). Then drop the two copies in the family judge_extra. Add a we-acts test: transfer_possession of a held thing with an unbound Recipient.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#29",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/judge.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-contracts/src/control.rs"
+  ],
+  "effect": "Carrying water to a person a few steps away in a scene would be refused as out of reach.",
+  "fix": "In judge_family_plan skip the ThingNoReach test for Role::Destination when a step of the plan is Carry or MoveSelf with that destination; still require that it is perceived. Test: carry_water to a destination out of reach is allowed, el.pour is refused.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#7",
+  "impact": "world_wrong",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/judge.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-contracts/src/acts.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "A person who puts on a cloak that belongs to somebody else and is already in his own bag, or already worn by him, gets a theft case against its owner.",
+  "fix": "Add a serde-default flag to EntityFacts for a thing that is on the actor (hand, worn, bag, belt), set it in act_facts_without, and exempt Wear when it is set instead of only when e.held. Keep the case for a thing on the ground or on another. Tests: a borrowed cloak in the own bag and one already worn give no offence. Adjust DECISIONS 28, which exempts only a held thing.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "act-facts-fields#33",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/lib.rs"
+  ],
+  "effect": "Nothing changes in the world.",
+  "fix": "Delete line 63 of lib.rs (`pub use we_contracts::acts::{GraspSlot, SlotKind, SlotUse, Unbound};`).",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#31",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/tests.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/offer.rs"
+  ],
+  "effect": "None in a running world.",
+  "fix": "In offer_ranks_feasible_rows assert that the rows with the fire at hand contain cook for item 1, and that the same facts with item_kind = None have no cook row.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#12",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/system.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/process.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "A person who walked away from a clumsy worker still gets the burn or cut when the work ends or is broken off.",
+  "fix": "In advance_going (finish) and ActsStore::interrupt drop a Wound with who != by when the facts of now do not have that actor within reach. Also let role_reach return false for another actor who has no position in the scene. Process test: the patient's reach turns false after the first tick and he gets no wound.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#11",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/tests.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "None; the code is right by reading.",
+  "fix": "In hand_wound_lands_on_the_working_arm add a wound with who person 2, by person 1, site Hand and slots that put the working arm on the left, and expect RightArm. In the lowering test of family.rs call lower(&w, 1, person(7)) and compare the whole effect (who person 1, by person 7, n 1).",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#37",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts/src/tests.rs"
+  ],
+  "effect": "None; the code is right by reading.",
+  "fix": "In a_fumbled_cut_wounds_the_living_patient_not_the_actor assert for `break` the exact effect: Wound with who and by person 1, n 5, Strain, Hand, Minor. Add an EntityKind::Beast patient (Creature 4) and assert who == the creature and by == person 1.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#42",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-acts-material/src/family.rs",
+   "crates/we-acts-material/src/lib.rs"
+  ],
+  "effect": "None; the behaviour is the same.",
+  "fix": "Store Typed directly in the stage map, let staged / unstage / find_staged return Option<Typed>, and delete struct Staged and its re-export in lib.rs:28.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#41",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "A person who badly botches a repair gets two cuts on the working arm instead of one.",
+  "fix": "In staged_outcome, after lower_all: if l.act contains an ActEffect::Wound, first run out.retain(|e| !matches!(e, ActEffect::Wound { .. })). If the engine gives no wound, the core one stays. Add a test that a staged craft.repair at degree -3 gives exactly one wound.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#72",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-acts-material/src/elements/bind.rs"
+  ],
+  "effect": "Somebody with only a blanket spends time drawing water in the rain and gets none, instead of being told at once that he has no vessel.",
+  "fix": "Drop \"sheet\" from the tags in fit for el.draw_water (mod.rs, fit), from the `container` need, and from the roomy call in bind.rs. Add the row (\"draw_water\", \"destination\", blanket, \"no_container\") to a_named_thing_that_will_not_do_refuses_the_act and one line to DECISIONS 46. Can be done together with family-state-world#70.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#73",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs"
+  ],
+  "effect": "A person beside a fire who names his candle to carry the flame is refused, but the same act works when an unrelated mug or torch lies near.",
+  "fix": "In need(\"fire_carrier\") also pass when taken(fr, f, \"instrument\").is_some_and(ElItem::is_light). Test a candle named alone and with a mug near.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#50",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-acts-material/src/elements/ports.rs",
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-acts-material/src/lib.rs",
+   "crates/we-acts-material/src/route.rs"
+  ],
+  "effect": "None.",
+  "fix": "Put LocalPorts, its records and elements::dispatch under #[cfg(test)] and drop the re-export in lib.rs:31. Keep is_key_step, key_primitive and the shared constants public.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#56",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "A person who badly botches lighting or putting out a fire gets two wounds: two burns on the arm (set_fire, extinguish), or a burn plus a bruise on the chest (kindle).",
+  "fix": "In staged_outcome, for every family: when the lowered engine effects contain an ActEffect::Wound, remove the core Wound from `out` before out.extend. Tests: staged el.set_fire and el.kindle at degree -3 give exactly one wound, a burn.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#42",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/typed.rs"
+  ],
+  "effect": "Nothing visible today; only the act log and the stored effort say that carrying 1 kg of water costs 1 MET, and carrying fire with a torch 0 MET, instead of about 5.",
+  "fix": "typed.rs:190: use `met: met_key(&c.met)` and leave met_detail as the load detail of the PortCall. Test that a staged carry_fire and a staged carry_water with 1 kg both give the MET of \"carry\" (5.0).",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#50",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-acts-material/src/craft/tests.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add to craft/tests.rs: a broken knife (id 1) and a whole whetstone (id 2); judge(CraftFrame::class(\"sharpen\").on(id(1))) is Ok with tool Some(id(2)).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#28",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-acts-material/src/elements/bind.rs",
+   "crates/we-acts-material/src/elements/tests.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add exact assertions for what is left: warm_self and flee_fire (source is the expected one of two fires), carry_fire (patient = the fire, instrument = a coal carrier before a plain pot), light (the lit torch, not an unlit one), the `source` of heat_thing and melt_snow, and dry (source only within warm_reach_m).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#61",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "None; both functions give the same answer today.",
+  "fix": "Make elements::shelter_method pub, call it in `unknown`, and delete shelter_pick.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#70",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-acts-material/src/elements/tests.rs"
+  ],
+  "effect": "Somebody who draws, boils or melts with a clay pot, or carries coals without saying where to, spends the time and nothing happens, instead of being refused at once.",
+  "fix": "In fit require cap_kg.is_some_and(|k| k > 0.0) for the vessel of draw_water (no_container) and of boil and melt_snow (no_fireproof), and a destination for carry_fire when the carrier is no light. Set cap_kg in the test helper kit(). Giving clay_pot a capacity in CAPACITY_L would need a sourced number.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#68",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-acts-material/src/elements/tests.rs"
+  ],
+  "effect": "A person who names an unlit torch to hold up, or a person as the thing to heat, spends the time for nothing; one who names a stone as the lighter still gets a fire if a flint is in his bag.",
+  "fix": "Add to fit: el.light - a named instrument must be lit and a light (no_light); el.heat_thing - the patient must be a thing at hand (no_patient); el.kindle and el.set_fire - a named instrument must be an igniter, a lit light or a lit fire (no_flame). Extend a_named_thing_that_will_not_do_refuses_the_act.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#69",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-world/src/dispatch/elements.rs"
+  ],
+  "effect": "Somebody who says he smothers the fire with a blanket pours out his water instead, and the act is one step easier because of that water.",
+  "fix": "In plan_bound choose smother when the bound instrument is no water, and leave out the water_in_hand shift for that act in judge. In quench, when the call names a cover that fits and the bed is in reach, smother and call spend_water only otherwise (also at a spoiled grade). Test: named blanket plus a full pot -> smother step, water unchanged.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#32",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/ports.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/ports_tests.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/mod.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/route.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/lib.rs"
+  ],
+  "effect": "Nothing changes in a world; the crate carries a second, unused implementation of the fire and water ports.",
+  "fix": "Keep key_primitive, is_key_step and the shared constants that WorldPorts uses. Delete LocalPorts, FireRec, Works, their other constants, the lib.rs re-export, ports_tests.rs and elements::dispatch. Use a small fake port in the route.rs and elements tests, and update requests/we-acts-material.md:51.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#31",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/ports.rs"
+  ],
+  "effect": "Nothing in a world; only the test stand-in lets an actor act on the only fire of another place.",
+  "fix": "Delete LocalPorts (family-state-world#32). If it stays, use the single-fire fallback only when c.place is None and add the negative test.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#91",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/ports.rs"
+  ],
+  "effect": "Nothing in a world; only the test stand-in puts melt water and heat on the wrong key.",
+  "fix": "Delete LocalPorts (family-state-world#32).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#46",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/elements/tests.rs"
+  ],
+  "effect": "Nothing today; a later break in the role filling of these acts would go unnoticed by the tests.",
+  "fix": "In binding_is_closed_for_every_class assert the bound roles of warm_self, flee_fire (source = 40), light (instrument = 5) and carry_fire (patient = 40, instrument = first coal_carrier).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#16",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/typed_tests.rs"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "Delete set_land_store, use load_state(&SimpleValue::NULL) in typed_tests.rs:193, and correct the header and the land_store doc comment.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "If the path were used, a slip with an iron or a razor would leave a bruise instead of a burn or a cut.",
+  "fix": "Take the kind from wound_of(r[3]) and the site from r[2] (hand or finger = Hand, else Body), and test iron, shave and cut_nails.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#89",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "Nothing today; reusing a degree across fields or kinds of work would go unnoticed by the tests.",
+  "fix": "Extend the test with a plow on another place and another class on the same place under a different roller degree, and assert one more roll each and the new degree in the ledger and the stored proc.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#13",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "If the path were used, a botched surgery or resuscitation would wound the one who does it and not the patient.",
+  "fix": "Keep the victim role r[0] in ClassMeta next to injury and resolve it through plan.frame in outcome_extra; wound the actor only when the row says actor, and lay no wound when the role is not filled by an actor. Test body_care.revive and tr.surgery at Fumble.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#92",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs"
+  ],
+  "effect": "A person whose arms are both lost or badly hurt smothers a fire with a blanket lying nearby and is then recorded as holding the blanket in a hand.",
+  "fix": "In staged_outcome drop Hold for ELEMENTS also when the class uses no hands and the actor has no usable hand (all hand slots Lost, or hurt_hands). That needs facts passed into staged_outcome. Test with a near blanket for a hurt and a handless body.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#15",
+  "impact": "error_hidden",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/family.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "After one skip longer than 366 days a field is grown only for the last 366 days, and no gap says that the earlier days were left out.",
+  "fix": "In MaterialFamily::daily compute the dropped days (day - 366 - last_day when positive) and set state_fault, which settle_adapters already turns into a gap (or a separate code such as world.acts.daily). Add a we-world test for an advance of more than 366 days with a plot.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "family-state-world#53",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/land/mod.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/land/tests.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/DECISIONS.md"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "Remove the attribute, the test and its name in the DECISIONS test list.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#81",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/land/ops.rs"
+  ],
+  "effect": "Nothing today; if sowing stopped recording its day, a new crop could grow for days before it was sown and no test would notice.",
+  "fix": "Add a run_step test: sow on day 10 with last_day 3 gives sown_day Some(10), a second step on day 12 keeps it, ticks up to day 10 leave gdd 0 and day 11 raises it, and reaping to the end resets it to None.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#54",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/route.rs"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "Remove port_replies and the given.is_some() branch (or RouteReport altogether), and assert on Collect.replies, Collect.effects and pending() in the tests.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#47",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/route.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/lib.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch/social.rs"
+  ],
+  "effect": "Nothing changes in a world; the predicted number equals the one the pipeline gives.",
+  "fix": "Set the staged RollCtx.n from the hook's n in the social outcome_extra and delete next_act_n with its export and test; if a judge or cost hook needs the number earlier, make it a method of we_acts::ActsStore. Check that the roll keys stay the same.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#15",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/trades.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/typed.rs"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "In client_of, for Target::Ref take the recipient, else the patient when it is EntityId::Actor, and add a person and an item case to a_chained_step_never_names_the_load_as_the_client.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#47",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-acts-material/src/typed_tests.rs"
+  ],
+  "effect": "Nothing today; a tick that ignored the rain or the temperature would still pass this test.",
+  "fix": "Assert (moisture - 0.60).abs() < 1e-9 in land_state_lives_in_the_acts_store_and_ticks_daily.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#11",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-social/src/knowledge.rs:1388-1394",
+   "crates/we-acts-social/src/knowledge.rs:1176"
+  ],
+  "effect": "If knowledge acts were staged, a listener who caught only a voice or a noise would still learn the translated text from the translator.",
+  "fix": "In the Translate loop, skip hearers unless h.hears.is_none_or(|l| l == HearLevel::Words), as the ReadAloud loop does (one shared iterator over recipient and audience). Add an audience member below Words to a_text_read_or_translated_to_a_hearer_is_heard_from_the_actor.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#40",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-social/src/things.rs:314-318",
+   "crates/we-acts-social/src/things.rs:414",
+   "crates/we-acts-social/src/things.rs:520-524"
+  ],
+  "effect": "If things acts were staged without hold rows, everybody could take up to 25 kg in the hands whatever the state of the body.",
+  "fix": "Replace HoldCap with we_body::locomotion::HoldLimits in XFacts.hold and call HoldLimits::can_hold(kg, held_kg, hands used + grips - 1). Treat a missing row as a Gap instead of 25 kg. Do it together with staging the things family.",
+  "size": "medium"
+ },
+ {
+  "id": "act-facts-fields#34",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-acts-social/src/family.rs:514",
+   "crates/we-acts-social/src/family.rs:529",
+   "crates/we-acts-social/src/staging.rs:211",
+   "crates/we-acts-material/src/route.rs:222",
+   "crates/we-acts-material/src/lib.rs:30",
+   "crates/we-world/src/dispatch/social.rs:210"
+  ],
+  "effect": "Nothing visible: the predicted act number equals the one the pipeline gives.",
+  "fix": "Use the hook's n: call s.run_at(degree, n), which overrides RollCtx.n in a cloned context. Then delete route::next_act_n with its re-export and test, and stage the roll context without a number.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#30",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-acts-social/src/things.rs:437",
+   "crates/we-acts-social/src/tests.rs:384-470",
+   "crates/we-world/src/scene.rs:4501-4531"
+  ],
+  "effect": "Nothing visible: no test would notice if the social families and the real timing port disagreed.",
+  "fix": "Add one we-world test that fills XFacts.timing with things::timing(&WorldTiming { st, or, at }, who) and compares things::cost of Open with port.action_seconds(who, DoorOpen), rounded to 0.01 s, for warm and cold hands. With both arms out it must be Err(Gap timing). Do the same for one manual class with violence::Timing::of.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-social/src/things.rs:887-893",
+   "crates/we-acts-social/src/things.rs:1676-1698",
+   "crates/we-acts/src/outcome.rs:490-494"
+  ],
+  "effect": "If things acts were staged, a bag held in the hand could be put into itself and would then be nowhere.",
+  "fix": "In destination_refusal, return WrongDestination when the destination item is one of f.items(), or when walking its holder chain (Ent::Item) meets one of them. Add both cases to a_thing_is_put_only_into_a_container_or_the_own_bag.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-social/src/things.rs:664",
+   "crates/we-acts-social/src/things.rs:887-893",
+   "crates/we-acts-social/src/things.rs:1762-1770"
+  ],
+  "effect": "If things acts were staged, a thing could be hidden in a container that is unknown, far away, too small or no container at all.",
+  "fix": "In destination_refusal, also handle Hide when a destination is named: check it with unresolved(), and for an Item destination apply the ReachDest, ContainerOpen and Fits checks. Add a Hide case to the destination test.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#6",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-social/src/things.rs:1484-1489",
+   "crates/we-acts-social/src/things.rs:1874-1886",
+   "crates/we-acts-social/src/things.rs:2413-2443"
+  ],
+  "effect": "If things acts were staged, emptying a full chest would take 4 seconds however much is in it.",
+  "fix": "For XCls::Unpack, let n be the number of things taken out: the sum over the patients of contents_of(i).len(), or of the own Slot::Bag items for OwnBag, with a minimum of 1. Share the lookup with the Unpack branch of run, and assert the exact seconds in the unpacking test (12 and 4).",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#10",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-body/src/signs.rs"
+  ],
+  "effect": "Nothing in a world changes; a regression of the unfit-wound rule in the signs would go unnoticed.",
+  "fix": "In the test: let mut unfit = blow(2, BodyPart::RightArm, 0.0); unfit.bleed_ml_min = f64::NAN; assert!(!unfit.fits_schema()); and use it in b.wounds. Add a second case with severity = 9 and bleed 50, which must give no BloodOn(RightArm).",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#27",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/locomotion.rs"
+  ],
+  "effect": "None today; once the hold check is wired in, what a person can hold would depend on the order of taking.",
+  "fix": "In can_hold, after checking held_kg is finite and >= 0, use used = max(hands_used, ceil(held_kg / one_hand_kg)) when one_hand_kg > 0. Add a test that takes 50 and 30 kg in both orders and expects the second to be refused.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#56",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-acts-social/src/things.rs",
+   "crates/we-body/src/timing.rs"
+  ],
+  "effect": "None today; the two tables could drift apart later.",
+  "fix": "Use we_body::timing::{PUT_S, HIDE_PLACE_S, HIDE_BAG_S, SEARCH_PLACE_S, SEARCH_PERSON_S} in things::class and things::cost (we-body is already a dependency of we-acts-social).",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/bleeding.rs",
+   "crates/we-links/src/population.rs",
+   "crates/we-world/src/upkeep.rs"
+  ],
+  "effect": "With a corrupt saved wound row, the person would feel a wound, and be weakened by it in a fight, although it does not bleed.",
+  "fix": "Return 0.0 from wound_loss_ml when !w.fits_schema(), and add .filter(|w| w.fits_schema()) to the two wound copies in population.rs:258 and upkeep.rs:539. Test wound_lethality with a severity 9 wound.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#19",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-body/src/body.rs"
+  ],
+  "effect": "None now; a wrong argument in Body::step would not be caught.",
+  "fix": "Add a Body-level test: choke with compress_chest until the Asphyxia faint, set blood.lost_l to 0.45 of the volume, step on land until hypoxia_s is 0, and expect loc_cause BloodLoss, no Woke and one Faint. Do the same for a Drowning faint.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#18",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/body.rs"
+  ],
+  "effect": "A badly bled person who is also frozen or drunk is listed as unconscious from cold or alcohol instead of blood loss, and may wake a little later.",
+  "fix": "In these rules, test only the cause's own condition (drop !blood_down) and call self.vit.end_faint(blood_down, Cause::Rested, ..) instead of wake. Extend the wake-rule test with blood_down for the five causes.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#9",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/body.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "Someone woken early after a very long vigil is groggy for, say, 15 minutes instead of 22 or more; a normal night is unaffected.",
+  "fix": "In Body::wake: let lvl = crate::needs::sleep_level_of(self.needs_view(ctx, p).awake_min, ctx.day_min). Delete the uncalled Body::hear_sound, correct the sentence in DECISIONS 33, and add a test with a sleep debt.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#31",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/dispatch/typed.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "A small child or a badly weakened person can pick up a heavy thing such as plate armour.",
+  "fix": "In act_facts_without set act.body.lift_kg = Some(carry_kg) from b.hold_limits(&ctx, &self.or.body), delete the two unwrap_or fallbacks (typed.rs:628, elements_typed.rs:396), and add a we-world test that a too heavy grasp is refused with BodyWeak.",
+  "size": "medium"
+ },
+ {
+  "id": "space-place-graph#25",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/locomotion.rs",
+   "crates/we-body/src/body.rs"
+  ],
+  "effect": "None today; on a planet with other gravity the limits would be wrong once they are wired in.",
+  "fix": "Give Body::hold_limits, HoldLimits::of and carry_limit_kg a g: Option<f64> (None = reference G, as in DragEnv) and test that the limits scale with 1/g. At the least, record it as OPEN in requests/we-body.md and in the doc comment. Best done together with space-place-graph#31.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#36",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-contracts/src/polity.rs",
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "Nothing visible: no running code computes the value.",
+  "fix": "Delete `pressure` and `between` from we-contracts, and the test lines in we-society/src/engine.rs that use them.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#22",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-contracts/src/acts.rs",
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs",
+   "crates/we-acts/src/cost.rs"
+  ],
+  "effect": "A controlled person whose legs carry nobody, who carries water to another place, is not refused; the log says his speed is not known, and the act is done by the generic rules without the walk time.",
+  "fix": "Use opt_nonneg for facts.body.speed_m_s. In dispatch_free_in, refuse with BodyPosture when speed_m_s is Some(0.0) and the destination of a carry step is another place, as the move_self case already does. Add a test with a leg that cannot walk.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#24",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-contracts/src/acts.rs",
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Nothing visible: the only production writer keeps the two values equal.",
+  "fix": "In errors(), when slots is Some, add a rule that free_hands equals the number of hand slots in state Free. Set free_hands to 0 in the round-trip test, correct other test facts that break the rule, and add a rejecting case.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#23",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-contracts/src/acts.rs",
+   "crates/we-acts/src/outcome.rs",
+   "crates/we-acts/src/tests.rs"
+  ],
+  "effect": "A hand mishap with a different thing in each hand lands on the right arm, which is what the spec now says.",
+  "fix": "Drop the `instrument` parameter, its branch and its doc line from working_arm, and correct the tests that pass Some(&knife).",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#23",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-contracts/src/polity.rs",
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "Nothing visible: no running code computes the value.",
+  "fix": "Same as society-port-planet#36: delete `pressure` and `between` with the test lines that use them.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#38",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-contracts/src/port_stubs.rs",
+   "crates/we-contracts/src/world.rs"
+  ],
+  "effect": "Nothing visible: the validation rules themselves are right.",
+  "fix": "Move the `fields` closure to the top and compare the exact field in every case. Loop over volcano and the seven resource columns with 1.5, -0.1 and NaN, and add a negative-area case and an empty-columns case.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#43",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-contracts/src/ports.rs",
+   "crates/we-acts-social/src/things.rs",
+   "crates/we-acts-social/src/common.rs",
+   "crates/we-body/src/timing.rs",
+   "spec/s01-contracts.md"
+  ],
+  "effect": "Nothing visible: a hand-over takes the same time either way.",
+  "fix": "Remove HandOver from TimedAct, from its mappings in we-body and we-acts-social, from the port tests and from s01 4.1. The other way is to set timing = Some(TimedAct::HandOver) for Give, Gift and Return and add it to things::timing.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#24",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/forced.rs",
+   "crates/we-fight/src/resolve.rs"
+  ],
+  "effect": "In a river whose direction is unknown, a held captive stops trying to break free and a panicked fighter is not forced to flee; only a missing-data row is written.",
+  "fix": "Let the swept closure report fight.water.flow_to without returning: have forced_for return (Option<ForcedMove>, Option<Gap>) and fall through to the grabbed and panic causes when the direction is unknown. In the resolver add the gap event, and clear a stored forced move when the result is None.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#17",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs",
+   "crates/we-checks/src/cold.rs"
+  ],
+  "effect": "An overheated fighter put in water, or in air of unknown humidity, would shiver to hold his fever temperature instead of cooling down.",
+  "fix": "In env_advance, when core0 > NORMAL_CORE_C, do not call the shivering path: relax the core toward the medium with resting heat only, stop at 37 C and leave shiver_reserve untouched; use cold_state only from 37 C down. Test a 41.5 C core in 28 C water.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#16",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs",
+   "DECISIONS.md",
+   "spec/s10-hazards-scene-fight.md"
+  ],
+  "effect": "A choked-out fighter whose body is too hot or too cold when the 20 s wait ends stays unconscious for the rest of the fight, even after his temperature is normal again.",
+  "fix": "When the wait is over but core_keeps_out is still true, keep choke_out_s = Some(CHOKE_WAKE_S) instead of None, and send woke and clear it in the first step where the core no longer keeps the body out. Update the test that asserts choke_out_s is None, s10 5.3 step 7 and DECISIONS 38.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#28",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/resolve.rs"
+  ],
+  "effect": "A captive who is unconscious from blood loss alone and is held from the front is not choked by a holder who keeps the hold.",
+  "fix": "In phase 7 use posture_of(&cx, &r.w, b) == Posture::LieDown instead of prone(&r.w, b) for \"down\". Add tests for blood loss alone and for the unconscious condition alone.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#20",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-fight/src/resolve.rs"
+  ],
+  "effect": "Nothing changes in the world; a later error in the current speed handed to the body step would go unnoticed.",
+  "fix": "Add a resolver test with a port wrapper that records the PlaceEnv: undirected_ms Some(2.0) must give flow_ms Some(2.0) and flow_to None; a directed zone must give its length and bearing.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#21",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/shove.rs"
+  ],
+  "effect": "Where a cliff edge and a water place overlap, a shoved person may splash into the water instead of falling over the edge, depending on which place has the smaller number.",
+  "fix": "In landing() first look through the places for an Edge that holds the point; only if there is none look for a Water place to name the zone or report the unknown depth. Test both id orders.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#39",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/strike.rs",
+   "spec/s10-hazards-scene-fight.md",
+   "DECISIONS.md"
+  ],
+  "effect": "When a covered person leaves, the attacker's own blow and his free blow in the same moment are always both intercepted or both not, for the same geometry.",
+  "fix": "Use a separate key for the free strike only, e.g. cx.d100((\"free_cover\", m, att, def, c)) when `free`, and keep the key \"cover\" for ordinary strikes. Update s10 5.5 step 2 and DECISIONS 42.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#36",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-fight/src/stub.rs"
+  ],
+  "effect": "None in a world; only the test double has a smaller fist than the catalogue.",
+  "fix": "Set contact_cm2 to 40.0 for the stub fist.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/defense.rs",
+   "requests/we-body.md"
+  ],
+  "effect": "Someone who moves to shield another covers as many metres as his fight sheet allows, even where mud, water, tiredness or armour would slow him.",
+  "fix": "In cover() take `left` from move_budget(cx, st, b, cov, MoveMode::Sprint) and keep spending from the turn budget. Test with a slow move_speed port that expects cover_failed too_far.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/forced.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "A conscious man lying in a shallow current is treated as standing and stays where he is.",
+  "fix": "Skip the swim comparison only when !prone(st, a), he is not Under, and has_footing(...) holds. Add a prone row to the_current_takes_who_loses_his_footing, and state in DECISIONS 58 any depth that still holds a lying body.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#13",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/upkeep.rs",
+   "crates/we-links/src/population.rs",
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "A person with a damaged wound record would fight as if he had a real wound of severity 5, though his body ignores that record.",
+  "fix": "Filter by Wound::fits_schema where the sheet is built from the body: upkeep.rs sync_fight_sheets and population.rs actor_of. The gap sim.body.wound_row already reports the row. Test that an unfit chest wound does not change vital_status or blood loss.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#3",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "In a hand-built fight with heat or cold, an unwounded choked-out fighter stays unconscious for the rest of the fight even after his core is normal again.",
+  "fix": "When the wait is over and core_keeps_out holds, keep choke_out_s = Some(CHOKE_WAKE_S) instead of None, and send Woke and clear it in the first step where the core and the blood no longer keep him out. Adjust the two release tests, DECISIONS 38 and s10 5.3 step 7.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#6",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "None now; a later change to the guard would go unnoticed.",
+  "fix": "Add to that test: air_c 45, rh 0.6, depth_m None, high effort gives an unchanged core_c and no events; the same with depth_m Some(0.0) raises core_c.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#4",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs",
+   "crates/we-checks/src/cold.rs"
+  ],
+  "effect": "In a hand-built fight a 41.5 C fighter in 25 C water does not cool and uses up his shivering reserve.",
+  "fix": "In the kernel's carried-cooling block, for core0 > normal skip cold_state: relax the core toward max(normal, medium + steady*r) with the same tau and leave the reserve alone. Best as a small helper in we-checks cold.rs, with a multi-step test.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#30",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "None now.",
+  "fix": "Add cases with bleed_ml_min 600, choke_out_s Some(18.0), and the loss 10 ml short of 0.4 and of 0.5 of the volume. After one 3 s moment assert no Woke row, Fainted kept and choke_out_s None.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#16",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/resolve.rs",
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "In a hand-built fight, a faint from lack of air under water is told with the made-up cause body_env.",
+  "fix": "In kernel.rs give the hypoxic Faint cause_key(\"drowning\"). In resolve.rs build the faint data as for Died (no cause key when None). Extend the env-event test to the faint row.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#12",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-fight/src/resolve.rs"
+  ],
+  "effect": "None now.",
+  "fix": "Add a resolver test with a wrapper port that records the PlaceEnv. With a WaterZone with undirected_ms Some(2.0) assert flow_ms == Some(2.0) and flow_to == None.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#34",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/strike.rs",
+   "spec/s10-hazards-scene-fight.md"
+  ],
+  "effect": "In that rare moment, whether the coverer takes the blow comes out from one die for both blows instead of two (the shares can differ).",
+  "fix": "For free strikes key the cover die with the tag, e.g. (\"cover\", \"free_strike\", m, att, def, c), and keep the old key for plain strikes. Note it in s10 5.5 step 2 and add a test over several seeds.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#31",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-fight/src/stub.rs"
+  ],
+  "effect": "None.",
+  "fix": "Set contact_cm2: 40.0 in the stub fist. Optionally assert in a test that the stub fist equals the kernel's fist record.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#26",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/body.rs",
+   "crates/we-links/src/fight.rs"
+  ],
+  "effect": "None; no fight emits a depth without a speed.",
+  "fix": "Give the closure `afraid` of that test a flow_ms parameter and assert afraid(Some(1.5), None) == 0.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#21",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs",
+   "crates/we-fight/src/rescue.rs"
+  ],
+  "effect": "A gap row would name the helper instead of the patient and give no cause.",
+  "fix": "In KernelPorts::aid match Err(e) and add .about(format!(\"{}: {e}\", patient.actor)) for the patient sheet, and the same with helper.actor for the helper sheet and the check. Test with a patient of mass NaN.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#22",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "None.",
+  "fix": "In the_kernel_aid_is_the_aid_rule_of_the_body add a patient with a severity 5 chest wound and assert done == false, reason aid.patient_dead, degree None, sheet unchanged.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#37",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/tests/t_pass2.rs",
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "None.",
+  "fix": "In the loop of the_kernel_aid_is_the_aid_rule_of_the_body compute the expected degree with judge.check and Tool::new(IMPROVISED_QUALITY, &[SURGERY]) on the same key, assert equality, and assert that a tool of normal quality gives another degree at least once.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#46",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/touch.rs"
+  ],
+  "effect": "A bystander would press the already tied limb while an open wound bleeds on.",
+  "fix": "Add `&& w.tourniquet_s.is_none()` to the filter in `bleeding`. Test a tied strong wound beside an open weaker one, and one tied wound alone (no press offered).",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#53",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/timing.rs",
+   "crates/we-sim/src/sky.rs"
+  ],
+  "effect": "None today.",
+  "fix": "In WorldTiming::ground call outside_body_env_ground and return None when the ground is None or has mud_unknown or snow_unknown. Test an outdoor step without weather and one with undecided mud. Do it together with staging Staged::Things / Staged::Violence.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#54",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-links/src/timing.rs",
+   "crates/we-body/src/body.rs"
+  ],
+  "effect": "None; a little extra CPU per timed act of a scene moment.",
+  "fix": "Split Body::usable_hands() (conscious and arm part factors, no caps) out of hold_limits, use it in both places.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#3",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/body.rs",
+   "crates/we-links/src/config.rs"
+  ],
+  "effect": "Only in a python_parity world: a heavy blunt weapon aimed at somebody frightens him a little less than its real damage there would justify.",
+  "fix": "Use crate::fear::judge(s.config.rules).expected_damage(&inp). Test a mace on a 4 kg target under Rules::default() and Rules::python_parity(). Name this reader in the doc of LinkConfig.rules.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#4",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/fear.rs"
+  ],
+  "effect": "None.",
+  "fix": "In the tests of fear.rs: an actor with a severity 3 wound, 200 keys, count the Steady results of fear::save under Rules::default() and with pain: false, and assert they differ and that the second equals the count of the same actor without wounds.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#8",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/tests/t_fire.rs",
+   "crates/we-links/src/fire/acts.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add the third case: FireSet on the house, extinguish the room before any step, one step, ignite_room(&mut s, None), then steps; assert exactly one FireLit { Room } from the steps.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#2",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/body.rs"
+  ],
+  "effect": "Only in a python_parity world: the fear of an aimed heavy blunt weapon is slightly too low.",
+  "fix": "See species-profile#3.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#13",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-links/src/creatures.rs",
+   "crates/we-links/src/scene.rs"
+  ],
+  "effect": "None.",
+  "fix": "Delete creatures::hungry, use beast_drive(b, s.minute) in the attack branch of react, keep the fed-time test for the eating branch, and correct the full_min doc.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#12",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-links/src/creatures.rs",
+   "crates/we-cosmos/src/life/biology.rs"
+  ],
+  "effect": "None.",
+  "fix": "Make the three pub consts in we_cosmos::life::biology, use them in `can`, and use them in species_card instead of the local consts.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#0",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/fight.rs"
+  ],
+  "effect": "For the rest of one fight moment, a swimmer wounded or tourniqueted in that moment still swims at his old speed; from the next moment on he is slowed.",
+  "fix": "Move the `since` ratio (speed share now / sheet_share at the start; 0 when effective_speed is 0) into a helper. Use it in move_speed_m_s and multiply swim_ms by it in swim_speed_m_s. Add a test that wounds the sheet after ScenePorts::of.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#8",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-fight/src/rescue.rs",
+   "crates/we-fight/src/kernel.rs",
+   "crates/we-body/src/care.rs"
+  ],
+  "effect": "Nothing visible; the two copies agree today.",
+  "fix": "Put the target choice in one function over (id, bleed, on_limb, tourniquet) in a crate both see, for example we-checks beside bandage_bleed_factor, and call it from Body::aid_target and rescue::aid_target. Drop LegsUp from the last match arm of KernelPorts::aid.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#6",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-fight/src/kernel.rs",
+   "crates/we-fight/src/rescue.rs"
+  ],
+  "effect": "The gap log would name the helper instead of the patient whose sheet cannot be read, and would not say why.",
+  "fix": "In KernelPorts::aid use the tryk! form or gap_of(e): `.about(helper.actor)` for the helper sheet and the check, `.about(patient.actor)` for the patient sheet, keeping the CheckError text. Test with a patient of mass_kg 0.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#7",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Answer Press and LegsUp in KernelPorts::aid with one refusal (for example `aid.no_move`). Remove the PRESS_FACTOR arm, its sentence in the doc comment and the Press assertion of the_kernel_aid_is_the_aid_rule_of_the_body.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#9",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/fire/acts.rs"
+  ],
+  "effect": "A house lit through the port would burn without any public 'fire lit' event.",
+  "fix": "In `via`, after the call, if r.public is FireLit { fire: FireId::Room }, set s.fire.room.lit_told = false so that room_step reports it. Add a port case to the_ignition_of_a_house_is_told_once.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#29",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/perception.rs"
+  ],
+  "effect": "A percept of somebody standing outside the open door would carry the room's place id; nothing in the running world shows it.",
+  "fix": "Add a helper that gives Some(s.place) when no room is set or both points are on the same side of s.perception.room, else None. Use it in `pass` and `gestures`. Test with a preset smaller room and an open door.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#13",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/society.rs"
+  ],
+  "effect": "The law case of somebody who walked out of a scene is recorded as if he were still there (actor_left false), so its first steps have no search; the later recomputation has it. The missing counts of the engagement record are fixed (DECISIONS.md 69).",
+  "fix": "In record_case use `s.actor(c.actor).is_none_or(|x| x.pos.is_none())`. Test with a fighter who left.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#0",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/space.rs"
+  ],
+  "effect": "When a fighter who chose to flee is killed in that same moment, his comrades still count him as a runner and get a little extra fear in the next moment.",
+  "fix": "Add `s.actor(*a).is_some_and(|x| x.alive)` to the filter of fleeing() and to the skip condition of flee_step. Test both with a dead actor.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#1",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/space.rs",
+   "crates/we-links/src/fight.rs",
+   "crates/we-links/src/society.rs"
+  ],
+  "effect": "A fighter under a hold order is told that he stood his ground, yet he disappears through the door in the same moment.",
+  "fix": "Store the actors of refused_flights for the moment in the scene (cleared in before_inputs) and skip them in the `late` loop and in fleeing().",
+  "size": "medium"
+ },
+ {
+  "id": "hazards-places#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/tests/t_space.rs"
+  ],
+  "effect": "Nothing visible; the code is right.",
+  "fix": "Add a case with a dead actor beside the door whose move is fight: \"flee\", and a living neighbour with the same move as control. Assert that the dead one keeps his pos and is in neither space.exited nor exit_plan.leaving.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#25",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/tests/t_pass2.rs",
+   "crates/we-fight/src/kernel.rs"
+  ],
+  "effect": "Nothing visible; the code uses the improvised tool.",
+  "fix": "In the_kernel_aid_is_the_aid_rule_of_the_body (we-fight kernel.rs), compute the expected degree with Judge::check and the explicit -15 tool on the same key. Assert that it is equal and that some seed differs without the tool. Add a weaker bleeder on another limb for the tourniquet. Compare with Body::aid_target in the we-links test.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#26",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Add a we-world test with a real bandage from st.items.create: bandage an ally, close_scene, assert ItemState::Broken, open a second fight and assert no Effect::Aid.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#10",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-links/src/timing.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "In a_step_knows_the_ground_and_the_load, call whereabouts.start_move(who, STREET, ..) from ROOM and assert that the Step seconds equal the snow value.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#9",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/timing.rs"
+  ],
+  "effect": "A step outdoors would be timed as on dry level ground when the weather is unknown, without a note.",
+  "fix": "In WorldTiming::ground use sky::outside_body_env_ground and return None when its ground is None or mud or snow is unknown. If the fallback is wanted, say so in the doc of WorldTiming and in DECISIONS 64.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-links/src/timing.rs"
+  ],
+  "effect": "Nothing today; an attack by a beast through the act pipeline would be refused for want of a time.",
+  "fix": "In WorldTiming::action_seconds answer TimedAct::Round with ROUND_S for a creature that st.creatures knows as alive, and keep None for the rest. Extend who_cannot_act_has_no_seconds.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#11",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-links/src/timing.rs",
+   "crates/we-body/src/body.rs"
+  ],
+  "effect": "Nothing visible; some wasted computation.",
+  "fix": "Add Body::usable_hands() and use it in hold_limits and PersonTiming::new. Add WorldTiming::of(who) -> Option<PersonTiming> for callers that time several acts, and drop the caps call for the unused reaction time.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#43",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-cli/src/store.rs",
+   "crates/we-world/src/persist.rs"
+  ],
+  "effect": "Nothing visible: both copies of the check give the same answer today.",
+  "fix": "Export one function from we-world that checks a Record's versions and the snapshot format and returns LoadError. Call it from Engine::open_with and from the CLI. Keep only the retry loop of committed_snapshot in the CLI.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#24",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-core/src/record.rs"
+  ],
+  "effect": "If manifest.json vanished before the first commit and cannot be rewritten, the run goes on silently and the next open fails with manifest_missing.",
+  "fix": "Replace the inner block with `if let Err(e) = canon::to_canon_bytes(v).map_err(StoreError::from).and_then(|b| put_file(&self.manifest_path(), &b)) { lag.push(format!(\"manifest write: {e}\")); }` (adapt the error conversion).",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#37",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-core/src/record.rs"
+  ],
+  "effect": "Same as far-skip-rollup#24: the failed manifest write is silent and the next open reports manifest_missing.",
+  "fix": "Fix once, as in far-skip-rollup#24.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#39",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-cosmos/src/service.rs"
+  ],
+  "effect": "Nothing today: the columns are mapped correctly.",
+  "fix": "In that test add `assert_eq!(cols.ice, h.planet.columns.ice.as_slice()); assert_eq!(cols.volcano, h.planet.columns.volcano.as_slice());` and assert that some volcano value is above 0.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-hazards/src/local/day.rs",
+   "crates/we-hazards/src/local/tests.rs"
+  ],
+  "effect": "Nothing today: the code subtracts only the melt the seen pack did not take.",
+  "fix": "Add a we-hazards test. With swe 100, bound Some(120) and a thaw hour that the pack absorbs, the bound stays 120. In the hour the pack runs out, the bound drops by potential minus melt. With flux -1 the call returns 0 and the bound is None.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#4",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-hazards/src/local/day.rs",
+   "crates/we-hazards/src/local/tests.rs",
+   "crates/we-sim/src/sky.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "Ash from an eruption on a day of pure frost snowfall is weighed as rain-wet (1750 instead of 1400 kg/m3), so somewhat more roofs collapse.",
+  "fix": "In wet_from, count an hour only if rain is finite and above 0 and its snow share is below SNOW_KIND_SHARE, through one helper shared with we_sim::sky::wetting_rain. Add a snowfall-with-trace case to eruption_wetness_remainder_minute_uses_last_row and name the reader in DECISIONS 57.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#15",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-hazards/src/local/day.rs"
+  ],
+  "effect": "Same as body-wiring#4: ash on a snowfall day counts as rain-wet and brings down somewhat more roofs.",
+  "fix": "Fix once, as in body-wiring#4.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#21",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-mind/src/agency/choose.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Drop `pub`.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#31",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-mind/src/agency/choose.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Fix once: drop `pub` at choose.rs:68.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#19",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-perception/src/knowledge/ledger.rs"
+  ],
+  "effect": "Nothing visible; at most a clippy warning.",
+  "fix": "Write `final_of(r)`.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#20",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-perception/src/knowledge/ledger.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "A person who changed address or trade twice and forgot the latest one may believe the oldest value instead of the middle one, until the next stepped day corrects it.",
+  "fix": "Walk the supersedes chain from the record and skip the record if any later record on it is alive and was recorded with another value. Reword DECISIONS 34 and add a three-value test where only the last is forgotten.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#21",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-perception/src/knowledge/tests.rs"
+  ],
+  "effect": "Nothing today: the liveness check of the successor is in the code.",
+  "fix": "Add a ledger test: old value rehearsed for years, successor learnt with with_imp(0.0) and with_supersedes. Assert the new value the day after the change, and the old value once the successor is forgotten.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#9",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs"
+  ],
+  "effect": "A person who sets out while out of breath would need more days for the same journey than a rested one.",
+  "fix": "In level_ms use `MoverView { lying: false, effort_speed: 1.0, ..body.mover_view(..) }`. First check that no body state gives effort_speed 0, because the other callers test the speed for > 0. Add a test with a spent and a rested body that take the same trip minutes.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#5",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/ports.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-body/src/care.rs"
+  ],
+  "effect": "A helper would bandage a broken wound record that does not bleed, while the real wound goes on bleeding.",
+  "fix": "Add `w.fits_schema()` to both filters, with one test that has a valid bleeding wound next to an unfit one.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#12",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/oracles.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs"
+  ],
+  "effect": "A person sent to a place without a way would appear there at once.",
+  "fix": "In GraphRoads::road_minutes return Some(INFINITY) when the graph knows both places but route(..).ok is false. Keep None for a missing graph, an unknown place or no pace. Test go_to_place on a GraphRoads with two unconnected places.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#28",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Nothing today; a regression would give people double or missing nights after a long skip.",
+  "fix": "Add one body_clock_tests case: fold (max_catchup_days 0), assert cursor > body.now(), then 30-minute waits over a day give 480 minutes of sleep and he is awake afterwards. For an undriven person, a catch-up to noon and then the tick must not move needs.sleep.since.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#29",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Nothing today; an undriven person could lose or double the rest of a broken night unnoticed.",
+  "fix": "Extend that test after minute 180: set ControlKind::Npc, then catch up to minute 720 (480 minutes slept, awake); in a second run only the tick at 1440 (480). Add a case with scene_held set that adds no sleep.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#26",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A controlled person who waits through the night gets no sleep if another controlled person in the same place acts every minute.",
+  "fix": "Make the cut depend on being asked: `let asked = driven && p.plan.busy_until <= at.minute().0; let minutes = if asked { rest.min(dt / 60.0 - 1.0) } else { rest };`. bring_to_decision already breaks the night off when he is free. Add a test with a busy driven bystander stepped every minute.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#33",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A controlled person woken by a noise at one in the morning stays awake for the rest of the night although he only waits.",
+  "fix": "The fix of dead-won#27 covers it: with the broken night on record had > 0, and he sleeps on. Add a test: asleep off screen, woken in a scene at 01:00, scene closed, 30-minute waits; he sleeps the rest.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#27",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A sleeper woken in a scene sleeps another whole night in the middle of the same day.",
+  "fix": "Move the wake that keeps the record (`let night = sleep.clone(); b.wake(..); sleep = SleepAnchor { until: b.now_min(), ..night }`) into one helper and use it in bring_to_decision and wake_bodies. Test that the total sleep of that local day is one night.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#23",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/contacts.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/agents.rs"
+  ],
+  "effect": "None in the world; long skips take longer than needed.",
+  "fix": "Build the closeness of a person once per day and update the two entries a talk changes; use lives_at only when somebody is born or dies within the day. The choice of partner must stay bit-identical.",
+  "size": "medium"
+ },
+ {
+  "id": "far-skip-rollup#6",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/lib.rs"
+  ],
+  "effect": "None.",
+  "fix": "Remove `run`, make run_as and DayMode pub(crate) and let the tests name their mode. Remove catch_up and its export; the tests call catch_up_timed.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#44",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Somebody who dies early in the stretch is paid wages and pensions and charged rent and food until its end.",
+  "fix": "Give each person his own end, the earlier of `last` and the last local day before core.dies; pass it to econ_day and rents_due, and scale the living costs by his own number of days. Test a resident who dies early in the stretch.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#46",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "The log of such a skip has transfer rows for the sampled days that the folded days before them do not have; the state is the same.",
+  "fix": "In sampled_days filter `!matches!(e, SimEvent::Mind(_))` out of the rows of sampled_economy, and assert it in the_sampled_part_of_a_fold_pays_its_paydays_once.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#43",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/requests/we-sim.md"
+  ],
+  "effect": "Over very long folds a household with a full larder pays nothing for food, and one with an empty larder pays about twice too much.",
+  "fix": "After each sampled day apply its Money and Thing effects of this person to `econ` (wallet and stock). Compare the sampled cost with the same days lived one by one for a full and an empty larder, then close item 42.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#5",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "None.",
+  "fix": "`let cash0 = if sys == DailySystem::Economy { resident_cash(st, site) } else { 0 };`",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#3",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/polity.rs"
+  ],
+  "effect": "Nothing today; a wrong count would change the war deaths and the reported length of a year unnoticed.",
+  "fix": "In that test pair each Rollup {from, to} with its RolledUp and assert days == to.0 - from.0 + 1. Add a far run through advance_timed with war_loss_per_day = 1.0 and drafted residents who die of war only at the step of the war year.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#4",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-sim/src/daily.rs:1300",
+   "crates/we-sim/src/daily.rs:1383"
+  ],
+  "effect": "None in a run; a bug in the tail of a very long fold would go unnoticed.",
+  "fix": "Add a fold_timed test of a Background site over more than ROLLUP_EXACT_DAYS days with one cataclysm onset in the exact part and one in the tail. Assert each onset once and in time order, RolledUp.days equal to the whole fold, and net_cash equal to the change of the residents' cash.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#2",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-sim/src/daily.rs:2244",
+   "crates/we-sim/src/daily.rs:2258"
+  ],
+  "effect": "None in a run.",
+  "fix": "In a_wound_heals_in_a_fold replace the check with assert!(p.core.alive && b.wounds.is_empty(), ...), treating the wound first as the helper unwell() does if the seed infects it.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#45",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-sim/src/daily.rs:1180",
+   "crates/we-sim/src/daily.rs:2472"
+  ],
+  "effect": "None in a run.",
+  "fix": "Add the two proposed cases to the unpaid-dues test: cash 400 with rent 300 (one rent paid, date moved by one month, no gap), and cash 0 with a pension larger than the rents (all rents paid).",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#38",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/hazards.rs:835",
+   "crates/we-sim/src/hazards.rs:871",
+   "crates/we-hazards/src/cataclysm/types.rs:603",
+   "crates/we-hazards/src/cataclysm/world.rs:581",
+   "crates/we-hazards/src/cataclysm/world.rs:655"
+  ],
+  "effect": "None; the arrival time is computed twice with the same formula.",
+  "fix": "Add start: f64 to ActiveNode, fill it at the two places that build it, use stamp(a.start) in cataclysm_window, and delete arrival_of with its gap branch and unused imports.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#18",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/polity.rs:122",
+   "crates/we-sim/src/polity.rs:210",
+   "crates/we-sim/src/daily.rs:936"
+  ],
+  "effect": "In years when the country has no facts, drafted residents of its last known war keep dying at the yearly war rate.",
+  "fix": "In refresh_year, and in DailySystem::PolityRefresh, roll casualties only when the site's polity_now.year == at.year() after refresh. Put the year in the gap subject of sim.polity.unavailable. Test with facts for year 1 at war and none for year 2.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#41",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/work.rs:17",
+   "crates/we-sim/src/daily.rs:944"
+  ],
+  "effect": "None.",
+  "fix": "Remove the active lookup and the early return, and say in the doc comment that the caller runs it only for a watched day. Check first that the two direct calls in tests_v2.rs (lines 885 and 910) use an Active site.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#45",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/ports.rs:114",
+   "crates/we-sim/src/effects.rs:565"
+  ],
+  "effect": "A tourniquet applied outside a scene to someone whose worst bleeding is on the trunk does nothing, while the act is reported as done and the log gets a sim.effects.aid gap.",
+  "fix": "Same change as fight-records#47. Also let legs_up pass without a wound, since the port refuses it with aid.no_wound when there is none.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#47",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/ports.rs:123",
+   "crates/we-body/src/care.rs:166"
+  ],
+  "effect": "A controlled person outside a scene who has a worse trunk wound and a bleeding limb puts on a tourniquet, is told it is done, and the limb bleeds on.",
+  "fix": "For AidKind::Tourniquet without a named wound use b.aid_target(kind) and return fail(\"aid.no_wound\") when it is None. Add a we-sim ports test with a worse chest wound and an arm wound, and one with only a chest wound.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/action.rs:748",
+   "crates/we-sim/src/action.rs:1113"
+  ],
+  "effect": "A person who 'travels' to the site they already live at loses their address, home and loss record.",
+  "fix": "In the Travel pre-check of facts_of refuse t == person.core.site (for example RefusalCode::PlaceNoRoad or an already-here code). Add a test that home, address and displaced stay.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#10",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/scene.rs:5876",
+   "crates/we-sim/src/hazards.rs:506"
+  ],
+  "effect": "None in a run.",
+  "fix": "Use the literal \"sweptbywave\" in the scene test, and add a we-sim test that sends WorldEffect::Death { cause: SweptByWave } through apply_world_effects and expects that cause in PersonDied.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#12",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/wide.rs:169",
+   "crates/we-sim/src/hazards.rs:103",
+   "crates/we-sim/src/hazards.rs:580"
+  ],
+  "effect": "The record of a burnt home can name the new address together with the place of the old home, so a later hazard at the old home books its damage to the wrong address.",
+  "fix": "In house_fires_as, when home_on gives a place whose address in the graph (as address_of_home finds it) is not the burnt address a, use home_place_id(seed, site, &key) for ext.home and Displaced.home. Share the helper with hazards.rs and add the widow test.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#32",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/society.rs:15",
+   "crates/we-sim/src/society.rs:33",
+   "crates/we-society/src/world.rs:128",
+   "crates/we-sim/src/law.rs:295"
+  ],
+  "effect": "Guards of a settlement are 5 % of the state's army over its provinces, so a village can get a town's guard and a state with a tiny army has none, and then no offence there is ever reported or arrested.",
+  "fix": "Put the settlement card's guard on PolityQuery and use it for the site, or as a first step use card.guard divided over the state's settlements. Delete GUARD_SHARE_OF_ARMY and guard_of, and test army 0 with guard above 0.",
+  "size": "medium"
+ },
+ {
+  "id": "society-port-planet#31",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/world.rs:119",
+   "crates/we-society/src/engine.rs:1940",
+   "crates/we-sim/src/society.rs:97"
+  ],
+  "effect": "None in a run; the mapping reads correctly today.",
+  "fix": "Add a we-society test with a StateCard that has a distinct value in every field and a hand-written PolityCard literal. In the_facts_carry_the_laws_of_the_card also assert population, army, wars, allies, guard and food_months.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#59",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/daily.rs:129",
+   "crates/we-sim/src/daily.rs:664",
+   "crates/we-sim/src/hazards.rs:288"
+  ],
+  "effect": "On a site nobody watches, a sick person would infect those at the place where he was last seen, not his household.",
+  "fix": "Pass the day and the lived flag into illness_contacts and take the place from the rule of stand_of (registry when the day was watched or a scene holds him, else home_on), in one shared helper. Add the market and household test for Background and Active.",
+  "size": "medium"
+ },
+ {
+  "id": "space-place-graph#14",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/hazards.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/wide.rs"
+  ],
+  "effect": "Nothing visible; the daily hazard pass does a redundant scan of all people.",
+  "fix": "Pass the resident list to site_places as a parameter.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#13",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/tests_v2.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/hazards.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Add a case with no registry row and scene_held set: no harm and no gap.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#60",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/tests_v2.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/wide.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Extend the house-fire and the cataclysm test with a caught-up day (not Watched) where the registry has the person outdoors and he must count as at home.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#48",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/ports.rs"
+  ],
+  "effect": "If a host called an item verb, a hurt or weak person would handle the thing in the standard time and could hold what his hands cannot.",
+  "fix": "Take the seconds from we_body::timing (item_seconds / action_seconds) with the actor's timing view, ask Body::hold_limits in item_act and delete the duplicated rows.",
+  "size": "medium"
+ },
+ {
+  "id": "dead-won#11",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/oracles.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs"
+  ],
+  "effect": "A host that calls go_to_place directly would see a person arrive at once in a place no road leads to.",
+  "fix": "In GraphRoads::road_minutes return Some(f64::INFINITY) when both places are in the graph and no route joins them, and None only when a place is unknown; test go_to_place with a real GraphRoads.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#2",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs"
+  ],
+  "effect": "A host that calls travel for a spent person would see him arrive much too late.",
+  "fix": "For Travel take the speed from a MoverView with lying false and effort_speed 1.0; keep level_ms only for the question whether he can walk.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#27",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/action.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/contacts.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Rename the one in action.rs to free_to_move and let the one in contacts.rs build on it.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#0",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A person kept awake for a day or more nods off at hours that ignore the time of day.",
+  "fix": "In live, set local_min for each slice to the minutes from d.midnight to the slice start, modulo the day length.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#30",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/hazards.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A person woken in the night who then does nothing sleeps a second full night.",
+  "fix": "One shared helper that wakes the body and keeps the anchor of the night ended at now, used by all three callers.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#12",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/lib.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/tests_body_wiring.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Delete both and the re-export; let the tests call run_as and catch_up_timed.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#11",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Nothing visible except a slower long skip.",
+  "fix": "Compute cash0 only for the Economy system.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#10",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/hazards.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Add the fold_timed test the finding describes: a cataclysm inside the sampled part takes effect exactly once.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#2",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Run DailySystem::Knowledge through run_as over enough days and assert that home.address and home.city are kept.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#13",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/effects.rs"
+  ],
+  "effect": "A wound from a free act is dated some minutes too early and bleeds for that much longer.",
+  "fix": "Add Effect::Wound and Effect::Aid of a person to starts_a_course, so that the body is brought to the instant of the effect first.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/hazards.rs",
+   "crates/we-sim/src/homes.rs"
+  ],
+  "effect": "When the old place of a resident without an address falls, the damage row lands on the new address given to him the same midnight, so an intact house counts as a ruin for good.",
+  "fix": "In address_of_home tell 'home is the present dwelling' apart from 'the graph knows the home but it has no address'. In the second case write no wide.damage row, and keep the present address only as Displaced.from (or make from optional).",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#6",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/hazards.rs",
+   "crates/we-sim/src/wide.rs"
+  ],
+  "effect": "No visible effect, only repeated work.",
+  "fix": "Pass the resident list the caller already has to site_places and flat_homes.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#5",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-sim/src/tests_v2.rs"
+  ],
+  "effect": "None. The code is right, but a regression would go unnoticed.",
+  "fix": "Add a case with one Stand::NoRow person who has scene_held = Some(SceneId(1)) and the others in ROOM. Assert no NO_PLACE_GAP and that he is unhurt.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#3",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/hazards.rs"
+  ],
+  "effect": "The gap list says the place graph of a settlement is missing although nobody lives there and nothing is wrong.",
+  "fix": "Report the gap only when !residents.is_empty() && graph.is_none(), and add a test for an empty site.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#20",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-hazards/src/cataclysm/types.rs",
+   "crates/we-hazards/src/cataclysm/world.rs",
+   "crates/we-sim/src/hazards.rs"
+  ],
+  "effect": "None today. The two copies of the arrival rule give the same instant.",
+  "fix": "Add start: f64 to ActiveNode, fill it at both sites, use stamp(a.start) in cataclysm_window, and delete arrival_of with its gap branch and the imports field_at, QuerySite and EventId, which only it uses.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#17",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs",
+   "crates/we-sim/src/daily.rs",
+   "crates/we-sim/src/polity.rs"
+  ],
+  "effect": "A soldier who was in a scene during his service comes home with the hunger, thirst and sleep need of the service days before the scene.",
+  "fix": "Make pass_off_screen pub and call it with the clock for cast members with ext.squad before scene_held is set, at both places. Add a test: draft, service, scene, discharge.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/polity.rs"
+  ],
+  "effect": "In a year whose country facts cannot be read, soldiers still die for the last known war, and only the first such year is logged.",
+  "fix": "In refresh_year roll the casualties only when polity_now.year == at.year() after refresh, and add the year to the gap subject. Extend the named test with a loss of 1.0.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#29",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/ports.rs"
+  ],
+  "effect": "A player with a chest wound worse than his arm wound who picks 'tourniquet' outside a scene is told it was done, but nothing is tied and the arm keeps bleeding.",
+  "fix": "Use b.aid_target(kind) when no wound is named and return fail(\"aid.no_wound\") when it gives None. For a tourniquet also refuse a named wound that is off a limb.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#22",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/ports.rs"
+  ],
+  "effect": "The tourniquet verb outside a scene goes to the worst bleeder of any part and does nothing when that is not a limb. It can also choose a limb that is already tied.",
+  "fix": "The same change: body.aid_target(kind) in the aid port, with a refusal when it gives None.",
+  "size": "small"
+ },
+ {
+  "id": "body-wiring#12",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-body/src/care.rs",
+   "crates/we-sim/src/ports.rs",
+   "crates/we-links/src/touch.rs"
+  ],
+  "effect": "Aid would treat a malformed wound that does not bleed instead of the real bleeding one.",
+  "fix": "Filter by Wound::fits_schema in Body::aid_target and let the port call it (fixes this with fight-records#29). Add severity <= SEVERITY_MAX to touch.rs bleeding().",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#34",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/ports.rs"
+  ],
+  "effect": "An item verb of the world catalogue would let anybody pick up or wear a thing of any mass.",
+  "fix": "In item_act, for take, pick_up, draw, take_off, wear, stow and give (receiver), compute hold_limits and refuse when the thing or the load is over them. Add a LocalExecutor test with a too heavy thing.",
+  "size": "medium"
+ },
+ {
+  "id": "society-port-planet#25",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-sim/src/society.rs",
+   "requests/we-society.md"
+  ],
+  "effect": "None. The code never runs.",
+  "fix": "Delete record and record_years with the PolityWorld and PolityError import, and describe PolityTimeline as an insert-only oracle for tests. Correct the sentence in requests/we-society.md.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#42",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "In the_space_branch_needs_a_provider_and_asks_it_once (it already has World w), assert that (w.civ.world.metal, fuel, fertile) equals earth_surface().stores() and is not (0.5, 0.5, 0.5).",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#49",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "Nothing in a running world.",
+  "fix": "At the start of mode(), return SocietyError::Gift when gifts is not empty and tech is not TechConfig::Chronicle. Extend the test with a Fixed and a Schedule tech.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#14",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-society/src/engine.rs",
+   "crates/we-world/src/genesis.rs",
+   "requests/we-society.md",
+   "DECISIONS.md"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Move the tests to the port methods, delete the six wrappers and the tech field and parameter of SocietyEngine::new, and update the callers in we-world genesis.rs. Keep try_scene_point and try_point_at. Close the OPEN line and fix the wording in DECISIONS.md 52.",
+  "size": "medium"
+ },
+ {
+  "id": "society-port-planet#13",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-society/src/engine.rs",
+   "requests/we-society.md"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Until a reader exists, add to the OPEN line in requests/we-society.md that coexistence refuses a genesis biosphere. When a reader is added, write genesis_coexistence through genesis_world, sharing the body of coexistence_in.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#11",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/world.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Add a unit test in world.rs with a StateCard whose fields all differ and compare it with a PolityCard literal, including the three conscription values.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#21",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/engine.rs",
+   "crates/we-society/src/surface.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Extend WithColumns with one planet whose columns are consistent but of another length, and one whose cell(i) is None for one index. Assert SocietyFault::Planet with the matching message.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#20",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/surface.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Add three assert_eq! lines for s.volcano, s.ice and s.sea against p.columns, and assert that some volcano value is above 0 and some ice flag is true.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#40",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/world.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "One literal test in world.rs with distinct field values and all three levy ways.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#48",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/world.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Take the earliest e.t() of the new events that name the state from w.peek(). Advance to just before it and assert UnknownState, then to just after it and assert Ok.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#44",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-society/src/culture.rs",
+   "crates/we-society/src/world.rs",
+   "crates/we-sim/src/polity.rs",
+   "crates/we-sim/src/society.rs",
+   "crates/we-contracts/src/world_acts.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Use pub use we_contracts::world_acts::LevyWay as Conscription and add a Default of Levy to LevyWay. Delete the From impl, conscription_of and the related assertion in we-sim society.rs. The serde keys are the same.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#10",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-society/src/engine.rs",
+   "crates/we-society/src/lib.rs",
+   "crates/we-world/src/genesis.rs",
+   "requests/we-society.md"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "As for #14, and also drop the MapLore and StateLore re-export in lib.rs:40.",
+  "size": "medium"
+ },
+ {
+  "id": "far-skip-rollup#39",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "The same world, but long skips take longer than they need to.",
+  "fix": "Split hist_input: compute changes, shocks and fill first, and build the static part only in the None => Hist::new branch.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-society/src/engine.rs",
+   "crates/we-contracts/src/polity.rs"
+  ],
+  "effect": "Nothing in a running world.",
+  "fix": "In try_point_at, refuse non-finite coordinates and latitudes outside -90..=90 with a new SocietyFault::BadPoint. Make point() return SocietyError::Planet when the cell is missing. Test both.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#26",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-society/src/surface.rs",
+   "crates/we-society/src/engine.rs"
+  ],
+  "effect": "Nothing in a running world.",
+  "fix": "In the loop, return Err(format!(\"cell {i}: neighbour {j} is not a cell of the planet\")) when j >= n, and add the case to the_port_refuses_a_planet_with_broken_columns.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#27",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/surface.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "As for #20.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#18",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-society/src/world.rs"
+  ],
+  "effect": "Nothing in a running world.",
+  "fix": "Return PolityError::BadAdvance when the tick count is out of i64 range or self.now.checked_add(ticks) is None. Test advance(1e13).",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#47",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-society/src/world.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "As for #48, and also assert UnknownState for an empty window just before the first event.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#20",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-space/src/items.rs"
+  ],
+  "effect": "None; a free act takes slightly longer in a world with many items.",
+  "fix": "Collect the items of the actor that are not in `gone` into one Vec before the hands loop and use it for both loops (keep the borrow rules: gather ids or clone the facts input).",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#21",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-body/src/body.rs",
+   "crates/we-body/src/timing.rs"
+  ],
+  "effect": "None.",
+  "fix": "Add Body::manual_factor(ctx, p) and Body::walk_ms(load_kg, env, ctx, p) in we-body and call them from timing_view, timing.rs and act_facts_without.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#16",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts/src/cost.rs",
+   "crates/we-world/src/control.rs",
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "A controlled person who walks with a heavy load gets tired and hungry a little less than he should.",
+  "fix": "Take the MET at the pace the same body has without its load (same ground and light), and keep the loaded pace for the minutes. Do this in Engine::walked/go_pace and in the speed used by step_met. Add a test that the MET of a walk does not fall when the carried mass grows.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#15",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-contracts/src/acts.rs",
+   "crates/we-acts/src/cost.rs"
+  ],
+  "effect": "None in the world; the act log shows a normal walking effort for a person who cannot walk.",
+  "fix": "Allow 0 in the contract (opt_nonneg, doc \"0 = cannot walk\") and let step_met give no walking MET for 0. Add a we-world test with a leg tourniquet that runs facts.check().",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#45",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "A person with one arm tied off over a slight wound can do craft work that needs two hands.",
+  "fix": "Set hands_total to the number of hand slots in facts.grasp_slots() whose state is not Lost, and push \"hands\" to manip only when it is above 0. Add a test with a tourniquet over a severity 1 arm wound and a two-handed craft class.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#35",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/control.rs"
+  ],
+  "effect": "None now; a later regression could make a replayed save differ without a failing test.",
+  "fix": "In that test count WorldEvent::Advanced before and after the ZERO run and assert one more, or reopen a copy of the store right after the ZERO run and compare fingerprint and now().",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#22",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/control.rs"
+  ],
+  "effect": "None now.",
+  "fix": "Add a sibling of a_taken_body_is_awake_whenever_it_is_asked: autopilot on, to bed, run past the end of the sleep, free him, autopilot off, assert cursor == now, awake and speech syllables > 0 before any run, then compare the fingerprint after a reopen.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#25",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/engine.rs"
+  ],
+  "effect": "None.",
+  "fix": "Remove the call and its comment, or name a real case and add a test that fails without it.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#24",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/persist.rs"
+  ],
+  "effect": "None now; without a test a regression could make such a save fail to open.",
+  "fix": "Add to decision_replay_tests: head_to_decide, reattach a Script, defer, run past skip_threshold_days, assert that LongSkip is followed by a decision row before Advanced, reopen, reattach, compare fingerprint and clock.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#4",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "None now.",
+  "fix": "In a_person_whose_skills_cannot_be_read_is_refused_not_unskilled set the cursor and body epoch of a cast member and of p[2] back, and assert cursor and body unchanged after the refused open, and an equal fingerprint after the refused admit.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "None now.",
+  "fix": "Add a case to that test where p[1] picks the `leave` row with a target; expect left:Go and the same link.captives.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#32",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs",
+   "crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Somebody woken in the night by a scene either sleeps a second full night off screen, or, if controlled, stays awake for the rest of the night while he waits.",
+  "fix": "Move the \"wake and keep the night as ended at now\" step of bring_to_decision into one helper and use it in wake_bodies when the broken sleep is the given night (ext.night_until). Adjust the test that expects !needs.sleep.asleep, and add one where a sleeper woken at 05:00 sleeps only the rest.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#36",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "None now.",
+  "fix": "Add a scene test: Effect::Need Sleep 480 and a matching busy_until, open the scene, wake him with a shout, assert ext.woke and plan.busy_until equal the minute of the wake.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#5",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs",
+   "crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Somebody taken into a scene in the middle of a long piece of work burns too little energy for the rest of it.",
+  "fix": "In catch_up_body return early when lag <= 0 and otherwise use we_sim::daily::take_met(&mut p.ext, lag / 60.0). Clear the remainder in wake_bodies, where the sleep really ends. Test: a person cast with effort left over still has it after the first moment.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "Nothing: the gap is recorded correctly today.",
+  "fix": "In that test take the BODY_CARE family from e.acts.registry.material, stage it with tempo 0 and drive the engine's settle_act (or a real dispatch); assert exactly one world.acts.unresolved gap and errors_len() == 0.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#8",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   ".gitattributes",
+   "crates/we-core/src/data.rs",
+   "crates/we-world/src/engine.rs"
+  ],
+  "effect": "A save made by a build from an LF checkout is refused with a version mismatch by a build of the same commit from a CRLF checkout, and the other way round.",
+  "fix": "Add a .gitattributes with `crates/*/data/** text eol=lf`. With LF files the stamp does not change.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#1",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs",
+   "crates/we-links/src/scene.rs"
+  ],
+  "effect": "A person with a bow or plank in the hands keeps a free hand in a scene and can draw a second thing.",
+  "fix": "Delete scene_item and call SceneItem::from_item(it, Some(actor)) in load_gear and refresh_gear; in load_gear fill `grips.max(1)` free hands as refresh_gear does. Test with an item of grips 2 and expect free_hands() == 0.",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#14",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/surround.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "In the surround.rs tests assert outside_point(&sample_hour(&w, 30.0), ..).fog == w.fog for true and false.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#38",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Nothing: the cleanup works.",
+  "fix": "In the existing test also insert water for both item ids into e.acts_ext.elements.water and assert that only the remaining id is left after acts_day.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#37",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Unit test with a WeatherOracle that varies with time and place: assert exact t_c and rain_mm (steady 1 mm/h gives 24 mm).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#65",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/family.rs",
+   "crates/we-world/src/dispatch/elements.rs"
+  ],
+  "effect": "Someone who carries water to the field spends the walk time, the pot lies in the field, and he still stands on the street.",
+  "fix": "In family.rs staged_outcome, for el.carry_water and el.carry_fire with a destination place other than facts.at and a degree that is not refused, push ActEffect::MoveSelf to it; assert whereabouts.place_of(actor) == field in carrying_to_the_field_takes_the_walk.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#67",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/elements_typed.rs",
+   "crates/we-world/src/dispatch/elements.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "In shelter_elsewhere_needs_the_cover_of_that_place assert facts.move_s == Some(walk_s); in the walk test, after length_m = None, assert that elements_facts for el.carry_water to the field is Err.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#66",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/tests_elements.rs"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "With put_cold_stack at 0.0 and at 15.0, a flint and no wood, assert facts.fuel_wet false and then true.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#20",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Water of a smashed pot still puts out a fire.",
+  "fix": "In element_ports, after burn_elements, call store.retain_items with `items.get(id).is_some_and(|it| it.state != Broken)`, and use the same predicate in acts_day. Test with a broken full pot and el.extinguish.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#17",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-acts-material/src/elements/mod.rs",
+   "crates/we-world/src/dispatch/tests_elements.rs"
+  ],
+  "effect": "Holding a mug in the rain for 10 seconds collects a minute's worth of rain.",
+  "fix": "In elements::cost, for a seconds-kind work whose base is the word \"step\", set seconds = Some(f.step_s) (keep open = true), so the billing and the PortCall agree. Extend the mug test to compare the logged seconds with those of rain_kg.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#27",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/gear.rs",
+   "crates/we-environ/src/stock.rs",
+   "crates/we-world/src/genesis.rs"
+  ],
+  "effect": "An embodied person can find no spade, seed, firewood or pot, so field work, a laid fire and water carrying cannot be done.",
+  "fix": "Feature work: catalogue rows with sourced masses and a household or occupation stock that creates the items (household_stock of we-environ has no caller outside its tests).",
+  "size": "large"
+ },
+ {
+  "id": "family-state-world#26",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "At night a place with a burning fire lit by an act stays dark for observation and for the light check of acts.",
+  "fix": "In lux_at add the light of lit_fire_at(here) by the law the scenes use for fire light; test that lux_at at night rises after put_fire.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#25",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs",
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "A person who boiled water in a pot cannot drink it or cook with it through the food engine.",
+  "fix": "In food_typed offer the HeldWater of a vessel in reach as a `water` food (boiled = cooked) and take what is consumed out of ElementStore.water when the residue lands.",
+  "size": "medium"
+ },
+ {
+  "id": "far-skip-rollup#32",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/tests/skip_live.rs",
+   "crates/we-world/tests/determinism.rs",
+   "crates/we-world/tests/common/mod.rs"
+  ],
+  "effect": "None in a world; test code only.",
+  "fix": "Move rows_after to tests/common/mod.rs and call it from both files, with EventSeq(0) in skip_live.rs.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#10",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "A fighter who left a running fight and came back fights on his old side, but the door and threat rules treat his own allies as enemies.",
+  "fix": "In admit, before inserting the actor: a.side = run.scene.fight.as_ref().and_then(|f| f.sides.get(&actor).copied()), and a.group from the role of the same actor in run.spec.cast. Add a test that sends a fighter out, admits him and compares the two sides.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#8",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "None in a world today; a regression in the scene copy or the fight sheet of a late-starting scene would go unnoticed.",
+  "fix": "Add a test with SceneKind::Fight and start = now + 30 min: put a leg_cut on one fighter after the open, run to the start and compare blood_lost_l of scene.actors and fight.bodies with the world body. With a fatal cut assert one recorded death with cause bloodloss.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#9",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/moment.rs",
+   "spec/w3-world-stage-scene.md"
+  ],
+  "effect": "The log says a holder's flight failed because of 'miss' when he in fact stood on a hold order.",
+  "fix": "In move_fail, before the final fallback: if let Some(j) = ev.iter().position(|e| e.code == we_links::society::HOLDS_GROUND && e.actor == Some(a)) { return Some(j) }. Add the test rows [miss(1->2), retreat(2), holds_ground(1)] and update spec w3 3.12.1.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#5",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "A holder whose flight was refused is charged the effort of a sprint for that moment although he stood still.",
+  "fix": "In the settle loop, when the failing row has the code holds_ground, insert the actor into `refused`; the existing loop before body_tick then sets the verb to 'wait'. Test that a refused flight and a wait give the body the same effort. Do hazards-places#9 first, so the holds_ground row is the one found.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#15",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/genesis.rs"
+  ],
+  "effect": "Genesis on a planet with broken columns would try every candidate year and then report 'no suitable place' instead of a planet error.",
+  "fix": "Change the arm to Err(e @ (SocietyFault::Targets(_) | SocietyFault::Planet(_))) => return Err(GenesisError::Cosmos(e.to_string())). A test needs a surface handle with broken columns.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#17",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/genesis.rs"
+  ],
+  "effect": "None in a world today; the code passes the configured tech correctly.",
+  "fix": "In that cataclysm test also check or.polity: facts(home, from) is Some under the matching configuration and None under the contradicting one (initial Modern).",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#52",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/tests/genesis_full.rs"
+  ],
+  "effect": "None by itself; the test does not catch that the colleague and boss can work in another building than the head.",
+  "fix": "Assert that each of the two occupations is a pack row whose workplace is home.workplace. Together with the fix of society-port-planet#53 also assert that their econ.job.place equals the head's.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/engine.rs"
+  ],
+  "effect": "A scene that was open at the save keeps rolling its checks under the old rule set, while new scenes use the new one.",
+  "fix": "In load_snapshot, after restoring self.scenes: for run in self.scenes.values_mut() { run.scene.config.rules = self.or.judge.rules; }",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#15",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/engine.rs",
+   "crates/we-world/src/scene.rs"
+  ],
+  "effect": "When a cast member's stock of tools or weapons changes at local midnight, the open scene keeps the removed thing or does not show the new one.",
+  "fix": "In advance_world, when self.scenes is not empty, run the advance_timed call and its logging inside self.with_open_gear. Return early in with_open_gear when there are no scenes.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#5",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "No difference in the world, only time spent per free act and per re-check of a long act.",
+  "fix": "Collect the items once in own_facts, drop those that moved_copy says are gone, and pass the list to act_facts_without for hands, mass and facts.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#6",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "No difference in the world.",
+  "fix": "Call b.timing_view(carried_kg, &MoveEnv::default(), 0.0, &ctx, p) and read walk_ms and fine_hands from it.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#0",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-contracts/src/acts.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "Who cannot walk and tries el.carry_water, el.carry_fire or el.shelter to another place gets a gap 'walking speed not known' and the generic path instead of a refusal for his legs.",
+  "fix": "Allow 0 in the contract (opt_nonneg, documented as 'cannot walk') and refuse in the elements staging when speed_m_s is Some(0.0). Test with a tourniquet on a leg that facts.check() is ok.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Walking with a full bucket (10 kg) takes as long as with an empty one. With a pot or a mug the difference is very small.",
+  "fix": "In the loop of act_facts_without add self.acts_ext.elements.water.get(&it.id).map_or(0.0, |w| w.kg) to carried_kg. Test that a full vessel lowers speed_m_s.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "Add a we-world test: break with an unresolvable Patient gives ThingNotSeen; break without a Patient and with an unresolvable Instrument gives ThingNone for Patient.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#9",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "No difference in the world beyond the time per free act and a misplaced gap when the land store is damaged.",
+  "fix": "Give load_states the routed family id and load only that adapter. The others stay NULL, which held_state already skips.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#6",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/tests_elements.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "Nothing changes in a world.",
+  "fix": "Add a test with el.boil: set done_s = need_s, call advance_acts (Done), dispatch another act, assert router.pending() == 1, run residue_due at next_due and assert that the water has boiled. Name it in DECISIONS 47.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#1",
+  "impact": "world_wrong",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-body/src/healing.rs"
+  ],
+  "effect": "A person whose arm was destroyed can hold and use things with that hand again after the first healing step.",
+  "fix": "For (b) replace <= 0.0 by a named threshold for a useless arm, for example below WOUND_FACTOR[4] (0.2), and test it with healed slightly above 0. For (a) keep a wound with limb_told >= 2 in step_healing, or record it as an open request for we-body.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "family-state-world#8",
+  "impact": "world_wrong",
+  "files": [
+   "crates/we-world/src/dispatch.rs"
+  ],
+  "effect": "A field stays dry on a day whose rain fell between the four sampled hours, or gets six times the rain of a short shower that hit one of them.",
+  "fix": "Take hazard_hours(lat, lon, start, 24), the mean of temp_c and the sum of precip_mm. Fall back to at() for each of the 24 hours when the oracle has no hourly rows, as in a bare world. Keep None as unknown.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "family-state-world#41",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch/elements_typed.rs",
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-acts-material/src/elements/mod.rs"
+  ],
+  "effect": "No difference in the world.",
+  "fix": "Make shelter_method and has_bail public in we_acts_material::elements, call them here, delete shelter_pick, and put the pot alias in one function.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#71",
+  "impact": "world_wrong",
+  "files": [
+   "crates/we-acts-material/src/family.rs",
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/dispatch/elements.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "After carrying water to the field the pot stands in the field, the walk has taken its minutes, and the carrier is still in the street.",
+  "fix": "In the ELEMENTS branch of the outcome hook in we-acts-material family.rs, push ActEffect::MoveSelf to the destination for el.carry_water and el.carry_fire when move_s is set and the act succeeded. In a scene refuse them as leaving (DECISIONS 54). Assert the whereabouts in carrying_to_the_field_takes_the_walk.",
+  "size": "medium",
+  "second_reader": false
+ },
+ {
+  "id": "family-state-world#5",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "Nothing is visible; both copies agree today.",
+  "fix": "Add one pub(super) fn element_row(spec: &str) -> &str in dispatch/elements.rs and call it from tagged and el_item.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#2",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "If the actor had moved to another settlement before a deferred act landed, the act would use the air, roof and water of the new site.",
+  "fix": "In port_view find the site whose graph holds the place and use it for indoors, water, air (a variant of act_air that takes a site) and weather. Return Err(\"the place is in no place graph\") when a given place is in no graph.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#4",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch/elements.rs",
+   "crates/we-world/src/upkeep.rs"
+  ],
+  "effect": "Results are the same; acts at open water only cost extra computing time.",
+  "fix": "In port_view ask for the temperature only when a call can fill a vessel (port water.draw, or fire.heat of el.boil).",
+  "size": "small"
+ },
+ {
+  "id": "effects-contract#4",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/residue.rs"
+  ],
+  "effect": "Nothing is visible; the production call would lose its gap report unnoticed if someone removed it.",
+  "fix": "In the test stage on the family of Arc::clone(&e.acts), build the attempt report and call e.settle_act with Staged::Material { idx }, then assert the one gap text and that errors_len is 0.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#46",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch/social.rs",
+   "crates/we-acts-social/src/family.rs",
+   "crates/we-acts-material/src/route.rs",
+   "crates/we-acts-material/src/lib.rs"
+  ],
+  "effect": "Nothing is visible; the predicted number equals the one the pipeline assigns.",
+  "fix": "In outcome_extra set the RollCtx.n of the staged act from n before run_at, then drop next_act_n with its export and test.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#39",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/tests_typed.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "Nothing is visible; the test proves a wound for an act that a running world refuses.",
+  "fix": "Add one sentence to the test comment and to DECISIONS 39: core `cut` on a person is refused for the lack of the prop `cuttable`, so the cut half covers only the outcome rule. Or keep only `heat` in the world test.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#12",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch.rs",
+   "crates/we-world/src/dispatch/typed.rs",
+   "crates/we-world/src/dispatch/elements_typed.rs"
+  ],
+  "effect": "In an outdoor scene with a fire of its own, a controlled person who warms himself or lights something there is told there is no fire.",
+  "fix": "Pass to stage_act whether the scene holds a lit fire that the store does not have, and let fires_unknown return true then, so the act takes the generic path with a gap. Correct the module comment and add a test.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#90",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "Nothing is visible; the rule itself looks right.",
+  "fix": "Add a unit test of lot_of with two lots at the place: changed mass and one crop gives the nearest lot, changed mass and two crops gives None, exact mass gives that lot.",
+  "size": "small"
+ },
+ {
+  "id": "act-facts-fields#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "A controlled person with one arm under a tourniquet or lost can still do a two-handed craft act such as sawing.",
+  "fix": "let working = facts.grasp_slots().iter().filter(|s| s.kind.is_hand() && s.state != SlotUse::Lost).count() as u8; use it for a.hands_total and for the \"hands\" manipulator. Test craft.saw with one arm under a tourniquet: body.hands_busy.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#11",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/dispatch/tests_typed.rs"
+  ],
+  "effect": "Nothing is visible; the gaps are recorded.",
+  "fix": "Extend that test: loop over every class of the land table outside LAND_STAGED and expect a gap that starts with land_animals.<class>, and add the two exact reasons for land.plow (yard, held plough).",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#10",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "A freezing or worn-out person would till a field as fast as a healthy one.",
+  "fix": "In land_typed set a.cold = facts.needs.cold, a.shivering from the body, and a.effort from facts.body.tired on a stated scale. Add a test that a cold person tills less in the same step.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#13",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/dispatch/typed.rs"
+  ],
+  "effect": "Nothing is visible; test code only.",
+  "fix": "Use g.keys[\"field\"] in the helper, drop the graph patch, and use the same key in threshing_needs_the_sheaves_themselves, which reads graphs[&site].street as the field.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#7",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/engine.rs",
+   "DECISIONS.md"
+  ],
+  "effect": "Somebody on the road at midnight would be put back at home, but nobody is ever on the road in a running world.",
+  "fix": "In refresh_places skip a person whose whereabouts.where_is row has a transit to a place of the graph, with an engine test. Add to that DECISIONS entry that live walks are instantaneous, so the road case is not reached yet.",
+  "size": "small"
+ },
+ {
+  "id": "far-skip-rollup#26",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-sim/src/daily.rs",
+   "crates/we-sim/src/contacts.rs",
+   "crates/we-sim/src/action.rs"
+  ],
+  "effect": "Who travelled to a settlement left Statistical by a far skip would live and pay for up to a year of days there that he already lived elsewhere.",
+  "fix": "In Handler::Travel settle the missed days of a Statistical target site before core.site is changed. Alternatively skip in economy and off_screen_day residents whose last ext.trail row for the site is later than the settled midnight. Test that the traveller gets no Background row dated before his arrival.",
+  "size": "medium"
+ },
+ {
+  "id": "family-state-world#78",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/engine.rs:1276-1288",
+   "crates/we-world/src/dispatch/residue.rs:725-741"
+  ],
+  "effect": "The heat or fire of an act begun just before a long skip lands at the next midnight (or at the fold horizon, up to a year or more later in very long skips) instead of some minutes after it was started.",
+  "fix": "In long_skip, before the fold, advance_world to each router.next_due() that is <= target (due_instant), then fold and slice the rest. Add a test that compares a pending boil over one long skip and over short steps.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#77",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/engine.rs:1292-1295",
+   "crates/we-world/src/dispatch.rs:1314-1322"
+  ],
+  "effect": "The event log says the acts of the day the skip began on were done on the last skipped day.",
+  "fix": "In long_skip, close the acts log for from.minute().div_euclid(STD_DAY_MINUTES) before the upkeep, or give acts_day a separate closed_day parameter (day - 1 from grid_hooks, the from day from long_skip). Assert the day in a_long_skip_after_the_plowing_ticks_every_day.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#7",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/genesis.rs:210",
+   "crates/we-society/src/engine.rs:683-978"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Move the we-society engine tests (and genesis.rs:1582) to the Society port, delete the six try_* wrappers and the tech field, and make the constructor SocietyEngine::new(names). Update DECISIONS and requests/we-society.md.",
+  "size": "medium"
+ },
+ {
+  "id": "society-port-planet#4",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/genesis.rs:277-280",
+   "crates/we-sim/src/daily.rs:293-322"
+  ],
+  "effect": "On a planet with unknown weather the home counts as tested and livable, and the genesis gaps do not say that it was never tested.",
+  "fix": "Use unwrap_or(false), so that the search falls to the untested choice and the world.genesis.harsh_home gap, or record a separate gap world.genesis.home_untested. Add a test with a weather oracle that returns None.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#3",
+  "impact": "error_hidden",
+  "files": [
+   "crates/we-world/src/genesis.rs:290-323"
+  ],
+  "effect": "World creation fails with a message that blames the map and lists no error, while the home record is the bad part.",
+  "fix": "Keep let checked = home.check(); and build last as `inconsistent home: {e:?}` when the population list is empty and the check failed.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "society-port-planet#1",
+  "impact": "error_hidden",
+  "files": [
+   "crates/we-world/src/genesis.rs:325-334"
+  ],
+  "effect": "World creation tries every candidate year and then reports 'no suitable place' instead of stopping at once with the real fault. The fault text still appears as the last reason.",
+  "fix": "Match every SocietyFault variant without a catch-all: Targets | Planet -> GenesisError::Cosmos, Gift -> Config, Household | NoTargetProvider -> GenesisError::Sim, and only the year-dependent ones (TechMismatch, NoSites, NoHome, NoSettlement, HistoryUnavailable...) -> last.",
+  "size": "small",
+  "second_reader": false
+ },
+ {
+  "id": "society-port-planet#6",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-world/src/genesis.rs:1540-1600",
+   "crates/we-world/src/genesis.rs:2134-2163"
+  ],
+  "effect": "Nothing visible today; a regression to the society engine's own tech would pass the tests.",
+  "fix": "Add a test with MapPolity::new under a Schedule tech that steps after the home year, over a SocietyEngine built with another tech, and compare counts_at and facts with a reference built under the Schedule tech. Also check that a contradicting initial tier gives None.",
+  "size": "small"
+ },
+ {
+  "id": "society-port-planet#5",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-mind/src/mind/occupations.rs:54-148",
+   "crates/we-society/data/households/modern.json:35,95,131",
+   "crates/we-world/src/genesis.rs:2652-2662"
+  ],
+  "effect": "In an industrial or modern world, drivers, dockers and lock keepers have the skills of nobody in particular and work inside a building.",
+  "fix": "Add rows to OCCUPATIONS for driver (Road), docker (Water or Road) and lock_keeper (Water), and drop the first_tier <= 4 filter so the test covers every household job.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#49",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/observe.rs:563-632",
+   "crates/we-space/src/view.rs:235-259"
+  ],
+  "effect": "Nothing wrong in the state; a person who is only heard is shown with his exact distance band.",
+  "fix": "Carry dist_m of the best seen or touched percept in the `best` fold and use it for the band (None when only heard), or state in the Percept docs that the arena distance is intended for voices.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/observe.rs:168-176",
+   "crates/we-world/src/observe.rs:950-965",
+   "crates/we-body/src/signs.rs:180-189"
+  ],
+  "effect": "A controlled person with several bleeding wounds on one limb is told of several light wounds where the shared scale says the limb is badly hurt.",
+  "fix": "Take the tier from we_body::signs::wound_tier(b, Some(w.part)) and keep one row per wound for the bleeding flag. Add a two-wounds-on-one-part case to a_wound_is_shown_on_the_shared_tier_scale. If a tier per wound is wanted, record it in DECISIONS.",
+  "size": "small"
+ },
+ {
+  "id": "family-state-world#48",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/places.rs:44",
+   "crates/we-acts-material/src/land/mod.rs:29,319,448-450",
+   "crates/we-acts-material/src/land/ops.rs:86-87"
+  ],
+  "effect": "Plowing a one-hectare field is finished after a quarter of a hectare, and the harvest is that of a quarter hectare.",
+  "fix": "Set FIELD_M2 to we_acts_material::land::PLOT_M2 and correct DECISIONS 44, or pass Place.area_m2 with the staged land facts and use it when the plot is created.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#17",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-world/src/places.rs:48-55,136-139",
+   "crates/we-cli/src/inspect.rs:295"
+  ],
+  "effect": "Nothing visible.",
+  "fix": "Remove SiteGraph.keys, build the CLI listing from graph.places (key, id) and give the tests a small helper that looks a key up. Snapshot.places holds SiteGraph, so raise SNAPSHOT_FORMAT.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#4",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "crates/we-world/src/scene.rs:598-611",
+   "requests/we-world.md:531-538",
+   "requests/we-fight.md:204-205"
+  ],
+  "effect": "No wild animal ever takes part in a scene or a fight.",
+  "fix": "Give WorldState.creatures a production source with positions, and admit the living creatures of the site inside the arena for the Fight, Water and Chase kinds (w3 3.4) through creatures::individual. Test: a hungry predator reaches the fight with hungry, eats and species_card set.",
+  "size": "large"
+ },
+ {
+  "id": "effects-contract#10",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "Nothing wrong is seen today.",
+  "fix": "Add a test on Stage::new(5): start a long act on the cloak, set its process to done_s 1.0, degree Fumble and a StateChange of the cloak to wet, play a moment with MenuKind::Wait, then assert that the record and scene.items[cloak] are both Wet.",
+  "size": "small"
+ },
+ {
+  "id": "fight-ports#2",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "Nothing wrong is seen today.",
+  "fix": "In that test give one person a leg_cut and some blood loss and assert that the scene actor sheet (and the fight sheet for a Fight scene) equals the body. Add a case where he dies in the wait: one PersonDied and no world.scene.death_cause gap.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#0",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/dispatch.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-links/src/items.rs"
+  ],
+  "effect": "A person can use an already used-up bandage or torch once more by a free act while the scene it was used in is still open.",
+  "fix": "In dispatch.rs own_facts add to `gone` every id that is in scene.consumed of the given or any open scene, and return false for such an id in item_reach. Test with an owner who leaves the scene and tries a free act with the used-up thing.",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#0",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "Nothing wrong is seen today.",
+  "fix": "Add a case fight_moment(MenuKind::Wait, words(\"Go!\", Volume::Loud), ..) with airway Held. Assert spoke_last and perception.spoke empty, nothing heard from him, no Utterance, one MoveFailed with cause speech.no_breath.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#11",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "Only the scene log lacks a stopped leave outcome for a person killed while leaving.",
+  "fix": "Reduce the closure to `leaving.retain(|(a, _)| run.scene.actors.get(a).is_some_and(|x| x.alive));`. If the outcome is wanted, insert leave_view(Feel::Stopped, None) there as the exit.held branch does.",
+  "size": "small"
+ },
+ {
+  "id": "fight-records#3",
+  "impact": "test_gap",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "Nothing wrong is seen today.",
+  "fix": "Unit test beside the failed-moment test with the standard links: pair(Fight), side_by_side, all_wait for the other, fights(strike), resolve_moment(id). While the scene is open assert that e.st.attacks equals the ledger of the scene copy and that the scene's own attacks are empty.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#38",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-links/src/timing.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-body/src/body.rs"
+  ],
+  "effect": "No difference in the world, only some CPU time per scene moment.",
+  "fix": "Keep `body: &Body` in PersonTiming instead of `hands`, and in its BodyTiming::action_seconds count usable arms only for by-hand acts (a small we-body function on injury::part_factors, shared with hold_limits).",
+  "size": "small"
+ },
+ {
+  "id": "species-profile#1",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/upkeep.rs"
+  ],
+  "effect": "A visitor behind a closed door comes in as if called, although the person inside could not make a sound.",
+  "fix": "Move the at_door loop below the `let Some((kept, cut)) = stage::fit_speech(..) else {..}` block. Extend the door test: a severity 3 neck wound (whisper only) and AirwayState::Held must both leave run.called empty.",
+  "size": "small"
+ },
+ {
+  "id": "hazards-places#18",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/polity.rs"
+  ],
+  "effect": "A discharged soldier who had been in a scene during his service eats, drinks, washes and sleeps at once at home as if he had done none of it for days.",
+  "fix": "Make we_sim::daily::pass_off_screen pub and call it in open_scene_inner and admit just before `scene_held = Some(id)`, up to now, for a person with ext.squad or in custody. Test: draft, some days, scene, release, discharge; needs relative to busy_until must not hold the service days, also when the discharge midnight falls inside the scene.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#37",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "Now and then a person who nodded off in a scene walks off to eat or work right after it while his body is still asleep.",
+  "fix": "In release, when the body is alive and asleep, raise busy_until to at.minute() + ceil(needs.sleep.until - now_min()) before schedule_wake, with a helper shared with bring_to_decision; keep the off-screen night (ext.night_until) of a driven person out of it. Test: an NPC who dozes off in a scene takes no turn until his sleep ends.",
+  "size": "small"
+ },
+ {
+  "id": "dead-won#10",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-sim/src/daily.rs"
+  ],
+  "effect": "A worker drawn into a scene mid-shift burns only resting energy for the rest of that shift; it shows only in his body's energy numbers.",
+  "fix": "In catch_up_body call we_sim::daily::take_met(&mut p.ext, lag / 60.0) only when lag > 0. After each moment's own step in body_tick drop the overlapped minutes with take_met(&mut p.ext, dt / 60.0), carrying the seconds of 3 s moments because take_met rounds to whole minutes. Effort of acts done inside the scene must not count on top of the verb MET. Test: long act, scene in the middle, one moment, the remaining cover is still logged.",
+  "size": "medium"
+ },
+ {
+  "id": "fight-ports#14",
+  "impact": "wrong_only_in_rare_setup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/upkeep.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-world/src/scene.rs"
+  ],
+  "effect": "With day scenes switched on, a bystander's death on the way makes the planned scene skip one hour and leaves a gap note beside the recorded death.",
+  "fix": "Leave it, or give the refusal its own variant SceneError::Died(PersonId), match it in day_scenes, auto_scenes and arrivals without a gap, let open_planned_inner retry without the dead bystander, and change the two tests that pin the gap.",
+  "size": "small"
+ },
+ {
+  "id": "space-place-graph#37",
+  "impact": "cleanup",
+  "files": [
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-space/src/doors.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-body/src/timing.rs",
+   "/mnt/C/Users/user/claude translator tool/world-engine/crates/we-space/src/route.rs"
+  ],
+  "effect": "Nothing visible in a running world today; if door_seconds were wired in, a person with almost useless hands (fine capacity below 0.1) would open a door up to twice as fast as the body timing rule says.",
+  "fix": "Make we_body::timing::manual_seconds public with the signature (base, fine_hands, &BodyParams), call it in door_seconds instead of base / f.max(MANUAL_FLOOR), and delete MANUAL_FLOOR. Pass &BodyParams through door_seconds, door_act_on, door_act, route_minutes, leave_cost and move_by_graph; door_break returns before the hand rule and can use BodyParams::default(), and walk_minutes passes no actor. Add a test that door_seconds equals action_seconds for open, close, bolt, key and ring at fine hands 1.0, 0.07 and 0.0.",
+  "size": "small"
+ }
+]

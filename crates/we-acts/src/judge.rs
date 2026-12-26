@@ -517,6 +517,10 @@ pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) 
             if facts.consent.contains(&owner) {
                 continue;
             }
+            // DECISIONS.md 68, not in s11 3.5: an owner who gets his own thing into his hands loses nothing.
+            if step.prim == Prim::TransferPossession && step.entity(Role::Recipient).and_then(EntityId::actor) == Some(owner) {
+                continue;
+            }
             owner
         };
         let o = Offence { kind, victim };

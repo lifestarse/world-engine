@@ -339,19 +339,6 @@ fn finish_hand(s: &mut Scene, i: ItemId, m: &HandMove) {
     }
 }
 
-fn slot_name(sl: PersonSlot) -> &'static str {
-    match sl {
-        PersonSlot::Sheath => "sheath",
-        PersonSlot::Belt => "belt",
-        PersonSlot::Back => "back",
-        _ => "bag",
-    }
-}
-
-fn draw_s(s: &Scene, sl: PersonSlot) -> Option<f64> {
-    s.config.draw_s.get(slot_name(sl)).copied()
-}
-
 fn offer_draw(s: &Scene, a: ActorId) -> Vec<Target> {
     if !able(s, a) || s.actor(a).is_some_and(|x| x.free_hands() == 0) {
         return vec![];
@@ -359,11 +346,12 @@ fn offer_draw(s: &Scene, a: ActorId) -> Vec<Target> {
     s.carried_items(a).into_iter().filter(|i| s.items.get(i).is_some_and(|x| !x.worn && x.slot.is_some_and(|sl| sl != PersonSlot::Hand && sl != PersonSlot::Worn)) && !s.touch.hand.contains_key(i)).map(Target::Item).collect()
 }
 
-/// Draw: from the slot into a free hand after the slot's draw time (config.draw_s).
+/// Draw: from the slot into a free hand after the time his hands need for the slot (`Intent.hands`).
+/// Without that time (the host knows no body of his) nothing is drawn: a gap, never a stand-in time.
 fn apply_draw(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let Some(it) = i.target.item().filter(|x| offer_draw(s, a).contains(&Target::Item(*x))) else { return ActionResult::refused(PortFail::NoItem) };
     let from = s.items.get(&it).and_then(|x| x.slot);
-    let Some(t) = from.and_then(|sl| draw_s(s, sl)) else {
+    let Some(t) = from.and_then(|sl| i.hands.as_ref()?.draw.get(&sl).copied()) else {
         s.gap(LinkId::GearHands, "hands.draw_s", it.to_string());
         return ActionResult::refused(PortFail::NoItem);
     };
@@ -390,7 +378,7 @@ fn offer_held(s: &Scene, a: ActorId) -> Vec<Target> {
     s.held_items(a).into_iter().map(Target::Item).collect()
 }
 
-/// Stow: back into its slot (the draw time of the slot).
+/// Stow: back into its slot, after the time his hands need for that (`Intent.hands`, as for a draw).
 fn apply_stow(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let Some(it) = i.target.item().filter(|x| s.held_items(a).contains(x)) else { return ActionResult::refused(PortFail::NoItem) };
     // back to the slot it came from, else the carry slot of its kind, else the bag
@@ -399,7 +387,10 @@ fn apply_stow(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
         Some(x) if x.kind == we_contracts::scales::ItemKind::Shield => PersonSlot::Back,
         _ => PersonSlot::Bag,
     });
-    let t = draw_s(s, to).unwrap_or(s.step_s);
+    let Some(t) = i.hands.as_ref().and_then(|h| h.stow.get(&to).copied()) else {
+        s.gap(LinkId::GearHands, "hands.stow_s", it.to_string());
+        return ActionResult::refused(PortFail::NoItem);
+    };
     let m = HandMove { actor: a, draw: false, ready_s: Some(t), from: Some(to) };
     if t <= s.step_s {
         finish_hand(s, it, &m);

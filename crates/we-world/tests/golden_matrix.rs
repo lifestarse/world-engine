@@ -112,8 +112,8 @@ fn golden_matrix() {
     // Planet worlds: the full genesis chain, the weather of the planet, local hazards and the
     // cataclysm schedule of the planet; then a year (a long skip, the sites in Background) and a
     // far long skip of 999 years more (the sites Statistical). Seed 1 has local hazard events and
-    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 12
-    // has homes set on fire by wildfires within the year.
+    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 15
+    // has a building set on fire by lightning within the year.
     // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
     // `we_sim::daily`): a Rollup and a RolledUp row each, the wars of its country (polity tier,
     // `sim.war_declared`) and the cataclysms that reach it (planetary tier, `hazard:cataclysm`).
@@ -205,14 +205,14 @@ fn golden_matrix() {
             ],
         ),
     );
-    // The burning place: a wildfire can light only a home somebody lives in (the hazard graph of a
-    // site holds the homes of its residents). In seed 2 the quakes have driven people out of the home
-    // its wildfire would light; in seed 4 a flood drowns the whole home settlement on day 29, before
-    // any wildfire. No far skip here: seeds 1 and 2 pin it.
+    // The burning place. Fires that reach a place are rare (DECISIONS 65): of the 48 seeds from 3 to 60
+    // with a genesis only seed 15 has one in the y1 window. 44 days after the genesis lightning strikes
+    // the roof of the shoemaker's workshop in the settlement of a relative (`lightning_fire.d56.h15`,
+    // local day 56). It is no wildfire front and no home. No far skip here: seeds 1 and 2 pin it.
     scenario(
         &mut out,
-        "planet_s12_p8",
-        &|| planet(12, 8),
+        "planet_s15_p8",
+        &|| planet(15, 8),
         &[
             Window {
                 label: "d1",

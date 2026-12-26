@@ -893,6 +893,32 @@ fn mark_dead(f: &mut FightState, a: ActorId) {
     }
 }
 
+/// Takes a fighter who is not in the scene any more out of the fight: off the arena and fled, until he
+/// comes back (`FightLink::before_inputs`).
+fn mark_left(f: &mut FightState, a: ActorId) {
+    f.arena.pos.remove(&a);
+    f.status.entry(a).or_default().insert(FightStatus::Fled);
+}
+
+/// \[NEW\] These actors leave the scene while it goes on. The host calls this in the moment they go,
+/// with all of them at once and while they are still among the actors, so that the end rules of that
+/// moment see the fight without them. Who goes while the fight is live flees it; who goes after it is
+/// over is no loss of his side, unless he had fled before. The engagement tally reads it
+/// (`SocietyScene.left_fled`).
+pub fn leave(s: &mut Scene, who: &[ActorId]) {
+    let live = s.fight_live();
+    let Some(f) = s.fight.as_mut() else { return };
+    for a in who {
+        if !f.sides.contains_key(a) {
+            continue;
+        }
+        if live || f.has_status(*a, FightStatus::Fled) {
+            s.society.left_fled.insert(*a);
+        }
+        mark_left(f, *a);
+    }
+}
+
 /// The speed of the current in a fight row's data, m/s: `flow_ms` where the row tells it (a current of unknown
 /// direction has no vector), else the length of `flow` (its east and north parts).
 fn flow_speed(data: &serde_json::Value) -> Option<f64> {
@@ -1135,8 +1161,7 @@ impl Link for FightLink {
             }
             let left: Vec<ActorId> = f.sides.keys().copied().filter(|a| !s.actors.contains_key(a)).collect();
             for a in left {
-                f.arena.pos.remove(&a);
-                f.status.entry(a).or_default().insert(FightStatus::Fled);
+                mark_left(f, a);
             }
         }
         release_out_of_reach(s);

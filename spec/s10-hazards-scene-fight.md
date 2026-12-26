@@ -140,6 +140,7 @@ struct Wildfire {
     fuel: FuelModel,
     head_m: f64,                        // cumulative head-fire run, m
     area_ha: f64, ros_m_s: f64, front_m: f64,
+    seen: bool,                         // [NEW] its smoke rose above the horizon of the town (DECISIONS 65)
     at: bool,                           // has reached the settlement
     out: bool,
 }
@@ -425,7 +426,8 @@ Empty `hours` → no events, no state change. Order is significant (event ids us
 1. **Hourly loop** (section 3.4) — fuels, snow, wildfire ignition/spread, lightning roof fires.
 2. New snow depth: `hn_cm = snow_day_mm * 1000 / NEW_SNOW_KG_M3(100) / 10` (= snow_mm numerically);
    push to ring `hn` (keep 3); `hn3 = sum(hn)`.
-3. If any thunder hour: event `Thunder{hours, ng = 0.054 * thunder_h}` at minute 0, dur = day_min, near.
+3. If any thunder hour: event `Thunder{hours, ng = 0.054 * thunder_h}`, near, from the first thunder hour to the end of the
+   last one [NEW] (DECISIONS 65; it used to start at minute 0 and last the day).
 4. **Storm**: `lvl = wind_damage(gust_max)`, `trees = tree_down_share(gust_max)`; if lvl > 0 or trees > 0: event Storm at
    `gust_h*60`, dur 180, with site.cover.
 5. **Flood**: `inp = Σ rain_mm + melt_day`; `in_prev = in3[1] + in3[2]` (the two previous days); push inp into `in3`;
@@ -461,8 +463,8 @@ PLUME_TOP_M = 1000 m [unverified; Briggs plume rise in Hanna, Briggs & Hosker 19
    `inputs.push(rain + melt)`; `rain72.push(rain + melt)` (keep 72); `snow_day += snow_mm`.
 4. Track `gust_max` and its hour (strictly greater replaces).
 5. `covered = swe > 0`; `ros = 0 if covered or no fuel else fire_danger(fuel, m_fuel, wind)`; `ros_max`.
-6. Thunder hour: `thunder_h += 1`; if fuel and not covered: `rho = 0.054 * lightning_ignition_p(fuel, m, temp)`
-   ignition density per km2 → `ignite` (below). Roof strike: `a = π settle_km²`; dry_roof = fuel[Timber] < mx(Timber)=25`;
+6. Thunder hour: `thunder_h += 1`; if fuel and not covered: `rho = 0.054 * lightning_fire_p(fuel, m, temp)` [NEW]
+   (DECISIONS 65), density per km2 of fires that spread → `ignite` (below). Roof strike: `a = π settle_km²`; dry_roof = fuel[Timber] < mx(Timber)=25`;
    `p_roof = 0.054 * a * LCC_SHARE(0.2) * (dry_roof ? 1 : 0)`; if `u01(day,"roof",h) < 1 - exp(-p_roof)`: event
    LightningFire at `h*60 + 30`, dur 60, roll `u01(day,"roofwho",h)`.
 7. `spread` all fires for this hour.
@@ -470,14 +472,15 @@ After the loop drop fires with `out`.
 
 **Ignition** (Poisson field of nearest ignitions): r² starts at settle_km²; for k = 0.. < MAX_FIRES(8):
 `e = -ln(max(1e-12, 1 - u01(day,"ign",h,k)))`; `r² += e / (π rho)`; `r = sqrt(r²)`; stop if r > horizon. New fire
-`wf{++fire_n}`, bearing `360 * u01(day,"ignb",h,k)`, event Wildfire{near:false, cause: Lightning} at h*60. After: sort
-fires by dist, truncate to 8.
+`wf{++fire_n}`, bearing `360 * u01(day,"ignb",h,k)`, not `seen`, no event yet. After: sort fires by dist, truncate to 8.
 
 **Spread** per hour, per live fire: `if covered or fuel[slow] >= mx(fire.fuel): out = true` (rain-soaked slow fuels
 extinguish). Else `m = fuel[fire.fuel]`; `along = cos(wind_from - bearing)` (wind blowing FROM the fire's bearing pushes it
 toward the settlement); `toward = ros(fuel, m, wind, along)`; `head = ros(fuel, m, wind, 1)`; `head_m += head*3600`;
 `lb = length_breadth(wind, fuel)`; `area_ha = π/4 * head_m² / lb / 1e4`; `front_m = head_m / lb`. If not `at`:
-`dist_km = max(0, dist_km - toward * 3.6)`; if ≤ settle_km: `at = true`, event WildfireReach at h*60, dur day_min,
+`dist_km = max(0, dist_km - toward * 3.6)`; [NEW] (DECISIONS 65) if not `seen` and
+`dist_km ≤ sqrt(2 * radius_km*1000 * top) / 1000` with `top = min(PLUME_TOP_M, smoke_rise_m(burn_kg_s, m, wind))`: `seen = true`,
+event Wildfire{dist, bearing, near:false, cause: Lightning} at h*60, once per fire (a fire that ends unseen has no event); if ≤ settle_km: `at = true`, event WildfireReach at h*60, dur day_min,
 `bldg_p = ignition_probability(Timber, fuel[Timber], temp, Ember)`; else if dist > horizon: out.
 
 ### 3.5 Weather-hazard formulas (`sky`)
@@ -503,11 +506,15 @@ toward the settlement); `toward = ros(fuel, m, wind, along)`; `head = ros(fuel, 
 - **fire_danger** = ros(fuel, M, wind, along 1) (0 if no fuel).
 - **Lightning** (MacGorman et al. 1984; IEEE Std 1410): `flashes_per_km2(TH) = 0.054 * max(0, TH)` (linearised per thunder
   hour); LCC_SHARE = 0.2 (Latham & Williams 2001); `lightning_ignition_p = 0.2 * ignition_probability(fuel, M, T, Flame)`;
+  [NEW] (DECISIONS 65) `lightning_fire_p = lightning_ignition_p * ignition_probability(fuel, M, T, Ember) * LCC_SPREAD_SHARE`,
+  the chance of a fire that spreads, `LCC_SPREAD_SHARE = 0.003` [unverified];
   strike attraction radius (Eriksson 1987) `Ra = 0.84 * 30^0.74 * max(0.5, h)^0.6` m (median 30 kA),
   `strike_area_km2 = π Ra² / 1e6`; STRIKE_DEATH = 0.1 (≈90 % survive, Holle et al.).
 - **length_breadth** (Anderson 1983, GTR INT-305): `u = wind * WAF * 2.23694` mph;
   `max(1, 0.936 e^(0.2566u) + 0.461 e^(-0.1548u) - 0.397)`.
 - **fire_burn_kg_s** = `max(0,ros) * max(0,front) * load_kg_m2`.
+- **smoke_rise_m** [NEW] (DECISIONS 65; Briggs 1971 final rise in neutral air, in Hanna, Briggs & Hosker 1982):
+  `F = 8.8e-6 * burn_kg_s * wood_ncv_dry(M) * (1 - 0.3)` m4/s3; `21.425 F^0.75 / u` if F < 55, else `38.71 F^0.6 / u`; u = max(1, wind).
 - **Wind damage** (EF scale rev. 2, 2006, TTU WSEC; FR12 one/two-family house; 3-s gusts): thresholds in mph ×0.44704:
   65 → 1, 122 → 2 (DOD6 roof sections), 132 → 3 (exterior walls), 152 → 4 (most walls). (97 mph is still level 1.)
   `wind_damage(g)` = highest level whose threshold ≤ g. Trees: branch 74 mph (33.08 m/s), snap 110 mph (49.17 m/s);
@@ -594,7 +601,8 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   Python needs an "owner decision" — the engine takes it from `SimConfig.hazards.grain_demand_elasticity` (config key
   `sim.hazards.grain_demand_elasticity`) through `HazardParams::from_config`, default [NEW] −0.3; at most −0.01 [NEW]
   (DECISIONS 29), so that the factor stays finite at a loss of 0.95); DroughtEnd removes the shock.
-- Not `near`, Wildfire (ignition), VolcanoSigns → no physical consequence (rumour only).
+- Not `near`, Wildfire (first sight of its smoke), VolcanoSigns → no physical consequence (rumour only).
+- [NEW] (DECISIONS 65) Thunder is told (rumour) only when it struck somebody.
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
 - Hit places: slides/avalanche → `n` places chosen by `u01(eid,"place",k)` over sorted place ids, deduplicated; house
   fire → its place; lightning fire → at most one indoor place, by the roof-strike rule below.
@@ -621,9 +629,10 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor` (damage 4), `ember_factor` of the
   building class [NEW] (DECISIONS 29): timber 1, earthen and masonry 0.5, concrete 0.2.
 - People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. On a day an
-  Active or Scene site was stepped through, and when a scene holds him, each is where the whereabouts registry has him when the
-  pass runs, at the day boundary, not at the hour of the event; on any other day (a Background site, a folded or a missed
-  day) nobody moved and each is at his home (DECISIONS 63). Who is
+  Active or Scene site was stepped through, each is where the trail of the whereabouts registry has him at the start of the
+  event (s09 3.6 `spot_at`, DECISIONS 65), though the pass runs after the day; who was at another site then, or between two, is not
+  met at all. On any other day (a Background site, a folded or a missed
+  day) nobody moved and each is at his home, or where the scene has him that holds him (DECISIONS 63). Who is
   on the road or in no known place is in no place: he counts as outdoors, and only the lines below that need no hit,
   collapsed or burning place reach him.
   - eruption with pyro → dies (pyroclastic flow), whether or not the place collapsed [NEW] (DECISIONS 29: a fallen
@@ -671,7 +680,7 @@ felt, below) at moment 0; landslide/avalanche (hearing, noise, above); mudflow (
 thunder (hearing, noise, above) when the current hour's weather has thunder; flood (hearing, noise, near) +
 flood_see (sight, figure, near, threat) if outdoors; smoke_smell (smell, clear, near) and fire_near (hearing,
 noise, ahead) for wildfire reach unless the scene place itself burns; smoke_far/glow_far (sight, figure, ahead;
-by day/night) for any tracked distant fire; smoke_smell from a distant fire if the Gaussian plume
+by day/night) for any tracked distant fire that was `seen`; smoke_smell from a distant fire if the Gaussian plume
 `smoke_at(fire_burn_kg_s, downwind, wind, crosswind) >= 35e-6 g/m3` (EPA PM2.5 daily standard as proxy) with
 downwind = dist·cos(wind_from − bearing) > 0. Damage cue (sight, figure, near) with `DamageCue{level, cause}`.
 Strength classification for rumours [keep as enum, not words]: quake weak < MMI 6 ≤ strong < 8 ≤ terrible; storm
@@ -1267,7 +1276,8 @@ Hazards (models):
 10. Ash: at load = mean → 0.5 (9 dp) for all roofs and wetness; mean + σ dry → Φ(1); monotone; wet ≥ dry; ash < 0 → 0.
 Hazards (day stepper):
 11. Same seed and inputs → identical events and state over 3 days.
-12. 24 thunder hours, dry hot → thunder and wildfire events; fires ≤ 8.
+12. 3 dry hot days of thunder → thunder and wildfire events; fires ≤ 8. [NEW] 20 temperate years of 30 thunder days → at most
+    10 fires a year lit, and each told at most once.
 13. Then 3 frosty snowy days → swe > 0 and no fires remain.
 14. Snow pack equals sequential snow_step results; in3[-1] equals the day's melt total; peak swe = 2 days × 24 mm;
     melting reaches true; ends at (0, false).

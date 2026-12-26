@@ -1,12 +1,14 @@
 //! The body timing port (requests/we-acts-social.md 6, DECISIONS 64): how long the short acts of the action
 //! families take the body of a person as he is now, over the timing model of we-body (s06 3.23).
 
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use we_body::locomotion::MoveEnv;
 use we_body::params::BodyParams;
 use we_body::timing::{ActionKind, TimingView};
 use we_checks::body_ref::REF_REACTION_MS;
 use we_contracts::ports::{BodyTiming, TimedAct};
-use we_contracts::scales::PlaceMedium;
+use we_contracts::scales::{PersonSlot, PlaceMedium};
 use we_core::id::{ActorId, PersonId};
 use we_core::time::Instant;
 use we_sim::{WorldOracles, WorldState};
@@ -57,6 +59,21 @@ impl BodyTiming for WorldTiming<'_> {
     }
 }
 
+/// \[NEW\] Seconds a body needs to draw a thing from each carry slot and to stow one into it (w2 3.12,
+/// s09 3.18 `draw:<slot>`, `stow:<slot>`). A slot nothing is drawn from (the hand, what is worn) has none.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct HandSeconds {
+    pub draw: BTreeMap<PersonSlot, f64>,
+    pub stow: BTreeMap<PersonSlot, f64>,
+}
+
+impl HandSeconds {
+    pub fn of(view: &TimingView, params: &BodyParams) -> HandSeconds {
+        let by_slot = |verb: &str| PersonSlot::ALL.iter().filter_map(|sl| Some((*sl, we_body::timing::item_seconds(&format!("{verb}:{sl}"), view, params)?))).collect();
+        HandSeconds { draw: by_slot("draw"), stow: by_slot("stow") }
+    }
+}
+
 /// The timing of one person at one moment on a ground the caller knows: the view of the body is built once,
 /// with the carried gear.
 #[derive(Clone, Debug)]
@@ -89,6 +106,11 @@ impl<'a> PersonTiming<'a> {
     /// he has no speed for it.
     pub fn kind_seconds(&self, kind: &ActionKind) -> f64 {
         we_body::timing::action_seconds(kind, &self.view, self.params)
+    }
+
+    /// The seconds of drawing and stowing with these hands.
+    pub fn hand_seconds(&self) -> HandSeconds {
+        HandSeconds::of(&self.view, self.params)
     }
 }
 

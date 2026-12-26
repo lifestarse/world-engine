@@ -149,4 +149,15 @@ mod tests {
         assert!(!place_ok(NeedVerb::Work, &shop, None, None, &cfg));
         assert!(place_ok(NeedVerb::Work, &shop, Some(shop.id), None, &cfg));
     }
+
+    /// DECISIONS 22: a kind without its opening hours keeps the shift span, 7-17 h (s09 3.7).
+    #[test]
+    fn unset_hours_are_the_shift_span() {
+        let mut cfg = SpaceConfig::default();
+        assert_eq!(hours_of(PlaceKind::Market, 1440, &cfg), Some((360, 840)));
+        cfg.places.hours.clear();
+        for kind in [PlaceKind::Market, PlaceKind::Station, PlaceKind::Clinic] {
+            assert_eq!(hours_of(kind, 1440, &cfg), Some((420, 1020)), "{kind:?}");
+        }
+    }
 }

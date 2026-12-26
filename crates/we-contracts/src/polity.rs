@@ -163,11 +163,13 @@ pub struct CountryCount {
 }
 
 /// \[NEW\] The people and the borders of a map without a single name (`Society::genesis_counts`): its
-/// countries in the map's order and the country of every settlement (none on a map without people).
+/// countries in the map's order, the country of every settlement (none on a map without people) and the
+/// people of every settlement that has any.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct GenesisCounts {
     pub countries: Vec<CountryCount>,
     pub owners: BTreeMap<SiteId, PolityId>,
+    pub people: BTreeMap<SiteId, u64>,
 }
 
 impl GenesisCounts {
@@ -176,6 +178,7 @@ impl GenesisCounts {
         GenesisCounts {
             countries: m.countries.iter().filter_map(|k| Some(CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id)?.cell, population: k.population })).collect(),
             owners: m.settlements.iter().filter_map(|s| Some((s.settlement_id, s.country_id?))).collect(),
+            people: m.settlements.iter().filter(|s| s.population > 0).map(|s| (s.settlement_id, s.population)).collect(),
         }
     }
 }
@@ -202,7 +205,9 @@ pub enum LandLaw {
     Private,
 }
 
-/// A place for 'events_for' and 'observe'.
+/// A place for 'events_for'. A settlement number is the index in `PoliticalMap.settlements` of the genesis
+/// map of the same world, a province number its `ProvinceId` there; a state number is the simulator's own
+/// (`PolityCard.id`), not a `CountryId` of the map.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolityPlace {
@@ -303,12 +308,14 @@ pub struct LedgerRow {
 }
 
 /// The state card of s04 B.5 as the port shows it: the numbers and links other systems read (daily
-/// life, law, levies, knowledge). The full card (government, factions, treaties, figures) stays in the
-/// society crate.
+/// life, law, levies, knowledge). What the full card has besides (government, factions, treaties, figures,
+/// cells, area) stays in the society crate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolityCard {
     /// The simulator's own state number (not a map country id).
     pub id: u32,
+    /// The simulator's own generated name. It is not the name of the country on the map: do not show or
+    /// store it (ARCHITECTURE.md 10.2).
     pub name: String,
     pub alive: bool,
     pub population: u64,
@@ -327,11 +334,12 @@ pub struct PolityCard {
     pub law: LawCode,
     /// Land law (estates exist only under a feudal one, s04b D.1).
     pub land: LandLaw,
-    /// Capital settlement number.
+    /// Capital settlement number (the index in the settlements of the genesis map, see `PolityPlace`).
     pub capital: u32,
     pub founded: Year,
     pub died: Option<Year>,
     pub overlord: Option<u32>,
+    /// Province numbers (`ProvinceId` of the genesis map).
     pub provinces: Vec<u32>,
     pub vassals: Vec<u32>,
     pub wars: Vec<u32>,
@@ -353,6 +361,9 @@ pub trait PolityQuery: Send {
     /// State numbers, ascending.
     fn states(&self, alive_only: bool) -> Vec<u32>;
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault>;
+    /// \[NEW\] The guards of one settlement of the map (s04 B.5 settlement card); `PolityCard.guard` is
+    /// their sum over the state. UnknownSettlement for a site this world does not have.
+    fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault>;
     /// Events of a place in \[t0, t1), never beyond now, sorted by (t, kind, state, place). An empty list
     /// means that nothing happened there: a place this world does not have is an error whatever the window,
     /// UnknownSettlement for a settlement and Polity for a state or a province.
