@@ -282,7 +282,7 @@ Still open (new):
 
 FIXED IN CODE, NO FULL GREEN RUN YET. First build and run at 390c5a6 (2026-12-26): no warnings, 3248 tests passed, 7 failed.
 Two of the seven are golden files only (`genesis_full`, `stage_env`), and `golden_matrix` failed on its needs and on its
-goldens. No golden was blessed. The other causes were changed after that run:
+goldens. No golden was blessed in that step (they were blessed later on 2026-12-26, see BLESS_LOG.md). The other causes were changed after that run:
 - `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut` (we-sim): the gap log depended on the cut, because the
   midnights of a Statistical site were no boundary of `next_boundary`. They are again.
 - Seed 1 has no case to test in `a_settlement_follows_its_owner_when_its_country_dies` (now seed 7),
@@ -313,7 +313,7 @@ The next build step has to run everything again. The rules are in DECISIONS 60.
   `wspec06_only_a_role_done_elsewhere_waits_for_the_road`, `wspec06_the_chosen_minutes_include_the_road`. Checked in a
   trial run (2026-12-26, undone): without the `road_minutes` override of `Daily` all four fail.
 
-Golden keys observed to move (390c5a6, not blessed): `genesis` and `after_30h` of `genesis.json`, `controlled_seed9` and
+Golden keys observed to move (390c5a6; blessed 2026-12-26, a reason per key in BLESS_LOG.md): `genesis` and `after_30h` of `genesis.json`, `controlled_seed9` and
 `fight_seed12` of `scenes.json` (`fight_scene_events` stays 170), all 18 keys of `matrix.json`. Trial runs, undone: with
 `SNAPSHOT_FORMAT` 14 and `Snapshot.roster` not saved only the four `.y1` and the two `.y1000` keys differ from main; with
 the off-screen talks off as well, only the two `.y1000` keys.

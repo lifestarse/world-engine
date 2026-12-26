@@ -222,7 +222,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     days first would order a far skip; for `Engine::watch` on a Statistical site the log already stands at the present.
   - Also fixed in code: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
     r1-far-skip-rollup").
-  - Goldens: the keys that moved, each with its reason, are in the same section of requests/we-sim.md. None blessed.
+  - Goldens: the keys that moved, each with its reason, are in the same section of requests/we-sim.md. Blessed 2026-12-26 (a reason per key in BLESS_LOG.md).
     One more reason for `.y1000`: the local hazards of the last year now fall on the survivors at the return, not on
     generation 1 at the next local midnight.
   - To time at the build: `MapPolity` reads one `Society::genesis_counts` (new method of the port, without names) per year, 999 in that window.
