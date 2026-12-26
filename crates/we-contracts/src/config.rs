@@ -667,7 +667,8 @@ impl Default for FightConfig {
 }
 
 /// Building layout. Defaults are the s09 2.10 \[NEW\] proposals, not unset (DECISIONS.md 22: s09 wins over the
-/// s01 3.19 "all Option" sketch); a world may set a key to None, which makes it pending and the mechanic reports a gap.
+/// s01 3.19 "all Option" sketch); a world may set a key to None, which makes it pending; the mechanic then takes the
+/// s09 fallback without a gap (DECISIONS.md 22).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LayoutConfig {
@@ -695,7 +696,8 @@ impl Default for ResidentsConfig {
 }
 
 /// Places: hiding spots, cover and opening hours per kind. s09 2.10 / 8.4 \[NEW\] defaults (DECISIONS.md 22);
-/// an empty map = unset, pending, gap.
+/// an empty map = unset and pending, without a gap: opening hours then fall back to the shift span (s09 3.7), hiding
+/// spots and cover stay None.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlacesConfig {

@@ -750,8 +750,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Rebuilds the place graphs from the state, takes them into use and puts people without a
-    /// place at their home. This moves people, so it runs at fixed instants and inputs only, never
-    /// at a load (`load_snapshot`).
+    /// place at their home. Who has another home in the new graph is registered there and does not
+    /// move (DECISIONS 65). This changes where people are, so it runs at fixed instants and inputs
+    /// only, never at a load (`load_snapshot`).
     pub(crate) fn refresh_places(&mut self) {
         let graphs = self.graphs_of_state();
         let mut moves: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
@@ -770,23 +771,26 @@ impl<S: EventStore> Engine<S> {
             }
         }
         for (pid, at, home) in moves {
-            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
-            let known = here.is_some_and(|h| {
-                self.st
-                    .people
-                    .get(pid)
-                    .and_then(|p| graphs.get(&p.core.site))
-                    .is_some_and(|g| g.place(h).is_some())
+            let Some(g) = self.st.people.get(pid).and_then(|p| graphs.get(&p.core.site)) else {
+                continue;
+            };
+            // The home of the graph used until now: `ext.home` names a later one after two losses.
+            let registered = self
+                .graphs
+                .get(&g.graph.settlement)
+                .and_then(|old| old.home_of.get(&pid))
+                .copied();
+            // Another home in the new graph is no movement, so this comes before `put`.
+            we_sim::hazards::register_home(&mut self.st, pid, registered, home, |h| {
+                g.place(h).is_some()
             });
-            if !known {
+            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
+            if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
             }
-            if let Some(p) = self.st.people.get_mut(pid) {
-                p.ext.home = home;
-                if let (Some(job), Some(g)) = (p.econ.job.as_mut(), graphs.get(&p.core.site)) {
-                    if job.place.is_none() {
-                        job.place = g.work_of.get(&pid).copied();
-                    }
+            if let Some(job) = self.st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut()) {
+                if job.place.is_none() {
+                    job.place = g.work_of.get(&pid).copied();
                 }
             }
         }
@@ -1893,6 +1897,52 @@ mod tests {
             .collect();
         assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
         (e, people)
+    }
+
+    /// DECISIONS 65: a rebuilt place graph gives a household another home. They were at home all the time, so
+    /// the new home is where they are and where they were before the rebuild, and nobody has moved. That
+    /// holds too when `ext.home` names a later home than the one of the old graph (two losses).
+    #[test]
+    fn a_rebuild_gives_a_new_home_without_a_movement() {
+        for twice in [false, true] {
+            let mut e = bare(74, 6);
+            let (site, head) = (e.info.home_site, e.info.head.expect("head"));
+            let old = e.graphs[&site].home_of[&head];
+            let who = ActorId::Person(head);
+            assert!(put(&mut e.st, who, old));
+            let before = e.st.now;
+            let span = (before.saturating_add(Span::minutes(-1)), before.saturating_add(Span::std_days(2)));
+            let moves = e.st.whereabouts.moves_between(who, span.0, span.1);
+
+            let used: BTreeSet<_> = e.st.people.iter().filter_map(|(_, p)| p.ext.address).collect();
+            let address = e.st.people.get(head).and_then(|p| p.ext.address).expect("address");
+            let mut free = address;
+            while used.contains(&free) {
+                free.house += 1;
+            }
+            let ruin = PlaceId(1);
+            assert!(e.graphs[&site].place(ruin).is_none(), "the set-up");
+            for pid in e.st.residents(site) {
+                let ext = &mut e.st.people.get_mut(pid).expect("resident").ext;
+                if ext.address == Some(address) {
+                    ext.address = Some(free);
+                    if twice {
+                        ext.home = Some(ruin);
+                    }
+                }
+            }
+            e.st.now = before.saturating_add(Span::minutes(300));
+            e.refresh_places();
+
+            let new = e.graphs[&site].home_of[&head];
+            assert!(new != old && e.graphs[&site].place(old).is_none(), "twice {twice}: the old home is gone");
+            let trail = &e.st.whereabouts;
+            assert_eq!(trail.place_of(who), Some(new), "twice {twice}");
+            let then = before.saturating_add(Span::minutes(100));
+            assert_eq!(trail.spot_at(who, then), Some(we_space::whereabouts::Spot::At(new)), "twice {twice}");
+            assert_eq!(trail.moves_between(who, span.0, span.1), moves, "twice {twice}: nobody moved");
+            assert_eq!(e.st.people.get(head).and_then(|p| p.ext.home), Some(new), "twice {twice}");
+        }
     }
 
     /// Who moved since the last standard midnight lives at the new home from the first day of a long

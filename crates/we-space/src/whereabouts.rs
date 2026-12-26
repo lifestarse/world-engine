@@ -126,6 +126,33 @@ impl WhereaboutsRegistry {
         self.note(MoveEvent { t, person: p, kind: MoveEventKind::Placed, place: to, to: None });
     }
 
+    /// \[NEW\] The home `old` of a person is registered as `new` from now on (a rebuilt place graph, DECISIONS 65). He
+    /// did not move: his row and his whole trail name `new` where they named `old`, and nothing is noted. A position
+    /// inside the old home means nothing in the new one and is dropped.
+    pub fn rehome(&mut self, p: ActorId, old: PlaceId, new: PlaceId) {
+        let swap = |x: &mut PlaceId| {
+            if *x == old {
+                *x = new;
+            }
+        };
+        if let Some(w) = self.people.get_mut(&p) {
+            if w.place == old {
+                w.pos = None;
+            }
+            swap(&mut w.place);
+            if let Some(t) = w.transit.as_mut() {
+                swap(&mut t.frm);
+                swap(&mut t.to);
+            }
+        }
+        for e in self.trail.get_mut(&p).into_iter().flatten() {
+            swap(&mut e.place);
+            if let Some(to) = e.to.as_mut() {
+                swap(to);
+            }
+        }
+    }
+
     /// \[NEW\] A person leaves the site for another one at the time `t`: he is in no place until he is placed
     /// there. The row he had; None = he had none, and nothing is noted.
     pub fn depart(&mut self, p: ActorId, t: Instant) -> Option<Whereabout> {
@@ -370,6 +397,48 @@ mod tests {
         assert_eq!(r.place_of(a), Some(PlaceId(3)));
         assert_eq!(r.spot_at(a, Instant::at_minute(60)), Some(Spot::At(PlaceId(3))));
         assert_eq!(r.spot_at(a, Instant::at_minute(20)), Some(Spot::At(PlaceId(1))));
+        // The movement of minute 50 is gone; the places above alone would not show it.
+        assert_eq!(r.moves_between(a, Instant::at_minute(0), Instant::at_minute(100)), [10, 30, 30].map(Instant::at_minute));
+    }
+
+    /// DECISIONS 65: another home in a rebuilt place graph takes the place of the old one in the row and the
+    /// trail of a person, and is no movement. Nobody else is touched.
+    #[test]
+    fn a_new_home_is_no_movement() {
+        let mut r = WhereaboutsRegistry::new();
+        let (a, b, c) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)), ActorId::Person(PersonId(3)));
+        let (home, field, new) = (PlaceId(1), PlaceId(2), PlaceId(3));
+        let m = Instant::at_minute;
+        r.relocate(a, home, None, m(10));
+        r.start_move(a, field, m(100), Some(20.0), TransportMode::Walk).unwrap();
+        r.settle(m(200));
+        r.relocate(a, home, Some(Xy::new(1.0, 2.0)), m(300));
+        r.relocate(b, home, None, m(10));
+        let moves = r.moves_between(a, m(0), m(1000));
+        assert_eq!(moves, [10, 100, 120, 300, 300].map(m));
+        r.rehome(a, home, new);
+        let day = [(50, Spot::At(new)), (110, Spot::OnTheWay), (200, Spot::At(field)), (400, Spot::At(new))];
+        for (t, want) in day {
+            assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
+        }
+        assert_eq!(r.moves_between(a, m(0), m(1000)), moves);
+        assert_eq!(r.place_of(a), Some(new));
+        assert_eq!(r.where_is(a).and_then(|w| w.pos), None, "a position in the old home");
+        assert_eq!((r.place_of(b), r.spot_at(b, m(50))), (Some(home), Some(Spot::At(home))));
+
+        // Who is on the way home arrives at the new one.
+        r.relocate(c, field, None, m(10));
+        r.start_move(c, home, m(400), Some(20.0), TransportMode::Walk).unwrap();
+        r.rehome(c, home, new);
+        r.settle(m(500));
+        assert_eq!(r.place_of(c), Some(new));
+
+        // Without a trail there is only the row.
+        let mut r = WhereaboutsRegistry::new();
+        r.place(a, home, None, None).unwrap();
+        r.rehome(a, home, new);
+        assert_eq!((r.place_of(a), r.spot_at(a, m(5))), (Some(new), Some(Spot::At(new))));
+        assert!(r.events().is_empty());
     }
 
     #[test]

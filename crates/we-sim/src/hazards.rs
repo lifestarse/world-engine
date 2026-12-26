@@ -109,6 +109,21 @@ pub(crate) fn home_on(seed: WorldSeed, p: &Person, day: LocalDay) -> Option<Plac
     Some(home_place_id(seed, p.core.site, &dwelling_key(p)))
 }
 
+/// \[NEW\] Gives a person the home `home` that a rebuilt place graph has for him (we-world `refresh_places`).
+/// That is a new entry in the register and not a movement (DECISIONS 65): when the graph no longer has the home
+/// he was registered in, his row and his trail name the new one in its place, also for the hours before the
+/// rebuild, which are judged later and by the new graph. It does not matter why he has another home: he lost the
+/// old one, or `homes::assign` moved him. `registered` is his home in the graph used until now; it differs from
+/// `ext.home` when he lost two homes since that graph was built. `known`: whether the new graph has a place.
+pub fn register_home(st: &mut WorldState, pid: PersonId, registered: Option<PlaceId>, home: Option<PlaceId>, known: impl Fn(PlaceId) -> bool) {
+    let Some(p) = st.people.get_mut(pid) else { return };
+    let named = core::mem::replace(&mut p.ext.home, home);
+    let Some(home) = home else { return };
+    for old in [registered, named].into_iter().flatten().filter(|h| !known(*h)) {
+        st.whereabouts.rehome(ActorId::Person(pid), old, home);
+    }
+}
+
 /// The homes of a site's living residents on a local day (`home_on`) and whether each is a flat block
 /// (w1 3.18.1): the first resident with an address decides, a flat number in it means a flat; a home
 /// whose residents have no address has the site's housing (`urban`: flats).
@@ -287,9 +302,9 @@ pub(crate) fn was_lived(st: &WorldState, site: SiteId, at: Instant) -> bool {
 /// `when` is the instant asked for on a day the people of the site were stepped through (`was_lived`): the
 /// trail of the whereabouts registry tells where he was then (`spot_at`). None = any other day: nobody moved
 /// its people and the registry tells of another time, so they are at home (`home_on`), but who is held by a
-/// scene is where it has him. The registry can still have a person in a home he lost before the day, until
-/// the place graph is rebuilt, and the trail still tells of it when the day is judged after that: he lives in
-/// the next one by then (`lost_before`).
+/// scene is where it has him. Until the place graph is rebuilt the registry can still have a person in a home he
+/// lost before the day: he lives in the next one by then. The rebuild puts that one into his trail
+/// (`register_home`).
 pub(crate) fn stand_of(st: &WorldState, graph: Option<&PlaceGraph>, places: &[SitePlace], pid: PersonId, day: LocalDay, when: Option<Instant>) -> Stand {
     let Some(p) = st.people.get(pid) else { return Stand::Unknown };
     let home = home_on(st.seed, p, day);
@@ -315,16 +330,8 @@ pub(crate) fn stand_of(st: &WorldState, graph: Option<&PlaceGraph>, places: &[Si
     match spot {
         Some(x) => Stand::In(x),
         None if graph.is_some_and(|g| g.place(here).is_ok()) => Stand::Road,
-        None if lost_before(p, here, day) => home.and_then(find).map_or(Stand::Unknown, Stand::In),
         None => Stand::Unknown,
     }
-}
-
-/// \[NEW\] Whether `place` is the last home `p` lost, and he lost it before the local day `day` (DECISIONS 65). The
-/// place graph is rebuilt at a standard midnight, inside a local day: for the hours before it the trail has
-/// him in a home the new graph does not know any more.
-fn lost_before(p: &Person, place: PlaceId, day: LocalDay) -> bool {
-    p.ext.displaced.as_ref().is_some_and(|d| d.home == Some(place) && d.day < day)
 }
 
 /// Whether `place` is the home place `home` or belongs to it in the graph (`home_of`).
@@ -1441,17 +1448,23 @@ mod tests {
     }
 
     /// The place graph we-world would build now, taken into use: a street (place 80), a dwelling per
-    /// address behind a door, and everybody's `ext.home` in it.
+    /// address behind a door, and everybody registered in his home there (`register_home`).
     fn rebuild_graph(st: &mut WorldState, or: &mut WorldOracles) {
         use we_contracts::scales::LinkKind;
         use we_contracts::space::Link;
         let street = PlaceId(80);
         let mut homes: BTreeMap<PlaceId, Place> = BTreeMap::new();
+        let mut home_of: Vec<(PersonId, PlaceId)> = Vec::new();
         for pid in st.residents(site_a()) {
             let p = st.people.get(pid).expect("p");
             let (id, address) = (home_place_id(st.seed, site_a(), &dwelling_key(p)), p.ext.address);
-            live_in(st, &[pid], id);
             homes.insert(id, Place { address, ..spot(id, PlaceKind::Room, Light::Indoor) });
+            home_of.push((pid, id));
+        }
+        for (pid, home) in home_of {
+            let registered = st.people.get(pid).and_then(|p| p.ext.home);
+            register_home(st, pid, registered, Some(home), |h| h == street || homes.contains_key(&h));
+            assert!(st.whereabouts.place_of(ActorId::Person(pid)).is_some_and(|h| h == street || homes.contains_key(&h)), "{pid:?} stands in no place of the graph");
         }
         let links = homes.keys().map(|h| Link { a: street, b: *h, kind: LinkKind::Door, length_m: Some(10.0), door_id: None }).collect();
         let places = std::iter::once(spot(street, PlaceKind::Street, Light::Outdoor)).chain(homes.into_values()).collect();
@@ -2150,35 +2163,76 @@ mod tests {
     }
 
     /// DECISIONS 65: the place graph is rebuilt in the middle of a local day, and the day is judged by the new
-    /// one. Who was registered in the home he had lost before the day is under the roof of the next one in the
-    /// hours before the rebuild too, and is no gap; anybody else in a place the graph does not know is one.
+    /// one. Who was in his registered home before the rebuild, and has another one in the new graph, is under the
+    /// roof of that one all day: he lost the old home, or two since the last graph, or only got a new address.
+    /// Nobody walked, so his trail has no movement. A guest in a dwelling the new graph lacks is in no known place.
     #[test]
-    fn a_home_lost_before_a_rebuild_inside_the_day_leaves_nobody_in_no_place() {
+    fn a_new_home_in_a_rebuilt_graph_is_no_movement() {
         let (mut st, or, ids) = in_the_field(Lod::Active);
         let day = LocalDay(today(&st).0 + 1);
         let (from, to) = (clock_start(&st, day), end_of(&st, day));
-        let rebuilt = from.saturating_add(Span::ms(to.since(from).as_ms() / 2));
-        let old = Address { street: 1, house: 1, flat: None };
-        let ruin = PlaceId(900);
-        // The graph in use is the new one: it has the next home (HOUSE) and not the ruin.
-        for (pid, on) in [(ids[0], day.0 - 1), (ids[1], day.0)] {
-            st.people.get_mut(pid).expect("p").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(on), cause: "quake".to_string(), from: old, home: Some(ruin) });
-        }
-        for pid in &ids[..3] {
-            st.whereabouts.relocate(ActorId::Person(*pid), ruin, None, from);
-            st.whereabouts.relocate(ActorId::Person(*pid), HOUSE, None, rebuilt);
-        }
+        let (old, between) = (PlaceId(900), PlaceId(901));
+        let from_address = Address { street: 1, house: 1, flat: None };
+        let lost = |home: PlaceId| Some(crate::wide::Displaced { day: LocalDay(day.0 - 1), cause: "quake".to_string(), from: from_address, home: Some(home) });
+        // The home `ext.home` names and the last loss: lost, moved without a loss, lost twice, and a guest.
+        let cases = [(old, lost(old)), (old, None), (between, lost(between)), (HOUSE, None)];
         let graph = or.place_graph(site_a());
+        for (pid, (named, displaced)) in ids.iter().zip(cases) {
+            let registered = if named == HOUSE { HOUSE } else { old };
+            let ext = &mut st.people.get_mut(*pid).expect("p").ext;
+            (ext.home, ext.displaced) = (Some(named), displaced);
+            st.whereabouts.relocate(ActorId::Person(*pid), old, None, from);
+            // The graph in use is the new one: it has HOUSE and neither of the others.
+            register_home(&mut st, *pid, Some(registered), Some(HOUSE), |h| graph.is_some_and(|g| g.place(h).is_ok()));
+            assert_eq!(st.people.get(*pid).expect("p").ext.home, Some(HOUSE));
+        }
         let places = site_places(&st, graph, site_a(), day);
         let morning = Some(from.saturating_add(Span::minutes(42)));
-        let stand = |pid: PersonId, when: Option<Instant>| stand_of(&st, graph, &places, pid, day, when);
-        assert!(matches!(stand(ids[0], morning), Stand::In(p) if p.id == HOUSE && p.indoor));
-        assert_eq!(shelter_over(&st, graph, &places, ids[0], day, Some((from, to))), (HOME_SHELTER, false));
-        // lost at the end of this day, so not before it; and somebody who never lived there
-        for pid in [ids[1], ids[2]] {
-            assert!(matches!(stand(pid, morning), Stand::Unknown), "{pid:?}");
-            assert!(matches!(stand(pid, Some(rebuilt)), Stand::In(p) if p.id == HOUSE), "{pid:?}");
+        for pid in &ids[..3] {
+            assert!(matches!(stand_of(&st, graph, &places, *pid, day, morning), Stand::In(p) if p.id == HOUSE && p.indoor), "{pid:?}");
+            assert_eq!(shelter_over(&st, graph, &places, *pid, day, Some((from, to))), (HOME_SHELTER, false), "{pid:?}");
+            assert_eq!(st.whereabouts.place_of(ActorId::Person(*pid)), Some(HOUSE), "{pid:?}");
+            assert!(st.whereabouts.moves_between(ActorId::Person(*pid), from, to).is_empty(), "{pid:?}");
         }
+        assert!(matches!(stand_of(&st, graph, &places, ids[3], day, morning), Stand::Unknown));
+    }
+
+    /// DECISIONS 65, through the whole hazard day: a fire elsewhere at midnight gives the widow of a dead head an
+    /// address of her own, though she lost nothing, and the place graph is rebuilt inside the next day. A storm
+    /// before the rebuild meets her at home: no gap, and no tree falls on her.
+    #[test]
+    fn who_moves_without_a_loss_is_at_home_before_the_rebuild_too() {
+        let mut cases = 0;
+        for seed in 61..100 {
+            let (mut st, mut or, [head, widow]) = couple(seed);
+            rebuild_graph(&mut st, &mut or);
+            let (day, now, old) = (today(&st), st.now, shared_address(&st, [head, widow]));
+            let midnight = end_of(&st, day);
+            apply_deaths(&mut st, &[(head, "test".to_string())], now);
+            crate::wide::house_fires(&mut st, &or, site_a(), day, midnight, 0.5);
+            let moved = st.people.get(widow).is_some_and(|p| p.core.alive && p.ext.displaced.is_none() && p.ext.address.as_ref() != Some(&old));
+            if !moved {
+                continue;
+            }
+            cases += 1;
+            let next = LocalDay(day.0 + 1);
+            let end = end_of(&st, next);
+            fell_trees(&mut st, next.0);
+            // The storm begins at minute 600 of the day, the graph is rebuilt an hour later.
+            st.now = midnight.saturating_add(Span::minutes(660));
+            assert!(st.now < end, "the rebuild is inside the day");
+            rebuild_graph(&mut st, &mut or);
+            let left = home_place_id(st.seed, site_a(), &old.to_string());
+            assert!(or.place_graph(site_a()).is_some_and(|g| g.place(left).is_err()), "seed {seed}: nobody lives at {old} now");
+            let ev = local_day_as(&mut st, &or, site_a(), next, end, true);
+            assert!(!has_gap(&ev, NO_PLACE_GAP), "seed {seed}: {ev:?}");
+            let met = &st.sites.get(site_a()).expect("site").hazards.applied;
+            for pid in st.residents(site_a()) {
+                assert!(met.values().any(|who| who.contains(&pid)), "seed {seed}: the storm came: {met:?}");
+                assert!(!is_hurt(&st, pid), "seed {seed}: a tree fell on {pid:?}");
+            }
+        }
+        assert!(cases > 0, "a fire elsewhere moves a widow who lost nothing");
     }
 
     /// space-place-graph#0: the exposure of a cataclysm is an integral over the day, so a roof shelters for the

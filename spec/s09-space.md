@@ -604,6 +604,8 @@ This is the engine's "go to" action menu.
   spot_at(person, t): the place of the last event up to t; on the way after a Left; away (not at this site) after a depart and at any
   time before one; before the first event kept, the place that event names. prune_before(t, whom) drops the events before t
   except the last one of each person; the world calls it per site after the hazard pass of each local day.
+  rehome(person, old, new): a rebuilt place graph has another home for him; row and trail name `new` where they named `old`, no
+  event, he did not move.
 Test: start_move at 10 for 0.5 min → arrive 11; settle(10) nothing; settle(11) arrives; events [placed, left, arrived].
 
 ### 3.7 Public places (\`public.py\`)
@@ -1074,7 +1076,7 @@ impl WhereaboutsRegistry {
     pub fn who_at(&self, place: &PlaceId) -> Vec<PersonId>; pub fn where_is(&self, p: &PersonId) -> Option<&Whereabout>;
     pub fn free_at(&self, p: &PersonId, t: WorldMinute, plans: &Plans, place: Option<&PlaceId>) -> (bool, Option<NotFree>);
     pub fn events_since(&self, t: WorldMinute, place: Option<&PlaceId>) -> Vec<&MoveEvent>;
-    pub fn relocate(..); pub fn depart(..); pub fn spot_at(&self, p, t) -> Option<Spot>; pub fn prune_before(..); // [NEW] 3.6
+    pub fn relocate(..); pub fn rehome(..); pub fn depart(..); pub fn spot_at(&self, p, t) -> Option<Spot>; pub fn prune_before(..); // [NEW] 3.6
 }
 // --- public places & transport
 pub fn hours_of(kind: PlaceKind, day_min: u32, cfg: &SpaceConfig) -> Option<(u32, u32)>;

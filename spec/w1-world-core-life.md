@@ -1093,6 +1093,7 @@ serialised" holds. The graphs in use are rebuilt from the state only by `Engine:
 standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start,
 right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
 Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
+Who has another home in the rebuilt graph is registered there without a movement, also in his trail (DECISIONS 65).
 A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;
 absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where
 to, is read from the graphs in use, so without it a reopened world would run on differently from one that was never
