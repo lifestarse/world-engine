@@ -146,7 +146,8 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   purse (`household`: a member plans with and pays from its own then the head's cash and goods;
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
-  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are RESOLVED (built and tested at 454b529): see the
+  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are in the hazard pass (built and tested at
+  454b529), but people meet a hazard where they stand at the end of its day, so S12 stays partly: see the
   r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
@@ -188,7 +189,8 @@ New requests:
       `hazards::local_day` put every resident at home (`PersonInfo.place =
       hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
       place graph is not rebuilt yet) and `wide::house_fires` took everyone with the address, whatever
-      `st.whereabouts` said, so harm and fear were judged at home also for who was elsewhere.
+      `st.whereabouts` said, so harm and fear were judged at home also for who was elsewhere. OPEN: the place is the one at
+      the end of the day, not at the hour of the event (r1-space-place-graph section below).
     - Hazards inside a scene: DONE (merge 105d71a). we-links stores the fear when a person leaves
       (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
@@ -215,7 +217,8 @@ New requests:
     parents' profiles) for `make_profile` in `add_person` and births.
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
-    RESOLVED (built and tested at 454b529), with a derived graph instead of a stored one: see the r1-space-place-graph section below.
+    RESOLVED (built and tested at 454b529) for the address and the graph, with a derived graph instead of a stored one. The
+    outdoor part of S12 stays partly: outdoor harm does not reach outdoor workers yet, see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
@@ -593,9 +596,9 @@ What had to hold before the bless, and did:
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (built and tested at 454b529): item 35 (REQ-WORLD-5, stubs:S12 outdoor part) - one `Address` in we-contracts, and
+- RESOLVED (built and tested at 454b529): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
   `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
-  whereabouts registry, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
+  whereabouts registry at the end of the day, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
   site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
