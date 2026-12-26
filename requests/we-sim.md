@@ -626,11 +626,12 @@ What had to hold before the bless, and did:
 ### Goldens this chunk moves
 
 Against the goldens of main. The goldens of this branch were re-derived in 0fd7e41 (BLESS_LOG.md) and cover all that is
-above except the outdoor workplaces, which came later. The golden tests ran at 454b529 without a bless:
+above except the outdoor workplaces, which came later and were blessed on their own:
 
-- OPEN, to review and bless: the outdoor workplaces move 8 keys of matrix.json: `planet_s1_p8` and `planet_s2_p8` `d30`, `y1`,
+- RESOLVED (blessed 2026-12-26, a reason per key in BLESS_LOG.md): the outdoor workplaces move 8 keys of matrix.json: `planet_s1_p8` and `planet_s2_p8` `d30`, `y1`,
   `y1000`, and `planet_s12_p8` `d30`, `y1`. genesis.json, scenes.json and the other 10 keys keep the values of 0fd7e41. With
-  `places::work_kind` always `Work` (a throwaway run, undone) all keys have the values of 0fd7e41.
+  `places::work_kind` always `Work` (a throwaway run, undone) all keys have the values of 0fd7e41; with the new kinds but the
+  area and link of a building they have the blessed values, so only the kind of the workplaces moves them.
 
 | golden | keys | why |
 |---|---|---|
@@ -639,7 +640,7 @@ above except the outdoor workplaces, which came later. The golden tests ran at 4
 | scenes.json | `fight_seed12`, `controlled_seed9` | the same |
 | matrix.json | `d1`, `d30`, `y1`, `y1000` of the planet worlds | also the hazard step, below |
 | genesis.json | `after_30h` | also the hazard step |
-| matrix.json | the 8 keys above | outdoor workplaces (after 0fd7e41, not blessed): place kind, light, area and link of `work.*`, exposure and harm at work |
+| matrix.json | the 8 keys above | outdoor workplaces (after 0fd7e41): the kind of `work.*`, so which workplaces the hazard step damages and burns |
 | scenes.json | `fight_seed12`, `controlled_seed9` | also if a timed hand act is in them: it now takes `caps.fine` |
 
 - `SNAPSHOT_FORMAT` goes 15 -> 16 (we-world engine.rs). It is part of the snapshot bytes, so every snapshot fingerprint moves.
