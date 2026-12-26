@@ -430,6 +430,9 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   columns the home of seed 4 lies elsewhere, and a flood drowns all 8 residents on day 29.5, so no lived-in home is
   left to burn. In seed 12 the wildfires of d228 and d233 each light a home, and one person dies in the year (run of
   2026-12-26, before the relatives were kept out of unlivable settlements).
+  Changed by chunk r2-world (DECISIONS.md 65): the scenario is now `planet_s15_p8`. Lightning fires are rarer and
+  nothing burns in seed 12 within the year. In seed 15 lightning lights a workshop in the settlement of a relative
+  44 days after the genesis (`lightning_fire.d56.h15`); it is no wildfire front and no home.
 - The `.y1` windows of matrix.json contain a long skip of 335 days. It now runs in slices of a standard day
   with the place graphs refreshed at each midnight (`Engine::long_skip`), and the links daily and the due act effects
   run day by day in it, so their events and state can move apart from the changes of the stored form; `.y1000` starts

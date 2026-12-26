@@ -1226,7 +1226,9 @@ impl<S: EventStore> Engine<S> {
         // The decisions of the controllers are taken first, so that the order can read the
         // seconds of each act (w3 3.12 step 1).
         let mut decided: BTreeMap<ActorId, crate::control::Pending> = BTreeMap::new();
-        for a in run.scene.present() {
+        // Who is on the arena as the moment begins: their bodies live it, also of who leaves in it.
+        let began = run.scene.present();
+        for &a in &began {
             let Some(c) = a.person().and_then(|p| by_person.get(&p).copied()) else {
                 continue;
             };
@@ -1822,6 +1824,7 @@ impl<S: EventStore> Engine<S> {
             id,
             at,
             t_end,
+            &began,
             &fight_moves,
             &verb_of,
             &moves,
@@ -2464,15 +2467,19 @@ impl<S: EventStore> Engine<S> {
 
     /// The body tick of a moment (w3 3.12.4): the world bodies of the present cast advance in
     /// place to the end of the moment (scenes run in place, w3 8.1, so there is nothing to fold
-    /// back on close). The bodies stand at the moment start already (`catch_up` at the open and at an
-    /// admission, `cast_to_moment` before the moment): what the moment did to them, a wound or a
-    /// faint, runs for this moment only. Holds in water, doze, the scene copy of the body.
+    /// back on close). So does the body of who was on the arena when the moment `began` and whom the
+    /// links have taken off it since: he can faint or die on the way out (DECISIONS.md 68). Who went in
+    /// an earlier moment is not stepped here. The bodies stand at the moment start already (`catch_up`
+    /// at the open and at an admission, `cast_to_moment` before the moment): what the moment did to
+    /// them, a wound or a faint, runs for this moment only. Holds in water, doze, the scene copy of the
+    /// body.
     fn body_tick(
         &mut self,
         run: &mut SceneRun,
         id: SceneId,
         at: Instant,
         t_end: Instant,
+        began: &[ActorId],
         fight_moves: &BTreeMap<ActorId, moment::MoveSpec>,
         verb_of: &BTreeMap<ActorId, String>,
         moves: &Moves,
@@ -2580,7 +2587,13 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // 2. Bodies by id.
-        let cast: Vec<ActorId> = run.scene.present();
+        let cast: Vec<ActorId> = run
+            .scene
+            .actors
+            .values()
+            .filter(|x| x.pos.is_some() || began.contains(&x.id))
+            .map(|x| x.id)
+            .collect();
         let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
         let mut unfit: Vec<String> = Vec::new();
         for a in &cast {
@@ -3938,12 +3951,13 @@ mod body_wiring_tests {
 
     /// The body tick of the next moment, in which nobody does anything.
     fn idle_tick(e: &mut Engine<MemStore>, run: &mut SceneRun) {
-        let (id, at) = (run.id, run.next_time());
+        let (id, at, began) = (run.id, run.next_time(), run.scene.present());
         e.body_tick(
             run,
             id,
             at,
             at.saturating_add(Span::seconds(6)),
+            &began,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &Moves::new(),
@@ -4274,7 +4288,9 @@ mod body_wiring_tests {
             b.blood.lost_l = FAINT_SHARE * b.blood_volume_l() - short_l;
             b.wounds.push(Wound::new(we_core::id::WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 5, 600.0, now));
             assert!(!e.cannot_walk(me.0, now), "his legs carry him");
+            let end = e.scenes[&id].time_of(1);
             let failed = leave_together(&mut e, id, &[me]);
+            assert_eq!(e.st.people.get(who).unwrap().cursor, end, "his body lived the moment");
             let body = e.st.people.get(who).unwrap().body.as_ref().unwrap();
             assert_eq!(body.vit.loc_cause, faints.then_some(LocCause::BloodLoss), "the set-up");
             assert_eq!(e.st.people.get(who).unwrap().scene_held, faints.then_some(id));
@@ -4288,6 +4304,27 @@ mod body_wiring_tests {
                 let view = e.sessions[&me.1].inbox.results.last().expect("a view");
                 assert_eq!((view.verb.as_str(), view.feel, view.refusal), ("leave", Feel::Stopped, None));
             }
+        }
+    }
+
+    /// w3 3.12.4: who runs off the arena lives the moment he runs in, though he is gone from it before the
+    /// bodies are stepped. The scene still holds him, but the moments after it are not his.
+    #[test]
+    fn who_runs_off_the_arena_lives_that_moment_and_no_later_one() {
+        let (mut e, id, [me, other]) = driven_scene();
+        let run = e.scenes.get_mut(&id).unwrap();
+        let end = run.time_of(1);
+        let edge = we_core::geo::Xy { x: 0.1, y: run.scene.side_m / 2.0 };
+        run.scene.set_pos(other.0, edge);
+        run.scene.actors.get_mut(&other.0).unwrap().run_ms = Some(3.0);
+        for next in ["flee", "wait"] {
+            for (c, verb) in [(me.1, "wait"), (other.1, next)] {
+                e.sessions.get_mut(&c).unwrap().pending = Some(act(verb));
+            }
+            e.resolve_moment(id).unwrap();
+            assert_eq!(e.scenes[&id].scene.present(), vec![me.0], "{next}: he is off the arena");
+            let p = e.st.people.get(other.0.person().unwrap()).unwrap();
+            assert_eq!((p.scene_held, p.cursor), (Some(id), end), "{next}");
         }
     }
 
@@ -7887,11 +7924,13 @@ mod fight_body_tests {
             };
             let own = BTreeMap::from([(ca, own)]);
             let (at, t_end) = (run.time_of(i as u32), run.time_of(i as u32 + 1));
+            let began = run.scene.present();
             e.body_tick(
                 &mut run,
                 id,
                 at,
                 t_end,
+                &began,
                 &own,
                 &BTreeMap::new(),
                 &Moves::new(),

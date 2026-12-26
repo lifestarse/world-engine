@@ -365,6 +365,9 @@ mod tests {
                 let today = clock.local(st.now).day.0;
                 let job = st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("job");
                 (job.hirer, job.wage, job.period_days, job.paid_to) = (Party::World, WAGE, 30, LocalDay(today - 27));
+                // One minute after the shift of today began, so today is no day in custody.
+                let at = shift_begins(clock, LocalDay(today), job.shift).saturating_add(Span::minutes(1));
+                run(&mut st, &or, at);
                 if custody {
                     offend(&mut st, true);
                 }
@@ -397,8 +400,10 @@ mod tests {
             let today = clock.local(st.now).day.0;
             let job = st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("job");
             (job.hirer, job.period_days, job.paid_to) = (Party::World, 30, LocalDay(today - 10));
+            // One minute after the shift of today began, so today is no day in custody.
+            let at = shift_begins(clock, LocalDay(today), job.shift).saturating_add(Span::minutes(1));
+            run(&mut st, &or, at);
             if custody {
-                // after the shift of today began
                 offend(&mut st, true);
                 st.society.cases[0].release_day = ends.map(|d| LocalDay(today + d));
             }

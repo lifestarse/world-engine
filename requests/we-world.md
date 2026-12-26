@@ -522,7 +522,8 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   `hazard:place_burning` in `planet_s4_p8.y1`. The home of seed 4 had moved from 43.93/12.89 to -25.71/-16.77, where a flood
   drowns all 8 residents on day 29.5, and a wildfire lights only a lived-in home. The need stays and the scenario is
   now seed 12 (`planet_s12_p8`). With the relatives rule of the next item every window of seeds 1, 2 and 12 meets its
-  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md).
+  needs, and the goldens are re-blessed with `SNAPSHOT_FORMAT` 13 (reasons in BLESS_LOG.md). Since chunk r2-world the
+  scenario is seed 15 (`planet_s15_p8`), because fires are rarer (DECISIONS.md 65).
 - RESOLVED (merge 9328eef): a relative who lives away from the genesis home was placed without the livability test
   the home itself has to pass, and died of heatstroke on day 3 (seed 42, tests/determinism.rs
   `the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes`). The test now holds for his settlement too
@@ -678,10 +679,15 @@ stays open.
   `a_free_act_is_felt_by_its_degree`, `the_view_tells_a_failed_free_act_from_a_refused_one`, `a_failed_free_act_in_a_scene_is_not_refused`.
 - RESOLVED (hazards-places#4): who dies, faints or falls asleep in the moment he chose to leave stays in the scene, a living one with the failed
   move `exit.senseless`. Tests: `who_faints_in_the_moment_of_leaving_stays`, we-links `who_faints_before_he_gets_away_stays`,
-  `who_did_not_get_out_after_all_is_back_on_the_arena`. The result `stopped` of who was killed while leaving is told too (hazards-places#11 of
+  `who_did_not_get_out_after_all_is_back_on_the_arena`. The body of who leaves the arena lives that moment too
+  (`Engine::body_tick`; test `who_runs_off_the_arena_lives_that_moment_and_no_later_one`). The result `stopped` of who was killed while leaving is told too (hazards-places#11 of
   _r2_left_for_later.json).
 - RESOLVED (family-state-world#88): the row `ActsDay` after a long skip names the day the acts were done on, the one the skip began on, and
   not the last day of the skip. Test: `a_long_skip_closes_the_acts_of_the_day_it_began_on`.
 - RESOLVED (far-skip-rollup#36): `attach` settles the missed days of a dormant site before the person is the controller's, so he talks and is
   talked to in them. Test: tests/skip_live.rs `who_is_taken_after_a_far_skip_has_lived_the_missed_days`.
-- No golden key is expected to move by these.
+- OPEN: nobody perceives a faint in the doorway in the moment it happens. `tell_body_events` and `seen_outcomes` (scene.rs) use the
+  percepts taken after the links took the leaver off the arena, so his `BodyEvent` has an empty `seen_by` and the others
+  see him lying there only from the next moment on.
+- Of these only the body step of who leaves the arena can move a golden key: one whose window has a scene somebody leaves or
+  flees. Found by reading; the build step has to check it.

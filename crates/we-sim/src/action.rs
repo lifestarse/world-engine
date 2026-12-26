@@ -1801,10 +1801,12 @@ mod tests {
     fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
         let or = oracles(false);
         let (mut base, ids) = on_the_street(31, &or);
-        // the fire frightens only who is inside the burning home
+        // The fire frightens only who is inside the burning home when it breaks out, up to a day before the
+        // pass (DECISIONS 65): everybody has been at home since days before.
+        let since = base.now.saturating_add(Span::std_days(-3));
         for pid in &ids {
             let inside = home(&base, *pid);
-            put(&mut base, &or, *pid, inside);
+            base.whereabouts.relocate(ActorId::Person(*pid), inside, None, since);
         }
         let day = today(&base);
         let mut to_hosts = 0;
