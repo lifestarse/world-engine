@@ -205,10 +205,8 @@ impl<S: EventStore> Engine<S> {
         match family {
             PAF => {
                 let (f, x) = self.paf_typed(person, cls, af, facts, step_s)?;
-                let ms = i64::try_from(self.st.now.total_ms())
-                    .map_err(|_| format!("{PAF}.{cls}: the world clock is out of range"))?;
                 let n = we_acts_material::route::next_act_n(&self.st.acts);
-                let roll = RollCtx::new(PAF, cls, ActorId::Person(person), f.patient.clone(), ms, n);
+                let roll = RollCtx::new(PAF, cls, ActorId::Person(person), f.patient.clone(), self.st.now.total_ms(), n);
                 Ok(SocStaged::Paf { f, x, roll })
             }
             VIOLENCE => Err(format!("{family}.{cls}: the body sheets, armour and weapons of both sides are not staged")),
@@ -623,6 +621,21 @@ mod tests {
         assert_eq!(e.st.people.get(who).unwrap().mind.stress.v, 200 - STEP_STRESS as i16, "gaps {:?}", e.st.gaps);
         assert_eq!(memories(&e, who, k).len(), 1);
         assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+    }
+
+    /// A world billions of years old counts more milliseconds than an i64 holds; its acts of play, art and
+    /// faith are staged all the same.
+    #[test]
+    fn an_old_world_stages_its_play_art_and_faith() {
+        let mut e = bare(91);
+        let (who, _) = two(&e);
+        let acts = Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        e.st.now = Instant::at_minute(7_250_000_000_000_000);
+        for class in ["pray", "sing", "relax_muse"] {
+            let staged = e.social_typed(PAF, class, who, &frame_of(&cls(&format!("{PAF}.{class}")), &[]), &facts, None);
+            assert!(matches!(staged, Ok(SocStaged::Paf { .. })), "{class}: {:?}", staged.err());
+        }
     }
 
     /// The steps are the weakest appraisals of s07 3.3, and every mood row of the family table has

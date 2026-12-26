@@ -84,6 +84,11 @@ impl JudgeRules {
     }
 }
 
+/// Core classes whose going ('move_self') is no feat: who can walk arrives, without a roll (owner, 26 Dec 2026). What
+/// stops him is refused with its reason (down, tired, cannot walk). Climbing and crawling are still rolled; a
+/// family clears the skill of its own walking classes.
+const PLAIN_GOING: [&str; 2] = ["move_self", "fetch"];
+
 /// Outcome of one step.
 struct StepOk {
     skill: Option<SkillId>,
@@ -372,7 +377,8 @@ impl NeedCtx<'_> {
         for need in &def.needs {
             self.check(need, Some(step.prim), from, &step.roles, &mut bind, &mut shift)?;
         }
-        let (skill, difficulty) = match def.skill {
+        let plain = step.prim == Prim::MoveSelf && PLAIN_GOING.contains(&self.plan.frame.cls.as_str());
+        let (skill, difficulty) = match def.skill.filter(|_| !plain) {
             Some(s) => {
                 // Own tools help only craft work (s11 8.5); a makeshift tool hurts any skill.
                 let shift = if s == SkillId::CRAFT { shift } else { shift.max(0) };

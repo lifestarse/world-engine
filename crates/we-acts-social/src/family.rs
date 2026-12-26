@@ -56,11 +56,14 @@ pub struct ClassMeta {
     /// The actor sells the thing: when it is somebody else's, the sale is a theft from the owner (s13 6.3.5;
     /// see 'theft_by_sale'). The core qualification has no rule for 'exchange'.
     pub sells: bool,
+    /// Plain going on foot (walk, travel, approach, retreat, carry): not rolled, who can walk arrives (owner,
+    /// 26 Dec 2026).
+    pub on_foot: bool,
 }
 
 impl ClassMeta {
     fn new(skill: Option<SkillId>, difficulty: Difficulty, seconds: f64, met: Met) -> ClassMeta {
-        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false, sells: false }
+        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false, sells: false, on_foot: false }
     }
 }
 
@@ -249,6 +252,7 @@ impl SocialFamily {
                 let k = class(*c);
                 let mut m = ClassMeta::new(k.skill, k.difficulty.unwrap_or(Difficulty::Average), 0.0, k.met);
                 m.hands = k.hands;
+                m.on_foot = matches!(c, MCls::Walk | MCls::Travel | MCls::Approach | MCls::Retreat | MCls::Carry);
                 (c.key().to_string(), k.prims.to_vec(), m, k.process, Vec::new(), None)
             })
             .collect();
@@ -463,7 +467,15 @@ impl ActFamily for SocialFamily {
                 return Some(ActRuling::refuse(RefuseReason::ThingNone, Some(role)));
             }
         }
+        // Legs that do not carry him: the reason of the Go move. The staged engine asks for the legs itself.
+        if m.on_foot && staged.is_none() && facts.body.speed_m_s.is_some_and(|v| v <= 0.0) {
+            return Some(ActRuling::refuse(RefuseReason::BodyPosture, None));
+        }
         let mut r = core.clone();
+        if m.on_foot {
+            r.skill = None;
+            r.difficulty = Difficulty::Average;
+        }
         if let Some(s) = m.skill {
             r.skill = Some(s);
             r.difficulty = m.difficulty;
@@ -779,6 +791,38 @@ mod tests {
         }
         // The buyer of the seller's thing steals nothing.
         assert_eq!(quals("buy", Some(p(2)), false), vec![]);
+    }
+
+    /// Owner, 26 Dec 2026: who can walk arrives, at any dice; legs that do not carry him are the named cause that
+    /// stops him. Running is still rolled, and its fall hurts a leg.
+    #[test]
+    fn plain_going_is_not_rolled() {
+        use we_acts::{ActWound, ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled, WoundSite};
+        use we_contracts::scales::Feel;
+        let motion = SocialFamily::motion().unwrap();
+        let mut families = Families::new();
+        families.register(&motion).unwrap();
+        let cat = families.catalog().unwrap();
+        let away = Ent::Place(PlaceId(6));
+        let facts = facts_of_me().with_entity(away.clone(), we_acts::entity(EntityKind::Place, &[]));
+        let roller = FixedRoller(Rolled::Degree(Degree::Fumble));
+        let ctx = AttemptCtx { cat: &cat, families: &families, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(100), step_s: None, roller: &roller, observers: &[] };
+        let go = |cls: &str, facts: &Facts| {
+            let frame = ActFrame { cls: ClassId::new(format!("motion.{cls}")).unwrap(), lemma: None, roles: [(Role::Destination, RoleFill::Entity(away.clone()))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+            ActsStore::new().attempt(&ctx, &mut we_core::id::IdAlloc::default(), p(1), facts, &frame)
+        };
+        let mut lame = facts.clone();
+        lame.body.speed_m_s = Some(0.0);
+        for cls in ["walk", "travel", "approach", "retreat", "carry"] {
+            let rep = go(cls, &facts);
+            assert_eq!((rep.observation.done, rep.observation.feel, rep.ledger.degree), (true, Feel::Done, None), "{cls}: {rep:?}");
+            assert!(rep.contract.iter().any(|e| matches!(e, Effect::Move { .. })), "{cls}: {:?}", rep.contract);
+            let rep = go(cls, &lame);
+            assert_eq!(rep.observation.refused.map(|r| r.reason), Some(RefuseReason::BodyPosture), "{cls}");
+        }
+        let rep = go("run", &facts);
+        assert_eq!((rep.observation.done, rep.observation.feel), (false, Feel::Hurt));
+        assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Wound { kind: ActWound::Bruise, site: WoundSite::Leg, .. })), "{:?}", rep.effects);
     }
 
     /// An agreement about a thing hands nothing over and passes no owner (s13 7).

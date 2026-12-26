@@ -31,7 +31,7 @@ crate::prim::closed!(
     ActWound { Cut => "cut", Burn => "burn", Strain => "strain", Bruise => "bruise", Choke => "choke" });
 crate::prim::closed!(
     /// Where a mishap hurts.
-    WoundSite { Hand => "hand", Body => "body" });
+    WoundSite { Hand => "hand", Body => "body", Leg => "leg" });
 crate::prim::closed!(
     /// How bad a mishap is.
     Severity { Minor => "minor", Moderate => "moderate" });
@@ -157,7 +157,19 @@ fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
     ActEffect::Trace { place: ctx.place, kind, key: TraceKey::from(kind), channel: channel_of(kind), by: ctx.actor, life: Some(life_of(kind, env)) }
 }
 
-fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEffect>) {
+/// How many times its own base time a step that serves a body need lasts in an act of 'seconds': a family may make
+/// the act longer than its steps (a night's sleep, 8 h on a step of 10 min), and the rest of the time is the need's.
+fn need_stretch(ctx: &OutcomeCtx<'_>, plan: &Plan, seconds: f64) -> f64 {
+    let (mut need, mut other) = (0.0, 0.0);
+    for s in &plan.steps {
+        let serves = ctx.cat.prim(s.prim).effects.iter().any(|e| matches!(e, EffectSpec::Need(_)));
+        *(if serves { &mut need } else { &mut other }) += step_seconds(ctx.cat, s, ctx.facts);
+    }
+    if need > 0.0 { (seconds - other).max(0.0) / need } else { 1.0 }
+}
+
+/// 'stretch': see 'need_stretch'.
+fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: &mut Vec<ActEffect>) {
     let def = ctx.cat.prim(step.prim);
     let who = ctx.actor;
     let key = MadeKey { n: ctx.n, k: k as u32 };
@@ -246,7 +258,7 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, out: &mut Vec<ActEf
                 // [NEW] the manner text may name the posture ("sit", "lie_down", "stand"...).
                 out.push(ActEffect::Posture { who, to: step.text(Role::Manner).and_then(Posture::from_key) });
             }
-            EffectSpec::Need(n) => out.push(ActEffect::Need { who, need: *n, seconds: secs, source: step.entity(Role::Patient).cloned() }),
+            EffectSpec::Need(n) => out.push(ActEffect::Need { who, need: *n, seconds: secs * stretch, source: step.entity(Role::Patient).cloned() }),
             EffectSpec::Signal(kind) => out.push(ActEffect::Signal {
                 from: who,
                 kind: *kind,
@@ -310,8 +322,9 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
     let d = degree.value();
     let mut effects = Vec::new();
     if d >= 1 {
+        let stretch = need_stretch(ctx, plan, seconds);
         for (k, step) in plan.steps.iter().enumerate() {
-            step_effects(ctx, step, k, &mut effects);
+            step_effects(ctx, step, k, stretch, &mut effects);
         }
     } else if d <= -2 {
         if let Some(last) = plan.steps.last() {
@@ -333,6 +346,7 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
                         let severity = if d == -3 { Severity::Minor } else { Severity::Moderate };
                         let (who, site) = match living_patient(ctx, last, def.group, risk) {
                             Some(victim) => (victim, WoundSite::Body),
+                            None if risk == Risk::Fall => (ctx.actor, WoundSite::Leg),
                             None => (ctx.actor, if matches!(def.group, PrimGroup::Matter | PrimGroup::Thing) { WoundSite::Hand } else { WoundSite::Body }),
                         };
                         effects.push(ActEffect::Wound { who, by: ctx.actor, n: ctx.n, kind, site, severity });
@@ -378,8 +392,8 @@ fn living_patient(ctx: &OutcomeCtx<'_>, step: &Step, group: PrimGroup, risk: Ris
 }
 
 /// Wound of the body schema for an outcome wound (Python life_acts._as_wound): cut -> cut, burn ->
-/// burn, bruise and strain -> blunt, choke -> not a wound; hand -> right arm, body -> chest; minor 1,
-/// moderate 2. The bleed rate is set by the injury subsystem.
+/// burn, bruise and strain -> blunt, choke -> not a wound; hand -> right arm, body -> chest, \[NEW\] leg
+/// (a fall) -> right leg; minor 1, moderate 2. The bleed rate is set by the injury subsystem.
 pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option<WoundSpec> {
     let k = match kind {
         ActWound::Cut => WoundKind::Cut,
@@ -390,6 +404,7 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
     let part = match site {
         WoundSite::Hand => BodyPart::RightArm,
         WoundSite::Body => BodyPart::Chest,
+        WoundSite::Leg => BodyPart::RightLeg,
     };
     let severity = match severity {
         Severity::Minor => 1,
@@ -472,12 +487,16 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                 }
             }
             ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, key: key.clone(), channel: *channel, by: *by, life: life.unwrap_or(Span::MAX) }),
-            ActEffect::Wound { who, by, kind, site, severity, .. } => {
+            ActEffect::Wound { who, by, n, kind, site, severity } => {
                 if let Some(mut wound) = body_wound(*kind, *site, *severity) {
                     // [NEW] s11 8.4: a hand mishap lands on the arm that does the work (the
                     // facts are the actor's, so only for a wound of the actor's own body).
                     if *site == WoundSite::Hand && who == by {
                         wound.part = Some(facts.working_arm(None));
+                    }
+                    // A fall hurts either leg, by the number of the act.
+                    if *site == WoundSite::Leg && n % 2 == 1 {
+                        wound.part = Some(BodyPart::LeftLeg);
                     }
                     out.push(Effect::Wound { who: *who, wound });
                 }

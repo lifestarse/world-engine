@@ -2267,3 +2267,79 @@ fn close_day_bounds_the_log_and_keeps_going_processes() {
     assert!(store.log.is_empty());
     assert!(size(&store) <= after_n + 4, "only the roll counter may gain digits: {} vs {after_n}", size(&store));
 }
+
+/// Owner, 26 Dec 2026: plain going and carrying are not rolled. The roller has no sheet, so an act that asked it
+/// would be refused. What stops the actor is a cause, and the refusal names it.
+#[test]
+fn an_able_person_arrives_without_a_roll() {
+    let c = cat();
+    let fams = Families::new();
+    let none = FixedRoller(Rolled::NoSheet);
+    let a = ctx(&c, &fams, &none, None, &[]);
+    let room = EntityId::Place(PlaceId(3));
+    let mut f = kitchen().with_entity(room.clone(), entity(EntityKind::Place, &[]));
+    f.body.lift_kg = Some(30.0);
+    f.entities.get_mut(&item(1)).unwrap().mass_kg = Some(20.0);
+    let going = frame("move_self", &[(Role::Destination, room.clone())]);
+    let fetch = frame("fetch", &[(Role::Patient, item(1)), (Role::Source, room.clone())]);
+    let carry = frame("carry", &[(Role::Patient, item(1)), (Role::Destination, room.clone())]);
+    let bring = frame("bring", &[(Role::Patient, item(1)), (Role::Destination, room.clone())]);
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    let mut run = |f: &Facts, fr: &ActFrame| store.attempt(&a, &mut ids, person(1), f, fr);
+    let mut dark = f.clone();
+    dark.place.lux_ok = false;
+    for facts in [&f, &dark] {
+        for fr in [&going, &fetch, &carry, &bring] {
+            let rep = run(facts, fr);
+            assert_eq!((rep.observation.done, rep.observation.feel, rep.ledger.degree), (true, Feel::Done, None), "{}: {rep:?}", fr.cls);
+        }
+    }
+    assert!(run(&f, &going).contract.iter().any(|e| matches!(e, Effect::Move { .. })));
+    let why = |rep: AttemptReport| rep.observation.refused.map(|r| r.reason);
+    let mut tired = f.clone();
+    tired.body.tired = 4;
+    assert_eq!(why(run(&tired, &going)), Some(RefuseReason::BodyTired));
+    f.entities.get_mut(&item(1)).unwrap().mass_kg = Some(50.0);
+    for fr in [&fetch, &carry, &bring] {
+        assert_eq!(why(run(&f, fr)), Some(RefuseReason::BodyWeak), "{}", fr.cls);
+    }
+}
+
+/// Climbing is still rolled, and who falls hurts a leg, not the chest.
+#[test]
+fn a_fall_hurts_a_leg() {
+    let c = cat();
+    let fams = Families::new();
+    let fumble = FixedRoller(Rolled::Degree(Degree::Fumble));
+    let a = ctx(&c, &fams, &fumble, None, &[]);
+    let mut store = ActsStore::new();
+    let mut ids = IdAlloc::default();
+    let mut parts = Vec::new();
+    for _ in 0..2 {
+        let rep = store.attempt(&a, &mut ids, person(1), &kitchen(), &frame("climb", &[]));
+        assert_eq!((rep.observation.done, rep.observation.feel), (false, Feel::Hurt));
+        assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Wound { kind: ActWound::Bruise, site: WoundSite::Leg, .. })), "{:?}", rep.effects);
+        parts.extend(rep.contract.iter().filter_map(|e| if let Effect::Wound { wound, .. } = e { wound.part } else { None }));
+    }
+    assert_eq!(parts, [BodyPart::LeftLeg, BodyPart::RightLeg]);
+}
+
+/// The need of an act lasts as long as the act, not as the base time of its step: a family makes a sleep 8 h long.
+#[test]
+fn a_need_is_served_for_the_length_of_the_act() {
+    let c = cat();
+    let f = kitchen();
+    let ctx = OutcomeCtx { cat: &c, actor: person(1), facts: &f, ruling: None, place: None, n: 1 };
+    let slept = |plan: &Plan, seconds: f64| -> Vec<f64> {
+        let fx = outcome(&ctx, plan, None, seconds).effects;
+        fx.iter().filter_map(|e| if let ActEffect::Need { need: BodyNeed::Sleep, seconds, .. } = e { Some(*seconds) } else { None }).collect()
+    };
+    let mut plan = plan_of(&c, &frame("sleep", &[]));
+    assert_eq!(slept(&plan, 600.0), [600.0]);
+    assert_eq!(slept(&plan, 28_800.0), [28_800.0]);
+    // Lying down takes its own 1.5 s of it.
+    plan.steps.insert(0, plan_of(&c, &frame("posture", &[])).steps.remove(0));
+    let s = slept(&plan, 28_800.0);
+    assert!(s.len() == 1 && (s[0] - 28_798.5).abs() < 1e-6, "{s:?}");
+}
