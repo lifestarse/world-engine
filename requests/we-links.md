@@ -123,7 +123,7 @@ Decision and deviations: DECISIONS.md 41.
 
 ## r1-space-place-graph status (2026-12-25)
 
-- RESOLVED (2026-12-26, not built; requests/we-space.md 8; DECISIONS.md 69): `apply_draw` and `apply_stow` (touch.rs) take the seconds
+- RESOLVED (merge 12f998f; space-place-graph#32; requests/we-space.md 8; DECISIONS.md 69): `apply_draw` and `apply_stow` (touch.rs) take the seconds
   of the actor's body from the body table (`we_body::timing::item_seconds`; stow = 1.5 times draw). The host puts them on the
   intent (`Intent.hands`, `timing::HandSeconds`); without them the action is refused with the gap `hands.draw_s` or
   `hands.stow_s`. `LinkConfig.draw_s` is deleted. Tests: `poor_hands_draw_and_stow_slower`,

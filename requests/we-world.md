@@ -52,7 +52,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    `we_links::fight::options_of(&Scene, ActorId) -> Vec<MoveOption>`.
 
 7. **we-acts: no `Facts` builder from the world or a scene.** RESOLVED for a person (r1-act-facts-fields,
-   requests/we-acts.md; act-facts-fields#43): `Engine::act_facts_without` (dispatch.rs) builds the facts from `(WorldState, PersonId)`:
+   requests/we-acts.md; act-facts-fields#43, merge 12f998f): `Engine::act_facts_without` (dispatch.rs) builds the facts from `(WorldState, PersonId)`:
    species, body, hands, load, things, place. `Engine::own_facts` does the same for a person in a scene, without
    the things that were dropped or wrested from him there. The species card starts from `we_acts::human_facts()`;
    `Facts::human()` is gone. Otherwise the facts are those of the world: an open scene reaches them only by the things its
@@ -660,7 +660,7 @@ stays open.
 - OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
   its key "work.smith" is.
 
-## Integration v3 round 2, polity and genesis (2026-12-26; not built yet; DECISIONS.md 67)
+## Integration v3 round 2, polity and genesis (merge 12f998f; DECISIONS.md 67)
 
 - RESOLVED (society-port-planet#50, #51, #53): the colleague and the boss of the head have the head's workplace, also with another trade, and a
   workplace of the site graph stands while somebody has a job there. This changes "one workplace per occupation" of item 5. Tests:
@@ -672,7 +672,7 @@ stays open.
 - Goldens that move: all of matrix.json, genesis.json and the snapshot keys of scenes.json (`SNAPSHOT_FORMAT` 17); the planet worlds also by the
   guards, the reference incomes away from home and the workplaces of the colleague and the boss.
 
-## Integration v3 round 2, acts (2026-12-26; not built yet; DECISIONS.md 68)
+## Integration v3 round 2, acts (merge 12f998f; DECISIONS.md 68)
 
 - RESOLVED (act-facts-fields#57): a free act is felt by the degree of its roll (`FreeRun.feel`). A failed try was shown as `refused` and logged as
   a failed move `act.refused`; now only an act that was not tried is. The scene log counts a try that came to nothing as not done. Tests:

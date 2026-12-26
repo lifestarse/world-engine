@@ -10,7 +10,7 @@ Pass 3 status: items 3 (muster rules: `levy_rule`, `draft_eligible`, `muster_siz
 Pass 2 status: items 1 (qualify/sentence now call `we_society::law::qualify` + `CulturePack::default_pack()`), 2 (`we_sim::society::PolityTimeline` records `PolityWorld` state cards per year and implements `PolityOracle`), 5 (`we_sim::weather::EngineWeather` implements `WeatherOracle` over `PlanetModel.weather`), 10 (`we_sim::kin::kin_bases`) and 17 (indexmap dropped from the we-sim manifest) are resolved inside we-sim. The rest stand.
 
 ## New in pass 2
-18. RESOLVED (DECISIONS.md 67, society-port-planet#24; not built yet): the guard of a site is that of its settlement card (`PolityOracle::site_guard` over `PolityQuery::settlement_guard`); `GUARD_SHARE_OF_ARMY`, `guard_of` and `PolityFacts.guard` are gone. Test: `polity::tests::an_offence_meets_the_guard_of_its_settlement`.
+18. RESOLVED (DECISIONS.md 67, society-port-planet#24; merge 12f998f): the guard of a site is that of its settlement card (`PolityOracle::site_guard` over `PolityQuery::settlement_guard`); `GUARD_SHARE_OF_ARMY`, `guard_of` and `PolityFacts.guard` are gone. Test: `polity::tests::an_offence_meets_the_guard_of_its_settlement`.
 19. we-society: `PolityWorld` answers only its current year; a read-only `state_card_at(id, year)` over history would let `PolityTimeline` avoid advancing a world copy.
 20. we-hazards: `daily` steps house fires itself; we-sim passes no hearths because its own household fires are rolled per address in `wide`. A flag to disable the internal house-fire roll would make this explicit.
 
@@ -267,7 +267,7 @@ Still open (new):
     with a test that a purchase costs more in a drought and follows the configured elasticity. Owner decision first: the
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
-40. RESOLVED (2026-12-26, DECISIONS 66, not built; hazards-places#13, #14): `law::free` passes the custody off screen, test
+40. RESOLVED (merge 12f998f, DECISIONS 66; hazards-places#13, #14): `law::free` passes the custody off screen, test
     `law::tests::a_released_prisoner_does_not_live_the_custody_again`; so does the entry into a scene (`law::pass_custody`), test
     we-world `a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody`. The request was: a prisoner on an Active
     site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
@@ -616,12 +616,12 @@ What had to hold before the bless, and did:
 - RESOLVED (merge 0b40d43): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
   their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
   checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass meets the workers there: next line.
-- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#0, #16, stubs:S12; DECISIONS.md 65): a hazard meets each person
+- RESOLVED (merge 12f998f; space-place-graph#0, #16, stubs:S12; DECISIONS.md 65): a hazard meets each person
   where he was at the start of the event. The whereabouts registry saves the movements of everybody (its trail), and a site
   forgets those of its people after its daily pass. House fires have a minute of their own, the shelter of a cataclysm is
   weighted by time. Tests: `a_storm_of_the_afternoon_meets_people_where_they_were_then` (through `daily::advance`),
   `a_house_fire_meets_people_at_its_own_minute`, `a_cataclysm_shelters_for_the_hours_under_a_roof`.
-- RESOLVED (branch fix/r2-world, not built yet; space-place-graph#4): `sim.hazards.no_place` is one gap per person and site, in
+- RESOLVED (merge 12f998f; space-place-graph#4): `sim.hazards.no_place` is one gap per person and site, in
   all three hazard passes and in the yearly step; a traveller between two sites is none. Test: `s12_each_lost_person_is_one_gap`.
 - OPEN: a walk of an NPC is one `Effect::Move` at its end, so a hazard meets who is walking at the place he set out from.
 - RESOLVED (merge 0b40d43): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
@@ -641,7 +641,7 @@ What had to hold before the bless, and did:
   receiver of a hand_over. put, throw, hide_item, put_on, take_off, search and stow have no `duration_key`, so they take no time.
   Wanted: the hold and load check in `item_act`, the seconds of these verbs from `we_body::timing::item_seconds`, and a
   `LocalExecutor` test in which a too heavy thing is refused.
-- RESOLVED (2026-12-26, not built; DECISIONS.md 69): the verbs with a `duration_key` (stand, strike, drag_out, dive, bandage, tourniquet,
+- RESOLVED (merge 12f998f; space-place-graph#33; DECISIONS.md 69): the verbs with a `duration_key` (stand, strike, drag_out, dive, bandage, tourniquet,
   the door verbs, take, pick_up, hand_over, draw) take the seconds of the actor's own body (`action::person_seconds`, w1 3.7.5), a
   draw those of the slot the thing is in. The table `action::duration_s` is deleted. Tests: `action::duration_tests`.
 
@@ -681,7 +681,7 @@ above except the outdoor workplaces, which came later and were blessed on their 
   these moves for another reason, it is a regression.
 - `Percept.dist_m` and `Percept.place` are saved inside an open scene. They are the other reason for format 16.
 
-## Integration v3 round 2, polity (2026-12-26; not built yet)
+## Integration v3 round 2, polity (merge 12f998f)
 
 - RESOLVED (DECISIONS.md 67; society-port-planet#2, #16, far-skip-rollup#15): `PolityOracle::facts`, `site_guard` and `site_polity` return
   a `Result` with the reason (`PolityUnavailable`), and the gaps name it. `sim.polity.unavailable` has the first year without facts,
@@ -689,7 +689,7 @@ above except the outdoor workplaces, which came later and were blessed on their 
   facts are kept on purpose: the daily pipeline has them too. Tests: `polity::tests::{years_without_facts_are_one_range_with_their_reason,
   a_fault_of_the_society_is_named_in_the_gap, unknown_guards_are_a_gap}`.
 
-## Integration v3 round 2, daily pipeline (2026-12-26; not built yet; DECISIONS.md 66)
+## Integration v3 round 2, daily pipeline (merge 12f998f; DECISIONS.md 66)
 
 - RESOLVED (far-skip-rollup#40): a shift that began before the person decided for itself (`PlanExt.acts_from`) is not judged. Test:
   `work::tests::a_shift_that_began_before_the_focus_is_not_judged`.

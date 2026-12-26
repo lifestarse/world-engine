@@ -31,3 +31,20 @@ The coordinator must fix each item below at the root (or prove it wrong with evi
 ## E. Status honesty
 - E1 RESOLVED (9bf18d4, fix b2d5ecb): requests/we-world.md round-3 item 10 now NOT MET, with a v3 status section of measured user-CPU numbers (9 people ~150 s/year, 200 people ~850 s/year, 2 000 people ~57 000 s/year, ~960x the 60 s target); documentation only, the speed itself stays open as life:WB-09.
 - E2 RESOLVED (96895a1, fix 3a03ae0): the genesis, after_30h, controlled_seed9 and fight_seed5 BLESS_LOG rows each name the 9424a02 we-sim step and its snapshot effect; genesis_full and stage_env pass after the merge. History: we-sim changes intentionally break we-world goldens (see requests/we-sim.md); re-bless only with per-field reasons in BLESS_LOG.md after the we-world side is updated.
+
+## F. Second round of findings (chunk r2-world)
+Merged into main in 12f998f (2026-12-26): `wecargo test --workspace --no-fail-fast` on the merged tree: 4103 passed, 0 failed, 3 ignored, goldens included. Each code fix has a test that failed when the fix was taken out. These are ids of the small findings; what was not taken from that list is in _r2_left_for_later.json. Known limits marked OPEN in the files named here stay open.
+- space-place-graph#0, #4, #16, #33 RESOLVED (merge 12f998f): requests/we-sim.md, DECISIONS.md 65 and 69.
+- space-place-graph#32 RESOLVED (merge 12f998f): requests/we-links.md, DECISIONS.md 69.
+- space-place-graph#28, far-skip-rollup#1, #25 RESOLVED (merge 12f998f): requests/we-cli.md.
+- far-skip-rollup#0, #22, #40, dead-won#1, hazards-places#13, #14 RESOLVED (merge 12f998f): requests/we-sim.md, DECISIONS.md 66.
+- far-skip-rollup#15, society-port-planet#2, #16, #24 RESOLVED (merge 12f998f): requests/we-sim.md, DECISIONS.md 67.
+- society-port-planet#0, #50, #51, #53 RESOLVED (merge 12f998f): requests/we-world.md, DECISIONS.md 67.
+- far-skip-rollup#36, family-state-world#88, hazards-places#4, act-facts-fields#57 RESOLVED (merge 12f998f): requests/we-world.md, DECISIONS.md 68.
+- act-facts-fields#52, #54, effects-contract#19 RESOLVED (merge 12f998f): requests/we-acts.md. act-facts-fields#36 RESOLVED (merge 12f998f): requests/we-acts-material.md. act-facts-fields#43 RESOLVED (merge 12f998f; text only): requests/we-world.md 7.
+- fight-ports#27 RESOLVED (merge 12f998f): who leaves the scene or the arena in a live fight has fled it in that moment (we-links `fight::leave`, `space::flee_the_fight`; DECISIONS.md 69). Tests: `who_left_the_scene_is_counted_as_he_left_it`, `who_goes_off_the_arena_has_fled_a_live_fight_in_that_moment`.
+- hazards-places#2 RESOLVED (merge 12f998f): who can no longer act neither chases nor gets away (DECISIONS.md 69). Tests: `a_chaser_who_can_no_longer_act_neither_runs_nor_catches`, `a_quarry_struck_down_in_this_moment_does_not_get_away`.
+- fight-records#41 RESOLVED (merge 12f998f): requests/we-body.md.
+- wildfire-rate RESOLVED (merge 12f998f): requests/we-hazards.md 7, DECISIONS.md 65.
+- postponed#0, #1, #2, #3, #5 RESOLVED (merge 12f998f): DECISIONS.md 21 and 22, spec/s01-contracts.md, the test `space_defaults_follow_s09` and the status notes of the request files.
+- postponed#4 RESOLVED as a record only (merge 12f998f): DECISIONS.md 22 says that no running world can set a `space` key yet. The wiring itself stays OPEN: requests/we-links.md 15.

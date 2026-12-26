@@ -187,7 +187,7 @@ What is marked OPEN below stays open.
   we-fight `a_wound_effect_carries_the_id_of_the_wound_on_the_sheet` and
   `an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect`, we-sim `a_bandage_reaches_a_wound_of_the_same_batch` and
   `a_new_wound_never_replaces_another`, we-world `a_fight_bandage_reaches_a_wound_struck_in_the_same_moment`.
-  RESOLVED (2026-12-26, not built): a hazard wound of a scene goes out under the id of its row on the scene's sheet too (we-links
+  RESOLVED (merge 12f998f; fight-records#41): a hazard wound of a scene goes out under the id of its row on the scene's sheet too (we-links
   `hazards::hazard_wound_id` in `harm_step`), so an aid of it before the sheets follow the body again reaches it. Tests: we-links
   `scene_harm_is_the_daily_harm_of_the_same_event` and `a_wound_without_expected_lethality_counts_for_a_panic`, we-world
   `a_press_reaches_the_wound_a_hazard_gave_in_the_scene`.
