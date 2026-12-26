@@ -1,8 +1,12 @@
 //! Materials table and the exact material formulas of s09 3.19 (`materials.py`).
 //!
 //! The table is embedded at build time (`include_str!`) from `data/materials.json` (87 rows, 25 wood_* species rows, every number with
-//! its source string) and converted to the contracts `MaterialTable` with typed source marks. The two
-//! companion tables (`trees.json`, Lutz et al. 2018; `service_life.json`, FWPA TDG 05 / AS 5604) are embedded too.
+//! its source string) and converted to the contracts `MaterialTable` with typed source marks.
+//! The rows are those of the Python reference file. The numbers of the contact laws (`rho_solid`, `e_pa`, `tens_split`, `grain_m`,
+//! `hard_pa`, `flake_force`, `cut_j_m2`) are keys added to some of these rows, with cells that were there before unchanged
+//! (DECISIONS.md 70). Units: kg/m3, Pa, Pa, m, Pa, multiple of the force on soda-lime glass, J/m2.
+//!
+//! The two companion tables (`trees.json`, Lutz et al. 2018; `service_life.json`, FWPA TDG 05 / AS 5604) are embedded too.
 
 use crate::error::{EnvResult, EnvironError};
 use serde::{Deserialize, Serialize};
@@ -14,7 +18,8 @@ use we_contracts::space::{MaterialCell, MaterialTable, Materials, PropValue};
 use we_core::math;
 
 /// Rows of the embedded table (checked by build.rs). The spec text (s09 3.19) says 90; the reference
-/// `materials.json` it describes has 87, which is what ships. [unverified: spec count vs reference file]
+/// `materials.json` it describes has 87 (DECISIONS.md 16), and the embedded file keeps these rows. The keys added to
+/// them for the contact laws (DECISIONS.md 70) add no row.
 pub const MATERIAL_ROWS: usize = 87;
 /// wood_* species rows of the embedded table (spec text says 26; reference file has 25).
 pub const WOOD_SPECIES_ROWS: usize = 25;
@@ -517,8 +522,8 @@ mod tests {
     #[test]
     fn table_loads_and_validates() {
         let t = load().expect("embedded materials");
-        // s09 3.19 says 90 rows / 26 wood_* rows; the reference data file has 87 / 25 (see
-        // requests/we-environ.md), and the embedded file is that reference file unchanged.
+        // s09 3.19 says 90 rows / 26 wood_* rows; the reference data file has 87 / 25 (DECISIONS.md 16). The
+        // embedded file has the same rows; some of them carry added keys (DECISIONS.md 70).
         assert_eq!(t.0.len(), MATERIAL_ROWS, "{} rows", t.0.len());
         assert_eq!(t.0.keys().filter(|k| k.as_str().starts_with("wood_")).count(), WOOD_SPECIES_ROWS);
         assert_eq!(crate::materials_scan::validate_raw(MATERIALS_JSON), Ok((MATERIAL_ROWS, WOOD_SPECIES_ROWS)));
@@ -532,6 +537,79 @@ mod tests {
         assert!(mid(t, "brick", "lam").is_some());
         assert_eq!(is_hardwood(t, "wood_oak_white"), Some(true));
         assert_eq!(is_hardwood(t, "wood_spruce_w"), Some(false));
+    }
+
+    /// A cell of the embedded table; a cell that is not there fails the test.
+    fn cell(mat: &str, prop: &str) -> &'static MaterialCell {
+        let key = prop_key(prop).unwrap();
+        let row = table().0.iter().find(|(k, _)| k.as_str() == mat).map(|(_, r)| r);
+        row.and_then(|r| r.get(&key)).unwrap_or_else(|| panic!("no cell {mat}.{prop}"))
+    }
+
+    #[test]
+    fn every_number_of_the_contact_laws_is_marked_or_a_named_gap() {
+        const ROCK: &[&str] = &["rho_solid", "e_pa", "tens_split", "grain_m", "hard_pa", "flake_force"];
+        const SOFT: &[&str] = &["rho_solid", "e_pa", "tens_split", "hard_pa", "cut_j_m2"];
+        const WOOD: &[&str] = &["g", "hardwood", "moe", "mor", "cut_j_m2"];
+        let rows = [
+            ("flint", ROCK),
+            ("limestone", ROCK),
+            ("sandstone", ROCK),
+            ("granite", ROCK),
+            ("wood_pine_red", WOOD),
+            ("grass", SOFT),
+            ("hide", SOFT),
+        ];
+        for (mat, props) in rows {
+            for prop in props {
+                let c = cell(mat, prop);
+                if c.v.is_none() {
+                    let why = c.src.strip_prefix("no number: ").unwrap_or("");
+                    assert!(!why.trim().is_empty(), "{mat}.{prop}: a gap without a reason");
+                } else {
+                    assert!(!c.marks.is_empty(), "{mat}.{prop}: a number without a mark");
+                }
+            }
+        }
+        // what was not measured stays a gap
+        for mat in ["limestone", "sandstone", "granite"] {
+            assert!(cell(mat, "flake_force").v.is_none(), "{mat}.flake_force");
+        }
+        for mat in ["grass", "hide"] {
+            assert!(SOFT.iter().all(|p| cell(mat, p).v.is_none()), "{mat}");
+        }
+        // SI units: a value left in g/cm3, MPa, GPa or mm breaks one of these
+        for mat in ["flint", "limestone", "sandstone", "granite"] {
+            let b = |p: &str| bounds(table(), mat, p).unwrap_or_else(|| panic!("{mat}.{p} is a gap"));
+            let (rho, e, tens, grain, hard) = (b("rho_solid"), b("e_pa"), b("tens_split"), b("grain_m"), b("hard_pa"));
+            assert!(rho.0 > 2000.0 && rho.1 < 3000.0, "{mat}: {rho:?}");
+            assert!(tens.0 > 1e6 && tens.1 < hard.0 && hard.1 < e.0 && e.1 < 1e11, "{mat}: {tens:?} {hard:?} {e:?}");
+            assert!(grain.0 >= 1e-6 && grain.1 <= 1e-3, "{mat}: {grain:?}");
+        }
+        assert_eq!(cell("wood_pine_red", "cut_j_m2").v, cell("wood_pine_scots", "cut_j_m2").v);
+    }
+
+    /// The choice of construction, the dwelling and the daylight read these cells: a number in one of them would
+    /// change ordinary worlds, so the contact laws have keys of their own.
+    #[test]
+    fn the_empty_cells_of_the_reference_table_stay_empty() {
+        for (mat, prop) in [
+            ("flint", "rho"),
+            ("granite", "rho"),
+            ("granite", "lam"),
+            ("sandstone", "rho"),
+            ("sandstone", "lam"),
+            ("sandstone", "comp"),
+            ("stone", "rho"),
+            ("stone", "lam"),
+            ("stone", "comp"),
+            ("stone", "refl"),
+            ("grass", "rho"),
+        ] {
+            assert!(cell(mat, prop).v.is_none(), "{mat}.{prop}");
+        }
+        let (_, stone) = table().0.iter().find(|(k, _)| k.as_str() == "stone").unwrap();
+        assert!(stone.values().all(|c| c.v.is_none()), "the unnamed stone has no numbers");
     }
 
     #[test]

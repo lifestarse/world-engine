@@ -10,7 +10,8 @@ Until then we-environ exposes `water::temp_gap_hours(&Hydro, Option<&WaterTempSt
 ## 2. Spec / DECISIONS: materials table row count (s09 3.19)
 s09 3.19 says 90 materials with 26 wood_* species rows. The reference data file
 (books/ryu-an/engine/sim/space/data/materials.json) has 87 rows and 25 wood_* rows, and the embedded
-crates/we-environ/data/materials.json is that file unchanged (same key set). No rows were dropped. Please either
+crates/we-environ/data/materials.json has the same rows with the same cells, plus the property keys added for the
+contact laws (DECISIONS 70). No rows were dropped. Please either
 correct the spec count to 87/25 or record that in DECISIONS.md. The crate now asserts exactly 87/25, in build.rs
 (validation at build time) and in the tests (`materials::MATERIAL_ROWS`, `WOOD_SPECIES_ROWS`).
 

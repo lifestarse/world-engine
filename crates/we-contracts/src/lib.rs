@@ -21,6 +21,8 @@ pub mod fight;
 pub mod genesis;
 pub mod items;
 pub mod keys;
+pub mod laws;
+pub mod matter;
 pub mod perception;
 pub mod polity;
 pub mod ports;
@@ -47,7 +49,8 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[keys::FAUNA_SPECIES_DOMAIN];
 /// Event kinds owned by this crate (none: contracts emit nothing).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
 
-/// Everything a downstream crate usually needs.
+/// Everything a downstream crate usually needs. `laws` and `matter` are left out on purpose: their short
+/// names (`Thing`, `Edge`, `Limit`) are imported by path.
 pub mod prelude {
     pub use crate::actions::*;
     pub use crate::acts::*;

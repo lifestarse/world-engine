@@ -72,7 +72,8 @@
     "comp_perp": {"v": null, "src": "числа нет: породного сжатия поперёк волокон не найдено [Н]"},
     "char": {"v": 1e-05, "src": "[П] White, «Analytical Methods for Determining Fire Resistance of Timber Members», с. 4-351…4-352, ASTM E119: 0.6 мм/мин = 0.6e-3/60 м/с поперёк волокон, от толщины не зависит; граница угля 300 °C; вдоль волокон примерно вдвое быстрее"},
     "char_ec5": {"v": 1.0833333333333333e-05, "src": "[В] Еврокод 5 в пересказе White, источник не прочитан: одномерная β₀, хвойная 0.65 мм/мин = 0.65e-3/60 м/с"},
-    "hardwood": {"v": 0, "src": "[П] WH5 табл. 5-3a, раздел хвойных пород"}
+    "hardwood": {"v": 0, "src": "[П] WH5 табл. 5-3a, раздел хвойных пород"},
+    "cut_j_m2": {"v": [273.13, 1400.8], "src": "[P] [calc] from 273.13 J/m2 (sd 75.24; sharp steel knife, wedge 55 deg, chip 0.1-0.2 mm, moisture about 12 %; the authors say it is probably an underestimate, the fibres bend) in Chuchala, Orlowski, Sinn, Konopka 2021, Acta Facultatis Xylologiae Zvolen 63(1) 75-83, Tab. 2, https://df.tuzvo.sk/sites/default/files/07-01-21_0_0_0_0_0.pdf, to 1400.8 J/m2 = 2.72 J m/kg (sd 1.66) x 515 kg/m3 (frame saw, air-dried; friction 0.6 assumed by the authors) in Materials 2020, 13, 4692, Tables 1 and 3, https://pmc.ncbi.nlm.nih.gov/articles/PMC7589918/. Between them 747.93 J/m2 (sd 327.2; frame saw, the 2021 paper). Across the grain. Measured on Scots pine (Pinus sylvestris), not on this species"}
   },
   "wood_pine_pond": {
     "G": {"v": 0.4, "src": "[П] WH5 табл. 5-3a, сосна жёлтая, 12 %"},
@@ -248,7 +249,8 @@
     "k_ic": {"v": 250000, "src": "[OCR] WH5 табл. 5-10, плоскость TL"}
   },
   "wood_pine_scots": {
-    "k_ic": {"v": 440000, "src": "[OCR] WH5 табл. 5-10, плоскость TL"}
+    "k_ic": {"v": 440000, "src": "[OCR] WH5 табл. 5-10, плоскость TL"},
+    "cut_j_m2": {"v": [273.13, 1400.8], "src": "[P] [calc] from 273.13 J/m2 (sd 75.24; sharp steel knife, wedge 55 deg, chip 0.1-0.2 mm, moisture about 12 %; the authors say it is probably an underestimate, the fibres bend) in Chuchala, Orlowski, Sinn, Konopka 2021, Acta Facultatis Xylologiae Zvolen 63(1) 75-83, Tab. 2, https://df.tuzvo.sk/sites/default/files/07-01-21_0_0_0_0_0.pdf, to 1400.8 J/m2 = 2.72 J m/kg (sd 1.66) x 515 kg/m3 (frame saw, air-dried; friction 0.6 assumed by the authors) in Materials 2020, 13, 4692, Tables 1 and 3, https://pmc.ncbi.nlm.nih.gov/articles/PMC7589918/. Between them 747.93 J/m2 (sd 327.2; frame saw, the 2021 paper). Across the grain. Measured on this species"}
   },
   "wood_pine_south": {
     "k_ic": {"v": 375000, "src": "[OCR] WH5 табл. 5-10, плоскость TL"}
@@ -357,16 +359,34 @@
     "mor": {"v": [2822000, 32536000], "src": "[П] [расч] 0.166*comp от обоих концов пары; доля 0.166 (103 образца) и comp - NBS T349 (Kessler, Sligh)"},
     "shear": {"v": [3400000, 39200000], "src": "[П] [расч] 0.20*comp от обоих концов пары; доля 0.20 (36 образцов) и comp - NBS T349 (Kessler, Sligh)"},
     "wet_share": {"v": 0.9, "src": "[П] [расч] 1 - 0.10: NBS T349 (Kessler, Sligh), выводы: мокрый слабее сухого примерно на 10 %"},
-    "lam": {"v": null, "src": "числа нет: теплопроводность известняка не найдена [Н]"}
+    "lam": {"v": null, "src": "числа нет: теплопроводность известняка не найдена [Н]"},
+    "rho_solid": {"v": 2250, "src": "[P] Rinehart et al. 2015, Fracture propagation in Indiana Limestone, OSTI 1370735, https://www.osti.gov/pages/servlets/purl/1370735: Indiana (Salem) limestone, bulk density, porosity 0.16"},
+    "e_pa": {"v": 39500000000, "src": "[P] Rinehart et al. 2015, Fracture propagation in Indiana Limestone, OSTI 1370735, https://www.osti.gov/pages/servlets/purl/1370735: Indiana (Salem) limestone, in compression"},
+    "tens_split": {"v": 5900000, "src": "[P] Rinehart et al. 2015, Fracture propagation in Indiana Limestone, OSTI 1370735, https://www.osti.gov/pages/servlets/purl/1370735: Indiana (Salem) limestone, splitting test ASTM D3967-08, 16 discs. Another block of this stone gave 3.7 MPa"},
+    "grain_m": {"v": [0.00025, 0.001], "src": "[P] Rinehart et al. 2015, Fracture propagation in Indiana Limestone, OSTI 1370735, https://www.osti.gov/pages/servlets/purl/1370735: Indiana (Salem) limestone"},
+    "hard_pa": {"v": [1200000000, 3400000000], "src": "[S] [calc] Rock Excavation Handbook (Tamrock), Table 2.4.-3, https://minerotunelero.wordpress.com/wp-content/uploads/2015/06/excavation_engineering_handbook_tamrock.pdf: VHNR 125-350 kgf/mm2 x 9.807e6 Pa. A sum of the Vickers numbers of the minerals (100-200 gf) weighted by their share, not an indent on the rock; for the kind of rock, not for the named stone of the other cells"},
+    "flake_force": {"v": null, "src": "no number: no force of detaching a flake measured on this rock was read; only glass and Keokuk chert have one"}
   },
   "granite": {
     "rho": {"v": null, "src": "числа нет: 2500 кг/м³ - только вход BS EN 12524 через SPAB [В], не внесён: от числа зависит вариант; измерения нет [Н]"},
-    "lam": {"v": null, "src": "числа нет: 2.8 Вт/(м·К) - только вход BS EN 12524 через SPAB [В], не внесён: от числа зависит вариант; измерения нет [Н]"}
+    "lam": {"v": null, "src": "числа нет: 2.8 Вт/(м·К) - только вход BS EN 12524 через SPAB [В], не внесён: от числа зависит вариант; измерения нет [Н]"},
+    "rho_solid": {"v": [2600, 2700], "src": "[P] Kessler, Insley, Sligh 1940, J. Res. NBS 25, RP1320, Table 3 and text, https://nvlpubs.nist.gov/nistpubs/jres/25/jresv25n2p161_A1b.pdf: bulk density of normal US granites, mostly 2.6 to 2.7 g/cm3; not the Korean stone of the other cells"},
+    "e_pa": {"v": 29000000000, "src": "[P] ROCKENG09 (3rd CANUS Rock Mechanics Symposium, Toronto 2009), paper 3885, section 1.2, https://geogroup.utoronto.ca/wp-content/uploads/RockEng09/PDF/Session21/3885%20PAPER.pdf: Korean syeno-granite with green alteration, small old cracks and weathering, porosity 1.0 %"},
+    "tens_split": {"v": 10100000, "src": "[P] ROCKENG09 (3rd CANUS Rock Mechanics Symposium, Toronto 2009), paper 3885, section 1.2, https://geogroup.utoronto.ca/wp-content/uploads/RockEng09/PDF/Session21/3885%20PAPER.pdf: Korean syeno-granite with green alteration, small old cracks and weathering, porosity 1.0 %; the kind of tensile test is not stated"},
+    "grain_m": {"v": 0.0005, "src": "[P] ROCKENG09 (3rd CANUS Rock Mechanics Symposium, Toronto 2009), paper 3885, section 1.2, https://geogroup.utoronto.ca/wp-content/uploads/RockEng09/PDF/Session21/3885%20PAPER.pdf: Korean syeno-granite with green alteration, small old cracks and weathering, porosity 1.0 %; mean, grains 0.1-3.0 mm"},
+    "hard_pa": {"v": [7100000000, 9100000000], "src": "[S] [calc] Rock Excavation Handbook (Tamrock), Table 2.4.-3, https://minerotunelero.wordpress.com/wp-content/uploads/2015/06/excavation_engineering_handbook_tamrock.pdf: VHNR 725-925 kgf/mm2 x 9.807e6 Pa. A sum of the Vickers numbers of the minerals (100-200 gf) weighted by their share, not an indent on the rock; for the kind of rock, not for the named stone of the other cells"},
+    "flake_force": {"v": null, "src": "no number: no force of detaching a flake measured on this rock was read; only glass and Keokuk chert have one"}
   },
   "sandstone": {
     "rho": {"v": null, "src": "числа нет: плотность песчаника не найдена [Н]"},
     "lam": {"v": null, "src": "числа нет: теплопроводность песчаника не найдена [Н]"},
-    "comp": {"v": null, "src": "числа нет: прочность песчаника не найдена [Н]; ряды T349 без названия породы не внесены"}
+    "comp": {"v": null, "src": "числа нет: прочность песчаника не найдена [Н]; ряды T349 без названия породы не внесены"},
+    "rho_solid": {"v": [2600, 2640], "src": "[P] Lakirouhani et al. 2022, Baltica 35, Tables 2 and 3 and text, https://baltica.gamtc.lt/administravimas/uploads/202235-102_lakirouhani_et_al_6267bd2080852.pdf: quartz-rich sandstone of the southern Alborz (Iran), very strong, almost a quartzite: a common building sandstone is weaker. The ten samples with less quartz; all samples 2.60-2.67 g/cm3"},
+    "e_pa": {"v": [27100000000, 53300000000], "src": "[P] Lakirouhani et al. 2022, Baltica 35, Tables 2 and 3 and text, https://baltica.gamtc.lt/administravimas/uploads/202235-102_lakirouhani_et_al_6267bd2080852.pdf: quartz-rich sandstone of the southern Alborz (Iran), very strong, almost a quartzite: a common building sandstone is weaker. Average modulus, mean 41.0 GPa; the secant modulus is lower, 19.9-46.8"},
+    "tens_split": {"v": [8200000, 25500000], "src": "[P] Lakirouhani et al. 2022, Baltica 35, Tables 2 and 3 and text, https://baltica.gamtc.lt/administravimas/uploads/202235-102_lakirouhani_et_al_6267bd2080852.pdf: quartz-rich sandstone of the southern Alborz (Iran), very strong, almost a quartzite: a common building sandstone is weaker. Brazilian test, mean 16.1 MPa"},
+    "grain_m": {"v": [0.00026, 0.00051], "src": "[P] Lakirouhani et al. 2022, Baltica 35, Tables 2 and 3 and text, https://baltica.gamtc.lt/administravimas/uploads/202235-102_lakirouhani_et_al_6267bd2080852.pdf: quartz-rich sandstone of the southern Alborz (Iran), very strong, almost a quartzite: a common building sandstone is weaker. Median grain"},
+    "hard_pa": {"v": [5400000000, 10400000000], "src": "[S] [calc] Rock Excavation Handbook (Tamrock), Table 2.4.-3, https://minerotunelero.wordpress.com/wp-content/uploads/2015/06/excavation_engineering_handbook_tamrock.pdf: VHNR 550-1060 kgf/mm2 x 9.807e6 Pa. A sum of the Vickers numbers of the minerals (100-200 gf) weighted by their share, not an indent on the rock; for the kind of rock, not for the named stone of the other cells"},
+    "flake_force": {"v": null, "src": "no number: no force of detaching a flake measured on this rock was read; only glass and Keokuk chert have one"}
   },
   "steel": {
     "lam": {"v": 45, "src": "[П] Wood Handbook FPL-GTR-282 (2021), с. 4-13, справочное число"}
@@ -399,7 +419,12 @@
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
   },
   "grass": {
-    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
+    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
+    "rho_solid": {"v": null, "src": "no number: the density of grass was not read in any source"},
+    "e_pa": {"v": null, "src": "no number: the elastic modulus of grass was not read in any source"},
+    "tens_split": {"v": null, "src": "no number: the tensile strength of grass was not read in any source"},
+    "hard_pa": {"v": null, "src": "no number: the hardness of grass was not read in any source"},
+    "cut_j_m2": {"v": null, "src": "no number: the work of cutting of grass was not read in any source"}
   },
   "iron": {
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
@@ -467,7 +492,13 @@
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
   },
   "flint": {
-    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
+    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
+    "rho_solid": {"v": [2430, 2690], "src": "[P] Aliyu et al. 2019, Int. J. Rock Mech. Min. Sci. 113, 310-321, Table 2, https://eprints.gla.ac.uk/226138/1/226135.pdf: means of seven sites, 2.43 to 2.69 g/cm3 (caliper). The lowest, 2.43, is the weak Burnham flint (North Landing) that e_pa and tens_split leave out; without it the lowest is 2.49"},
+    "e_pa": {"v": [69140000000, 85440000000], "src": "[P] Aliyu et al. 2019, Int. J. Rock Mech. Min. Sci. 113, 310-321, Table 2, https://eprints.gla.ac.uk/226138/1/226135.pdf: means of six sites, static; no value exists for the weak Burnham flint (North Landing)"},
+    "tens_split": {"v": [37900000, 49240000], "src": "[P] Aliyu et al. 2019, Int. J. Rock Mech. Min. Sci. 113, 310-321, Table 2, https://eprints.gla.ac.uk/226138/1/226135.pdf: means of six sites, small beams bent at three points, NOT a splitting (Brazilian) test; Aliyu et al. 2017, Q. J. Eng. Geol. Hydrogeol. 50(2), 133-147, https://eprints.whiterose.ac.uk/111092/1/aliyu%20et%20al%202017.pdf, says that for flint the beam value compares well with the Brazilian one (Cumming 1999). The weak Burnham flint (North Landing, 6.97 MPa; 10.85 in the 2017 paper) is left out"},
+    "grain_m": {"v": [1e-6, 5e-5], "src": "[P] chert: below 1 um (a class, too fine to measure; taken as the low end) in Namen et al. 2022, PLoS ONE 17(4) e0265640, Table 5, https://www.ncbi.nlm.nih.gov/pmc/articles/PMC9033281/; fine granular quartz 20-50 um in Frontiers in Earth Science 2025, 1598200, Table 1, https://www.frontiersin.org/journals/earth-science/articles/10.3389/feart.2025.1598200/full. Use with care: that table gives mesoquartz the same 20-50 um, a possible slip"},
+    "hard_pa": {"v": 10153000000, "src": "[P] Namen et al. 2022, PLoS ONE 17(4) e0265640, Table 2, https://www.ncbi.nlm.nih.gov/pmc/articles/PMC9033281/: Knoop, one chert (UT-22, Kazakhstan), few valid indents, the authors urge caution"},
+    "flake_force": {"v": [1.3, 2.2], "src": "[calc] [unverified] an estimate: force over the force for soda-lime glass at the same flake mass, geometric mean 1.73 (sd of ln 0.39), span by the choice of the glass law. Keokuk chert, 30 unheated flakes, copper indentor: Mraz et al. 2019, Sci. Rep. 9:14591, supplementary csv, https://pmc-oa-opendata.s3.amazonaws.com/PMC6787202.1/41598_2019_51139_MOESM3_ESM.csv; glass, steel hammer: Li et al. 2022, J. Archaeol. Method Theory, Fig. 5, https://pure.mpg.de/rest/items/item_3475203_4/component/file_3475222/content, and other glass sets. Different laboratories; the csv names no unit of force, N is assumed"}
   },
   "bone": {
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
@@ -510,7 +541,12 @@
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
   },
   "hide": {
-    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
+    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
+    "rho_solid": {"v": null, "src": "no number: the density of raw hide was not read in any source"},
+    "e_pa": {"v": null, "src": "no number: the elastic modulus of raw hide was not read in any source"},
+    "tens_split": {"v": null, "src": "no number: the tensile strength of raw hide was not read in any source"},
+    "hard_pa": {"v": null, "src": "no number: for skin, hide and leather only Shore values were read, and they do not convert to a pressure"},
+    "cut_j_m2": {"v": null, "src": "no number: the work of cutting raw hide was not read. Read instead: chicken skin cut by scissors 2.8 kJ/m2 (Modeling the Forces of Cutting with Scissors, Table I, https://pmc.ncbi.nlm.nih.gov/articles/PMC2709828/); pig skin torn without a blade 20.60-30.38 kJ/m2 (Pissarenko et al. 2020, J. Mech. Behav. Biomed. Mater. 109, 103848, https://meyersgroup.ucsd.edu/papers/journals/Meyers%20477.pdf)"}
   },
   "leather": {
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},

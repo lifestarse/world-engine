@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use we_contracts::control::ObservationDetail;
 use we_contracts::genesis::TechConfig;
+use we_contracts::laws::LawSet;
 use we_sim::{SimConfig, WeatherSample};
 
 /// How genesis builds the world.
@@ -183,6 +184,10 @@ pub struct EngineConfig {
     /// The resident roster of the home settlement (genesis household included) is capped at this
     /// many persons; only the roster households near observed agents are materialised.
     pub max_genesis_persons: u32,
+    /// \[NEW\] The numbers of the physical laws that differ from the ordinary ones (DECISIONS.md 70). Empty
+    /// = an ordinary world, which leaves no byte in a save. Any entry is refused by this build (`errors`).
+    #[serde(skip_serializing_if = "LawSet::is_ordinary")]
+    pub world_laws: LawSet,
 }
 
 impl Default for EngineConfig {
@@ -209,14 +214,15 @@ impl Default for EngineConfig {
             block_years: 2000,
             first_tries: 8,
             max_genesis_persons: 2000,
+            world_laws: LawSet::default(),
         }
     }
 }
 
 impl EngineConfig {
     /// Keys of the configuration that define the world itself (genesis mode, planet, population,
-    /// tech, genesis year search). A saved world cannot change them: they would silently replace
-    /// its planet and weather (`Engine::open` refuses such an override). `sim` is deliberately not
+    /// tech, genesis year search, the numbers of its laws). A saved world cannot change them: they would
+    /// silently replace its planet and weather (`Engine::open` refuses such an override). `sim` is deliberately not
     /// listed, although genesis reads it to test whether a home is livable: `Engine::open` refuses a
     /// `sim` override only when it moves the derived home or genesis year (`persist::same_home`).
     pub const WORLD_KEYS: &'static [&'static str] = &[
@@ -231,6 +237,7 @@ impl EngineConfig {
         "block_years",
         "first_tries",
         "max_genesis_persons",
+        "world_laws",
     ];
 
     /// The genesis-defining keys whose values differ between `self` and `other`, in key order.
@@ -317,6 +324,7 @@ impl EngineConfig {
         if let Err(x) = we_hazards::local::HazardParams::from_config(&self.sim.hazards) {
             e.push(format!("sim.hazards: {x}"));
         }
+        e.extend(self.world_laws.refusals().into_iter().map(|x| format!("world_laws.{x}")));
         e
     }
 
@@ -517,5 +525,20 @@ mod tests {
         assert!(serde_json::from_str::<EngineConfig>(r#"{"no_such_key":1}"#).is_err());
         assert!(serde_json::from_str::<SceneConfig>(r#"{"idle_moments":7}"#)
             .is_ok_and(|s| s.idle_moments == 7 && s.min_moments == 3));
+    }
+
+    /// The ordinary laws leave no byte, and any other set is refused with the reason, not ignored.
+    #[test]
+    fn only_the_ordinary_laws_are_accepted_and_they_leave_no_byte() {
+        for c in [EngineConfig::default(), EngineConfig::bare()] {
+            assert!(serde_json::to_value(&c).unwrap().get("world_laws").is_none());
+        }
+        let ordinary = EngineConfig::bare();
+        let c: EngineConfig = serde_json::from_str(r#"{"world_laws":{"numbers":{"point_load":1.2}}}"#).unwrap();
+        assert_eq!(c.errors(), vec!["world_laws.numbers.point_load: not read by this build yet"]);
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<EngineConfig>(&text).unwrap(), c);
+        let other = EngineConfig { world_laws: c.world_laws, ..ordinary.clone() };
+        assert_eq!(ordinary.world_key_changes(&other), vec!["world_laws"]);
     }
 }
