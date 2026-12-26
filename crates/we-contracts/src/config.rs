@@ -1112,8 +1112,8 @@ mod tests {
         }
     }
 
-    /// DECISIONS.md 22 (spec-society:CON-1): space.layout.*, space.residents.* and space.places.* default to the
-    /// s09 2.10 / 8.4 [NEW] proposals, not to the unset values of the s01 3.19 sketch; unsetting one makes it pending.
+    /// DECISIONS.md 22 (spec-society:CON-1): space.layout.*, space.residents.*, space.places.* and space.transport.*
+    /// default to the s09 2.10 / 8.4 [NEW] proposals, not to the unset values of the s01 3.19 sketch; unsetting one makes it pending.
     #[test]
     fn space_defaults_follow_s09() {
         use PlaceKind::*;
@@ -1138,6 +1138,22 @@ mod tests {
         assert_eq!(c.space.places.hide_spots, s09.iter().map(|(k, h, _)| (*k, *h)).collect::<BTreeMap<_, _>>());
         assert_eq!(c.space.places.cover, s09.iter().map(|(k, _, v)| (*k, *v)).collect::<BTreeMap<_, _>>());
         assert_eq!(c.space.places.hours, [(Station, (5, 24)), (Market, (6, 14)), (Clinic, (8, 18))].into_iter().collect::<BTreeMap<_, _>>());
+        let line = |kmh, capacity, times: Option<(u32, u32, u32)>, fare_permille| TransportMode {
+            kmh,
+            capacity,
+            interval_min: times.map(|t| t.0),
+            first_min: times.map(|t| t.1),
+            last_min: times.map(|t| t.2),
+            fare_permille,
+        };
+        let modes = [
+            ("bus", line(Some(20.0), Some(60), Some((15, 330, 1380)), Some(1))),
+            ("train", line(None, Some(600), Some((60, 300, 1380)), Some(5))),
+            ("ferry", line(Some(15.0), Some(100), Some((60, 360, 1260)), Some(3))),
+            ("boat", line(Some(5.0), Some(4), None, None)),
+            ("cart", line(None, Some(4), None, None)),
+        ];
+        assert_eq!(c.space.transport.modes, modes.into_iter().map(|(k, m)| (k.to_string(), m)).collect::<BTreeMap<_, _>>());
         let space_keys = [
             "space.layout.floors_town",
             "space.layout.floors_big_city",
@@ -1146,6 +1162,7 @@ mod tests {
             "space.places.hide_spots",
             "space.places.cover",
             "space.places.hours",
+            "space.transport.modes",
         ];
         let pending: Vec<&str> = c.pending().iter().map(|p| p.key).collect();
         for k in space_keys {
@@ -1155,6 +1172,7 @@ mod tests {
         unset.space.layout = LayoutConfig { floors_town: None, floors_big_city: None };
         unset.space.residents = ResidentsConfig { flats_per_floor: None, per_flat_mean: None };
         unset.space.places = PlacesConfig { hide_spots: BTreeMap::new(), cover: BTreeMap::new(), hours: BTreeMap::new() };
+        unset.space.transport = TransportConfig { modes: BTreeMap::new() };
         assert_eq!(unset.validate(), vec![]);
         let pending: Vec<&str> = unset.pending().iter().map(|p| p.key).collect();
         for k in space_keys {

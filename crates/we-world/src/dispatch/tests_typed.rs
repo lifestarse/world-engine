@@ -125,15 +125,21 @@ fn a_broken_knife_does_not_cut_on_the_generic_path() {
 
 /// spec-acts ACTS-2 (DECISIONS 39) down to the bodies: when the tool or the heat slips on a living
 /// patient, the wound lands on the chest of the patient, and the actor has none. The dice of the
-/// engine cannot be fixed, so the act starts from its outcome at a fumble; the facts, the lowering
-/// and the applying are the world's own.
+/// engine cannot be fixed, so the act starts from its outcome at a fumble; the facts, the ruling, the
+/// lowering and the applying are the world's own. The judge lets a sewing and a heating of a person
+/// through and refuses to cut him.
 #[test]
 fn a_mishap_on_a_living_patient_wounds_the_patients_body() {
-    use we_contracts::scales::{FrameSource, Role, WoundKind};
+    use we_contracts::scales::{FrameSource, RefuseReason, Role, WoundKind};
     use we_core::scale::{BodyPart, Degree};
-    for (class, kind) in [("cut", WoundKind::Cut), ("heat", WoundKind::Burn)] {
+    for (class, kind) in [("sew", WoundKind::Cut), ("heat", WoundKind::Burn)] {
         let mut e = bare(90, 3);
         let a = e.info().head.unwrap();
+        empty_hands(&mut e, a);
+        if class == "heat" {
+            let torch = give(&mut e, a, ItemKind::Light, "torch", 0.5, PersonSlot::Hand);
+            e.st.items.get_mut(torch).unwrap().state = ItemState::Lit;
+        }
         let b = e.st.people.keys().find(|p| *p != a).unwrap();
         let (me, patient) = (ActorId::Person(a), TargetRef::Actor(ActorId::Person(b)));
         let wounds = |e: &Engine<MemStore>, p: PersonId| -> Vec<(BodyPart, WoundKind)> {
@@ -146,9 +152,16 @@ fn a_mishap_on_a_living_patient_wounds_the_patients_body() {
         let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
         let seen = &facts.entities[&patient];
         assert_eq!((seen.kind, seen.reach), (EntityKind::Person, true), "{class}");
-        let af = ActFrame { cls: ClassId::new(class).unwrap(), lemma: None, roles, unbound: Vec::new(), source: FrameSource::Free };
-        let plan = we_acts::decompose(&acts.catalog, &af).unwrap();
-        let ctx = we_acts::OutcomeCtx { cat: &acts.catalog, actor: me, facts: &facts, ruling: None, place: facts.place.id, n: 1 };
+        let plan_of = |class: &str| {
+            let af = ActFrame { cls: ClassId::new(class).unwrap(), lemma: None, roles: roles.clone(), unbound: Vec::new(), source: FrameSource::Free };
+            we_acts::decompose(&acts.catalog, &af).unwrap()
+        };
+        let cut = we_acts::judge(&acts.catalog, &plan_of("cut"), &facts);
+        assert_eq!((cut.ok, cut.reason, cut.role), (false, Some(RefuseReason::ThingUnfit), Some(Role::Patient)), "{class}");
+        let plan = plan_of(class);
+        let ruling = we_acts::judge(&acts.catalog, &plan, &facts);
+        assert!(ruling.ok, "{class}: {ruling:?}");
+        let ctx = we_acts::OutcomeCtx { cat: &acts.catalog, actor: me, facts: &facts, ruling: Some(&ruling), place: facts.place.id, n: 1 };
         let fumble = we_acts::outcome(&ctx, &plan, Some(Degree::Fumble), 1.0);
         let contract = we_acts::lower(&fumble.effects, &facts);
         let now = e.st.now;
@@ -709,7 +722,7 @@ fn a_purchase_from_nobody_is_refused() {
     }
 }
 
-/// s13 6.3.4: who sells a thing of a third person hands it over all the same (society never forbids),
+/// s13 6.3.5: who sells a thing of a third person hands it over all the same (society never forbids),
 /// and the theft from its owner reaches the law. The sale of an own thing is no offence.
 #[test]
 fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
@@ -749,6 +762,46 @@ fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
     }
     let cases = thefts(&e);
     assert!(!cases.is_empty() && cases.iter().all(|v| *v == Some(third)), "{cases:?}");
+}
+
+/// DECISIONS.md 68: who hands a thing to its owner steals nothing from him, by whatever act he does it. In
+/// the hands of anybody else the same thing is a theft from the owner.
+#[test]
+fn handing_a_thing_to_its_owner_is_no_theft() {
+    use we_contracts::control::{EntityRef, Handle};
+    use we_contracts::effect::OffenceKind;
+    use we_contracts::scales::Role;
+    for class in ["transfer_possession", "things_exchange.return", "things_exchange.give"] {
+        let mut e = bare(89, 3);
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
+        let (owner, stranger) = (others[0], others[1]);
+        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        for p in [owner, stranger] {
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
+            empty_hands(&mut e, p);
+        }
+        for (to, want) in [(owner, None), (stranger, Some(owner))] {
+            // A roll may fail; each try is on a new thing.
+            let done = (0..40).any(|_| {
+                empty_hands(&mut e, who);
+                let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+                e.st.items.get_mut(bread).unwrap().owner = Some(ActorId::Person(owner));
+                let mut f = frame_on(&mut e, c, class, &[(Role::Patient, bread)]);
+                let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(to)));
+                f.roles.insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
+                let done = e.dispatch_free_in(c, who, &f, None).done;
+                let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(to) };
+                assert!(!done || e.st.items.get(bread).unwrap().at == taken, "{class}: {:?}", e.st.gaps);
+                done
+            });
+            assert!(done, "{class}: log {:?} gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+            let robbed: Vec<Option<PersonId>> =
+                e.st.society.raw.iter().filter(|r| r.kind == OffenceKind::Stole && r.actor == who).map(|r| r.victim).collect();
+            assert!(robbed.iter().all(|v| *v == want) && robbed.is_empty() == want.is_none(), "{class} to {to:?}: {robbed:?}");
+        }
+    }
 }
 
 /// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" and
@@ -910,7 +963,8 @@ fn trades_act_runs_the_trades_engine() {
     let c = e.attach(who, ControlMode::External).unwrap();
     let acts = std::sync::Arc::clone(&e.acts);
     let cls = acts.catalog.classes().find(|k| k.family.as_str() == "trades").expect("a trades class").id.clone();
-    // Trades class ids are the bare keys of the trades table ("mine_ore").
+    // Trades class ids are the "tr."-prefixed keys of the trades table ("tr.mine_ore"), so class_key
+    // returns them unchanged.
     let key = super::typed::class_key(&cls, "trades").to_string();
     let typed = {
         let facts = e.act_facts(who, &acts.catalog);

@@ -1238,9 +1238,10 @@ mod sheltered_day_tests {
     /// DECISIONS.md 21 (a): `dress_clo` is the body model's own thermoneutral clothing, not the
     /// ISO 7730 comfort clothing. In a 14 C (HEARTH_C) and a 21 C room a resting adult dressed by
     /// `dress_clo` holds 37 C and does not sweat; dressed by ISO 7730 (PMV = 0) the same body sweats
-    /// litres a day at 21 C and in a humid 14 C room, because the s06 3.9 warm branch has no comfort
-    /// band (at a 37 C core any heat it cannot shed through TISSUE_R + clothing + air is sweated)
-    /// and the clothed sweat efficiency `max(0.1, 1 - rh) / (1 + clo)` multiplies the litres.
+    /// litres a day at 21 C and in a humid 14 C room, because that clothing
+    /// lies above the comfort band of the body (0.55 to 2.2-2.6 clo at 14 C, 0 to 0.9-1.3 clo at 21 C, by
+    /// humidity; `dress_clo` is its lower edge). Above it any heat that cannot leave through tissue,
+    /// clothing and air is sweated, and the clothed sweat efficiency `max(0.1, 1 - rh) / (1 + clo)` multiplies the litres.
     #[test]
     fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat() {
         let mut iso_sweat = Vec::new();

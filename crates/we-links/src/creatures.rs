@@ -35,11 +35,6 @@ impl Reaction {
     }
 }
 
-/// Hungry: alive and the fed time has passed (w2 3.11 link_beast).
-pub fn hungry(s: &Scene, beast: ActorId) -> bool {
-    s.actor(beast).is_some_and(|b| b.alive && b.beast.as_ref().is_some_and(|i| i.full_min <= s.minute))
-}
-
 /// The reaction rule (w2 3.11 creature.react), in order: a feeding primitive and (tame or hungry)
 /// -> eat; tame / restrained / trapped -> stay; a hungry predator that eats humans -> attack; a
 /// touching primitive or the person inside the flight distance -> flee; else stay.

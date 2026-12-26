@@ -142,4 +142,16 @@ mod tests {
         assert_eq!(resident_id(&k, "b", 1, 0), resident_id(&k, "b", 1, 0));
         assert_ne!(resident_id(&k, "b", 1, 0), resident_id(&k, "b", 1, 1));
     }
+
+    /// DECISIONS 22: an unset key has the fallback of s09, the known flat number and one person per flat.
+    #[test]
+    fn unset_keys_give_the_fewest_flats_and_people() {
+        let mut cfg = SpaceConfig::default();
+        cfg.residents.flats_per_floor = None;
+        cfg.residents.per_flat_mean = None;
+        assert_eq!(flats_in(HousingClass::Flat, None, SettlementKind::Town, 3, &cfg), 3);
+        assert_eq!(flats_in(HousingClass::Flat, None, SettlementKind::Town, 0, &cfg), 1);
+        let k = Keyer::new(WorldSeed(2), SiteId { cell: CellId(1), nth: 0 }, None);
+        assert!((1..=20).all(|flat| people_in_flat(&k, "bld.s1.h2", flat, &cfg) == 1));
+    }
 }

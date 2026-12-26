@@ -1,8 +1,8 @@
 //! Vital events of daily life \[NEW\] (round-1 integration): births, birthdays and the day's
 //! weather at a site. All three run as daily systems at the local-day boundary; every draw is
 //! keyed by (person, local day), so the outcome does not depend on how an advance is split.
-//! Days folded into a rollup have no vital events: the population count of a folded site grows
-//! in closed form (`daily::grow_population`).
+//! Folded days have no births and no birthday rows (the population count grows in closed form,
+//! `daily::grow_population`); their weather is reported as on any other day (`daily::folded_day`).
 use crate::det::{stream, D_VITAL};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;

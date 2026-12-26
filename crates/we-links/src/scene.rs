@@ -67,7 +67,8 @@ pub struct BeastInfo {
     #[serde(default)]
     pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
-    /// Minute until which the beast is fed (hungry = alive and full_min <= minute).
+    /// Minute until which the beast is fed (hungry in a fight = alive, a carnivore and full_min <= minute,
+    /// `fight::beast_drive`).
     pub full_min: i64,
     pub tame: bool,
     pub restrained: bool,
