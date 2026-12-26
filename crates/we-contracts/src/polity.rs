@@ -202,7 +202,9 @@ pub enum LandLaw {
     Private,
 }
 
-/// A place for 'events_for' and 'observe'.
+/// A place for 'events_for'. A settlement number is the index in `PoliticalMap.settlements` of the genesis
+/// map of the same world, a province number its `ProvinceId` there; a state number is the simulator's own
+/// (`PolityCard.id`), not a `CountryId` of the map.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolityPlace {
@@ -303,12 +305,14 @@ pub struct LedgerRow {
 }
 
 /// The state card of s04 B.5 as the port shows it: the numbers and links other systems read (daily
-/// life, law, levies, knowledge). The full card (government, factions, treaties, figures) stays in the
-/// society crate.
+/// life, law, levies, knowledge). What the full card has besides (government, factions, treaties, figures,
+/// cells, area) stays in the society crate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolityCard {
     /// The simulator's own state number (not a map country id).
     pub id: u32,
+    /// The simulator's own generated name. It is not the name of the country on the map: do not show or
+    /// store it (ARCHITECTURE.md 10.2).
     pub name: String,
     pub alive: bool,
     pub population: u64,
@@ -327,11 +331,12 @@ pub struct PolityCard {
     pub law: LawCode,
     /// Land law (estates exist only under a feudal one, s04b D.1).
     pub land: LandLaw,
-    /// Capital settlement number.
+    /// Capital settlement number (the index in the settlements of the genesis map, see `PolityPlace`).
     pub capital: u32,
     pub founded: Year,
     pub died: Option<Year>,
     pub overlord: Option<u32>,
+    /// Province numbers (`ProvinceId` of the genesis map).
     pub provinces: Vec<u32>,
     pub vassals: Vec<u32>,
     pub wars: Vec<u32>,

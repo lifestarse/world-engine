@@ -1992,8 +1992,8 @@ mod off_screen_clock_tests {
                 };
                 let (whole, parts) = (run(&[1440 * 20]), run(&[split, 1440 * 20 - split]));
                 assert_eq!(whole.0, parts.0, "{case}");
-                // How many days are folded depends on the split (a fold steps no bodies), so the whole
-                // state is compared without one.
+                // How many days are folded depends on the split (a fold steps only the bodies of the
+                // hurt and the ill), so the whole state is compared without one.
                 if max_catchup_days == 400 {
                     assert_eq!(whole.1, parts.1, "{case}");
                 }

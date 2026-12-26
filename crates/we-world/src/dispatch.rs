@@ -4368,7 +4368,8 @@ mod long_act_tests {
 
     /// A thing wrested from one or dropped by him in a scene is no longer his to act on, though the
     /// record still names him: neither in that scene, nor elsewhere once he left it, in the daily mode
-    /// or in a second scene. It stays with the one who has it now, or on the floor.
+    /// or in a second scene. It stays with the one who has it now, or on the floor; unless the one who has it
+    /// now is within arm's reach (s11 3.3, the next test).
     #[test]
     fn one_who_lost_a_thing_in_a_scene_cannot_lay_it_down() {
         use crate::control::{MenuKind, Pending};
@@ -4449,6 +4450,42 @@ mod long_act_tests {
             for back in [false, true] {
                 let case = format!("wrested {wrested}, back {back}");
                 let (mut e, _, p, id, knife, away) = knife_scene(1);
+    /// A thing in the hand of somebody within arm's reach can be grasped (s11 3.3: held, or in reach and
+    /// grabbable), so the one it was wrested from can lay it down out of that hand: it is on the floor of
+    /// the scene, in the record and in the scene's copy, and the hand is empty.
+    #[test]
+    fn one_who_lost_a_thing_lays_it_down_out_of_a_hand_in_reach() {
+        use crate::control::{MenuKind, Pending};
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::PlaceSlot;
+        use we_core::geo::Xy;
+        let (mut e, c, p, id, knife, _) = knife_scene(1);
+        let [a, b] = p.map(ActorId::Person);
+        let here = {
+            let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
+            scene.items.get_mut(&knife).unwrap().holder = Some(a);
+            for (who, x, has) in [(a, 6.0, Some(knife)), (b, 6.5, None)] {
+                let actor = scene.actors.get_mut(&who).unwrap();
+                actor.hands[0] = has;
+                actor.hands[1] = None;
+                actor.pos = Some(Xy::new(x, 1.0));
+            }
+            scene.place
+        };
+        let release = on_thing(&mut e, c[1], "release", knife);
+        for (who, kind) in [(c[0], MenuKind::Wait), (c[1], MenuKind::Free { frame: release })] {
+            e.sessions.get_mut(&who).unwrap().pending = Some(Pending { kind, say: None, to: None });
+        }
+        e.settle().unwrap();
+        let last = e.st.acts.log.last().unwrap();
+        assert_eq!((last.actor, last.ok, &last.refusal), (b, true, &None));
+        let at = &e.st.items.get(knife).unwrap().at;
+        assert!(matches!(at, ItemAt::Place { slot: PlaceSlot::Place, holder, .. } if *holder == here), "{at:?}");
+        let scene = &e.scenes[&id].scene;
+        assert_eq!(scene.items[&knife].holder, None);
+        assert!(!scene.actors[&a].holds(knife) && !scene.actors[&b].holds(knife));
+    }
+
                 let [a, b] = p.map(ActorId::Person);
                 let has = wrested.then_some(a);
                 // What the links leave of a wrest or a drop: the scene's copy and the hands there.

@@ -1991,6 +1991,43 @@ pub(crate) mod tests {
                 PlanetHandle::sample(self.0, lat, lon)
             }
             fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch {
+    /// The numbers of the polity port are those of the genesis map of the same world (DECISIONS.md 52): a
+    /// settlement number is the index in its settlements, a province number its `ProvinceId`.
+    #[test]
+    fn the_place_numbers_of_the_polity_port_are_those_of_the_genesis_map() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = Biosphere { genesis: true, ..biosphere(&c, false) };
+        let tech = TechConfig::default();
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        let w = port(&h, &c, &b, &tech);
+        let (map, _, _) = e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
+        let q = e.genesis_polity(&w, &spec, CosmicYear(Y)).unwrap();
+        let own = e.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        for (i, s) in map.settlements.iter().enumerate() {
+            let v = own.settlement(i as u32).unwrap();
+            assert_eq!((v.cell, v.province), (s.cell.0, s.province_id.0), "settlement {i}");
+        }
+        let states = q.states(true);
+        assert!(!states.is_empty());
+        for id in states {
+            let card = q.state_card(id).unwrap();
+            let capital = map.settlements.get(card.capital as usize).unwrap_or_else(|| panic!("state {id}: no settlement {}", card.capital));
+            assert!(card.provinces.contains(&capital.province_id.0), "state {id}: the capital lies in {:?}, not in {:?}", capital.province_id, card.provinces);
+            for p in &card.provinces {
+                assert!(map.provinces.iter().any(|x| x.province_id.0 == *p), "state {id}: province {p} is not on the map");
+            }
+        }
+        // The ranges end where the map ends.
+        let (t0, t1) = (Y.floor(), Y.floor() + 1.0);
+        let (last_s, last_p) = (map.settlements.len() as u32 - 1, map.provinces.iter().map(|p| p.province_id.0).max().unwrap());
+        assert!(q.events_for(PolityPlace::Settlement(last_s), t0, t1).is_ok());
+        assert_eq!(q.events_for(PolityPlace::Settlement(last_s + 1), t0, t1), Err(SocietyFault::UnknownSettlement));
+        assert!(q.events_for(PolityPlace::Province(last_p), t0, t1).is_ok());
+        assert!(q.events_for(PolityPlace::Province(last_p + 1), t0, t1).is_err());
+    }
+
                 PlanetHandle::refine(self.0, lat, lon, level, n)
             }
             fn columns(&self) -> PlanetColumns {
