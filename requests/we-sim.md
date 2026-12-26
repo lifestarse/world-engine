@@ -600,10 +600,16 @@ What had to hold before the bless, and did:
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
-- RESOLVED (built and tested at 454b529): outdoor occupations (workplace Field, Water, Road, Wild) work outdoors in the site graph, so the daily
-  hazard pass meets them in the open (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`;
-  DECISIONS.md 63).
-- OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
+- RESOLVED (built and tested at 454b529): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
+  their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
+  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass does not meet the workers there yet: next line.
+- OPEN (stubs:S12 stays partly): a hazard meets people where they stand at the end of its day, because the movements of the
+  registry are not saved (`WhereaboutsRegistry.events` is `#[serde(skip)]`). The pass runs at local midnight. Shifts lie between
+  07:00 and 17:00 and NPCs go home to eat and sleep, so as a rule they are at home then, and outdoor harm does not reach
+  outdoor workers yet; it reaches who is still outdoors at midnight. Wanted: the movements of the day in the saved state,
+  pruned after each daily pass, and the place of each person at the start of each event. Test through `daily::advance` with
+  NPC workers: a storm at 14:00 hurts who was at an outdoor workplace then and is home by midnight, and spares who was indoors
+  at 14:00 and is outdoors at midnight. This changes the snapshot layout and moves goldens.
 - RESOLVED (built and tested at 454b529): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
   in the house fires.
