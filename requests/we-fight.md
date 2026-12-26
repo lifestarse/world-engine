@@ -261,3 +261,14 @@ What is marked OPEN below stays open.
 - FIXED: a catalogue weapon without a valid key was given the fist's key, and a beast's natural weapon without a record was
   skipped. Both are gaps now. Tests `a_catalogue_weapon_without_a_valid_key_is_a_gap_and_no_fist`,
   `a_natural_weapon_without_a_record_is_a_gap_and_not_skipped`.
+
+
+## r1-body-wiring status (2026-12-25)
+
+- FIXED, not yet built: a tourniquet ties the one limb that bleeds most (`rescue::aid_target`, s06 3.13) and leaves
+  the other wounds as they are; without an untied bleeding limb it is refused with `aid.no_wound`. Its `Effect::Aid` rows
+  name only the bleeding wounds of that limb, and the default controller picks it only where a limb bleeds (tests
+  `kernel::tests::a_tourniquet_ties_only_the_limb_that_bleeds_most`, `kernel::tests::a_tourniquet_needs_a_limb_that_bleeds`,
+  `tests::a_tourniquet_reports_only_the_wounds_of_the_tied_limb`, `tests::a_helper_ties_only_a_limb_that_bleeds`).
+- RESOLVED by main: a tourniquet is no check and cannot fail once it finds a bleeding limb, so the world body and the
+  sheet of the fight agree.

@@ -46,12 +46,11 @@ pub fn background_db(s: &Scene) -> f64 {
     sound::energy_sum(&[crate::perception::AMBIENT_DB, s.perception.battle_db.unwrap_or(f64::NEG_INFINITY)])
 }
 
-/// Water depth at a point of the arena, m: the deepest water zone holding it, or the env water
-/// that covers the whole arena (the same water the fight kernel is given).
+/// Water depth at a point of the arena, m; 0 = dry ground. The water is that of the scene's fight
+/// (`fight::SceneWater`: the water zones and the env water over the whole arena, the deepest wins),
+/// so hearing and the fight agree on whose head is under.
 pub fn water_depth_at(s: &Scene, p: we_core::geo::Xy) -> f64 {
-    let zone = crate::space::water_at(s, p).map_or(0.0, |z| z.depth_m);
-    let env = s.env.as_ref().and_then(|e| e.water.as_ref()).map_or(0.0, |w| w.depth_m);
-    zone.max(env).max(0.0)
+    crate::fight::SceneWater::of(s).at(p).map_or(0.0, |w| w.depth_m)
 }
 
 /// Medium of an actor's head (s08 3.11 `medium_loss`): water when the water at his position

@@ -34,9 +34,10 @@ pub fn bleeding_active(w: &Wound) -> bool {
     rate_now(w) >= BLEED_ACTIVE_ML_MIN
 }
 
-/// Bleeding rate now (ml/min) of a wound: bleed exp(-age/tau), 0 under tourniquet.
+/// Bleeding rate now (ml/min) of a wound: bleed exp(-age/tau), 0 under tourniquet. A wound outside the
+/// schema (`Wound::fits_schema`) does not bleed (w1 3.15 c).
 pub fn rate_now(w: &Wound) -> f64 {
-    if w.tourniquet_s.is_some() {
+    if w.tourniquet_s.is_some() || !w.fits_schema() {
         return 0.0;
     }
     match CLOT_TAU_S[usize::from(w.severity.min(5))] {
@@ -251,6 +252,18 @@ mod tests {
         let (a, ra) = run(1);
         let (c, rc) = run(17);
         assert!((a - c).abs() < 1e-9 && (ra - rc).abs() < 1e-9);
+    }
+
+    /// REQ-SIM-29: a wound outside the schema neither bleeds nor counts as bleeding.
+    #[test]
+    fn a_wound_outside_the_schema_does_not_bleed() {
+        let cut = |severity: u8, bleed_ml_min: f64| Wound { severity, bleed_ml_min, ..leg_cut() };
+        for w in [cut(9, 50.0), cut(3, f64::NAN)] {
+            assert_eq!(rate_now(&w), 0.0, "{w:?}");
+            assert!(!bleeding_active(&w), "{w:?}");
+        }
+        let valid = cut(3, 50.0);
+        assert!((rate_now(&valid) - 50.0).abs() < 1e-9 && bleeding_active(&valid));
     }
 
     #[test]

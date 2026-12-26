@@ -216,7 +216,10 @@ pub fn load_sleep(s: &mut Scene, st: &WorldState) {
 /// ([`felt_fear`]) at `first`, the actor's first moment: a scene never lowers a fear state, so a fear
 /// that calms before a scene that starts later is not brought in. Scene placement (facing,
 /// side, group), gear and ties are the host's (they come from the scene spec and the item and tie
-/// books), and so is the call of `load_sleep` once he is in the scene. The hands are those of the
+/// books), and so is the call of `load_sleep` once he is in the scene. So are the walk, run and swim
+/// speeds: they need the ground, the light and the posture of the scene, which a person alone does not
+/// have. They are None (unknown, not the figures of the bare `SceneActor::person`) until the host reads
+/// them from the body in the scene. The hands are those of the
 /// species (`hands_of`), the income and rank come from `apply_standing`. A person whose skills cannot be
 /// read (bad job years, an unknown learned skill) is an error: he never plays as an unskilled one. The
 /// gap is a species the biosphere does not list (`native_profile`): the host reports it.
@@ -227,6 +230,7 @@ pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core:
     let skills = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).map_err(|e| ActorError::Skills(pid, e))?;
     let mut a = SceneActor::person(ActorId::Person(pid), pos);
     a.world_body = true;
+    (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
     let gap = match native_profile(st, or, pid) {
         Ok(Some(sp)) => {
             a.hands = vec![None; usize::from(hands_of(sp))];

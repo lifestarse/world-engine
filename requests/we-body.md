@@ -55,7 +55,8 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 - NEW (WB-07): `Body::grow_to(age)` now ages the reserves (age, cm; a child under `profile::GROWTH_END_Y` gains
   its curve growth as lean and fat, with kg0 and lean0 raised to match), tbw0, the water norm, VO2max and W'0, and phys
   (test `grow_to_ages_the_reserves_and_the_physical_body`, `a_fed_toddler_grows_along_its_curve`). **Request to
-  we-sim:** call `body.grow_to(identity_age)` from the daily tick, or at birthdays. Nothing calls it yet.
+  we-sim:** call `body.grow_to(identity_age)` from the daily tick, or at birthdays. Done in we-sim: see
+  the r1-body-wiring section below.
 - RESOLVED (WB-08, we-body part): child water norm `water_norm_for` (Holliday-Segar under 14 y), gut intake spread
   over the step, and thirst pain on `felt_water_level` (tests `a_toddler_gets_a_childs_water_norm`,
   `watered_at_the_norm_nobody_stays_dry_or_thirsty`, `thirst_pain_follows_the_felt_thirst`). **Request to
@@ -63,12 +64,94 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 - NEW (we-sim 29): `Wound::fits_schema` and `DataGap::WoundRow`. A wound outside the schema neither bleeds nor
   heals, stays after the valid wounds, and `Body::step` records the gap in `Body::gaps` (test
   `a_wound_outside_the_schema_neither_bleeds_nor_heals`). **Request to we-sim:** report the gap as the w1 3.15 c
-  gap.
-- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, reaction_ms, ctx, params)` and
-  `Body::action_seconds(kind, ..)`. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
+  gap. Done in we-sim: see the r1-body-wiring section below.
+- NEW (we-acts-social 6, we-body part): `Body::timing_view(load_kg, env, reaction_ms, ctx, params)`. A caller times an
+  action with `timing::action_seconds(kind, &body.timing_view(..), params)`; the wrapper `Body::action_seconds` was
+  deleted, since only its own tests used it. The port is still OPEN: it needs a we-contracts `BodyTiming` port and a we-links
   implementation.
 - FIXED: the `hold_in_water` doc line sits on `hold_in_water` again (round 4 had put it on `faint_from_fight`).
-- OPEN: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10.
+- OPEN on 2026-12-20: items 2, 4, 5, 7, 9 (ron/toml is an owner decision), 10. The current list ends the
+  r1-body-wiring section below.
+
+## r1-body-wiring status (2026-12-25)
+
+Code and tests are written; the branch had not been compiled or run when this was written.
+
+- DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv)` and `From<Surface> for Ground` (tests
+  `body_env_sets_the_move_cost`, `body_env_cliff_has_no_speed_and_no_nan`, `body_env_unknowns_and_every_surface`).
+  `Body::timing_view` takes the `MoveEnv`; we-world `pending_seconds` passes the ground and
+  light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`) and the carried gear as
+  `load_kg` (test `carried_gear_slows_a_timed_step_but_not_hand_work`). we-world `Engine::load_speeds` uses the same
+  `MoveEnv` for the walk and run speeds of the people in a scene, so slope, surface, light, age, wounds and load change
+  the metres they cover (test `an_approach_covers_the_metres_of_this_body_on_this_ground`). we-links
+  `ScenePorts::move_speed_m_s` walks, runs and sprints through `speed_ms` on the ground and light of the fight plus the
+  worn armour (tests `ground_light_and_armour_slow_a_fighter`, `a_floor_is_easier_than_dry_earth`,
+  `wounds_and_conditions_count_once_in_the_speed`). we-sim `WalkPace` does the same for the roads of a settlement. we-sim `sky::outside_body_env`
+  (and `outside_body_env_ground`, with the ground it was read from), we-links `open_fight` and we-world `outside_point` fill lux, slope and surface (an unknown lux or
+  slope stays None in the first three; `outside_point` without a slope is a bare world, whose
+  ground is level).
+  The dwelling (`sky::room`, behind `sheltered_env` and `shelter_slices`) fills only slope (level) and surface (dry):
+  its lux stays None, and `from_body_env` reads an unknown lux as no slowing by darkness.
+  The outdoor surface follows s09 3.16 `ground_at` over the `MOIST_H` window (`sky::outside_ground`): an unknown surface
+  stays None in the BodyEnv, and rain makes mud only from `SimConfig.mud_rain_mm` (unset = the gap `env.mud_rain_mm`).
+  The slope of a BodyEnv is unsigned, so it is read as uphill. we-links `travel_minutes` (and
+  `start_move` through it) walks a route at `WalkPace` by the rule of the settlement roads, `we_sim::oracles::walk_minutes`:
+  the ground and light outside at the site for open links, a level floor for indoor ones. A person without a known speed, or who
+  cannot walk there, gets no minutes instead of a default speed (test
+  `a_world_move_takes_the_road_minutes_of_the_settlement`). `WorldActionContext`, which holds these two hooks, has no
+  production caller yet: only tests build it. Live moves go through `WorldOracles::road_minutes` (`GraphRoads`, set in
+  we-world `engine.rs`), which uses the same `walk_minutes`.
+- DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
+  `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
+  `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
+  body cues convert the event with it (`scene::body_event_codes`; the cause comes from the we-body event). `cause`,
+  `at_s` and the IllnessId of FellIll/Recovered are not in the contract record. 34 of the 40 contract kinds come from
+  a we-body event; Unconscious, IllDeath, PoisonDeath, Panic, Shaken and Hangover have no we-body kind.
+- DONE: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
+  rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
+  now all or nothing (test `a_refused_grow_to_changes_nothing`), stops the growth at `GROWTH_END_Y` also inside one call,
+  and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
+  the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,
+  `growth_tissue_follows_the_curve_whatever_the_step`, `growth_takes_no_more_fat_than_the_body_has`). Daily ageing is
+  DECISIONS.md 53.
+- DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
+  persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
+  `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
+- DONE, not yet built: snow older than the `MOIST_H` window. `sky::outside_ground` starts from the snowpack of the site
+  (`SiteState.hazards.state.swe_mm`) and carries it over today's hours (we-sim tests
+  `the_snowpack_of_the_site_decides_what_the_window_leaves_open`,
+  `old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside`,
+  `the_snowpack_is_carried_over_exactly_the_hours_since_the_last_stepped_day`,
+  `the_snowpack_of_the_last_hour_is_the_one_the_stepper_leaves`, `the_trace_of_snow_in_a_cool_rain_never_lies`). A turn at
+  local midnight, before the daily tick, steps yesterday itself (test
+  `a_road_at_local_midnight_reads_the_snowpack_before_the_tick`). The gap `env.snow_cover` (`sky::SNOW_GAP`)
+  remains where that state was never stepped or is stale, or where there is no hourly weather, and the window shows no
+  surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature). It also remains while snow
+  from before the first stepped day may lie (`HazardState::snow_unseen_mm` is not 0) and after a day without rows (test
+  `snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw`; DECISIONS.md 56). Scenes on open ground report
+  it (we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
+  `a_body_tick_in_frost_leaves_the_snow_outside_undecided`) and so do roads (`WorldOracles::road_ground_gaps`).
+- DONE, not yet built: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
+  for the `swim` move and against a current (tests `standing_water_is_waded_and_deep_water_is_swum`,
+  `a_current_sweeps_who_swims_slower_than_it`). One rule tells where the water is, `SceneWater`, by the exact outline of the
+  zone (test `a_ford_slows_only_who_stands_in_it`).
+- OPEN, fight: an outdoor scene without an env point is fought on level dry earth, and says so with the gap
+  `fight.no_ground` (test `a_fight_without_an_env_names_the_unknown_ground`). The full fix needs the host's body
+  environment on `Scene`.
+- OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
+  the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
+  read directly, ignores the ground.
+- DONE, not yet built: spent effort slows a mover once. `Body::mover_view` gives `speed_cap` without `effort_mods`, and s06
+  3.6/3.7 apply `effort_speed` once (walk, run, sprint, swim, wade, crawl, drag power); `caps().speed` =
+  `speed_cap * effort_speed` (test `spent_effort_slows_a_mover_once`; DECISIONS.md 59).
+- RESOLVED by main (item 10): a tourniquet of the fight is no check any more (we-fight `KernelPorts::aid` rolls only for a
+  bandage), so it cannot fail and still tie the limb in the world body; `Effect::Aid` carries the rolled degree.
+- DONE, not yet built: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
+  makes the bleeding signs of the others (tests `a_wound_outside_the_schema_does_not_bleed`,
+  `an_unfit_wound_does_not_hide_the_bleeding`, we-world `an_unfit_wound_opens_no_death_risk_scene`).
+- DONE, not yet built: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
+  `Actor::wound_care`; test `a_tied_leg_carries_nobody_and_a_healed_one_runs`).
+- OPEN: items 4, 7, 9 (ron/toml is an owner decision).
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
 

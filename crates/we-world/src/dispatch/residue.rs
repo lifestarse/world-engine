@@ -1076,7 +1076,7 @@ mod tests {
         let then = fasting(&mut e, who);
         let plow = Frame { class: ClassId::new("land.plow").unwrap(), roles: BTreeMap::new(), amount: None };
         // A bad roll is tried again.
-        let done = (0..20).any(|_| e.dispatch_free(c, who, &plow).0);
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &plow).done);
         assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
         assert_eq!(fed(&e, who), then);
         assert!(gaps(&e).contains(&"body:need:kcal:spent".to_string()), "{:?}", e.st.gaps);

@@ -81,6 +81,8 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// maps, homes and polities than under format 12, `genesis_home` draws the occupations of the
 /// known people under the new key `("job", pid)` of the RNG domain `society.home`, and relatives
 /// live only in settlements that pass the livability test.
+/// 14: `EnvPoint.humidity` of an open scene (`Scene.env`, `Scene.outside`) is a share 0..1; format 13 and
+/// older stored percent, and the scene would read 60 % as the share 60.0 until the next world minute.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -90,7 +92,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 13;
+pub const SNAPSHOT_FORMAT: u32 = 14;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1919,6 +1921,36 @@ mod tests {
                 }
                 other => panic!("expected a version mismatch, got {other:?}"),
             }
+        }
+    }
+
+    /// A save of format 13 or older holds the humidity of its open scenes in percent. The field still
+    /// decodes, so only the format number keeps it from being read as a share, on both ways to open a
+    /// save and as a save point to return to.
+    #[test]
+    fn a_save_with_humidity_in_percent_is_refused() {
+        let formats = ("snapshot format 13".to_string(), format!("snapshot format {SNAPSHOT_FORMAT}"));
+        let (store, bytes) = save_of_format(13);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(13)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+        let mut e = bare(8, 4);
+        let kept = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the store takes any bytes")
+            .seq;
+        match e.rollback(kept) {
+            Err(RollbackError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+            other => panic!("rollback to a format-13 save point: {other:?}"),
         }
     }
 

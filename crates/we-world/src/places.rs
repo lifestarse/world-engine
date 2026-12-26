@@ -282,8 +282,7 @@ impl SiteGraph {
     }
     /// Is the place indoors (w3 3.2): light class not outdoor and not a water medium.
     pub fn indoors(&self, id: PlaceId) -> bool {
-        self.place(id)
-            .is_some_and(|p| p.light != Light::Outdoor && p.medium != PlaceMedium::Water)
+        self.place(id).is_some_and(Place::is_indoors)
     }
 }
 

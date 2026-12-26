@@ -32,7 +32,7 @@ fn a_bare_world_has_no_sun_and_gives_the_configured_light() {
 }
 
 #[test]
-fn with_a_planet_the_light_is_sun_moons_and_stars_under_cloud_and_fog() {
+fn with_a_planet_the_light_is_the_full_sky_under_the_cloud_and_the_fog() {
     let mut e = Engine::genesis(WorldSeed(1), &spec(2), full_cfg(), MemStore::new()).expect("full genesis");
     // Several instants across a day, so the sun is seen both up and down.
     let mut saw_day = false;

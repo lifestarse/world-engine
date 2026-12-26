@@ -26,6 +26,18 @@ fn fm(a: ActorId, verb: ForcedVerb, cause: ForcedCause, until: Option<f64>, targ
     ForcedMove { actor: a, verb: verb.move_key(), cause, until_s: until, target: target.map(TargetRef::Actor) }
 }
 
+/// \[NEW\] Depth times flow, m2/s, above which the current takes an adult of `HV_REF_MASS_KG` off his feet
+/// (s13 ford `hv_swept` 1.2, `ref_mass_kg` 70; the same figures as we-acts-social `motion::FORD_HV_SWEPT`
+/// and `FORD_REF_MASS_KG`).
+const HV_SWEPT: f64 = 1.2;
+const HV_REF_MASS_KG: f64 = 70.0;
+
+/// \[NEW\] The feet hold (DECISIONS.md 58): the water is below the swim depth, and depth times flow, scaled by
+/// the mass, is not above `HV_SWEPT`.
+fn has_footing(s: &ActorSheet, w: &FightWater, flow: f64) -> bool {
+    w.depth_m < we_contracts::env::SWIM_DEPTH_FRAC * s.height_m && s.mass_kg > 0.0 && w.depth_m * flow * (HV_REF_MASS_KG / s.mass_kg) <= HV_SWEPT
+}
+
 /// The verb of a stored forced move.
 pub fn verb_of(f: &ForcedMove) -> Option<ForcedVerb> {
     ForcedVerb::from_key(f.verb.as_str())
@@ -67,10 +79,13 @@ pub fn forced_for(cx: &Cx, st: &FightState, a: ActorId, fear: Option<Option<f64>
             if !able(cx, st, a) {
                 return swept();
             }
-            match cx.p.swim_speed_m_s(s, &w) {
-                Known::Value(sw) if flow > sw => return swept(),
-                Known::Value(_) => {}
-                Known::Gap(g) => return Known::Gap(g),
+            // Who stands is not asked how he swims.
+            if !has_footing(s, &w, flow) {
+                match cx.p.swim_speed_m_s(s, &w) {
+                    Known::Value(sw) if flow > sw => return swept(),
+                    Known::Value(_) => {}
+                    Known::Gap(g) => return Known::Gap(g),
+                }
             }
         }
     }

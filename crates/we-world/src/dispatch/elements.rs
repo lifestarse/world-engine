@@ -1422,7 +1422,7 @@ impl<S: EventStore> Engine<S> {
         let place = done_at.or_else(|| self.st.whereabouts.place_of(a));
         let indoors = place.is_some_and(|p| self.graphs.get(&site).is_some_and(|g| g.indoors(p)));
         let (air_c, rh_pct) = self.act_air(person, indoors)?;
-        let (outside, _) = we_sim::sky::outside_env(&self.st, &self.or, site, at).ok_or("the weather is unknown")?;
+        let outside = we_sim::sky::outside_weather(&self.st, &self.or, site, at).ok_or("the weather is unknown")?;
         let in_water = self.place_is_water(person, place);
         let near = place.and_then(|p| self.graphs.get(&site)?.place(p)).and_then(|pl| water_near(pl, in_water));
         let water_c = match near.as_deref() {

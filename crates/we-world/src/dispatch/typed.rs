@@ -45,6 +45,11 @@ pub(crate) type NotStaged = String;
 pub(crate) const NO_HEARTH: &str =
     "no fire that an act lit burns here, and the hearth and lamps a scene derives for a room (hearths::derive) and the ovens and forges of a building are not in the world state";
 
+/// Subject of the gap `we_sim::sky::MUD_GAP` of an act: one for the world, so it is reported once.
+const ACT_MUD_ABOUT: &str = "rain on the ground of an act";
+/// Subject of the gap `we_sim::sky::SNOW_GAP` of an act: one for the world, so it is reported once.
+const ACT_SNOW_ABOUT: &str = "snow on the ground of an act";
+
 /// The key of an act-made fire in the heat tables of the food and craft families.
 const ACT_FIRE: &str = "campfire";
 
@@ -268,6 +273,9 @@ impl<S: EventStore> Engine<S> {
                 return Staged::No;
             }
         };
+        if matches!(typed, Typed::Elements { .. } | Typed::Land { .. }) {
+            self.act_ground_gaps(person, facts);
+        }
         if let Typed::Elements { frame, facts } = &mut typed {
             facts.heat_s = self.heating_time(frame, facts, self.st.now);
         }
@@ -349,8 +357,40 @@ impl<S: EventStore> Engine<S> {
             };
             return Ok((air, (rh * 100.0).clamp(0.0, 100.0)));
         }
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
         Ok((w.air_c, (w.rh * 100.0).clamp(0.0, 100.0)))
+    }
+
+    /// The weather and the open ground of a site now, in the outdoor light `lux`, as a scene out of doors
+    /// there has them (`surround::outside_point`; the sun has no part in it). Err says what is unknown;
+    /// the undecided ground is told by `act_ground_gaps`.
+    pub(super) fn act_outside(&self, site: SiteId, lux: f64) -> Result<we_contracts::env::EnvPoint, NotStaged> {
+        let now = self.st.now;
+        let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        let ground = we_sim::sky::outside_ground(&self.st, &self.or, site, now).ok_or("the weather is unknown")?;
+        // A bare world has no terrain: its ground is level.
+        let slope = match (&self.or.model, self.st.sites.get(site)) {
+            (Some(_), Some(s)) => Some(we_sim::sky::slope_deg(&self.or, s.lat, s.lon).ok_or("the slope of the ground is unknown")?),
+            _ => None,
+        };
+        Ok(surround::outside_point(&surround::sample_hour(&w, 0.0), lux, ground, slope))
+    }
+
+    /// Records what is undecided of the open ground an act is judged on, as a scene does
+    /// (`Engine::ground_gaps`): older snow, and the mud of the rain where it could make some.
+    fn act_ground_gaps(&mut self, person: PersonId, facts: &Facts) {
+        let Some(here) = facts.place.id.filter(|_| !facts.place.indoors) else { return };
+        let Some(site) = self.st.people.get(person).map(|p| p.core.site) else { return };
+        let Some(ground) = we_sim::sky::outside_ground(&self.st, &self.or, site, self.st.now) else { return };
+        let kind = self.graphs.get(&site).and_then(|g| g.place(here)).map(|p| p.kind);
+        // Rain makes no mud of a pavement.
+        let earth = kind.and_then(soil_of) != Some(false) || self.place_is_water(person, Some(here));
+        if ground.mud_unknown && earth {
+            self.gap(we_sim::sky::MUD_GAP, ACT_MUD_ABOUT);
+        }
+        if ground.snow_unknown {
+            self.gap(we_sim::sky::SNOW_GAP, ACT_SNOW_ABOUT);
+        }
     }
 
     /// The light at a place of a site now, lx: indoors the outdoor light times the daylight factor
@@ -477,6 +517,13 @@ impl<S: EventStore> Engine<S> {
         if c.need.surface && !ff.things.iter().any(|t| t.at.reach() && t.caps().iter().any(|k| k == "surface")) {
             return Err(format!("food.{cls}: work surfaces of a place are not modelled"));
         }
+        // Dry means no precipitation at all: `place.rain` is the rain part alone, and snow falls from
+        // a clouded sky too. Outdoors the weather is known here (`act_air` needs it).
+        let site = self.st.people.get(person).ok_or("the actor is not a person of the world")?.core.site;
+        let dry = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now).is_some_and(|w| {
+            let (rain, snow) = we_sim::sky::rain_and_snow(&w);
+            rain + snow <= 0.0
+        });
         let water = self.place_is_water(person, here);
         // Drinking from the place itself reads whether its water is clean and fresh; the world
         // knows neither.
@@ -491,7 +538,7 @@ impl<S: EventStore> Engine<S> {
             water,
             air_c,
             rh_pct,
-            sun: !indoors && !facts.place.rain && lux >= SUN_LUX,
+            sun: !indoors && dry && lux >= SUN_LUX,
             lux,
             heat,
             ..food::FoodPlace::default()
@@ -728,8 +775,8 @@ impl<S: EventStore> Engine<S> {
     /// use them (`usable_hands`: a hand that holds the seed he names can sow it), the things held
     /// and in reach from the item records (a broken one is no working tool, DECISIONS 40), the place
     /// from the place graph (a field has soil, a room, a street or open water has none), the air
-    /// (`act_air`), the rain and snow that fall on him there with the ground they make (snow, mud on
-    /// soil; what lies there from before is not in the world) and the light. Threshing takes the
+    /// (`act_air`), the rain and snow that fall on him there with the ground of the site (`act_outside`: snow, mud on
+    /// soil) and the light. Threshing takes the
     /// sheaves at hand (`threshed`). Trees, forage, grass, water nearby, creatures, herds and carcasses
     /// are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
     /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
@@ -778,20 +825,18 @@ impl<S: EventStore> Engine<S> {
         if c.place.needs.as_deref() == Some("soil") && soil.is_none() {
             return Err(format!("land_animals.{cls}: the soil of a {} is not modelled", pl.kind.key()));
         }
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now)
-            .ok_or_else(|| format!("land_animals.{cls}: the weather is unknown"))?;
         let indoors = facts.place.indoors;
         let (t_c, _) = self.act_air(person, indoors).map_err(|why| format!("land_animals.{cls}: {why}"))?;
         let lux = self.act_lux(person).ok_or_else(|| format!("land_animals.{cls}: the light is unknown"))?;
-        // The weather of a scene out of doors (the sun has no part in it); under a roof nothing falls.
-        let out = surround::outside_point(&surround::sample_hour(&w, 0.0), lux);
+        // The weather and the ground of a scene out of doors; under a roof nothing falls.
+        let out = self.act_outside(site, lux).map_err(|why| format!("land_animals.{cls}: {why}"))?;
         let (rain_mm, snow_mm) = if indoors { (0.0, 0.0) } else { (out.rain_mm, out.snow_mm) };
         let surface = match out.ground.surface {
             _ if indoors => None,
             Surface::Snow => Some("snow"),
             // Rain makes no mud of a pavement.
             Surface::Mud if soil != Some(false) => Some("mud"),
-            // Dry weather now says nothing about what lies on the ground.
+            // Nothing the acts read is known to lie there.
             _ => None,
         };
         let place = LaPlace {
@@ -1343,6 +1388,8 @@ mod tests {
     fn falling_snow_and_rain_make_the_ground_of_land_acts() {
         use we_acts_material::land::{self, LandStore};
         let (mut e, who, _, plot) = on_field(87);
+        // The rain of three hours is more than the owner's threshold (s01 3.9).
+        e.or.cfg.mud_rain_mm = Some(5.0);
         let site = e.st.people.get(who).unwrap().core.site;
         let (home, field) = (e.graphs[&site].home_of[&who], e.graphs[&site].street);
         let weather = |e: &mut Engine<MemStore>, air_c: f64, snow_mm_h: f64| {
@@ -1385,6 +1432,35 @@ mod tests {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(who), field));
         e.graphs.get_mut(&site).unwrap().graph.places.iter_mut().find(|p| p.id == field).unwrap().kind = PlaceKind::Street;
         assert_eq!(ground(&mut e), (None, 2.0, 0.0));
+    }
+
+    /// s01 3.9: without the owner's threshold rain makes no mud for an act either, and the act on open
+    /// earth records the gap; one on a pavement or in dry weather does not.
+    #[test]
+    fn an_act_on_open_earth_records_the_undecided_mud() {
+        let told_mud = |rain_mm_h: f64, mud_rain_mm: Option<f64>, paved: bool| {
+            let (mut e, who, c, _) = on_field(88);
+            e.or.cfg.mud_rain_mm = mud_rain_mm;
+            let mut w = EngineConfig::bare().bare_weather.unwrap();
+            (w.air_c, w.precip_mm_h) = (8.0, rain_mm_h);
+            e.or.weather = Some(std::sync::Arc::new(crate::genesis::ConstWeather(w)));
+            if paved {
+                let site = e.st.people.get(who).unwrap().core.site;
+                let g = e.graphs.get_mut(&site).unwrap();
+                let here = g.street;
+                g.graph.places.iter_mut().find(|p| p.id == here).unwrap().kind = PlaceKind::Street;
+            }
+            let (_, facts) = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap();
+            let muddy = facts.place.surface.as_deref() == Some("mud");
+            let thresh = told(&mut e, c, "land.thresh", &[]);
+            e.dispatch_free_in(c, who, &thresh, None);
+            let gap = e.st.gaps.seen().any(|(k, about)| k.as_str() == we_sim::sky::MUD_GAP && about == Some(ACT_MUD_ABOUT));
+            (muddy, gap)
+        };
+        assert_eq!(told_mud(2.0, None, false), (false, true));
+        assert_eq!(told_mud(2.0, Some(5.0), false), (true, false), "a decided threshold");
+        assert_eq!(told_mud(2.0, None, true), (false, false), "a pavement");
+        assert_eq!(told_mud(0.0, None, false), (false, false), "no rain");
     }
 
     /// The mass of the things of a spec in the world, kg.

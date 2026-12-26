@@ -141,6 +141,7 @@ pub struct EnvPoint {
     /// 0..1.
     pub cloud: f64,
     pub fog: bool,
+    /// Relative humidity 0..1 (a share, not percent); None = unknown.
     pub humidity: Option<f64>,
     pub feels_like_c: Option<f64>,
     pub sun_elev_deg: Option<f64>,

@@ -7,14 +7,14 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::{apply_deaths, settle_deaths};
 use crate::oracles::WorldOracles;
-use crate::state::{ControlKind, WorldState};
+use crate::state::{ControlKind, Person, WorldState};
 use crate::error::{bad, SimResult};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::{Party, WoundSpec};
 use we_contracts::scales::WoundKind;
-use we_core::id::{PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
 
@@ -309,6 +309,75 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     Some(true)
 }
 
+/// Gap code of a body that carries a wound outside the wound schema \[NEW\] (w1 3.15 c,
+/// requests:REQ-SIM-29): the wound neither bleeds nor heals, and the world says so.
+pub const WOUND_ROW_GAP: &str = "sim.body.wound_row";
+/// Gap code of a body that could not be aged to the identity age \[NEW\] (life:WB-07).
+const BODY_AGE_GAP: &str = "sim.body.age";
+
+/// The subject of a `WOUND_ROW_GAP` for the body of `who` \[NEW\]: the actor and the ids of the wounds
+/// that do not fit the schema, in id order. None unless the body's last step reported the gap
+/// (`DataGap::WoundRow`). The same wounds give the same subject, so `WorldState::gap` reports them once.
+pub fn wound_row_gap(who: ActorId, b: &Body) -> Option<String> {
+    if !b.gaps.contains(&we_body::types::DataGap::WoundRow) {
+        return None;
+    }
+    let mut ids: Vec<we_checks::WoundId> = b.wounds.iter().filter(|w| !w.fits_schema()).map(|w| w.id).collect();
+    ids.sort();
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    Some(format!("{who:?}:{}", ids.join(",")))
+}
+
+/// Ages the body of a person to the identity age at `at` \[NEW\] (life:WB-07, `Body::grow_to`): a child
+/// grows, an adult's age-bound norms follow. The age is absolute, so a person whom a scene holds
+/// (the scene owns the body, it is left alone here) catches up at the next daily tick, and nobody
+/// ages past the scheduled death. Nobody grows younger either: when a site leaves the Statistical tier
+/// its catch-up lives days that lie before the age the bodies already have (`statistical_bodies`), and
+/// growth is not reversible around `GROWTH_END_Y`. Err is the subject of a `BODY_AGE_GAP`: the person
+/// and the refused field, without its value, which would make a new subject every day.
+fn age_body(p: &mut Person, at: Instant) -> Result<(), String> {
+    if p.scene_held.is_some() {
+        return Ok(());
+    }
+    let (id, age) = (p.core.id, p.core.age_years(at.min(p.core.dies)));
+    let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else { return Ok(()) };
+    if age < b.profile.age {
+        return Ok(());
+    }
+    b.grow_to(age).map_err(|e| match e {
+        we_checks::CheckError::Invalid(i) => format!("{id:?}:{}", i.field),
+        other => format!("{id:?}:{other}"),
+    })
+}
+
+/// Ages the living persons of the Statistical sites whose local day starts at `at` \[NEW\] (life:WB-07).
+/// No daily pipeline runs there, so this is their only ageing after a rollup; the age is the one the
+/// daily tick gives everybody else, so a site that enters the focus has bodies as old as their persons.
+/// The body cursors stay: the days themselves are not lived here.
+/// `Body::grow_to` works from the body it finds, so one long step and several short ones differ in the
+/// last bits. The steps are therefore the days of the site (`next_boundary` stops at each of them) and
+/// never the span the caller asked for (ARCHITECTURE.md 7.2, step-size independence).
+fn statistical_bodies(st: &mut WorldState, at: Instant) -> Vec<SimEvent> {
+    let starting: std::collections::BTreeSet<SiteId> = st
+        .sites
+        .iter()
+        .filter(|(_, s)| s.lod == Lod::Statistical)
+        .filter(|(_, s)| {
+            let clock = s.clock(st.epoch);
+            clock.day_start(clock.local(at).day) == at
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if starting.is_empty() {
+        return Vec::new();
+    }
+    let mut unaged: Vec<String> = Vec::new();
+    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive && starting.contains(&p.core.site)) {
+        unaged.extend(age_body(p, at).err());
+    }
+    unaged.into_iter().filter_map(|about| st.gap(BODY_AGE_GAP, about)).collect()
+}
+
 /// The air a site's people live in over the day (`day_min` minutes) that ends at an instant.
 struct Dwelling {
     /// The day's mean room.
@@ -495,6 +564,7 @@ pub fn live_to(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instan
 fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
     let Some(d) = dwelling(st, or, site, at, out) else { return };
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
+    let mut gaps: Vec<(&'static str, String)> = Vec::new();
     // Daily illness exposure (w1 3.15 d): the illnesses carried by the other living persons who
     // stand in the same place, one disease save per illness with the number of carriers as contacts.
     let exposure = illness_contacts(st, site);
@@ -517,21 +587,33 @@ fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out
         // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
         // Meals and drinks of the day are in the gut and count against the ration.
         let fed = d.feeds(p, &or.cfg);
-        if let Some(cause) = live_until(p, or, &d, at, fed, true) {
+        let died = live_until(p, or, &d, at, fed, true);
+        let unfit = p.body.as_ref().and_then(|b| wound_row_gap(ActorId::Person(pid), b));
+        gaps.extend(unfit.map(|about| (WOUND_ROW_GAP, about)));
+        // The body is as old as the person (life:WB-07): children grow day by day.
+        gaps.extend(age_body(p, at).err().map(|about| (BODY_AGE_GAP, about)));
+        if let Some(cause) = died {
             deaths.push((pid, cause));
         }
     }
+    for (code, about) in gaps {
+        out.extend(st.gap(code, about));
+    }
     out.extend(apply_deaths(st, &deaths, at));
     out.extend(settle_deaths(st, at));
-    // Wild creatures live in the open: the outside sample, not the dwelling's.
-    let wild = crate::sky::outside_env(st, or, site, at).map(|(_, e)| e).unwrap_or_default();
-    creatures(st, or, site, at, &wild, &d.ctx, out);
+    creatures(st, or, site, at, &d.ctx, out);
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
-/// to the boundary, resting, in the outside environment (no rations: wild animals are not fed).
-fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, env: &BodyEnv, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
+/// to the boundary, resting, in the outside environment (no rations: wild animals are not fed). They
+/// live in the open: the one outside sample of the boundary, not the dwelling's. The body step reads no
+/// light, slope or ground surface, so they are not sampled and stay unknown.
+fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, ctx: &StepCtx, out: &mut Vec<SimEvent>) {
     let ids: Vec<we_core::id::CreatureId> = st.creatures.iter().filter(|(_, c)| c.site == site && c.alive).map(|(id, _)| id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    let env = crate::sky::outside_weather(st, or, site, at).map(|w| crate::sky::body_env(&w, None, None, None)).unwrap_or_default();
     for id in ids {
         let Some(c) = st.creatures.get_mut(id) else { continue };
         let Some(cursor) = c.cursor else {
@@ -545,11 +627,15 @@ fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, 
             continue;
         }
         let mut sink = Vec::new();
-        b.step(dt, env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        b.step(dt, &env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        let unfit = wound_row_gap(ActorId::Creature(id), b);
         if !b.vit.alive {
             let cause = b.vit.death_cause.map(|c| format!("{c:?}").to_lowercase()).unwrap_or_else(|| "body".to_string());
             c.alive = false;
             out.push(SimEvent::CreatureDied { id, cause });
+        }
+        if let Some(about) = unfit {
+            out.extend(st.gap(WOUND_ROW_GAP, about));
         }
     }
 }
@@ -754,9 +840,10 @@ impl DailySystem {
     }
 }
 
-/// Earliest local-day boundary of any simulated site in `(after, until]`.
+/// Earliest local-day boundary of any site in `(after, until]`. The Statistical sites count too: no
+/// daily pipeline runs there, but their people age at these instants (`statistical_bodies`).
 pub fn next_boundary(st: &WorldState, after: Instant, until: Instant) -> Option<Instant> {
-    st.sites.values().filter(|s| s.lod != Lod::Statistical).filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
+    st.sites.values().filter_map(|s| s.clock(st.epoch).days_between(after, until).next().map(|(_, t)| t)).min()
 }
 
 /// Runs the daily pipeline of every simulated site for every local-day boundary in
@@ -787,10 +874,16 @@ pub fn catch_up_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) ->
                 s.daily_done = t;
             }
             let ids = st.residents(id);
+            let mut unaged: Vec<String> = Vec::new();
             for pid in ids {
                 if let Some(p) = st.people.get_mut(pid) {
-                    p.cursor = p.cursor.max(t);
+                    let lived = p.cursor.max(t);
+                    p.cursor = lived;
+                    unaged.extend(age_body(p, lived).err());
                 }
+            }
+            for about in unaged {
+                out.extend(st.gap(BODY_AGE_GAP, about).map(|e| (t, e)));
             }
             out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
         }
@@ -966,7 +1059,8 @@ pub fn rollup_with(st: &mut WorldState, or: &WorldOracles, to: Instant) -> Vec<S
 }
 
 /// Folds every local day up to `to` into one `Rollup` per site: no per-day systems run, cursors
-/// and plans jump, natural deaths are settled. Used for skips longer than `max_catchup_days`.
+/// and plans jump, bodies age to the end of the fold or to the death inside it (`age_body`), then
+/// natural deaths are settled. Used for skips longer than `max_catchup_days`.
 pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let ids: Vec<SiteId> = st.sites.keys().collect();
@@ -986,6 +1080,15 @@ pub fn rollup(st: &mut WorldState, to: Instant) -> Vec<SimEvent> {
         if let Some(s) = st.sites.get_mut(id) {
             s.daily_done = t;
         }
+    }
+    // Bodies age before the deaths are settled, as in `catch_up_timed`: whoever dies inside the fold
+    // leaves a body of the age of the death, not of the age before the fold.
+    let mut unaged: Vec<String> = Vec::new();
+    for (_, p) in st.people.iter_mut().filter(|(_, p)| p.core.alive) {
+        unaged.extend(age_body(p, p.cursor.max(to)).err());
+    }
+    for about in unaged {
+        out.extend(st.gap(BODY_AGE_GAP, about));
     }
     // The clocks go first, for who dies in the fold up to the death: like in the slices of an advance.
     let last: Vec<(PersonId, Instant)> = st.people.iter().map(|(id, p)| (id, p.core.dies.min(to))).collect();
@@ -1041,7 +1144,8 @@ pub fn advance(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecuto
 }
 
 /// The instant an event of one advance slice `(from, to]` happened at \[NEW\]: a death at its own
-/// time, an action at its start (NPC turns run in time order, so the stamps never go back),
+/// time, an action at its start (NPC turns run in time order, so the stamps never go back; the
+/// events of what it did follow its `Action`, see `action::run`),
 /// anything else at `carry` (the instant of the event before it).
 fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -> Instant {
     let t = match ev {
@@ -1121,6 +1225,8 @@ pub fn advance_timed(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActE
             carry = stamp(&e, now, t, carry);
             out.push((carry, e));
         }
+        // Before the deaths of `t` are settled, as in the folds: the dead leave the body of their last day.
+        out.extend(statistical_bodies(st, t).into_iter().map(|e| (t, e)));
         pass_unwatched(st, t);
         out.extend(catch_up_timed(st, or, t));
         out.extend(settle_deaths(st, t).into_iter().map(|e| (t, e)));
@@ -1613,6 +1719,308 @@ mod livable_tests {
         assert_eq!(livable(&world(40.0, 0.9), 10.0, 10.0, 1440, from, 30), Some(false));
         // Unknown weather is unknown, not livable by default.
         assert_eq!(livable(&WorldOracles::bare(), 0.0, 0.0, 1440, from, 5), None);
+    }
+}
+
+/// The ageing of bodies in time nobody lives day by day (life:WB-07): the skipped days of `catch_up` and
+/// `rollup`, and the sites of the Statistical tier.
+#[cfg(test)]
+mod body_age_tests {
+    use super::*;
+    use crate::tests::{oracles, world};
+    use we_core::time::{Span, MINUTES_PER_YEAR};
+
+    fn body(st: &WorldState, pid: PersonId) -> &Body {
+        st.people.get(pid).and_then(|p| p.body.as_ref()).expect("body")
+    }
+
+    fn age_gaps(ev: &[SimEvent]) -> Vec<String> {
+        ev.iter().filter_map(|e| match e {
+            SimEvent::Gap { code } if code.starts_with(BODY_AGE_GAP) => Some(code.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn a_child_folded_past_the_end_of_growth_does_not_depend_on_the_split() {
+        let or = oracles(false);
+        let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
+        // The 8-year-old of the shared world, sure to live through the fold.
+        let start = || {
+            let (mut st, ids) = world(71, &or);
+            let core = &mut st.people.get_mut(ids[4]).expect("child").core;
+            core.dies = core.born.saturating_add(years(90));
+            let born = core.born;
+            (st, ids[4], born)
+        };
+        let (mut one, child, born) = start();
+        rollup(&mut one, born.saturating_add(years(47)));
+        let (mut two, _, _) = start();
+        rollup(&mut two, born.saturating_add(years(20)));
+        let grown = body(&two, child).clone();
+        assert_eq!(grown.profile.age, 20.0);
+        rollup(&mut two, born.saturating_add(years(47)));
+        let (a, b) = (body(&one, child), body(&two, child));
+        assert_eq!((a.profile.age, b.profile.age), (47.0, 47.0));
+        let (ra, rb, rg) = (&a.needs.reserves, &b.needs.reserves, &grown.needs.reserves);
+        for (what, one, two, at_20) in [
+            ("cm", a.profile.cm, b.profile.cm, grown.profile.cm),
+            ("reserves cm", ra.cm, rb.cm, rg.cm),
+            ("kg", ra.kg, rb.kg, rg.kg),
+            ("kg0", ra.kg0, rb.kg0, rg.kg0),
+            ("lean0", ra.lean0_kg, rb.lean0_kg, rg.lean0_kg),
+            ("fat", ra.fat_kg, rb.fat_kg, rg.fat_kg),
+        ] {
+            assert!((one - two).abs() < 1e-9, "{what}: {one} in one fold, {two} in two");
+            assert!((one - at_20).abs() < 1e-9, "{what}: growth ended at 20 with {at_20}, now {one}");
+        }
+    }
+
+    #[test]
+    fn a_body_a_fold_cannot_age_is_a_gap() {
+        let mut or = oracles(false);
+        or.cfg.max_catchup_days = 0;
+        // Outside the -1..=1 the physical body accepts: `grow_to` refuses it.
+        let start = || {
+            let (mut st, ids) = world(72, &or);
+            st.people.get_mut(ids[2]).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+            let to = st.now.saturating_add(Span::std_days(30));
+            (st, vec![format!("{BODY_AGE_GAP}:{:?}:fitness", ids[2])], to)
+        };
+        let (mut st, want, to) = start();
+        assert_eq!(age_gaps(&rollup(&mut st, to)), want, "rollup");
+        let (mut st, want, to) = start();
+        assert_eq!(age_gaps(&catch_up(&mut st, &or, to)), want, "the skipped days of a catch-up");
+    }
+
+    #[test]
+    fn nobody_ages_past_the_death_inside_skipped_days() {
+        let mut or = oracles(false);
+        or.cfg.max_catchup_days = 0;
+        for path in ["catch_up", "rollup"] {
+            let (mut st, ids) = world(73, &or);
+            let who = ids[2];
+            let dies = st.now.saturating_add(Span::std_days(3));
+            st.people.get_mut(who).expect("person").core.dies = dies;
+            let until = st.now.saturating_add(Span::std_days(30));
+            let age0 = body(&st, who).profile.age;
+            if path == "rollup" {
+                rollup(&mut st, until);
+            } else {
+                catch_up(&mut st, &or, until);
+            }
+            let core = &st.people.get(who).expect("person").core;
+            assert!(!core.alive, "{path}");
+            assert_eq!(core.dies, dies, "{path}");
+            let age = body(&st, who).profile.age;
+            assert!(age > age0, "{path}: aged up to the death: {age0} -> {age}");
+            assert!((age - core.age_years(dies)).abs() < 1e-9, "{path}: {age} vs {} at death", core.age_years(dies));
+        }
+    }
+
+    #[test]
+    fn a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split() {
+        let or = oracles(false);
+        let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
+        // The 8-year-old of the shared world dies at 70; the folds end at the given ages.
+        let fold = |ends: &[i64]| {
+            let (mut st, ids) = world(74, &or);
+            let core = &mut st.people.get_mut(ids[4]).expect("child").core;
+            let born = core.born;
+            core.dies = born.saturating_add(years(70));
+            let cm0 = body(&st, ids[4]).profile.cm;
+            for &y in ends {
+                rollup(&mut st, born.saturating_add(years(y)));
+            }
+            assert!(!st.people.get(ids[4]).expect("child").core.alive);
+            let b = body(&st, ids[4]);
+            assert!(b.profile.cm > cm0, "grew up before the death: {cm0} -> {}", b.profile.cm);
+            (b.profile.age, b.profile.cm, b.needs.reserves.kg)
+        };
+        let (one, two) = (fold(&[100]), fold(&[40, 100]));
+        assert_eq!((one.0, two.0), (70.0, 70.0));
+        assert!((one.1 - two.1).abs() < 1e-9, "cm: {} in one fold, {} in two", one.1, two.1);
+        assert!((one.2 - two.2).abs() < 1e-9, "kg: {} in one fold, {} in two", one.2, two.2);
+    }
+
+    /// The shared world with every site in the Statistical tier, as in a far skip.
+    fn statistical_world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
+        let (mut st, ids) = world(seed, or);
+        let sites: Vec<SiteId> = st.sites.keys().collect();
+        for s in sites {
+            st.set_site_lod(s, Lod::Statistical).expect("lod");
+        }
+        (st, ids)
+    }
+
+    fn day_start_of(st: &WorldState, pid: PersonId, at: Instant) -> Instant {
+        let clock = st.clock_of(pid);
+        clock.day_start(clock.local(at).day)
+    }
+
+    #[test]
+    fn a_far_skip_ages_the_statistical_sites_to_its_last_day() {
+        let or = oracles(false);
+        // Six years and a part of a day: a fold to the grid, then a tail of one to two blocks of
+        // `max_catchup_days` in which no daily pipeline runs.
+        let total = 6 * MINUTES_PER_YEAR + 300;
+        let skip = |parts: &[i64]| {
+            let (mut st, ids) = statistical_world(76, &or);
+            let child = ids[4];
+            let core = &mut st.people.get_mut(child).expect("child").core;
+            core.dies = core.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+            let cm0 = body(&st, child).profile.cm;
+            for &m in parts {
+                advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, m).expect("advance");
+            }
+            let want = st.people.get(child).expect("child").core.age_years(day_start_of(&st, child, st.now));
+            let b = body(&st, child).clone();
+            assert!(want > 13.9, "the child is about 14: {want}");
+            assert!((b.profile.age - want).abs() < 1e-9, "profile age {} vs identity age {want}", b.profile.age);
+            assert!((b.needs.reserves.age - want).abs() < 1e-9, "reserves age {} vs identity age {want}", b.needs.reserves.age);
+            assert!(b.profile.cm > cm0 + 10.0, "grew up: {cm0} -> {}", b.profile.cm);
+            b
+        };
+        let (one, two) = (skip(&[total]), skip(&[1000 * 1440 + 77, total - 1000 * 1440 - 77]));
+        assert!((one.profile.cm - two.profile.cm).abs() < 1e-9, "cm: {} in one skip, {} in two", one.profile.cm, two.profile.cm);
+        assert!((one.needs.reserves.kg - two.needs.reserves.kg).abs() < 1e-9, "kg: {} in one skip, {} in two", one.needs.reserves.kg, two.needs.reserves.kg);
+    }
+
+    #[test]
+    fn the_statistical_tier_does_not_depend_on_how_an_advance_is_cut() {
+        // Shorter than a block: no fold runs. Exact fingerprints, not a tolerance (ARCHITECTURE.md 7.2).
+        let or = oracles(false);
+        let total = 60 * 1440;
+        // Every site Statistical, or the first one Active beside a Statistical one of another longitude.
+        let run = |active: bool, parts: &[i64]| {
+            let (mut st, ids) = statistical_world(79, &or);
+            if active {
+                st.set_site_lod(crate::tests::site_a(), Lod::Active).expect("lod");
+            }
+            let start = st.now;
+            let unfit = ids[5];
+            let child = &mut st.people.get_mut(ids[4]).expect("child").core;
+            child.dies = child.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+            // A death inside the span cuts the advance too, and a body that refuses its age is a gap.
+            st.people.get_mut(ids[2]).expect("person").core.dies = start.saturating_add(Span::minutes(3 * 1440 + 100));
+            st.people.get_mut(unfit).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+            let (age0, mut gaps) = (body(&st, ids[4]).profile.age, Vec::new());
+            for &m in parts {
+                let until = st.now.saturating_add(Span::minutes(m));
+                let ev = advance_timed(&mut st, &or, &mut crate::action::NoExecutor, until).expect("advance");
+                assert!(ev.windows(2).all(|w| w[0].0 <= w[1].0), "stamps never decrease");
+                gaps.extend(ev.into_iter().filter(|(_, e)| !age_gaps(core::slice::from_ref(e)).is_empty()));
+            }
+            // Told once, at the first day start of the site.
+            let clock = st.clock_of(unfit);
+            let first_day = clock.day_start(LocalDay(clock.local(start).day.0 + 1));
+            assert_eq!(gaps, vec![(first_day, SimEvent::Gap { code: format!("{BODY_AGE_GAP}:{unfit:?}:fitness") })]);
+            assert_eq!(st.now, start.saturating_add(Span::minutes(total)));
+            assert!(body(&st, ids[4]).profile.age > age0, "the child aged");
+            assert!(!st.people.get(ids[2]).expect("person").core.alive);
+            let bodies: Vec<Option<Body>> = ids.iter().map(|id| st.people.get(*id).and_then(|p| p.body.clone())).collect();
+            (bodies, st.fingerprint().expect("fp"))
+        };
+        let mut small = vec![977; (total / 977) as usize];
+        small.push(total % 977);
+        for active in [false, true] {
+            let one = run(active, &[total]);
+            for parts in [vec![30 * 1440, 30 * 1440], vec![1000, 7777, total - 8777], small.clone()] {
+                let cut = run(active, &parts);
+                assert_eq!(one.0, cut.0, "bodies, {} calls, active={active}", parts.len());
+                assert_eq!(one.1, cut.1, "fingerprint, {} calls, active={active}", parts.len());
+            }
+        }
+    }
+
+    #[test]
+    fn the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal() {
+        // Shorter than a block: no fold runs, so only the Statistical tier ages anybody.
+        let or = oracles(false);
+        let (mut st, ids) = statistical_world(77, &or);
+        let (who, unfit) = (ids[2], ids[0]);
+        let dies = st.now.saturating_add(Span::minutes(3 * 1440 + 100));
+        st.people.get_mut(who).expect("person").core.dies = dies;
+        st.people.get_mut(unfit).and_then(|p| p.body.as_mut()).expect("body").profile.fitness = 2.0;
+        let age0 = body(&st, who).profile.age;
+        let ev = advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, 30 * 1440).expect("advance");
+        assert_eq!(age_gaps(&ev), vec![format!("{BODY_AGE_GAP}:{unfit:?}:fitness")]);
+        let core = &st.people.get(who).expect("person").core;
+        assert!(!core.alive);
+        let (age, want) = (body(&st, who).profile.age, core.age_years(day_start_of(&st, who, dies)));
+        assert!(age > age0, "aged up to the death: {age0} -> {age}");
+        assert!((age - want).abs() < 1e-9, "{age} vs {want} on the last day");
+    }
+
+    #[test]
+    fn a_day_caught_up_later_makes_nobody_younger() {
+        let or = oracles(false);
+        let (mut st, ids) = world(78, &or);
+        let p = st.people.get_mut(ids[4]).expect("child");
+        p.core.dies = p.core.born.saturating_add(Span::minutes(90 * MINUTES_PER_YEAR));
+        let at = |half_years: i64| p.core.born.saturating_add(Span::minutes(half_years * MINUTES_PER_YEAR / 2));
+        let (late, early) = (at(41), at(39));
+        age_body(p, late).expect("20.5 years");
+        let grown = p.body.clone();
+        assert_eq!(grown.as_ref().map(|b| b.profile.age), Some(20.5));
+        age_body(p, early).expect("19.5 years");
+        assert_eq!(p.body, grown);
+    }
+}
+
+/// The daily tick of creatures lives by one outside weather sample.
+#[cfg(test)]
+mod creature_env_tests {
+    use super::*;
+    use crate::oracles::{WeatherOracle, WeatherSample};
+    use crate::state::Creature;
+    use crate::tests::{oracles, site_a, world};
+    use std::sync::{Arc, Mutex};
+    use we_core::id::CreatureId;
+    use we_core::time::Span;
+
+    /// Cold rain at every hour; keeps the instants it was asked for.
+    #[derive(Default)]
+    struct Asked(Mutex<Vec<Instant>>);
+    impl WeatherOracle for Asked {
+        fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
+            self.0.lock().expect("asked").push(at);
+            Some(WeatherSample { air_c: 4.0, rh: 0.9, wind_m_s: 3.0, cloud: 1.0, precip_mm_h: 2.0, snow_mm_h: 0.0, fog: false })
+        }
+    }
+
+    #[test]
+    fn creatures_read_one_weather_sample_and_miss_nothing_of_the_ground() {
+        let mut or = oracles(false);
+        let (mut st, ids) = world(75, &or);
+        let wx = Arc::new(Asked::default());
+        or.weather = Some(wx.clone());
+        or.cfg.mud_rain_mm = Some(5.0);
+        let (from, at) = (st.now, st.now.saturating_add(Span::minutes(60)));
+        let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
+        let start = st.people.get(ids[0]).and_then(|p| p.body.clone()).expect("body");
+        let stepped = |env: &BodyEnv| {
+            let mut b = start.clone();
+            b.step(at.since(from).as_seconds_f64(), env, &BodyAction::default(), &ctx, &or.body, &mut Vec::new());
+            b
+        };
+        // The full outside environment: 6 mm of rain in the hours before made mud.
+        let full = crate::sky::outside_body_env(&st, &or, site_a(), at);
+        assert_eq!(full.surface, Some(we_contracts::scales::Surface::Mud));
+        let want = stepped(&full);
+        assert_ne!(want, stepped(&BodyEnv::default()), "the weather reaches the body");
+
+        for n in 0..2 {
+            let id = CreatureId(77 + n);
+            st.creatures.insert(id, Creature { id, species: None, site: site_a(), alive: true, body: Some(start.clone()), cursor: Some(from) });
+        }
+        wx.0.lock().expect("asked").clear();
+        creatures(&mut st, &or, site_a(), at, &ctx, &mut Vec::new());
+        assert_eq!(*wx.0.lock().expect("asked"), vec![at], "one sample for all creatures, none of the hours before");
+        for n in 0..2 {
+            let c = st.creatures.get(CreatureId(77 + n)).expect("creature");
+            assert_eq!(c.body.as_ref(), Some(&want), "the ground changes nothing in the body step");
+        }
     }
 }
 

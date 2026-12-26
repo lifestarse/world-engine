@@ -14,7 +14,7 @@ pub use elements::{ActFire, ElementStore, HeldWater};
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
 pub use typed::{spoiled_from, SUN_LUX};
 
-use crate::control::HKey;
+use crate::control::{HKey, GO_ROAD_ABOUT, GO_ROAD_GAP};
 use crate::engine::Engine;
 use crate::events::WorldEvent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,12 +26,13 @@ use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
-use we_contracts::scales::EntityKind;
+use we_contracts::scales::{EntityKind, RefuseReason};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
-use we_core::time::Instant;
+use we_core::time::{Instant, Span};
 use we_core::record::EventStore;
+use we_sim::oracles::RoadTime;
 
 /// Priority of the families when several could take an act (w2 3.14 `ORDER`).
 pub const ORDER: [&str; 12] = [
@@ -248,9 +249,9 @@ pub fn priority(family: &str) -> usize {
 impl<S: EventStore> Engine<S> {
     /// Runs a free act of a controlled person through the act pipeline (w2 3.14): the frame is
     /// bound to what the person perceives, routed to the family of its class and attempted.
-    /// Returns (done, minutes, verb). The act runs outside the scenes, but it can take a thing one of
-    /// them has a copy of (off its floor, or carried out by one who left): every open scene is
-    /// brought in step (`with_open_gear`), as `item_reach` trusts that copy.
+    /// The act runs outside the scenes, but it can take a thing one of them has a copy of (off its
+    /// floor, or carried out by one who left): every open scene is brought in step (`with_open_gear`),
+    /// as `item_reach` trusts that copy.
     ///
     /// The act is judged by the body of this minute: at a decision point of the daily mode it has been
     /// brought to the clock (`bodies_to_clock`).
@@ -259,9 +260,8 @@ impl<S: EventStore> Engine<S> {
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
-    ) -> (bool, i64, String) {
-        let r = self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None));
-        (r.done, r.minutes, r.verb)
+    ) -> FreeRun {
+        self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None))
     }
 
     /// What the species of a person can do (s11 3.4 species card): from its profile in the world's
@@ -386,9 +386,11 @@ impl<S: EventStore> Engine<S> {
             // Unknown light is not enough light (gaps are never guessed); the caller records the gap.
             act.place.lux_ok = lux.is_some_and(|l| l >= LUX_OK);
             if let Some(w) =
-                we_sim::sky::outside_env(&self.st, &self.or, p.core.site, now).map(|w| w.0)
+                we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now)
             {
-                act.place.rain = !act.place.indoors && w.precip_mm_h > 0.0;
+                // Rain that wets the ground (s11 3.11 WASH): snow washes no trace away, nor does the
+                // trace of rain the planet's split leaves in every snowfall.
+                act.place.rain = !act.place.indoors && we_sim::sky::wetting_rain(&w) > 0.0;
                 act.place.wind = !act.place.indoors && w.wind_m_s >= WINDY_M_S;
             }
         }
@@ -463,8 +465,8 @@ impl<S: EventStore> Engine<S> {
     /// The free act of a person, inside a scene when `scene` is given (w3 3.12 step 4 "free
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
-    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`), from where
-    /// the act has led the actor by then (`reach_along`).
+    /// reach of the act. A thing a role names is in reach only where it is (`item_reach`), outside
+    /// scenes from where the act has led the actor by then (`reach_along`).
     pub(crate) fn dispatch_free_in(
         &mut self,
         c: ControllerId,
@@ -478,7 +480,10 @@ impl<S: EventStore> Engine<S> {
             done: false,
             going: false,
             minutes: 1,
+            seconds: 0.0,
             verb,
+            refusal: None,
+            by_leave: false,
         };
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
         // the engine itself is changed below.
@@ -561,9 +566,9 @@ impl<S: EventStore> Engine<S> {
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
-        // A frame with no plan is refused by the attempt.
-        if let Ok(plan) = we_acts::decompose(cat, &af) {
-            self.reach_along(cat, actor, &plan, scene, &mut facts);
+        // A frame with no plan is refused by the attempt. In a scene no act leads elsewhere (below).
+        if let (None, Ok(plan)) = (scene, we_acts::decompose(cat, &af)) {
+            self.reach_along(cat, actor, &plan, &mut facts);
         }
         let fam_id = reg.route(cat, &frame.class);
         let family = fam_id
@@ -573,6 +578,33 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         // A new act: the actor has left any attended work still in progress.
         self.acts_ext.router.cancel(actor);
+        // An act that carries the actor to another place takes at least the minutes of his own way
+        // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
+        // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 54).
+        let mut walk = None;
+        if let Some(to) = way_of(cat, &af, self.act_place(actor, scene)) {
+            let road = scene.is_none().then(|| self.go_road(person, to, now));
+            if road == Some(RoadTime::Unknown) {
+                self.gap(GO_ROAD_GAP, GO_ROAD_ABOUT);
+            }
+            let Some(RoadTime::Minutes(minutes)) = road else {
+                self.emit(WorldEvent::FamilyAct {
+                    actor,
+                    family,
+                    class: verb.clone(),
+                    done: false,
+                    seconds: 0.0,
+                });
+                return FreeRun {
+                    refusal: (road == Some(RoadTime::CannotWalk))
+                        .then_some(RefuseReason::BodyPosture),
+                    by_leave: scene.is_some(),
+                    ..fail(verb)
+                };
+            };
+            let way = Span::minutes((minutes.ceil() as i64).max(1));
+            walk = Some((way, self.go_ground_gaps(person, to, now)));
+        }
         // The staging and role binding below read the family states (the land store).
         acts.load_states(&self.st.acts);
         // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
@@ -610,13 +642,27 @@ impl<S: EventStore> Engine<S> {
             roller: &roller,
             observers: &observers,
         };
-        let report = self
+        let mut report = self
             .st
             .acts
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
         let done = report.observation.done;
         let going = report.observation.going;
-        let seconds = report.ledger.seconds;
+        let refusal = report.observation.refused.as_ref().map(|r| r.reason);
+        let mut seconds = report.ledger.seconds;
+        // The way is charged when the act did move him: a failed one leaves him where he is.
+        let mut undecided = Vec::new();
+        if let Some((way, ground)) = walk.filter(|_| moves(&report.contract, actor)) {
+            seconds = seconds.max(way.as_seconds_f64());
+            for fx in &mut report.contract {
+                if let we_contracts::effect::Effect::Time { who, spent } = fx {
+                    if *who == actor {
+                        *spent = (*spent).max(way);
+                    }
+                }
+            }
+            undecided = ground;
+        }
         // The things a staged act makes come with their mass and food state in the residue.
         let residue_makes = matches!(staged, residue::Staged::Material { .. });
         if residue_makes {
@@ -628,6 +674,9 @@ impl<S: EventStore> Engine<S> {
         let end = act_end(&report.contract, actor, now);
         let contract = typed::food_contract(&af.cls, residue_makes, &report.contract);
         self.apply_act_contract(&contract, residue_makes, end, "world.dispatch.effects");
+        for (code, about) in undecided {
+            self.gap(code, about);
+        }
         self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         self.emit(WorldEvent::FamilyAct {
             actor,
@@ -647,9 +696,34 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
+            seconds: if seconds.is_finite() { seconds.max(0.0) } else { 0.0 },
             verb,
+            refusal,
+            by_leave: false,
         }
     }
+}
+
+/// The place other than `here` where the plan of a frame leaves its actor: the destination of the last
+/// `move_self` step that leads away. None = the act keeps him where he is.
+fn way_of(cat: &ActsCatalog, af: &ActFrame, here: Option<PlaceId>) -> Option<PlaceId> {
+    // A frame that has no plan moves nobody: the attempt refuses it with its reason.
+    let plan = we_acts::decompose(cat, af).ok()?;
+    plan.steps
+        .iter()
+        .rev()
+        .filter(|s| s.prim == we_acts::Prim::MoveSelf)
+        .find_map(|s| match s.entity(we_contracts::scales::Role::Destination) {
+            Some(TargetRef::Place(p)) if Some(*p) != here => Some(*p),
+            _ => None,
+        })
+}
+
+/// Whether a contract moves the actor to a place.
+fn moves(contract: &[we_contracts::effect::Effect], actor: ActorId) -> bool {
+    contract
+        .iter()
+        .any(|e| matches!(e, we_contracts::effect::Effect::Move { who, .. } if *who == actor))
 }
 
 /// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
@@ -780,18 +854,18 @@ impl<S: EventStore> Engine<S> {
     /// The reach of the things of a plan that moves the actor itself (s11 3.2 `fetch`: move_self, then
     /// grasp). The judge (s11 3.3) reads one `reach` per thing, so it is set here to the reach from
     /// where the actor is at the steps that need it: the place an earlier `move_self` led to, not the
-    /// one the act starts at. After a `grasp` the thing goes with him.
+    /// one the act starts at. After a `grasp` the thing goes with him. Only for an act outside scenes:
+    /// in a scene no act leads to another place (DECISIONS.md 54).
     fn reach_along(
         &self,
         cat: &ActsCatalog,
         actor: ActorId,
         plan: &we_acts::Plan,
-        scene: Option<&crate::scene::SceneRun>,
         facts: &mut we_acts::Facts,
     ) {
         use we_acts::{Need, Prim};
         use we_contracts::scales::Role;
-        let start = self.act_place(actor, scene);
+        let start = self.act_place(actor, None);
         let mut here = start;
         let mut moved = false;
         let mut taken: BTreeSet<&TargetRef> = BTreeSet::new();
@@ -802,7 +876,7 @@ impl<S: EventStore> Engine<S> {
                 let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else { continue };
                 let TargetRef::Item(i) = id else { continue };
                 let Some(it) = self.st.items.get(*i) else { continue };
-                let near = self.item_reach(actor, it, scene, here);
+                let near = self.item_reach(actor, it, None, here);
                 reach.entry(id).and_modify(|r| *r &= near).or_insert(near);
             }
             match step.prim {
@@ -1017,25 +1091,14 @@ impl<S: EventStore> Engine<S> {
         };
         let mut rows = BTreeMap::new();
         for a in &actors {
-            let plans: Vec<we_acts::Plan> = self
-                .st
-                .acts
-                .procs_of(None, Some(*a), true)
-                .iter()
-                .map(|p| p.plan.clone())
-                .collect();
             // One actor runs one long act at a time in a scene; the roles of all of them are
-            // merged so that the re-check of each sees the entities it names.
+            // merged so that the re-check of each sees the entities it names. Each is at the place
+            // of the scene to its end: none leads elsewhere (DECISIONS.md 54).
             let mut merged = BTreeMap::new();
-            for plan in &plans {
-                merged.extend(plan.frame.roles.clone());
+            for p in self.st.acts.procs_of(None, Some(*a), true) {
+                merged.extend(p.plan.frame.roles.clone());
             }
-            let mut facts = self.process_facts(cat, *a, &merged, Some(run));
-            if let Some(f) = &mut facts {
-                for plan in &plans {
-                    self.reach_along(cat, *a, plan, Some(run), f);
-                }
-            }
+            let facts = self.process_facts(cat, *a, &merged, Some(run));
             rows.insert(*a, (facts, observers_of(run, *a)));
         }
         let world = ProcWorld { rows };
@@ -1421,7 +1484,15 @@ pub(crate) struct FreeRun {
     pub going: bool,
     /// Whole minutes charged (at least 1).
     pub minutes: i64,
+    /// Seconds the attempt took; 0 when it was refused before it began or they are unknown.
+    pub seconds: f64,
     pub verb: String,
+    /// Why the act was refused: the reason of the act pipeline, or `BodyPosture` for a way his body
+    /// cannot walk. None = not refused, a failed roll, or no reason of the body, the thing or the
+    /// place (a road nobody knows, `by_leave`).
+    pub refusal: Option<RefuseReason>,
+    /// Refused because it leads out of the running scene, which only the Leave move does.
+    pub by_leave: bool,
 }
 
 /// \[NEW\] [unverified] Light enough for hand work, lx.
@@ -1818,6 +1889,212 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn snowfall_is_no_rain_for_an_act_and_washes_no_footprint_away() {
+        use we_acts::trace::{life_of, TraceEnv};
+        use we_contracts::effect::TraceKind;
+        // Whether an act in the open (or at home) has rain when 2 mm/h fall at this air temperature,
+        // and the life of a footprint it leaves.
+        let act = |air_c: f64, snow_mm_h: f64, open: bool| {
+            let mut e = crate::scene::fixture::bare(74, 2, |c| {
+                let w = c.bare_weather.as_mut().unwrap();
+                (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, 2.0, snow_mm_h);
+            });
+            let who = e.info().head.unwrap();
+            let site = e.st.people.get(who).unwrap().core.site;
+            let g = e.graphs.get(&site).unwrap();
+            let place = if open { g.street } else { g.home_of[&who] };
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(who), place));
+            let acts = Arc::clone(&e.acts);
+            let at = e.act_facts(who, &acts.catalog).place;
+            assert_eq!((at.id, at.indoors), (Some(place), !open));
+            let env = TraceEnv { indoors: at.indoors, rain: at.rain, wind: at.wind };
+            (at.rain, life_of(TraceKind::Footprint, env))
+        };
+        let dry = life_of(TraceKind::Footprint, TraceEnv::default());
+        let (rain, washed) = act(10.0, 0.0, true);
+        assert!(rain && washed < dry, "{washed:?}");
+        assert_eq!(act(-10.0, 0.0, true), (false, dry), "a sample without a split");
+        assert_eq!(act(-10.0, 2.0, true), (false, dry), "a sample with its own split");
+        // The planet's split is a logistic of the wet bulb: some rain is left in every snowfall.
+        let planet = 2.0 * (1.0 - 1e-10);
+        assert!(planet < 2.0);
+        assert_eq!(act(-10.0, planet, true), (false, dry), "a snowfall of the planet's weather");
+        // Sleet: its rain part washes.
+        assert_eq!(act(1.0, 1.0, true), (true, washed));
+        // No rain falls under a roof.
+        assert!(!act(10.0, 0.0, false).0);
+    }
+
+    /// A head of a household at home, whose ways out are 600 m long, with the frame of `class` to the
+    /// first of them; a leg wound of `severity` (0 = none).
+    fn way_out(
+        class: &str,
+        severity: u8,
+    ) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, PlaceId, Frame) {
+        use we_contracts::scales::Role;
+        let mut e = crate::scene::fixture::bare(43, 4, |_| {});
+        let who = e.info().head.unwrap();
+        // First: it rebuilds the place graphs and the roads.
+        let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+        for g in e.graphs.values_mut() {
+            for l in &mut g.graph.links {
+                l.length_m = Some(600.0);
+            }
+        }
+        let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
+        e.or.roads = Some(Arc::new(we_sim::oracles::GraphRoads { graphs, opts: Default::default() }));
+        let now = e.st.now;
+        let p = e.st.people.get_mut(who).unwrap();
+        let site = p.core.site;
+        if severity > 0 {
+            p.body.as_mut().unwrap().wounds.push(we_body::types::Wound::new(
+                we_core::id::WoundId(1),
+                we_core::scale::BodyPart::LeftLeg,
+                we_contracts::scales::WoundKind::Cut,
+                severity,
+                0.0,
+                now,
+            ));
+        }
+        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let to = e.graphs[&site].neighbours(here)[0].0;
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
+        let to_exit = EntityRef::Place(we_contracts::control::Handle(h));
+        (e, c, who, to, frame(class, &[(Role::Destination, to_exit)]))
+    }
+
+    /// requests:REQ-BODY-2: a free act to another place is no short cut past the road: it takes the
+    /// minutes of the Go move, and a failed one leaves the person where he was.
+    #[test]
+    fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
+        for class in ["climb", "crawl"] {
+            let (mut e, c, who, to, act) = way_out(class, 0);
+            let me = ActorId::Person(who);
+            let here = e.st.whereabouts.place_of(me).unwrap();
+            let now = e.st.now;
+            // The roll of an attempt may fail; the dice of each one differ.
+            let mut tries = 0;
+            let (way, minutes) = loop {
+                let RoadTime::Minutes(road) = e.go_road(who, to, now) else {
+                    panic!("{class}: he can walk a known road");
+                };
+                let way = (road.ceil() as i64).max(1);
+                let minutes = e.dispatch_free(c, who, &act).minutes;
+                if e.st.whereabouts.place_of(me) == Some(to) {
+                    break (way, minutes);
+                }
+                assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+                assert!(minutes < way, "{class}: a failed act does not take the way");
+                tries += 1;
+                assert!(tries < 20, "{class}: log {:?}", e.st.acts.log.last());
+            };
+            assert!(way > 1, "{class}: 600 m take {way} min");
+            assert_eq!(minutes, way, "{class}");
+            let until = e.st.people.get(who).unwrap().ext.onscreen;
+            assert_eq!(until, Some(now.saturating_add(Span::minutes(way))), "{class}");
+        }
+    }
+
+    /// s01 3.9, s09 3.16: a free act that carried the person over open ground records what is undecided
+    /// of it, as the Go move does; a try that left him where he was records nothing.
+    #[test]
+    fn a_free_act_to_another_place_records_the_undecided_mud_and_snow() {
+        use we_sim::oracles::{WeatherSample, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
+        use we_sim::sky::{MUD_GAP, SNOW_GAP};
+        // (mud, snow) recorded.
+        let told = |e: &Engine<we_core::record::MemStore>| {
+            let gap = |code: &str, subject: &str| {
+                e.st.gaps.seen().any(|(k, about)| k.as_str() == code && about == Some(subject))
+            };
+            (gap(MUD_GAP, ROAD_MUD_ABOUT), gap(SNOW_GAP, ROAD_SNOW_ABOUT))
+        };
+        for class in ["climb", "crawl"] {
+            for (air_c, precip_mm_h, want) in
+                [(16.0, 3.0, (true, false)), (-10.0, 0.0, (false, true)), (16.0, 0.0, (false, false))]
+            {
+                let what = format!("{class} at {air_c} C, {precip_mm_h} mm/h");
+                let (mut e, c, who, to, act) = way_out(class, 0);
+                e.or.cfg.mud_rain_mm = None;
+                e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
+                    air_c,
+                    rh: 0.6,
+                    wind_m_s: 2.0,
+                    cloud: 0.4,
+                    precip_mm_h,
+                    snow_mm_h: 0.0,
+                    fog: false,
+                })));
+                let me = ActorId::Person(who);
+                let here = e.st.whereabouts.place_of(me);
+                assert_eq!(told(&e), (false, false), "{what}: the set-up");
+                // A sleeper has the legs for the way, but his attempt is refused.
+                let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+                let awake = body.needs.sleep.clone();
+                body.needs.sleep = awake.apply_sleep(body.now_min(), 60.0, None);
+                assert!(matches!(e.go_road(who, to, e.st.now), RoadTime::Minutes(_)), "{what}");
+                let r = e.dispatch_free(c, who, &act);
+                assert_eq!((r.done, r.refusal), (false, Some(RefuseReason::BodyDown)), "{what}");
+                assert_eq!(e.st.whereabouts.place_of(me), here, "{what}");
+                assert_eq!(told(&e), (false, false), "{what}: nobody went");
+                e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().needs.sleep = awake;
+                // The roll of an attempt may fail; the dice of each one differ.
+                let mut tries = 0;
+                loop {
+                    e.dispatch_free(c, who, &act);
+                    if e.st.whereabouts.place_of(me) == Some(to) {
+                        break;
+                    }
+                    assert_eq!(told(&e), (false, false), "{what}: a failed try");
+                    tries += 1;
+                    assert!(tries < 20, "{what}: log {:?}", e.st.acts.log.last());
+                }
+                assert_eq!(told(&e), want, "{what}");
+            }
+        }
+    }
+
+    /// A free act refused because of the way there: nothing done, the minute of the attempt.
+    fn refused(class: &str, refusal: Option<RefuseReason>) -> FreeRun {
+        FreeRun {
+            done: false,
+            going: false,
+            minutes: 1,
+            seconds: 0.0,
+            verb: class.to_string(),
+            refusal,
+            by_leave: false,
+        }
+    }
+
+    /// DECISIONS.md 54: he is told that it is his body, as by the Go move.
+    #[test]
+    fn who_cannot_walk_gets_nowhere_by_a_free_act() {
+        for class in ["climb", "crawl"] {
+            let (mut e, c, who, to, act) = way_out(class, 5);
+            let me = ActorId::Person(who);
+            let here = e.st.whereabouts.place_of(me).unwrap();
+            assert_eq!(e.go_road(who, to, e.st.now), RoadTime::CannotWalk, "the set-up");
+            for _ in 0..10 {
+                let want = refused(class, Some(RefuseReason::BodyPosture));
+                assert_eq!(e.dispatch_free(c, who, &act), want);
+                assert_eq!(e.st.whereabouts.place_of(me), Some(here), "{class}");
+            }
+        }
+    }
+
+    /// Without a known road the act is refused and the gap told, as for the Go move; his body is sound.
+    #[test]
+    fn a_free_act_on_a_road_nobody_knows_is_refused_and_told() {
+        let (mut e, c, who, _, act) = way_out("climb", 0);
+        e.or.roads = None;
+        let me = ActorId::Person(who);
+        let here = e.st.whereabouts.place_of(me).unwrap();
+        assert_eq!(e.dispatch_free(c, who, &act), refused("climb", None));
+        assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+        assert!(e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP), "{:?}", e.st.gaps);
+    }
+
+    #[test]
     fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
         // s11 3.5: grasping or eating a thing owned by another (not mine) is Stole with that owner
         // as the victim; carrying it does not make it the carrier's.
@@ -1867,13 +2144,13 @@ pub(crate) mod tests {
     fn a_person_holding_bread_and_a_knife_cuts_the_bread_and_eats_it() {
         use we_contracts::scales::Role;
         let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
-        let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-        let (done, _, verb) = e.dispatch_free(c, who, &cut);
-        assert_eq!(verb, "cut");
-        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let cut = frame("cut", &[(Role::Patient, bread.clone()), (Role::Instrument, knife)]);
+        let r = e.dispatch_free(c, who, &cut);
+        assert_eq!((r.verb.as_str(), r.refusal), ("cut", None));
+        assert!(r.done, "cut bread with knife: gaps {:?}", e.st.gaps);
         let eat = frame("food.eat", &[(Role::Patient, bread)]);
-        let (done, _, _) = e.dispatch_free(c, who, &eat);
-        assert!(done, "eat the bread: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &eat);
+        assert!(r.done, "eat the bread: gaps {:?}", e.st.gaps);
     }
 
     /// The manipulator grade of a person's own species decides what its hands can do (s11 3.4):
@@ -1936,8 +2213,8 @@ pub(crate) mod tests {
         let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
         let now = e.st.now;
         let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-        let (done, _, _) = e.dispatch_free(c, who, &cut);
-        assert!(done, "cut bread with knife: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &cut);
+        assert!(r.done, "cut bread with knife: gaps {:?}", e.st.gaps);
         let seconds = e.st.acts.log.last().expect("the act is logged").seconds;
         assert!(seconds > 0.0);
         let spent = Span::from_seconds_f64(seconds).unwrap();
@@ -2000,7 +2277,7 @@ pub(crate) mod tests {
         };
         assert!(laid(&e).is_empty(), "no shavings before the act");
         let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-        assert!(e.dispatch_free(c, who, &cut).0, "cut: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &cut).done, "cut: gaps {:?}", e.st.gaps);
         let got = laid(&e);
         assert_eq!(got.len(), 1, "one cut leaves its shavings once: {got:?}");
         assert_eq!((got[0].kind, got[0].by, got[0].at), (TraceKind::Shavings, me, now));
@@ -2019,7 +2296,7 @@ pub(crate) mod tests {
         let (mut e, c, who, item, bread, knife) = bread_and_knife(70);
         let id = TargetRef::Item(item);
         let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-        assert!(e.dispatch_free(c, who, &cut).0, "cut: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &cut).done, "cut: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("cut"), "gaps {:?}", e.st.gaps);
         let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
         let seen = e.act_facts(who, &cat).entities[&id].state.clone();
@@ -2037,7 +2314,7 @@ pub(crate) mod tests {
             &[(Role::Patient, bread), (Role::Recipient, EntityRef::Stranger(we_contracts::control::Handle(h)))],
         );
         assert_eq!(e.st.items.get(item).and_then(|i| i.owner), Some(ActorId::Person(who)));
-        assert!(e.dispatch_free(c, who, &give).0, "give: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &give).done, "give: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(item).and_then(|i| i.owner), Some(ActorId::Person(other)));
     }
 
@@ -2080,8 +2357,8 @@ pub(crate) mod tests {
                 (Role::Instrument, knife),
             ],
         );
-        let (done, _, _) = e.dispatch_free(c, who, &cut);
-        assert!(done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &cut);
+        assert!(r.done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
         // The next act on the loaf, and the re-check of a long act that names it, find it cut.
         let id = TargetRef::Item(loaf);
         assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("cut"));
@@ -2090,7 +2367,7 @@ pub(crate) mod tests {
         let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
         assert_eq!(facts.entities[&id].state.as_ref().map(|k| k.as_str()), Some("cut"));
         let cool = frame("cool", &[(Role::Patient, EntityRef::Thing(we_contracts::control::Handle(h)))]);
-        assert!(e.dispatch_free(c, who, &cool).0, "cool: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &cool).done, "cool: gaps {:?}", e.st.gaps);
         assert_eq!(last_from(&e, &id).as_deref(), Some("cut"));
     }
 
@@ -2127,20 +2404,20 @@ pub(crate) mod tests {
             ("cool", EntityRef::Place(Handle(h_here)), TargetRef::Place(here), "cool"),
         ] {
             let act = frame(class, &[(Role::Patient, target)]);
-            assert!(e.dispatch_free(c, who, &act).0, "{class}: gaps {:?}", e.st.gaps);
+            assert!(e.dispatch_free(c, who, &act).done, "{class}: gaps {:?}", e.st.gaps);
             assert_eq!(last_from(&e, &id), None, "{class}: nothing done to it before");
             let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
             let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
             assert_eq!(facts.entities[&id].state.as_ref().map(|k| k.as_str()), Some(left));
-            assert!(e.dispatch_free(c, who, &act).0, "{class} again: gaps {:?}", e.st.gaps);
+            assert!(e.dispatch_free(c, who, &act).done, "{class} again: gaps {:?}", e.st.gaps);
             assert_eq!(last_from(&e, &id).as_deref(), Some(left));
         }
         // The state brings its props: "dry" needs a wet patient, and a person can be one.
         let id = TargetRef::Actor(other);
         let dry = frame("dry", &[(Role::Patient, EntityRef::Stranger(Handle(h_other)))]);
-        assert!(!e.dispatch_free(c, who, &dry).0, "a groomed person is not wet");
+        assert!(!e.dispatch_free(c, who, &dry).done, "a groomed person is not wet");
         e.st.entity_states.insert(id.clone(), StateKey::new("wet").unwrap());
-        assert!(e.dispatch_free(c, who, &dry).0, "dry: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &dry).done, "dry: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("dry"));
     }
 
@@ -2175,7 +2452,7 @@ pub(crate) mod tests {
             (f.state.map(|k| k.as_str().to_string()), props)
         };
 
-        assert!(e.dispatch_free(c, who, &on("wear", h_cloak)).0, "wear: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &on("wear", h_cloak)).done, "wear: gaps {:?}", e.st.gaps);
         let slot = |e: &Engine<we_core::record::MemStore>, slot| {
             e.st.items.get(cloak).unwrap().at == ItemAt::Person { slot, holder: me }
         };
@@ -2183,11 +2460,11 @@ pub(crate) mod tests {
         let (state, props) = seen(&mut e, cloak);
         assert_eq!(state.as_deref(), Some("wet"));
         assert!(props.iter().any(|p| p == "worn") && props.iter().any(|p| p == "wet"), "{props:?}");
-        assert!(e.dispatch_free(c, who, &on("dry", h_cloak)).0, "dry: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &on("dry", h_cloak)).done, "dry: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(cloak).map(|i| i.state), Some(ItemState::Whole));
         let (_, props) = seen(&mut e, cloak);
         assert!(props.iter().any(|p| p == "worn") && !props.iter().any(|p| p == "wet"), "{props:?}");
-        assert!(e.dispatch_free(c, who, &on("undress", h_cloak)).0, "undress: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &on("undress", h_cloak)).done, "undress: gaps {:?}", e.st.gaps);
         assert!(slot(&e, PersonSlot::Hand), "{:?}", e.st.items.get(cloak));
         assert!(!seen(&mut e, cloak).1.iter().any(|p| p == "worn"));
 
@@ -2198,7 +2475,7 @@ pub(crate) mod tests {
         let (state, props) = seen(&mut e, torch);
         assert_eq!(state.as_deref(), Some("struck"));
         assert!(props.iter().any(|p| p == "burning"), "{props:?}");
-        assert!(e.dispatch_free(c, who, &on("extinguish", h_torch)).0, "extinguish: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &on("extinguish", h_torch)).done, "extinguish: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(torch).map(|i| i.state), Some(ItemState::Whole));
     }
 
@@ -2233,7 +2510,7 @@ pub(crate) mod tests {
         let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
         let undress = frame("undress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
-        assert!(e.dispatch_free(c, who, &undress).0, "undress: gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c, who, &undress).done, "undress: gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
     }
 
@@ -2263,7 +2540,7 @@ pub(crate) mod tests {
             let dress = frame("dress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
             e.st.people.get_mut(who).unwrap().ext.onscreen = None;
             let before = e.st.now;
-            assert!(e.dispatch_free(c, who, &dress).0, "{from:?}: gaps {:?}", e.st.gaps);
+            assert!(e.dispatch_free(c, who, &dress).done, "{from:?}: gaps {:?}", e.st.gaps);
             assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Worn, holder: me }, "{from:?}");
             assert!(e.st.people.get(who).unwrap().ext.onscreen.is_some_and(|t| t > before), "{from:?}: no time charged");
             assert!(!e.st.gaps.seen().any(|(code, _)| code.as_str() == "world.dispatch.effects"), "{from:?}: {:?}", e.st.gaps);
@@ -2310,7 +2587,7 @@ pub(crate) mod tests {
             e.st.items.get_mut(cloak).unwrap().at = at.clone();
             let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
             assert_eq!(facts.entities[&id].reach, reach, "{at:?}");
-            assert_eq!(e.dispatch_free(c, who, &grasp).0, reach, "{at:?}: gaps {:?}", e.st.gaps);
+            assert_eq!(e.dispatch_free(c, who, &grasp).done, reach, "{at:?}: gaps {:?}", e.st.gaps);
             let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
             assert_eq!(e.st.items.get(cloak).unwrap().at, if reach { taken } else { at });
             let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
@@ -2344,7 +2621,7 @@ pub(crate) mod tests {
         let from_here = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(here)))));
         let from_there = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
         for act in [frame("grasp", &[patient.clone()]), frame("fetch", &[patient.clone(), from_here])] {
-            assert!(!e.dispatch_free(c, who, &act).0, "{act:?}");
+            assert!(!e.dispatch_free(c, who, &act).done, "{act:?}");
             let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
             assert_eq!(refused, Some(RefuseReason::ThingNoReach), "{act:?}");
             assert_eq!(e.st.items.get(loaf).unwrap().at, there);
@@ -2353,7 +2630,7 @@ pub(crate) mod tests {
         // The going is rolled (athletics, routine): a failed try changes nothing and is made again.
         let fetch = frame("fetch", &[patient, from_there]);
         for _ in 0..40 {
-            let done = e.dispatch_free(c, who, &fetch).0;
+            let done = e.dispatch_free(c, who, &fetch).done;
             let refusal = &e.st.acts.log.last().unwrap().refusal;
             assert!(refusal.is_none(), "{refusal:?}");
             if done {
@@ -2414,13 +2691,13 @@ pub(crate) mod tests {
             let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(rope));
             let detach = frame("detach", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
             assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "a loose rope");
-            assert!(!e.dispatch_free(c, who, &detach).0, "a loose rope");
+            assert!(!e.dispatch_free(c, who, &detach).done, "a loose rope");
             let to = |key: &str| Effect::EntityState { entity: TargetRef::Item(rope), from: None, to: StateKey::new(key).unwrap() };
             let now = e.st.now;
             e.apply_act_contract(&[to("attached"), to("cut")], false, now, "t.contract");
             assert!(e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
             assert!(ruling(&mut e, rope).ok, "an attached rope: gaps {:?}", e.st.gaps);
-            if e.dispatch_free(c, who, &detach).0 {
+            if e.dispatch_free(c, who, &detach).done {
                 assert!(!e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
                 assert_eq!(e.st.entity_states.get(&TargetRef::Item(rope)).map(|k| k.as_str()), Some("cut"));
                 assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "loose again");
@@ -2462,8 +2739,8 @@ pub(crate) mod tests {
                 (Role::Destination, EntityRef::Thing(we_contracts::control::Handle(hp))),
             ],
         );
-        let (done, _, _) = e.dispatch_free(c, who, &mix);
-        assert!(done, "mix flour in the pot: gaps {:?}", e.st.gaps);
+        let r = e.dispatch_free(c, who, &mix);
+        assert!(r.done, "mix flour in the pot: gaps {:?}", e.st.gaps);
         let made: Vec<f64> = e
             .st
             .items
@@ -2505,7 +2782,7 @@ pub(crate) mod tests {
     /// controller detached. A bad roll is tried again. Returns the engine and the field.
     fn plowed(seed: u64) -> (Engine<we_core::record::MemStore>, PlaceId) {
         let (mut e, c, who, field) = on_field(seed);
-        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).0);
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).done);
         assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
         assert!(!held_gap(&e), "{:?}", e.st.gaps);
         e.detach(c).unwrap();
@@ -2521,14 +2798,14 @@ pub(crate) mod tests {
         let plot = TargetRef::Place(field);
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
         let spade = e.st.items.iter().find(|it| it.spec.as_str() == "spade" && it.at == hand).unwrap().id;
-        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).0);
+        let done = (0..20).any(|_| e.dispatch_free(c, who, &frame("land.plow", &[])).done);
         assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
         let first = land_of(&e).unwrap().plots[&plot].tilled;
         assert!(first > 0.0);
         assert_eq!(e.st.items.get(spade).unwrap().at, hand);
         // The work goes on with the roll it began with, so this step cannot fail.
         let degree = e.st.acts.log.last().unwrap().degree;
-        assert!(e.dispatch_free(c, who, &frame("land.plow", &[])).0, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+        assert!(e.dispatch_free(c, who, &frame("land.plow", &[])).done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
         assert_eq!(e.st.acts.log.last().unwrap().degree, degree);
         assert!(land_of(&e).unwrap().plots[&plot].tilled > first);
         assert_eq!(e.st.items.get(spade).unwrap().at, hand);
@@ -2555,7 +2832,7 @@ pub(crate) mod tests {
             e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds.clear();
             // A bad roll wastes seed.
             e.st.items.get_mut(seed).unwrap().mass_kg = 50.0;
-            e.dispatch_free(c, who, &frame("land.sow", &[])).0
+            e.dispatch_free(c, who, &frame("land.sow", &[])).done
         });
         assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
         let sown = land_of(&e).unwrap().plots[&plot].clone();
@@ -2985,7 +3262,6 @@ mod long_act_tests {
     use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::id::{SceneId, WorldSeed};
     use we_core::record::MemStore;
-    use we_core::time::Span;
 
     /// A daily scene of two controlled persons with a step of `step_s` seconds, both waiting
     /// for their first move.
@@ -3100,6 +3376,59 @@ mod long_act_tests {
     fn go_on(e: &mut Engine<MemStore>, c: [ControllerId; 2]) {
         e.submit(c[0], Intent::wait()).unwrap();
         e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+    }
+
+    /// A free act does not carry an actor out of a running scene within one of its moments, at once
+    /// or as a long act: he leaves by the Leave move, which takes him out of the cast.
+    #[test]
+    fn a_free_act_does_not_carry_an_actor_out_of_his_scene() {
+        // Steps longer and shorter than the act.
+        for step_s in [20, 1] {
+            let (mut e, c, p, id) = scene_of(63, step_s);
+            let me = ActorId::Person(p[1]);
+            let here = e.st.whereabouts.place_of(me).unwrap();
+            let site = e.st.people.get(p[1]).unwrap().core.site;
+            let to = e.graphs[&site].neighbours(here)[0].0;
+            let h = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Place(to));
+            let exit = EntityRef::Place(we_contracts::control::Handle(h));
+            let act = Frame {
+                class: ClassId::new("climb").unwrap(),
+                roles: [(Role::Destination, exit)].into_iter().collect(),
+                amount: None,
+            };
+            let run = e.scenes.remove(&id).unwrap();
+            for _ in 0..10 {
+                let r = e.dispatch_free_in(c[1], p[1], &act, Some(&run));
+                assert!(!r.done && !r.going, "step {step_s} s: {r:?}");
+                assert!(r.by_leave, "step {step_s} s: he is told to leave by the Leave move");
+                assert_eq!(r.refusal, None, "step {step_s} s: his body is sound");
+                assert_eq!(e.st.whereabouts.place_of(me), Some(here), "step {step_s} s");
+                assert_eq!(going(&e, p[1]), 0, "step {step_s} s");
+            }
+        }
+    }
+
+    /// Whether an act leads out of a scene is asked from the place of the scene, where he acts. A scene
+    /// may be opened with somebody of its site whom the registry has at another place.
+    #[test]
+    fn the_way_out_of_a_scene_starts_at_the_place_of_the_scene() {
+        let (mut e, c, p, id) = scene(63);
+        let me = ActorId::Person(p[1]);
+        let run = e.scenes.remove(&id).unwrap();
+        let here = run.scene.place;
+        let away = e.graphs[&run.site].neighbours(here)[0].0;
+        assert!(crate::engine::put(&mut e.st, me, away));
+        for (to, by_leave) in [(away, true), (here, false)] {
+            let h = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Place(to));
+            let goal = EntityRef::Place(we_contracts::control::Handle(h));
+            let act = Frame {
+                class: ClassId::new("climb").unwrap(),
+                roles: [(Role::Destination, goal)].into_iter().collect(),
+                amount: None,
+            };
+            let r = e.dispatch_free_in(c[1], p[1], &act, Some(&run));
+            assert_eq!(r.by_leave, by_leave, "{r:?}");
+        }
     }
 
     /// A tick of a long act ends with the moment it ran in, and he is on screen until then (w1 3.10).
@@ -3753,10 +4082,11 @@ mod long_act_tests {
         }
     }
 
-    /// The re-check of a long `fetch` (s11 8.6) looks for the thing where the act goes, not where the
-    /// actor still is: it goes on while the thing lies there and stops once it does not.
+    /// The re-check of a long `fetch` (s11 8.6): the act goes on while the thing lies at the place of
+    /// the scene and stops once it was carried off to another. (A `fetch` from another place does not
+    /// start in a scene, DECISIONS.md 54.)
     #[test]
-    fn a_long_fetch_is_re_checked_at_the_place_it_goes_to() {
+    fn a_long_fetch_stops_once_the_thing_is_carried_off() {
         use we_contracts::control::Handle;
         use we_contracts::items::ItemAt;
         use we_contracts::scales::{ItemSize, PlaceSlot};
@@ -3773,16 +4103,16 @@ mod long_act_tests {
             };
             let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
             let bread = SpecKey::new("bread").unwrap();
-            let loaf = e.st.items.create(&mut e.st.ids, ItemKind::Food, bread, 0.5, ItemSize::Small, lying(away), None);
+            let loaf = e.st.items.create(&mut e.st.ids, ItemKind::Food, bread, 0.5, ItemSize::Small, lying(here), None);
             let s = e.sessions.get_mut(&c[1]).unwrap();
             let roles = [
                 (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf))))),
-                (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away))))),
+                (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(here))))),
             ];
             let fetch = Frame { class: ClassId::new("fetch").unwrap(), roles: roles.into_iter().collect(), amount: None };
             assert!(e.dispatch_free_in(c[1], p[1], &fetch, Some(&run)).going, "gaps {:?}", e.st.gaps);
             if carried_off {
-                e.st.items.get_mut(loaf).unwrap().at = lying(here);
+                e.st.items.get_mut(loaf).unwrap().at = lying(away);
             }
             let now = e.st.now;
             let mut last = None;
@@ -3791,8 +4121,8 @@ mod long_act_tests {
             }
             assert!(e.going_acts(me).is_empty());
             let last = last.unwrap();
-            let end = if carried_off { ProcState::Stopped } else { ProcState::Done };
-            assert_eq!(last.state, end, "{:?}", last.refused);
+            let end = if carried_off { (ProcState::Stopped, Some(RefuseReason::ThingNoReach)) } else { (ProcState::Done, None) };
+            assert_eq!((last.state, last.refused.map(|r| r.reason)), end);
         }
     }
 
@@ -3947,7 +4277,7 @@ mod long_act_tests {
         assert_eq!(e.scenes[&id].scene.items[&knife].holder, None, "on the floor of the scene");
         out_of_cast(&mut e, p, id);
         let grasp = on_thing(&mut e, c[1], "grasp", knife);
-        assert!(e.dispatch_free(c[1], p[1], &grasp).0, "gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c[1], p[1], &grasp).done, "gaps {:?}", e.st.gaps);
         let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: b };
         assert_eq!(e.st.items.get(knife).unwrap().at, theirs);
         assert!(!e.scenes[&id].scene.items.contains_key(&knife), "the scene has it no more");
@@ -3966,7 +4296,7 @@ mod long_act_tests {
         out_of_cast(&mut e, p, id);
         assert!(crate::engine::put(&mut e.st, b, away));
         let release = on_thing(&mut e, c[1], "release", knife);
-        assert!(e.dispatch_free(c[1], p[1], &release).0, "gaps {:?}", e.st.gaps);
+        assert!(e.dispatch_free(c[1], p[1], &release).done, "gaps {:?}", e.st.gaps);
         let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
         assert_eq!(e.st.items.get(knife).unwrap().at, there);
         e.admit(id, p[1]).unwrap();
@@ -4085,7 +4415,7 @@ mod long_act_tests {
                 "the daily mode" => {
                     out_of_cast(&mut e, p, id);
                     assert!(crate::engine::put(&mut e.st, b, away));
-                    assert!(!e.dispatch_free(c[1], p[1], &release).0, "{case}");
+                    assert!(!e.dispatch_free(c[1], p[1], &release).done, "{case}");
                 }
                 _ => {
                     second_scene(&mut e, p, id, away);

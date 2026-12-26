@@ -964,8 +964,10 @@ fn danger(s: &Scene, a: ActorId) -> bool {
     s.fire.room.as_ref().is_some_and(|r| r.any_burning()) || s.fire.fed.get(&a).is_some_and(|f| *f > 0.0) || s.fire.fires.values().any(|f| f.lit() && matches!(f.body, FireBody::Cell(_)))
 }
 
+/// Offer of "flee the fire": able, a known run speed above 0 (a leg that carries nobody gives a known
+/// speed of 0: no flight to offer) and a fire that endangers him.
 fn offer_flee(s: &Scene, a: ActorId) -> Vec<Target> {
-    if s.actor(a).is_some_and(|x| x.able() && x.run_ms.is_some()) && danger(s, a) {
+    if s.actor(a).is_some_and(|x| x.able() && x.run_ms.is_some_and(|v| v > 0.0)) && danger(s, a) {
         vec![Target::None]
     } else {
         vec![]
@@ -1203,8 +1205,12 @@ impl Link for FireActsLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{begin, room, scene, world};
+    use crate::attend::utility_policy;
+    use crate::fixtures::{add, begin, room, scene, world};
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::{FearState, WoundKind};
     use we_core::id::{CellId, SiteId};
+    use we_core::scale::BodyPart;
     use we_core::time::{Epoch, Instant};
     use we_hazards::local::{self as hz, HazardEvent, HazardKind, PlaceInfo};
     use we_sim::state::SiteState;
@@ -1270,5 +1276,27 @@ mod tests {
         assert_eq!(started(scene("ledger_clock"), 60), (false, false), "out at 00:00");
         assert_eq!(started(room("ledger_clock_room"), 90), (false, true), "the room burns until 00:30");
         assert_eq!(started(room("ledger_clock_room"), 60), (false, false), "the room is out at 00:00");
+    }
+
+    /// The leg carries nobody (run and walk speed 0): in panic near a burning cell he has no flight to
+    /// take, so he presses his wound. With a leg that runs he flees first.
+    #[test]
+    fn who_cannot_run_is_offered_no_flight_and_presses_his_wound() {
+        let mut s = scene("flee-lame");
+        let a = add(&mut s, 1, 15.0, 15.0);
+        add_cells(&mut s, Fuel::Grass, 5.0, 1.0, Some(Xy::new(0.5, 0.5)));
+        assert!(danger(&s, a), "a cell burns");
+        assert!(crate::fire::flux_at(&s, a).0 < CONTINUOUS_SAFE_KW_M2, "too far for the step away from heat");
+        let leg = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 5, bleed_ml_min: 40.0, dirty_water: false };
+        assert!(crate::hazards::put_wound(&mut s, a, "test.leg", 0, &leg));
+        let reg = crate::registry::standard();
+        let x = s.actor_mut(a).unwrap();
+        x.fear = FearState::Panic;
+        x.run_ms = Some(4.0);
+        assert_eq!(utility_policy(reg, &mut s, a).map(|i| i.action), Some(ActionId::FireFlee));
+        let x = s.actor_mut(a).unwrap();
+        (x.walk_ms, x.run_ms) = (Some(0.0), Some(0.0));
+        assert_eq!(offer_flee(&s, a), vec![]);
+        assert_eq!(utility_policy(reg, &mut s, a).map(|i| (i.action, i.target)), Some((ActionId::PressWound, Target::Myself)));
     }
 }

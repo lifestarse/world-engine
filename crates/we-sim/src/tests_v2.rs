@@ -475,7 +475,7 @@ fn wspec06_roles_pay_their_road() {
     use we_mind::agency::schedule::Role;
     struct Road(f64);
     impl crate::oracles::RoadOracle for Road {
-        fn road_minutes(&self, _: PersonId, _: SiteId, _: PlaceId, _: PlaceId) -> Option<f64> {
+        fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &crate::oracles::WalkPace) -> Option<f64> {
             Some(self.0)
         }
     }

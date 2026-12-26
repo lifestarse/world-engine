@@ -355,11 +355,13 @@ None. `daylight() = outside.is_day` (one formula of day for the whole engine); N
 
 Body environment for the body tick:
 ~~~
-body_env = { in_water: false, air_c: env.air_c?, rh: env.humidity/100? } + body_water(env)
+body_env = { in_water: false, air_c: env.air_c?, rh: env.humidity? } + body_water(env)
 body_water(env) = { water_c: env.water.temp_c? ;
                     depth_m: env.water.depth_m  only if > 0 ; flow_ms: env.water.flow_ms only if depth present }
 // depth 0 or None both mean "no water data"
 ~~~
+[PY: `humidity` is in percent, so `rh = humidity/100`. Rust: `EnvPoint.humidity` is already a share 0..1 (w2
+`Scene.env`), the unit of `BodyEnv.rh` (s01 3.7), so it is passed on undivided.]
 Per actor (`env_of`): wet if `place.medium == water`, else if the fight env has a water zone at the actor's xy
 (`water_at`) -> `depth_m`, `flow_ms = hypot(flow vector)` of that point replace the general ones. Wet ->
 `in_water = true` and `water_clean = place.kind in {well, spring}` (when the kind is known; absent key = body
@@ -645,7 +647,7 @@ Input: accepted intents (at most one per present actor; actors in `gone` ignored
    | OpenDoor and a visitor waits | done; `opened = true` |
    | Go and `a in held` | `done = false` (stuck in the doorway) |
    | Go to an offered exit | §3.14 |
-   | free act | continuation if busy with the same text; else run the acts pipeline; its delegate may become a fight move (matching offered row), a world act, a Go, or an unlisted retreat step |
+   | free act | continuation if busy with the same text; else run the acts pipeline; its delegate may become a fight move (matching offered row), a world act, a Go, or an unlisted retreat step. [Rust, DECISIONS.md 54: a free act that leads to another place does not become a Go in a running scene: it is refused (`MoveFailed` with the cause `exit.by_leave`), and the actor leaves by the Leave move] |
    | link verb row | `links.apply_verb`; outcome done/target; private "own feel"; public aside |
    | fight row | `moves[a] = {key, target, target_kind}`; joins the packet |
    | no executor | Wait/Look/Listen/BeSilent, Speak, or any intent with speech: done. Otherwise `done = false` and a private fumble: `rng.roll("fumble:<a>:<moment>", 3)` -> slip / reach / trip |
@@ -826,6 +828,9 @@ and is not his own `stow` -> `(item, slot, t_s)` recorded; reported once in the 
       = (local >= start + day_minutes or local < end)   otherwise (departure before midnight wraps)
   ~~~
   using the same Go mechanics; outcome event `schedule:leave`.
+* [Rust, DECISIONS.md 54: who cannot walk (his legs carry nobody: speed capacity 0; a speed of 0 that comes from deep
+  water does not count) does not leave: a Go fails with `exit.cannot_walk`, he stays in the scene, keeps his position in
+  the arena and does not count at the door; he does not leave by schedule either.]
 * `present = cast - gone + visitors + (visitor let in)`.
 
 ### 3.15 Consciousness, fight sheets and drowning flags (`stage_faint`, `stage_fight_sync`)

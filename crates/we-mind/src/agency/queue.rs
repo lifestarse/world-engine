@@ -77,7 +77,9 @@ pub trait DailyWorld {
     fn econ(&self, pid: PersonId) -> Option<&Econ>;
     /// Planner inputs at pm.
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs;
-    /// Road minutes at pm to where the role is done (0 = here).
+    /// Road minutes to where the role is done (0 = here) for a person who sets out at personal minute
+    /// `pm`. The road may depend on the weather: read it at `pm`, never at the world clock, which
+    /// depends on how the run was cut into steps.
     fn road_minutes(&self, _pid: PersonId, _role: Role, _pm: i64) -> u32 {
         0
     }
@@ -222,4 +224,73 @@ pub fn default_verbs(planner: bool) -> BTreeMap<VerbKey, Role> {
         m.insert(vkey("pay_rent"), Role::Housing);
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_core::id::WorldSeed;
+
+    /// A world whose road gets longer at minute `snow_from`; it records when each request starts.
+    struct SnowyRoad {
+        snow_from: i64,
+        starts: Vec<i64>,
+    }
+
+    impl DailyWorld for SnowyRoad {
+        fn view(&self, pid: PersonId, pm: i64) -> AgentView {
+            AgentView::new(pid, WorldSeed(1), pm, 1440)
+        }
+        fn local_minute(&self, _pid: PersonId, pm: i64) -> u32 {
+            pm.rem_euclid(1440) as u32
+        }
+        fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
+            default_verbs(false)
+        }
+        fn econ(&self, _pid: PersonId) -> Option<&Econ> {
+            None
+        }
+        fn plan_inputs(&self, _pid: PersonId, _pm: i64) -> PlanInputs {
+            unreachable!("the external controller decides every turn")
+        }
+        fn road_minutes(&self, _pid: PersonId, _role: Role, pm: i64) -> u32 {
+            if pm < self.snow_from {
+                7
+            } else {
+                40
+            }
+        }
+        fn run(&mut self, _pid: PersonId, _req: &ActionRequest, at: i64) -> Result<u32, String> {
+            self.starts.push(at);
+            Ok(30)
+        }
+        fn external(&mut self, pid: PersonId, _view: &AgentView) -> Option<DailyDecision> {
+            Some(DailyDecision::Act(ActionRequest::new(ActorId::Person(pid), vkey("rest"))))
+        }
+    }
+
+    /// The road of a turn is that of the minute the person sets out, not of the clock the queue runs to:
+    /// somebody who lags behind walks his earlier turns before the snow, however the run is cut.
+    #[test]
+    fn the_road_is_read_at_the_departure_minute_of_each_turn() {
+        let cfg = MindConfig::default();
+        let pid = PersonId(1);
+        let go = |clocks: &[i64]| {
+            let mut world = SnowyRoad { snow_from: 100, starts: Vec::new() };
+            let mut plans: BTreeMap<PersonId, Plan> = [(pid, Plan { busy_until: 50, ..Plan::default() })].into_iter().collect();
+            let events: Vec<AgencyEvent> = clocks.iter().flat_map(|c| step_people(&mut world, &mut plans, *c, 100, &cfg).events).collect();
+            let turns: Vec<(i64, u32)> = events
+                .iter()
+                .map(|e| match e {
+                    AgencyEvent::Chosen { pm, minutes, .. } => (*pm, *minutes),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            (world.starts, turns, plans[&pid].busy_until)
+        };
+        // Sets out at 50 and 87 on the dry road (7 minutes) and at 124 in the snow (40).
+        let want = (vec![57, 94, 164], vec![(50, 37), (87, 37), (124, 70)], 194);
+        assert_eq!(go(&[140]), want, "one call");
+        assert_eq!(go(&[60, 110, 140]), want, "the same run in three calls");
+    }
 }

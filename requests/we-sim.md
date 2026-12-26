@@ -383,3 +383,125 @@ Read from the code only; nothing was built, run or blessed. For the build step:
     with a mass; (c) a source that gives them to people (stock, kit or recipe), for example the job item of a farmer or ploughman.
     Test wanted: a we-world test in which a person plows and sows with a tool and seed the world gave him. It may move goldens. See the OPEN
     line under spec-acts:ACTS-1 in requests/we-world.md.
+
+## r1-body-wiring status (2026-12-25)
+
+- Item 29 c (wounds outside the schema) DONE, not yet built: gap `sim.body.wound_row`, see requests/we-body.md.
+  The gap comes from `DataGap::WoundRow` (`daily::wound_row_gap`), not from a new `BodyEvent`. Tests, not yet run:
+  `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
+  (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
+- life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
+  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 53).
+  `daily::statistical_bodies` ages the people of Statistical sites at every local-day start inside `advance_timed` (a fixed
+  boundary of `next_boundary`), one step per day whatever the cut of the advance (tests
+  `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut`,
+  `a_far_skip_ages_the_statistical_sites_to_its_last_day`,
+  `the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal`,
+  `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens moved, see the list below.
+- DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
+  `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
+  `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
+  depends on how an advance is cut (tests `a_commute_reads_the_weather_of_its_own_minute`,
+  `a_flight_reads_the_weather_of_its_own_minute`; on the scheduler's path in agents.rs
+  `the_queue_reads_the_commute_at_the_personal_minute`, `commutes_in_changing_weather_are_step_size_independent`; in
+  we-mind agency/queue.rs `the_road_is_read_at_the_departure_minute_of_each_turn`).
+  Roads inside a building are walked on `Ground::Floor` (`MoveEnv::on_floor`, shared with scenes and fights).
+  A commute, a flight, a "go to place" or a `go` over undecided open ground records the gap `env.mud_rain_mm` (rain
+  without `mud_rain_mm`, subject `ROAD_MUD_ABOUT`) or `env.snow_cover` (older snow, subject `ROAD_SNOW_ABOUT`), both from
+  `WorldOracles::road_ground_gaps` (tests `a_road_in_dry_frost_knows_that_its_snow_is_undecided`,
+  `a_commute_records_the_undecided_mud_or_snow_once`, `a_flight_records_the_undecided_mud_or_snow_once`, we-world
+  `a_walk_records_the_undecided_mud_and_snow`). A road that never leaves a building records none (`agents::road_outside`,
+  test `only_a_commute_over_open_ground_tells_its_undecided_state`).
+  Whoever cannot walk the road neither flees nor commutes (`action::cannot_walk`, DECISIONS.md 54, test
+  `who_cannot_walk_neither_flees_nor_commutes`). A flight, a "go to place" or a commute over an unknown road takes 0
+  minutes and records the gap `sim.action.road` once (test `a_walk_over_an_unknown_road_is_told_once`); `travel` is refused
+  with `body.impossible` for who cannot walk and takes the walker's own pace (test
+  `whoever_cannot_walk_does_not_travel`).
+- DONE, not yet built: `oracles::walk_minutes` climbs stairs links at `STAIR_RISE_PER_PACE` (0.2) of the level pace and
+  gives no walking speed to a link that crosses water; the dry way to the shore is walked (tests
+  `stairs_are_climbed_slower_than_a_floor_is_walked`, `the_way_to_the_shore_is_walked_and_water_is_not`; DECISIONS.md 55).
+  OPEN, owner: the value 0.2 is unverified and the same up and down (`SpeedFn` does not know the direction). OPEN: wading
+  or swimming across a water link at the body's own speed needs the depth and the crossing length on the link; until then
+  the road is `RoadTime::Unknown`.
+- DONE, not yet built: `WorldOracles::bare_lux` carries the constant light of a bare world (`EngineConfig::bare_lux`), so
+  scenes and roads lie in the same light (`sky::lux_at`; we-world test
+  `the_light_of_a_bare_world_is_the_light_of_its_roads`). On a planet `sky::lux_under` is the full sky of w1 3.27 (sun,
+  moons, stars, eclipses, flux, under cloud and fog) for scenes (`Engine::refresh_env`), roads, wild patches and
+  `GodView::sky_at` (tests `the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour`, we-world
+  `the_light_of_a_planet_scene_is_the_light_of_its_roads`). `SkySample.lux_sky` is gone: `lux` is that light.
+- DONE, not yet built: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
+  OPEN: `WorldConfig.env.mud_rain_mm` of we-contracts is a second home of the value; nothing maps a `WorldConfig` to
+  `EngineConfig` yet.
+- DONE, not yet built (cost): the commute lead is computed once per person and minute, and only when there is a shift
+  (`Daily::lead`, test `a_decision_reads_its_commute_once`). Within one `run_npcs` call the slope of a site is read once
+  and its outside environment once a minute for everybody, with the undecided ground from the same reading
+  (`Daily::outside_at`, gaps by `oracles::road_gaps`, test `the_outside_of_a_site_is_read_once_a_minute`); a gap already
+  told is not routed again. A single walk reads both once too (`agents::road_and_ground`, test
+  `a_walk_reads_the_outside_once`). `action::cannot_walk` reads neither the weather nor the terrain slope for whose legs
+  carry him: it decides from the body on level ground first (`action::level_ms`, test `the_weather_is_not_read_for_who_can_walk`). `Engine::schedule_leavers` walks in
+  the outside point of the scene (`agents::road_lead_in`, we-world test
+  `a_moment_reads_the_outside_once_for_all_who_may_leave`).
+  OPEN, cost: the way home is routed again on a retry. Measure on a planet.
+- Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
+  fix/r1-hazards-places changes the hazards code.
+
+### Goldens this branch moved (blessed 2026-12-26)
+
+Blessed in three runs with a reason per key (BLESS_LOG.md). Every reason was checked by throwaway runs that undo the named
+causes: with them undone every key has the value of main at 5451e17. What the runs showed, where the list below (written from
+the code before any run) says "may":
+- `genesis` keys and `controlled_seed9`: cause 1 alone. `bare_s3_p40.d1`: cause 1 and the ageing.
+- The pace of a road moves `after_30h` and the keys from `d30` on, no `d1`. The road gaps move no bare key and not `planet_s2_p8.d1`.
+- The humidity of a scene moves `planet_s2_p8.d30`, `y1` and `y1000`, through a scene that opens on its own, and `fight_seed12`.
+- `fight_seed12` also moves by the fight speeds and by the healing of a wound (we-fight `kernel::actor_of` reads `Wound.healed`),
+  which the list does not name. The ageing and DECISIONS.md 59 do not move it. `fight_scene_events` stays 170.
+
+| test | golden | keys that change |
+|---|---|---|
+| `tests/golden_matrix.rs::golden_matrix` | matrix.json | all 18: `bare_s3_p40`, `planet_s1_p8`, `planet_s2_p8`, `planet_s12_p8` |
+| `tests/genesis_full.rs::full_genesis_builds_a_home_in_a_country_and_is_deterministic` | genesis.json | `genesis`, `after_30h` |
+| `tests/stage_env.rs::scene_goldens` | scenes.json | `fight_seed12`, `controlled_seed9`; `fight_scene_events` may |
+
+Causes:
+1. Every fingerprint, the `genesis` ones included: `SNAPSHOT_FORMAT` 13 -> 14 (we-world engine.rs, humidity as a share).
+   If another branch takes 14 first, this change takes the next free number at the merge. The number is the
+   `format` field of the snapshot, and the fingerprint is the hash of the snapshot. The new serialized field
+   `SimConfig.mud_rain_mm` (inside `EngineConfig`) does the same.
+2. `d1`, `d30`, `y1`, `y1000` and `after_30h`: life:WB-07. `daily::age_body` runs at every local-day boundary and
+   rewrites the age, height, body water, effort and `phys` of every living resident no scene holds; a child also gains
+   mass. The bodies are in the snapshot. No seed escapes it. In `y1000` everybody dies in the skip; `rollup` ages each
+   body to the scheduled death before it settles the deaths, so the dead keep the body of their age at death; someone who
+   dies in the tail after the fold keeps the body of the last local day before the death (tests
+   `nobody_ages_past_the_death_inside_skipped_days`,
+   `a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split` in `src/daily.rs`, not yet run).
+   The commute minutes of NPCs change too (`WalkPace`), and a world where an NPC walks a road in the rain or in frost holds
+   the extra gap `env.mud_rain_mm` or `env.snow_cover` in its snapshot; walks over unknown roads add one gap
+   `sim.action.road`. Planet worlds see the snowpack of the site: the
+   surface, the footing and the minutes of a road follow it, and a snow gap it decides disappears. The roads of a bare world
+   read `bare_lux` (no change at its 10 000 lx). Planet worlds may also move because daily and road light follows the full
+   sky with fog and moons, and because the trace of snow in a rain no longer lies (DECISIONS.md 57). `HazardState` has the
+   new saved field `snow_unseen_mm` (DECISIONS.md 56), so snapshots of worlds with stepped hazards change, and a planet
+   world founded in frost keeps the gap `env.snow_cover` until a thaw has taken what may have lain there.
+   Bodies of Statistical sites grow in daily steps (they differ in the last bits), and slices of an advance now also end at
+   the day starts of Statistical sites, which may move the stamps of events without a time of their own.
+3. scenes.json: spent effort slows a mover once (DECISIONS.md 59), and a tourniquet of the fight ties one limb and no
+   longer dresses or stops the other wounds; both may move the fights. The air of a scene body has its real humidity (it
+   was read as saturated), and the speeds of the cast and of the fight follow the ground, the light and the load (requests/we-world.md, `load_speeds`, `fight_ground`).
+   Any lying snow is Poor footing, a newcomer brings his sleep, pain and needs, and an outdoor scene in frost records the gap
+   `env.snow_cover` where the snowpack of the site is unknown. The classes of `SimEvent::Weather` and the snow and rain facts
+   of free acts may move with the one rule for wetting rain. The fight speeds follow the body (`SceneActor.mover`), a
+   current sweeps only who has lost his footing (DECISIONS.md 58) and carries the way it flows, and a refused free act has
+   its reason in the view.
+
+What had to hold before the bless, and did:
+- Cause 1 is the only one that reaches the `genesis` keys: nobody is aged or stepped before the first advance. Check it
+  before the bless: a throwaway local run with `SNAPSHOT_FORMAT` set back to main's number (13) and
+  `SimConfig.mud_rain_mm` marked `#[serde(skip)]` must give main's values, the `genesis` keys of matrix.json and
+  genesis.json in the tree (main at 5451e17). If main has blessed again since, use its number and its golden files. Do
+  not commit that run.
+- `planet_s1_p8.genesis` and `genesis` of genesis.json are the same world and stay equal to each other. `year`, `seed`,
+  `persons` and `subdiv` of genesis.json do not change.
+- The three tests assert determinism, window events and the course of the fight before `check_golden`. A failure there
+  is a bug. The save-and-reopen check of the genesis test comes after `check_golden`, so it runs only once that golden
+  is blessed.
+- `tests/golden_log.rs` passes.

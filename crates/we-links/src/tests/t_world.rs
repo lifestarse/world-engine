@@ -747,6 +747,11 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert!(a.world_body, "the world body owns his breath in water");
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
+    // The speeds need the ground, the light and the posture of the scene: unknown until the host reads
+    // them there, and never the constants of the bare actor.
+    let sheet = crate::scene::SceneActor::person(a.id, pos);
+    assert!(sheet.walk_ms.is_some() && sheet.run_ms.is_some() && sheet.swim_ms.is_some());
+    assert_eq!((a.walk_ms, a.run_ms, a.swim_ms), (None, None, None));
     // a wounded and unconscious person does not enter the scene as a healthy one
     assert!(a.unconscious);
     assert_eq!(a.sheet.wounds, b.wounds.iter().map(we_contracts::body::Wound::from).collect::<Vec<_>>());

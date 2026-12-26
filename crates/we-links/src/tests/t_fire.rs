@@ -117,6 +117,27 @@ fn step_away_is_offered_in_dangerous_heat_and_moves_away() {
     assert!((d1 - d0 - 1.4 * 6.0).abs() < 1e-6, "one walk step away: {d0} -> {d1}");
 }
 
+/// A leg that carries nobody takes no step away from the heat: in panic he presses his wound instead of
+/// choosing a step that moves him nowhere.
+#[test]
+fn who_cannot_walk_is_offered_no_step_away_and_presses_his_wound() {
+    use crate::attend::utility_policy;
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::{FearState, WoundKind};
+    let mut s = scene("away-lame");
+    let a = add(&mut s, 1, 10.0, 10.4);
+    campfire(&mut s, 900, 10.0, 10.0, 20.0);
+    let leg = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 5, bleed_ml_min: 40.0, dirty_water: false };
+    assert!(crate::hazards::put_wound(&mut s, a, "test.leg", 0, &leg));
+    s.actors.get_mut(&a).unwrap().fear = FearState::Panic;
+    let reg = crate::registry::standard();
+    assert_eq!(utility_policy(reg, &mut s, a).map(|i| i.action), Some(ActionId::FireStepAway));
+    let x = s.actors.get_mut(&a).unwrap();
+    (x.walk_ms, x.run_ms) = (Some(0.0), Some(0.0));
+    assert!(!reg.offers(&s, a).iter().any(|r| r.action == ActionId::FireStepAway));
+    assert_eq!(utility_policy(reg, &mut s, a).map(|i| (i.action, i.target)), Some((ActionId::PressWound, Target::Myself)));
+}
+
 #[test]
 fn smoke_goes_downwind_only() {
     let mut s = scene("smoke");

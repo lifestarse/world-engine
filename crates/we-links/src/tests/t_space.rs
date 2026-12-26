@@ -159,6 +159,22 @@ fn chase_is_offered_only_in_fights_and_chase_scenes() {
     assert!(caught, "a runner catches a standing target 10 m away");
 }
 
+/// Who cannot run is offered no chase, and his refused flight from a fire is not a flight.
+#[test]
+fn who_cannot_run_neither_chases_nor_flees_a_fire() {
+    let mut s = scene("chase-lame");
+    s.kind = SceneKind::Chase;
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 12.0, 2.0, 2);
+    let reg = crate::registry::standard();
+    let moves = Moves::from([(a, MoveRec { action: Some(ActionId::FireFlee), ..Default::default() })]);
+    for (run_ms, runs) in [(Some(4.0), true), (Some(0.0), false), (None, false)] {
+        s.actors.get_mut(&a).unwrap().run_ms = run_ms;
+        assert_eq!(reg.offers(&s, a).iter().any(|r| r.action == ActionId::Chase), runs, "{run_ms:?}");
+        assert_eq!(space::fleeing(&s, &moves).contains(&a), runs, "{run_ms:?}");
+    }
+}
+
 #[test]
 fn flight_is_seen_by_the_own_side_only() {
     let mut s = scene("contagion");

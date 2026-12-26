@@ -752,6 +752,8 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
     if day - first + 1 > ctx.params.catch_up_days {
         start = day - ctx.params.catch_up_days + 1;
         out.push(WorldEffect::Gap { from: first, to: start - 1 });
+        // the skipped days may have brought snow
+        ledger.state.snow_unseen_mm = None;
     }
     for d in start..=day {
         let hours = ctx.weather.hours(d);
@@ -759,6 +761,8 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
         let mut evs = step_day(&mut ledger.state, ctx.site, ctx.tables, &hours, &month, d, day_min, ctx.settle_km, ctx.dice, ctx.params);
         if hours.is_empty() {
             ledger.state.day = Some(d);
+            // a day nobody read may have brought snow
+            ledger.state.snow_unseen_mm = None;
         }
         let temps: Vec<f64> = hours.iter().map(|h| h.temp_c).collect();
         let sun: Vec<f64> = hours.iter().map(|h| h.sun_elevation_deg).collect();

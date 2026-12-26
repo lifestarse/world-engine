@@ -466,7 +466,8 @@ mech_power_w(met, kg, eff=0.22) = max(0, met-1)*3.5*kg/1000*20.9*1000/60*eff
 wade_speed(depth, met) = (mech_power / (0.5*1000*1.0*A))^(1/3), A = 0.2*height * min(depth, height)   (Cd 1.0; width owner 0.2 H)
 SWIM_DEPTH_FRAC = 0.75 (owner): deeper than 0.75 H -> swim;  SWIM_EFF = 0.07 (Toussaint et al. 1990, Eur J Appl Physiol 60:409)
 speed_ms(view, mode, env):
-   lying -> sprint_ms (already *0.15)
+   // caps.speed here and in 3.7 is without effort_mods: the effort counts once (DECISIONS.md 59)
+   lying -> sprint_ms (already *0.15) * effort_mods.speed
    lame = min(1, sprint/healthy_sprint)
    walk: min(walk_base(age)*lame, sprint); run: 0.42*sprint; sprint: sprint
    depth >= 0.75*H -> swim_speed(view, env.swim_skill or 0) = still_speed(skill,1) * min(1, caps.speed/healthy caps.speed) * effort_mods.speed

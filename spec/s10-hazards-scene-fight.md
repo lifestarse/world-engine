@@ -122,6 +122,8 @@ struct HazardState {
     fuel: EnumMap<FuelModel, f64>,      // dead fuel moisture %, init 35.0 (M_SAT) for all four
     swe_mm: f64,                        // snow water equivalent on ground, mm
     snow_melted: bool,                  // "has the pack melted since the last snowfall" (albedo switch)
+    snow_unseen_mm: Option<f64>,        // [NEW] most snow from before the first stepped day that may still lie, mm;
+                                        // 0 = swe_mm is all; None = no bound (DECISIONS.md 56)
     hn: [f64; 3],                       // new snow depth cm, last 3 days (ring)
     in3: [f64; 3],                      // water input (rain + melt) mm, last 3 days (ring)
     rain72: VecDeque<f64>,              // hourly water input mm, last 72 hours
@@ -947,7 +949,8 @@ identical result.
 Dead, Drowned or Out → none: a corpse makes no move and has no feeling, and a current does not carry it (DECISIONS 38;
 the sheet of a drowned body may still read ok). end = time_s + step_s. vital unconscious → Lie/Unconscious; Fainted →
 Collapse/Shock; sheet.unconscious → Lie/Unconscious; in water with |flow| > 0: not able → Swept, |flow| > own swim
-speed → Swept (a current with a speed but no direction, of the water map or the body environment: the gap `fight.water.flow_to` instead
+speed → Swept [Rust, DECISIONS.md 58: the swim speed is asked only when the feet do not hold: depth ≥ 0.75 of the height, or
+depth·|flow|·70/mass > 1.2 m²/s] (a current with a speed but no direction, of the water map or the body environment: the gap `fight.water.flow_to` instead
 of Swept); condition grabbed and the first holder (by id) gripping you is able → Escape(target = holder); fear
 Panic and able → Flee/Panic until fear.until or end. Feelings (memory keys): blackout, legs_gave_way, water_took_me,
 held_fast, legs_ran, shoved_back, knocked_down.
@@ -1255,7 +1258,8 @@ Hazards (day stepper):
 13. Then 3 frosty snowy days → swe > 0 and no fires remain.
 14. Snow pack equals sequential snow_step results; in3[-1] equals the day's melt total; peak swe = 2 days × 24 mm;
     melting reaches true; ends at (0, false).
-15. A state without snow_melted reads as false (backward compatibility; Rust: serde default).
+15. A state without snow_melted reads as false (backward compatibility; Rust: serde default). A state without
+    snow_unseen_mm reads as None.
 16. Eruption rate 1e6/day: exactly one eruption; wet iff any rain in an hour ≥ eruption hour; rain earlier → dry;
     remainder-of-day minute (day_min 1465, minute 1450, 24 rows) uses the last row; empty/garbage rows → dry.
 17. Storm 60 m/s + 30 mm/h rain at a river (q 20, 50 m, slope 0.5°) over 2 days → storm and flood events.

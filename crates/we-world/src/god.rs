@@ -21,9 +21,8 @@ pub struct SkySample {
     pub view: Option<we_sky::light::SkyView>,
     /// Cloud cover 0..1 of the weather oracle; None without weather.
     pub cloud: Option<f64>,
-    /// Outdoor light the engine gives people and scenes (w1 3.27, `Engine::outdoor_lux`): sun, moons
-    /// and stars under the cloud and fog of the hour; in a bare world the constant
-    /// `EngineConfig.bare_lux`.
+    /// Outdoor light the engine gives people, in scenes and on roads (w1 3.27 `we_sim::sky::lux_under`:
+    /// sun, moons and stars under cloud and fog); in a bare world the constant `EngineConfig.bare_lux`.
     pub lux: Option<f64>,
 }
 
@@ -75,8 +74,9 @@ impl<'a, S: EventStore> GodView<'a, S> {
         let st = &self.engine.st;
         let or = &self.engine.or;
         let t_s = st.epoch.seconds(at);
-        let cloud = or.weather.as_ref().and_then(|w| w.at(lat, lon, at)).map(|w| w.cloud);
-        let lux = self.engine.outdoor_lux(lat, lon, at);
+        let w = or.weather.as_ref().and_then(|x| x.at(lat, lon, at));
+        let cloud = w.map(|w| w.cloud);
+        let lux = we_sim::sky::lux_under(st, or, lat, lon, at, w.as_ref());
         let Some(m) = or.model.as_ref() else {
             return Some(SkySample { t_s, sun: None, view: None, cloud, lux });
         };

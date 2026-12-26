@@ -380,6 +380,41 @@ fn body_care_act_runs_the_body_care_engine() {
     assert!(fam.drain_residue().is_empty());
 }
 
+/// Food dries in the sun only under a dry sky: neither rain nor snowfall counts as sunlit.
+#[test]
+fn a_place_under_falling_snow_is_not_sunlit() {
+    let sun = |air_c: f64, precip_mm_h: f64, snow_mm_h: f64| {
+        let mut cfg = EngineConfig::bare();
+        let w = cfg.bare_weather.as_mut().unwrap();
+        (w.air_c, w.precip_mm_h, w.snow_mm_h) = (air_c, precip_mm_h, snow_mm_h);
+        cfg.bare_lux = Some(super::typed::SUN_LUX);
+        let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 3;
+        let mut e = Engine::genesis(WorldSeed(78), &spec, cfg, MemStore::new()).unwrap();
+        let who = e.info().head.unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let street = e.graphs[&site].street;
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), street));
+        let acts = std::sync::Arc::clone(&e.acts);
+        let facts = e.act_facts(who, &acts.catalog);
+        let af = ActFrame {
+            cls: ClassId::new("food.eat").unwrap(),
+            lemma: None,
+            roles: Default::default(),
+            unbound: Vec::new(),
+            source: we_contracts::scales::FrameSource::Free,
+        };
+        match e.food_typed(who, "eat", &af, &facts, None).unwrap() {
+            we_acts_material::Typed::Food { facts, .. } => facts.place.sun,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(sun(10.0, 0.0, 0.0));
+    assert!(!sun(10.0, 2.0, 0.0), "rain");
+    assert!(!sun(-10.0, 2.0, 2.0), "snow");
+    assert!(!sun(-10.0, 2.0, 0.0), "snow of a sample without a split");
+}
+
 /// The body-care facts are the world's own: the body flags (alive, awake, conscious), the free
 /// hands and what the act sees. A sleeping actor is staged as not awake.
 #[test]
@@ -1009,6 +1044,8 @@ fn the_weather_reaches_the_elements_facts_out_of_doors_only() {
             let mut w = EngineConfig::bare().bare_weather.unwrap();
             (w.air_c, w.precip_mm_h, w.snow_mm_h, w.wind_m_s) = (air_c, 2.0, snow_mm_h, 7.0);
             e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(w)));
+            // The rain of three hours is more than the owner's threshold (s01 3.9).
+            e.or.cfg.mud_rain_mm = Some(5.0);
             let (_, f) = elements_facts(&mut e, who, "el.flee_fire", &[]).unwrap();
             let got = (f.env.surface.as_deref(), f.env.footing.as_deref(), f.env.rain_mm, f.env.snow_mm, f.env.wind_ms);
             let want = if indoors { (Some("dry"), Some("good"), 0.0, 0.0, 0.0) } else { (Some(surface), Some(footing), 2.0 - snow_mm_h, snow_mm_h, 7.0) };

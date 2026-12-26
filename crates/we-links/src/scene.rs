@@ -103,9 +103,10 @@ pub struct SceneActor {
     pub breath_held: bool,
     /// Hoarse breathing: gasping, choking or coughing.
     pub hoarse: bool,
-    /// Walk speed, m/s (None = unknown: no walk-based verb, gap).
+    /// Walk speed, m/s, on the ground and in the light of the scene (None = unknown: no walk-based
+    /// verb, gap). The host sets it from the body (we-body `locomotion::speed_ms`) before every moment.
     pub walk_ms: Option<f64>,
-    /// Run speed, m/s.
+    /// Run speed, m/s, set like `walk_ms`.
     pub run_ms: Option<f64>,
     /// Hands (None = empty hand); a beast has none.
     pub hands: Vec<Option<ItemId>>,
@@ -149,9 +150,15 @@ pub struct SceneActor {
     /// chase 'hears', 3.8 speech).
     #[serde(default)]
     pub hearing_loss_db: f64,
-    /// Swimming speed, m/s (None = unknown: deep water stops the actor in a chase).
+    /// Swimming speed in still water, m/s (None = unknown: deep water stops the actor in a chase). A host
+    /// that knows the body sets it from the body (we-body `locomotion::swim_speed`).
     #[serde(default)]
     pub swim_ms: Option<f64>,
+    /// The body as its locomotion sees it (we-body `Body::mover_view`: speed capacity now and healthy,
+    /// effort factor), read by the host together with `walk_ms`; the fight moves on it. None = no body behind
+    /// the sheet (a creature): the fight reads the sheet alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mover: Option<we_body::locomotion::MoverView>,
     /// Kin terms of others to this actor (what the other is to me), from the world (w2 3.9 address).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub kin: BTreeMap<ActorId, we_society::kin::KinTerm>,
@@ -167,7 +174,8 @@ pub struct SceneActor {
 }
 
 impl SceneActor {
-    /// A standing adult on the arena at 'pos' with an empty two-hand sheet.
+    /// A standing adult on the arena at 'pos' with an empty two-hand sheet. Age, mass, height and the
+    /// speeds are those of a healthy adult on level dry ground: a caller that knows the body sets its own.
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
             id,
@@ -210,6 +218,7 @@ impl SceneActor {
             shelter: None,
             hearing_loss_db: 0.0,
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
+            mover: None,
             kin: BTreeMap::new(),
             income: None,
             world_body: false,

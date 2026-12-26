@@ -6,7 +6,8 @@
 //! at a place (`LinkWorldData.features`), the weather, the light, the kind of the place and, with a planet
 //! model, the depth and flow of the water at a water place.
 //!
-//! What it does not know: whether the ground is frozen, what ice, snow, mud or puddles lie on it from before,
+//! What it does not know: whether the ground is frozen, what ice or puddles lie on it, and snow and mud
+//! beyond what the snowpack of the site and the weather of the last hours tell (`Engine::act_outside`),
 //! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
 //! place that states none and has no finished shelter, the water supply of a building, the fuel that lies at
 //! a place (branches, grass, leaves), and the fires a scene derives for a room (`NO_HEARTH`). Such a fact is
@@ -305,7 +306,6 @@ impl<S: EventStore> Engine<S> {
         };
         // Weather, light and ground.
         let indoors = facts.place.indoors;
-        let (w, _) = we_sim::sky::outside_env(&self.st, &self.or, site, self.st.now).ok_or_else(|| err("the weather is unknown"))?;
         let (air_c, _) = self.act_air(person, indoors).map_err(|why| err(&why))?;
         let lux = self.act_lux(person).ok_or_else(|| err("the light is unknown"))?;
         let in_water = self.place_is_water(person, Some(here));
@@ -316,8 +316,8 @@ impl<S: EventStore> Engine<S> {
             f.env.footing = Some("good".into());
             Some("dry")
         } else {
-            // The ground of a scene in this weather; the sun has no part in it.
-            let out = surround::outside_point(&surround::sample_hour(&w, 0.0), lux);
+            // The weather and the ground of a scene out of doors.
+            let out = self.act_outside(site, lux).map_err(|why| err(&why))?;
             f.env.wind_ms = out.wind_ms;
             f.env.rain_mm = out.rain_mm;
             f.env.snow_mm = out.snow_mm;
@@ -329,7 +329,7 @@ impl<S: EventStore> Engine<S> {
                 Surface::Snow => Some("snow"),
                 // Rain makes no mud of a pavement.
                 Surface::Mud if in_water || soil_of(pl.kind) != Some(false) => Some("mud"),
-                // Dry weather now says nothing about what lies on the ground.
+                // Nothing the acts read is known to lie there.
                 _ => None,
             }
         };
