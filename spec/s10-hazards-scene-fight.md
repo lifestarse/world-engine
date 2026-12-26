@@ -193,7 +193,7 @@ gust 1, trees 3, depth 2, rise 3, flow 2, wave 2, death 4, ash 4, loss 3, spi3 2
 struct PlaceDamage { level: u8 /*1..4*/, cause: HazardCause, day: WorldDay }   // keeps max level
 struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay,
                       until: AbsMinute /*[NEW] end of the fire; required*/ }
-struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*[NEW] (DECISIONS 29) None = a person without a home fled*/ }
+struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*the home that was lost or fled*/ }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
 enum DeathCause { CrushedInCollapse, Drowned, SweptByWave, PyroclasticFlow, Buried, Lightning }
@@ -605,6 +605,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   location factor 0.5) [unverified]. With `u = u01(eid,"place",0)`, building i (from 0) is hit when u ∈ [i·q, (i+1)·q);
   u ≥ N·q → the strike fell on a roof that is not modelled and no place is hit. In a hit building with several indoor
   places the one that burns is `floor(u01(eid,"room") * rooms)` over their sorted ids.
+- Places of the daily step (DECISIONS 63): every place of the site graph, indoor and outdoor, plus the homes the graph does
+  not have (a home is a roof). A place knows its home: the nearest of itself and its parents that is somebody's home.
+  A home left before the day is a ruin and no place.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
   [NEW] (DECISIONS 29) The share is per building class: `event.collapse` is the share of light timber (timber walls
@@ -614,9 +617,15 @@ Processed in (abs minute, id) order once the world clock passes the event start;
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
-  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor`
-  (damage 4), `ember_factor` of the building class [NEW] (DECISIONS 29): timber 1, earthen and masonry 0.5, concrete 0.2.
-- People in the settlement graph (living, at a place, not held by an active scene): `u = u01(eid, who, "harm")`
+  field, yard and forest [NEW] burn (fuel and moisture of the front, damage 2), other outdoor places do not;
+  indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor` (damage 4), `ember_factor` of the
+  building class [NEW] (DECISIONS 29): timber 1, earthen and masonry 0.5, concrete 0.2.
+- People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. On a day an
+  Active or Scene site was stepped through, and when a scene holds him, each is where the whereabouts registry has him when the
+  pass runs, at the day boundary, not at the hour of the event; on any other day (a Background site, a folded or a missed
+  day) nobody moved and each is at his home (DECISIONS 63). Who is
+  on the road or in no known place is in no place: he counts as outdoors, and only the lines below that need no hit,
+  collapsed or burning place reach him.
   - eruption with pyro → dies (pyroclastic flow), whether or not the place collapsed [NEW] (DECISIONS 29: a fallen
     roof is no shelter from the flow).
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
@@ -629,8 +638,11 @@ Processed in (abs minute, id) order once the world clock passes the event start;
     [unverified]) → buried, else crush wound.
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
     burn wound severity 2.
-  - wildfire reach and the person's place is burning → flees (record).
-- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered);
+  - wildfire reach and the person's place is burning → `Fled { displaced }`. `displaced` is Some, and the home is lost, only
+    if that place is his home or an indoor place of it (told once, kept in `ledger.fled`); from any other place, his own
+    yard included, it is None: he keeps his home (told once per event).
+- Displacement: anybody whose home, or an indoor place of it (not the yard), has damage level ≥ 3 from this event's day is
+  displaced, wherever he stands (rehoming triggered).
   [NEW] (DECISIONS 29) once per person and home, so who was rehomed can lose the next home too. The same holds for the
   record of fleeing a wildfire; without a home every fire counts.
 - Expected lethality (threat intensity for fear response in a scene): collapsed 0.1 (an eruption: max(0.1, death));
@@ -1098,14 +1110,15 @@ pub fn house_fire_p_day(tech: TechEra, temps_c: &[f64], dark_awake_h: f64, cook_
 pub fn house_fires(day, homes: &[HomeId], p_day: f64, day_min, dice) -> Vec<HazardEvent>;
 
 /// A place of the settlement graph; class and roof [NEW] (9 item 8, DECISIONS 29), both required
-pub struct PlaceInfo { id: PlaceId, indoor: bool, home: Option<PlaceId>, class: BuildingClass, roof: RoofClass }
+pub struct PlaceInfo { id: PlaceId, indoor: bool, home: Option<PlaceId>,
+    ground_burns: bool /*open ground a wildfire front burns (DECISIONS 63)*/, class: BuildingClass, roof: RoofClass }
 pub enum BuildingClass { Timber, Earthen, Masonry, Concrete }     // from the s09 3.2 wall material
 
 /// Consequence engine [NEW as a module; Python had it in world glue]
 pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day window*/, done: BTreeSet<EventId>,
     applied: BTreeMap<EventId, BTreeSet<PersonId>>, damage: BTreeMap<PlaceId, PlaceDamage>,
     burning: BTreeMap<PlaceId, BurningPlace>, prices: BTreeMap<Good, PriceShock>,
-    displaced: BTreeMap<PersonId, Displaced>, fled: BTreeMap<PersonId, Displaced>, flood_m: f64 }
+    displaced: BTreeMap<PersonId, Displaced>, fled: BTreeMap<PersonId, Displaced> /*own burning home only*/, flood_m: f64 }
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect>;
      // catch-up ≤ 366 days (older skipped with a gap record); runs step_day + house fires; prunes > 30 days;
      // applies due consequences → WorldEffect::{PlaceDamaged, PlaceBurning, Wound, Death, Displaced, Fled,

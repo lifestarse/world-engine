@@ -573,7 +573,7 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   Damage level: hit (≠lightning_fire) or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
   tsunami → 4 if `wave_m > site.elev_m` else 0; eruption → 1 if `ash ≥ 0.01 m`. Keep max level per place.
 * lightning_fire / house_fire → hit places burning with fuel timber at the day-state timber moisture.
-* wildfire_reach → outdoor field/yard places burn (fuel e.fuel or grass, moisture e.moisture) with damage 2; indoor places burn
+* wildfire_reach → outdoor field/yard/forest places burn, no other outdoor place [NEW] (DECISIONS 63) (fuel e.fuel or grass, moisture e.moisture) with damage 2; indoor places burn
   with `u01(e,p,"ember") < e.bldg_p·ember_factor` and damage 4; `ember_factor` of the building class [NEW] (DECISIONS 29): timber 1,
   earthen and masonry 0.5, concrete 0.2.
 * People (alive, in graph, not harmed in scene for this event, body exists and not `scene_held`): wildfire_reach at burning place
@@ -621,8 +621,9 @@ death share 0.0076 where the event set the scene place burning [NEW] (DECISIONS 
 → `threat_from(strike, {lethality})`, key `"fear:{actor}:hazard:{eid}:{moment}"`; harm as above (scene profile); deaths → Death
 event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECISIONS 29) Without `building` (a host that set the
 site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
-recorded in `applied[eid]`; no default class is assumed. A person a wildfire drives out (`Fled`) is not recorded in `applied[eid]`: the
-daily step settles the loss of the home.
+recorded in `applied[eid]`; no default class is assumed. [NEW] (DECISIONS 63) An outdoor scene without a place kind (a host that did
+not set `place_kind`) when a wildfire front arrives → gap `hazards.no_place_kind`: its ground is taken as not burning. A person a wildfire drives
+out (`Fled`) is not recorded in `applied[eid]`: the daily step settles the loss of the home.
 **scene_end** [NEW] (DECISIONS 29): when a person leaves (`hazards::leave`) and at the end for the rest, their
 rows of `applied` go back into the ledger (a local midnight while the scene is still open must not settle the event again for who
 left), and the stored fear (`mind.fear`, s07 8.5) of the living the scene's hazards threatened, hurt or burnt is raised to 100 × expected

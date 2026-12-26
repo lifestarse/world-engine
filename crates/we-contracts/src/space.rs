@@ -12,13 +12,67 @@ use we_core::error::InvalidReason;
 use we_core::geo::Xy;
 use we_core::time::Instant;
 
-/// A node of a settlement place graph.
+/// Address of a dwelling or a building: typed data, rendered by clients. The only address type of the
+/// engine (DECISIONS 61).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Address {
+    pub street: u32,
+    pub house: u32,
+    /// None = the whole house or building. Always written (null when None): the world state stores it so.
+    pub flat: Option<u32>,
+}
+
+impl core::fmt::Display for Address {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.flat {
+            Some(fl) => write!(f, "s{}.h{}.f{}", self.street, self.house, fl),
+            None => write!(f, "s{}.h{}", self.street, self.house),
+        }
+    }
+}
+
+impl Address {
+    /// Parses the 'Display' form back; any other text (signs and leading zeros too) is None.
+    pub fn parse(s: &str) -> Option<Address> {
+        let mut it = s.split('.');
+        let street = it.next()?.strip_prefix('s')?.parse().ok()?;
+        let house = it.next()?.strip_prefix('h')?.parse().ok()?;
+        let flat = match it.next() {
+            Some(f) => Some(f.strip_prefix('f')?.parse().ok()?),
+            None => None,
+        };
+        let a = Address { street, house, flat };
+        (a.to_string() == s).then_some(a)
+    }
+    /// The building the dwelling is in (no flat).
+    pub fn building(&self) -> Address {
+        Address { flat: None, ..*self }
+    }
+    /// Place key prefix of the building: "bld.s{street % 100000}.h{house}".
+    pub fn building_key(&self) -> String {
+        format!("bld.s{}.h{}", self.street % 100_000, self.house)
+    }
+    /// Place key prefix of the dwelling: the building key plus ".f{flat}".
+    pub fn base_key(&self) -> String {
+        match self.flat {
+            Some(f) => format!("{}.f{}", self.building_key(), f),
+            None => self.building_key(),
+        }
+    }
+}
+
+/// A node of a settlement place graph (DECISIONS 61).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
     pub id: PlaceId,
+    /// Natural dotted key ("bld.s3.h7.f1.hall", "pub.shop"), unique in the graph; never display text.
+    pub key: String,
     pub kind: PlaceKind,
-    pub name: String,
+    /// Display name only; None = the place has no name of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// area / standing area per person (Fruin); None if no area.
     pub capacity: Option<u32>,
     pub light: Light,
@@ -30,10 +84,15 @@ pub struct Place {
     pub cover: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area_m2: Option<f64>,
+    /// The place this one belongs to (DECISIONS 61). A room's parent is the entry place of its dwelling;
+    /// the entry of a flat has the stairs place of its building as parent. 'PlaceGraph' checks that the
+    /// parent is in the graph, that the chain of parents ends, and that a place and its parent, when both
+    /// have an address, are in the same building.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<PlaceId>,
+    /// Dwelling of a room, or building (no flat) of its shared places; None = not in a dwelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
+    pub address: Option<Address>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<PropKey>,
     /// Share of outdoor light under canopy 0..1; None = open.
@@ -57,6 +116,7 @@ impl Place {
 impl Record for Place {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
+        e.non_empty("place.key", &self.key);
         e.opt_share("place.cover", self.cover);
         e.opt_positive("place.area_m2", self.area_m2);
         e.opt_share("place.sky_light", self.sky_light);
@@ -289,6 +349,25 @@ impl PlaceGraph {
             Some(p) => self.reachable(p.id).len() == self.places.len(),
         }
     }
+    /// Does a chain of parents come back to a place it has passed? A place that is its own parent is
+    /// left out: 'Place::errors' reports it.
+    fn has_parent_cycle(&self) -> bool {
+        let parents: BTreeMap<PlaceId, PlaceId> = self.places.iter().filter_map(|p| p.parent.filter(|x| *x != p.id).map(|x| (p.id, x))).collect();
+        // Places whose chain is known to end: each place is walked once.
+        let mut ends: BTreeSet<PlaceId> = BTreeSet::new();
+        for start in parents.keys() {
+            let mut path = BTreeSet::new();
+            let mut cur = Some(*start);
+            while let Some(id) = cur.filter(|x| !ends.contains(x)) {
+                if !path.insert(id) {
+                    return true;
+                }
+                cur = parents.get(&id).copied();
+            }
+            ends.append(&mut path);
+        }
+        false
+    }
 }
 
 impl Record for PlaceGraph {
@@ -296,22 +375,34 @@ impl Record for PlaceGraph {
         let mut e = Errs::new();
         e.unique("graph.places", &self.places, |p| p.id);
         e.unique("graph.doors", &self.doors, |d| d.id);
-        let ids: BTreeSet<PlaceId> = self.places.iter().map(|p| p.id).collect();
+        let mut keys: BTreeSet<&str> = BTreeSet::new();
+        if !self.places.iter().all(|p| keys.insert(p.key.as_str())) {
+            e.bad("place.key", InvalidReason::Duplicate);
+        }
+        let by_id: BTreeMap<PlaceId, &Place> = self.places.iter().map(|p| (p.id, p)).collect();
         let doors: BTreeSet<DoorId> = self.doors.iter().map(|d| d.id).collect();
         for p in &self.places {
             e.nested(p);
-            e.rule(p.parent.is_some_and(|x| !ids.contains(&x)), "place.parent", "parent not in graph");
+            let Some(parent) = p.parent else { continue };
+            match by_id.get(&parent) {
+                None => e.rule(true, "place.parent", "parent not in graph"),
+                Some(q) => {
+                    let elsewhere = matches!((p.address, q.address), (Some(a), Some(b)) if a.building() != b.building());
+                    e.rule(elsewhere, "place.parent", "parent in another building");
+                }
+            }
         }
+        e.rule(self.has_parent_cycle(), "place.parent", "a cycle of parents");
         for l in &self.links {
             e.nested(l);
-            e.rule(!ids.contains(&l.a) || !ids.contains(&l.b), "link", "end not in graph");
+            e.rule(!by_id.contains_key(&l.a) || !by_id.contains_key(&l.b), "link", "end not in graph");
             e.rule(l.door_id.is_some_and(|d| !doors.contains(&d)), "link.door_id", "door not in graph");
         }
         for d in &self.doors {
             e.nested(d);
         }
-        e.rule(self.home.is_some_and(|h| !ids.contains(&h)), "graph.home", "not in graph");
-        e.rule(self.work.is_some_and(|h| !ids.contains(&h)), "graph.work", "not in graph");
+        e.rule(self.home.is_some_and(|h| !by_id.contains_key(&h)), "graph.home", "not in graph");
+        e.rule(self.work.is_some_and(|h| !by_id.contains_key(&h)), "graph.work", "not in graph");
         e.finish()
     }
 }
@@ -822,8 +913,9 @@ mod tests {
     fn forest() -> Place {
         Place {
             id: PlaceId(1),
+            key: "wild.forest".into(),
             kind: PlaceKind::Forest,
-            name: "forest".into(),
+            name: None,
             capacity: None,
             light: Light::Outdoor,
             medium: PlaceMedium::Land,
@@ -846,6 +938,114 @@ mod tests {
         assert_eq!(parse::<Place>(&to_json(&p).unwrap()).unwrap(), p);
         let j = to_json(&p).unwrap().replace("\"forest\",\"light\"", "\"woods\",\"light\"");
         assert!(parse::<Place>(&j).is_err());
+    }
+
+    #[test]
+    fn place_key_is_required_and_name_and_address_are_sparse() {
+        let plain = to_json(&forest()).unwrap();
+        assert!(plain.contains(r#""key":"wild.forest""#));
+        assert!(!plain.contains(r#""name""#) && !plain.contains(r#""address""#), "{plain}");
+        assert!(parse::<Place>(&plain.replace(r#""key":"wild.forest","#, "")).is_err());
+        assert_eq!(Place { key: String::new(), ..forest() }.errors(), vec![ContractError::invalid("place.key", InvalidReason::Empty)]);
+        let full = Place { name: Some("Old Wood".into()), address: Some(FLAT_80), ..forest() };
+        let j = to_json(&full).unwrap();
+        assert!(j.contains(r#""address":{"flat":80,"house":17,"street":3}"#) && j.contains(r#""name":"Old Wood""#), "{j}");
+        assert_eq!(parse::<Place>(&j).unwrap(), full);
+    }
+
+    const FLAT_80: Address = Address { street: 3, house: 17, flat: Some(80) };
+
+    #[test]
+    fn address_text_round_trip() {
+        assert_eq!(FLAT_80.to_string(), "s3.h17.f80");
+        assert_eq!(FLAT_80.building().to_string(), "s3.h17");
+        for a in [FLAT_80, FLAT_80.building(), Address { street: u32::MAX, house: 0, flat: Some(u32::MAX) }] {
+            assert_eq!(Address::parse(&a.to_string()), Some(a));
+        }
+        for bad in ["", "s3", "s3.", "s3.h", "s3.h17.", "s3.h17.f", "s3.h17.80", "h17.s3", "s3.h17.f80.r1", "bld.s3.h17", "s-3.h17", "s+3.h17", "s03.h17", "s3.h17.f080", " s3.h17", "s4294967296.h1"] {
+            assert_eq!(Address::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn address_json_is_the_saved_form() {
+        let house = FLAT_80.building();
+        assert_eq!(serde_json::to_string(&FLAT_80).unwrap(), r#"{"street":3,"house":17,"flat":80}"#);
+        assert_eq!(serde_json::to_string(&house).unwrap(), r#"{"street":3,"house":17,"flat":null}"#);
+        assert_eq!(we_core::canon::to_canon_string(&house).unwrap(), r#"{"flat":null,"house":17,"street":3}"#);
+        for a in [FLAT_80, house] {
+            assert_eq!(serde_json::from_str::<Address>(&serde_json::to_string(&a).unwrap()).unwrap(), a);
+        }
+    }
+
+    #[test]
+    fn address_place_keys() {
+        assert_eq!(FLAT_80.base_key(), "bld.s3.h17.f80");
+        assert_eq!(FLAT_80.building_key(), "bld.s3.h17");
+        assert_eq!(FLAT_80.building().base_key(), "bld.s3.h17");
+        assert_eq!(Address { street: 100_003, ..FLAT_80 }.building_key(), "bld.s3.h17");
+    }
+
+    /// room -> hall -> stairs of flat 80.
+    fn flat_graph() -> PlaceGraph {
+        let place = |id: u64, key: String, kind: PlaceKind, address: Address, parent: Option<u64>| Place {
+            id: PlaceId(id),
+            key,
+            kind,
+            light: Light::Indoor,
+            address: Some(address),
+            parent: parent.map(PlaceId),
+            ..forest()
+        };
+        PlaceGraph {
+            seed: we_core::id::WorldSeed(1),
+            settlement: SiteId { cell: CellId(0), nth: 0 },
+            places: vec![
+                place(1, format!("{}.room0", FLAT_80.base_key()), PlaceKind::Room, FLAT_80, Some(2)),
+                place(2, format!("{}.hall", FLAT_80.base_key()), PlaceKind::Hall, FLAT_80, Some(3)),
+                place(3, format!("{}.stairs", FLAT_80.building_key()), PlaceKind::Stairs, FLAT_80.building(), None),
+            ],
+            links: vec![],
+            doors: vec![],
+            home: None,
+            work: None,
+        }
+    }
+
+    #[test]
+    fn a_room_belongs_to_its_hall_and_the_hall_to_the_stairs() {
+        assert_eq!(flat_graph().errors(), vec![]);
+    }
+
+    #[test]
+    fn place_keys_are_unique_in_a_graph() {
+        let mut g = flat_graph();
+        g.places[1].key = g.places[0].key.clone();
+        assert_eq!(g.errors(), vec![ContractError::invalid("place.key", InvalidReason::Duplicate)]);
+    }
+
+    #[test]
+    fn parents_never_form_a_cycle() {
+        let cycle = ContractError::rule("place.parent", "a cycle of parents");
+        let mut g = flat_graph();
+        g.places[2].parent = Some(PlaceId(1));
+        assert_eq!(g.errors(), vec![cycle.clone()]);
+        // A place that only leads into a cycle: hall <-> stairs, room outside it.
+        g.places[2].parent = Some(PlaceId(2));
+        assert_eq!(g.errors(), vec![cycle]);
+        g.places[2].parent = Some(PlaceId(3));
+        assert_eq!(g.errors(), vec![ContractError::rule("place.parent", "a place inside itself")]);
+        g.places[2].parent = Some(PlaceId(9));
+        assert_eq!(g.errors(), vec![ContractError::rule("place.parent", "parent not in graph")]);
+    }
+
+    #[test]
+    fn a_parent_is_in_the_same_building() {
+        let mut g = flat_graph();
+        g.places[2].address = Some(Address { house: 18, ..FLAT_80.building() });
+        assert_eq!(g.errors(), vec![ContractError::rule("place.parent", "parent in another building")]);
+        g.places[2].address = None;
+        assert_eq!(g.errors(), vec![], "a parent without an address says nothing of the building");
     }
 
     #[test]
@@ -895,6 +1095,7 @@ mod tests {
     fn graph_lookups() {
         let mut room = forest();
         room.id = PlaceId(2);
+        room.key = "home.room0".into();
         room.kind = PlaceKind::Room;
         let d = Door::new(DoorId(7), DoorKind::Door, DoorState::Closed);
         let g = PlaceGraph {

@@ -778,12 +778,12 @@ fn shelter_in_anothers_home_is_a_trespass() {
     assert_eq!(shelter(&mut e), vec![]);
     // The house changes hands.
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let house = e.st.people.get(who).unwrap().ext.address.clone();
+    let house = e.st.people.get(who).unwrap().ext.address;
     assert!(house.is_some());
-    let elsewhere = Some(we_sim::homes::Address { street: 900, house: 1, flat: None });
+    let elsewhere = Some(we_contracts::space::Address { street: 900, house: 1, flat: None });
     let all: Vec<PersonId> = e.st.people.keys().collect();
     for p in all {
-        e.st.people.get_mut(p).unwrap().ext.address = if p == other { house.clone() } else { elsewhere.clone() };
+        e.st.people.get_mut(p).unwrap().ext.address = if p == other { house } else { elsewhere };
     }
     assert_eq!(shelter(&mut e), [(OffenceKind::Trespassed, Some(other))]);
 }

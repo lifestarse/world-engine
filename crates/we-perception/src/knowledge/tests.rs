@@ -662,7 +662,7 @@ mod bridge {
     fn noticed_percepts_become_seen_facts() {
         let mut l = led();
         let src = PerceptSource::Actor(a(5));
-        let p = Percept { src, level: PerceptLevel::Sight(SightLevel::Face), bearing: BearingKey::AheadLeft, what: vec![WhatKey::new("posture.sit").unwrap()], traits: vec![], flags: vec![PerceptFlag::Threat], strength: 10.0 };
+        let p = Percept { src, level: PerceptLevel::Sight(SightLevel::Face), bearing: BearingKey::AheadLeft, what: vec![WhatKey::new("posture.sit").unwrap()], traits: vec![], flags: vec![PerceptFlag::Threat], strength: 10.0, dist_m: None, place: None };
         let stale = Noticed { percept: Percept { src: PerceptSource::Actor(a(6)), ..p.clone() }, stale: true };
         let keys = learn_percepts(&mut l, a(1), &[Noticed { percept: p, stale: false }, stale], &mut |s| (*s == src).then(|| "n1".to_string()), y(0.0)).unwrap();
         assert!(keys.contains(&f("about.n1.seen")) && keys.contains(&f("about.n1.where")) && keys.contains(&f("about.n1.what.posture.sit")));
@@ -672,7 +672,20 @@ mod bridge {
     }
 
     fn figure(n: u64, lvl: SightLevel, b: BearingKey) -> Percept {
-        Percept { src: PerceptSource::Actor(a(n)), level: PerceptLevel::Sight(lvl), bearing: b, what: vec![], traits: vec![], flags: vec![], strength: 1.0 }
+        Percept { src: PerceptSource::Actor(a(n)), level: PerceptLevel::Sight(lvl), bearing: b, what: vec![], traits: vec![], flags: vec![], strength: 1.0, dist_m: None, place: None }
+    }
+
+    /// REQ-SPACE-4: the metres and the place id of a percept are internal; no memory holds them.
+    #[test]
+    fn the_distance_of_a_percept_never_reaches_the_memory() {
+        let learned = |dist_m: Option<f64>, place: Option<PlaceId>| {
+            let mut l = led();
+            let p = Percept { dist_m, place, ..figure(5, SightLevel::Figure, BearingKey::Ahead) };
+            let keys = learn_noticed(&mut l, a(1), &[p], &mut |_| Some("n1".to_string()), y(0.0)).unwrap();
+            assert!(keys.contains(&f("about.n1.seen")), "{keys:?}");
+            l
+        };
+        assert_eq!(learned(Some(3.217), Some(PlaceId(7))), learned(None, None));
     }
 
     #[test]

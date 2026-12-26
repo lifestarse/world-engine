@@ -271,7 +271,7 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
             (Some(r), Some(h)) if r.is_partner() => h,
             _ => mother,
         };
-        let (address, home, species) = (m.ext.address.clone(), m.ext.home, m.core.species);
+        let (address, home, species) = (m.ext.address, m.ext.home, m.core.species);
         // The home the child inherits can be the one the mother has just lost: `ext.home` names the lost
         // place until the place graph is rebuilt. The record of the loss goes with it (`action::shelter_of`).
         // `homes::plan` rehouses it after its head, so the child never decides where the family lives.
@@ -1039,7 +1039,7 @@ mod tests {
             let first = |d: i64| crate::det::person_id(st.seed, &format!("born.{}.{d}", mother.0)) < father.min(mother);
             let Some(day) = (0..200_000i64).find(|d| dice.sub(*d).unit("birth") < p_day && first(*d)).map(LocalDay) else { continue };
             tried += 1;
-            let address = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address");
+            let address = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address).expect("address");
             for pid in [father, mother] {
                 let from = address(&st, pid);
                 let ext = &mut st.people.get_mut(pid).expect("parent").ext;

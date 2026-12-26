@@ -169,6 +169,10 @@ fn bearing(me: &crate::scene::SceneActor, other: we_core::geo::Xy) -> BearingKey
 }
 
 /// The base pass: sight and speech of every other actor on the arena, for every awake observer.
+///
+/// A seen actor is at his true distance (the 0.1 m floor of the optics is not a distance) and in the
+/// scene place. A voice alone gives neither: an ear does not measure metres, and a speaker behind the
+/// wall of the room (see [`barrier`]) is heard like one inside it, so 'place' would be a guess.
 pub fn pass(s: &mut Scene) -> Percepts {
     let lux = s.lux().unwrap_or(0.0);
     let mut out: Percepts = BTreeMap::new();
@@ -203,7 +207,7 @@ pub fn pass(s: &mut Scene) -> Percepts {
                     if !matches!(sight, SightLevel::Face | SightLevel::Detail) {
                         fl.retain(|f| *f != PerceptFlag::Familiar);
                     }
-                    list.push(Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Sight(sight), bearing: b, what: vec![], traits: vec![], flags: fl, strength });
+                    list.push(Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Sight(sight), bearing: b, what: vec![], traits: vec![], flags: fl, strength, dist_m: Some(p.dist(q)), place: Some(s.place) });
                 }
             }
             if let Some(v) = s.perception.spoke.get(&o.id) {
@@ -217,7 +221,7 @@ pub fn pass(s: &mut Scene) -> Percepts {
                 if lvl == HearLevel::None {
                     continue;
                 }
-                let pc = Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Hearing(lvl), bearing: b, what: vec![], traits: vec![], flags: flags.clone(), strength: sound::snr(sig, bg, me.hearing_loss_db) };
+                let pc = Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Hearing(lvl), bearing: b, what: vec![], traits: vec![], flags: flags.clone(), strength: sound::snr(sig, bg, me.hearing_loss_db), dist_m: None, place: None };
                 if me.asleep {
                     // a sleeper hears only what wakes him (the wake roll of the body, w2 3.10)
                     at_sleepers.push((me.id, pc, sig - me.hearing_loss_db.max(0.0), bg, lvl == HearLevel::Words));
@@ -285,7 +289,7 @@ fn gestures(s: &mut Scene, out: &mut Percepts) {
             let blocked = barrier(s, p, q).is_some_and(|b| b.sight_blocked);
             let contrast = smoke_contrast(s, d);
             if contrast.is_some_and(|c| light::gesture_seen_in(d, gesture_size(size), lux, c, SIGHT, blocked, cone)) {
-                out.entry(me.id).or_default().push(Percept { src: PerceptSource::Actor(by), level: PerceptLevel::Sight(SightLevel::Figure), bearing: bearing(me, q), what: vec![w.clone()], traits: vec![], flags: vec![], strength: 1.0 });
+                out.entry(me.id).or_default().push(Percept { src: PerceptSource::Actor(by), level: PerceptLevel::Sight(SightLevel::Figure), bearing: bearing(me, q), what: vec![w.clone()], traits: vec![], flags: vec![], strength: 1.0, dist_m: Some(d), place: Some(s.place) });
             }
         }
     }

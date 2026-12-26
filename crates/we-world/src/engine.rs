@@ -85,6 +85,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// older stored percent, and the scene would read 60 % as the share 60.0 until the next world minute.
 /// 15 (DECISIONS.md 60): `Snapshot.roster`, the generation of residents that fills the home settlement
 /// (`genesis::RosterEpoch`): after a far skip it cannot be derived from the seed.
+/// 16 (DECISIONS.md 61, 63): a place of a saved graph has a stable `key`, an optional `name` and a typed
+/// `address`, and the percepts of an open scene carry `dist_m` and `place`. The hazard step reads all
+/// places of the graph in use and meets people where they stand, so the log after an older snapshot would
+/// also be replayed under other rules.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -94,7 +98,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 15;
+pub const SNAPSHOT_FORMAT: u32 = 16;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -696,7 +700,7 @@ impl<S: EventStore> Engine<S> {
         self.degraded.as_deref()
     }
 
-    // ---- derived place graphs -----------------------------------------------------------------
+    // ---- place graphs -------------------------------------------------------------------------
 
     /// The place graphs of the sites with materialised people, as the state has them now.
     fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
@@ -1413,6 +1417,128 @@ mod tests {
     use we_contracts::scales::{CastTier, SceneKind};
     use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::record::MemStore;
+    use we_hazards::local as hz;
+
+    /// The id of the one event of `with_hazard`.
+    const EVENT: &str = "only.x";
+
+    /// A bare world at a standard midnight on calm flat ground, where `data` strikes at 10:00 of the
+    /// home site's local day `after` days from today.
+    fn with_hazard(seed: u64, after: i64, data: hz::HazardKind) -> Engine<MemStore> {
+        let mut e = bare(seed, 4);
+        let into_day = e.st.now.minute().0.rem_euclid(STD_DAY_MINUTES);
+        e.advance(Span::minutes(STD_DAY_MINUTES - into_day)).expect("advance");
+        e.or.weather = Some(Arc::new(CalmDays));
+        let (now, epoch) = (e.st.now, e.st.epoch);
+        let s = e.st.sites.get_mut(e.info.home_site).expect("home site");
+        let today = s.clock(epoch).local(now).day.0;
+        let day = today + after;
+        s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
+        s.hazards.state.day = Some(today - 1);
+        s.hazards.events.push(hz::HazardEvent {
+            id: EVENT.into(),
+            day,
+            minute: 600,
+            dur_min: 60,
+            near: true,
+            start: day * i64::from(s.day_min) + 600,
+            data,
+        });
+        e
+    }
+
+    /// DECISIONS 63: the hazard day reads the place graph of the last hand-over, so the graph is part
+    /// of a save. Somebody who lives alone dies before a save point: the world that runs on and the one
+    /// that returns to the save point must flood the same places. So for the next day, when his house still
+    /// stands in the graph and is flooded too, and for the last day of a long skip, which starts with new
+    /// graphs without it.
+    #[test]
+    fn a_restored_world_meets_a_hazard_in_the_same_places() {
+        same_places_after_a_rollback(1);
+        same_places_after_a_rollback(EngineConfig::bare().skip_threshold_days + 1);
+    }
+
+    /// The flood comes on the last of `days` days after the save point.
+    fn same_places_after_a_rollback(days: i64) {
+        let flood = hz::HazardKind::Flood { depth_m: 0.3, rise_m_h: 0.1, fast: false, onset: true, flow_ms: 0.0 };
+        let mut e = with_hazard(52, days - 1, flood);
+        let (home_site, head) = (e.info.home_site, e.info.head.expect("head"));
+        let loner = e.st.people.iter().map(|(id, _)| id).find(|p| *p != head).expect("somebody else");
+        // Without an address he has a dwelling of his own.
+        e.st.people.get_mut(loner).expect("loner").ext.address = None;
+        e.refresh_places();
+        let house = e.graphs[&home_site].home_of[&loner];
+        assert_eq!(e.graphs[&home_site].home_of.values().filter(|h| **h == house).count(), 1);
+        let now = e.st.now;
+        we_sim::life::apply_deaths(&mut e.st, &[(loner, "fall".into())], now);
+        let sp = e.save_point().expect("save point");
+        let graphs = e.graphs.clone();
+        // The days after the save point: the damaged places and the fingerprint at their end.
+        let run = |e: &mut Engine<MemStore>| {
+            e.advance(Span::minutes(days * STD_DAY_MINUTES)).expect("advance");
+            let hit: Vec<PlaceId> = e.st.sites.get(home_site).expect("home site").hazards.damage.keys().copied().collect();
+            (hit, e.fingerprint().expect("fingerprint"))
+        };
+        let ran_on = run(&mut e);
+        assert!(!ran_on.0.is_empty(), "{days} days: the flood came");
+        assert_eq!(ran_on.0.contains(&house), days == 1, "{days} days: the empty house is flooded: {:?}", ran_on.0);
+        e.rollback(sp).expect("rollback");
+        assert_eq!(e.graphs, graphs, "the graphs of the save point are back");
+        assert_eq!(e.or.place_graph(home_site), Some(&graphs[&home_site].graph));
+        assert_eq!(run(&mut e), ran_on, "{days} days");
+    }
+
+    /// DECISIONS 63: nobody is stepped during a long skip, so who was on the street when it began meets
+    /// the hazards of its days at home: a storm that fells a tree on everybody outdoors spares him.
+    #[test]
+    fn a_storm_of_a_long_skip_spares_who_was_on_the_street_when_it_began() {
+        let skip = EngineConfig::bare().skip_threshold_days + 1;
+        let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        let mut e = with_hazard(53, skip - 1, trees);
+        let (site, who) = (e.info.home_site, e.info.head.expect("head"));
+        let street = e.graphs[&site].street;
+        assert!(put(&mut e.st, ActorId::Person(who), street));
+        e.advance(Span::minutes(skip * STD_DAY_MINUTES)).expect("advance");
+        let skipped = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { .. })));
+        let met = &e.st.sites.get(site).expect("home site").hazards.applied;
+        assert!(met.get(EVENT).is_some_and(|p| p.contains(&who)), "the storm came: {met:?}");
+        let p = e.st.people.get(who).expect("head");
+        assert!(p.core.alive);
+        assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
+    }
+
+    /// DECISIONS 63: a far skip makes the home site Statistical, and its last days are settled only when it is
+    /// Active again. Nobody lived them, so a storm of those days spares who was on the street when the skip
+    /// began, though the whereabouts registry still has him there.
+    #[test]
+    fn a_storm_of_a_far_skip_spares_who_is_on_the_street_when_it_is_caught_up() {
+        let days = EngineConfig::bare().far_threshold_years * MINUTES_PER_YEAR / STD_DAY_MINUTES + 2;
+        let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        let mut e = with_hazard(54, days - 3, trees);
+        // The storm is inside the days that are run one by one.
+        e.or.cfg.max_catchup_days = 5;
+        let site = e.info.home_site;
+        let street = e.graphs[&site].street;
+        for pid in e.st.residents(site) {
+            put(&mut e.st, ActorId::Person(pid), street);
+        }
+        let target = e.st.now.saturating_add(Span::minutes(days * STD_DAY_MINUTES));
+        e.long_skip(target).expect("skip");
+        // `events_of` reads committed rows only.
+        e.commit(false, false).expect("commit");
+        let skipped = e.god().events_of::<WorldEvent>().expect("events");
+        assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
+        assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active);
+        let met = e.st.sites.get(site).expect("home site").hazards.applied.get(EVENT).cloned().unwrap_or_default();
+        assert!(!met.is_empty(), "the storm came");
+        for who in met {
+            assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(street));
+            let p = e.st.people.get(who).expect("met the storm");
+            assert!(p.core.alive);
+            assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
+        }
+    }
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
         let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
@@ -1756,10 +1882,10 @@ mod tests {
             let (mut e, people) = penniless_brothers(74);
             e.or.cfg.max_catchup_days = 40;
             let (head, kin) = people.split_first().expect("residents");
-            let address = e.st.people.get(*head).expect("head").ext.address.clone();
+            let address = e.st.people.get(*head).expect("head").ext.address;
             assert!(address.is_some(), "the head has an address");
             for pid in kin {
-                e.st.people.get_mut(*pid).expect("brother").ext.address = address.clone();
+                e.st.people.get_mut(*pid).expect("brother").ext.address = address;
             }
             assert!(e.graphs != e.graphs_of_state(), "the graphs still have the old homes");
             if refreshed {
@@ -2194,6 +2320,22 @@ mod tests {
         let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
         assert!(Engine::open(store, None).is_ok());
         assert_eq!(Snapshot::decode(&bytes).err(), None);
+    }
+
+    /// The places of a format-15 graph have no key and a text for an address, and its open scenes know
+    /// percepts without a distance and a place (DECISIONS.md 61). A save without graphs of its own and without
+    /// scenes can parse, but its log ran under the old hazard rules (DECISIONS.md 63): the number refuses it.
+    #[test]
+    fn a_snapshot_from_before_the_place_keys_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(15);
+        match Engine::open(store, None) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 15");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(15)));
     }
 
     /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).

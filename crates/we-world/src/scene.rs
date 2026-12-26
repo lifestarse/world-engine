@@ -2258,19 +2258,23 @@ impl<S: EventStore> Engine<S> {
         let Some(b) = self.st.people.get(pid).and_then(|x| x.body.as_ref()) else {
             return 0.0;
         };
-        let pb = &self.or.body;
-        let ctx = self.st.step_ctx(pid, at);
         let ground = ground_in(&run.scene, b, outside);
-        let load_kg = we_sim::gear::gear_kg(&self.st, pid);
-        let view = b.timing_view(load_kg, &ground, self.reaction_of(a, at), &ctx, pb);
-        let mut s = timed.map_or(0.0, |k| we_body::timing::action_seconds(&k, &view, pb));
+        let reaction_ms = self.reaction_of(a, at);
+        let Some(t) = we_links::timing::PersonTiming::new(
+            &self.st,
+            &self.or,
+            a,
+            at,
+            &ground,
+            reaction_ms,
+        ) else {
+            return 0.0;
+        };
+        // Not the port method: an act he cannot do is resolved last, not first.
+        let mut s = timed.map_or(0.0, |k| t.kind_seconds(&k));
         if let Some((text, _, _)) = &p.say {
             let n = stage::syllables(&text.0);
-            s += we_body::timing::action_seconds(
-                &we_body::timing::ActionKind::Syllables { n },
-                &view,
-                pb,
-            );
+            s += t.kind_seconds(&we_body::timing::ActionKind::Syllables { n });
         }
         if s.is_finite() {
             s.max(0.0)
@@ -3034,8 +3038,8 @@ impl<S: EventStore> Engine<S> {
     /// breaks off the action the `released` had before the scene if their fear calls for flight, as
     /// the daily pass does: a panic calms below the flee threshold within minutes, so a plan that
     /// ran on until the evening would hide it from every decision. The fear need not come from the
-    /// scene: a household fire of the daily pass frightens a held person too, but cannot interrupt
-    /// them while the scene holds them. So call it after `release`, with everybody released.
+    /// scene: a person can bring it into the scene, and nothing interrupts them while the scene
+    /// holds them. So call it after `release`, with everybody released.
     fn act_on_fear(
         &mut self,
         s: &mut Scene,
@@ -4494,6 +4498,49 @@ mod body_wiring_tests {
         assert_eq!(secs(&e, "open_door"), door);
     }
 
+    /// REQ-SOC-6: a pending door act lasts what the timing port says of this body, and the words
+    /// said with it add their syllables.
+    #[test]
+    fn a_pending_door_act_takes_the_seconds_of_the_timing_port() {
+        use we_contracts::ports::{BodyTiming, TimedAct};
+        let (mut e, mut run, me) = rainy_scene(true);
+        let (pid, at) = (me.person().unwrap(), run.next_time());
+        dry_day(&mut run);
+        let mut said = act("open_door");
+        said.say = Some((SpeechText("Come in".into()), Volume::Normal, SpeechAct::Statement));
+        let words = f64::from(stage::syllables("Come in")) / e.or.body.cfg.syl_per_s;
+        assert!(words > 0.0);
+        let mut last = 0.0;
+        for hand_exposure in [0.0, 1.0] {
+            let body = e.st.people.get_mut(pid).unwrap().body.as_mut().unwrap();
+            body.thermal.hand_exposure = hand_exposure;
+            let port = we_links::timing::WorldTiming {
+                st: &e.st,
+                or: &e.or,
+                at,
+            };
+            let door = port.action_seconds(me, TimedAct::DoorOpen).expect("sound hands");
+            assert!(door > last, "cold hands are slower: {door} vs {last}");
+            assert_eq!(act_seconds(&e, &run, me, &act("open_door"), at), door);
+            assert_eq!(act_seconds(&e, &run, me, &said, at), door + words);
+            last = door;
+        }
+    }
+
+    /// An act the body has no speed for is resolved last; an actor without a known body takes no time.
+    #[test]
+    fn an_act_without_an_end_comes_last_and_an_unknown_body_takes_no_time() {
+        let (mut e, mut run, me) = rainy_scene(true);
+        let (pid, at) = (me.person().unwrap(), run.next_time());
+        dry_day(&mut run);
+        lame_leg(&mut e, pid);
+        assert_eq!(act_seconds(&e, &run, me, &act("step"), at), f64::MAX);
+        let creature = ActorId::Creature(we_core::id::CreatureId(pid.0));
+        assert_eq!(act_seconds(&e, &run, creature, &act("open_door"), at), 0.0);
+        e.st.people.get_mut(pid).unwrap().body = None;
+        assert_eq!(act_seconds(&e, &run, me, &act("open_door"), at), 0.0);
+    }
+
     #[test]
     fn an_approach_covers_the_metres_of_this_body_on_this_ground() {
         let (mut e, mut run, me) = rainy_scene(true);
@@ -5465,16 +5512,16 @@ mod outcome_tests {
         e.st.people.get_mut(who).unwrap().econ.job = Some(job);
     }
 
-    /// Stores a fear of 90 that no hazard of a scene raised, as the daily pass does.
+    /// Stores a fear of 90 that no hazard of a scene raised.
     fn panic_outside_the_scene(e: &mut Engine<MemStore>, who: PersonId) {
         let now = e.st.now.minute().0;
         let mind = &mut e.st.people.get_mut(who).unwrap().mind;
         we_mind::effects::raise_fear(mind, who, now, 90.0, &e.or.mind);
     }
 
-    /// spec-mind-perc:F4: the household fires of the daily pass frighten a person a scene holds, but
-    /// cannot interrupt them. The scene's own hazards raised nothing, and still the old action is
-    /// broken off when the scene ends: the person gets out of the burnt house at that minute.
+    /// spec-mind-perc:F4: a fear the scene did not raise cannot interrupt a person it holds. The old
+    /// action is broken off when the scene ends: the person gets out of the house that burnt
+    /// meanwhile at that minute. (The fire itself frightens nobody a scene holds, DECISIONS 63.)
     #[test]
     fn a_household_fire_breaks_off_the_plan_when_the_scene_ends() {
         let mut e = bare(62, 5);

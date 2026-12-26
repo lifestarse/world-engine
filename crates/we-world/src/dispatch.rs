@@ -1323,15 +1323,12 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// The keys of the open-air places `places::site_graph` gives a site; its other places (dwellings
-/// and workplaces) are under a roof.
-const OPEN_PLACES: [&str; 4] = ["street", "market", "water", "field"];
-
 /// The site an open-air place belongs to; None for a place under a roof or of no site. The answer
 /// comes from the saved state alone: `Engine.graphs` has only the sites somebody lives at, so what is
 /// stored by place must not be looked up there.
 fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
-    st.sites.keys().find(|s| OPEN_PLACES.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
+    let keys: Vec<String> = crate::places::open_keys().collect();
+    st.sites.keys().find(|s| keys.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
 }
 
 /// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
@@ -2943,18 +2940,27 @@ pub(crate) mod tests {
     }
 
     /// Every place a site has is either an open one, whose site is found without the place graph, or
-    /// under a roof.
+    /// under a roof. The workplace of a farmer is an open one.
     #[test]
     fn the_open_places_of_a_site_are_found_from_the_saved_state() {
-        let (e, _, _, _, _, _) = bread_and_knife(85);
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 12;
+        let store = we_core::record::MemStore::new();
+        let mut e = Engine::genesis(we_core::id::WorldSeed(9), &spec, crate::config::EngineConfig::bare(), store).unwrap();
         let site = crate::genesis::BARE_SITE;
+        let mut job = e.st.people.iter().find_map(|(_, p)| p.econ.job.clone()).expect("somebody has a job");
+        (job.occupation, job.place) = ("farmer".into(), None);
+        let farmer = job.person;
+        e.st.people.get_mut(farmer).unwrap().econ.job = Some(job);
         let g = crate::places::site_graph(&e.st, site, true);
         for (key, id) in &g.keys {
             assert_eq!(open_site(&e.st, *id), (!g.indoors(*id)).then_some(site), "{key}");
         }
-        for key in OPEN_PLACES {
+        for key in ["street", "market", "water", "field"] {
             assert!(g.keys.contains_key(key), "{key}");
         }
+        let work = g.keys.get("work.farmer").expect("the farmer has a workplace");
+        assert!(!g.indoors(*work));
         assert_eq!(open_site(&e.st, PlaceId(u64::MAX)), None);
     }
 

@@ -550,8 +550,9 @@ stays open.
   (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Goldens moved (requests/we-sim.md, "Goldens this branch moved").
   w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
   DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 14: saves of format 13 and older
-  hold percent (test `a_save_with_humidity_in_percent_is_refused`). If main has taken 14 by the next merge, take the next
-  free number.
+  hold percent (test `a_save_with_humidity_in_percent_is_refused`). 15 is the roster epoch of a far
+  skip, 16 the place keys and the hazard step on the site place graph (DECISIONS.md 61, 63; test
+  `a_snapshot_from_before_the_place_keys_is_a_version_mismatch`).
 - FIXED: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
   verdict, so any lying snow is Poor; the 1 mm threshold `SNOW_POOR_MM` is gone) and makes it poor on a slope a walker
   slips on (test `the_footing_of_a_point_is_the_one_of_ground_at`). Scene goldens may move.
@@ -627,3 +628,29 @@ stays open.
   the log. A wait or a deferral after a look replays to the same gaps (tests in `observe::view_tests`:
   `an_intent_in_unknown_light_records_the_gap_and_replays_it`, `a_wait_in_unknown_light_records_the_gap_and_replays_it`,
   `a_deferral_in_unknown_light_records_the_gap_and_replays_it`, `a_look_before_a_decision_leaves_nothing_in_the_world`).
+
+## r1-space-place-graph status (2026-12-25)
+
+- RESOLVED (built and tested at 454b529): item 5 (REQ-WORLD-5) - the site graph stays owned by we-world and reaches we-sim through `GraphRoads` and
+  `WorldOracles::place_graph`; `Address` is the one of we-contracts (DECISIONS.md 61), and `we_sim::homes::Address` named in
+  item 5 no longer exists. A workplace has the kind and light of the `workplace` of its occupation (`places::work_kind`,
+  DECISIONS.md 63).
+- OPEN: farmers have their own Field `work.farmer` beside the site place `field`; outdoor workplaces keep the 40 m link of the
+  workshops; occupations with the workplace Home (weaver, healer, midwife) still get a separate building.
+- RESOLVED (built and tested at 454b529): `pending_seconds` takes its seconds from `we_links::timing::PersonTiming` and no longer builds the
+  `TimingView` itself (DECISIONS.md 64).
+- OPEN, we-contracts / we-society: `HomeSetup.address` is free text built from the street name (we-society engine.rs), while
+  the homes of the world have a typed `Address` from `we_sim::homes`. The two do not name the same dwelling. Wanted: an
+  `Address` in `HomeSetup`, used by `homes::plan` for the head; it moves goldens.
+- OPEN: nothing in production stages `Staged::Things` or `Staged::Violence` with `timing` from
+  `we_links::timing::WorldTiming` (requests/we-acts-social.md, r1-space-place-graph).
+- OPEN (requests/we-space.md 7; DECISIONS.md 62): the act facts do not ask `Body::hold_limits`. `act_facts_without` (dispatch.rs)
+  leaves `act.body.lift_kg` at None, so `Need::Lift` of `grasp` and `carry` (we-acts judge.rs) passes for any mass. `craft_typed`
+  (dispatch/typed.rs) and the `load_ok` of `el.carry_water` (dispatch/elements_typed.rs) therefore always take their fallback,
+  the 40 kg of `CraftActor::human` times `caps.strength`. Wanted: `lift_kg` filled from `Body::hold_limits`, both fallbacks
+  deleted, and a we-world test in which the grasp of a too heavy thing is refused with `BodyWeak`. `lift_kg` is one number: it does
+  not cover the load already held, and `carry` checks a thing that is in the hands already, so do not take it from the free
+  hands alone. Who stages `Staged::Things` must fill `XFacts.hold` from the same limits for everybody who may take a
+  thing; without a row `XFacts::can_hold` (we-acts-social things.rs) takes 25 kg. May move goldens.
+- OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
+  its key "work.smith" is.

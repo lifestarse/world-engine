@@ -1,17 +1,20 @@
 //! Wide hazards (w1 3.28): household fires per dwelling and day, damage, displacement, items
 //! lost in damaged homes, eyewitness rumour. One keyed roll per (site, day, address), so the
-//! result does not depend on how time is split. House fires hurt the residents (fixes w1 7.16) and
-//! frighten those who get out (spec-mind-perc:F4).
+//! result does not depend on how time is split. House fires kill residents who are inside the burning
+//! home and frighten those who get out of it (fixes w1 7.16; DECISIONS 63, spec-mind-perc:F4); the home
+//! and the goods in it are lost for all who live there.
 use crate::det::{stream, D_WIDE};
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
-use crate::homes::{self, Address};
+use crate::hazards::{home_on, site_places, stand_of, was_lived, SitePlace, Stand, NO_PLACE_GAP};
+use crate::homes;
 use crate::life::apply_deaths;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, Party};
+use we_contracts::space::{Address, PlaceGraph};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay};
 
@@ -21,7 +24,7 @@ pub const HOUSE_FIRE_LEVEL: u8 = 4;
 pub const KEEP_TOLD: usize = 512;
 /// Hours of cooking over a flame per day \[unverified\].
 pub const COOK_H: f64 = 2.0;
-/// Chance that a resident at home dies in a house fire \[NEW\] \[unverified\].
+/// Chance that a resident who is inside the burning home dies in the fire \[NEW\] \[unverified\].
 pub const FIRE_DEATH_P: f64 = 0.03;
 
 /// A person whose home was lost (w1 3.18.1).
@@ -96,25 +99,51 @@ pub fn rumor(st: &mut WorldState, site: SiteId, kind: &str, day: LocalDay, impor
     out
 }
 
-/// House fires of one local day at a site with a known per-dwelling probability (w1 3.28).
+/// Whether a resident is inside his home of the day `day` (`stand_of`): in an indoor place of it (the yard is
+/// outside). Who is held by a scene does not count, the scene knows where he is. None = he is in no known
+/// place of the site.
+fn is_inside_home(st: &WorldState, graph: Option<&PlaceGraph>, places: &[SitePlace], pid: PersonId, day: LocalDay, lived: bool) -> Option<bool> {
+    let Some(p) = st.people.get(pid) else { return Some(false) };
+    if p.scene_held.is_some() {
+        return Some(false);
+    }
+    match stand_of(st, graph, places, pid, day, lived) {
+        Stand::In(spot) => Some(spot.indoor && spot.home.is_some() && spot.home == home_on(st.seed, p, day)),
+        Stand::Road => Some(false),
+        Stand::Unknown => None,
+    }
+}
+
+/// House fires of one local day at a site with a known per-dwelling probability (w1 3.28). Everybody who
+/// lives at a burnt address loses the home and the goods in it; only who is inside at `at` (the same
+/// limit as `hazards::local_day`) may die, and is frightened if he gets out. A resident in no known place
+/// is `NO_PLACE_GAP`, not a death roll.
 pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, p_day: f64) -> Vec<SimEvent> {
+    let lived = was_lived(st, site, at);
+    house_fires_as(st, or, site, day, at, p_day, lived)
+}
+
+/// `house_fires` for a caller that knows whether the people of the site were stepped through the day (`lived`).
+pub(crate) fn house_fires_as(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, p_day: f64, lived: bool) -> Vec<SimEvent> {
     let mut out = Vec::new();
     if !(p_day > 0.0) {
         return out;
     }
-    let mut addrs: Vec<Address> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).filter_map(|(_, p)| p.ext.address.clone()).collect();
+    let mut addrs: Vec<Address> = st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).filter_map(|(_, p)| p.ext.address).collect();
     addrs.sort();
     addrs.dedup();
     let seed = st.seed;
     let s = stream(seed, D_WIDE).sub("house_fire").sub(site).sub(day);
-    let mut any = false;
+    let burnt: Vec<Address> = addrs.into_iter().filter(|a| s.unit(a.to_string().as_str()) < p_day).collect();
+    if burnt.is_empty() {
+        return out;
+    }
+    let graph = or.place_graph(site);
+    let places = site_places(st, graph, site, day);
+    let mut unplaced = false;
     let mut fear: Vec<(PersonId, f64)> = Vec::new();
-    for a in addrs {
+    for a in burnt {
         let key = a.to_string();
-        if s.unit(key.as_str()) >= p_day {
-            continue;
-        }
-        any = true;
         if let Some(x) = st.sites.get_mut(site) {
             x.wide.damage.insert(key.clone(), Damage { level: HOUSE_FIRE_LEVEL, day, cause: "house_fire".to_string() });
         }
@@ -131,35 +160,42 @@ pub fn house_fires(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
                     Err(e) => out.extend(st.gap("sim.wide.items", e)),
                 }
             }
-            if s.sub("death").unit(pid) < FIRE_DEATH_P {
-                deaths.push((pid, "house_fire".to_string()));
-            } else {
-                fear.push((pid, 100.0 * FIRE_DEATH_P));
+            match is_inside_home(st, graph, &places, pid, day, lived) {
+                Some(true) if s.sub("death").unit(pid) < FIRE_DEATH_P => deaths.push((pid, "house_fire".to_string())),
+                Some(true) => fear.push((pid, 100.0 * FIRE_DEATH_P)),
+                Some(false) => {}
+                None => unplaced = true,
             }
             if let Some(p) = st.people.get_mut(pid) {
                 // the home of this day: `ext.home` can still name one lost before the graph was rebuilt
-                let home = crate::hazards::home_on(seed, p, day);
+                let home = home_on(seed, p, day);
                 p.ext.home = home;
-                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a.clone(), home });
+                p.ext.displaced = Some(Displaced { day, cause: "house_fire".to_string(), from: a, home });
             }
             out.push(SimEvent::Displaced { who: pid, cause: "house_fire".to_string() });
         }
         out.extend(apply_deaths(st, &deaths, at));
     }
-    if any {
-        out.extend(rumor(st, site, "house_fire", day, 0.6, at));
-        out.extend(homes::assign(st));
-        // after the new addresses: they decide where the frightened can run
-        out.extend(crate::hazards::frighten(st, or, at, "house_fire", fear));
+    if unplaced {
+        out.extend(st.gap(NO_PLACE_GAP, format!("{site:?}")));
     }
+    out.extend(rumor(st, site, "house_fire", day, 0.6, at));
+    out.extend(homes::assign(st));
+    // after the new addresses: they decide where the frightened can run
+    out.extend(crate::hazards::frighten(st, or, at, "house_fire", fear));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{oracles, site_a, world};
-    use we_contracts::keys::FactId;
+    use crate::oracles::GraphRoads;
+    use crate::tests::{oracles, site_a, spot, world};
+    use std::sync::Arc;
+    use we_contracts::keys::{FactId, GoodId};
+    use we_contracts::scales::{Light, PlaceKind};
+    use we_contracts::space::Place;
+    use we_core::id::{SceneId, WorldSeed};
     use we_core::time::Span;
 
     fn rumor_gaps(ev: &[SimEvent]) -> Vec<&str> {
@@ -218,7 +254,7 @@ mod tests {
             }
             let at = st.now;
             house_fires(&mut st, &or, site_a(), LocalDay(3), at, 1.0);
-            let second: Vec<(PersonId, Address)> = st.residents(site_a()).into_iter().map(|p| (p, st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address"))).collect();
+            let second: Vec<(PersonId, Address)> = st.residents(site_a()).into_iter().map(|p| (p, st.people.get(p).and_then(|p| p.ext.address).expect("address"))).collect();
             house_fires(&mut st, &or, site_a(), LocalDay(4), at, 1.0);
             for (pid, a) in second {
                 let p = st.people.get(pid).expect("p");
@@ -245,5 +281,128 @@ mod tests {
         let survivors = st.residents(site_a());
         assert!(!survivors.is_empty());
         assert_eq!(rumor_gaps(&ev).len(), survivors.len(), "{ev:?}");
+    }
+
+    const HOUSE: PlaceId = PlaceId(301);
+    const ROOM: PlaceId = PlaceId(302);
+    const YARD: PlaceId = PlaceId(303);
+    const NEXT: PlaceId = PlaceId(304);
+    const WORKSHOP: PlaceId = PlaceId(305);
+
+    /// Where a resident is when the fire breaks out.
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum At {
+        Place(PlaceId),
+        /// On the way from the house to the workshop.
+        Road,
+        /// In the room, held by a scene.
+        Held,
+        /// No row in the whereabouts registry.
+        NoRow,
+    }
+
+    const STANDS: [At; 9] = [At::Place(HOUSE), At::Place(ROOM), At::Place(NEXT), At::Place(YARD), At::Place(WORKSHOP), At::Road, At::Held, At::NoRow, At::Place(PlaceId(999))];
+
+    /// Two homes (one with a room and a yard) and a workshop.
+    fn fire_oracles() -> WorldOracles {
+        let places = vec![
+            spot(HOUSE, PlaceKind::Hall, Light::Indoor),
+            Place { parent: Some(HOUSE), ..spot(ROOM, PlaceKind::Room, Light::Indoor) },
+            Place { parent: Some(HOUSE), ..spot(YARD, PlaceKind::Yard, Light::Outdoor) },
+            spot(NEXT, PlaceKind::Hall, Light::Indoor),
+            spot(WORKSHOP, PlaceKind::Work, Light::Indoor),
+        ];
+        let graph = PlaceGraph { seed: WorldSeed(1), settlement: site_a(), places, links: Vec::new(), doors: Vec::new(), home: None, work: None };
+        let mut or = WorldOracles::bare();
+        or.roads = Some(Arc::new(GraphRoads { graphs: [(site_a(), graph)].into_iter().collect(), opts: Default::default() }));
+        or
+    }
+
+    fn stand(st: &mut WorldState, pid: PersonId, at: At) {
+        let (who, now) = (ActorId::Person(pid), st.now);
+        let place = match at {
+            At::Place(p) => p,
+            At::Road => HOUSE,
+            At::Held => ROOM,
+            At::NoRow => return,
+        };
+        st.whereabouts.place(who, place, None, None).expect("placed");
+        if at == At::Road {
+            st.whereabouts.start_move(who, WORKSHOP, now, Some(30.0), we_space::transport::TransportMode::Walk).expect("on the road");
+        }
+        if at == At::Held {
+            st.people.get_mut(pid).expect("held").scene_held = Some(SceneId(1));
+        }
+    }
+
+    /// stubs:S12: a house fire kills only who is inside his own burning home; who is in the yard, at work, in
+    /// another house, on the road, held by a scene or in no known place loses the home and goods alone, and
+    /// is not frightened by it.
+    #[test]
+    fn s12_a_house_fire_kills_only_who_is_inside_the_home() {
+        let or = fire_oracles();
+        let bread = GoodId::new("groceries").expect("good");
+        let (mut died, mut scared) = (0, 0);
+        for seed in 0..400u64 {
+            let (mut st, _) = world(seed, &or);
+            let ids = st.residents(site_a());
+            assert_eq!(ids.len(), 5);
+            let mut inside = Vec::new();
+            let mut lost = false;
+            // Four live in the house, the last one next door.
+            for (i, pid) in ids.iter().enumerate() {
+                let (home, house) = if i < 4 { (HOUSE, 1) } else { (NEXT, 2) };
+                let p = st.people.get_mut(*pid).expect("p");
+                p.ext.home = Some(home);
+                p.ext.address = Some(Address { street: 1, house, flat: None });
+                p.econ.stock.0.insert(bread.clone(), 2);
+                let at = STANDS[(seed as usize + i) % STANDS.len()];
+                stand(&mut st, *pid, at);
+                if at == At::Place(home) || (home == HOUSE && at == At::Place(ROOM)) {
+                    inside.push(*pid);
+                }
+                lost |= matches!(at, At::NoRow | At::Place(PlaceId(999)));
+            }
+            // The day ends ahead of the clock: its people were stepped through it.
+            let at = st.now.saturating_add(Span::minutes(1));
+            let ev = house_fires(&mut st, &or, site_a(), LocalDay(3), at, 1.0);
+            assert_eq!(ev.iter().filter(|e| matches!(e, SimEvent::HomeDamaged { .. })).count(), 2, "{ev:?}");
+            for e in &ev {
+                if let SimEvent::PersonDied { who, cause, .. } = e {
+                    assert_eq!(cause, "house_fire");
+                    assert!(inside.contains(who), "seed {seed}: {who:?} was not in the house: {ev:?}");
+                    died += 1;
+                }
+                if let SimEvent::Mind(we_mind::events::MindEvent::FearChanged(f)) = e {
+                    assert!(inside.contains(&f.pid), "seed {seed}: {:?} fears a fire he was not in: {ev:?}", f.pid);
+                    scared += 1;
+                }
+            }
+            for pid in &ids {
+                let p = st.people.get(*pid).expect("p");
+                assert!(p.ext.displaced.is_some(), "seed {seed}: {pid:?} keeps a burnt home");
+                assert_eq!(p.econ.stock.0.get(&bread).copied().unwrap_or(0), 0, "seed {seed}: {pid:?} keeps burnt goods");
+            }
+            let told = ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.split(':').next() == Some(NO_PLACE_GAP)));
+            assert_eq!(told, lost, "seed {seed}: {ev:?}");
+        }
+        assert!(died > 0, "in 400 worlds nobody died in his burning home");
+        assert!(scared > 0, "who gets out of his burning home is frightened");
+    }
+
+    /// stubs:S12: a day caught up later (it ends at the clock or before it) was lived by nobody, so its fire
+    /// finds at home who stands in the workshop now.
+    #[test]
+    fn s12_a_house_fire_of_a_day_caught_up_finds_people_at_home() {
+        let or = fire_oracles();
+        let (mut st, _) = world(1, &or);
+        let pid = st.residents(site_a())[0];
+        st.people.get_mut(pid).expect("p").ext.home = Some(HOUSE);
+        stand(&mut st, pid, At::Place(WORKSHOP));
+        let (graph, day) = (or.place_graph(site_a()), LocalDay(3));
+        let places = site_places(&st, graph, site_a(), day);
+        let ahead = st.now.saturating_add(Span::minutes(1));
+        assert_eq!(is_inside_home(&st, graph, &places, pid, day, was_lived(&st, site_a(), ahead)), Some(false));
+        assert_eq!(is_inside_home(&st, graph, &places, pid, day, was_lived(&st, site_a(), st.now)), Some(true));
     }
 }

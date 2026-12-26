@@ -61,6 +61,46 @@ fn facing_away_hears_but_does_not_see() {
     assert_eq!(toward[0].channel(), Channel::Sight, "channel order (C7)");
 }
 
+/// REQ-SPACE-4: who is seen or touched is at a known distance (to the millimetre, like the sight
+/// strength); a sound, a smell or a shaking ground alone gives none.
+#[test]
+fn only_sight_and_touch_know_the_distance() {
+    let e = env(10_000.0);
+    let cfg = PerceptionConfig::default();
+    let ctx = SenseCtx::new(&e, &OpenField, &OpenField, &cfg);
+    let dists = |facing: f64, x: f64, y: f64| -> BTreeMap<Channel, Option<f64>> {
+        let mut s = speaker(9, x, y, 60.0);
+        s.smell = Some(SmellEmission::MixedIndoor { kind: FeltKind::Food, range_m: 20.0 });
+        s.vibration_m = 50.0;
+        let ps = perceive_one(&obs(1, 0.0, 0.0, facing), &[s], &ctx, None, None).unwrap();
+        assert!(ps.iter().all(|p| p.place.is_none()), "a source has no place: {ps:?}");
+        ps.iter().map(|p| (p.channel(), p.dist_m)).collect()
+    };
+    // behind the observer: heard, smelled and felt, but not seen
+    let mut want: BTreeMap<Channel, Option<f64>> = [(Channel::Hearing, None), (Channel::Smell, None), (Channel::Vibration, None)].into_iter().collect();
+    assert_eq!(dists(180.0, 1.0, 10.0), want);
+    // sqrt(101) = 10.04988 m
+    want.insert(Channel::Sight, Some(10.05));
+    assert_eq!(dists(0.0, 1.0, 10.0), want);
+    // sqrt(0.34) = 0.58310 m, in arm's reach
+    want.insert(Channel::Sight, Some(0.583));
+    want.insert(Channel::Touch, Some(0.583));
+    assert_eq!(dists(0.0, 0.3, 0.5), want);
+}
+
+/// REQ-SPACE-4: a gesture is seen, so its percept carries the distance too.
+#[test]
+fn a_seen_gesture_carries_its_distance() {
+    use crate::glue::{GestureBoard, GestureMade};
+    let e = env(10_000.0);
+    let cfg = PerceptionConfig::default();
+    let ctx = SenseCtx::new(&e, &OpenField, &OpenField, &cfg);
+    let mut b = GestureBoard::default();
+    b.make(GestureMade { by: a(9), pos: Pos3::new(1.0, 10.0, 0.0), moment: 4, size: GestureSize::Big, gesture: WhatKey::new("gesture.wave").unwrap(), meaning: None });
+    let got = b.deliver(5, &[obs(1, 0.0, 0.0, 0.0)], &[], &ctx).unwrap();
+    assert_eq!(got[&a(1)].iter().map(|p| (p.dist_m, p.place)).collect::<Vec<_>>(), vec![(Some(10.05), None)]);
+}
+
 #[test]
 fn self_and_sleepers() {
     let e = env(10_000.0);
@@ -261,7 +301,7 @@ fn senses_cases() {
 }
 
 fn pc(src: u64, level: PerceptLevel, flags: Vec<PerceptFlag>, strength: f64) -> Percept {
-    Percept { src: PerceptSource::Actor(a(src)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags, strength }
+    Percept { src: PerceptSource::Actor(a(src)), level, bearing: BearingKey::Ahead, what: vec![], traits: vec![], flags, strength, dist_m: None, place: None }
 }
 
 #[test]

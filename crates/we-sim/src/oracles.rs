@@ -7,7 +7,7 @@ use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::PolityId;
 use we_contracts::scales::{LinkKind, PlaceMedium};
-use we_contracts::space::{Place, PlaceGraph};
+use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
@@ -127,16 +127,21 @@ pub trait RoadOracle {
     /// does not get there (the lead is then 0, w1 3.14). An oracle that knows there is no way may
     /// answer infinity: "go to place" is then refused (`place.no_road`) instead of walked in 0 minutes.
     fn road_minutes(&self, site: SiteId, from: PlaceId, to: PlaceId, pace: &WalkPace) -> Option<f64>;
+    /// \[NEW\] The place graph of a site that these roads run over. None = no graph of that site is known;
+    /// the default is for roads whose minutes come from no graph.
+    fn place_graph(&self, _site: SiteId) -> Option<&PlaceGraph> {
+        None
+    }
     /// \[NEW\] (spec-mind-perc:F4) The place in the open on dry land with the shortest way for `who`
     /// from `from`: where a person runs whose home is lost. None = `from` is in the open already, nothing
     /// outside can be reached, or this oracle does not know which places are outdoors.
     fn nearest_outdoor(&self, _who: PersonId, _site: SiteId, _from: PlaceId) -> Option<PlaceId> {
         None
     }
-    /// \[NEW\] The address (`homes::Address` Display form) of a dwelling of the graph in use. None = no
-    /// such place, a place without an address, or this oracle has no addresses.
-    fn address_of(&self, _site: SiteId, _place: PlaceId) -> Option<&str> {
-        None
+    /// \[NEW\] The address of a dwelling of the graph in use. None = no such place, a place without an
+    /// address, or these roads know no graph.
+    fn address_of(&self, site: SiteId, place: PlaceId) -> Option<Address> {
+        self.place_graph(site)?.place(place).ok()?.address
     }
 }
 
@@ -200,6 +205,10 @@ impl RoadOracle for GraphRoads {
         walk_minutes(self.graphs.get(&site)?, from, to, pace, &self.opts)
     }
 
+    fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
+        self.graphs.get(&site)
+    }
+
     /// By the length of the way (`we_space::graph::nearest_where`: unknown lengths estimated by `opts`,
     /// of places equally far the lowest id). Not by `road_minutes`: travel time has a floor of one
     /// minute, so the street at the door would tie with the market behind it.
@@ -210,10 +219,6 @@ impl RoadOracle for GraphRoads {
             return None;
         }
         we_space::graph::nearest_where(g, from, &self.opts, |p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
-    }
-
-    fn address_of(&self, site: SiteId, place: PlaceId) -> Option<&str> {
-        self.graphs.get(&site)?.place(place).ok()?.address.as_deref()
     }
 }
 
@@ -309,6 +314,17 @@ impl WorldOracles {
         WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default() }
     }
 
+    /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which
+    /// derives it and hands it over with the roads. It is the graph of the last hand-over (at a standard
+    /// midnight, a change of the watch, an attach, the end of a long skip): a dwelling assigned since may be
+    /// missing in it, and the house of somebody who died since is still there. we-world saves the
+    /// graphs in use in its snapshot when the state would give other ones, so a reopened or rolled-back
+    /// world reads the same graph as the world that ran on.
+    /// None = nobody gave one for that site.
+    pub fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
+        self.roads.as_ref()?.place_graph(site)
+    }
+
     /// Minutes the person `who` walks from `from` to `to` inside his site when he sets out at `at`
     /// (w1 3.21.4 `road_minutes`): 0 to where he is; None = no roads known, no route, or a person whose
     /// speed is unknown or who cannot walk there.
@@ -360,7 +376,7 @@ impl WorldOracles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{oracles, site_a, world};
+    use crate::tests::{oracles, site_a, site_b, spot, world};
     use we_contracts::effect::{Effect, Location};
     use we_contracts::scales::{Light, PlaceKind, Posture, Surface};
     use we_contracts::space::Link;
@@ -372,10 +388,6 @@ mod tests {
     const MARKET: PlaceId = PlaceId(3);
     const ROOM: PlaceId = PlaceId(4);
     const FAR: PlaceId = PlaceId(5);
-
-    fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
-        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
-    }
 
     /// room - home - street - market, 600 m each, and a place without a road.
     fn roads() -> GraphRoads {
@@ -405,6 +417,23 @@ mod tests {
 
     fn close(got: Option<f64>, want: f64) {
         assert!(got.is_some_and(|m| (m - want).abs() < 1e-9), "{got:?} vs {want}");
+    }
+
+    /// REQ-WORLD-5: the graph the roads run over is readable, for the sites that have one.
+    #[test]
+    fn the_place_graph_of_a_site_comes_with_its_roads() {
+        let mut or = WorldOracles::bare();
+        assert!(or.place_graph(site_a()).is_none());
+        let mut r = roads();
+        let a = r.graphs[&site_a()].clone();
+        or.roads = Some(Arc::new(r.clone()));
+        assert_eq!(or.place_graph(site_a()), Some(&a));
+        assert!(or.place_graph(site_b()).is_none(), "another site has none");
+        let b = PlaceGraph { settlement: site_b(), places: vec![spot(FAR, PlaceKind::Room, Light::Indoor)], links: Vec::new(), ..a.clone() };
+        r.graphs.insert(site_b(), b.clone());
+        or.roads = Some(Arc::new(r));
+        assert_eq!(or.place_graph(site_a()), Some(&a));
+        assert_eq!(or.place_graph(site_b()), Some(&b), "each site has its own");
     }
 
     #[test]
@@ -712,7 +741,7 @@ mod graph_tests {
     const WHO: PersonId = PersonId(1);
 
     fn place(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
-        Place { id, kind, name: String::new(), capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: vec![], sky_light: None, biome: None, sight_path_m: None }
+        Place { id, key: format!("p{}", id.0), kind, name: None, capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: vec![], sky_light: None, biome: None, sight_path_m: None }
     }
 
     fn link(a: PlaceId, b: PlaceId, kind: LinkKind, length_m: Option<f64>) -> Link {
@@ -729,9 +758,10 @@ mod graph_tests {
     fn a_dwelling_gives_its_address() {
         let (home, street) = (PlaceId(3), PlaceId(1));
         let mut dwelling = place(home, PlaceKind::Room, Light::Indoor);
-        dwelling.address = Some("the address".to_string());
+        let address = Address { street: 1, house: 2, flat: Some(3) };
+        dwelling.address = Some(address);
         let r = roads(vec![dwelling, place(street, PlaceKind::Street, Light::Outdoor)], vec![]);
-        assert_eq!(r.address_of(SITE, home), Some("the address"));
+        assert_eq!(r.address_of(SITE, home), Some(address));
         assert_eq!(r.address_of(SITE, street), None, "a place without an address");
         assert_eq!(r.address_of(SITE, PlaceId(77)), None, "an unknown place");
         assert_eq!(r.address_of(SiteId { cell: CellId(2), nth: 0 }, home), None, "an unknown site");

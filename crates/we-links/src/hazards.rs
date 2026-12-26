@@ -75,10 +75,10 @@ pub struct HazardScene {
     /// it (`we_sim::hazards::building_class` of the place), copied at scene start with the site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub building: Option<(hz::BuildingClass, we_hazards::physics::volcano::RoofClass)>,
-    /// \[NEW\] The settlement graph of the daily step (`we_sim::hazards::home_places`), copied at scene
-    /// start with the site: a slide or a roof strike picks the places it hits from the whole
-    /// settlement, not from the scene place alone. No serde default: without it every slide would
-    /// hit the scene.
+    /// \[NEW\] The places of the daily step (`we_sim::hazards::home_places`: the homes and every other place
+    /// of the settlement graph), copied at scene start with the site: a slide or a roof strike picks the
+    /// places it hits from the whole settlement, not from the scene place alone. No serde default:
+    /// without it every slide would hit the scene.
     pub homes: Vec<PlaceInfo>,
 }
 
@@ -272,7 +272,7 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
                     what.push(lv);
                 }
             }
-            p.entry(a.id).or_default().push(Percept { src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32), level: level_of(c), bearing: bearing_of(c.bearing), what, traits: vec![], flags, strength: 1.0 });
+            p.entry(a.id).or_default().push(Percept { src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32), level: level_of(c), bearing: bearing_of(c.bearing), what, traits: vec![], flags, strength: 1.0, dist_m: None, place: None });
         }
     }
 }
@@ -397,9 +397,20 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         return out;
     };
     // The settlement graph of the daily step with the scene place as it is now: a slide or a strike
-    // that lands on another home does nothing here. A place that is no home (a street, a workshop)
-    // is one more place of the graph.
-    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home: None, class, roof };
+    // that lands on another place does nothing here. The scene place stays in the building the graph has
+    // it in, since a roof strike picks buildings. A place the graph does not know is one more place.
+    let home = s.hazards.homes.iter().find(|p| p.id == s.place).and_then(|p| p.home);
+    let ground_burns = match s.place_kind {
+        Some(kind) => hz::ground_burns(kind),
+        None => {
+            // a scene set by the host without its place kind; only a wildfire front outdoors reads the ground
+            if outdoor(s) && starting.iter().any(|e| matches!(e.data, HazardKind::WildfireReach { .. })) {
+                s.gap(LinkId::Hazards, "hazards.no_place_kind", format!("{:?}", s.place));
+            }
+            false
+        }
+    };
+    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home, ground_burns, class, roof };
     let places: Vec<PlaceInfo> = s.hazards.homes.iter().copied().filter(|p| p.id != s.place).chain([here]).collect();
     let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
@@ -473,9 +484,9 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
                     s.effects.push(Effect::Wound { who, wound });
                 }
             }
-            // driven out by the fire: left to the daily step (see above)
-            HarmOutcome::Fled => {}
-            HarmOutcome::None => {}
+            // A flight costs nothing here and is left to the daily step (see above), which decides from the
+            // damage of the home itself whether it is lost: running from a burning field never costs it.
+            HarmOutcome::Fled | HarmOutcome::None => {}
         }
     }
     for ((person, minute), fear) in caught {
@@ -678,7 +689,7 @@ impl Link for HazardsLink {
         if let Some(f) = &site_facts {
             // the building of the scene place is its row of the graph; a place that is nobody's home
             // has the housing of the site
-            let homes = we_sim::hazards::home_places(w.state, site, st.tech, f);
+            let homes = we_sim::hazards::home_places(w.state, w.oracles.and_then(|o| o.place_graph(site)), site, st.tech, f);
             let own = homes.iter().find(|p| p.id == s.place).map(|p| (p.class, p.roof));
             s.hazards.building = Some(own.unwrap_or_else(|| we_sim::hazards::building_class(st.tech, f, st.urban)));
             s.hazards.homes = homes;
@@ -1105,7 +1116,7 @@ mod tests {
             // the homes the daily pass brings down for the same event
             let ss = st.sites.get(SITE).unwrap();
             let site = ss.hazard_site.clone().unwrap();
-            let homes = we_sim::hazards::home_places(&st, SITE, ss.tech, &site);
+            let homes = we_sim::hazards::home_places(&st, None, SITE, ss.tech, &site);
             assert_eq!(homes.len(), 6);
             let calm = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
             let (tables, dice, params) = (hz::tables_for(&site, 1440.0), we_sim::hazards::site_dice(SEED, SITE), hz::HazardParams::default());
@@ -1490,6 +1501,8 @@ mod tests {
         let fire = HazardKind::WildfireReach { fire: "f1".to_string(), fuel: we_hazards::physics::sky::Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 0.0, bldg_p: 1.0 };
         let (mut st, mut link) = world_at_site(vec![now_event("wildfire_reach.d0.f1", fire)]);
         let mut s = scene("wildfire");
+        // an outdoor place burns only if its ground does
+        s.place_kind = Some(we_contracts::scales::PlaceKind::Field);
         s.site = Some(SITE);
         let a = add(&mut s, 1, 5.0, 5.0);
         begin(&mut s, &mut st, &mut link);
@@ -1500,6 +1513,30 @@ mod tests {
         HazardsLink.scene_end(&mut s, &mut LinkWorld::new(&mut st, &mut link).with_oracles(&or), None).unwrap();
         let applied = &st.sites.get(SITE).unwrap().hazards.applied;
         assert!(!applied.contains_key("wildfire_reach.d0.f1"), "{applied:?}");
+    }
+
+    /// Whether a front burns an outdoor scene depends on the kind of its place: a missing one is a gap,
+    /// not ground that quietly does not burn. Indoors the ground is not read.
+    #[test]
+    fn a_wildfire_at_an_outdoor_scene_without_a_place_kind_is_a_gap() {
+        use we_contracts::scales::PlaceKind;
+        let id = "wildfire_reach.d0.f1";
+        // (the gap is noted, the person is driven out and so left to the daily step)
+        let run = |mut s: Scene, kind: Option<PlaceKind>| {
+            let fire = HazardKind::WildfireReach { fire: "f1".to_string(), fuel: we_hazards::physics::sky::Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 0.0, bldg_p: 0.0 };
+            let (mut st, mut link) = world_at_site(vec![now_event(id, fire)]);
+            s.place_kind = kind;
+            s.site = Some(SITE);
+            add(&mut s, 1, 5.0, 5.0);
+            begin(&mut s, &mut st, &mut link);
+            let evs = harm_step(&mut s);
+            assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })), "the front is announced");
+            (s.has_gap("hazards.no_place_kind"), !s.hazards.applied.contains_key(id))
+        };
+        assert_eq!(run(scene("front_unknown"), None), (true, false));
+        assert_eq!(run(scene("front_field"), Some(PlaceKind::Field)), (false, true));
+        assert_eq!(run(scene("front_street"), Some(PlaceKind::Street)), (false, false));
+        assert_eq!(run(room("front_room"), None), (false, false));
     }
 
     /// Thunder starts no public event, but its lightning harm needs the site: a missing one is a gap.
@@ -1522,7 +1559,7 @@ mod tests {
         use hz::BuildingClass;
         use we_hazards::physics::volcano::RoofClass;
         let or = we_sim::WorldOracles::bare();
-        let built = |urban: bool, flat: Option<u16>| {
+        let built = |urban: bool, flat: Option<u32>| {
             let (mut st, mut link) = world_at_site(vec![]);
             let ss = st.sites.get_mut(SITE).unwrap();
             ss.tech = we_contracts::genesis::TechTier::Modern;
@@ -1536,7 +1573,7 @@ mod tests {
             let p = st.people.get_mut(who).unwrap();
             assert_eq!(p.ext.address.as_ref().map(|a| a.flat.is_some()), Some(urban), "the housing of the settlement");
             p.ext.home = Some(s.place);
-            p.ext.address = Some(we_sim::homes::Address { street: 1, house: 2, flat });
+            p.ext.address = Some(we_contracts::space::Address { street: 1, house: 2, flat });
             begin(&mut s, &mut st, &mut link);
             s.hazards.building
         };

@@ -210,7 +210,7 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let params = hz::HazardParams::default();
         let (class, roof) = we_sim::hazards::building_class(ss.tech, &hsite, ss.urban);
         assert_eq!(s.hazards.building, Some((class, roof)), "the scene resolves with the daily step's building");
-        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), class, roof }];
+        let places = [PlaceInfo { id: s.place, indoor: true, home: Some(s.place), ground_burns: false, class, roof }];
         let people = [PersonInfo { id: we_core::id::PersonId(1), place: Some(s.place), home: Some(s.place), height_m: h, mass_kg: kg, alive: true, in_scene: false }];
         let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: we_sim::hazards::sim_footprint_km(st2.residents(site()).len()), tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
         let mut ledger = ss.hazards.clone();
@@ -246,6 +246,58 @@ fn scene_start_takes_the_building_class_from_the_settlement() {
         begin(&mut s, &mut st, &mut data);
         assert_eq!(s.hazards.building, Some(want), "{tech:?}, urban {urban}");
     }
+}
+
+#[test]
+fn a_flight_from_a_burning_scene_place_costs_only_a_burnt_home() {
+    // stubs:S12: a wildfire front reaches the field of the scene. The person there runs unhurt and
+    // keeps his home; only a home that burns itself is lost, scene or no scene.
+    use we_contracts::effect::Effect;
+    use we_contracts::keys::PlaceId;
+    use we_contracts::scales::PlaceKind;
+    use we_core::id::PersonId;
+    use we_hazards::local::{self as hz, BuildingClass, PersonInfo, PlaceInfo, WorldEffect};
+    use we_hazards::physics::volcano::RoofClass;
+    let home = PlaceId(2);
+    let id = "wildfire_reach.d0.0";
+    // (flights, lost homes) told by the daily step, after a scene in the field or without one
+    let day = |bldg_p: f64, with_scene: bool| -> (Vec<Option<PlaceId>>, Vec<PlaceId>) {
+        let fuel = we_hazards::physics::sky::Fuel::Grass;
+        let ev = event(id, 600, 60, HazardKind::WildfireReach { fire: "wf1".into(), fuel, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p });
+        let (mut st, mut data) = world_with(vec![ev]);
+        let mut s = scene("field_fire");
+        s.site = Some(site());
+        s.place_kind = Some(PlaceKind::Field);
+        let a = add(&mut s, 1, 5.0, 5.0);
+        if with_scene {
+            let reg = begin(&mut s, &mut st, &mut data);
+            let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
+            assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })), "the front is announced");
+            assert!(s.actors[&a].alive);
+            assert!(!s.effects.iter().any(|e| matches!(e, Effect::Wound { .. })), "{:?}", s.effects);
+            reg.scene_end(&mut s, &mut LinkWorld::new(&mut st, &mut data), None).unwrap();
+        }
+        let ss = st.sites.get(site()).unwrap();
+        assert!(!ss.hazards.applied.contains_key(id), "a flight stays open for the daily step");
+        assert!(ss.hazards.fled.is_empty() && ss.hazards.displaced.is_empty(), "the scene takes no home");
+        let hsite = ss.hazard_site.clone().unwrap();
+        let tables = hz::tables_for(&hsite, f64::from(ss.day_min));
+        let dice = we_sim::hazards::site_dice(st.seed, site());
+        let params = hz::HazardParams::default();
+        // a house of light timber, so that `bldg_p` is the chance that the embers light it
+        let (class, roof) = (BuildingClass::Timber, RoofClass::Timber);
+        let places = [PlaceInfo { id: s.place, indoor: false, home: None, ground_burns: true, class, roof }, PlaceInfo { id: home, indoor: true, home: Some(home), ground_burns: false, class, roof }];
+        let people = [PersonInfo { id: PersonId(1), place: Some(s.place), home: Some(home), height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false }];
+        let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &DryDay, day_min: i64::from(ss.day_min), settle_km: 1.0, tech: s.tech, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
+        let mut ledger = ss.hazards.clone();
+        let fx = hz::daily(&mut ledger, &ctx, 0);
+        let flights = fx.iter().filter_map(|e| if let WorldEffect::Fled { event, displaced, .. } = e { (event == id).then(|| displaced.and_then(|d| d.home)) } else { None }).collect();
+        let lost = fx.iter().filter_map(|e| if let WorldEffect::Displaced { event, displaced, .. } = e { if event == id { displaced.home } else { None } } else { None }).collect();
+        (flights, lost)
+    };
+    assert_eq!(day(0.0, false), (vec![None], vec![]), "the day tells the flight, the home stands");
+    assert_eq!(day(0.0, true), (vec![None], vec![]), "the same after the scene: the home stands");
+    assert_eq!(day(1.0, true), (vec![None], vec![home]), "the home itself burnt down");
 }
 
 #[test]

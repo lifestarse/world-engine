@@ -135,7 +135,6 @@ we-space place graphs); daily illness exposure from people in the same place.
 - RESOLVED (findings from the demo): (a) `sim.work.deduction_failed` - a fine now takes at most the cash on hand; (b) the real cause: no NPC was ever walked to its workplace, so every employed NPC was judged absent every workday (strikes in the hundreds) and fined. An NPC's finished `work` act now counts as its arrival (`arrived_work`); in a 40-person year 4872 attendances arrived, 9 absent.
 - OPEN: law bridge, polity facts by year (2, 19), guard strength (18), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
 
-
 ## Integration v2, we-sim fixer attempt 1 (2026-12-21)
 
 Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; checked on a
@@ -147,7 +146,9 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   purse (`household`: a member plans with and pays from its own then the head's cash and goods;
   the NPC planner sees the pooled economy).
 - life:WB-04 (`hazards::site_dice`), life:WB-05 (`hazards::sim_footprint_km`), stubs:S12 (catch-up
-  through `hz::daily`, missing hourly weather on a catch-up day is a gap; outdoor places still open).
+  through `hz::daily`, missing hourly weather on a catch-up day is a gap; the outdoor places are in the hazard pass (built and tested at
+  454b529), but people meet a hazard where they stand at the end of its day, so S12 stays partly: see the
+  r1-space-place-graph section below).
 - stubs:S8 (`SimEvent::FineUnpaid` + an obligation to a boss who is a person; WorkIncident events),
   stubs:S11 (handler post-steps after the batch: talk ties with TieChanged events, rent paid-to,
   sleep growth), stubs:S13 (turn/knock/ring/look_out answer no_engine), stubs:S14 (economy day
@@ -184,15 +185,16 @@ New requests:
       (`f4_a_panic_in_a_lost_home_runs_into_the_street` runs both through `daily::advance`). Flee scores above
       every other role (we-mind `agency::choose`). `action::way_home` leads back under a roof for the household
       verbs, from wherever the person stands.
-    - Hazard harm, the place: OPEN. `hazards::local_day` puts every resident at home (`PersonInfo.place =
+    - Hazard harm, the place: RESOLVED on fix/r1-space-place-graph, built and tested at 454b529 (DECISIONS.md 63). Before it,
+      `hazards::local_day` put every resident at home (`PersonInfo.place =
       hazards::home_on(..)`: their home on the settled day, never a ruin they left before it, also when the
-      place graph is not rebuilt yet) and `wide::house_fires` takes everyone with the address, whatever
-      `st.whereabouts` says, so harm and fear are judged at home also for who was elsewhere. Needs the place
-      graph of item 35.
+      place graph is not rebuilt yet) and `wide::house_fires` took everyone with the address, whatever
+      `st.whereabouts` said, so harm and fear were judged at home also for who was elsewhere. OPEN: the place is the one at
+      the end of the day, not at the hour of the event (r1-space-place-graph section below).
     - Hazards inside a scene: DONE (merge 105d71a). we-links stores the fear when a person leaves
       (`hazards::leave`) or at scene end, burns in a place on fire by a hazard included; we-world logs it and breaks
       off the old action after the release (`Engine::act_on_fear`). It checks everybody the scene releases, so fear
-      that the daily pass stored during the scene (household fires) breaks off the old action too.
+      that the scene did not raise breaks off the old action too.
     - The other way round: DONE (merge 105d71a). A controlled person outside a scene is shown the state of
       the stored fear (`we_links::population::felt_fear`), and everybody enters a scene in that state
       (`we_links::population::actor_of`). Only the view is done. OPEN, owner: the fear of the daily pass does not
@@ -215,13 +217,14 @@ New requests:
     parents' profiles) for `make_profile` in `add_person` and births.
 35. we-world / we-space / we-contracts (REQ-WORLD-5, S12 outdoor part): one Address type and a
     cached site place graph in WorldState, so hazards can place people outdoors and at work.
+    RESOLVED (built and tested at 454b529) for the address and the graph, with a derived graph instead of a stored one. The
+    outdoor part of S12 stays partly: outdoor harm does not reach outdoor workers yet, see the r1-space-place-graph section below.
 36. we-mind (WB-11, WB-13, WB-03): diminishing returns or decay for close/trust (owner decision,
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
     fuel) and clothing from owned gear instead of the universal hearth floor and `dress_clo`
     optimiser; w1 7.3 says one outside sample also indoors, so the sheltered day needs an owner
     decision recorded in DECISIONS.md (outside this crate). (The WSPEC-09 half is done in attempt 2.)
-
 
 ## Integration v2, we-sim fixer attempt 2 (2026-12-21)
 
@@ -276,7 +279,6 @@ Still open (new):
     same larder: with food in it at the start the days have no food cost at all, with an empty one about double. Needed:
     apply the effects of each sampled day to the copy, with a test that compares the sampled cost of a stretch with the
     cost of the same days lived one by one, for a full and for an empty larder.
-
 
 ## Integration v3, chunk r1-far-skip-rollup (2026-12-25)
 
@@ -345,7 +347,6 @@ Reasons by key (from reading; the trial runs above agree with them):
   these windows and its talks are acts, as before.
 - `bare_s3_p40.d1`, `.d30`: the bare world has one site and it is Active, so only the ties above can move them.
 - `scenes.json`: no reason in this chunk apart from the stored form, and the ties above if a local midnight passes.
-
 
 ## Integration v3, chunk r1-hazards-places: goldens (2026-12-24)
 
@@ -592,3 +593,77 @@ What had to hold before the bless, and did:
   is a bug. The save-and-reopen check of the genesis test comes after `check_golden`, so it runs only once that golden
   is blessed.
 - `tests/golden_log.rs` passes.
+
+## r1-space-place-graph status (2026-12-25)
+
+- RESOLVED (built and tested at 454b529): item 35 (REQ-WORLD-5, and the places of stubs:S12, which stays partly) - one `Address` in we-contracts, and
+  `WorldOracles::place_graph(site)` reads the graph we-world derives. `hazards::local_day` puts people at their place of the
+  whereabouts registry at the end of the day, outdoor places included (DECISIONS.md 63); on a day nobody steps them (a Background
+  site, a folded or missed day), who is not held by a scene is at his home. The graph is not stored in `WorldState`: we-world
+  derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
+  (`Snapshot::places`).
+- OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
+- RESOLVED (built and tested at 454b529): outdoor occupations (workplace Field, Water, Road, Wild) have an open place as
+  their workplace in the site graph (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`, which
+  checks the graph and no exposure; DECISIONS.md 63). The daily hazard pass does not meet the workers there yet: next line.
+- OPEN (stubs:S12 stays partly): a hazard meets people where they stand at the end of its day, because the movements of the
+  registry are not saved (`WhereaboutsRegistry.events` is `#[serde(skip)]`). The pass runs at local midnight. Shifts lie between
+  07:00 and 17:00 and NPCs go home to eat and sleep, so as a rule they are at home then, and outdoor harm does not reach
+  outdoor workers yet; it reaches who is still outdoors at midnight. Wanted: the movements of the day in the saved state,
+  pruned after each daily pass, and the place of each person at the start of each event. Test through `daily::advance` with
+  NPC workers: a storm at 14:00 hurts who was at an outdoor workplace then and is home by midnight, and spares who was indoors
+  at 14:00 and is outdoors at midnight. This changes the snapshot layout and moves goldens.
+- RESOLVED (built and tested at 454b529): `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
+  rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
+  in the house fires.
+- RESOLVED (built and tested at 454b529): `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
+  the gap `sim.hazards.no_place`.
+- OPEN: a guest in a burning home is not harmed by the fire.
+- RESOLVED (built and tested at 454b529): days caught up after a site leaves the Statistical tier find its people at home in all three hazard
+  passes: `stand_of` reads the registry only for a day its people were stepped through (`DayMode::Watched`; tests
+  `s12_a_day_caught_up_later_finds_people_at_home`, `s12_the_people_of_folded_days_are_at_home`).
+- OPEN: squad members on Active sites still use a registry place that nobody updates.
+- `SNAPSHOT_FORMAT` is 16 here; if another branch takes 16 first, the later merge takes the next free number.
+- OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
+- OPEN (requests/we-space.md 7, 8; DECISIONS.md 62): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so
+  anybody can pick up any mass; the judge only counts free hands (`gear::hands_free`), not for take_off and not for the
+  receiver of a hand_over. The seconds of the item verbs come from `action::duration_s` (take 2, hand_over 3, draw 1.5 for
+  every slot; none for put, throw, hide_item, put_on, take_off, search and stow), not from `we_body::timing::item_seconds`, so
+  cold or hurt hands do not slow them. Wanted: the hold and load check in `item_act`, the seconds from `item_seconds` for the
+  actor's timing view, and a `LocalExecutor` test in which a too heavy thing is refused.
+
+### Goldens this chunk moves
+
+Against the goldens of main. The goldens of this branch were re-derived in 0fd7e41 (BLESS_LOG.md) and cover all that is
+above except the outdoor workplaces, which came later and were blessed on their own:
+
+- RESOLVED (blessed 2026-12-26, a reason per key in BLESS_LOG.md): the outdoor workplaces move 8 keys of matrix.json: `planet_s1_p8` and `planet_s2_p8` `d30`, `y1`,
+  `y1000`, and `planet_s12_p8` `d30`, `y1`. genesis.json, scenes.json and the other 10 keys keep the values of 0fd7e41. With
+  `places::work_kind` always `Work` (a throwaway run, undone) all keys have the values of 0fd7e41; with the new kinds but the
+  area and link of a building they have the blessed values, so only the kind of the workplaces moves them.
+
+| golden | keys | why |
+|---|---|---|
+| matrix.json | all 18, the `genesis` keys and `bare_s3_p40` included | the snapshot, below |
+| genesis.json | `genesis`, `after_30h` | the same |
+| scenes.json | `fight_seed12`, `controlled_seed9` | the same |
+| matrix.json | `d1`, `d30`, `y1`, `y1000` of the planet worlds | also the hazard step, below |
+| genesis.json | `after_30h` | also the hazard step |
+| matrix.json | the 8 keys above | outdoor workplaces (after 0fd7e41): the kind of `work.*`, so which workplaces the hazard step damages and burns |
+| scenes.json | `fight_seed12`, `controlled_seed9` | also if a timed hand act is in them: it now takes `caps.fine` |
+
+- `SNAPSHOT_FORMAT` goes 15 -> 16 (we-world engine.rs). It is part of the snapshot bytes, so every snapshot fingerprint moves.
+  Where the snapshot holds place graphs, their places have a `key` and a typed `address` and no made-up `name`.
+- The hazard step reads every place of the site graph, no longer only the homes: the street, the market, the water and the
+  workplaces take damage, are drawn by slides, and the workplaces also by lightning. On Active sites people are harmed and sheltered where
+  they stand, in long skips and on folded and missed days at home.
+  A person in no known place adds the gap `sim.hazards.no_place`. `planet_s1_p8.d30` and `y1` are the likeliest to move: that
+  world has hazard events and damaged places in its first month. `y1000` starts from the state of `y1`.
+- House fires no longer kill or frighten residents who are not inside the burning home, and may add the gap `sim.hazards.no_place`. This
+  moves a key only if a house fire falls in its run. The chance of a fire needs the sun of a planet model
+  (`wide::fire_p_day`), so the bare world has no house fires.
+- The snapshot (format and `places`) is the only known cause for the `genesis` keys and `bare_s3_p40`.
+  The place ids still come from the same key texts, a saved
+  address keeps its JSON form, and the bare world has no planet model, so its hazard step stops at a gap as before. If one of
+  these moves for another reason, it is a regression.
+- `Percept.dist_m` and `Percept.place` are saved inside an open scene. They are the other reason for format 16.

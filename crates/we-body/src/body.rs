@@ -476,7 +476,7 @@ impl Body {
         if let Some(force) = act.hold_force_n.filter(|_| self.holding || self.vit.conscious()) {
             self.holding = true;
             let caps = self.caps(ctx, p);
-            let max_n = exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None);
+            let max_n = self.force_of(&caps);
             let frac = exertion::frac_needed(force, max_n);
             let hf = thermal::hand_function(self.thermal.hand_exposure, self.thermal.shiver).max(0.05);
             let out_ = if self.vit.conscious() {
@@ -1260,10 +1260,29 @@ impl Body {
     pub fn spend_kcal(&self, minutes: f64, act: &BodyAction) -> f64 {
         self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
     }
+    /// Maximal force of a hand at these capacities, N (s06 3.5). The strength holds the effort and the
+    /// cold hands already, so both factors are 1.
+    fn force_of(&self, caps: &Capacities) -> f64 {
+        exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
+    }
+    /// \[NEW\] What the body can take into its hands and carry now (s09 3.18 hold check), from the same
+    /// maximal force as `timing_view`. A hand is usable while its arm bears anything: an arm wound of
+    /// severity 5 or a tourniquet takes it away. Who is unconscious or dead has no usable hand and no
+    /// strength.
+    pub fn hold_limits(&self, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::HoldLimits {
+        let arms = crate::injury::part_factors(&self.wounds);
+        let hands = if self.vit.conscious() {
+            [BodyPart::LeftArm, BodyPart::RightArm].into_iter().filter(|&a| arms[a as usize] > 0.0).count() as u8
+        } else {
+            0
+        };
+        crate::locomotion::HoldLimits::of(self.force_of(&self.caps(ctx, p)), hands, p)
+    }
     /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on the
-    /// ground, slope, water and light of `env`, sprint speed, rise time, fine hands (arousal fine
-    /// motor), maximal force and `reaction_ms` as the caller measured it. Ready for
-    /// `timing::action_seconds` and for a per-body timing port (requests/we-acts-social.md 6).
+    /// ground, slope, water and light of `env`, sprint speed, rise time, fine hands (the fine motor
+    /// capacity: age, arm wounds, cold, arousal, alcohol), maximal force and `reaction_ms` as the
+    /// caller measured it. Ready for `timing::action_seconds`, `timing::item_seconds` and for a
+    /// per-body timing port (requests/we-acts-social.md 6).
     ///
     /// `load_kg` is the whole load the body carries (it becomes `MoverView::load_frac`);
     /// `env.load_kg` is extra and `speed_ms` adds it on top, so a load belongs in one of the two,
@@ -1271,12 +1290,13 @@ impl Body {
     /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`.
     pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
+        let caps = self.caps(ctx, p);
         crate::timing::TimingView {
             walk_ms: crate::locomotion::speed_ms(&mover, crate::locomotion::Gait::Walk, env, p),
             sprint_ms: crate::locomotion::sprint_ms(&mover) * mover.effort_speed,
             rise_s: crate::locomotion::rise_seconds(mover.speed_cap, mover.load_frac, p),
-            fine_hands: self.arousal.fine_motor(p),
-            max_force_n: exertion::max_force_n(mover.strength, mover.mass_kg, 1.0, None),
+            fine_hands: caps.fine,
+            max_force_n: self.force_of(&caps),
             reaction_ms,
             mover,
         }
@@ -2158,6 +2178,96 @@ mod tests {
         assert!(v.walk_ms > 0.8 && v.sprint_ms > v.walk_ms);
         let door = crate::timing::action_seconds(&crate::timing::ActionKind::DoorOpen, &v, &p);
         assert!(door.is_finite() && door > 0.0);
+    }
+
+    #[test]
+    fn hold_limits_are_those_of_the_carry_plan() {
+        use crate::locomotion::{carry_plan, MoveEnv};
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let rested = body(13);
+        let mut hurt = rested.clone();
+        hurt.wounds = vec![Wound::new(WoundId(1), BodyPart::RightArm, WoundKind::Cut, 3, 0.0, hurt.now())];
+        let mut spent = rested.clone();
+        spent.effort.w_bal_j = 0.0;
+        let env = MoveEnv::default();
+        for b in [&rested, &hurt, &spent] {
+            let lim = b.hold_limits(&ctx, &p);
+            let v = b.timing_view(0.0, &env, 240.0, &ctx, &p);
+            assert_eq!(lim.hands, 2);
+            for kg in [0.5, 10.0, 0.99 * lim.carry_kg, 1.01 * lim.carry_kg, 500.0] {
+                let plan = carry_plan(&v.mover, v.max_force_n, kg, &env, 10.0, &p);
+                assert_eq!(plan.limit_kg, lim.carry_kg);
+                assert_eq!(plan.possible, lim.load_ok(kg), "{kg} kg of {lim:?}");
+                assert_eq!(plan.possible, lim.can_hold(kg, 0.0, 0), "{kg} kg in both hands of {lim:?}");
+            }
+        }
+        let full = rested.hold_limits(&ctx, &p);
+        assert!(full.can_hold(5.0, 0.0, 1) && !full.can_hold(5.0, 0.0, 2));
+        for (what, b) in [("wounded", &hurt), ("spent", &spent)] {
+            let less = b.hold_limits(&ctx, &p);
+            assert!(less.carry_kg < full.carry_kg && less.one_hand_kg < full.one_hand_kg, "{what}: {less:?} of {full:?}");
+            let kg = 0.99 * full.carry_kg;
+            assert!(full.can_hold(kg, 0.0, 0) && !less.can_hold(kg, 0.0, 0), "{what}");
+        }
+    }
+
+    #[test]
+    fn an_arm_that_is_out_has_no_hand_and_the_senseless_hold_nothing() {
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let mut sound = body(13);
+        sound.profile.old_wounds.clear();
+        let full = sound.hold_limits(&ctx, &p);
+        let cut = |part: BodyPart, id: u64, severity: u8| Wound::new(WoundId(id), part, WoundKind::Cut, severity, 0.0, sound.now());
+        let mut tied = cut(BodyPart::LeftArm, 1, 1);
+        tied.tourniquet_s = Some(0.0);
+        for w in [cut(BodyPart::LeftArm, 1, 5), tied] {
+            let mut b = sound.clone();
+            b.wounds = vec![w];
+            let one = b.hold_limits(&ctx, &p);
+            assert_eq!(one.hands, 1);
+            assert!((one.one_hand_kg - full.one_hand_kg).abs() < 1e-9, "the sound hand is as strong: {one:?} of {full:?}");
+            assert!(one.can_hold(5.0, 0.0, 0) && !one.can_hold(5.0, 0.0, 1));
+            b.wounds.push(cut(BodyPart::RightArm, 2, 5));
+            assert!(!b.hold_limits(&ctx, &p).can_hold(0.1, 0.0, 0), "both arms out");
+        }
+        // a leg is not a hand
+        let mut lame = sound.clone();
+        lame.wounds = vec![cut(BodyPart::LeftLeg, 1, 5)];
+        assert_eq!(lame.hold_limits(&ctx, &p), full);
+
+        let mut out = sound.clone();
+        out.vit.loc_cause = Some(LocCause::Shock);
+        let mut dead = sound.clone();
+        dead.vit.alive = false;
+        for b in [&out, &dead] {
+            let lim = b.hold_limits(&ctx, &p);
+            assert_eq!(lim.hands, 0);
+            assert!(!lim.can_hold(0.1, 0.0, 0) && !lim.load_ok(0.1), "{lim:?}");
+        }
+    }
+
+    #[test]
+    fn numb_hands_are_slower_at_hand_work_only() {
+        use crate::timing::{action_seconds, item_seconds, ActionKind};
+        let p = BodyParams::default();
+        let ctx = StepCtx::default();
+        let warm = body(13);
+        let mut numb = warm.clone();
+        numb.thermal.hand_exposure = 1.0;
+        let view = |b: &Body| b.timing_view(0.0, &crate::locomotion::MoveEnv::default(), 240.0, &ctx, &p);
+        let (w, n) = (view(&warm), view(&numb));
+        // the cold counts once: it is in the fine motor capacity
+        let share = thermal::hand_function(1.0, numb.thermal.shiver) / thermal::hand_function(warm.thermal.hand_exposure, warm.thermal.shiver);
+        assert!((n.fine_hands / w.fine_hands - share).abs() < 1e-9, "{} {}", n.fine_hands, w.fine_hands);
+        for key in ["take", "put", "draw:belt", "search:place"] {
+            let (a, b) = (item_seconds(key, &w, &p).unwrap(), item_seconds(key, &n, &p).unwrap());
+            assert!(b > 2.0 * a, "{key}: {b} vs {a}");
+        }
+        assert!(action_seconds(&ActionKind::DoorOpen, &n, &p) > action_seconds(&ActionKind::DoorOpen, &w, &p));
+        let step = ActionKind::Step { n: 1 };
+        assert_eq!(action_seconds(&step, &n, &p), action_seconds(&step, &w, &p));
     }
 
     #[test]

@@ -78,7 +78,7 @@ fn cataclysm_onset_is_reported_once_and_is_deterministic() {
 
 /// spec-mind-perc:F4: who survives a day of deadly cataclysm is frightened by the chance of death
 /// it was, 100 x (1 - exp(-H)) with H the day's integrated hazard (times `HOME_SHELTER` for a person
-/// with a home), or by the panic floor (90) when the fear save fails; without a schedule nobody is.
+/// at home, the others have no known place), or by the panic floor (90) when the fear save fails; without a schedule nobody is.
 #[test]
 fn cataclysm_survivors_are_frightened() {
     // The integrated hazard of the day and the (has a home, fear) of every survivor.
@@ -88,7 +88,11 @@ fn cataclysm_survivors_are_frightened() {
         or.cataclysm = cw;
         let (mut st, ids) = small_world(4, &or, 40);
         for (i, pid) in ids.iter().enumerate() {
-            st.people.get_mut(*pid).expect("p").ext.home = (i % 2 == 0).then_some(PlaceId(900 + i as u64));
+            let home = (i % 2 == 0).then_some(PlaceId(900 + i as u64));
+            st.people.get_mut(*pid).expect("p").ext.home = home;
+            if let Some(home) = home {
+                st.whereabouts.place(ActorId::Person(*pid), home, None, None).expect("placed");
+            }
         }
         let s = st.sites.get(site()).expect("site");
         let (clock, lat, lon) = (s.clock(st.epoch), s.lat, s.lon);

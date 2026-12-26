@@ -515,9 +515,58 @@ pub struct CarryPlan {
     pub met: f64,
 }
 
+/// Heaviest load a body carries, kg: carry_max_of_force x max_force / g (s06 3.7).
+pub fn carry_limit_kg(max_force_n: f64, p: &BodyParams) -> f64 {
+    p.cfg.carry_max_of_force * max_force_n / G
+}
+
+/// Hands of a human body.
+pub const HANDS: u8 = 2;
+
+/// \[NEW\] What a body can take into its hands and carry now (s09 3.18 hold check, s13 `body.can_hold`):
+/// plain data, so an item registry can ask without knowing the body. Made by `Body::hold_limits`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoldLimits {
+    /// Heaviest load carried in all, kg: the limit of `carry_plan`.
+    pub carry_kg: f64,
+    /// Heaviest thing one hand holds, kg.
+    pub one_hand_kg: f64,
+    /// Hands that can grasp, free or not.
+    pub hands: u8,
+}
+
+impl HoldLimits {
+    /// Limits of a body with this maximal force and this many usable hands.
+    ///
+    /// `max_force_n` is the force of one hand as the mean over both arms (the arm wounds enter the
+    /// strength as (left + right)/2, s06), so an arm that is out halves it. The hand that is left is as
+    /// strong as before: the force is shared by the usable hands only. \[NEW\] \[unverified\]
+    pub fn of(max_force_n: f64, hands: u8, p: &BodyParams) -> HoldLimits {
+        let one_hand_kg = if hands == 0 { 0.0 } else { max_force_n / G * f64::from(HANDS) / f64::from(hands) };
+        HoldLimits { carry_kg: carry_limit_kg(max_force_n, p), one_hand_kg, hands }
+    }
+
+    /// Can the body take a thing of `kg` into its hands, with `held_kg` in them already and `hands_used`
+    /// of them taken? False, in the order of s03 3.34: a mass that is not finite or not above 0; no usable
+    /// hand; no free hand; too heavy, for the free hands \[NEW\] \[unverified\] or, together with what is
+    /// held, for the body. Sleep is not checked here: the caller refuses who is asleep (s13 6.3.1).
+    pub fn can_hold(&self, kg: f64, held_kg: f64, hands_used: u8) -> bool {
+        if !kg.is_finite() || kg <= 0.0 {
+            return false;
+        }
+        let free = self.hands.saturating_sub(hands_used);
+        free > 0 && kg <= self.one_hand_kg * f64::from(free) && held_kg >= 0.0 && held_kg + kg <= self.carry_kg
+    }
+
+    /// Can the body carry `total_kg` in all (hands, bag, clothes)?
+    pub fn load_ok(&self, total_kg: f64) -> bool {
+        (0.0..=self.carry_kg).contains(&total_kg)
+    }
+}
+
 /// carry_plan(view, load): limit = 2 max_force/g; speed with the load; MET from Pandolf.
 pub fn carry_plan(v: &MoverView, max_force_n: f64, load_kg: f64, env: &MoveEnv, dist_m: f64, p: &BodyParams) -> CarryPlan {
-    let limit = p.cfg.carry_max_of_force * max_force_n / G;
+    let limit = carry_limit_kg(max_force_n, p);
     if load_kg > limit {
         return CarryPlan { possible: false, limit_kg: limit, speed_ms: 0.0, seconds: None, met: 1.0 };
     }
@@ -672,5 +721,36 @@ mod tests {
         let cp = carry_plan(&adult(), c.max_force_n, 20.0, &MoveEnv::default(), 100.0, &p);
         assert!(cp.possible && cp.met > 1.0);
         assert!(!carry_plan(&adult(), c.max_force_n, 200.0, &MoveEnv::default(), 100.0, &p).possible);
+    }
+
+    #[test]
+    fn hold_limits_follow_the_carry_limit_and_the_free_hands() {
+        let p = BodyParams::default();
+        // the reference adult: 41 kgf in each hand, twice that carried
+        let force = crate::exertion::max_force_n(1.0, 70.0, 1.0, None);
+        let two = HoldLimits::of(force, HANDS, &p);
+        assert_eq!(two.carry_kg, carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, &p).limit_kg);
+        assert!((two.one_hand_kg - 41.0).abs() < 1e-9 && (two.carry_kg - 82.0).abs() < 1e-9, "{two:?}");
+
+        assert!(two.can_hold(50.0, 0.0, 0), "with both hands");
+        assert!(!two.can_hold(50.0, 0.0, 1), "too heavy for the hand that is left");
+        assert!(two.can_hold(30.0, 40.0, 1));
+        assert!(!two.can_hold(30.0, 60.0, 1), "too heavy together with what is held");
+        for used in [2, 3, u8::MAX] {
+            assert!(!two.can_hold(0.1, 0.0, used), "no free hand: {used}");
+        }
+        for kg in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!two.can_hold(kg, 0.0, 0), "{kg} kg");
+        }
+        assert!(!two.can_hold(1.0, f64::NAN, 0) && !two.can_hold(1.0, -5.0, 0));
+
+        assert!(two.load_ok(0.0) && two.load_ok(two.carry_kg));
+        assert!(!two.load_ok(two.carry_kg + 0.01) && !two.load_ok(f64::NAN) && !two.load_ok(-1.0));
+
+        // one arm out: half the mean force, the other hand as strong as before
+        let one = HoldLimits::of(force / 2.0, 1, &p);
+        assert!((one.one_hand_kg - two.one_hand_kg).abs() < 1e-9 && (one.carry_kg - two.carry_kg / 2.0).abs() < 1e-9, "{one:?}");
+        let none = HoldLimits::of(force, 0, &p);
+        assert!(none.one_hand_kg == 0.0 && !none.can_hold(0.1, 0.0, 0), "no usable hand");
     }
 }

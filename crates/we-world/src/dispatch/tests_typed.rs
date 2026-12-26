@@ -465,6 +465,42 @@ fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
     assert!(fam.staged(ActorId::Person(who), &cls).is_none());
 }
 
+/// DECISIONS 64: the pipeline refuses a staged act nobody timed, and the world reports its gap when it
+/// takes the act back.
+#[test]
+fn an_untimed_staged_act_leaves_its_gap() {
+    use we_acts::{ActLogEntry, ActObservation, AttemptReport};
+    use we_acts_social::common::RollCtx;
+    use we_acts_social::family::THINGS;
+    use we_acts_social::staging::Staged;
+    use we_acts_social::things::{XCls, XDoor, XEnt, XFacts, XFrame};
+    use we_contracts::keys::DoorId;
+    use we_contracts::scales::{CostClass, DoorState, Feel};
+    use we_core::scale::Difficulty;
+    let mut e = bare(82, 3);
+    let me = ActorId::Person(e.info().head.unwrap());
+    let fam = SocialFamily::things().unwrap();
+    let mut x = XFacts::new(me);
+    x.doors.insert(DoorId(1), XDoor { state: DoorState::Closed, inside: false, lockable: true, owner: None });
+    assert!(x.timing.is_empty());
+    let f = XFrame::new(XCls::Open, me).p(XEnt::Door(DoorId(1)));
+    let cls = fam.stage(Staged::Things { f, x, roll: RollCtx::new(THINGS, "open", me, None, 1000, 7) }).unwrap();
+    let now = e.st.now;
+    let refused = AttemptReport {
+        observation: ActObservation { done: false, feel: Feel::Refused, refused: None, duration: CostClass::Instant, going: false },
+        ledger: ActLogEntry { n: 0, at: now, actor: me, class: cls.clone(), family: we_acts::FamilyId::new(THINGS).unwrap(), ok: false, refusal: None, skill: None, difficulty: Difficulty::Average, degree: None, seconds: 0.0, met: None, effects: vec![], quals: vec![], process: None },
+        effects: vec![],
+        contract: vec![],
+        events: vec![],
+        noticed: vec![],
+        process: None,
+    };
+    e.settle_social(&fam, me, None, &cls, &refused, now);
+    let told = gaps(&e, "world.acts.social");
+    assert!(told.iter().any(|g| g == "things_exchange.open:gap:timing"), "{told:?}");
+    assert!(fam.staged(me, &cls).is_none());
+}
+
 /// Moods and ties of a typed social outcome reach the mind stores.
 #[test]
 fn social_mood_and_tie_rows_reach_the_mind() {

@@ -916,12 +916,14 @@ impl DailySystem {
             }
             DailySystem::Hazards => {
                 let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
+                // Who acted on the day is where he went; nobody else left home (DECISIONS 63).
+                let lived = mode == DayMode::Watched;
                 match crate::wide::fire_p_day(st, or, site, start) {
-                    Some(p) => out.extend(crate::wide::house_fires(st, or, site, LocalDay(day.0 - 1), at, p)),
+                    Some(p) => out.extend(crate::wide::house_fires_as(st, or, site, LocalDay(day.0 - 1), at, p, lived)),
                     None => out.extend(st.gap("sim.wide.no_weather_or_sky", format!("{site:?}"))),
                 }
-                out.extend(crate::hazards::local_day(st, or, site, LocalDay(day.0 - 1), at));
-                out.extend(crate::hazards::cataclysm_day(st, or, site, LocalDay(day.0 - 1), at));
+                out.extend(crate::hazards::local_day_as(st, or, site, LocalDay(day.0 - 1), at, lived));
+                out.extend(crate::hazards::cataclysm_day_as(st, or, site, LocalDay(day.0 - 1), at, lived));
             }
             DailySystem::Obligations => {
                 for b in st.obligations.break_overdue(now) {
@@ -3425,5 +3427,77 @@ mod body_clock_tests {
         let at = st.now.saturating_add(Span::std_days(1));
         own_life(&mut st, site_a(), at);
         assert_eq!(known(&st, ids[2], "home.address", at), None);
+    }
+}
+
+#[cfg(test)]
+mod hazard_stand_tests {
+    use super::*;
+    use crate::action::NoExecutor;
+    use crate::oracles::{GraphRoads, WeatherOracle, WeatherSample};
+    use crate::tests::{site_a, spot, world, Mild};
+    use std::sync::Arc;
+    use we_contracts::keys::ControllerId;
+    use we_contracts::scales::{Light, PlaceKind};
+    use we_contracts::space::PlaceGraph;
+    use we_core::id::{PlaceId, WorldSeed};
+    use we_hazards::local as hz;
+
+    /// Mild days without any storm of their own.
+    struct Calm;
+    impl WeatherOracle for Calm {
+        fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
+            Mild.at(lat, lon, at)
+        }
+        fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<hz::HazardHour>> {
+            Some(vec![hz::HazardHour::calm(15.0, 60.0); hours as usize])
+        }
+        fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<hz::MonthClimate> {
+            Some(hz::MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+        }
+    }
+
+    /// stubs:S12: a day the running world steps meets people where they stand. A storm that fells a tree on
+    /// everybody in the open hurts who is in the field at the end of the day, though he has a home, and
+    /// spares who is at home. Controllers drive all of them, so nobody walks away before midnight.
+    #[test]
+    fn s12_a_storm_of_a_watched_day_hurts_who_stands_in_the_field() {
+        const STORM: &str = "only.x";
+        const HOUSE: PlaceId = PlaceId(301);
+        const FIELD: PlaceId = PlaceId(304);
+        let places = vec![spot(HOUSE, PlaceKind::Hall, Light::Indoor), spot(FIELD, PlaceKind::Field, Light::Outdoor)];
+        let graph = PlaceGraph { seed: WorldSeed(1), settlement: site_a(), places, links: Vec::new(), doors: Vec::new(), home: None, work: None };
+        let mut or = WorldOracles::bare();
+        or.weather = Some(Arc::new(Calm));
+        or.roads = Some(Arc::new(GraphRoads { graphs: [(site_a(), graph)].into_iter().collect(), opts: Default::default() }));
+        let (mut st, _) = world(71, &or);
+        let ids = st.residents(site_a());
+        let stands: Vec<(PersonId, PlaceId)> = ids.iter().enumerate().map(|(i, pid)| (*pid, if i % 2 == 0 { FIELD } else { HOUSE })).collect();
+        for (n, (pid, place)) in (1..).zip(&stands) {
+            st.set_control(*pid, ControlKind::External(ControllerId(n))).expect("control");
+            let p = st.people.get_mut(*pid).expect("p");
+            p.ext.home = Some(HOUSE);
+            p.core.dies = Instant::MAX;
+            st.whereabouts.place(ActorId::Person(*pid), *place, None, None).expect("placed");
+        }
+        let (now, epoch) = (st.now, st.epoch);
+        let s = st.sites.get_mut(site_a()).expect("site");
+        assert_eq!(s.lod, Lod::Active);
+        let clock = s.clock(epoch);
+        let day = clock.local(now).day.0;
+        s.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
+        s.hazards.state.day = Some(day - 1);
+        let data = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
+        s.hazards.events.push(hz::HazardEvent { id: STORM.into(), day, minute: 600, dur_min: 60, near: true, start: day * i64::from(s.day_min) + 600, data });
+
+        advance(&mut st, &or, &mut NoExecutor, clock.day_start(LocalDay(day + 1))).expect("advance");
+
+        let met = st.sites.get(site_a()).expect("site").hazards.applied.get(STORM).cloned().unwrap_or_default();
+        for (pid, place) in stands {
+            assert!(met.contains(&pid), "the storm came: {met:?}");
+            let p = st.people.get(pid).expect("p");
+            let hurt = !p.core.alive || !p.body.as_ref().expect("body").wounds.is_empty();
+            assert_eq!(hurt, place == FIELD, "{pid:?} stood in {place:?}");
+        }
     }
 }

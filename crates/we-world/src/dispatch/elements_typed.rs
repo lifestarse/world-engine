@@ -424,11 +424,11 @@ mod tests {
     use we_contracts::control::{EntityRef, Handle};
     use we_contracts::effect::OffenceKind;
     use we_contracts::keys::ControllerId;
+    use we_contracts::space::Address;
     use we_core::record::MemStore;
-    use we_sim::homes::Address;
 
     /// `who` lives in this house from now on.
-    fn lives_in(e: &mut Engine<MemStore>, who: PersonId, house: u16) {
+    fn lives_in(e: &mut Engine<MemStore>, who: PersonId, house: u32) {
         e.st.people.get_mut(who).unwrap().ext.address = Some(Address { street: 900, house, flat: None });
     }
 

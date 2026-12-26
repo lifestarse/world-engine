@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_acts::Prim;
 use we_contracts::keys::DoorId;
+use we_contracts::ports::{BodyTiming, TimedAct};
 use we_contracts::scales::{DoorState, RefuseReason, Role, TargetKind, VitalStatus, Volume, WoundKind};
 use we_core::id::{ActorId, PlaceId};
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
@@ -717,7 +718,7 @@ pub struct VActor {
     pub owned: Vec<Thing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach_m: Option<f64>,
-    /// Body tempo, 1.0 nominal.
+    /// Body tempo, 1.0 nominal; divides the seconds of the rounds.
     pub pace: f64,
     #[serde(default)]
     pub bound: bool,
@@ -940,8 +941,9 @@ pub struct Witness {
     pub guarding: bool,
 }
 
-/// Body timing (MTM-derived seconds; None = a contract violation when needed).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Seconds of the work units for the actor's body, from the body timing port (`Timing::of`). None = the
+/// body cannot do it or nobody timed it: a Gap when it is needed.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Timing {
     /// "take": one manual movement, ~1 s.
     pub manual_s: Option<f64>,
@@ -951,10 +953,11 @@ pub struct Timing {
     pub step_s: Option<f64>,
 }
 
-impl Default for Timing {
-    /// Reference timings [unverified]: take 1.0 s, close door 2.0 s, key in lock 3.0 s, round 3 s, step 0.6 s.
-    fn default() -> Self {
-        Timing { manual_s: Some(1.0), close_door_s: Some(2.0), key_in_lock_s: Some(3.0), round_s: Some(we_contracts::fight::ROUND_S), step_s: Some(0.6) }
+impl Timing {
+    /// The seconds of the body of `who`.
+    pub fn of(port: &dyn BodyTiming, who: ActorId) -> Timing {
+        let s = |act| port.action_seconds(who, act);
+        Timing { manual_s: s(TimedAct::Take), close_door_s: s(TimedAct::DoorClose), key_in_lock_s: s(TimedAct::KeyInLock), round_s: s(TimedAct::Round), step_s: s(TimedAct::Step { n: 1 }) }
     }
 }
 
@@ -1352,7 +1355,9 @@ pub struct VCost {
     pub resisting: bool,
 }
 
-/// Seconds = n x unit_s x mult / max(0.05, pace). A missing unit time is a contract gap.
+/// Seconds = n x unit_s x mult; rounds, which last the same for every body, are divided by
+/// max(0.05, pace). The other units are timed for the actor's body, so its slowness is in them already
+/// (DECISIONS 64). A missing unit time is a contract gap.
 pub fn cost(f: &VFrame, x: &VFacts) -> Result<VCost, Gap> {
     let c = class(f.cls);
     let (unit, mut n) = c.work;
@@ -1360,15 +1365,16 @@ pub fn cost(f: &VFrame, x: &VFacts) -> Result<VCost, Gap> {
         n = BIND_LEGS_N;
     }
     let t = &x.timing;
+    let need = |s: Option<f64>, act: TimedAct| s.ok_or_else(|| Gap::new("timing", &[timing_key(act)]));
     let unit_s = match unit {
-        WorkUnit::Manual => t.manual_s.ok_or_else(|| Gap::new("timing", &["take"]))?,
-        WorkUnit::Door => t.close_door_s.ok_or_else(|| Gap::new("timing", &["close door"]))? + t.key_in_lock_s.ok_or_else(|| Gap::new("timing", &["key in lock"]))?,
-        WorkUnit::Round => t.round_s.ok_or_else(|| Gap::new("timing", &["round_s"]))?,
-        WorkUnit::Step => t.step_s.ok_or_else(|| Gap::new("timing", &["step"]))?,
+        WorkUnit::Manual => need(t.manual_s, TimedAct::Take)?,
+        WorkUnit::Door => need(t.close_door_s, TimedAct::DoorClose)? + need(t.key_in_lock_s, TimedAct::KeyInLock)?,
+        WorkUnit::Round => need(t.round_s, TimedAct::Round)?,
+        WorkUnit::Step => need(t.step_s, TimedAct::Step { n: 1 })?,
     };
     let res = resisting(x.patient.as_ref());
     let mult = if res && unit == WorkUnit::Manual { RESIST_MULT } else { 1.0 };
-    let pace = if x.actor.pace.is_finite() { x.actor.pace.max(MIN_PACE) } else { 1.0 };
+    let pace = if unit == WorkUnit::Round && x.actor.pace.is_finite() { x.actor.pace.max(MIN_PACE) } else { 1.0 };
     let seconds = r2(n * unit_s * mult / pace);
     let present = x.patient.as_ref().is_some_and(|p| p.present);
     let met = if res && present { c.met_resisted.unwrap_or(c.met) } else { c.met };
@@ -2060,6 +2066,7 @@ mod tests {
     fn resisted() -> VFacts {
         let mut x = VFacts::new(VActor::person(ME));
         x.patient = Some(VPatient::person(FOE, 0.5));
+        x.timing = Timing::of(&crate::tests::Hands(1.0), ME);
         x
     }
 
@@ -2124,6 +2131,7 @@ mod tests {
         let phys = JudgePhysics::new(WorldSeed(5)).with_sheet(ME, 30.0, &[(SkillId::WRESTLING, 50)]).with_sheet(FOE, 30.0, &[(SkillId::WRESTLING, 50)]);
         let mut x = VFacts::new(VActor::person(ME));
         x.actor.held_by.push(FOE);
+        x.timing = Timing::of(&crate::tests::Hands(1.0), ME);
         let mut seen = BTreeSet::new();
         for n in 0..100 {
             let (raw, _) = raw_of(VCls::BreakFree, &x, &phys, n);

@@ -193,3 +193,12 @@ Pass 5 (review fixes):
   `a_going_act_moves_no_mood_yet`; dispatched: `a_dispatched_long_act_moves_no_mood_at_its_start`). Request: a process that carries the typed outcome (or `ActEffect` variants for Mood and Tie),
   handed back when it finishes or is interrupted.
 - OPEN: items 2, 3 (the kept rows above), 6, 11, 12, 13.
+
+## r1-space-place-graph status (2026-12-25)
+
+- RESOLVED (built and tested at 454b529): item 6 - the port `we_contracts::ports::BodyTiming`, its implementation `we_links::timing::WorldTiming`
+  (over `we_links::timing::PersonTiming`: one person on a known ground, with `kind_seconds` for any `ActionKind`),
+  and `things::timing(port, who)` / `violence::Timing::of(port, who)` instead of the reference constants (DECISIONS.md 64).
+- OPEN, we-world: nothing in production stages `Staged::Things` or `Staged::Violence` yet. Who builds these facts must fill
+  `timing` from `WorldTiming`; without it every body-timed act is a `timing` gap: the pipeline refuses it without an attempt
+  (`Staged::refusal`), and we-world reports `Staged::gap` when it takes the act back (`settle_social`).

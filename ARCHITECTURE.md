@@ -1828,7 +1828,7 @@ myworld/
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
                        roster: RosterEpoch, state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
                        ended, acts_ext, places }   (acts_ext is absent while empty, places while the place graphs
-                       in use are those of the state; the agenda is part of state)
+                       in use are those of the state, DECISIONS.md 29, 63; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
   LOCK

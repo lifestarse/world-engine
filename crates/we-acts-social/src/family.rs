@@ -280,12 +280,18 @@ impl SocialFamily {
     /// The things-and-exchange family.
     pub fn things() -> Result<SocialFamily, String> {
         use crate::things::{class, XCls, XPre};
-        let timing = crate::things::timing();
+        // The class table has no actor: a body-timed act is priced for the reference adult, and
+        // `cost_extra` applies the slowness of the real one.
+        let params = we_body::params::BodyParams::default();
+        let adult = we_body::timing::TimingView::reference(&params);
         let rows = XCls::ALL
             .iter()
             .map(|c| {
                 let k = class(*c);
-                let secs = k.timing.and_then(|t| timing.get(t).copied()).unwrap_or(k.base_s);
+                let secs = match k.timing {
+                    Some(act) => we_body::timing::timed_seconds(act, &adult, &params).ok_or_else(|| format!("{THINGS}.{}: no seconds of {act:?}", c.key()))?,
+                    None => k.base_s,
+                };
                 let mut m = ClassMeta::new(None, Difficulty::Average, secs, k.met);
                 m.hands = if k.pre.contains(&XPre::Hands2) { 2 } else if k.pre.contains(&XPre::Grasp) { 1 } else { 0 };
                 m.fine = k.pre.contains(&XPre::Fine);
@@ -295,9 +301,9 @@ impl SocialFamily {
                 m.to_actor = matches!(c, XCls::Buy);
                 m.sells = matches!(c, XCls::Sell);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
-                (c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence)
+                Ok((c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence))
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Self::build(THINGS, rows)
     }
 
@@ -474,7 +480,9 @@ impl ActFamily for SocialFamily {
             return s;
         }
         if m.seconds > 0.0 {
-            m.seconds * if m.hands > 0 { facts.manual_factor() } else { 1.0 } / facts.tempo()
+            // Fine work (a key in a lock) is hand work, also in a class that names no grasp.
+            let manual = if m.hands > 0 || m.fine { facts.manual_factor() } else { 1.0 };
+            m.seconds * manual / facts.tempo()
         } else {
             base_s
         }
@@ -672,6 +680,20 @@ mod tests {
         assert_eq!(moves_and_owners(&fx), (vec![], vec![]), "{fx:?}");
         let fx = contract_of(&things, "sell", p(1), Role::Recipient);
         assert_eq!(moves_and_owners(&fx), (vec![p(2)], vec![Some(p(2))]), "{fx:?}");
+    }
+
+    /// DECISIONS 64: a door act by the class table takes the class seconds times 'manual', a key in a lock too;
+    /// talk does not wait for the hands.
+    #[test]
+    fn poor_hands_slow_a_key_in_a_lock_as_they_slow_a_door() {
+        let things = SocialFamily::things().unwrap();
+        for (cls, slowed) in [("open", 2.0), ("close", 2.0), ("lock", 2.0), ("unlock", 2.0), ("tie", 2.0), ("borrow", 1.0)] {
+            let (plan, mut facts) = act_on_item(&things, cls, Some(p(1)), &[]);
+            let sound = things.cost_extra(&plan, &facts, 999.0);
+            assert_eq!(sound, things.meta(&plan.frame.cls).unwrap().seconds, "{cls}");
+            facts.body.manual = 2.0;
+            assert_eq!(things.cost_extra(&plan, &facts, 999.0), slowed * sound, "{cls}");
+        }
     }
 
     /// s13 6.3.1 'source_here', 'seller_has': a purchase that names no person as the seller, or a thing that

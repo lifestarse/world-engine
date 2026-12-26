@@ -19,6 +19,8 @@ pub enum SpaceError {
     InTransit(String),
     #[error("{0} is already at the destination")]
     AlreadyThere(String),
+    #[error("{0} opens onto no street")]
+    NoStreet(String),
     #[error("no travel time for {0}")]
     NoMinutes(String),
     #[error("cannot move: speed {0} m/s")]

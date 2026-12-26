@@ -335,13 +335,16 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// After the attempt of a staged social act: drops a staging the pipeline refused before the
-    /// outcome hook and routes the typed outcome to the world's stores. `target`: the other party
-    /// (`Staged::Social`).
+    /// outcome hook, with the gap of an act nobody timed (DECISIONS 64), and routes the typed outcome
+    /// to the world's stores. `target`: the other party (`Staged::Social`).
     pub(crate) fn settle_social(&mut self, fam: &SocialFamily, actor: ActorId, target: Option<PersonId>, cls: &ClassId, report: &AttemptReport, at: Instant) {
         // Left over when the pipeline refused the act before the outcome hook.
-        let left = fam.unstage(actor, cls).is_some();
+        let left = fam.unstage(actor, cls);
+        if let Some(g) = left.as_ref().and_then(SocStaged::gap) {
+            self.gap("world.acts.social", format!("{}:gap:{}", cls.as_str(), g.what));
+        }
         let Some(run) = fam.take_outcome(actor, cls) else {
-            if report.ledger.ok && left {
+            if report.ledger.ok && left.is_some() {
                 self.gap("world.acts.social", format!("{}: the staged outcome was not run", cls.as_str()));
             }
             return;

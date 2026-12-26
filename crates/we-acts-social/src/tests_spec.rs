@@ -24,6 +24,7 @@ mod violence_spec {
 
     fn facts_with(patient: VPatient) -> VFacts {
         let mut x = VFacts::new(VActor::person(p(1)));
+        x.timing = Timing::of(&crate::tests::Hands(1.0), p(1));
         x.patient = Some(patient);
         x
     }
@@ -1229,6 +1230,7 @@ mod review_fixes {
             sd.strength_n = strength;
             v.door = Some(VDoor { id: Ent::Door(DoorId(4)), state: DoorState::Closed, lockable: true, key_ok: None, strength_n: None, strength_missing: Vec::new(), space: Some(sd) });
             let mut x = VFacts::new(VActor::person(p(1)));
+            x.timing = Timing::of(&crate::tests::Hands(1.0), p(1));
             x.patient = Some(v);
             x
         };

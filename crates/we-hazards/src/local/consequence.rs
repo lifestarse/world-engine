@@ -20,7 +20,7 @@ use we_checks::combat::{grade, injury_ratio, pick_part, wound_bleed_ml_min, BLUN
 use we_checks::{Body, DamageKind, DiceSource};
 use we_contracts::effect::WoundSpec;
 use we_contracts::genesis::TechTier;
-use we_contracts::scales::WoundKind;
+use we_contracts::scales::{PlaceKind, WoundKind};
 use we_core::id::{PersonId, PlaceId};
 use we_core::math::{powf, round_to, PI};
 use we_environ::dwelling::{RoofMat, WallMat};
@@ -83,7 +83,8 @@ impl BurningPlace {
 pub struct Displaced {
     pub day: WorldDay,
     pub cause: HazardCause,
-    /// The person's home. None: someone without a home fled (a displaced person always has one).
+    /// The home the person lost or fled. A flight from any other place has no `Displaced` at all
+    /// (`WorldEffect::Fled`).
     pub home: Option<PlaceId>,
 }
 
@@ -226,11 +227,29 @@ pub struct PlaceInfo {
     pub indoor: bool,
     /// The home (building) the place belongs to, if any.
     pub home: Option<PlaceId>,
+    /// Open ground a wildfire front burns when it reaches the settlement (see [`ground_burns`]).
+    /// Read for outdoor places only: an indoor place catches fire from embers.
+    pub ground_burns: bool,
     /// \[NEW\] Structural class of the building (quake, wind and ember behaviour). Required, like
     /// `roof`: a graph that does not know its buildings is rejected, not read as light timber.
     pub class: BuildingClass,
     /// \[NEW\] Roof class of the building (ash collapse).
     pub roof: RoofClass,
+}
+
+impl PlaceInfo {
+    /// Whether losing this place is losing `home`: the home place itself or one of its rooms. The
+    /// yard of a house is not a room: the house stands when the yard burns or slides.
+    fn is_room_of(&self, home: PlaceId) -> bool {
+        self.id == home || (self.indoor && self.home == Some(home))
+    }
+}
+
+/// Whether the ground of an outdoor place of this kind carries a wildfire: the field and the yard
+/// (s10 3.10, w2 3.6) and the forest \[NEW\] (the site graph has forests, the Python one had none).
+/// Streets, markets, stations, piers and water do not burn.
+pub fn ground_burns(kind: PlaceKind) -> bool {
+    matches!(kind, PlaceKind::Field | PlaceKind::Yard | PlaceKind::Forest)
 }
 
 /// A person of the settlement graph.
@@ -284,7 +303,9 @@ pub enum WorldEffect {
     Wound { event: String, person: PersonId, wound: WoundSpec, fresh: bool },
     Death { event: String, person: PersonId, cause: DeathCause },
     Displaced { event: String, person: PersonId, displaced: Displaced },
-    Fled { event: String, person: PersonId, displaced: Displaced },
+    /// A person ran from a burning place. `displaced` is Some only when that place is their own home
+    /// (or a room of it); a flight from any other place leaves the home as it was.
+    Fled { event: String, person: PersonId, displaced: Option<Displaced> },
     /// \[NEW\] (s07 8.5, spec-mind-perc:F4) A person the event threatened, with the expected
     /// lethality of the event at their place (the scene's fear threat, plus the fire of a place set
     /// burning). A slide threatens only the people of the places it hit. Emitted before the
@@ -308,6 +329,7 @@ pub struct HazardLedger {
     pub burning: BTreeMap<PlaceId, BurningPlace>,
     pub prices: BTreeMap<Good, PriceShock>,
     pub displaced: BTreeMap<PersonId, Displaced>,
+    /// People who fled their own burning home (a flight from another place is not kept).
     pub fled: BTreeMap<PersonId, Displaced>,
     /// Deepest flood applied on `flood_day`.
     pub flood_m: f64,
@@ -345,6 +367,7 @@ fn sorted_places(ctx_places: &[PlaceInfo]) -> Vec<PlaceInfo> {
     v
 }
 
+/// The `n` draws of a slide over all places, indoor and outdoor, repeated hits merged (s10 3.10).
 fn pick_places(ev: &HazardEvent, places: &[PlaceInfo], n: u32, dice: &DiceSource) -> BTreeSet<PlaceId> {
     let mut out = BTreeSet::new();
     if places.is_empty() {
@@ -441,7 +464,8 @@ fn impact_of(ev: &HazardEvent, places: &[PlaceInfo], settle_km: f64, g: f64, dic
         HazardKind::LightningFire { .. } | HazardKind::HouseFire { .. } => im.burning = im.hit.clone(),
         HazardKind::WildfireReach { bldg_p, .. } => {
             for p in places {
-                if !p.indoor || u01(dice, (ev.id.as_str(), p.id, "ember")) < *bldg_p * p.class.ember_factor() {
+                let burns = if p.indoor { u01(dice, (ev.id.as_str(), p.id, "ember")) < *bldg_p * p.class.ember_factor() } else { p.ground_burns };
+                if burns {
                     im.burning.insert(p.id);
                 }
             }
@@ -601,24 +625,30 @@ pub fn expected_lethality(ev: &HazardEvent, indoor: bool, collapsed: bool, colla
     }
 }
 
-fn effects_of(out: &mut Vec<WorldEffect>, who: PersonId, o: HarmOutcome, ev: &HazardEvent, fresh: bool, home: Option<PlaceId>, ledger: &mut HazardLedger) {
+fn effects_of(out: &mut Vec<WorldEffect>, who: &PersonInfo, place: Option<&PlaceInfo>, o: HarmOutcome, ev: &HazardEvent, fresh: bool, ledger: &mut HazardLedger) {
     let eid = ev.id.as_str();
     match o {
         HarmOutcome::None => {}
         HarmOutcome::Wounds(ws) => {
             for w in ws {
-                out.push(WorldEffect::Wound { event: eid.into(), person: who, wound: w, fresh });
+                out.push(WorldEffect::Wound { event: eid.into(), person: who.id, wound: w, fresh });
             }
         }
-        HarmOutcome::Death(c) => out.push(WorldEffect::Death { event: eid.into(), person: who, cause: c }),
+        HarmOutcome::Death(c) => out.push(WorldEffect::Death { event: eid.into(), person: who.id, cause: c }),
         HarmOutcome::Fled => {
-            // Once per person and home, as for `Displaced`: the row keeps the last home they fled from,
-            // so whoever was rehomed since can be driven out again. Without a home every fire counts.
-            let known = home.is_some() && ledger.fled.get(&who).is_some_and(|x| x.home == home);
+            let displaced = who
+                .home
+                .filter(|h| place.is_some_and(|p| p.is_room_of(*h)))
+                .map(|home| Displaced { day: ev.day, cause: ev.data.cause(), home: Some(home) });
+            // The flight from the home is told once per person and home, as for `Displaced`: the row
+            // keeps the last home they fled from, so whoever was rehomed since can be driven out again.
+            // A flight from elsewhere is told for every fire.
+            let known = displaced.is_some_and(|d| ledger.fled.get(&who.id).is_some_and(|x| x.home == d.home));
             if !known {
-                let d = Displaced { day: ev.day, cause: ev.data.cause(), home };
-                ledger.fled.insert(who, d);
-                out.push(WorldEffect::Fled { event: eid.into(), person: who, displaced: d });
+                if let Some(d) = displaced {
+                    ledger.fled.insert(who.id, d);
+                }
+                out.push(WorldEffect::Fled { event: eid.into(), person: who.id, displaced });
             }
         }
     }
@@ -697,11 +727,12 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
             }
         }
         if im.burning.contains(&p.id) && !ledger.burning.get(&p.id).is_some_and(|b| b.burning_at(ev.start)) {
-            let (fuel, area) = match &ev.data {
-                HazardKind::WildfireReach { fuel, .. } if !p.indoor => (*fuel, None),
-                _ => (Fuel::Timber, None),
+            // Open ground burns with the front's own fuel and moisture (w2 3.6), a building as timber.
+            let (fuel, moisture_pct) = match &ev.data {
+                HazardKind::WildfireReach { fuel, moisture, .. } if !p.indoor => (*fuel, *moisture),
+                _ => (Fuel::Timber, ledger.state.fuel_m(Fuel::Timber)),
             };
-            let b = BurningPlace { fuel, area_m2: area, moisture_pct: ledger.state.fuel_m(fuel), day: ev.day, until: ev.end() };
+            let b = BurningPlace { fuel, area_m2: None, moisture_pct, day: ev.day, until: ev.end() };
             ledger.burning.insert(p.id, b);
             out.push(WorldEffect::PlaceBurning { event: eid.clone(), place: p.id, burning: b });
         }
@@ -719,18 +750,19 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, ev: &HazardEvent, day_s
                 out.push(WorldEffect::Threat { event: eid.clone(), person: who.id, lethality });
             }
         }
-        effects_of(out, who.id, o, ev, fresh, who.home, ledger);
+        effects_of(out, who, place, o, ev, fresh, ledger);
     }
-    // Displacement: home lost (`DISPLACE_LEVEL`) on this event's day, once per person and home. The
-    // row of a person keeps the last home they lost: whoever was rehomed since can lose the new one.
+    // Displacement: the home (or a room of it) lost (`DISPLACE_LEVEL`) on this event's day, wherever the
+    // person is, once per person and home. Lighter damage of the home place does not hide a wrecked
+    // room. The row of a person keeps the last home they lost: whoever was rehomed since can lose the
+    // new one.
     for who in people.iter().filter(|p| p.alive) {
         let Some(home) = who.home else { continue };
-        let d = ledger.damage.get(&home).copied().or_else(|| {
-            places.iter().filter(|p| p.home == Some(home)).filter_map(|p| ledger.damage.get(&p.id).copied()).max_by_key(|d| d.level)
-        });
+        let wrecked = |id: PlaceId| ledger.damage.get(&id).copied().filter(|d| d.level >= DISPLACE_LEVEL && d.day == ev.day);
+        let d = wrecked(home).or_else(|| places.iter().filter(|p| p.is_room_of(home)).filter_map(|p| wrecked(p.id)).max_by_key(|d| d.level));
         if let Some(d) = d {
             let known = ledger.displaced.get(&who.id).is_some_and(|x| x.home == Some(home));
-            if d.level >= DISPLACE_LEVEL && d.day == ev.day && !known {
+            if !known {
                 let x = Displaced { day: ev.day, cause: d.cause, home: Some(home) };
                 ledger.displaced.insert(who.id, x);
                 out.push(WorldEffect::Displaced { event: eid.clone(), person: who.id, displaced: x });
@@ -900,12 +932,12 @@ mod threat_tests {
     /// `homes` one-room houses with two people each, a field with three people, one person nowhere.
     fn village(homes: u64) -> (Vec<PlaceInfo>, Vec<PersonInfo>) {
         let person = |id: PersonId, place: Option<PlaceId>| PersonInfo { id, place, home: place.filter(|p| *p != FIELD), height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false };
-        let mut places = vec![PlaceInfo { id: FIELD, indoor: false, home: None, class: BuildingClass::Timber, roof: RoofClass::Timber }];
+        let mut places = vec![PlaceInfo { id: FIELD, indoor: false, home: None, ground_burns: true, class: BuildingClass::Timber, roof: RoofClass::Timber }];
         let mut people = vec![person(HOMELESS, None)];
         people.extend((0..3).map(|k| person(PersonId(k), Some(FIELD))));
         for h in 0..homes {
             let home = PlaceId(100 + h);
-            places.push(PlaceInfo { id: home, indoor: true, home: Some(home), class: BuildingClass::Timber, roof: RoofClass::Timber });
+            places.push(PlaceInfo { id: home, indoor: true, home: Some(home), ground_burns: false, class: BuildingClass::Timber, roof: RoofClass::Timber });
             people.extend((0..2).map(|k| person(PersonId(1000 + 10 * h + k), Some(home))));
         }
         (places, people)
@@ -1032,14 +1064,14 @@ mod threat_tests {
         assert_eq!(expected_lethality(&eruption(false, 0.0), true, true, 0.7, 1.7, &params), COLLAPSE_LETHALITY);
     }
 
-    /// Review fix: the flight record of a person without a home names no home (it used to say
+    /// Review fix: the flight of a person without a home names no home (it used to say
     /// `PlaceId(0)`); a resident's names their own.
     #[test]
     fn a_homeless_person_flees_from_no_home() {
         let (places, people) = village(3);
         let front = event("wildfire_reach.d3.wf1".into(), 3, 600, HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 1.0 });
         let fx = settle(&places, &people, 2, 3, &front);
-        let fled: BTreeMap<PersonId, Option<PlaceId>> = fx.iter().filter_map(|e| if let WorldEffect::Fled { person, displaced, .. } = e { Some((*person, displaced.home)) } else { None }).collect();
+        let fled: BTreeMap<PersonId, Option<PlaceId>> = fx.iter().filter_map(|e| if let WorldEffect::Fled { person, displaced, .. } = e { Some((*person, displaced.and_then(|d| d.home))) } else { None }).collect();
         let want: BTreeMap<PersonId, Option<PlaceId>> = people.iter().filter(|p| p.place.is_some()).map(|p| (p.id, p.home)).collect();
         assert_eq!(fled, want);
         assert!(fled.values().any(|h| h.is_none()) && fled.values().any(|h| h.is_some()));
@@ -1133,7 +1165,7 @@ mod threat_tests {
         let mut l = HazardLedger::new();
         // settles one quake on `day` with the person living in `home`, the only place of the graph
         let mut lost = |day: WorldDay, home: PlaceId, collapse: f64, level: u8| -> Vec<(PersonId, Displaced)> {
-            let places = [PlaceInfo { id: home, indoor: true, home: Some(home), class: BuildingClass::Timber, roof: RoofClass::Timber }];
+            let places = [PlaceInfo { id: home, indoor: true, home: Some(home), ground_burns: false, class: BuildingClass::Timber, roof: RoofClass::Timber }];
             let people = [PersonInfo { id: who, place: Some(home), home: Some(home), height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false }];
             let ctx = SettlementCtx { site: &site, tables: &tables, weather: &Calm, day_min: 1440, settle_km: 1.0, tech: TechTier::Iron, places: &places, people: &people, hearths: &[], dice: &dice, params: &params };
             l.events.push(event(format!("quake.d{day}.main"), day, 600, HazardKind::Quake { mw: 6.5, dist_km: 20.0, mmi: 7.9, collapse, main: true, level }));
@@ -1173,8 +1205,8 @@ mod threat_tests {
         let who = PersonId(7);
         let mut l = HazardLedger::new();
         // settles one wildfire front on `day` with the person at `home` and a homeless one in the field
-        let mut fled = |day: WorldDay, home: PlaceId| -> BTreeMap<PersonId, Displaced> {
-            let place = |id: PlaceId, home: Option<PlaceId>| PlaceInfo { id, indoor: home.is_some(), home, class: BuildingClass::Timber, roof: RoofClass::Timber };
+        let mut fled = |day: WorldDay, home: PlaceId| -> BTreeMap<PersonId, Option<Displaced>> {
+            let place = |id: PlaceId, home: Option<PlaceId>| PlaceInfo { id, indoor: home.is_some(), home, ground_burns: home.is_none(), class: BuildingClass::Timber, roof: RoofClass::Timber };
             let person = |id: PersonId, place: PlaceId, home: Option<PlaceId>| PersonInfo { id, place: Some(place), home, height_m: 1.7, mass_kg: 70.0, alive: true, in_scene: false };
             let places = [place(FIELD, None), place(home, Some(home))];
             let people = [person(who, home, Some(home)), person(HOMELESS, FIELD, None)];
@@ -1182,10 +1214,10 @@ mod threat_tests {
             l.events.push(event(format!("wildfire_reach.d{day}.wf1"), day, 600, HazardKind::WildfireReach { fire: "wf1".into(), fuel: Fuel::Grass, moisture: 5.0, ros: 0.5, bearing: 90.0, bldg_p: 1.0 }));
             daily(&mut l, &ctx, day).into_iter().filter_map(|e| if let WorldEffect::Fled { person, displaced, .. } = e { Some((person, displaced)) } else { None }).collect()
         };
-        let row = |day: WorldDay, home: Option<PlaceId>| Displaced { day, cause: HazardCause::Wildfire, home };
-        assert_eq!(fled(3, first), BTreeMap::from([(who, row(3, Some(first))), (HOMELESS, row(3, None))]));
-        assert_eq!(fled(4, first), BTreeMap::from([(HOMELESS, row(4, None))]), "the home was fled already");
-        assert_eq!(fled(5, next), BTreeMap::from([(who, row(5, Some(next))), (HOMELESS, row(5, None))]));
+        let row = |day: WorldDay, home: PlaceId| Some(Displaced { day, cause: HazardCause::Wildfire, home: Some(home) });
+        assert_eq!(fled(3, first), BTreeMap::from([(who, row(3, first)), (HOMELESS, None)]));
+        assert_eq!(fled(4, first), BTreeMap::from([(HOMELESS, None)]), "the home was fled already");
+        assert_eq!(fled(5, next), BTreeMap::from([(who, row(5, next)), (HOMELESS, None)]));
         assert_eq!(l.fled.get(&who).map(|x| x.home), Some(Some(next)));
     }
 

@@ -33,3 +33,40 @@ Each one has a local workaround in we-space; none of them blocks the build.
 - REQUEST (we-acts-social): pass `planet.body.gravity_g * G0` to `cart_speed_ms_g` (motion.rs cart speed) and to any bicycle speed call.
 - REQUEST (we-links): pass the planet's g to `crowd::crush_events_g` in space.rs (crowd crush step).
 - FIXED SPEC5-08: `TransportMode::travel` doc no longer says Bicycle maps to Mount.
+
+## r1-space-place-graph status (2026-12-25)
+
+Built and tested at 454b529, the grips in the hold check and the seconds of throwing and dressing included. The goldens that
+moved after 0fd7e41 are in requests/we-sim.md (r1-space-place-graph).
+
+- RESOLVED: items 2, 3, 5 - `Place.key`, `we_contracts::space::Address` and the parent rule (DECISIONS.md 61; for the parent rule see
+  the known limit in the next line).
+- Known limit (item 5): the site graph of we-world (`places::site_graph`) has one place per dwelling, no stairs and no parents, so
+  the parent rule and the addresses of buildings with flats ("s3.h7") apply only to graphs of the we-space generator
+  (`build_places`, `add_dwelling`), which only tests of we-space call so far.
+- RESOLVED: item 4 - `Percept.dist_m` and `Percept.place`; `view::PerceptAt` is deleted. The scene pass of we-links fills
+  both for sight and touch, the general pass of we-perception fills `dist_m` (it does not know the place).
+  Known limit: they are filled in the scenes of the world, but their only reader, `view::place_view_percepts`, is called only by
+  tests so far.
+- PARTLY: items 7, 8 - the upstream part is there: `Body::hold_limits` and `we_body::timing::item_seconds` (DECISIONS.md 62);
+  `items::HoldCtx` holds the limits as data, `ITEM_SECONDS` is deleted. But only tests call `ItemRegistry::act` and
+  `ItemOutcome::seconds`, so the item verbs of a running world follow neither table yet.
+- OPEN, we-sim (items 7, 8): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so anybody can pick up any
+  mass. The judge only counts the free hands of the species (`gear::hands_free`) for take, pick_up, hand_over, put_on and
+  draw, not for take_off, and nobody checks the receiver of a hand_over. The seconds come from `action::duration_s`
+  (take 2, hand_over 3, draw 1.5 for every slot; no time for put, throw, hide_item, put_on, take_off, search and stow),
+  not from `item_seconds`, so cold or hurt hands do not slow these verbs.
+- OPEN, we-world (item 7): the act pipeline does not ask `Body::hold_limits` either. `BodyCaps.lift_kg` is never set outside
+  tests, so `grasp` and `carry` pass for any mass; the craft acts and `el.carry_water` use 40 kg times the strength, and
+  `XFacts::can_hold` of we-acts-social 25 kg without a row in `XFacts.hold`. What is wanted is in requests/we-world.md
+  (r1-space-place-graph).
+- OPEN, we-links (item 8): draw and stow of a scene (touch.rs) take their seconds from `LinkConfig.draw_s` (sheath 1, belt 1.5,
+  back 4, bag 5), the same for every body. The body table has sheath 1.5, belt 1, back 3, bag 8, and stow = 1.5 times draw.
+  Wanted: `item_seconds` for the body of the actor, and `LinkConfig.draw_s` deleted.
+- OPEN, we-contracts / we-society: `HomeSetup.address` is still free text, not an `Address` (requests/we-world.md).
+- RESOLVED: a thing of two grips needs two free hands. `HoldLimits::can_hold` knows only the hands in use, so the hold check of
+  `ItemRegistry::act` adds the grips of the new thing and compares them with `HoldLimits.hands` (test
+  `a_two_handed_thing_needs_both_hands`).
+- RESOLVED: `add_dwelling` returns `SpaceError::NoStreet` when the stairs of a building open onto no street; it fell back to
+  "street.home" and then to `PlaceId(0)`.
+- OPEN: `Hide { in_bag: true }` of a thing on the floor reports `TooHeavy` also when both hands are full (`CannotHold`).

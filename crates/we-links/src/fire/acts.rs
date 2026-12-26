@@ -1223,7 +1223,7 @@ mod tests {
         let weather = crate::hazards::SceneWeather { day: 10, hours: vec![], month: hz::MonthClimate::default() };
         let dice = we_sim::hazards::site_dice(crate::fixtures::SEED, SiteId { cell: CellId(0), nth: 0 });
         let params = hz::HazardParams::default();
-        let places = [PlaceInfo { id: place, indoor, home: None, class: hz::BuildingClass::Timber, roof: we_hazards::physics::volcano::RoofClass::Timber }];
+        let places = [PlaceInfo { id: place, indoor, home: None, ground_burns: false, class: hz::BuildingClass::Timber, roof: we_hazards::physics::volcano::RoofClass::Timber }];
         let ctx = hz::SettlementCtx {
             site: &site,
             tables: &tables,

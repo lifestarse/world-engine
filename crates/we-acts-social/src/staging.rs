@@ -109,8 +109,43 @@ impl Staged {
         }
     }
 
-    /// The typed judge: None = allowed (or delegated).
+    /// The refusal the pipeline applies: None = allowed (or delegated). An act with a hole in its price
+    /// ('gap') is refused without an attempt: it takes no time and does nothing.
     pub fn refusal(&self) -> Option<StagedRefusal> {
+        let gap = self.gap();
+        match self.judged() {
+            Some(r) => Some(StagedRefusal { attempt: r.attempt && gap.is_none(), ..r }),
+            // The pipeline refuses an actor without a skill sheet with the same reason.
+            None => gap.map(|g| StagedRefusal { coarse: RefuseReason::BodyDown, key: format!("gap.{}", g.what), attempt: false, role: None }),
+        }
+    }
+
+    /// The hole in the price of a body-timed act (s13 3.3.7, 6.3.6; DECISIONS 64): the port gave no
+    /// seconds of the actor's body. None = the price is known or not needed (a delegated act, a refusal
+    /// without an attempt). The act was refused, so the world reads the gap from the act it takes back
+    /// with 'SocialFamily::unstage'.
+    pub fn gap(&self) -> Option<Gap> {
+        match self {
+            Staged::Violence { f, x, .. } => {
+                let v = crate::violence::judge(f, x);
+                if v.delegate.is_some() || v.refusal.is_some_and(|r| !r.attempt) {
+                    return None;
+                }
+                crate::violence::cost(f, x).err()
+            }
+            Staged::Things { f, x, .. } => {
+                let v = crate::things::judge(f, x);
+                if v.delegate.is_some() {
+                    return None;
+                }
+                crate::things::cost(f, x, &v, false).err()
+            }
+            Staged::Motion { .. } | Staged::Knowledge { .. } | Staged::Talk { .. } | Staged::Paf { .. } => None,
+        }
+    }
+
+    /// The typed judge alone.
+    fn judged(&self) -> Option<StagedRefusal> {
         match self {
             Staged::Violence { f, x, .. } => crate::violence::judge(f, x).refusal.as_ref().map(refusal),
             Staged::Motion { f, x, .. } => crate::motion::judge(f, x).err().as_ref().map(refusal),
@@ -121,8 +156,8 @@ impl Staged {
         }
     }
 
-    /// Typed price: (seconds, MET). None = the family has no price for these facts (a gap or a
-    /// refused act), and the adapter's class-table price stands.
+    /// Typed price: (seconds, MET). None = the family has no price for these facts, and the adapter's
+    /// class-table price stands. A body-timed act nobody timed never gets there: 'refusal' stops it.
     pub fn price(&self) -> Option<(f64, Met)> {
         let p = match self {
             Staged::Violence { f, x, .. } => crate::violence::cost(f, x).ok().map(|c| (c.seconds, c.met)),
@@ -136,7 +171,10 @@ impl Staged {
             }
             Staged::Things { f, x, .. } => {
                 let v = crate::things::judge(f, x);
-                v.refusal.is_none().then(|| crate::things::cost(f, x, &v, false))
+                if v.refusal.is_some() {
+                    return None;
+                }
+                crate::things::cost(f, x, &v, false).ok()
             }
             Staged::Talk { f, x, .. } => {
                 let (s, m, _) = crate::talk::cost(f, x);
@@ -203,7 +241,7 @@ impl Staged {
                 }
                 let refused = crate::things::judge(f, x).refusal.as_ref().map(refusal);
                 let result = if r.ok { "ok".to_string() } else { r.reason.clone().unwrap_or_else(|| "fail".into()) };
-                StagedRun { outcome: Some(Outcome { result, effects: r.effects, traces: r.traces, law: r.offences, seconds: r.seconds, ..Outcome::default() }), refusal: refused, delegate: None }
+                StagedRun { outcome: Some(Outcome { result, effects: r.effects, traces: r.traces, law: r.offences, gaps: r.gaps, seconds: r.seconds, ..Outcome::default() }), refusal: refused, delegate: None }
             }
             Staged::Talk { f, x, .. } => match crate::talk::run(f, x, &phys, rc) {
                 Ok((_, o)) => StagedRun { outcome: Some(o), ..none },
@@ -260,5 +298,95 @@ impl Stage {
     /// Finished typed outcomes not yet taken.
     pub fn done_len(&self) -> usize {
         self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
+mod tests {
+    use super::*;
+    use crate::family::SocialFamily;
+    use crate::tests::Hands;
+    use we_acts::{entity, ActEffect, ActsStore, AttemptCtx, AttemptReport, Families, FixedRoller, JudgeRules, Rolled};
+    use we_contracts::acts::{ActFrame, RoleFill};
+    use we_contracts::keys::DoorId;
+    use we_contracts::scales::{DoorState, EntityKind, FrameSource};
+    use we_core::id::{IdAlloc, PersonId};
+    use we_core::time::Instant;
+
+    const ME: ActorId = ActorId::Person(PersonId(1));
+    const OTHER: ActorId = ActorId::Person(PersonId(2));
+
+    /// Opening a door, with the seconds the port has for the body of `timed` (it knows `ME` only).
+    fn open_door(state: DoorState, timed: ActorId) -> Staged {
+        let mut x = XFacts::new(ME);
+        x.timing = crate::things::timing(&Hands(1.0), timed);
+        x.doors.insert(DoorId(1), crate::things::XDoor { state, inside: false, lockable: true, owner: None });
+        let f = XFrame::new(crate::things::XCls::Open, ME).p(crate::things::XEnt::Door(DoorId(1)));
+        Staged::Things { f, x, roll: RollCtx::new(crate::family::THINGS, "open", ME, None, 1000, 7) }
+    }
+
+    /// Beating a person in reach, with the seconds the port has for the body of `timed`.
+    fn beat(timed: ActorId) -> Staged {
+        let mut x = VFacts::new(crate::violence::VActor::person(ME));
+        x.timing = crate::violence::Timing::of(&Hands(1.0), timed);
+        x.patient = Some(crate::violence::VPatient::person(OTHER, 0.5));
+        let f = VFrame::new(crate::violence::VCls::Beat, ME, Some(Ent::Actor(OTHER)));
+        Staged::Violence { f, x, roll: RollCtx::new(crate::family::VIOLENCE, "beat", ME, None, 1000, 7) }
+    }
+
+    /// The staged act through the whole act pipeline; the act left on the stage, if the pipeline refused it.
+    fn attempt(fam: &SocialFamily, s: Staged, patient: Ent) -> (AttemptReport, Option<Staged>) {
+        let cls = fam.stage(s).unwrap();
+        let mut families = Families::new();
+        families.register(fam).unwrap();
+        let cat = families.catalog().unwrap();
+        let kind = if matches!(patient, Ent::Actor(_)) { EntityKind::Person } else { EntityKind::Thing };
+        let facts = we_acts::human_facts().with_entity(Ent::Actor(ME), entity(EntityKind::Myself, &[])).with_entity(patient.clone(), entity(kind, &["openable"]));
+        let frame = ActFrame { cls: cls.clone(), lemma: None, roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(patient))]), unbound: Vec::new(), source: FrameSource::Menu };
+        let roller = FixedRoller(Rolled::Degree(Degree::Great));
+        let ctx = AttemptCtx { cat: &cat, families: &families, rules: JudgeRules::default(), now: Instant::at_minute(100), step_s: None, roller: &roller, observers: &[] };
+        let rep = ActsStore::new().attempt(&ctx, &mut IdAlloc::default(), ME, &facts, &frame);
+        (rep, fam.unstage(ME, &cls))
+    }
+
+    /// REQ-SOC-6 (DECISIONS 64): the pipeline does not open the door at the seconds of the class table
+    /// when nobody timed the body; the act does nothing, takes no time and leaves its gap to the world.
+    #[test]
+    fn the_pipeline_opens_no_door_for_an_untimed_body() {
+        let fam = SocialFamily::things().unwrap();
+        let door = Ent::Door(DoorId(1));
+        let opened = |r: &AttemptReport| r.effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. }));
+        let (rep, left) = attempt(&fam, open_door(DoorState::Closed, ME), door.clone());
+        assert!(rep.ledger.ok && opened(&rep) && left.is_none(), "{rep:?}");
+        assert_eq!(rep.ledger.seconds, 2.0);
+
+        let (rep, left) = attempt(&fam, open_door(DoorState::Closed, OTHER), door);
+        assert!(!rep.ledger.ok && !rep.observation.done && !opened(&rep), "{rep:?}");
+        assert_eq!((rep.ledger.seconds, rep.effects.len(), rep.contract.len()), (0.0, 0, 0));
+        assert_eq!(left.and_then(|s| s.gap()), Some(Gap::new("timing", &["open door"])));
+    }
+
+    /// The same for violence, whose `Timing` is empty until the port fills it.
+    #[test]
+    fn the_pipeline_strikes_no_blow_for_an_untimed_body() {
+        let fam = SocialFamily::violence().unwrap();
+        let (rep, left) = attempt(&fam, beat(ME), Ent::Actor(OTHER));
+        assert!(rep.ledger.ok && left.is_none(), "{rep:?}");
+        assert_eq!(rep.ledger.seconds, we_contracts::fight::ROUND_S);
+
+        let (rep, left) = attempt(&fam, beat(OTHER), Ent::Actor(OTHER));
+        assert!(!rep.ledger.ok && !rep.observation.done, "{rep:?}");
+        assert_eq!((rep.ledger.seconds, rep.effects.len(), rep.contract.len()), (0.0, 0, 0));
+        assert_eq!(left.and_then(|s| s.gap()), Some(Gap::new("timing", &["round_s"])));
+    }
+
+    /// A refusal keeps its own reason; without the seconds of the body its attempt takes no time.
+    #[test]
+    fn an_untimed_refusal_keeps_its_reason_and_takes_no_time() {
+        let timed = open_door(DoorState::Locked, ME).refusal().unwrap();
+        let untimed = open_door(DoorState::Locked, OTHER).refusal().unwrap();
+        assert!(timed.attempt);
+        assert_eq!(untimed, StagedRefusal { attempt: false, ..timed });
     }
 }

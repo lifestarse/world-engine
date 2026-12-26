@@ -1497,7 +1497,7 @@ mod tests {
         let (mut st, mut ids) = world(seed, or);
         // the household of the head (first), in creation order
         ids.retain(|p| st.people.get(*p).is_some_and(|p| p.core.site == site_a()));
-        let addr = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone()).expect("address");
+        let addr = |st: &WorldState, p: PersonId| st.people.get(p).and_then(|p| p.ext.address).expect("address");
         let mut addrs: Vec<_> = ids.iter().map(|p| addr(&st, *p)).collect();
         addrs.sort();
         addrs.dedup();
@@ -1595,7 +1595,7 @@ mod tests {
         assert_eq!((home(&st, mother), way_home(&st, mother, now)), (burnt, None), "every house of the site burnt");
         let ev = crate::vital::births(&mut st, &or, site_a(), day, now);
         let child = ev.iter().find_map(|e| match e { SimEvent::PersonBorn { who, mother: m, .. } if *m == mother => Some(*who), _ => None }).expect("a birth");
-        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone());
+        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address);
         assert!(address(child).is_some() && address(child) == address(mother), "the child lives at the new address");
         for pid in [mother, child] {
             put(&mut st, &or, pid, STREET);
@@ -1744,7 +1744,12 @@ mod tests {
     #[test]
     fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
         let or = oracles(false);
-        let (base, ids) = on_the_street(31, &or);
+        let (mut base, ids) = on_the_street(31, &or);
+        // the fire frightens only who is inside the burning home
+        for pid in &ids {
+            let inside = home(&base, *pid);
+            put(&mut base, &or, *pid, inside);
+        }
         let day = today(&base);
         let mut to_hosts = 0;
         for k in 0..200 {
@@ -1775,11 +1780,11 @@ mod tests {
         let (mut st, ids) = on_the_street(31, &or);
         let me = ids[0];
         let (now, day) = (st.now, today(&st));
-        let from = st.people.get(me).and_then(|p| p.ext.address.clone()).expect("address");
+        let from = st.people.get(me).and_then(|p| p.ext.address).expect("address");
         let lost = Some(home(&st, me));
         st.people.get_mut(me).expect("me").ext.displaced = Some(crate::wide::Displaced { day: LocalDay(day.0 - 1), cause: "house_fire".to_string(), from, home: lost });
         crate::homes::assign(&mut st);
-        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address.clone());
+        let address = |p: PersonId| st.people.get(p).and_then(|p| p.ext.address);
         let host = ids.iter().copied().find(|p| *p != me && address(*p) == address(me)).expect("moved in with its household");
         let roof = home(&st, host);
         assert_ne!(roof, home(&st, me));

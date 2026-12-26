@@ -119,3 +119,10 @@ Decision and deviations: DECISIONS.md 41.
   (`we_sim::action::hands_of`, re-exported by `population`) gives no hands below grip 0.25 and two from there on, for the
   species gate of we-world (`dispatch::species_caps`), the world verbs, the scene actors and
   `WorldActionContext::species_hands`. Still OPEN: a hand count in `SpeciesProfile` (s03 3.30). The other open items are not part of this chunk.
+
+## r1-space-place-graph status (2026-12-25)
+
+- OPEN (requests/we-space.md 8; DECISIONS.md 62): `apply_draw` and `apply_stow` (touch.rs) take their seconds from
+  `LinkConfig.draw_s` (sheath 1, belt 1.5, back 4, bag 5), the same for every body. The body table
+  (`we_body::timing::item_seconds`) has sheath 1.5, belt 1, back 3, bag 8, and stow = 1.5 times draw. Wanted: the seconds of the
+  actor's body from that table, `LinkConfig.draw_s` deleted, and a scene test in which cold hands draw slower.

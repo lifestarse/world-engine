@@ -24,6 +24,7 @@
 //!   reactions (3.11); `touch`: touch, breathing, press, approach, hands (3.12); `knowledge`: rumor
 //!   pairs and world-data refresh (3.13); `process`: the generic process runner (8);
 //!   `world_hooks`: the world-level action hooks of w2 10 as `WorldActionContext` methods;
+//!   `timing`: the `BodyTiming` port of the action families over the bodies of the world;
 //!   `population`: population parameters and parents of a person's body (3.11).
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
@@ -53,6 +54,7 @@ pub mod scene;
 pub mod social;
 pub mod society;
 pub mod space;
+pub mod timing;
 pub mod touch;
 pub mod water;
 pub mod world_hooks;
