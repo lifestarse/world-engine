@@ -6,7 +6,7 @@ use crate::law::SocietyStore;
 use crate::life;
 use crate::oracles::WorldOracles;
 use crate::patch::PatchRun;
-use crate::polity::{PolityNow, SquadMembership};
+use crate::polity::{PolityLost, PolityNow, SquadMembership};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::body::{Body, StepCtx};
@@ -275,6 +275,9 @@ pub struct SiteState {
     pub hazards: we_hazards::local::HazardLedger,
     pub wide: crate::wide::WideState,
     pub polity_now: Option<PolityNow>,
+    /// \[NEW\] Since when, and why, the facts of the site's country are missing; None = they are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polity_lost: Option<PolityLost>,
     /// Wild patch simulation of the open country at this site, when one is active. `advance`
     /// steps it with the world clock while its focus body is alive.
     pub patch: Option<PatchRun>,
@@ -350,7 +353,7 @@ impl SiteState {
     }
     /// A site with defaults: Background tier, medieval tech, 24 h day.
     pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant) -> SiteState {
-        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
+        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, polity_lost: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
     }
     /// Local clock of the site.
     pub fn clock(&self, epoch: Epoch) -> DayClock {

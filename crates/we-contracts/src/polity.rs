@@ -163,11 +163,13 @@ pub struct CountryCount {
 }
 
 /// \[NEW\] The people and the borders of a map without a single name (`Society::genesis_counts`): its
-/// countries in the map's order and the country of every settlement (none on a map without people).
+/// countries in the map's order, the country of every settlement (none on a map without people) and the
+/// people of every settlement that has any.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct GenesisCounts {
     pub countries: Vec<CountryCount>,
     pub owners: BTreeMap<SiteId, PolityId>,
+    pub people: BTreeMap<SiteId, u64>,
 }
 
 impl GenesisCounts {
@@ -176,6 +178,7 @@ impl GenesisCounts {
         GenesisCounts {
             countries: m.countries.iter().filter_map(|k| Some(CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id)?.cell, population: k.population })).collect(),
             owners: m.settlements.iter().filter_map(|s| Some((s.settlement_id, s.country_id?))).collect(),
+            people: m.settlements.iter().filter(|s| s.population > 0).map(|s| (s.settlement_id, s.population)).collect(),
         }
     }
 }
@@ -358,6 +361,9 @@ pub trait PolityQuery: Send {
     /// State numbers, ascending.
     fn states(&self, alive_only: bool) -> Vec<u32>;
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault>;
+    /// \[NEW\] The guards of one settlement of the map (s04 B.5 settlement card); `PolityCard.guard` is
+    /// their sum over the state. UnknownSettlement for a site this world does not have.
+    fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault>;
     /// Events of a place in \[t0, t1), never beyond now, sorted by (t, kind, state, place). An empty list
     /// means that nothing happened there: a place this world does not have is an error whatever the window,
     /// UnknownSettlement for a settlement and Polity for a state or a province.

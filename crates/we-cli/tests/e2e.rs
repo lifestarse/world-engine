@@ -842,6 +842,7 @@ fn a_full_world_on_a_coarse_planet_answers_planet_weather_and_polity() {
     let (code, pol) = we1(&["inspect", &s(&save), "polity", &polity.to_string()]);
     assert_eq!(code, 0, "{pol}");
     assert!(pol["result"]["facts"]["population"].as_u64().unwrap() > 0);
+    assert_eq!(pol["result"]["unavailable"], json!(null));
     let (_, wx) = we1(&[
         "inspect",
         &s(&save),

@@ -180,6 +180,7 @@ impl Reading {
         GenesisCounts {
             countries: n.states.iter().map(|&(sid, population)| CountryCount { country_id: PolityId(sid), capital: self.capital(sid).cell, population }).collect(),
             owners: self.geo.sites.iter().enumerate().filter_map(|(i, st)| Some((self.site_id(i), self.owner(n.total, st.prov as usize)?))).collect(),
+            people: n.people.iter().enumerate().filter(|(_, n)| **n > 0).map(|(i, n)| (self.site_id(i), *n)).collect(),
         }
     }
 }
@@ -1148,6 +1149,10 @@ impl PolityQuery for crate::world::PolityWorld {
     fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault> {
         crate::world::PolityWorld::state_card(self, id).map(|c| PolityCard::from(&c)).map_err(|e| SocietyFault::Polity(e.to_string()))
     }
+    fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault> {
+        let i = self.settlement_at(site).ok_or(SocietyFault::UnknownSettlement)?;
+        crate::world::PolityWorld::settlement(self, i).map(|v| v.card.guard).map_err(|e| SocietyFault::Polity(e.to_string()))
+    }
     fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
         use crate::world::PolityError;
         crate::world::PolityWorld::events_for(self, place, t0, t1).map_err(|e| match e {
@@ -1684,6 +1689,7 @@ pub(crate) mod tests {
                 assert_eq!(n, GenesisCounts::of(&m), "{tier:?} +{later}");
                 assert!(!n.countries.is_empty() && n.owners.len() == m.settlements.len(), "{tier:?} +{later}");
                 assert_eq!(n.countries.iter().map(|k| k.population).sum::<u64>() + m.unclaimed_population, m.population);
+                assert_eq!(n.people.values().sum::<u64>(), m.population, "{tier:?} +{later}");
                 // The map is the same after a query for counts.
                 assert_eq!(counting.genesis_map(&w, &spec, home, year).unwrap(), (m, lore), "{tier:?} +{later}");
                 seen.push(n);
@@ -1961,6 +1967,23 @@ pub(crate) mod tests {
         assert!(q.ledger(state, y).is_some() || !own.state_card(state).unwrap().alive);
         assert_eq!(q.ledger(state, y), own.ledger(state, y));
         assert!(q.state_card(u32::MAX).is_err());
+        // The guards of a map settlement are those of its own card (s04 B.5), and those of a state are their
+        // sum; a place with too few townspeople has none.
+        let mut sums: BTreeMap<u32, u64> = BTreeMap::new();
+        for (i, s) in map.settlements.iter().enumerate() {
+            let v = own.settlement(i as u32).unwrap();
+            let guard = q.settlement_guard(s.settlement_id).unwrap();
+            assert_eq!((v.cell, guard), (s.cell.0, v.card.guard), "{:?}", s.settlement_id);
+            assert!(v.urban >= 125 || guard == 0, "{} townspeople keep {guard} guards", v.urban);
+            if let Some(o) = v.state {
+                *sums.entry(o).or_default() += guard;
+            }
+        }
+        for (o, sum) in &sums {
+            assert_eq!(q.state_card(*o).unwrap().guard, *sum, "state {o}");
+        }
+        assert!(sums.values().any(|sum| *sum > 0));
+        assert_eq!(q.settlement_guard(SiteId { cell: CellId(u32::MAX), nth: 0 }), Err(SocietyFault::UnknownSettlement));
         // Coexistence (s04 8.9) through the port.
         let two = biosphere(&c, true);
         let bronze = TechConfig::Fixed(TechTier::Bronze);
@@ -1970,27 +1993,6 @@ pub(crate) mod tests {
         assert_eq!(e.coexistence(&port(&h, &c, &b, &bronze), CosmicYear(Y), &[]).unwrap_err(), SocietyFault::GenesisBiosphere);
     }
 
-    /// requests we-society 3: columns the planet gets wrong are refused through the port, not patched up,
-    /// and the refusal is not remembered for the planet.
-    #[test]
-    fn the_port_refuses_a_planet_with_broken_columns() {
-        use we_contracts::world::{CellInfo, PlanetCard, PlanetColumns, RefineLevel, RefinedPatch, SurfaceSample};
-        /// The test planet with the given columns.
-        struct WithColumns<'a>(&'a SurfaceHandle, PlanetColumns);
-        impl PlanetHandle for WithColumns<'_> {
-            fn card(&self) -> PlanetCard {
-                PlanetHandle::card(self.0)
-            }
-            fn cell(&self, i: CellId) -> Option<CellInfo> {
-                PlanetHandle::cell(self.0, i)
-            }
-            fn nearest(&self, lat: f64, lon: f64) -> CellId {
-                PlanetHandle::nearest(self.0, lat, lon)
-            }
-            fn sample(&self, lat: f64, lon: f64) -> SurfaceSample {
-                PlanetHandle::sample(self.0, lat, lon)
-            }
-            fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch {
     /// The numbers of the polity port are those of the genesis map of the same world (DECISIONS.md 52): a
     /// settlement number is the index in its settlements, a province number its `ProvinceId`.
     #[test]
@@ -2028,6 +2030,27 @@ pub(crate) mod tests {
         assert!(q.events_for(PolityPlace::Province(last_p + 1), t0, t1).is_err());
     }
 
+    /// requests we-society 3: columns the planet gets wrong are refused through the port, not patched up,
+    /// and the refusal is not remembered for the planet.
+    #[test]
+    fn the_port_refuses_a_planet_with_broken_columns() {
+        use we_contracts::world::{CellInfo, PlanetCard, PlanetColumns, RefineLevel, RefinedPatch, SurfaceSample};
+        /// The test planet with the given columns.
+        struct WithColumns<'a>(&'a SurfaceHandle, PlanetColumns);
+        impl PlanetHandle for WithColumns<'_> {
+            fn card(&self) -> PlanetCard {
+                PlanetHandle::card(self.0)
+            }
+            fn cell(&self, i: CellId) -> Option<CellInfo> {
+                PlanetHandle::cell(self.0, i)
+            }
+            fn nearest(&self, lat: f64, lon: f64) -> CellId {
+                PlanetHandle::nearest(self.0, lat, lon)
+            }
+            fn sample(&self, lat: f64, lon: f64) -> SurfaceSample {
+                PlanetHandle::sample(self.0, lat, lon)
+            }
+            fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch {
                 PlanetHandle::refine(self.0, lat, lon, level, n)
             }
             fn columns(&self) -> PlanetColumns {

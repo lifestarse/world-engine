@@ -23,6 +23,7 @@ use we_contracts::world::{Biosphere, CosmicYear, HomeSetup, LifeConfig, Politica
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Minute};
+use we_core::units::Money;
 use we_cosmos::assembly::{assemble, PlanetModel};
 use we_cosmos::life::service::LifeService;
 use we_cosmos::life::species::{is_template, HUMAN_ID};
@@ -31,11 +32,12 @@ use we_cosmos::CosmosError;
 use we_names::NameService;
 use we_perception::knowledge::seed::SEED_CONF;
 use we_perception::knowledge::{Learn, Value};
-use we_sim::oracles::{PolityFacts, PolityOracle, WeatherOracle};
+use we_sim::oracles::{PolityFacts, PolityOracle, PolityUnavailable, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
 use we_society::civ::space::TargetProvider;
-use we_society::engine::SocietyEngine;
+use we_society::engine::{polity_seed, SocietyEngine};
+use we_society::household::{works_with_head, CountryMoney};
 
 /// The site of a `Bare` world: cell 1, 45 N 10 E (\[NEW\], arbitrary but fixed).
 pub const BARE_SITE: SiteId = SiteId {
@@ -359,14 +361,16 @@ impl WeatherOracle for ConstWeather {
 ///   and persons carry), their population and which of them owns each settlement;
 /// * the polity simulator of the genesis world (`Society::genesis_polity`), started at
 ///   the home year with the genesis map's people and run only forward (asking for an earlier year
-///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, guard, law code and food stock.
+///   rebuilds it, w1 3.22.1): army, wars, allies, conscription, law code and food stock of a country, and
+///   the guards of each settlement.
 ///
 /// The simulator numbers its own states; a map country is the state that owns its capital's cell
 /// in that year (`PolityQuery::state_of`). A war or alliance is reported against every map country
 /// whose capital lies in the other state; a state that holds no map capital has no map id and so
-/// cannot appear in `wars` / `allies`. Years before the home year are unavailable (None: the
-/// simulator does not run backwards and the caller records a gap), as is a country whose capital
-/// no living state owns in that year. The owner of a settlement (`site_polity`) is a country of the same
+/// cannot appear in `wars` / `allies`. Years before the home year are unavailable (the
+/// simulator does not run backwards), as is a country whose capital no living state owns in that year.
+/// Every refusal says why (`PolityUnavailable`), a fault of the society included, and the caller records
+/// it in a gap. The owner of a settlement (`site_polity`) is a country of the same
 /// year's map, so `facts` knows it unless its capital is such a one.
 pub struct MapPolity {
     pub society: Arc<dyn Society + Send + Sync>,
@@ -375,12 +379,29 @@ pub struct MapPolity {
     /// `WorldConfig.tech` of the world.
     pub tech: TechConfig,
     pub home_year: f64,
-    cache: Mutex<BTreeMap<i64, Option<Arc<GenesisCounts>>>>,
+    cache: Mutex<BTreeMap<i64, Result<Arc<GenesisCounts>, PolityUnavailable>>>,
     /// The running polity simulator; `Err` = it cannot be built for this world (not retried, the
     /// build is a pure function of the derived inputs).
-    run: Mutex<Option<Result<Box<dyn PolityQuery>, SocietyFault>>>,
-    /// Facts of the last asked year, by map country.
-    facts: Mutex<Option<(i64, BTreeMap<PolityId, Option<PolityFacts>>)>>,
+    run: Mutex<Option<Result<Box<dyn PolityQuery>, PolityUnavailable>>>,
+    /// The answers given for the last asked year.
+    answers: Mutex<Option<YearAnswers>>,
+}
+
+/// What `MapPolity` answered about one year: the facts by map country and the guards by settlement.
+struct YearAnswers {
+    year: i64,
+    facts: BTreeMap<PolityId, Result<PolityFacts, PolityUnavailable>>,
+    guards: BTreeMap<SiteId, Result<u64, PolityUnavailable>>,
+}
+
+impl YearAnswers {
+    /// The answers of `year`; those of another year are dropped.
+    fn of(slot: &mut Option<YearAnswers>, year: i64) -> &mut YearAnswers {
+        if slot.as_ref().is_some_and(|a| a.year != year) {
+            *slot = None;
+        }
+        slot.get_or_insert_with(|| YearAnswers { year, facts: BTreeMap::new(), guards: BTreeMap::new() })
+    }
 }
 
 /// Years kept by `MapPolity`.
@@ -397,7 +418,7 @@ impl MapPolity {
     ) -> MapPolity {
         let mut cache = BTreeMap::new();
         if let Some(m) = first {
-            cache.insert(home_year.floor() as i64, Some(Arc::new(GenesisCounts::of(m))));
+            cache.insert(home_year.floor() as i64, Ok(Arc::new(GenesisCounts::of(m))));
         }
         MapPolity {
             society,
@@ -407,22 +428,20 @@ impl MapPolity {
             home_year,
             cache: Mutex::new(cache),
             run: Mutex::new(None),
-            facts: Mutex::new(None),
+            answers: Mutex::new(None),
         }
     }
 
-    /// The countries and borders of a timeline year; None when the history cannot be read there.
-    pub fn counts_at(&self, year: i64) -> Option<Arc<GenesisCounts>> {
+    /// The countries and borders of a timeline year, or why the history cannot be read there.
+    pub fn counts_at(&self, year: i64) -> Result<Arc<GenesisCounts>, PolityUnavailable> {
         let mut cache = lock(&self.cache);
         if let Some(hit) = cache.get(&year) {
             return hit.clone();
         }
-        let bio = self.model.biosphere.as_ref()?;
-        let got = self
-            .society
-            .genesis_counts(&self.world(bio), &self.spec, CosmicYear(self.home_year), CosmicYear(year as f64))
-            .ok()
-            .map(Arc::new);
+        let got = self.world().and_then(|w| {
+            let counts = self.society.genesis_counts(&w, &self.spec, CosmicYear(self.home_year), CosmicYear(year as f64))?;
+            Ok(Arc::new(counts))
+        });
         while cache.len() >= MAP_CACHE {
             let Some(k) = cache.keys().next().copied() else {
                 break;
@@ -435,50 +454,59 @@ impl MapPolity {
 }
 
 impl MapPolity {
-    fn world<'a>(&'a self, bio: &'a Biosphere) -> SocietyWorld<'a> {
-        SocietyWorld { planet: &*self.model.surface, conditions: &self.model.conditions, biosphere: bio, tech: &self.tech }
+    fn world(&self) -> Result<SocietyWorld<'_>, PolityUnavailable> {
+        let biosphere = self.model.biosphere.as_ref().ok_or(PolityUnavailable::NoBiosphere)?;
+        Ok(SocietyWorld { planet: &*self.model.surface, conditions: &self.model.conditions, biosphere, tech: &self.tech })
+    }
+
+    /// Refuses the years before the home year.
+    fn since_home(&self, year: i64) -> Result<(), PolityUnavailable> {
+        if year < self.home_year.floor() as i64 {
+            return Err(PolityUnavailable::BeforeHome);
+        }
+        Ok(())
+    }
+
+    /// Asks the polity simulator, run to `year`, which is not before the home year. It runs only forward, so
+    /// a year before the last asked one starts it anew.
+    fn in_year<T>(&self, year: i64, ask: impl FnOnce(&dyn PolityQuery) -> Result<T, PolityUnavailable>) -> Result<T, PolityUnavailable> {
+        let mut run = lock(&self.run);
+        if run.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|w| w.year() > year)) {
+            *run = None;
+        }
+        let built = run.get_or_insert_with(|| {
+            let w = self.world()?;
+            Ok(self.society.genesis_polity(&w, &self.spec, CosmicYear(self.home_year))?)
+        });
+        let w = built.as_mut().map_err(|why| why.clone())?;
+        if w.year() < year {
+            w.advance((year - w.year()) as f64)?;
+        }
+        ask(&**w)
     }
 
     /// The facts of map country `polity` in `year`, from the polity simulator run to that year.
-    fn facts_from_sim(&self, map: &GenesisCounts, polity: PolityId, year: i64) -> Option<PolityFacts> {
-        let c = map.countries.iter().find(|c| c.country_id == polity)?;
-        let mut run = lock(&self.run);
-        let stale = match run.as_ref() {
-            None => true,
-            Some(Ok(w)) => w.year() > year,
-            Some(Err(_)) => false,
-        };
-        if stale {
-            let bio = self.model.biosphere.as_ref()?;
-            *run = Some(self.society.genesis_polity(&self.world(bio), &self.spec, CosmicYear(self.home_year)));
-        }
-        let w = run.as_mut()?.as_mut().ok()?;
-        if w.year() > year {
-            // The simulator starts at the home year; it cannot answer an earlier one.
-            return None;
-        }
-        if w.year() < year {
-            w.advance((year - w.year()) as f64).ok()?;
-        }
-        let w = &**w;
-        let state_of = |k: &CountryCount| w.state_of(k.capital);
-        let state = state_of(c)?;
-        let card = w.state_card(state).ok()?;
-        let others = |states: &[u32]| {
-            map.countries
-                .iter()
-                .filter(|k| k.country_id != polity)
-                .filter(|k| state_of(k).is_some_and(|s| states.contains(&s)))
-                .map(|k| k.country_id)
-                .collect()
-        };
-        let sim = we_sim::society::facts_of(&card);
-        Some(PolityFacts {
-            polity,
-            population: c.population,
-            wars: others(&card.wars),
-            allies: others(&card.allies),
-            ..sim
+    fn facts_from_sim(&self, map: &GenesisCounts, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+        let c = map.countries.iter().find(|c| c.country_id == polity).ok_or(PolityUnavailable::NotOnMap)?;
+        self.in_year(year, |w| {
+            let state_of = |k: &CountryCount| w.state_of(k.capital);
+            let card = w.state_card(state_of(c).ok_or(PolityUnavailable::NoState)?)?;
+            let others = |states: &[u32]| {
+                map.countries
+                    .iter()
+                    .filter(|k| k.country_id != polity)
+                    .filter(|k| state_of(k).is_some_and(|s| states.contains(&s)))
+                    .map(|k| k.country_id)
+                    .collect()
+            };
+            let sim = we_sim::society::facts_of(&card);
+            Ok(PolityFacts {
+                polity,
+                population: c.population,
+                wars: others(&card.wars),
+                allies: others(&card.allies),
+                ..sim
+            })
         })
     }
 }
@@ -491,33 +519,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl PolityOracle for MapPolity {
-    fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts> {
-        if year < self.home_year.floor() as i64 {
-            return None;
+    fn facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+        self.since_home(year)?;
+        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year).facts.get(&polity) {
+            return hit.clone();
         }
-        if let Some((y, row)) = lock(&self.facts).as_ref() {
-            if *y == year {
-                if let Some(hit) = row.get(&polity) {
-                    return hit.clone();
-                }
-            }
-        }
-        let map = self.counts_at(year)?;
-        let got = self.facts_from_sim(&map, polity, year);
-        let mut facts = lock(&self.facts);
-        if facts.as_ref().is_none_or(|(y, _)| *y != year) {
-            *facts = Some((year, BTreeMap::new()));
-        }
-        if let Some((_, row)) = facts.as_mut() {
-            row.insert(polity, got.clone());
-        }
+        let got = self.counts_at(year).and_then(|map| self.facts_from_sim(&map, polity, year));
+        YearAnswers::of(&mut lock(&self.answers), year).facts.insert(polity, got.clone());
         got
     }
-    fn site_polity(&self, site: SiteId, year: i64) -> Option<PolityId> {
-        if year < self.home_year.floor() as i64 {
-            return None;
+    fn site_guard(&self, site: SiteId, year: i64) -> Result<u64, PolityUnavailable> {
+        self.since_home(year)?;
+        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year).guards.get(&site) {
+            return hit.clone();
         }
-        self.counts_at(year)?.owners.get(&site).copied()
+        let got = self.in_year(year, |w| Ok(w.settlement_guard(site)?));
+        YearAnswers::of(&mut lock(&self.answers), year).guards.insert(site, got.clone());
+        got
+    }
+    fn site_polity(&self, site: SiteId, year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
+        self.since_home(year)?;
+        Ok(self.counts_at(year)?.owners.get(&site).copied())
+    }
+    /// A place the map of the year counts nobody in is empty.
+    fn site_people(&self, site: SiteId, year: i64) -> Result<Option<u64>, PolityUnavailable> {
+        self.since_home(year)?;
+        Ok(Some(self.counts_at(year)?.people.get(&site).copied().unwrap_or(0)))
     }
 }
 
@@ -1306,6 +1333,13 @@ pub fn populate(
                 model.sky.spin.solar_day_s.map(|s| s / 3600.0),
                 model.sky.spin.star_locked,
             );
+            // [NEW] w1 8.9: the reference income of a settlement. The home income is the only local figure; it
+            // holds in every settlement of the home country, and in another country as much of that
+            // country's money (F.5). The money is drawn per country id (0 = none), as for the home.
+            let bio = model.biosphere.as_ref().ok_or_else(|| GenesisError::Sim("the home planet has no biosphere".into()))?;
+            let money_seed = polity_seed(&model.conditions, bio);
+            let money_of = |country: Option<PolityId>| CountryMoney::of(money_seed, country.map_or(0, |c| c.0));
+            let home_money = money_of(map.settlement(home.city_id).and_then(|s| s.country_id));
             let site_of = |id: SiteId, lod: Lod| -> Option<SiteState> {
                 let s = map.settlements.iter().find(|s| s.settlement_id == id)?;
                 let mut site = SiteState::new(id, s.lat, s.lon, now);
@@ -1318,14 +1352,13 @@ pub fn populate(
                 site.province = Some(s.province_id);
                 site.name_lang = d.prov_lang.get(s.province_id.0 as usize).copied();
                 site.urban = s.urban > s.rural;
+                if home.monthly_income.0 > 0 {
+                    site.ref_income = Money(home_money.income_in(home.monthly_income.0, money_of(s.country_id)));
+                }
                 Some(site)
             };
-            let mut home_state = site_of(home.city_id, Lod::Active)
+            let home_state = site_of(home.city_id, Lod::Active)
                 .ok_or_else(|| GenesisError::Sim("home settlement is not on the map".into()))?;
-            if home.monthly_income.0 > 0 {
-                // [NEW] w1 8.9: the settlement reference income; the home income is the only local figure.
-                home_state.ref_income = home.monthly_income;
-            }
             let (hlat, hlon) = (home_state.lat, home_state.lon);
             st.add_site(home_state);
             for k in &home.people {
@@ -1374,6 +1407,9 @@ pub fn populate(
             init.name = spec.name.clone();
             init.occupation = Some(home.occupation.as_str().to_string());
             let head = add(&mut st, or, init, &mut events)?;
+            // The colleague and the boss work where the head does (DECISIONS 52), whatever their own trade:
+            // the place graph has one workplace per occupation, so they get the head's here.
+            let head_work = crate::places::place_id(seed, home.city_id, &crate::places::work_key(home.occupation.as_str()));
             for k in &home.people {
                 let rel = k.relation.as_str();
                 if matches!(rel, "head" | "self" | "me") {
@@ -1393,7 +1429,12 @@ pub fn populate(
                 }
                 init.occupation = k.occupation.as_ref().map(|o| o.as_str().to_string());
                 init.species = d.species;
-                add(&mut st, or, init, &mut events)?;
+                let pid = add(&mut st, or, init, &mut events)?;
+                if works_with_head(rel) && site == home.city_id {
+                    if let Some(job) = st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut()) {
+                        job.place = Some(head_work);
+                    }
+                }
             }
             (home.city_id, head)
         }
@@ -1545,23 +1586,65 @@ mod tests {
         let polity = MapPolity::new(d.society.clone().unwrap(), d.model.clone().unwrap(), spec, cfg.tech.clone(), d.year, d.map.as_deref());
         let y0 = d.year.floor() as i64;
         let at_start = polity.site_polity(home, y0);
-        assert!(at_start.is_some() && at_start == map.settlement(home).unwrap().country_id);
-        assert_eq!(polity.site_polity(home, y0 - 1), None, "nothing is known before the home year");
+        assert_eq!(at_start, Ok(map.settlement(home).unwrap().country_id));
+        assert!(matches!(at_start, Ok(Some(_))));
+        assert_eq!(polity.site_polity(home, y0 - 1), Err(PolityUnavailable::BeforeHome), "nothing is known before the home year");
+        assert_eq!(polity.site_people(home, y0), Ok(Some(map.settlement(home).unwrap().population)));
+        assert_eq!(polity.site_people(home, y0 - 1), Err(PolityUnavailable::BeforeHome));
 
         let fallen = (1..=20).find_map(|k| {
             let year = y0 + 25 * k;
-            let now = polity.counts_at(year)?;
+            let now = polity.counts_at(year).unwrap();
             let lives = |id: PolityId| now.countries.iter().any(|c| c.country_id == id);
             for (site, owner) in &now.owners {
                 assert!(lives(*owner), "{site:?} belongs to the dead {owner:?} in {year}");
-                assert_eq!(polity.site_polity(*site, year), Some(*owner));
+                assert_eq!(polity.site_polity(*site, year), Ok(Some(*owner)));
             }
             let lost = |s: &&we_contracts::world::Settlement| s.country_id.is_some_and(|id| !lives(id)) && now.owners.contains_key(&s.settlement_id);
             map.settlements.iter().find(lost).map(|s| (s.settlement_id, s.country_id, year))
         });
         let (site, old, year) = fallen.expect("a country dies within 500 years (seed 7)");
-        assert_ne!(polity.site_polity(site, year), old);
-        assert_eq!(old.and_then(|id| polity.facts(id, year)), None, "a dead country has no facts");
+        assert_ne!(polity.site_polity(site, year), Ok(old));
+        assert_eq!(polity.facts(old.unwrap(), year), Err(PolityUnavailable::NotOnMap), "a dead country has no facts");
+    }
+
+    /// society-port-planet#2, #16, far-skip-rollup#15: a fault of the society reaches the log, from the map
+    /// history and from the polity simulator.
+    #[test]
+    fn a_fault_of_the_society_is_named_by_the_polity_gap() {
+        let (seed, cfg) = (WorldSeed(1), small_cfg());
+        let d = derive(seed, &GenesisSpec::default(), &cfg).unwrap();
+        let (map, home) = (d.map.clone().unwrap(), d.home.as_ref().unwrap().city_id);
+        // The society has no such species, so it refuses every question.
+        let spec = GenesisSpec { species: Some(SpeciesId(99)), ..GenesisSpec::default() };
+        let country = map.settlement(home).unwrap().country_id.unwrap();
+        let why = PolityUnavailable::Society(SocietyFault::SpeciesMissing);
+        let year = d.year.floor() as i64;
+        // With the genesis map at hand the owner is known and the simulator fails; without it, the history.
+        for first in [Some(&*map), None] {
+            let polity = MapPolity::new(d.society.clone().unwrap(), d.model.clone().unwrap(), spec.clone(), cfg.tech.clone(), d.year, first);
+            assert_eq!(polity.facts(country, year), Err(why.clone()));
+            assert_eq!(polity.site_guard(home, year), Err(why.clone()));
+            let mut or = WorldOracles::bare();
+            or.polity = Some(Arc::new(polity));
+            let mut st = WorldState::new(seed, d.start());
+            let mut site = SiteState::new(home, 0.0, 0.0, d.start());
+            site.polity = Some(country);
+            st.add_site(site);
+            let day = st.sites.get(home).unwrap().clock(st.epoch).local(d.start()).day;
+            let codes: Vec<String> = we_sim::polity::refresh(&mut st, &or, home, day, d.start())
+                .into_iter()
+                .map(|e| match e {
+                    SimEvent::Gap { code } => code,
+                    e => panic!("not a gap: {e:?}"),
+                })
+                .collect();
+            let mut want = vec![format!("sim.polity.unavailable:{country:?} from {year}: {}", SocietyFault::SpeciesMissing)];
+            if first.is_none() {
+                want.insert(0, format!("sim.polity.owner_unavailable:{home:?}: {}", SocietyFault::SpeciesMissing));
+            }
+            assert_eq!(codes, want);
+        }
     }
 
     /// goldens:G6: the facts of a year read from the counts are those of the full, named map of that year,
@@ -1587,14 +1670,15 @@ mod tests {
             for c in &map.countries {
                 let got = polity.facts(c.country_id, year);
                 assert_eq!(got, reference.facts_from_sim(&counts, c.country_id, year), "{:?} +{later}", c.country_id);
-                if let Some(f) = got {
+                if let Ok(f) = got {
                     assert_eq!((f.polity, f.population), (c.country_id, c.population), "+{later}");
                     known += 1;
                 }
             }
             assert!(known > 0, "+{later}");
             for s in &map.settlements {
-                assert_eq!(polity.site_polity(s.settlement_id, year), s.country_id, "{:?} +{later}", s.settlement_id);
+                assert_eq!(polity.site_polity(s.settlement_id, year), Ok(s.country_id), "{:?} +{later}", s.settlement_id);
+                assert_eq!(polity.site_people(s.settlement_id, year), Ok(Some(s.population)), "{:?} +{later}", s.settlement_id);
             }
         }
     }
@@ -2189,6 +2273,90 @@ mod tests {
             st.people.get(pid).expect("a known person is in the world").core.occupation.as_deref()
         };
         assert_eq!((occupation(11), occupation(12)), (Some("weaver"), None));
+    }
+
+    /// society-port-planet#0: the settlements around the home pay in the money of their country. Those of the
+    /// home country have the home's reference income, and so does the wage of a relative who lives there.
+    #[test]
+    fn settlements_pay_on_the_scale_of_their_country() {
+        let (seed, cfg) = (WorldSeed(1), small_cfg());
+        let mut d = derive(seed, &GenesisSpec::default(), &cfg).unwrap();
+        let map = d.map.clone().unwrap();
+        let home = d.home.as_mut().unwrap();
+        let country = map.settlement(home.city_id).unwrap().country_id;
+        let away = map.settlements.iter().find(|s| s.settlement_id != home.city_id && s.country_id == country).expect("a second settlement of the home country");
+        // Far from the default of a site (3000).
+        home.monthly_income = Money(250_000);
+        let friend = home.people.iter_mut().find(|k| k.relation.as_str() == "friend").expect("every home has a friend");
+        friend.settlement_id = away.settlement_id;
+        let natural = format!("genesis.kin.{}", friend.person_id.0);
+        let trade = friend.occupation.clone().expect("the friend works");
+
+        // Every settlement of the map is active.
+        let spec = GenesisSpec { active_settlements: map.settlements.len() as u32, ..GenesisSpec::default() };
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let model = d.model.as_ref().unwrap();
+        let money_seed = polity_seed(&model.conditions, model.biosphere.as_ref().unwrap());
+        let money = |c: Option<PolityId>| CountryMoney::of(money_seed, c.map_or(0, |c| c.0));
+        let mut abroad = 0;
+        for (id, s) in st.sites.iter() {
+            if s.polity == country {
+                assert_eq!(s.ref_income, Money(250_000), "{id:?}");
+            } else {
+                abroad += 1;
+                let (own, here) = (money(s.polity), money(country));
+                let want = 250_000.0 * own.base / here.base;
+                assert!((s.ref_income.0 as f64 - want).abs() <= own.step(), "{id:?}: {:?} for {want}", s.ref_income);
+            }
+        }
+        assert!(abroad > 0, "a country beside the home's");
+        let (_, p) = st.people.iter().find(|(_, p)| p.core.natural == natural).unwrap();
+        assert_eq!(p.core.site, away.settlement_id);
+        let wage = p.econ.job.as_ref().expect("a job").wage.0 as f64;
+        let usual = 250.0 * f64::from(we_mind::mind::occupations::occupation(trade.as_str()).expect("a row").income_permille);
+        assert!((0.5..1.5).contains(&(wage / usual)), "{wage} for about {usual}");
+    }
+
+    /// society-port-planet#50, #51, #53: a colleague and a boss with trades of their own work in the head's
+    /// building, and it stands as long as somebody works there, also when the head is dead.
+    #[test]
+    fn the_colleague_and_the_boss_work_in_the_heads_building() {
+        use crate::places::{place_id, site_graph, work_key};
+        use we_contracts::keys::PropKey;
+        let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
+        let mut d = derive(seed, &spec, &cfg).unwrap();
+        let home = d.home.as_mut().unwrap();
+        let site = home.city_id;
+        // Three trades of the workplace kind "workshop".
+        (home.occupation, home.workplace) = (PropKey::new("potter").unwrap(), PropKey::new("workshop").unwrap());
+        let mut naturals = Vec::new();
+        for (rel, trade) in [("colleague", "carpenter"), ("boss", "tailor")] {
+            let k = home.people.iter_mut().find(|k| k.relation.as_str() == rel).unwrap();
+            k.occupation = Some(PropKey::new(trade).unwrap());
+            naturals.push(format!("genesis.kin.{}", k.person_id.0));
+        }
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        let (mut st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
+        let head = info.head.unwrap();
+        let work = place_id(seed, site, &work_key("potter"));
+        let others: Vec<PersonId> = naturals.iter().map(|n| we_sim::det::person_id(seed, n)).collect();
+        let g = site_graph(&st, site, false);
+        for pid in others.iter().chain([&head]) {
+            assert_eq!(g.work_of[pid], work, "{pid:?}");
+        }
+        for pid in &others {
+            assert_eq!(st.people.get(*pid).unwrap().econ.job.as_ref().unwrap().place, Some(work));
+        }
+        // Everybody else in the settlement who is a potter is gone with the head.
+        let potters: Vec<PersonId> = g.work_of.iter().filter(|(pid, at)| **at == work && !others.contains(*pid)).map(|(pid, _)| *pid).collect();
+        assert!(potters.contains(&head));
+        for pid in potters {
+            st.people.get_mut(pid).unwrap().core.alive = false;
+        }
+        let g = site_graph(&st, site, false);
+        assert_eq!(g.place(work).map(|p| p.key.as_str()), Some("work.potter"));
+        assert!(others.iter().all(|pid| g.work_of[pid] == work), "{:?}", g.work_of);
     }
 
     /// What was asked of a target provider, and what it answered.

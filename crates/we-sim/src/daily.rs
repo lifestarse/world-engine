@@ -2006,7 +2006,7 @@ mod off_screen_clock_tests {
 mod fold_tests {
     use super::*;
     use crate::action::NoExecutor;
-    use crate::oracles::{PolityFacts, WeatherOracle, WeatherSample};
+    use crate::oracles::{PolityFacts, PolityUnavailable, WeatherOracle, WeatherSample};
     use crate::tests::{oracles, site_a, site_b, stormy_world, world, Stormy};
     use std::sync::Arc;
     use we_contracts::keys::PolityId;
@@ -2028,7 +2028,7 @@ mod fold_tests {
 
     /// A year of a country at war with `enemy`, or at peace.
     fn facts(polity: PolityId, enemy: Option<PolityId>) -> PolityFacts {
-        PolityFacts { polity, population: 10_000, army: 400, wars: enemy.into_iter().collect(), allies: Default::default(), conscription: we_contracts::world_acts::LevyWay::Levy, guard: 0, law: None, land: None, food_months: None }
+        PolityFacts { polity, population: 10_000, army: 400, wars: enemy.into_iter().collect(), allies: Default::default(), conscription: we_contracts::world_acts::LevyWay::Levy, law: None, land: None, food_months: None }
     }
 
     /// Oracles in whose years 0 to 5 country 1 is at war with country 2 in year 1 only; nobody falls.
@@ -2036,6 +2036,7 @@ mod fold_tests {
         let mut history = crate::society::PolityTimeline::new();
         for year in 0..=5 {
             history.insert(year, facts(PolityId(1), (year == 1).then_some(PolityId(2))));
+            history.insert_guard(year, site_a(), 0);
         }
         let mut or = oracles(true);
         or.cfg.max_catchup_days = max_catchup_days;
@@ -2526,11 +2527,14 @@ mod fold_tests {
     /// Country 1 owns the sites in year 0; from year 1 on it is gone and country 3 owns them.
     struct Heir(crate::society::PolityTimeline);
     impl crate::oracles::PolityOracle for Heir {
-        fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts> {
+        fn facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
             crate::oracles::PolityOracle::facts(&self.0, polity, year)
         }
-        fn site_polity(&self, _site: SiteId, year: i64) -> Option<PolityId> {
-            Some(if year == 0 { PolityId(1) } else { PolityId(3) })
+        fn site_guard(&self, _site: SiteId, _year: i64) -> Result<u64, PolityUnavailable> {
+            Ok(0)
+        }
+        fn site_polity(&self, _site: SiteId, year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
+            Ok(Some(if year == 0 { PolityId(1) } else { PolityId(3) }))
         }
     }
 

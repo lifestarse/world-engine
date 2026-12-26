@@ -89,6 +89,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// `address`, and the percepts of an open scene carry `dist_m` and `place`. The hazard step reads all
 /// places of the graph in use and meets people where they stand, so the log after an older snapshot would
 /// also be replayed under other rules.
+/// 17 (DECISIONS.md 67): a site remembers since when and why the facts of its country are missing
+/// (`SiteState.polity_lost`), `polity_now.guard` holds the guards of the settlement itself, and whoever has
+/// a job at the workplace of another occupation works there, so the log after an older snapshot would be
+/// replayed under other rules.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -98,7 +102,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 16;
+pub const SNAPSHOT_FORMAT: u32 = 17;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

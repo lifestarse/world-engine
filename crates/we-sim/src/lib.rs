@@ -70,7 +70,7 @@ pub use effects::apply_effects;
 pub use ports::{local_port, LocalExecutor, WithLocal};
 pub use error::{SimError, SimResult};
 pub use events::{emit_all, to_event, SimEvent};
-pub use oracles::{PolityFacts, PolityOracle, SimConfig, WeatherOracle, WeatherSample, WorldOracles};
+pub use oracles::{PolityFacts, PolityOracle, PolityUnavailable, SimConfig, WeatherOracle, WeatherSample, WorldOracles};
 pub use society::PolityTimeline;
 pub use weather::EngineWeather;
 pub use state::{ControlKind, Person, PersonCore, PersonInit, Relation, SiteState, WorldState};

@@ -507,6 +507,11 @@ impl PolityQuery for ToyPolity {
             neighbours: vec![],
         })
     }
+    /// The one guard of the state stands in the first settlement.
+    fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault> {
+        let i = self.cells.iter().position(|c| SiteId { cell: *c, nth: 0 } == site).ok_or(SocietyFault::UnknownSettlement)?;
+        Ok(u64::from(i == 0))
+    }
     fn events_for(&self, place: PolityPlace, _t0: f64, _t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
         match place {
             PolityPlace::Settlement(i) if i as usize >= self.cells.len() => Err(SocietyFault::UnknownSettlement),
@@ -844,6 +849,10 @@ fn society_contracts() {
     assert_eq!(pw.year(), y0 + 2);
     assert!(pw.advance(-1.0).is_err());
     assert!(pw.state_card(state).unwrap().alive);
+    // The guards of a state are those of its settlements; an unknown place is an error, not a place without guards.
+    let guards: u64 = gm.settlements.iter().map(|s| pw.settlement_guard(s.settlement_id).unwrap()).sum();
+    assert_eq!(guards, pw.state_card(state).unwrap().guard);
+    assert_eq!(pw.settlement_guard(nowhere), Err(SocietyFault::UnknownSettlement));
     // The events of a known place are a list; an unknown place is an error.
     let (t0, t1) = (y0 as f64, y0 as f64 + 2.0);
     assert!(pw.events_for(PolityPlace::State(state), t0, t1).is_ok());

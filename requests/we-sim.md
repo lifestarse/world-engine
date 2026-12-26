@@ -10,7 +10,7 @@ Pass 3 status: items 3 (muster rules: `levy_rule`, `draft_eligible`, `muster_siz
 Pass 2 status: items 1 (qualify/sentence now call `we_society::law::qualify` + `CulturePack::default_pack()`), 2 (`we_sim::society::PolityTimeline` records `PolityWorld` state cards per year and implements `PolityOracle`), 5 (`we_sim::weather::EngineWeather` implements `WeatherOracle` over `PlanetModel.weather`), 10 (`we_sim::kin::kin_bases`) and 17 (indexmap dropped from the we-sim manifest) are resolved inside we-sim. The rest stand.
 
 ## New in pass 2
-18. we-society: `StateCard` has no guard strength; we-sim derives guards as 5% of the army per province (`society::GUARD_SHARE_OF_ARMY`, unverified). A real per-settlement guard figure is wanted.
+18. RESOLVED (DECISIONS.md 67, society-port-planet#24; not built yet): the guard of a site is that of its settlement card (`PolityOracle::site_guard` over `PolityQuery::settlement_guard`); `GUARD_SHARE_OF_ARMY`, `guard_of` and `PolityFacts.guard` are gone. Test: `polity::tests::an_offence_meets_the_guard_of_its_settlement`.
 19. we-society: `PolityWorld` answers only its current year; a read-only `state_card_at(id, year)` over history would let `PolityTimeline` avoid advancing a world copy.
 20. we-hazards: `daily` steps house fires itself; we-sim passes no hearths because its own household fires are rolled per address in `wide`. A flag to disable the internal house-fire roll would make this explicit.
 
@@ -38,7 +38,7 @@ Each item has a local workaround in we-sim; none blocks the build.
    table can be dropped.
 2. Polity facts per year. we-sim reads wars, allies, conscription and guard strength through its own
    `PolityOracle` trait (`oracles.rs`). Wanted: an adapter from `we_society::polity::PolityState` / history to
-   `PolityFacts { polity, population, army, wars, allies, conscription, guard }` (or the trait implemented upstream).
+   `PolityFacts { polity, population, army, wars, allies, conscription }` (or the trait implemented upstream).
 3. Muster cards. `guests::materialize(GuestSource::Muster, ..)` takes a ready `MusterCard`; the roster generator
    (`we_society::muster`) is not called from we-sim.
 4. Sides / engagement. `polity::sides_for`, `stance`, `apply_engagement` are local; they should become thin calls
@@ -133,7 +133,7 @@ we-space place graphs); daily illness exposure from people in the same place.
 - RESOLVED: item 24 - `Effect::ItemHidden { item, hidden }` (owner Space); `hide_item` lays the item down and hides it, other moves of a hidden item show it again. Test in `store_effects_are_applied_and_checked_before_writing`.
 - RESOLVED: item 8 (doc line on `DailyWorld::view`).
 - RESOLVED (findings from the demo): (a) `sim.work.deduction_failed` - a fine now takes at most the cash on hand; (b) the real cause: no NPC was ever walked to its workplace, so every employed NPC was judged absent every workday (strikes in the hundreds) and fined. An NPC's finished `work` act now counts as its arrival (`arrived_work`); in a 40-person year 4872 attendances arrived, 9 absent.
-- OPEN: law bridge, polity facts by year (2, 19), guard strength (18), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
+- OPEN: law bridge, polity facts by year (2, 19), patch perception (7), item 23 (gear truth), 26 (per-site food deficit), 27-30.
 
 ## Integration v2, we-sim fixer attempt 1 (2026-12-21)
 
@@ -673,3 +673,11 @@ above except the outdoor workplaces, which came later and were blessed on their 
   address keeps its JSON form, and the bare world has no planet model, so its hazard step stops at a gap as before. If one of
   these moves for another reason, it is a regression.
 - `Percept.dist_m` and `Percept.place` are saved inside an open scene. They are the other reason for format 16.
+
+## Integration v3 round 2, polity (2026-12-26; not built yet)
+
+- RESOLVED (DECISIONS.md 67; society-port-planet#2, #16, far-skip-rollup#15): `PolityOracle::facts`, `site_guard` and `site_polity` return
+  a `Result` with the reason (`PolityUnavailable`), and the gaps name it. `sim.polity.unavailable` has the first year without facts,
+  `sim.polity.years_unavailable` the range when the facts are back; `SiteState.polity_lost` holds an open loss. The casualties of a year without
+  facts are kept on purpose: the daily pipeline has them too. Tests: `polity::tests::{years_without_facts_are_one_range_with_their_reason,
+  a_fault_of_the_society_is_named_in_the_gap, unknown_guards_are_a_gap}`.

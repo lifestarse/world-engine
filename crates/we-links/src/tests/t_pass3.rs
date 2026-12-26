@@ -196,8 +196,11 @@ fn fauna_species_get_stable_ids_that_are_never_human() {
 
 fn oracles_at_war(st: &WorldState) -> WorldOracles {
     let mut t = we_sim::PolityTimeline::new();
-    let f = we_sim::PolityFacts { polity: PolityId(7), population: 10_000, army: 400, wars: [PolityId(8)].into(), allies: Default::default(), conscription: we_contracts::world_acts::LevyWay::Levy, guard: 20, law: None, land: Some(we_society::culture::LandLaw::Feudal), food_months: Some(2.5) };
+    let f = we_sim::PolityFacts { polity: PolityId(7), population: 10_000, army: 400, wars: [PolityId(8)].into(), allies: Default::default(), conscription: we_contracts::world_acts::LevyWay::Levy, law: None, land: Some(we_society::culture::LandLaw::Feudal), food_months: Some(2.5) };
     t.insert(st.now.year(), f);
+    for site in st.sites.keys() {
+        t.insert_guard(st.now.year(), site, 20);
+    }
     let mut or = WorldOracles::bare();
     or.polity = Some(Arc::new(t));
     or
@@ -226,6 +229,7 @@ fn install_refreshes_the_polity_only_with_oracles() {
     }
     let now = st.sites.get(sid).unwrap().polity_now.clone().expect("refreshed");
     assert!(now.wars.contains(&PolityId(8)));
+    assert_eq!(now.guard, 20);
     assert_eq!(st.sites.get(sid).unwrap().land_law, Some(we_society::culture::LandLaw::Feudal), "the scenes judge the statuses by it");
     assert_eq!(data.food_months.get(&PolityId(7)), Some(&2.5), "the country's food stock comes from the polity oracle");
     let musters = st.society.musters.len();

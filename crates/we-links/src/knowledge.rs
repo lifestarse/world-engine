@@ -228,7 +228,8 @@ pub fn refresh_polity(w: &mut LinkWorld<'_>, sites: &[we_core::id::SiteId], at: 
         out.extend(we_sim::polity::refresh(w.state, or, *site, day, at));
         // The country's food stock for the population rule (w2 3.11 `state_rec["food_months"]`).
         let country = w.state.sites.get(*site).and_then(|s| s.polity);
-        if let Some(f) = country.and_then(|c| or.polity.as_ref()?.facts(c, at.year())) {
+        // Missing facts are a gap of the refresh above already.
+        if let Some(f) = country.and_then(|c| or.polity_facts(c, at.year()).ok()) {
             if let Some(m) = f.food_months.filter(|m| m.is_finite()) {
                 w.data.food_months.insert(f.polity, m.clamp(0.0, we_body::profile::FOOD_MAX));
             }

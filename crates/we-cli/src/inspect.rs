@@ -309,7 +309,7 @@ fn polity_view<S: EventStore>(e: &Engine<S>, id: u32) -> Result<Value, InspectEr
     let g = e.god();
     let pid = PolityId(id);
     let year = e.now().year();
-    let facts = g.oracles().polity.as_ref().and_then(|p| p.facts(pid, year));
+    let facts = g.oracles().polity_facts(pid, year);
     let sites: Vec<String> = g
         .state()
         .sites
@@ -317,13 +317,14 @@ fn polity_view<S: EventStore>(e: &Engine<S>, id: u32) -> Result<Value, InspectEr
         .filter(|(_, s)| s.polity == Some(pid))
         .map(|(sid, _)| site_text(sid))
         .collect();
-    if facts.is_none() && sites.is_empty() {
+    if facts.is_err() && sites.is_empty() {
         return Err(not_found("polity", id));
     }
     Ok(json!({
         "polity": id,
         "year": year,
-        "facts": facts.map(|f| val(&f)),
+        "facts": facts.as_ref().ok().map(val),
+        "unavailable": facts.as_ref().err().map(|why| why.to_string()),
         "sites": sites,
     }))
 }

@@ -288,8 +288,8 @@ pub fn sentence_for(raw: &RawCase, code: LawCode) -> Sentence {
     sentence_of_key(&key)
 }
 
-/// What the law knows about a settlement (w1 3.24 `settlement_ctx`): the guard of the country facts
-/// (`polity_now.guard`, 0 without facts), the settled area of the site's living local people
+/// What the law knows about a settlement (w1 3.24 `settlement_ctx`): the guards of the settlement
+/// (`polity_now.guard`, 0 while no facts are known), the settled area of the site's living local people
 /// (`we_environ::consts::settlement_area_km2`, the s09 6 rule) and no authority record (the pack's
 /// default judge).
 pub fn settlement_law(st: &WorldState, site: SiteId) -> SettlementLaw {

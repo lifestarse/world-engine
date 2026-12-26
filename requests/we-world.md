@@ -656,3 +656,15 @@ stays open.
   thing; without a row `XFacts::can_hold` (we-acts-social things.rs) takes 25 kg. May move goldens.
 - OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
   its key "work.smith" is.
+
+## Integration v3 round 2, polity and genesis (2026-12-26; not built yet; DECISIONS.md 67)
+
+- RESOLVED (society-port-planet#50, #51, #53): the colleague and the boss of the head have the head's workplace, also with another trade, and a
+  workplace of the site graph stands while somebody has a job there. This changes "one workplace per occupation" of item 5. Tests:
+  `genesis::tests::the_colleague_and_the_boss_work_in_the_heads_building`, tests/genesis_full.rs `known_people_of_the_home_keep_their_occupations`.
+- RESOLVED (society-port-planet#0): every settlement has a reference income in the money of its country, from the home income. Test:
+  `genesis::tests::settlements_pay_on_the_scale_of_their_country`.
+- RESOLVED (society-port-planet#2, #16, far-skip-rollup#15): `MapPolity` keeps every `SocietyFault` and gives it to the gap. Test:
+  `genesis::tests::a_fault_of_the_society_is_named_by_the_polity_gap`.
+- Goldens that move: all of matrix.json, genesis.json and the snapshot keys of scenes.json (`SNAPSHOT_FORMAT` 17); the planet worlds also by the
+  guards, the reference incomes away from home and the workplaces of the colleague and the boss.

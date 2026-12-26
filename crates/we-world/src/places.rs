@@ -10,9 +10,9 @@
 //! typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
 //!
 //! Layout: one street; one dwelling per address behind a door; one workplace per occupation, in the
-//! open where the occupation is practised outdoors (`work_kind`, DECISIONS 63); a market; a water place
-//! when the site record says there is open water; the field of the settlement, where land is worked
-//! (DECISIONS 44). Areas are per-capita floor norms marked \[unverified\].
+//! open where the occupation is practised outdoors (`work_kind`, DECISIONS 63), where also works whoever
+//! has a job there under another occupation (DECISIONS 67); a market; a water place when the site
+//! record says there is open water; the field of the settlement, where land is worked (DECISIONS 44). Areas are per-capita floor norms marked \[unverified\].
 use std::collections::BTreeMap;
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
@@ -115,13 +115,34 @@ fn work_kind(occ: &str) -> PlaceKind {
     }
 }
 
+/// The key of the workplace of an occupation.
+pub fn work_key(occ: &str) -> String {
+    format!("work.{occ}")
+}
+
+/// The occupation behind every workplace `site` can have: those of the table and those its people have.
+fn workplaces(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, String> {
+    let own = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.site == site)
+        .filter_map(|(_, p)| p.econ.job.as_ref())
+        .map(|job| job.occupation.as_str());
+    OCCUPATIONS
+        .iter()
+        .map(|r| r.id)
+        .chain(own)
+        .map(|occ| (place_id(st.seed, site, &work_key(occ)), occ.to_string()))
+        .collect()
+}
+
 /// The keys of every open-air place `site_graph` can give a site; its other places (dwellings and
 /// buildings people work in) are under a roof.
 pub fn open_keys() -> impl Iterator<Item = String> {
     let works = OCCUPATIONS
         .iter()
         .filter(|r| we_space::graph::light_of(work_kind(r.id)) == Light::Outdoor)
-        .map(|r| format!("work.{}", r.id));
+        .map(|r| work_key(r.id));
     ["street", "market", "water", "field"]
         .into_iter()
         .map(String::from)
@@ -193,7 +214,9 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             door_id: None,
         });
     }
-    // Dwellings by address, workplaces by occupation: both in sorted order.
+    // Dwellings by address, workplaces by occupation: both in sorted order. Whose job has a place already
+    // works there, whatever the occupation: a workplace stands while somebody works in it.
+    let mut known: Option<BTreeMap<PlaceId, String>> = None;
     let mut homes: BTreeMap<String, (Option<Address>, Vec<PersonId>)> = BTreeMap::new();
     let mut works: BTreeMap<String, Vec<PersonId>> = BTreeMap::new();
     for (pid, p) in st.people.iter() {
@@ -207,7 +230,13 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             .1
             .push(pid);
         if let Some(job) = p.econ.job.as_ref() {
-            works.entry(job.occupation.clone()).or_default().push(pid);
+            let own = place_id(seed, site, &work_key(&job.occupation));
+            let elsewhere = job
+                .place
+                .filter(|at| *at != own)
+                .and_then(|at| known.get_or_insert_with(|| workplaces(st, site)).get(&at).cloned());
+            let occ = elsewhere.unwrap_or_else(|| job.occupation.clone());
+            works.entry(occ).or_default().push(pid);
         }
     }
     let mut home_of = BTreeMap::new();
@@ -240,7 +269,7 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         }
     }
     for (occ, who) in &works {
-        let key = format!("work.{occ}");
+        let key = work_key(occ);
         let id = place_id(seed, site, &key);
         let kind = work_kind(occ);
         // Open ground is as large as the public place of its sort, and no door leads to it.
