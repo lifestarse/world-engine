@@ -3,14 +3,16 @@
 //! A blow brings E = m v^2 / 2. Its force is the lower of two: the elastic one (Hertz) and the one at which the softer
 //! side is crushed. Hertz alone is only an upper bound for stone. Of the limits that this force reaches, the one with
 //! the lowest force gives, and the others are not reached any more. A flake also takes energy: where the blow brings
-//! its force but not its energy, no piece comes off, and the higher limits are still not reached.
+//! its force but not its energy, no piece comes off, and the higher limits are still not reached. No joule is spent
+//! twice: the dent that the softer side keeps is paid first, and the flake gets what is left of the blow.
 //!
 //! Limits of this law:
 //! - the struck thing is taken as held fast; a loose one moves away and takes less;
 //! - the radius of a contact is half the least extent of a thing \[NEW\], and one Poisson ratio (stone) serves all;
 //! - a press leaves a dent at any force: the elastic part that springs back is not subtracted;
 //! - where a split or a flake gives, the softer side keeps the dent of that force, unless it is the side that came apart:
-//!   the pressed spot of that one goes with the break, and no dent is told for it;
+//!   the pressed spot of that one goes with the break, and no dent is told for it. Where that is the core, its crushing
+//!   is not charged beside the need of the flake: that need rests on the whole energy of measured blows;
 //! - a blow or press with the edge first only cuts; whether it also splits the target or breaks the blade is not judged;
 //! - an edge shorter than the target is wide does not part it: the slit is told by its depth, its length is a gap;
 //! - the angle of a rim after a flake is not known: the core keeps the old one, and the gap is named;
@@ -200,9 +202,14 @@ fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option
         return;
     };
 
+    // The dent that the softer side keeps up to this force, as its work: None if that side came apart, or if the contact
+    // was elastic and springs back.
+    let kept_dent_j = |n: f64, apart: Option<Side>| if apart == Some(soft_side) { None } else { dent_work_j(n, r_m, hard_pa, pair_pa) };
+    // What is left for the flake at its force, once that dent is paid.
+    let left_j = |n: f64| energy_j - kept_dent_j(n, Some(Side::B)).unwrap_or(0.0);
     let (reached_n, apart) = match limits.into_iter().filter(|(n, _)| *n <= peak).min_by(|x, y| x.0.total_cmp(&y.0)) {
-        Some((n, Gives::Flake(need, edge))) if energy_j >= need.need_j => {
-            detach(out, b, &need, edge, energy_j, laws);
+        Some((n, Gives::Flake(need, edge))) if left_j(n) >= need.need_j => {
+            detach(out, b, &need, edge, left_j(n), laws);
             (n, Some(Side::B))
         }
         Some((n, Gives::Split(side))) => {
@@ -212,26 +219,24 @@ fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option
         // Nothing comes off: no limit is reached, or the energy for the flake is short.
         _ => (peak, None),
     };
-    // Up to the force that was reached the softer side was crushed and keeps a dent, or the contact was elastic and
-    // springs back.
-    if apart != Some(soft_side) && is_crushed(reached_n, r_m, hard_pa, pair_pa) {
+    if kept_dent_j(reached_n, apart).is_some() {
         dent(out, soft_side, a, b, reached_n, hard_pa);
     }
 }
 
-/// Whether the softer side is crushed when a blow reaches this force: the work of the dent up to it (half of force
-/// times depth) would bring a higher force to an elastic contact.
-fn is_crushed(force_n: f64, r_m: f64, hard_pa: f64, pair_pa: f64) -> bool {
+/// Work of the dent in the softer side when a blow reaches this force: half of force times depth. None = that side is
+/// not crushed: the same work would bring no higher force to an elastic contact.
+fn dent_work_j(force_n: f64, r_m: f64, hard_pa: f64, pair_pa: f64) -> Option<f64> {
     let work_j = force_n * dent_m(force_n, r_m, hard_pa) / 2.0;
-    elastic_n(work_j, r_m, pair_pa) > force_n
+    (elastic_n(work_j, r_m, pair_pa) > force_n).then_some(work_j)
 }
 
 /// The piece leaves the rim of `b`: whole, or as grains when the stone is coarse or the blow too hard. More energy
-/// never makes it bigger.
-fn detach(out: &mut ContactOut, b: &Thing, need: &FlakeNeed, edge: Option<Edge>, energy_j: f64, laws: &Laws) {
+/// never makes it bigger. `left_j` = energy of the blow without what the dent of the other side took.
+fn detach(out: &mut ContactOut, b: &Thing, need: &FlakeNeed, edge: Option<Edge>, left_j: f64, laws: &Laws) {
     let limit = if need.coarse {
         Limit::Crumble
-    } else if energy_j > need.need_j + laws.num(Num::CrushExcessJ) {
+    } else if left_j > need.need_j + laws.num(Num::CrushExcessJ) {
         Limit::Crush
     } else {
         Limit::Flake
@@ -570,22 +575,59 @@ mod tests {
         assert_eq!(meet(&hammer(), &b, &strike(2.5, None)).first, Some(Limit::Split));
     }
 
-    /// 2.9 kN and 2.2 J for the flake; at 2 m/s the wood brings 3.3 kN and 1.7 J, all of it spent on its own dent.
-    #[test]
-    fn a_wooden_hammer_is_dented_until_the_flake_comes_off() {
+    fn wooden_hammer() -> Thing {
         let mut a = thing("wood_pine_red", 0.4, 0.076, 0.076, 0.076);
         a.matter.form.round = true;
+        a
+    }
+
+    /// The flake takes 2.9 kN and 2.2 J, the dent of the wood at that force 1.3 J more. At 2.5 m/s the wood brings
+    /// 4.1 kN and 2.6 J: force enough, energy for the flake alone, but not for both.
+    #[test]
+    fn a_wooden_hammer_is_dented_until_the_flake_comes_off() {
+        let a = wooden_hammer();
         let at = |speed| meet(&a, &core(), &strike(speed, Some(0.006)));
-        let (weak, short) = (at(1.0), at(2.0));
-        assert_eq!((weak.first, short.first), (Some(Limit::Dent), Some(Limit::Dent)));
-        assert!(short.a.dent_m > weak.a.dent_m && weak.a.dent_m > 0.0 && short.b.dent_m == 0.0);
-        assert_eq!((&short.b.thing, short.pieces.len()), (&core(), 0));
+        let mut last_m = 0.0;
+        for speed in [1.0, 2.0, 2.5] {
+            let out = at(speed);
+            assert_eq!((out.first, &out.b.thing, out.pieces.len()), (Some(Limit::Dent), &core(), 0), "{speed} m/s");
+            assert!(out.a.dent_m > last_m && out.b.dent_m == 0.0, "{speed} m/s: {out:?}");
+            last_m = out.a.dent_m;
+        }
         // The force rises to that of the flake and no higher, so from there on every blow leaves the same dent:
         // 2933 N / (2 pi * 19.49 mm * 26.5 MPa).
-        for (speed, first) in [(2.5, Limit::Flake), (3.0, Limit::Flake), (6.0, Limit::Crush)] {
+        // The rim is crushed from 2.2 + 1.3 + 6.7 J on: at 4.9 m/s the blow brings 9.9 J, 7.7 J above the bare flake.
+        for (speed, first) in [(3.0, Limit::Flake), (4.9, Limit::Flake), (6.0, Limit::Crush)] {
             let out = at(speed);
             assert_eq!((out.first, &out.a.thing, out.b.dent_m), (Some(first), &a, 0.0), "{speed} m/s");
             near(out.a.dent_m, 9.04e-4, 0.01);
+        }
+    }
+
+    #[test]
+    fn a_flake_and_the_dent_of_the_hammer_never_cost_more_than_the_blow_brings() {
+        let set = LawSet::default();
+        let laws = Laws::new(&set, table());
+        for (rim_deg, depth_m) in [(75.0, 0.006), (65.0, 0.013)] {
+            let mut b = core();
+            b.matter.rim_deg = Some(rim_deg);
+            let need = flake(&b, rim_deg, depth_m, &laws).unwrap().unwrap();
+            let mut phases = Vec::new();
+            for step in 10..=70_u32 {
+                let speed = f64::from(step) / 10.0;
+                let out = meet(&wooden_hammer(), &b, &strike(speed, Some(depth_m)));
+                let energy = out.energy_j.unwrap();
+                if out.first == Some(Limit::Dent) {
+                    near(out.peak_n.unwrap() * out.a.dent_m / 2.0, energy, 1e-9);
+                } else {
+                    let dent_j = need.need_n * out.a.dent_m / 2.0;
+                    assert!(dent_j > 0.0 && need.need_j + dent_j <= energy, "{speed} m/s: {} J and {dent_j} J of {energy} J", need.need_j);
+                }
+                if phases.last() != Some(&out.first) {
+                    phases.push(out.first);
+                }
+            }
+            assert_eq!(phases, [Some(Limit::Dent), Some(Limit::Flake), Some(Limit::Crush)], "rim {rim_deg}, depth {depth_m}");
         }
     }
 
@@ -597,7 +639,7 @@ mod tests {
         for step in 1..=60_u32 {
             let energy = f64::from(step) / 10.0;
             let (elastic, crushing) = (elastic_n(energy, r, pair), crushing_n(energy, r, hard));
-            let crushed = is_crushed(elastic.min(crushing), r, hard, pair);
+            let crushed = dent_work_j(elastic.min(crushing), r, hard, pair).is_some();
             assert_eq!(crushed, crushing < elastic, "{energy} J: {crushing} N against {elastic} N");
             if seen.last() != Some(&crushed) {
                 seen.push(crushed);
