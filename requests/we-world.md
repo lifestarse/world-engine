@@ -644,5 +644,13 @@ stays open.
   `Address` in `HomeSetup`, used by `homes::plan` for the head; it moves goldens.
 - OPEN: nothing in production stages `Staged::Things` or `Staged::Violence` with `timing` from
   `we_links::timing::WorldTiming` (requests/we-acts-social.md, r1-space-place-graph).
+- OPEN (requests/we-space.md 7; DECISIONS.md 62): the act facts do not ask `Body::hold_limits`. `act_facts_without` (dispatch.rs)
+  leaves `act.body.lift_kg` at None, so `Need::Lift` of `grasp` and `carry` (we-acts judge.rs) passes for any mass. `craft_typed`
+  (dispatch/typed.rs) and the `load_ok` of `el.carry_water` (dispatch/elements_typed.rs) therefore always take their fallback,
+  the 40 kg of `CraftActor::human` times `caps.strength`. Wanted: `lift_kg` filled from `Body::hold_limits`, both fallbacks
+  deleted, and a we-world test in which the grasp of a too heavy thing is refused with `BodyWeak`. `lift_kg` is one number: it does
+  not cover the load already held, and `carry` checks a thing that is in the hands already, so do not take it from the free
+  hands alone. Who stages `Staged::Things` must fill `XFacts.hold` from the same limits for everybody who may take a
+  thing; without a row `XFacts::can_hold` (we-acts-social things.rs) takes 25 kg. May move goldens.
 - OPEN, owner: the places of the site graph have no display name, so a bare occupation ("smith") is no label of a workplace;
   its key "work.smith" is.

@@ -56,6 +56,10 @@ moved after 0fd7e41 are in requests/we-sim.md (r1-space-place-graph).
   draw, not for take_off, and nobody checks the receiver of a hand_over. The seconds come from `action::duration_s`
   (take 2, hand_over 3, draw 1.5 for every slot; no time for put, throw, hide_item, put_on, take_off, search and stow),
   not from `item_seconds`, so cold or hurt hands do not slow these verbs.
+- OPEN, we-world (item 7): the act pipeline does not ask `Body::hold_limits` either. `BodyCaps.lift_kg` is never set outside
+  tests, so `grasp` and `carry` pass for any mass; the craft acts and `el.carry_water` use 40 kg times the strength, and
+  `XFacts::can_hold` of we-acts-social 25 kg without a row in `XFacts.hold`. What is wanted is in requests/we-world.md
+  (r1-space-place-graph).
 - OPEN, we-links (item 8): draw and stow of a scene (touch.rs) take their seconds from `LinkConfig.draw_s` (sheath 1, belt 1.5,
   back 4, bag 5), the same for every body. The body table has sheath 1.5, belt 1, back 3, bag 8, and stow = 1.5 times draw.
   Wanted: `item_seconds` for the body of the actor, and `LinkConfig.draw_s` deleted.
