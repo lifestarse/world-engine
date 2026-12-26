@@ -340,6 +340,8 @@ pub fn disengage_exposed(s: &Scene, who: ActorId) -> Vec<ActorId> {
 
 /// Chase step (w2 3.7.3): for each chaser (by id) and its quarry:
 /// * quarry gone from the arena -> GotAway;
+/// * \[NEW\] the chaser cannot act (dead, senseless, asleep or bound) -> he stays where he is and his
+///   chase is over, with no event: the quarry neither was caught nor got away by running;
 /// * quarry stays and the chaser's move budget reaches it (distance - catch) -> the chaser closes
 ///   in and Caught;
 /// * quarry not staying -> enemies behind its back get BackExposed events (once per pair), then
@@ -358,6 +360,10 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             s.space.chases.remove(&p);
             continue;
         };
+        if !s.actor(p).is_some_and(|x| x.able() && !x.bound) {
+            s.space.chases.remove(&p);
+            continue;
+        }
         let hp = s.actor(p).map_or(geom::DEFAULT_HEIGHT_M, |x| x.height_m());
         let catch = we_space::pursuit::catch_m(hp);
         if quarry_stays(s, q, moves) {
