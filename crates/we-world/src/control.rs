@@ -784,6 +784,10 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         s.inbox = Inbox::default();
+        // The words are said where he stands now, before the act takes him anywhere.
+        if let Some((text, volume, act)) = say {
+            self.say_daily(person, &text, volume, act);
+        }
         let now = self.st.now;
         let actor = ActorId::Person(person);
         let mut minutes: i64 = 1;
@@ -877,9 +881,6 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::Link { .. } | MenuKind::Fight { .. } | MenuKind::Free { .. } => {}
             }
-        }
-        if let Some((text, volume, act)) = say {
-            self.say_daily(person, &text, volume, act);
         }
         if let (Some(r), Some(s)) = (result, self.sessions.get_mut(&c)) {
             s.inbox.results.push(r);
@@ -1639,6 +1640,52 @@ mod tests {
                 assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
             }
         }
+    }
+
+    /// Words said with a move are heard where the speaker sets out, not where the move takes him.
+    #[test]
+    fn who_speaks_and_goes_is_heard_where_he_sets_out() {
+        use we_contracts::control::Speech;
+        use we_contracts::scales::SpeechAct;
+        let (mut e, head) = world();
+        let from = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+        let other = e
+            .candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|x| x.person)
+            .find(|p| *p != head)
+            .expect("a second person");
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let listener = e.attach(other, ControlMode::External).expect("attach");
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(other), from));
+
+        let obs = e.observe(c).expect("observation");
+        let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+        let speech = Speech {
+            act: SpeechAct::Farewell,
+            text: Some(SpeechText("good day".into())),
+            volume: Volume::Normal,
+            to: None,
+            lang: None,
+            about: None,
+        };
+        let intent = Intent { speech: Some(speech), ..Intent::pick(go.expect("an exit").id) };
+        e.submit(c, intent).expect("submit");
+
+        assert_ne!(e.st.whereabouts.place_of(ActorId::Person(head)), Some(from), "he went");
+        let heard = &e.sessions[&listener].inbox.heard;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].from, Some(ActorId::Person(head)));
+        assert_eq!(heard[0].item.text, Some(SpeechText("good day".into())));
+        let log = e.god().events_of::<WorldEvent>().expect("log");
+        let said: Vec<PlaceId> = log
+            .iter()
+            .filter_map(|w| match w {
+                WorldEvent::Said { speaker, place, .. } if *speaker == head => Some(*place),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, vec![from]);
     }
 
     /// Two scripted controllers due at one instant: the first leaves his scene to the place where
