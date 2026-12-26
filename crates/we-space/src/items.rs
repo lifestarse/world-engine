@@ -241,7 +241,12 @@ impl ItemRegistry {
         let here = matches!(&it.at, ItemAt::Place { holder, .. } if *holder == cx.place);
         let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: actor };
         let kg = it.mass_kg + if it.state == ItemState::Wet { it.soak.unwrap_or(0.0) } else { 0.0 };
+        // Asked only for a thing that is not in his hand yet: its grips come on top of the hands in use.
+        // They are checked apart, because a thing of two grips may weigh what both hands bear together.
         let hold_ok = |reg: &ItemRegistry| -> Option<ItemFail> {
+            if reg.hands_used(actor).saturating_add(it.grips.max(1)) > cx.limits.hands {
+                return Some(ItemFail::CannotHold);
+            }
             if !cx.limits.can_hold(kg, reg.held_kg(actor), reg.hands_used(actor)) {
                 return Some(ItemFail::CannotHold);
             }
@@ -677,6 +682,53 @@ mod tests {
         assert_eq!(r.act(a, things[2], &take, &cx).reason, Some(ItemFail::CannotHold), "both hands full");
         assert!(r.act(a, things[0], &ItemVerb::Put { pos: None }, &cx).ok);
         assert!(r.act(a, things[2], &take, &cx).ok, "a hand is free again");
+    }
+
+    /// REQ-SPACE-7: a thing of two grips needs two free hands, whichever verb brings it into the hand, and
+    /// both of them bear its mass.
+    #[test]
+    fn a_two_handed_thing_needs_both_hands() {
+        let a = ActorId::Person(PersonId(1));
+        let sound = body(30.0);
+        let cx = hold(&sound);
+        let take = ItemVerb::Take { claim: false };
+        let on_me = |slot: PersonSlot| ItemAt::Person { slot, holder: a };
+
+        let (mut r, mut ids, knife, _) = reg();
+        let plank = drop_thing(&mut r, &mut ids, ItemKind::Misc, 6.0);
+        let bow = drop_thing(&mut r, &mut ids, ItemKind::Weapon, 0.9);
+        let shield = drop_thing(&mut r, &mut ids, ItemKind::Shield, 4.5);
+        for id in [plank, bow, shield] {
+            r.get_mut(id).unwrap().grips = 2;
+        }
+        r.get_mut(bow).unwrap().at = on_me(PersonSlot::Back);
+        r.get_mut(shield).unwrap().at = on_me(PersonSlot::Worn);
+
+        assert!(r.act(a, knife, &take, &cx).ok);
+        for (id, verb) in [(plank, &take), (bow, &ItemVerb::Draw), (shield, &ItemVerb::TakeOff)] {
+            let before = r.get(id).unwrap().at.clone();
+            assert_eq!(r.act(a, id, verb, &cx).reason, Some(ItemFail::CannotHold), "{verb:?} with a knife in one hand");
+            assert_eq!(r.get(id).unwrap().at, before, "a refusal moves nothing");
+        }
+        assert!(r.act(a, knife, &ItemVerb::Put { pos: None }, &cx).ok);
+        for (id, verb) in [(plank, &take), (bow, &ItemVerb::Draw), (shield, &ItemVerb::TakeOff)] {
+            assert!(r.act(a, id, verb, &cx).ok, "{verb:?} with both hands free");
+            assert_eq!(r.hands_used(a), 2);
+            assert_eq!(r.act(a, knife, &take, &cx).reason, Some(ItemFail::CannotHold), "no hand is left");
+            assert!(r.act(a, id, &ItemVerb::Put { pos: None }, &cx).ok);
+        }
+
+        // one arm out: one grip is held, two are not
+        let one_arm = hold(&cut(&sound, &[BodyPart::RightArm], 5));
+        assert_eq!(one_arm.limits.hands, 1);
+        assert_eq!(r.act(a, plank, &take, &one_arm).reason, Some(ItemFail::CannotHold), "one arm out");
+        assert!(r.act(a, knife, &take, &one_arm).ok);
+
+        // heavier than one hand bears, not than two: the second grip helps to lift
+        let (mut r, mut ids, _, _) = reg();
+        let beam = drop_thing(&mut r, &mut ids, ItemKind::Misc, LIMITS.one_hand_kg + 5.0);
+        r.get_mut(beam).unwrap().grips = 2;
+        assert!(r.act(a, beam, &take, &HoldCtx { place: PlaceId(1), limits: LIMITS }).ok);
     }
 
     /// REQ-SPACE-7: the state of the body counts: what a healthy adult takes, a hurt arm, a child, or a body

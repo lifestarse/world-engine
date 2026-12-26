@@ -24,7 +24,7 @@ pub const RING_S: f64 = TMU_S * (12.9 + 10.6);
 
 // Item work without a body action of its own (s09 3.18 cost keys), seconds of a healthy adult. Putting,
 // hiding and searching take the seconds of the exchange classes (s13 6.2, 6.3.6); throwing and dressing
-// are in no table: [NEW] [unverified] plausible handling times.
+// those of the act primitives `throw`, `wear` and `doff` (s11 3.1, estimates there: [unverified]).
 /// Put a held thing down.
 pub const PUT_S: f64 = 1.0;
 /// Throw a held thing.
@@ -34,9 +34,9 @@ pub const HIDE_PLACE_S: f64 = 4.0;
 /// Hide a thing in the own bag.
 pub const HIDE_BAG_S: f64 = 2.0;
 /// Put on a piece of clothing (a coat).
-pub const WEAR_S: f64 = 30.0;
+pub const WEAR_S: f64 = 20.0;
 /// Take off a piece of clothing.
-pub const TAKE_OFF_S: f64 = 20.0;
+pub const TAKE_OFF_S: f64 = 15.0;
 /// Search a place (one careful look through a room).
 pub const SEARCH_PLACE_S: f64 = 60.0;
 /// Search a person.
@@ -308,6 +308,8 @@ mod tests {
         // the exchange classes give the same acts these seconds (s13 6.2, 6.3.6)
         assert_eq!((secs("put"), secs("hide:place"), secs("hide:bag")), (1.0, 4.0, 2.0));
         assert_eq!((secs("search:place"), secs("search:person")), (60.0, 20.0));
+        // the act primitives throw, wear and doff are the same acts (s11 3.1)
+        assert_eq!((secs("throw"), secs("wear"), secs("take_off")), (1.0, 20.0, 15.0));
         for key in ["", "none", "drop", "draw", "stow", "draw:", "draw:hand", "draw:worn", "stow:worn", "stow:pocket", "hide:back", "search:bag", "search", "take:bag", "draw:bag:x"] {
             assert_eq!(item_seconds(key, &v, &p), None, "{key:?}");
         }

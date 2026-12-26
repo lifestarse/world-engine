@@ -600,6 +600,9 @@ What had to hold before the bless, and did:
   derives it at each `refresh_places` and saves the graphs in use in its snapshot when they are not those of the state
   (`Snapshot::places`).
 - OPEN: item 27, the door overlays of `WorldState.marks.doors`, was not touched.
+- RESOLVED, not built: outdoor occupations (workplace Field, Water, Road, Wild) work outdoors in the site graph, so the daily
+  hazard pass meets them in the open (we-world `places::work_kind`, test `an_outdoor_occupation_is_practised_in_the_open`;
+  DECISIONS.md 63).
 - OPEN: a hazard meets people where they stand at the end of its day, because the movements of the registry are not saved.
 - RESOLVED, not built: `cataclysm_day` shelters who stands in an indoor place of the site, not who has a home, with the same
   rule for a day nobody steps them; a person in no known place is the gap `sim.hazards.no_place` in both hazard passes and
@@ -613,10 +616,17 @@ What had to hold before the bless, and did:
 - OPEN: squad members on Active sites still use a registry place that nobody updates.
 - `SNAPSHOT_FORMAT` is 16 here; if another branch takes 16 first, the later merge takes the next free number.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
+- OPEN (requests/we-space.md 7, 8; DECISIONS.md 62): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so
+  anybody can pick up any mass; the judge only counts free hands (`gear::hands_free`), not for take_off and not for the
+  receiver of a hand_over. The seconds of the item verbs come from `action::duration_s` (take 2, hand_over 3, draw 1.5 for
+  every slot; none for put, throw, hide_item, put_on, take_off, search and stow), not from `we_body::timing::item_seconds`, so
+  cold or hurt hands do not slow them. Wanted: the hold and load check in `item_act`, the seconds from `item_seconds` for the
+  actor's timing view, and a `LocalExecutor` test in which a too heavy thing is refused.
 
-### Goldens this chunk may move (from reading the code, nothing was run; none was blessed)
+### Goldens this chunk may move (from reading the code)
 
-Against the goldens of main, which cover all that is above.
+Against the goldens of main. The goldens of this branch were re-derived in 0fd7e41 (BLESS_LOG.md) and cover all that is
+above except the outdoor workplaces, which came later: no golden was run or blessed since.
 
 | golden | keys | why |
 |---|---|---|
@@ -625,6 +635,7 @@ Against the goldens of main, which cover all that is above.
 | scenes.json | `fight_seed12`, `controlled_seed9` | the same |
 | matrix.json | `d1`, `d30`, `y1`, `y1000` of the planet worlds | also the hazard step, below |
 | genesis.json | `after_30h` | also the hazard step |
+| matrix.json, genesis.json, scenes.json | any key whose world has a resident with an outdoor occupation | outdoor workplaces (after 0fd7e41): place kind, light, area and link of `work.*`, exposure and harm at work |
 | scenes.json | `fight_seed12`, `controlled_seed9` | also if a timed hand act is in them: it now takes `caps.fine` |
 
 - `SNAPSHOT_FORMAT` goes 15 -> 16 (we-world engine.rs). It is part of the snapshot bytes, so every snapshot fingerprint moves.

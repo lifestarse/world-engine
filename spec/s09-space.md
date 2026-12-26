@@ -943,13 +943,16 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   hide (in hand/bag/place → hidden in place or bag), wear/take_off (kinds clothing, armor, shield, float, container),
   stow (hand → belt/sheath/bag/back; bag rejects large/huge), draw (stowed → hand), search (place or person: hidden or
   bagged items become visible; which ones are found is decided by an external stealth-vs-attention contest).
-  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 62), which
-  HoldCtx carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
-  [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit.
+  Hold check: hands_used + max(1, grips of the thing) ≤ usable hands (HoldLimits.hands), then
+  can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 62), which HoldCtx
+  carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
+  [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit. hands_used is what is held before the act,
+  without the thing itself. The grips are not added to the argument of can_hold (as s13 6.3.1 does with total grips − 1),
+  because can_hold also takes the mass limit from the free hands and a thing of two grips is borne by both.
   cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from the one table,
   we_body::timing::item_seconds, for the actor's body (fine hands): take/pick_up, give and draw:* are the body actions of s06 3.23, stow = 1.5 · draw [unverified]; put 1, hide:place 4,
-  hide:bag 2, search:place 60, search:person 20 s (the exchange classes of s13 6.2, 6.3.6); throw 1, wear 30, take_off 20 s
-  [NEW] [unverified]. Unknown key → None.
+  hide:bag 2, search:place 60, search:person 20 s (the exchange classes of s13 6.2, 6.3.6); throw 1, wear 20, take_off 15 s
+  (the act primitives throw, wear and doff of s11 3.1, estimates there [unverified]). Unknown key → None.
 - carried_kg = Σ mass + soak if wet. hands_used = Σ grips in hand.
 - items_phys: c_water 4186, c_ice 2100, L_f 334 000 J/kg (CRC); reheat target 74 °C (USDA FSIS); food c = (3.35·0.75 +
   0.84) kJ/kgK (Siebel, ASHRAE); stone (790, 2700), iron (450, 7870); pot bottom = cylinder with h = d:

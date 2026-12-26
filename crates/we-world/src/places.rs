@@ -9,14 +9,16 @@
 //! place carries its natural key in `Place.key` and no display name (DECISIONS 61); a dwelling carries the
 //! typed address of its residents. we-sim reads the graph through `WorldOracles::place_graph`.
 //!
-//! Layout: one street; one dwelling per address behind a door; one workplace per occupation; a
-//! market; a water place when the site record says there is open water; the field of the settlement,
-//! where land is worked (DECISIONS 44). Areas are per-capita floor norms marked \[unverified\].
+//! Layout: one street; one dwelling per address behind a door; one workplace per occupation, in the
+//! open where the occupation is practised outdoors (`work_kind`, DECISIONS 63); a market; a water place
+//! when the site record says there is open water; the field of the settlement, where land is worked
+//! (DECISIONS 44). Areas are per-capita floor norms marked \[unverified\].
 use std::collections::BTreeMap;
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Address, Link, Place, PlaceGraph};
 use we_core::id::{PersonId, PlaceId, SiteId};
+use we_mind::mind::occupations::{occupation, Workplace, OCCUPATIONS};
 use we_sim::hazards::{dwelling_key, home_place_id};
 use we_sim::WorldState;
 
@@ -86,6 +88,44 @@ fn place(
         biome: None,
         sight_path_m: None,
     }
+}
+
+/// The kind of the place an occupation is practised at, from its row in the occupation table
+/// (`Workplace`): a field, the shore, the road and the wild lie in the open, everything else is a
+/// building. An occupation without a row is taken to work in one, too.
+fn work_kind(occ: &str) -> PlaceKind {
+    match occupation(occ).map(|r| r.workplace) {
+        Some(Workplace::Field) => PlaceKind::Field,
+        // The bank or the boat, not the water itself: who works there does not swim.
+        Some(Workplace::Water) => PlaceKind::Pier,
+        Some(Workplace::Road) => PlaceKind::Street,
+        Some(Workplace::Wild) => PlaceKind::Forest,
+        Some(
+            Workplace::Shop
+            | Workplace::Clinic
+            | Workplace::School
+            | Workplace::Kitchen
+            | Workplace::Workshop
+            | Workplace::Office
+            | Workplace::Barracks
+            | Workplace::Home
+            | Workplace::Temple,
+        )
+        | None => PlaceKind::Work,
+    }
+}
+
+/// The keys of every open-air place `site_graph` can give a site; its other places (dwellings and
+/// buildings people work in) are under a roof.
+pub fn open_keys() -> impl Iterator<Item = String> {
+    let works = OCCUPATIONS
+        .iter()
+        .filter(|r| we_space::graph::light_of(work_kind(r.id)) == Light::Outdoor)
+        .map(|r| format!("work.{}", r.id));
+    ["street", "market", "water", "field"]
+        .into_iter()
+        .map(String::from)
+        .chain(works)
 }
 
 /// Builds the graph of `site` from the state. `water` adds a water place (river bank or shore).
@@ -202,22 +242,30 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
     for (occ, who) in &works {
         let key = format!("work.{occ}");
         let id = place_id(seed, site, &key);
+        let kind = work_kind(occ);
+        // Open ground is as large as the public place of its sort, and no door leads to it.
+        let (area, way) = match kind {
+            PlaceKind::Field | PlaceKind::Forest => (FIELD_M2, LinkKind::Road),
+            PlaceKind::Pier => (WATER_M2, LinkKind::Road),
+            PlaceKind::Street => (STREET_M2, LinkKind::Road),
+            _ => (WORK_M2, LinkKind::Door),
+        };
         add(
             &mut places,
             place(
                 id,
-                PlaceKind::Work,
+                kind,
                 &key,
-                we_space::graph::light_of(PlaceKind::Work),
+                we_space::graph::light_of(kind),
                 PlaceMedium::Land,
-                WORK_M2,
+                area,
                 tag("work"),
             ),
         );
         links.push(Link {
             a: street,
             b: id,
-            kind: LinkKind::Door,
+            kind: way,
             length_m: Some(40.0),
             door_id: None,
         });
@@ -321,13 +369,15 @@ mod tests {
             assert!(g.neighbours(*home).contains(&(g.street, LinkKind::Door)));
         }
         assert!(!g.indoors(g.street));
-        // s09 LIGHT_OF: a dwelling is lit by its windows, a workplace is an inner room.
+        // s09 LIGHT_OF: a dwelling is lit by its windows, a workplace by its kind.
         for home in g.home_of.values() {
             assert_eq!(g.place(*home).unwrap().light, Light::Window);
         }
         assert!(!g.work_of.is_empty());
-        for work in g.work_of.values() {
-            assert_eq!(g.place(*work).unwrap().light, Light::Indoor);
+        for (pid, work) in &g.work_of {
+            let job = st.people.get(*pid).unwrap().econ.job.as_ref().unwrap();
+            let (p, kind) = (g.place(*work).unwrap(), work_kind(&job.occupation));
+            assert_eq!((p.kind, p.light), (kind, we_space::graph::light_of(kind)));
         }
         assert!(g.keys.contains_key("market") && !g.keys.contains_key("water"));
         // Ids are unique and stable.
@@ -432,6 +482,52 @@ mod tests {
             let p = g.place(*work).unwrap();
             assert_eq!(p.key, format!("work.{}", job.occupation));
             assert_eq!(p.address, None);
+        }
+    }
+
+    /// stubs:S12 (DECISIONS 63): who works in a field, on the water, on the road or in the wild is
+    /// outdoors at work in the graph we-sim reads for its hazards; a smith is under a roof.
+    #[test]
+    fn an_outdoor_occupation_is_practised_in_the_open() {
+        let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
+        spec.persons = 12;
+        let store = we_core::record::MemStore::new();
+        let mut e =
+            crate::Engine::genesis(WorldSeed(9), &spec, EngineConfig::bare(), store).unwrap();
+        let site = e.info().home_site;
+        let job = e.st.people.iter().find_map(|(_, p)| p.econ.job.clone());
+        let job = job.expect("somebody has a job");
+        let cases = [
+            ("farmer", PlaceKind::Field, LinkKind::Road),
+            ("fisher", PlaceKind::Pier, LinkKind::Road),
+            ("carter", PlaceKind::Street, LinkKind::Road),
+            ("woodcutter", PlaceKind::Forest, LinkKind::Road),
+            ("smith", PlaceKind::Work, LinkKind::Door),
+            ("no_such_trade", PlaceKind::Work, LinkKind::Door),
+        ];
+        let who: Vec<PersonId> = e.st.people.keys().take(cases.len()).collect();
+        assert_eq!(who.len(), cases.len());
+        for (pid, (occ, _, _)) in who.iter().zip(&cases) {
+            let mut own = job.clone();
+            (own.person, own.occupation, own.place) = (*pid, occ.to_string(), None);
+            e.st.people.get_mut(*pid).unwrap().econ.job = Some(own);
+        }
+        e.refresh_places();
+        let g = &e.graphs[&site];
+        let seen = e.or.place_graph(site).expect("the graph we-sim reads");
+        for (pid, (occ, kind, way)) in who.iter().zip(&cases) {
+            let work = g.work_of[pid];
+            assert_eq!(work, place_id(e.st.seed, site, &format!("work.{occ}")), "{occ}");
+            let p = seen.places.iter().find(|p| p.id == work).unwrap();
+            assert_eq!((p.kind, p.medium), (*kind, PlaceMedium::Land), "{occ}");
+            assert_eq!(p.is_indoors(), *kind == PlaceKind::Work, "{occ}");
+            assert_eq!(g.neighbours(work), [(g.street, *way)], "{occ}");
+        }
+        // `open_keys` names the open-air places and no other.
+        let open: BTreeSet<String> = open_keys().collect();
+        let g = site_graph(&e.st, site, true);
+        for (key, id) in &g.keys {
+            assert_eq!(open.contains(key), !g.indoors(*id), "{key}");
         }
     }
 
