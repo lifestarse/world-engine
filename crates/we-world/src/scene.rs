@@ -7611,6 +7611,60 @@ mod fight_body_tests {
         }
     }
 
+    /// w3 3.17, 8.10: the last fighter of a side flees by the fight move through the open door, in sight of
+    /// his enemy. The fight's own escape rule does not mark him, but he is off the arena: the fight ends in
+    /// flight in that moment, the record counts him as fled, and the pursuit opens.
+    #[test]
+    fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fight() {
+        let (mut e, id, a, b) = pair(SceneKind::Fight);
+        e.cfg.auto_scenes = true;
+        let (stays, flees) = (ActorId::Person(a), ActorId::Person(b));
+        all_wait(&mut e, &[a]);
+        let ctrl = e.attach(b, ControlMode::External).unwrap();
+        e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+            kind: MenuKind::Fight { key: "flee".into(), target: None },
+            say: None,
+            to: None,
+        });
+        let links = e.links;
+        let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+        let door = sc.door_xy.expect("a door");
+        assert!(sc.door_open, "the set-up");
+        // Out of reach of a free strike, face to face.
+        let (at, from) = (Xy { x: door.x - 0.5, y: door.y }, Xy { x: door.x - 3.0, y: door.y });
+        sc.set_pos(flees, at);
+        sc.set_pos(stays, from);
+        sc.actors.get_mut(&stays).unwrap().facing = from.bearing_to(at).unwrap();
+        we_links::Link::before_inputs(&we_links::fight::FightLink, sc).unwrap();
+        links.perceive(sc, &mut BTreeMap::new()).unwrap();
+        // Control: he is seen, so the fight alone does not let him go.
+        let mut copy = sc.clone();
+        let rec = MoveRec { fight: Some("flee".into()), ..MoveRec::default() };
+        we_links::fight::run_moment(&mut copy, &Moves::from([(flees, rec)]));
+        assert!(!copy.fight.as_ref().unwrap().has_status(flees, FightStatus::Fled), "the set-up");
+        assert!(copy.pos(flees).is_some() && copy.fight_live(), "the set-up");
+        e.resolve_moment(id).unwrap();
+        assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+        e.commit(false, false).unwrap();
+        let ends: Vec<(String, Option<FightEndReason>)> = e
+            .god()
+            .events_of::<WorldEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| match w {
+                WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => Some((end, fight_reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, vec![("fled".to_string(), Some(FightEndReason::Fled))]);
+        let sides = &e.link.engagements.last().unwrap().sides;
+        assert_eq!((sides[&SideId(1)], sides[&SideId(2)]), ([0; 4], [0, 0, 1, 0]));
+        let open = e.open_scenes();
+        assert_eq!(open.len(), 1, "the pursuit");
+        let run = &e.scenes[&open[0]];
+        assert_eq!((run.spec.kind, run.auto.as_deref()), (SceneKind::Chase, Some("fight.fled")));
+    }
+
     /// What was used up in the scene is still his in the world until the close; the gear of a person who
     /// comes back into the scene, or enters another one meanwhile, is loaded without it.
     #[test]

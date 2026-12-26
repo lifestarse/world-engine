@@ -689,5 +689,9 @@ stays open.
 - OPEN: nobody perceives a faint in the doorway in the moment it happens. `tell_body_events` and `seen_outcomes` (scene.rs) use the
   percepts taken after the links took the leaver off the arena, so his `BodyEvent` has an empty `seen_by` and the others
   see him lying there only from the next moment on.
+- OPEN: a fighter who goes through the door by the fight move `flee` (or over the edge) and faints or falls asleep in the body tick of
+  the same moment stays off the arena. `resolve_moment` calls `space::exit_undo` only for the chosen leavers (`leaving`,
+  DECISIONS.md 68). As the last of his side he then counts as removed by force (`won`), not as fled.
 - Of these only the body step of who leaves the arena can move a golden key: one whose window has a scene somebody leaves or
-  flees. Found by reading; the build step has to check it.
+  flees. The same holds for a live fight whose last fighter of a side goes off the arena: it now ends in that moment, not one later
+  (DECISIONS.md 69). Found by reading; the build step has to check it.
