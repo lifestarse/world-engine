@@ -10,6 +10,7 @@ use crate::scene::{ActionResult, Intent, Moves, Percepts, Scene, SceneEvent, Sce
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::Effect;
+use we_contracts::fight::ActorSheet;
 use we_contracts::scales::{Feel, HearLevel, PerceptFlag, PerceptLevel, VibrationLevel};
 use we_core::id::ActorId;
 
@@ -23,12 +24,15 @@ pub const FED_SHARE: f64 = 0.8;
 /// Body store of the scene.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BodyScene {
-    /// Wounds already seen per actor (new wounds raise fear once).
+    /// Wounds already seen per actor (new wounds raise fear once); the ones an actor comes in with
+    /// are noted by [`join`], the later ones by `fear_step` every moment. Without an entry every wound
+    /// is new.
     #[serde(with = "we_contracts::validate::pairs")]
     pub seen: BTreeMap<ActorId, usize>,
     /// Body clock: world minute at scene start (w2 3.10 scene_start).
     pub clock_min: i64,
-    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking).
+    /// Minutes each sleeper had been asleep at scene start (sleep phase for waking), read from the
+    /// body by `population::load_sleep`; negative for a person who fell asleep after the start.
     #[serde(with = "we_contracts::validate::pairs")]
     pub asleep_min: BTreeMap<ActorId, f64>,
     /// Counter of wake rolls (key "wake:{actor}:{seconds}:{counter}").
@@ -42,9 +46,12 @@ pub fn needs_pain(n: &crate::scene::NeedsSnap) -> f64 {
     0.3 * x * x
 }
 
-/// Sheet sleep level 0..3 from the sleep debt, h (one level per 8 h of debt) // [unverified]
+/// Sleep level 0..5 of s06 3.2 from the sleep debt: 16 h (a normal waking span) plus the debt, against
+/// the thresholds of we-body on a 24 h day (the debt is already in such hours). It holds for a sleeper
+/// too, who still owes the debt: s06 3.21 raises his wake threshold by it (DECISIONS.md 33).
 pub fn sleep_level(n: Option<&crate::scene::NeedsSnap>) -> u8 {
-    n.map_or(0, |n| (n.sleep_debt_h / 8.0).floor().clamp(0.0, 3.0) as u8)
+    use we_body::needs::{sleep_level_of, EARTH_DAY_MIN, NORM_WAKE};
+    n.map_or(0, |n| sleep_level_of(n.sleep_debt_h * 60.0 + NORM_WAKE, EARTH_DAY_MIN))
 }
 
 /// The body constants of the scene links (the defaults: `Scene` does not carry the world's own).
@@ -53,21 +60,23 @@ pub(crate) fn params() -> &'static we_body::params::BodyParams {
     P.get_or_init(we_body::params::BodyParams::default)
 }
 
-/// Scene start (w2 3.10): the body clock, and the needs from the world noted into pain. A body
-/// without needs is a gap (once per actor), never a default.
-pub fn note_needs(s: &mut Scene) {
-    s.body.clock_min = s.minute;
-    let ids: Vec<ActorId> = s.actors.keys().copied().collect();
-    for a in ids {
-        let Some(x) = s.actor_mut(a) else { continue };
-        if x.beast.is_some() {
-            continue;
-        }
-        match x.needs.clone() {
-            Some(n) => x.pain = x.pain.max(needs_pain(&n)),
-            None => s.gap(LinkId::Body, "body.no_needs", a),
-        }
+/// An actor joins the scene, at its start or later (w2 3.10): his needs are noted into pain, and the
+/// wounds he brings are known, so only a wound taken in the scene is feared as a new one
+/// ([`fear_step`]). A body without needs is a gap (once per actor), never a default; a beast has none.
+/// Scene start does it for the cast; a host that puts an actor into a running scene calls it right
+/// after the insertion.
+pub fn join(s: &mut Scene, a: ActorId) {
+    let Some(x) = s.actor_mut(a) else { return };
+    let wounds = x.sheet.wounds.len();
+    let floor = x.needs.as_ref().map(needs_pain);
+    let beast = x.beast.is_some();
+    if let (false, Some(f)) = (beast, floor) {
+        x.pain = x.pain.max(f);
     }
+    if !beast && floor.is_none() {
+        s.gap(LinkId::Body, "body.no_needs", a);
+    }
+    s.body.seen.insert(a, wounds);
 }
 
 /// The wake function for perception (w2 3.10 wake_fn): a sound of 'level_db' at the sleeper against
@@ -127,9 +136,41 @@ pub fn wake(s: &mut Scene, p: &Percepts) -> Vec<SceneEvent> {
     out
 }
 
-/// Lethality of a wound of severity 0..5 (config.self_wound_lethality).
+/// Table lethality of a severity 0..5 (config.self_wound_lethality), for an expected wound that is
+/// only a severity. A wound on a body is judged by `worst_new_lethality`.
 pub fn lethality(s: &Scene, severity: u8) -> f64 {
     s.config.self_wound_lethality.get(usize::from(severity.min(5))).copied().unwrap_or(0.0)
+}
+
+/// Lethality 0..1 of the worst wound past the first `before` ones: the one rule for the fear of new
+/// wounds (w2 3.10 c) and for self_wounded of the morale port (w2 3.11). The body physics
+/// (`we_body::bleeding::wound_lethality` with the body's own blood volume) judges a wound; the
+/// severity `table` only one the physics cannot: a wound without a body part, a bleeding or an age
+/// that is no number, or a sheet the kernel refuses. A burn or a frostbite harms by the tissue it
+/// destroys and never bleeds, so blood loss alone would call it harmless: the table is its floor
+/// (w2 3.1: a burn raises the wound fear check too). None = no new wound.
+pub fn worst_new_lethality(sheet: &ActorSheet, before: usize, table: &[f64; 6]) -> Option<f64> {
+    use we_contracts::scales::WoundKind;
+    let new = sheet.wounds.get(before..).filter(|w| !w.is_empty())?;
+    let volume = we_fight::kernel::actor_of(sheet).ok().map(|a| we_checks::body_ref::blood_volume_l(&a.body));
+    new.iter()
+        .map(|w| {
+            let by_severity = table[usize::from(w.severity.min(5))];
+            match (w.part, volume) {
+                (Some(part), Some(v)) if w.bleed_ml_min.is_finite() && w.age_s.is_finite() => {
+                    let mut b = we_body::types::Wound::new(w.id, part, w.kind, w.severity, w.bleed_ml_min, w.since);
+                    b.age_s = w.age_s;
+                    b.tourniquet_s = w.tourniquet_s;
+                    let by_blood = we_body::bleeding::wound_lethality(&b, v);
+                    match w.kind {
+                        WoundKind::Burn | WoundKind::Frost => by_blood.max(by_severity),
+                        WoundKind::Blunt | WoundKind::Cut | WoundKind::Pierce | WoundKind::Crush => by_blood,
+                    }
+                }
+                _ => by_severity,
+            }
+        })
+        .reduce(f64::max)
 }
 
 /// Strike codes of raw fight facts that threaten their target (w2 3.10 d).
@@ -138,10 +179,11 @@ pub const STRIKE_CODES: [&str; 5] = ["hit", "free_strike", "miss", "parried", "d
 pub const WATER_CODES: [&str; 2] = ["swept", "into_water"];
 
 /// Fear of the moment (w2 3.10 resolve c-d). (c) New wounds since the last moment: threat = the
-/// worst new wound (100 x wound lethality), one check keyed "fear:{actor}:{moment}". (d) Raw fight
+/// worst new wound (100 x wound lethality, `worst_new_lethality`), one check keyed
+/// "fear:{actor}:{moment}"; a wound of lethality 0 (a closed bruise) threatens nothing. (d) Raw fight
 /// facts: strike codes on a target not wounded this moment (a miss, parry or dodge only when the
 /// target was aware) are a weapon aimed {p_hit, expected lethality}; water codes are water {depth,
-/// flow}; the worst per (who, kind) gets one check keyed "fear:{who}:{kind}:{moment}".
+/// flow}, no threat when the depth is unknown; the worst per (who, kind) gets one check keyed "fear:{who}:{kind}:{moment}".
 pub fn fear_step(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     let m = u64::from(s.moment);
@@ -151,12 +193,13 @@ pub fn fear_step(s: &mut Scene) -> Vec<SceneEvent> {
         let Some(x) = s.actor(a) else { continue };
         let n = x.sheet.wounds.len();
         let seen = s.body.seen.get(&a).copied().unwrap_or(0);
-        if n > seen && x.alive {
+        let worst = if x.alive { worst_new_lethality(&x.sheet, seen, &s.config.self_wound_lethality) } else { None };
+        if let Some(l) = worst {
             wounded_now.insert(a);
-            let worst = x.sheet.wounds[seen..].iter().map(|w| w.severity).max().unwrap_or(0);
-            let l = lethality(s, worst);
-            if let Some(e) = fear::check(s, a, &Threat::Strike { lethality: l }, 0.0, ("fear", a, m)) {
-                out.push(e);
+            if l > 0.0 {
+                if let Some(e) = fear::check(s, a, &Threat::Strike { lethality: l }, 0.0, ("fear", a, m)) {
+                    out.push(e);
+                }
             }
         }
         s.body.seen.insert(a, n);
@@ -167,7 +210,10 @@ pub fn fear_step(s: &mut Scene) -> Vec<SceneEvent> {
         let Some(t) = f.target else { continue };
         let code = f.code.as_str();
         let (kind, threat) = if WATER_CODES.contains(&code) {
-            ("water", Threat::Water { depth_m: f.depth_m.unwrap_or(1.0), flow_ms: f.flow_ms.unwrap_or(0.0) })
+            // water of unknown depth: how much it threatens is unknown too (the fight told the gap); a row with
+            // a depth has the speed of its water
+            let (Some(depth_m), Some(flow_ms)) = (f.depth_m, f.flow_ms) else { continue };
+            ("water", Threat::Water { depth_m, flow_ms })
         } else if STRIKE_CODES.contains(&code) {
             if wounded_now.contains(&t) || (matches!(code, "miss" | "parried" | "dodged") && !f.aware) {
                 continue;
@@ -296,9 +342,11 @@ impl Link for BodyLink {
     fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> LinkResult<()> {
         let asleep_min = std::mem::take(&mut s.body.asleep_min);
         s.body = BodyScene { asleep_min, ..Default::default() };
-        note_needs(s);
-        let seen: Vec<(ActorId, usize)> = s.actors.values().map(|a| (a.id, a.sheet.wounds.len())).collect();
-        s.body.seen.extend(seen);
+        s.body.clock_min = s.minute;
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for a in ids {
+            join(s, a);
+        }
         Ok(())
     }
     fn perceive(&self, s: &mut Scene, p: &mut Percepts) -> LinkResult<()> {
@@ -317,6 +365,190 @@ impl Link for BodyLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{add, begin, scene, start, world};
+    use crate::scene::RawFightFact;
+    use we_contracts::body::Wound;
+    use we_contracts::keys::WoundId;
+    use we_contracts::scales::{FearState, WoundKind};
+    use we_core::scale::BodyPart;
+
+    fn wound(part: Option<BodyPart>, kind: WoundKind, severity: u8, bleed_ml_min: f64) -> Wound {
+        let mut w = Wound::new(WoundId(1), part, kind, severity, start());
+        w.bleed_ml_min = bleed_ml_min;
+        w
+    }
+
+    /// How many of 30 people the same new wound frightens. The severity table calls every wound
+    /// mortal, so only the body physics can call one harmless.
+    fn frightened_by(w: &Wound) -> usize {
+        let mut s = scene("new-wound");
+        s.config.self_wound_lethality = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        for i in 0..30u64 {
+            let a = add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64);
+            s.actors.get_mut(&a).unwrap().sheet.wounds.push(w.clone());
+        }
+        let ev = fear_step(&mut s);
+        let afraid = s.actors.values().filter(|a| a.fear != FearState::Steady).count();
+        assert_eq!(ev.len(), afraid);
+        assert!(s.body.seen.values().all(|n| *n == 1), "every wound is judged once");
+        afraid
+    }
+
+    #[test]
+    fn a_closed_bruise_frightens_nobody_and_a_mortal_wound_does() {
+        assert_eq!(frightened_by(&wound(Some(BodyPart::Chest), WoundKind::Blunt, 2, 0.0)), 0);
+        // an open artery kills, but he is awake yet: the dead and the senseless make no save
+        assert!(frightened_by(&wound(Some(BodyPart::LeftLeg), WoundKind::Cut, 5, 800.0)) > 0);
+        assert_eq!(frightened_by(&wound(Some(BodyPart::Chest), WoundKind::Cut, 5, 0.0)), 0, "dead at once");
+        assert!(frightened_by(&wound(None, WoundKind::Blunt, 2, 0.0)) > 0, "no body part: the table");
+    }
+
+    #[test]
+    fn a_burn_that_does_not_bleed_frightens() {
+        assert!(frightened_by(&wound(Some(BodyPart::Chest), WoundKind::Burn, 4, 0.0)) > 0);
+        assert!(frightened_by(&wound(Some(BodyPart::LeftLeg), WoundKind::Frost, 3, 0.0)) > 0);
+    }
+
+    #[test]
+    fn the_old_wounds_of_a_newcomer_are_not_new() {
+        let mut s = scene("newcomer");
+        s.config.self_wound_lethality = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let ids: Vec<ActorId> = (0..30u64).map(|i| add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64)).collect();
+        for a in &ids {
+            s.actors.get_mut(a).unwrap().sheet.wounds.push(wound(Some(BodyPart::LeftLeg), WoundKind::Cut, 5, 800.0));
+            join(&mut s, *a);
+        }
+        assert!(fear_step(&mut s).is_empty(), "nothing happened to them here");
+        for a in &ids {
+            let mut w = wound(Some(BodyPart::RightLeg), WoundKind::Cut, 5, 800.0);
+            w.id = WoundId(2);
+            s.actors.get_mut(a).unwrap().sheet.wounds.push(w);
+        }
+        assert!(!fear_step(&mut s).is_empty(), "a wound taken in the scene is new");
+    }
+
+    #[test]
+    fn water_of_unknown_depth_frightens_nobody() {
+        let afraid = |depth_m: Option<f64>| {
+            let mut s = scene("water-depth");
+            for i in 0..30u64 {
+                let a = add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64);
+                s.fight_facts.push(RawFightFact { code: "into_water".into(), actor: Some(a), target: Some(a), weapon: None, p_hit: None, depth_m, flow_ms: Some(1.0), aware: true });
+            }
+            fear_step(&mut s).len()
+        };
+        assert!(afraid(Some(1.5)) > 0);
+        assert_eq!(afraid(None), 0);
+    }
+
+    #[test]
+    fn the_worst_new_wound_is_judged_by_the_body_physics() {
+        let mut s = scene("worst-new");
+        let a = add(&mut s, 1, 1.0, 1.0);
+        let table = s.config.self_wound_lethality;
+        let bruise = wound(Some(BodyPart::Chest), WoundKind::Blunt, 3, 0.0);
+        let mortal = wound(Some(BodyPart::Chest), WoundKind::Cut, 5, 0.0);
+        let judged = |ws: &[Wound], before: usize| {
+            let mut sheet = s.actors[&a].sheet.clone();
+            sheet.wounds = ws.to_vec();
+            worst_new_lethality(&sheet, before, &table)
+        };
+        assert_eq!(judged(&[], 0), None);
+        assert_eq!(judged(std::slice::from_ref(&bruise), 0), Some(0.0), "a closed bruise loses no blood");
+        assert_eq!(judged(&[mortal.clone(), bruise.clone()], 0), Some(1.0), "the worst wound counts, not the last");
+        assert_eq!(judged(&[mortal.clone(), bruise], 1), Some(0.0), "an old wound is not judged again");
+        assert_eq!(judged(std::slice::from_ref(&mortal), 1), None);
+        assert_eq!(judged(&[mortal], 2), None, "fewer wounds than before");
+        assert_eq!(judged(&[wound(None, WoundKind::Blunt, 3, 0.0)], 0), Some(table[3]), "no body part: the table");
+        let burn = |severity: u8| wound(Some(BodyPart::Chest), WoundKind::Burn, severity, 0.0);
+        assert_eq!(judged(&[burn(4)], 0), Some(table[4]), "a burn does not bleed: the table");
+        assert_eq!(judged(&[burn(1)], 0), Some(table[1]));
+        assert_eq!(judged(&[wound(Some(BodyPart::LeftLeg), WoundKind::Frost, 3, 0.0)], 0), Some(table[3]));
+        assert_eq!(judged(&[burn(5)], 0), Some(1.0), "a burn the body physics calls mortal stays mortal");
+    }
+
+    #[test]
+    fn a_new_wound_is_judged_as_it_is_now() {
+        let mut s = scene("wound-now");
+        let a = add(&mut s, 1, 1.0, 1.0);
+        let table = s.config.self_wound_lethality;
+        let sheet = s.actors[&a].sheet.clone();
+        let judged = |w: &Wound, mass_kg: f64| {
+            let mut sheet = sheet.clone();
+            sheet.mass_kg = mass_kg;
+            sheet.wounds = vec![w.clone()];
+            worst_new_lethality(&sheet, 0, &table).expect("one new wound")
+        };
+        let artery = wound(Some(BodyPart::LeftLeg), WoundKind::Cut, 5, 800.0);
+        assert_eq!(judged(&artery, 70.0), 1.0);
+        let mut tied = artery;
+        tied.tourniquet_s = Some(0.0);
+        assert_eq!(judged(&tied, 70.0), 0.0, "a tourniquet stops the loss");
+
+        // 100 ml/min clotting with tau 1200 s: 2 L of the 2.4 L that kill, then 1/e of it one tau later
+        let fresh = wound(Some(BodyPart::LeftLeg), WoundKind::Cut, 4, 100.0);
+        let mut clotting = fresh.clone();
+        clotting.age_s = 1200.0;
+        let (l0, l1) = (judged(&fresh, 70.0), judged(&clotting, 70.0));
+        assert!(l0 > 0.7 && l0 < 1.0, "{l0}");
+        assert!((l1 / l0 - we_core::math::exp(-1.0)).abs() < 1e-6, "a clotting wound has less left to lose: {l1} of {l0}");
+    }
+
+    #[test]
+    fn a_wound_the_physics_cannot_judge_goes_by_the_table() {
+        let mut s = scene("wound-table");
+        let a = add(&mut s, 1, 1.0, 1.0);
+        let table = s.config.self_wound_lethality;
+        let sheet = s.actors[&a].sheet.clone();
+        let judged = |w: Wound, mass_kg: f64| {
+            let mut sheet = sheet.clone();
+            sheet.mass_kg = mass_kg;
+            sheet.wounds = vec![w];
+            worst_new_lethality(&sheet, 0, &table)
+        };
+        let cut = |bleed_ml_min: f64| wound(Some(BodyPart::LeftLeg), WoundKind::Cut, 4, bleed_ml_min);
+        assert_eq!(judged(cut(0.0), 70.0), Some(0.0), "the physics judges it: no blood lost");
+        assert_eq!(judged(cut(f64::NAN), 70.0), Some(table[4]), "a bleeding that is no number");
+        assert_eq!(judged(cut(f64::INFINITY), 70.0), Some(table[4]));
+        let mut ageless = cut(100.0);
+        ageless.age_s = f64::NAN;
+        assert_eq!(judged(ageless, 70.0), Some(table[4]), "an age that is no number");
+        assert_eq!(judged(cut(0.0), f64::NAN), Some(table[4]), "a sheet the kernel refuses");
+    }
+
+    /// Review pass 4: who comes into a running scene with old grave wounds is not frightened by them,
+    /// as the cast of the scene start is not; a wound taken after the arrival is feared.
+    #[test]
+    fn wounds_brought_into_a_running_scene_are_not_new() {
+        let hurt = |s: &mut Scene, a: ActorId, id: u64| {
+            // it bleeds: a closed wound threatens nothing
+            let mut w = Wound::new(WoundId(id), Some(BodyPart::Chest), WoundKind::Crush, 4, start());
+            w.bleed_ml_min = 300.0;
+            s.actor_mut(a).unwrap().sheet.wounds.push(w);
+        };
+        let (mut st, mut data) = world();
+        let mut s = scene("arrivals");
+        let cast = add(&mut s, 1, 1.0, 1.0);
+        hurt(&mut s, cast, 1);
+        begin(&mut s, &mut st, &mut data);
+        assert!(fear_step(&mut s).is_empty(), "the cast knows its wounds");
+
+        let came: Vec<ActorId> = (0..30u64).map(|i| add(&mut s, i + 2, 1.0 + (i % 10) as f64, 2.0 + (i / 10) as f64)).collect();
+        for a in &came {
+            hurt(&mut s, *a, 1);
+            join(&mut s, *a);
+        }
+        assert!(came.iter().all(|a| s.body.seen.get(a) == Some(&1)), "{:?}", s.body.seen);
+        assert!(fear_step(&mut s).is_empty(), "no new wound, no fear");
+        assert!(s.actors.values().all(|x| x.fear == FearState::Steady));
+
+        for a in &came {
+            hurt(&mut s, *a, 2);
+        }
+        let ev = fear_step(&mut s);
+        let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
+        assert!(afraid > 3, "a grave new wound frightens most: {afraid}/30");
+    }
 
     #[test]
     fn widmark() {

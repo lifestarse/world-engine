@@ -46,11 +46,10 @@ fn with_a_planet_the_light_is_the_full_sky_under_the_cloud_and_the_fog() {
         assert!(sun.declination_deg.abs() <= 90.0, "{sun:?}");
         let cloud = s.cloud.expect("a planet has weather");
         assert!((0.0..=1.0).contains(&cloud));
-        // The glue: exactly the w1 3.27 light the engine gives people.
-        let fog = e.god().oracles().weather.as_ref().unwrap().fog(-33.9, 151.2, now).expect("a planet knows its fog");
-        let full = we_sky::light::lux_outdoor(s.view.as_ref().unwrap(), cloud, fog).unwrap();
-        assert!(full.is_finite() && full >= 0.0);
-        assert_eq!(s.lux, Some(full));
+        // The glue: exactly the w1 3.27 light of the full sky under the weather of the hour.
+        let w = e.god().oracles().weather.as_ref().unwrap().at(-33.9, 151.2, now).unwrap();
+        let view = s.view.as_ref().expect("a planet has a sky");
+        assert_eq!(s.lux, Some(we_sky::light::lux_outdoor(view, w.cloud, w.fog).unwrap()));
         saw_day |= sun.altitude_deg > 0.0;
         saw_night |= sun.altitude_deg < 0.0;
         e.advance(Span::hours(3)).unwrap();

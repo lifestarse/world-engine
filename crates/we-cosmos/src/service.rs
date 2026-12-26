@@ -9,6 +9,7 @@ use crate::habitat::{life_span_with, HabitatOptions, LifeSpan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use we_contracts::error::PortResult;
 use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::keys::BiomeKey;
 use we_contracts::ports::{PlanetCosmos, PlanetHandle};
@@ -32,6 +33,9 @@ pub struct CosmosConfig {
     /// [NEW] Flags of the life window (s02 7.5, 7.6); both off = the Python rules.
     pub habitat: HabitatOptions,
 }
+
+/// Grid subdivision of a coarse surface (162 cells; the charted world search uses the same).
+pub const COARSE_SUBDIV: u8 = 2;
 
 impl Default for CosmosConfig {
     fn default() -> CosmosConfig {
@@ -116,6 +120,43 @@ fn geo(lat: f64, lon: f64) -> GeoPoint {
     let lat = if lat.is_finite() { lat.clamp(-90.0, 90.0) } else { 0.0 };
     let lon = if lon.is_finite() { lon } else { 0.0 };
     GeoPoint::new(lat, lon).unwrap_or(GeoPoint { lat_deg: 0.0, lon_deg: 0.0 })
+}
+
+fn boundary_of(b: we_planet::Boundary) -> cw::PlateBoundary {
+    use we_planet::Boundary as B;
+    match b {
+        B::None => cw::PlateBoundary::None,
+        B::Collision => cw::PlateBoundary::Collision,
+        B::Subduction => cw::PlateBoundary::Subduction,
+        B::IslandArc => cw::PlateBoundary::IslandArc,
+        B::Ridge => cw::PlateBoundary::Ridge,
+        B::Rift => cw::PlateBoundary::Rift,
+        B::Transform => cw::PlateBoundary::Transform,
+    }
+}
+
+/// The s04 B.2 columns of a planet (`PlanetHandle::columns`).
+pub fn columns_of(planet: &Planet) -> cw::PlanetColumns {
+    let c = &planet.columns;
+    let res = |r: we_planet::Resource| c.res[r as usize].as_slice().to_vec();
+    cw::PlanetColumns {
+        area_frac: planet.grid().frac.clone(),
+        sea: c.sea.as_slice().to_vec(),
+        lake: c.lake.as_slice().iter().map(|x| *x >= 0).collect(),
+        ice: c.ice.as_slice().to_vec(),
+        river: c.river.as_slice().iter().map(|x| *x >= 0).collect(),
+        flow_km3y: c.flow_km3y.as_slice().to_vec(),
+        next: c.next.as_slice().iter().map(|x| u32::try_from(*x).ok().map(CellId)).collect(),
+        boundary: c.boundary.as_slice().iter().map(|b| boundary_of(*b)).collect(),
+        volcano: c.volcano.as_slice().to_vec(),
+        fertile_soil: res(we_planet::Resource::FertileSoil),
+        fresh_water: res(we_planet::Resource::FreshWater),
+        iron: res(we_planet::Resource::Iron),
+        copper: res(we_planet::Resource::Copper),
+        tin: res(we_planet::Resource::Tin),
+        salt: res(we_planet::Resource::Salt),
+        coal: res(we_planet::Resource::Coal),
+    }
 }
 
 /// A generated planet behind the `PlanetHandle` port: the planet, its card (computed once) and
@@ -214,6 +255,11 @@ impl PlanetHandle for SurfaceHandle {
         }
         cw::RefinedPatch { center: at, level, n, spacing_m: lv.spacing_km() * 1000.0, elev_m: elev, land }
     }
+    /// The we-planet columns as they are: grid cell areas, sea / lake / ice / river flags, flow
+    /// receivers, plate boundaries, volcanoes and the resource fields.
+    fn columns(&self) -> cw::PlanetColumns {
+        columns_of(&self.planet)
+    }
     fn fingerprint(&self) -> Hash128 {
         self.fingerprint
     }
@@ -237,7 +283,7 @@ impl Default for PlanetCosmosService {
 
 impl PlanetCosmosService {
     /// A service with a checked config (see [`CosmosConfig::validate`]): a bad subdivision is
-    /// refused here, not as a panic of the infallible port on the first planet.
+    /// refused here, not as an error of the port on the first planet.
     pub fn new(cfg: CosmosConfig) -> CosmosResult<PlanetCosmosService> {
         cfg.validate()?;
         Ok(PlanetCosmosService {
@@ -275,28 +321,30 @@ impl PlanetCosmosService {
         (0..address::fanout(seed, &s)).map(|i| self.try_planet_ref(seed, [system[0], system[1], system[2], system[3], i as i64])).collect()
     }
 
-    /// The path of a ref, after the forgery check (the id must be the hash of the path).
+    /// The path of a ref, after the address and the forgery check ([`address::check_ref`]).
     pub fn check_ref(&self, r: &PlanetRef) -> CosmosResult<[u64; 5]> {
-        let p = path_from_i64(r.path)?;
-        if address::planet_id(r.seed, &p) != r.planet_id {
-            return Err(CosmosError::ForgedRef);
-        }
-        Ok(p)
+        address::check_ref(r)
     }
 
     /// Register the genesis preset of a seed and return the genesis world. The preset decides the
     /// physics of the seed's first world (Earth: the Earth preset; Random: a generated habitable
-    /// world; Path: an ordinary planet), so it must be registered before that world is queried:
-    /// the engine does it once at genesis and again on load.
+    /// world; Path: an ordinary planet), so it must be registered before that world or another
+    /// planet of its system is queried: the engine does it once at genesis and again on load
+    /// (the full contract is on [`PlanetCosmos::genesis_world`]). A path outside the tree and a host
+    /// star age outside [`chain::HOST_AGE_RANGE_GYR`] are refused, and then nothing is registered.
     pub fn try_genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetRef> {
         let first = address::first_path(seed);
         let r = match &spec.planet_preset {
             PlanetPreset::Path(p) => self.try_planet_ref(seed, *p)?,
-            _ => self.try_planet_ref(seed, path_to_i64(first))?,
+            PlanetPreset::Random { host_age_gyr } => {
+                chain::checked_host_age(*host_age_gyr)?;
+                self.try_planet_ref(seed, path_to_i64(first))?
+            }
+            PlanetPreset::Earth => self.try_planet_ref(seed, path_to_i64(first))?,
         };
         let changed = lock(&self.presets).insert(seed, spec.planet_preset.clone()).as_ref() != Some(&spec.planet_preset);
         if changed {
-            // Only the first world depends on the preset; dropping every cache is the simple, safe reset.
+            // Only the genesis system depends on the preset; dropping every cache is the simple, safe reset.
             lock(&self.resolved).clear();
             lock(&self.planets).clear();
             lock(&self.conditions).clear();
@@ -393,6 +441,19 @@ impl PlanetCosmosService {
         Ok(c)
     }
 
+    /// \[NEW\] Sea share of a planet's surface at the coarse grid ([`COARSE_SUBDIV`]): cheap enough to
+    /// scan a neighbourhood of planets, whatever grid the service generates. It approximates the
+    /// share in [`PlanetCosmosService::try_conditions`] and equals it only when the service itself
+    /// runs at that grid; a planet without a condensed ocean has exactly 0.
+    pub fn coarse_sea_fraction(&self, r: &PlanetRef) -> CosmosResult<f64> {
+        let res = self.resolve(r)?;
+        if res.far.atmosphere.surface_water_km3 <= 0.0 {
+            return Ok(0.0);
+        }
+        let ov = PlanetOverrides { subdiv: Some(COARSE_SUBDIV), ..res.overrides.clone() };
+        Ok(we_planet::generate(r.seed.0, r.planet_id.0, &ov)?.card().surface.sea_fraction.clamp(0.0, 1.0))
+    }
+
     /// The timeline year the physical card corresponds to.
     pub fn try_snapshot_year(&self, r: &PlanetRef) -> CosmosResult<f64> {
         Ok(self.life_span(r)?.snapshot)
@@ -421,6 +482,7 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
         sea_fraction: s.sea_fraction.clamp(0.0, 1.0),
         land_fraction: s.land_fraction.clamp(0.0, 1.0),
         ice_fraction: s.ice_fraction.clamp(0.0, 1.0),
+        hydrothermal_vents: hydrothermal_vents(&handle.planet),
         solar_day_h: handle.solar_day_h(),
         year_days: b.year_days,
         has_life: a.life,
@@ -432,68 +494,51 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
     }
 }
 
-fn fail(what: &str, e: CosmosError) -> ! {
-    panic!("cosmos port: {what}: {e}")
+/// Does the planet have hydrothermal vents (s03 8.10): an interior that drives them (the planet
+/// model's rule, [`Planet::has_hydrothermal_vents`]) and a sea for the vents to be under.
+pub fn hydrothermal_vents(planet: &Planet) -> bool {
+    planet.has_sea() && planet.has_hydrothermal_vents()
 }
 
-/// The infallible port. Bad paths are folded into the tree (each component modulo its fan-out);
-/// a forged ref or a planet that cannot be generated is a programming error and panics with the
-/// cause. Use the `try_*` methods to handle errors.
+/// The port: every error reaches the caller (`PortError`); a path outside the tree is refused,
+/// never folded into another planet, and a forged ref is `ForgedRef`, never a panic.
 impl PlanetCosmos for PlanetCosmosService {
-    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PlanetRef {
-        match self.try_genesis_world(seed, spec) {
-            Ok(r) => r,
-            Err(_) => {
-                let folded = match &spec.planet_preset {
-                    PlanetPreset::Path(p) => GenesisSpec { planet_preset: PlanetPreset::Path(fold_path(seed, *p)), ..spec.clone() },
-                    _ => spec.clone(),
-                };
-                self.try_genesis_world(seed, &folded).unwrap_or_else(|e| fail("genesis_world", e))
-            }
-        }
+    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef> {
+        Ok(self.try_genesis_world(seed, spec)?)
     }
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
-        self.try_planet_ref(seed, fold_path(seed, path)).unwrap_or_else(|e| fail("planet_ref", e))
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef> {
+        Ok(self.try_planet_ref(seed, path)?)
     }
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef> {
-        let f = fold_path(seed, [system[0], system[1], system[2], system[3], 0]);
-        self.try_planets_of(seed, [f[0], f[1], f[2], f[3]]).unwrap_or_else(|e| fail("planets_of", e))
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>> {
+        Ok(self.try_planets_of(seed, system)?)
     }
-    fn may_host(&self, r: &PlanetRef) -> bool {
-        self.try_may_host(r).unwrap_or_else(|e| fail("may_host", e))
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool> {
+        Ok(self.try_may_host(r)?)
     }
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions {
-        self.try_conditions(r).unwrap_or_else(|e| fail("conditions", e))
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions> {
+        Ok(self.try_conditions(r)?)
     }
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle> {
-        self.try_planet(r).unwrap_or_else(|e| fail("planet", e))
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {
+        Ok(self.try_planet(r)?)
     }
     fn cache_info(&self) -> CacheInfo {
         self.planets_cached()
     }
-    fn snapshot_year(&self, r: &PlanetRef) -> CosmicYear {
-        CosmicYear(self.try_snapshot_year(r).unwrap_or_else(|e| fail("snapshot_year", e)))
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear> {
+        Ok(CosmicYear(self.try_snapshot_year(r)?))
     }
-    fn window(&self, r: &PlanetRef) -> LifeWindow {
-        let w = self.life_span(r).unwrap_or_else(|e| fail("window", e));
-        LifeWindow { minds_from: w.minds_from.map(CosmicYear), life_until: w.life_until.map(CosmicYear) }
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow> {
+        let w = self.life_span(r)?;
+        Ok(LifeWindow { minds_from: w.minds_from.map(CosmicYear), life_until: w.life_until.map(CosmicYear) })
     }
-}
-
-/// Fold any signed path into the tree: each component modulo its parent's fan-out.
-pub fn fold_path(seed: WorldSeed, path: [i64; 5]) -> [i64; 5] {
-    let mut out = [0u64; 5];
-    for i in 0..5 {
-        let f = address::fanout(seed, &out[..i]).max(1);
-        out[i] = (i128::from(path[i]).rem_euclid(i128::from(f))) as u64;
-    }
-    path_to_i64(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_contracts::error::PortError;
     use we_contracts::validate::Record;
+    use we_planet::Volcanism;
 
     fn svc() -> PlanetCosmosService {
         PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 4096, ..CosmosConfig::default() }).unwrap()
@@ -508,7 +553,7 @@ mod tests {
     fn refs_and_refusals() {
         let s = svc();
         let r = s.try_planet_ref(S, [1, 2, 3, 4, 0]).unwrap();
-        assert_eq!(r, s.planet_ref(S, [1, 2, 3, 4, 0]));
+        assert_eq!(r, s.planet_ref(S, [1, 2, 3, 4, 0]).unwrap());
         assert!(s.try_planet_ref(S, [1, 2, 3, 100_000_000_000, 0]).is_err(), "star index 1e11");
         assert!(s.try_planet_ref(S, [1, 2, 3, 4, 12]).is_err());
         assert!(s.try_planet_ref(S, [-1, 2, 3, 4, 0]).is_err());
@@ -520,9 +565,27 @@ mod tests {
         assert_eq!(s.far(&forged), Err(CosmosError::ForgedRef));
         assert_eq!(s.try_planet(&forged).err(), Some(CosmosError::ForgedRef));
         assert_eq!(s.try_may_host(&forged), Err(CosmosError::ForgedRef));
-        // The port folds bad paths instead of failing.
-        let folded = s.planet_ref(S, [-1, 200, 3, 4, 99]);
-        assert!(s.check_ref(&folded).is_ok());
+        // The port refuses bad paths and forged refs with the cause (no folding, no panic).
+        assert_eq!(s.planet_ref(S, [-1, 200, 3, 4, 99]), Err(PortError::BadAddress("address component 0 = -1 is negative".into())));
+        assert_eq!(s.planets_of(S, [1, 2, 3, -4]), Err(PortError::BadAddress("address component 3 = -4 is negative".into())));
+        assert_eq!(PlanetCosmos::conditions(&s, &forged), Err(PortError::ForgedRef));
+        assert_eq!(PlanetCosmos::may_host(&s, &forged), Err(PortError::ForgedRef));
+        assert!(PlanetCosmos::planet(&s, &forged).is_err());
+        assert_eq!(PlanetCosmos::window(&s, &forged), Err(PortError::ForgedRef));
+        assert_eq!(PlanetCosmos::snapshot_year(&s, &forged), Err(PortError::ForgedRef));
+        // A star has at most 12 planets: this path is outside the tree, and its id is the honest
+        // hash of the path, so only the address check can refuse it.
+        let outside = PlanetRef { seed: S, path: [1, 2, 3, 4, 12], planet_id: address::planet_id(S, &[1, 2, 3, 4, 12]) };
+        assert!(matches!(PlanetCosmos::conditions(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::may_host(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::planet(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::window(&s, &outside), Err(PortError::BadAddress(_))));
+        assert!(matches!(PlanetCosmos::snapshot_year(&s, &outside), Err(PortError::BadAddress(_))));
+        let bad_path = GenesisSpec { planet_preset: PlanetPreset::Path([-1, 0, 0, 0, 0]), ..GenesisSpec::default() };
+        match PlanetCosmos::genesis_world(&s, S, &bad_path) {
+            Err(PortError::BadAddress(m)) => assert_eq!(m, "address component 0 = -1 is negative"),
+            other => panic!("{:?}", other.err()),
+        }
     }
 
     #[test]
@@ -558,9 +621,67 @@ mod tests {
             assert_eq!(serde_json::from_str::<PlanetConditions>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
             assert_eq!(c.fingerprint, p.fingerprint);
             assert!(c.solar_day_h > 0.0, "a locked planet has a numeric day too");
-            assert_eq!(PlanetCosmos::conditions(&s, &r), c);
-            assert_eq!(PlanetCosmos::planet(&s, &r).fingerprint(), p.fingerprint);
+            assert_eq!(PlanetCosmos::conditions(&s, &r).unwrap(), c);
+            assert_eq!(PlanetCosmos::planet(&s, &r).unwrap().fingerprint(), p.fingerprint);
+            let i = &p.planet.interior;
+            let sea = p.planet.columns.sea.as_slice().iter().any(|&wet| wet);
+            assert_eq!(c.hydrothermal_vents, sea && (i.plate_tectonics || i.volcanism >= Volcanism::High), "the vents travel in the conditions");
         }
+    }
+
+    /// DECISIONS.md 41: (plate tectonics or volcanism >= High) and at least one sea cell. Every
+    /// planet is the Earth preset with the interior and the water set for its row.
+    #[test]
+    fn vents_need_a_driven_interior_and_a_sea() {
+        let s = svc();
+        let r = sample_ref(&s, S, 0);
+        let w = s.life_span(&r).unwrap();
+        // Without plates the volcanism index is about 0.41 x the radiogenic factor (High from 1.4).
+        // Without CO2 a stagnant-lid Earth keeps a condensed ocean instead of running away.
+        let lid = |rad: f64| PlanetOverrides { tectonics: Some(false), rad_factor: Some(rad), co2_factor: Some(0.0), ..PlanetOverrides::earth_at(2) };
+        let dry = |ov: PlanetOverrides| PlanetOverrides { water_fraction: Some(0.0), ..ov };
+        for (name, ov, plates, volcanism, sea, vents) in [
+            ("plates under a sea", PlanetOverrides::earth_at(2), true, Volcanism::Moderate, true, true),
+            ("plates on a dry planet", dry(PlanetOverrides::earth_at(2)), true, Volcanism::Moderate, false, false),
+            ("strong volcanism under a sea", lid(5.0), false, Volcanism::High, true, true),
+            ("strong volcanism on a dry planet", dry(lid(5.0)), false, Volcanism::High, false, false),
+            ("a quiet interior under a sea", lid(2.0), false, Volcanism::Moderate, true, false),
+        ] {
+            let h = SurfaceHandle::new(we_planet::generate(1, 0, &ov).unwrap());
+            let i = &h.planet.interior;
+            assert_eq!((i.plate_tectonics, i.volcanism), (plates, volcanism), "{name}: the interior of the row");
+            assert_eq!(h.planet.columns.sea.as_slice().iter().any(|&wet| wet), sea, "{name}: the sea of the row");
+            assert_eq!(conditions_of(&r, &h, &w).hydrothermal_vents, vents, "{name}");
+        }
+    }
+
+    #[test]
+    fn coarse_sea_fraction_is_the_sea_of_the_coarse_grid() {
+        let s = svc();
+        assert_eq!(s.config().subdiv, COARSE_SUBDIV, "conditions and coarse share use one grid here");
+        // A fresh service at another subdivision: the coarse share does not depend on the config.
+        let finer = PlanetCosmosService::new(CosmosConfig { subdiv: COARSE_SUBDIV + 1, ..s.config() }).unwrap();
+        let (mut dry, mut wet) = (0, 0);
+        for i in 0..40 {
+            let r = sample_ref(&s, S, i);
+            let sea = s.coarse_sea_fraction(&r).unwrap();
+            assert!((0.0..=1.0).contains(&sea), "{i}: {sea}");
+            assert_eq!(finer.coarse_sea_fraction(&r).unwrap(), sea, "{i}: another service agrees");
+            if s.far(&r).unwrap().atmosphere.surface_water_km3 <= 0.0 {
+                dry += 1;
+                assert_eq!(sea, 0.0, "{i}: no condensed water, no sea");
+            } else {
+                wet += 1;
+                assert!(sea > 0.0, "{i}: condensed water floods at least the lowest cell");
+            }
+            // Same overrides, same grid, same planet: exactly the share of the full conditions.
+            assert_eq!(s.try_conditions(&r).unwrap().sea_fraction, sea, "{i}");
+        }
+        assert!(dry >= 3 && wet >= 3, "both kinds occur: {dry} dry / {wet} wet");
+        assert_eq!(finer.planets_cached().planets, 0, "a scan leaves the cache of full planets alone");
+        let r = sample_ref(&s, S, 1);
+        let forged = PlanetRef { planet_id: we_core::id::PlanetId(r.planet_id.0 + 1), ..r };
+        assert_eq!(s.coarse_sea_fraction(&forged), Err(CosmosError::ForgedRef));
     }
 
     #[test]
@@ -598,7 +719,7 @@ mod tests {
                 minded += 1;
                 assert!(bio < m && m < until);
             }
-            let port = PlanetCosmos::window(&s, &r);
+            let port = PlanetCosmos::window(&s, &r).unwrap();
             assert_eq!(port.minds_from.map(|y| y.0), w.minds_from);
         }
         assert!(alive > 10 && minded > 0, "{alive} / {minded}");
@@ -643,6 +764,54 @@ mod tests {
         let p = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Path(other.path), ..GenesisSpec::default() }).unwrap();
         assert_eq!(p, other);
         assert_eq!(s.far(&first).unwrap(), plain_first);
-        assert_eq!(fold_path(S, [3, 4, 5, 6, 0]), [3, 4, 5, 6, 0]);
+    }
+
+    #[test]
+    fn a_refused_path_registers_nothing() {
+        let s = svc();
+        let r = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() }).unwrap();
+        let earth = s.far(&r).unwrap();
+        let spec = |planet_preset: PlanetPreset| GenesisSpec { planet_preset, ..GenesisSpec::default() };
+        let still_earth = |bad: &PlanetPreset| {
+            assert_eq!(s.preset_of(S, &address::first_path(S)), Some(PlanetPreset::Earth), "{bad:?}");
+            assert_eq!(s.far(&r).unwrap(), earth, "the earlier preset stays in force after {bad:?}");
+        };
+        let path = PlanetPreset::Path([-1, 0, 0, 0, 0]);
+        assert!(s.try_genesis_world(S, &spec(path.clone())).is_err());
+        still_earth(&path);
+        // A host age the cosmos cannot build is refused by the call that brings it, not by every
+        // later query of the genesis system.
+        let (lo, hi) = chain::HOST_AGE_RANGE_GYR;
+        for host_age_gyr in [lo - 1e-9, hi + 1e-9, 50.0, f64::NAN, f64::INFINITY] {
+            let bad = PlanetPreset::Random { host_age_gyr };
+            assert!(matches!(s.try_genesis_world(S, &spec(bad.clone())), Err(CosmosError::BadArg(_))), "{bad:?}");
+            assert!(matches!(PlanetCosmos::genesis_world(&s, S, &spec(bad.clone())), Err(PortError::BadArg(_))), "{bad:?}");
+            still_earth(&bad);
+        }
+        // The ends of the range are in it.
+        for host_age_gyr in [lo, hi] {
+            assert_eq!(s.try_genesis_world(S, &spec(PlanetPreset::Random { host_age_gyr })).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn columns_carry_the_planet_resources_and_rivers() {
+        let s = svc();
+        let r = s.try_genesis_world(S, &GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() }).unwrap();
+        let h = s.try_planet(&r).unwrap();
+        let cols = h.columns();
+        assert_eq!(cols.errors(), vec![], "MUST pass PlanetColumns::errors");
+        assert_eq!(cols.cells(), h.card().cells as usize);
+        let res = |x: we_planet::Resource| h.planet.columns.res[x as usize].as_slice().to_vec();
+        assert_eq!(cols.iron, res(we_planet::Resource::Iron));
+        assert_eq!(cols.coal, res(we_planet::Resource::Coal));
+        assert_eq!(cols.fertile_soil, res(we_planet::Resource::FertileSoil));
+        assert!(cols.iron.iter().any(|x| *x > 0.0), "an Earth has iron somewhere");
+        assert!(cols.river.iter().any(|x| *x), "an Earth has rivers");
+        assert!(cols.next.iter().any(|x| x.is_some()), "rivers flow somewhere");
+        assert!(cols.boundary.iter().any(|b| *b != cw::PlateBoundary::None), "an Earth has plate boundaries");
+        for i in 0..cols.cells() {
+            assert_eq!(cols.sea[i], !h.cell(CellId(i as u32)).unwrap().is_land, "cell {i}: sea agrees with CellInfo");
+        }
     }
 }

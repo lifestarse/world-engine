@@ -211,7 +211,7 @@ pub fn band3(c: f64) -> Band3 {
 }
 
 /// Map a value to the controller vocabulary. Floats and compound values are given as their canonical
-/// text; a blurred memory is an empty text (no FactValue variant exists for it yet, see requests).
+/// text; a blurred memory is `FactValue::Blurred`, never an empty text.
 pub fn fact_value(v: &Value) -> FactValue {
     match v {
         Value::Bool(b) => FactValue::Flag(*b),

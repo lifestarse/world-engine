@@ -94,6 +94,8 @@ struct Site {
     g_m_s2: f64,                        // gravity_g * 9.80665
     precip_mm: f64,                     // annual
     t_mean_c: f64,
+    t_cold_c: f64,                      // [NEW] (DECISIONS 29) cold season: colder solstice of the cell at the point's
+                                        // elevation (3.1.3), 2 decimals; required on read; s09 3.2 turf below -10
     flux_ratio: Option<f64>,            // orbit-mean stellar flux / Earth's (eccentricity ignored)
 }
 struct QuakeSource { dist_km: f64, kind: QuakeKind, sea: bool, length_km: f64 }
@@ -121,7 +123,7 @@ struct HazardState {
     swe_mm: f64,                        // snow water equivalent on ground, mm
     snow_melted: bool,                  // "has the pack melted since the last snowfall" (albedo switch)
     snow_unseen_mm: Option<f64>,        // [NEW] most snow from before the first stepped day that may still lie, mm;
-                                        // 0 = swe_mm is all; None = no bound (DECISIONS.md 28)
+                                        // 0 = swe_mm is all; None = no bound (DECISIONS.md 56)
     hn: [f64; 3],                       // new snow depth cm, last 3 days (ring)
     in3: [f64; 3],                      // water input (rain + melt) mm, last 3 days (ring)
     rain72: VecDeque<f64>,              // hourly water input mm, last 72 hours
@@ -189,8 +191,9 @@ gust 1, trees 3, depth 2, rise 3, flow 2, wave 2, death 4, ash 4, loss 3, spi3 2
 
 ```rust
 struct PlaceDamage { level: u8 /*1..4*/, cause: HazardCause, day: WorldDay }   // keeps max level
-struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay }
-struct Displaced { day: WorldDay, cause: HazardCause, home: PlaceId }
+struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, day: WorldDay,
+                      until: AbsMinute /*[NEW] end of the fire; required*/ }
+struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*[NEW] (DECISIONS 29) None = a person without a home fled*/ }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
 enum DeathCause { CrushedInCollapse, Drowned, SweptByWave, PyroclasticFlow, Buried, Lightning }
@@ -290,6 +293,8 @@ enum PlaceKind { Ground, Water, Edge, Door, Gap, Exit }
 struct FighterInfo { kind: FighterKind /*Person|Beast*/, width_m: Option<f64>, species: Option<SpeciesId>,
                      species_card: Option<SpeciesCard>, age: Option<f64>, natural: Vec<WeaponRec>,
                      buoyancy_n: Option<f64>, hungry: bool, eats: Vec<DietItem> }
+struct SpeciesCard { run: bool, swim: bool }   // the answers to the species needs of 5.2 for this body, by s03 3.34
+                                               // (DECISIONS 42); None = nothing refused
 struct Gear { hands: Vec<Option<ItemId>> /*len 2 for humans*/, worn: Vec<ArmorRec>, carried: Vec<ItemId> }
 struct Item { kind: ItemKind /*Weapon|Shield|Bandage|Tourniquet|Thing*/, weapon: Option<WeaponRec>,
               mass_kg: f64, wet_mass_kg: Option<f64>, width_m: Option<f64>, pos: Option<[f64; 2]>, consumed: bool }
@@ -297,7 +302,7 @@ struct WeaponRec { name: String, skill: Skill, kind: DamageKind, mass_kg: f64, s
                    reach_m: f64, range_m: Option<f64>, powered: Power }
 struct Grab { target: EntityId, what: GrabWhat /*Body|Item*/ }
 struct Zone { holder: SideId, places: Vec<PlaceId> }
-enum Status { Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Grabbed }
+enum Status { Fled, Captive, Surrendered, Panic, Out, Afloat, Under, Frozen, Holding, Drowned, Fainted, Dead, Grabbed }
 struct ForcedMove { actor: FighterId, verb: ForcedVerb, cause: ForcedCause, until_s: Option<f64>,
                     target: Option<FighterId> }
 enum ForcedVerb { Lie, Collapse, Swept, Flee, Pushed, Escape }
@@ -309,11 +314,12 @@ struct Move { actor: FighterId, key: MoveKey, target: Option<EntityId>, target_k
 enum TargetKind { Enemy, AllyUp, AllyDown, Place, Item, Door, None }
 struct FightEvent { code: EventCode, actor: Option<EntityId>, target: Option<EntityId>, forced: bool,
                     part: Option<BodyPart>, sound: Option<SoundKind>, moment: u32,
-                    data: EventData /*typed per code*/, ops: Vec<Op> }
+                    data: EventData /*typed per code*/ }   // no ops: they stay in MomentResult.ops (DECISIONS 37)
 enum Op {   // state mutation; applied in order by apply()
     Wound(FighterId, Wound) /*idempotent by wound id*/, Cond(FighterId, Condition, bool, Option<f64>),
     Sheet(FighterId, BodySheet), Pos(EntityId, [f64;2]), Facing(FighterId, f64),
-    Status(FighterId, Status, bool), Grab(FighterId, EntityId, GrabWhat), Release(FighterId),
+    Status(FighterId, Status, bool), Grab(FighterId, EntityId, GrabWhat),
+    Release(FighterId, EntityId) /*holder, target; nothing if he no longer holds it*/,
     Cover(FighterId /*ward*/, FighterId), Uncover(FighterId), ItemTo(ItemId, Option<FighterId>, Option<[f64;2]>),
     ItemGone(ItemId), Forced(FighterId, Option<ForcedMove>), Turn(FighterId, TurnBudget),
     Rear(FighterId, Option<RearContact>), Carried(FighterId, FighterId),
@@ -376,6 +382,10 @@ Pollack et al. 1993; typical plate speed 50 mm/yr, DeMets et al. 2010 MORVEL) [a
 - River mean discharge: if the fine sample has `river_width_m` (bankfull width): `q = channel_discharge(width) / bankfull_ratio()`;
   else if the cell's `flow_km3y > 0`: `q = flow_km3y * 1e9 / YEAR_S`; else None.
 - `g = gravity_g * 9.80665`; `radius_km` default 6371; `volcanism` default 1.0.
+- [NEW] (DECISIONS 29) Cold season: `t_cold_c = min(t_jan, t_jul) + (t_mean_c - cell t_mean_c)` (2 dp): the colder of the
+  two solstice columns of the cell (w1 3.18.2), moved to the elevation of the point by the difference of the annual
+  means. With `t_mean_c`, `precip_mm`, `biome` and `slope_deg` it is the s09 3.2 climate that gives the wall and roof
+  materials, and so the building and roof class of 3.10.
 
 **3.1.4 Channel hydraulics (owned by planet/hydrology; restated).** Leopold & Maddock 1953, USGS PP 252:
 `WIDTH_EXP 0.5, DEPTH_EXP 0.4`; station exponents b = 0.26, f = 0.40, `STATION_SPEED_EXP = 1 - 0.26 - 0.40 = 0.34`.
@@ -581,35 +591,65 @@ HouseFire at `floor(u01("house_fire_m", day, home) * day_min)`, dur 60, place = 
 
 Processed in (abs minute, id) order once the world clock passes the event start; each event once.
 - Drought → grain price factor `(1 - min(0.95, loss))^(1/ε)` with ε = grain demand elasticity (configuration, negative;
-  Python needs an "owner decision" — the engine takes it from a `EconomyParams` config, default [NEW] −0.3); DroughtEnd
-  removes the shock.
+  Python needs an "owner decision" — the engine takes it from `SimConfig.hazards.grain_demand_elasticity` (config key
+  `sim.hazards.grain_demand_elasticity`) through `HazardParams::from_config`, default [NEW] −0.3; at most −0.01 [NEW]
+  (DECISIONS 29), so that the factor stays finite at a loss of 0.95); DroughtEnd removes the shock.
 - Not `near`, Wildfire (ignition), VolcanoSigns → no physical consequence (rumour only).
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
-- Hit places: slides/avalanche/lightning fire → `n` places chosen by `u01(eid,"place",k)` over sorted place ids (lightning:
-  indoor places only), deduplicated; house fire → its place.
+- Hit places: slides/avalanche → `n` places chosen by `u01(eid,"place",k)` over sorted place ids, deduplicated; house
+  fire → its place; lightning fire → at most one indoor place, by the roof-strike rule below.
+- [NEW] (DECISIONS 29) Roof strike: the LightningFire roll of 3.4 is for a strike on any roof of the settlement disc, but
+  the graph holds only the modelled buildings (indoor places grouped by `home`, a place without one is its own building;
+  sorted by that id; count `N`). `q = min(ROOF_COLLECT_KM2 / (π settle_km²), 1 / N)` (disc not finite or ≤ 0 → `1 / N`),
+  `ROOF_COLLECT_KM2 = 4.65e-4` km2 (IEC 62305-2 Annex A collection area of a 10 x 7 m house 4 m high, ~930 m2, times
+  location factor 0.5) [unverified]. With `u = u01(eid,"place",0)`, building i (from 0) is hit when u ∈ [i·q, (i+1)·q);
+  u ≥ N·q → the strike fell on a roof that is not modelled and no place is hit. In a hit building with several indoor
+  places the one that burns is `floor(u01(eid,"room") * rooms)` over their sorted ids.
 - Collapse per place (outdoor never): slides → place ∈ hit; quake/eruption share = event.collapse; storm share
   {level 3: 0.5, level 4: 1.0} (EF threshold = median, half the houses fail); collapsed if `u01(eid, place, "col") < share`.
+  [NEW] (DECISIONS 29) The share is per building class: `event.collapse` is the share of light timber (timber walls
+  for a quake, timber roof for ash; no class is assumed for a place without one); another class is computed from the
+  event's MMI (shifted, but only from MMI 6 up: below it no class collapses), ash load or gust. Storms
+  use the lognormal wind curve of the class by default; the level shares above are `WindFragility::Legacy`.
 - Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
   tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
-  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p` (damage 4).
+  field/yard burn (fuel of event, damage 2); indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor`
+  (damage 4), `ember_factor` of the building class [NEW] (DECISIONS 29): timber 1, earthen and masonry 0.5, concrete 0.2.
 - People in the settlement graph (living, at a place, not held by an active scene): `u = u01(eid, who, "harm")`
+  - eruption with pyro → dies (pyroclastic flow), whether or not the place collapsed [NEW] (DECISIONS 29: a fallen
+    roof is no shelter from the flow).
   - collapsed: u < 0.1 → death (crushed); u < 0.1·(1+3) = 0.4 → crush wound (severity 4, body part from
     `pick_part(1 + floor(u01(eid,who,"part")*100))`); else knock-down fall wound from centre-of-mass height
     `0.55 * height` (Winter 2009) onto wood (indoor) / soil (outdoor).
   - quake (not collapsed): MMI ≥ 8 → knock-down wound.
   - storm outdoors: u < trees·cover → crush wound.
-  - flood: u < drown_share(depth, fast) → drowned. tsunami: u < death → swept. eruption with pyro → dies.
+  - flood: u < drown_share(depth, fast) → drowned. tsunami: u < death → swept.
   - slide in hit place outdoors: u < BURIAL_DEATH 0.7 (≈30 % survive after 35 min unrescued, Brugger et al. 2001
     [unverified]) → buried, else crush wound.
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
     burn wound severity 2.
   - wildfire reach and the person's place is burning → flees (record).
-- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered).
-- Expected lethality (threat intensity for fear response in a scene): collapsed 0.1; tsunami death; eruption
-  death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1.
+- Displacement: anybody whose home damage level ≥ 3 from this event's day is displaced (rehoming triggered);
+  [NEW] (DECISIONS 29) once per person and home, so who was rehomed can lose the next home too. The same holds for the
+  record of fleeing a wildfire; without a home every fire counts.
+- Expected lethality (threat intensity for fear response in a scene): collapsed 0.1 (an eruption: max(0.1, death));
+  tsunami death; eruption death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1; flood
+  drown_share(depth, fast); thunder outdoors `ng * strike_area_km2(height) * 0.1` (0.1 = death share of a strike); any
+  other event 0. `collapse` is the share of the person's building class.
+  - [NEW] (DECISIONS 29) Outside scenes the daily pass reports this figure as `WorldEffect::Threat` for everyone the event
+    threatened and did not kill (at least the home-fire death share where the event set their place burning), and the
+    world raises their stored fear from it (s07 8.5). A slide threatens only the people of the places it hit (a person
+    with no place: 0). Only an event that started on the settled day gives a `Threat`; the wounds of an older one (a
+    catch-up) are marked `fresh: false`.
+  - In a scene the fear check of each starting event uses that event's own figure, by the same rule (the home-fire
+    minimum included), not the highest of the window's events, with two exceptions (w2 3.6): a flood uses the water threat (depth against chest height, raised by flow),
+    not drown_share, so the same flood gives a different intensity in a scene and in the daily pass; thunder harms but
+    starts no fear check of its own.
 - Scene-time hazards: events whose [start, start+dur) intersects the scene window feed cue percepts (3.10a) and
-  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them).
+  apply harm to scene actors at the start minute (once per actor per event; the daily pass then skips them). [NEW]
+  (DECISIONS 29) Slide and lightning hits are drawn over the settlement's places plus the scene place, not over the scene
+  place alone.
 
 **3.10a Hazard cues (perception API, replaces `words.py`).** Cue → (channel, level, bearing):
 quake (vibration, felt, below) + quake_sound (hearing, noise, below); tsunami (hearing, noise, ahead); eruption
@@ -766,12 +806,15 @@ Loading a snapshot whose format ≠ 1 or key ≠ place_key is an error. Ground p
 
 ### 5.1 Predicates and ordering
 
-- `alive`: sheet exists, vital_status ≠ dead, not Drowned.
-- `able`: sheet exists, vital_status ∉ {dead, unconscious}, sheet.unconscious false, no Out/Drowned/Fainted.
+- `vital_status` of a fighter with the status Dead is dead whatever his sheet says: a body-port or shock death does not
+  show on the sheet (DECISIONS 38). Every rule below that reads vital_status reads it this way.
+- `alive`: sheet exists, vital_status ≠ dead, not Dead/Drowned.
+- `able`: sheet exists, vital_status ∉ {dead, unconscious}, sheet.unconscious false, no Out/Drowned/Fainted/Dead.
 - `willing`: able and none of {Fled, Captive, Surrendered, Out, Drowned}. Panic alone is NOT an exit.
 - enemies/allies: by side, sorted by id, only ids with sheets.
 - `wielded`: first hand item with a weapon record; else beast → its natural weapon with max mass·speed² (ties by
-  name; none → gap); else the physics fist record (WEAPONS["fist"], p6; test fake: 2.5 kg, 8 m/s, 40 cm2, reach 0.7 m).
+  name; none → gap; one of them without a record → gap, the others are not used in its place); else the physics fist
+  record (WEAPONS["fist"], p6; test fake: 2.5 kg, 8 m/s, 40 cm2, reach 0.7 m).
 - `free_hands`: None slots in hands; no gear record → 2 (person) / 0 (beast). reach = wielded.reach_m; arm reach =
   fist reach (beast: natural weapon reach).
 - `reaction_ms` = base_reaction_ms · cap_reaction(healthy sheet)/max(cap_reaction(now), 1e-9).
@@ -814,15 +857,16 @@ signal, stand. Cost tags (enum flags exposed to controllers): opens_guard, loses
 takes_blows, back_open, hands_busy, leaves_place, surrounded, leaves_line, shame, tires, stays_open, no_air, captive,
 gives_away.
 
-**Actor gate**: able; posture (prone = condition prone); medium (water iff water_at depth > 0 at position; no port =
-land); hands: free + hands holding the needed item kind ≥ required; needed item in hands or carried; footing → not
+**Actor gate**: able; posture (prone = condition prone); medium (water iff water_at depth > 0 at position; no
+answer = the depth of the fight's body environment, else land); hands: free + hands holding the needed item kind ≥ required; needed item in hands or carried; footing → not
 prone; species action allowed (no species card → allowed); retreat forbidden if held (status captive/surrendered/
 grabbed, condition grabbed, or any other's grab targets you); press needs a formation for the side.
 
 **Candidates** (sorted by id): enemy — alive, not Out/Fled (approach: in arena.pos and beyond reach); ally_up — able and
 not down; ally_down — alive and down (not able, prone, or Under) and not Out; place — breach only gap places,
 withdraw/flee only exit/ground/gap, free-slot moves require no alive non-Out body within r_m; item — wrest: held by
-someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach;
+someone else; others: lying (has pos) or keep own; door — door places. Distance filters: reach-moves d ≤ reach,
+except the strike of a beast at prey it wants to attack (5.11), which has no distance limit;
 adjacent-moves d ≤ arm reach (d to the holder for wrest; own held item with no pos skips the check); keep only the
 currently held target. `options(actor)` → [(key, target, kind, cost tags)] by key.
 
@@ -842,24 +886,58 @@ Work on a deep copy, m = moment. Prep: covers cleared, turns cleared, status Hol
    frozen, dived); surrender → Surrendered; signal → event; stand → stand_up port (costs half the round's movement),
    remove prone if it worked. Any guard move except freeze clears Frozen.
 3. **strike** on a frozen snapshot with a shared per-moment reaction budget map: order over chosen ∪ forced; forced
-   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (beasts) or
-   strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
+   Escape → escape(captive, holder, kept = holder chose keep on the captive); strike → beast_attack (a beast
+   at prey it wants to attack, 5.11) or strike; shove/press → group by (target, chain); grab/wrest/keep. Then each group (sorted) → shove(pushers).
 4. **wounds**: apply all hit ops at once (mutual strikes both land). A grab of a Surrendered body adds Captive.
-5. **shock** (order): newly dead → died. Wounded this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who):
-   faint/collapse → Fainted + prone (events fainted/collapsed); else if Fainted → clear (event shock). Newly prone
-   and not fainted → fell.
+5. **shock** (order): newly dead by the sheet (a mortal wound, the blood share) → Dead + Out (event died). Wounded
+   this moment or blood_lost_l > 0 → save_shock(key "fight","shock",m,who): faint/collapse → Fainted + prone (events
+   fainted/collapsed); dead → Dead + Out (event died, cause shock). A failed save of a body already out
+   before this moment's wounds (Fainted, the unconscious condition, or the vital status Unconscious) changes nothing and
+   gives no fainted/collapsed row. Else if Fainted and nothing in the body's own state
+   keeps it out → clear (event shock). Kept out: unconscious by the vital status (blood loss, 40 % or more),
+   choked out (choke_out_s on the sheet; that faint ends only by the port's woke), without air for 30 s or more, or a
+   core at or above 41 C or below 30 C. Newly prone and not fainted →
+   fell. A sheet the port refuses is a gap that names its fighter; a missing port is one actor-less gap (so in 7, 8).
 6. **drag**: collect drags per body; bandage/tourniquet via aid when able. Destination: body in water → nearest place
    not of kind water/edge and with no water at its pos; on land → nearest exit; ties dice; none → drag_failed{nowhere}.
-7. **body_env** (order, alive): env_advance(sheet, {env, pos, statuses}, step_s, key, effort = forced verb | chosen key
-   | "still") → new sheet; events drowned → Drowned, under → Under, surfaced → clear Under. Missing port → one gap.
-8. **fear** (order; able, not Fled/Captive/Out): morale(view, who, events) → Panic{until?} → status Panic + forced Flee
+7. **body_env** (order, alive): env_advance(sheet, {body_env, statuses, posture, airway}, step_s, key, effort = forced
+   verb | chosen key | "still") → new sheet (DECISIONS 38). body_env = the fight's body environment with the depth and
+   flow of the water at the body's position; posture = lying if prone, fainted or unconscious (the vital status of a
+   bled-out body included), else standing; airway =
+   Water (Under, in water) | Compressed (choked by a holder) | Open. The body state between steps (core temperature,
+   shivering reserve, immersion, breath, numb hands and choke clocks) rides on the sheet (`ActorSheet.body`), not on
+   conditions. Port events: drowned → Drowned; under (an unconscious body in water deep enough to cover its face when
+   lying) → Under; surfaced → clear Under; death → Dead + Out (event died). A body the step bled out is told the same
+   way (event died, cause blood_loss), unless a world body owns its blood (w3 3.15; `KernelPorts.blood_elsewhere`).
+   Faints and deaths of cold carry the cause hypothermia, those of a choke asphyxia. A captive who had fainted before
+   the choke counts as choked out from 15 s of it, with no second faint; he comes to after 20 s of breathing air, a wait
+   that stands at 0 while the neck is shut or the head is under water. If his core is then at or above 41 C or below
+   30 C, or his blood loss keeps him unconscious, the wait ends without woke and he stays fainted under the core or the
+   blood-loss rule of step 5. A body state that is no number →
+   gap `fight.body_state`; a body environment outside its contract → gap `fight.body_env`. A fighter in a water place
+   without a depth from the water map or the body environment → gap `fight.water.depth_m`: the depth stays unknown, not
+   0, and what hangs on it (immersion, a head under and its breath) stays as it was. The port reports surfaced for an Under body when it is out of the water, when
+   it is unconscious and the water no longer covers its face when lying, or when it sank unconscious
+   (`ActorSheet.body.sank_unconscious`) and is awake again in water that does not cover a standing head: it raises its
+   head in the step in which it is awake, before it stands up. A chosen dive or a shove under does not end that way,
+   because the port does not see moves; the resolver ends it (event surfaced): Under, able, and the chosen move is
+   float or swim, or a stand that worked in water that does not cover the standing head. It then also clears
+   breath_held_s, aspirated and sank_unconscious, so the next dive starts a new breath. It does so only where the port
+   owns the breath, which shows in the breath_held_s it keeps for a head under water. A fighter of the world whose
+   breath in water his world body owns (w3 3.15; `KernelPorts.water_breath_elsewhere`) neither sinks nor drowns
+   through this port, and no move of the fight surfaces him; his Under and Drowned come from that body. Missing port →
+   one gap.
+8. **fear** (order; able, not Fled/Captive/Out): morale(view, who, events, key "fear",m,who) → Panic{until?} → status Panic + forced Flee
    (cause panic); Shaken/Steady → clear Panic and any panic forced move (event shaken always; steady only if it was
    panicking). Missing port → one gap.
 9. **displace**: emit deferred shove events; each pushed body gets forced{Pushed} and loses a chosen movement move. Then
    (order, able): forced Swept → swept; forced Flee → flee(forced); withdraw; flee; retreat — each given
    `chasers_of(who)` = actors whose chosen move ∈ {approach, strike, shove, press, grab, keep, drag} targets who, able,
    not Fled/Captive/Surrendered (forced moves never count as chasing).
-10. **breach** (order). 11. **step**: approaches (order), then contested steps/swims (5.8).
+10. **breach** (order). 11. **step**: approaches (order), then contested steps/swims (5.8). Then deaths of phases 9-11
+    (a free strike, a fall): newly dead by the sheet → Dead + Out (event died). Who fell or fainted in phases 9-11
+    without an earlier fall row in the moment, and everybody who died in them, even if he had fallen or fainted before (a
+    second fall), is `MomentResult.fell_late`: his side fears it in the next moment (w2 3.11).
 12. **release_far**: drop grabs with `dist(holder, target) > arm_reach(holder) + (body_r_m or 0)` (gap → untouched).
 13. moment += 1, time_s += step_s, turns cleared.
 
@@ -868,13 +946,14 @@ identical result.
 
 ### 5.4 Forced moves (strongest cause first)
 
-Dead or Out → none. end = time_s + step_s. vital unconscious → Lie/Unconscious; Fainted → Collapse/Shock;
-sheet.unconscious → Lie/Unconscious; in water with |flow| > 0: not able → Swept, |flow| > own swim speed → Swept
-[Rust, DECISIONS.md 30: the swim speed is asked only when the feet do not hold: depth ≥ 0.75 of the height, or
-depth·|flow|·70/mass > 1.2 m²/s];
-condition grabbed and the first holder (by id) gripping you is able → Escape(target = holder); fear Panic and able →
-Flee/Panic until fear.until or end. Feelings (memory keys): blackout, legs_gave_way, water_took_me, held_fast,
-legs_ran, shoved_back, knocked_down.
+Dead, Drowned or Out → none: a corpse makes no move and has no feeling, and a current does not carry it (DECISIONS 38;
+the sheet of a drowned body may still read ok). end = time_s + step_s. vital unconscious → Lie/Unconscious; Fainted →
+Collapse/Shock; sheet.unconscious → Lie/Unconscious; in water with |flow| > 0: not able → Swept, |flow| > own swim
+speed → Swept [Rust, DECISIONS.md 58: the swim speed is asked only when the feet do not hold: depth ≥ 0.75 of the height, or
+depth·|flow|·70/mass > 1.2 m²/s] (a current with a speed but no direction, of the water map or the body environment: the gap `fight.water.flow_to` instead
+of Swept); condition grabbed and the first holder (by id) gripping you is able → Escape(target = holder); fear
+Panic and able → Flee/Panic until fear.until or end. Feelings (memory keys): blackout, legs_gave_way, water_took_me,
+held_fast, legs_ran, shoved_back, knocked_down.
 
 ### 5.5 Strike
 
@@ -885,11 +964,21 @@ legs_ran, shoved_back, knocked_down.
    changed since the breach; else rel_side(rel_angle(defender, attacker)).
 4. Aware = not free and noticed: percepts given → predicate/map (scene rule: sight percept ≠ none, or touch contact;
    hearing alone is not enough); else passive_attention(defender, {distance, size = attacker height, occluded = rear,
-   source_db = env.sound_db["blow"]?, ambient_db?}) → possible && detectable.
+   source_db = env.blow_db? for a melee strike (a shot is passed as silent: the contract has no level for one),
+   ambient_db = env.ambient_db?}) → possible && detectable. An observer who is not able notices nobody. No blow_db = a silent blow, so a
+   rear strike is not noticed; a loud enough one can be. Without percepts a body hold between the two, either way, is
+   touch contact while the two are within the holder's arm reach plus the body radius, and makes the defender aware
+   before the signal is asked. Scenes pass the w3 3.6.6 notice rule as
+   percepts (`we_links::fight::notices`: sight inside the visual field; touch by distance, by a hold, or by a blow felt
+   in the moment before), and leave blow_db unset because hearing alone is not enough (DECISIONS 38). A scene in which no
+   perceive point has run passes none and takes the second branch.
 5. Defense = parry (weapon or shield in hand, not rear) else dodge; only if aware, defender able, not Frozen, and one
    reaction can be spent from its budget (budget lazily = state turn or start_turn).
-6. `strike_wound(att, def, weapon, key("fight","strike",m,att,def), defense, anticipated = aware, advantage 0,
-   disadvantage 0, defense_disadvantage = (flank && defense) ? 1 : 0, armor = worn, env, distance)` — physics (p6).
+6. `strike_wound(att, def, weapon, key("fight", free ? "free_strike" : "strike", m,att,def), defense,
+   anticipated = aware, advantage 0, disadvantage 0, defense_disadvantage = (flank && defense) ? 1 : 0, armor = worn,
+   env, distance)` — physics (p6).
+   A free strike has its own key, because the same attacker may also strike the same foe in this moment, and two blows
+   must not share one roll. Every blow is one record of the attack ledger (p6 8.1), kept in the world state (DECISIONS 42).
 7. Events: hit / free_strike with ops = sheet diff (new wounds by id, conditions added/removed) + optional striker
    self-wound (bare fist on hard armour); one wound event per new wound (part, kind, severity); else miss, or
    parried/dodged if a defense was used and the attack roll itself succeeded. Data: weapon, item, side, aware,
@@ -917,8 +1006,12 @@ wins without dice; else wrestling checks with modifier ±clamp(15·log2(Fa/Fb), 
 Win → contact t = duration_s("shove", lead), `x = 0.5 (Fa − Ft)/M · t²` (M = Σ target-row mass; from rest under constant
 net force), capped at the lead's move_m; direction = unit(target − pushers' centroid) (coincident → +x); target row and
 pushers all shift by x (event pushed). Landing at the target's new point: edge place containing it → fall_wound(drop_m,
-surface) + prone, moved to `beyond` if given (off_edge; gap if no drop_m); water place → into_water{depth, flow}; if
-head_under(sheet, water, prone) → Under; otherwise athletics check with env footing; failure → prone (fell).
+surface) + prone, moved to `beyond` if given (off_edge; gap if no drop_m); water at the point (the port's water map, else
+FightEnv.body), with or without a water place around it → into_water{depth, flow, flow_ms}, with the place as target if
+there is one (flow null for a current without a direction, flow_ms its speed). A water place whose depth is known to be 0 is
+ground; one of unknown depth → gap `fight.water.depth_m`, no depth or flow in the row, neither head_under nor footing
+asked. If head_under(sheet, water, posture) → Under, with the posture of 5.3 step 7 (lying if prone, fainted or
+unconscious, else standing); otherwise (land, or water that does not cover the head) athletics check with env footing; failure → prone (fell).
 Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; order of pushers irrelevant.
 
 ### 5.8 Movement
@@ -930,7 +1023,8 @@ Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; 
 - breach: place must be a gap of an enemy line, unoccupied, and |start→gap| + |gap→beyond| ≤ L; end at beyond (or gap
   pos); RearContact.of = able enemy-line members within own reach of the end point, with their current facings.
 - free_strikes(leaver): every able enemy not Panic/Fled/Captive/Surrendered with the leaver within its reach, ordered by
-  (reaction, dice), each spending one reaction, strikes with free = true (rear, no defense).
+  (reaction, dice), each spending one reaction, strikes with free = true (rear, no defense). An unknown reach or turn
+  budget of an enemy → gap event and no strike by him.
 - withdraw(place, mode): free strikes, move toward the place up to L; arrived at an exit → Fled + Out (event fled);
   exit not reached → escape rule; RearContact cleared.
 - flee: nearest exit (ties dice) → withdraw(run); no exit → free strikes, run L away from the nearest able enemy;
@@ -961,14 +1055,20 @@ Test: displacement(140 N, 70 kg, 1 s) = 1.0 m; 3 pushers' force equals the sum; 
   (ties dice); drag_plan speed for prefixes k = 1..n → drag_assist when the speed increases, else drag_redundant;
   full-team speed ≤ 0 → drag_failed{too_heavy}. Step = min(left, speed·step_s); carriers move by the same vector.
   Arrived and dry (or exit) → dragged (+Out at exit, clear Under, carried pairs); else drag_moved{moved_m}.
-- aid: needs the item (hands or carried) and arm reach (unless self); port aid → whole sheet replaced (bleeding of old
-  wounds changes); consumed item removed.
+- aid: needs the item (hands or carried), a living patient and arm reach (unless self); port aid → whole sheet replaced
+  (bleeding of old wounds changes), on a failed check too: a failed bandage still slows the bleeding by the factor of
+  its degree (s06 3.13). Every changed wound gives an Aid effect with the degree of the check. A consumed item is
+  removed when the aid treated a wound, on a failed check too; an aid that changed no wound keeps it.
+  A sheet changed by a failed aid without a degree → gap `fight.aid.degree`. The aid takes one moment, without the
+  pressing time of s06 3.13 (deviation, DECISIONS 42).
 
 ### 5.11 Beast attack
 
 wants_to_attack: info.hungry, both able, prey kind (Sapient for persons, else species) in diet, prey noticed
 (percepts or passive_attention). choose_prey: nearest wanting prey of another side (ties dice). Attack: event
-beast_attack; if beyond reach, move up to turn.move_m toward prey (to reach distance); strike if then in reach.
+beast_attack; if beyond reach, move up to turn.move_m toward prey (to reach distance); strike if then in reach. Only a
+beast that wants to attack this target attacks so; its strike at any other enemy (it is not hungry, the target is not in
+its diet or not noticed) is a plain strike (5.5) within reach, with no closing in (DECISIONS 42).
 
 ### 5.12 Outcome
 
@@ -997,6 +1097,10 @@ pub fn step_day(state: &mut HazardState, site: &Site, tables: &HazardTables, hou
 pub fn house_fire_p_day(tech: TechEra, temps_c: &[f64], dark_awake_h: f64, cook_h: f64) -> f64;
 pub fn house_fires(day, homes: &[HomeId], p_day: f64, day_min, dice) -> Vec<HazardEvent>;
 
+/// A place of the settlement graph; class and roof [NEW] (9 item 8, DECISIONS 29), both required
+pub struct PlaceInfo { id: PlaceId, indoor: bool, home: Option<PlaceId>, class: BuildingClass, roof: RoofClass }
+pub enum BuildingClass { Timber, Earthen, Masonry, Concrete }     // from the s09 3.2 wall material
+
 /// Consequence engine [NEW as a module; Python had it in world glue]
 pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day window*/, done: BTreeSet<EventId>,
     applied: BTreeMap<EventId, BTreeSet<PersonId>>, damage: BTreeMap<PlaceId, PlaceDamage>,
@@ -1005,12 +1109,13 @@ pub struct HazardLedger { state: HazardState, events: Vec<HazardEvent> /*30-day 
 pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Vec<WorldEffect>;
      // catch-up ≤ 366 days (older skipped with a gap record); runs step_day + house fires; prunes > 30 days;
      // applies due consequences → WorldEffect::{PlaceDamaged, PlaceBurning, Wound, Death, Displaced, Fled,
-     //   PriceShock, Rumour}
+     //   Threat { event, person, lethality } [NEW], PriceShock, Rumour}; Wound { event, person, wound, fresh [NEW] }
 pub fn events_between(ledger, m0: AbsMinute, m1: AbsMinute) -> Vec<&HazardEvent>;   // start < m1 && start+dur >= m0
 pub fn scene_cues(ledger, window, place: &PlaceView, outside: &OutsideWeather) -> Vec<HazardCue>;
 pub fn scene_resolve(ledger, window, place, actors: &mut [SceneActor], dice) -> Vec<SceneHazardEffect>;
 pub fn damage_of(ledger, place) -> Option<PlaceDamage>;
-pub fn place_fires(ledger) -> BTreeMap<PlaceId, BurningPlace>;
+pub fn place_fires(ledger, at: AbsMinute) -> BTreeMap<PlaceId, BurningPlace>;   // only fires still burning at `at`
+pub fn burning_at(ledger, place, at: AbsMinute) -> bool;
 pub fn price_factor(ledger, good) -> f64;   // 1.0 default
 ```
 Events emitted: HazardEvent (above) into the world event log; WorldEffect records for the ledger.
@@ -1064,14 +1169,14 @@ pub trait FightPorts {   // [NEW] one trait object instead of a global mutable p
     fn hold(&self, s: &BodySheet, what: &HeldThing) -> f64 /*grip N*/;
     fn env_advance(&self, s: &BodySheet, place: &PlaceEnv, secs: f64, dice: &dyn Dice, key: &str,
                    effort: Effort) -> EnvAdvance;
-    fn water_at(&self, env: &FightEnv, p: [f64; 2]) -> Option<Water>;   // depth_m, flow_m_s
+    fn water_at(&self, env: &FightEnv, p: [f64; 2]) -> Option<Water>;   // depth_m, flow_m_s, undirected_ms? (speed, direction unknown)
     fn swim_speed_m_s(&self, s: &BodySheet, w: &Water) -> f64;
     fn head_under(&self, s: &BodySheet, w: &Water, posture: Posture) -> bool;
     fn move_speed_m_s(&self, s: &BodySheet, mode: Gait) -> Option<f64>;  // None → turn.move_m fallback
     fn rel_angle(&self, arena: &Arena, observer: &FighterId, other: &FighterId) -> RelAngle;
     fn distance(&self, arena: &Arena, a: &EntityId, b: &EntityId) -> Option<f64>;
     fn push_chain(&self, f: &Formation, lead: &FighterId) -> Vec<FighterId>;
-    fn morale(&self, st: &FightState, who: &FighterId, evs: &[FightEvent]) -> Morale;
+    fn morale(&self, st: &FightState, who: &FighterId, evs: &[FightEvent], dice: &dyn Dice, key: &str) -> Morale;
     fn species_can(&self, card: &SpeciesCard, act: SpeciesAction, age: Option<f64>) -> bool;
     fn natural_weapons(&self, info: &FighterInfo, s: &BodySheet) -> Vec<WeaponRec>;
 }
@@ -1079,9 +1184,13 @@ pub fn options(st: &FightState, actor: &FighterId, p: &dyn FightPorts) -> Vec<Mo
 pub fn fill_target(m: Move, st: &FightState, p) -> (Move, Option<FightEvent>);
 pub fn resolve_moment(st: &FightState, moves: &BTreeMap<FighterId, Move>, dice: &dyn Dice, step_s: f64,
                       percepts: Option<&dyn Fn(&FighterId, &FighterId) -> bool>, p: &dyn FightPorts)
-                      -> (FightState, Vec<FightEvent>);
+                      -> Result<MomentResult, FightError>;
+     // MomentResult {state, events, ops, effects, fell_late}; ops = every op of the moment in order (DECISIONS 37);
+     // fell_late = who fell, fainted or died only after the fear phase (5.3 step 11); no later event repeats it, so the
+     // caller hands these actors to the morale of the next moment (w2 3.11)
+     // FightError: ActorMismatch{key, actor} (a move filed under another actor) | BadStep(step_s) (not finite or ≤ 0)
 pub fn outcome(st: &FightState, hits: Option<u32>, p) -> Option<FightEnd>;
-pub fn apply(st: &mut FightState, evs: &[FightEvent], p);
+pub fn apply(st: &mut FightState, ops: &[Op], p);   // replays MomentResult.ops
 pub fn public_view(e: &FightEvent) -> PublicFightEvent;   // code, actor, target, forced, part, sound, feeling
 pub fn raw_facts(e: &FightEvent) -> Option<ThreatFacts>;  // hit/miss/parried/dodged/wound/swept/into_water/under
 pub fn choose_prey(st, beast, dice, percepts, p) -> Option<FighterId>;   // NPC beast controller helper
@@ -1101,7 +1210,7 @@ Body parts: head, neck, chest, abdomen, left_arm, right_arm, left_leg, right_leg
 - **Planet** (s02/planet): nearest, cell, sample (land, elev, biome, river, river_width_m, river_dist_km, water,
   precip, t_mean), refine(lat, lon, level ∈ {street 41, city 9, district 5}) → samples + spacing_km, neighbors, seas,
   body (radius_km, gravity_g, flux_earth, solar_day_h, tidally_locked), interior (heat_flow_w_m2, volcanism_index),
-  columns (boundary, sea, sea_id, volcano, flow_km3y), channel hydraulics (3.1.4).
+  columns (boundary, sea, sea_id, volcano, flow_km3y), cell t_mean, t_jan and t_jul (3.1.3), channel hydraulics (3.1.4).
 - **Weather** (p4): hourly rows for a site and month climate (spi3, norms); current-hour thunder for scenes.
 - **Cataclysm physics** (p5): GR rates, MMI, death shares, tsunami, VEI rates, ash, pyroclastic radius.
 - **Fire** (space/fire): fuel models, Rothermel ROS, Schroeder ignition, Gaussian smoke plume `smoke_at`; snow
@@ -1184,15 +1293,19 @@ Fight:
 30. Flee/escape matrix (5.8 tests). Exit far away: chased → no fled; unchased → fled but not Out until the exit.
 31. Strike: out of reach; front noticed → dodge, no hit; rear unnoticed → no defense, aware false, 1 wound; no
     reaction left → hit; striker wound applied to attacker only when present; percept predicate overrides
-    attention; deterministic per dice.
+    attention; deterministic per dice. A loud rear blow (blow_db over the ambient level) is noticed, a silent or masked
+    one is not.
 32. Shove: displacement formula; 3-vs-1 push moves target away (+x) with summed force; held → no movement; order of
-    pushers irrelevant; into water when landing in a water place.
+    pushers irrelevant; into water when landing in water, with or without a water place; a water place of known depth 0 is
+    ground.
 33. Defense: hold → reaction 2, action 0, Holding; intercept share cases; cover geometry.
 34. Rescue: two carriers out in one moment, body at bank (0,0), carried pairs; three carriers → three assist/redundant
     events; far carrier fails; bandage needs item; consumed bandage disappears.
 35. Grapple: grab item from ground into hands; helpless body grabbed without contest; wrest outcome moves item; escape
     from an unconscious holder → released; release_far rule.
 36. Fainted: not able/willing, cannot strike, side stopped → won; sheet unconscious flag → Lie; fainted → Collapse.
+    Fainted in 0.5 m of water → Under; awake again → surfaced, breath clock cleared. In deeper water than he can stand in
+    he stays Under until he floats or swims. Status Dead with an unharmed sheet: not alive, not able, counted as killed.
 37. Outcome table (both fighting → None; panic alone keeps side; panic + fled → fled; capture/surrender → won; parted /
     both_out by hits; fled + out is a retreat; zone taken).
 38. Approach: catalog entry, candidates only beyond reach, prone not offered, exact budget, stop at 2r, no_option when
@@ -1214,7 +1327,8 @@ Fight:
    extinguish when the fire's own fuel moisture ≥ its Mx, or slow fuel ≥ slow Mx (both explicit).
 4. **Lightning density linearised**: Ng = 0.054·TH^1.1 per year is applied as 0.054 per thunder hour (exponent dropped,
    annual vs per-hour mixed). Document as a calibration; Rust: `flashes_per_km2(TH) = 0.054·TH^1.1` scaled to the day's
-   share with a [NEW] per-storm flash-rate option.
+   share with a [NEW] per-storm flash-rate option. Roof fires: a strike on the settlement disc is thinned to the
+   modelled buildings by the [NEW] roof-strike rule of 3.10 (`ROOF_COLLECT_KM2`, DECISIONS 29).
 5. **No flood routing**: all rain arrives in the river the same hour (stated upper bound). Rust [NEW]: optional unit
    hydrograph (linear reservoir with lag k ≈ catchment-size-based) behind a flag; default keeps Python behaviour.
 6. **Event id depends on output index** (`kind.d{day}.{len(out)}`): inserting any new event type shifts ids and thus all
@@ -1223,7 +1337,7 @@ Fight:
    only the nearest future eruption can be signalled; a second eruption within 60 days is hidden. Rust: emit per
    future eruption, deduplicate by (vent, day).
 8. **Collapse share for wind is ad hoc** ({3: 0.5, 4: 1.0}) and quake collapse = death share / 0.1 (circular).
-   Rust: fragility curves (lognormal) per building class [NEW], keep defaults.
+   Rust: fragility curves (lognormal) per building class [NEW], keep defaults. Classes and numbers: DECISIONS 29.
 9. **Scene predation** (`ATTACK = 0.004/min` per same-tile pair) is a probability hack that `fight/beast.py` was written to
    replace; both coexist. Rust: scene hunting delegates to the beast-attack rule (hungry, diet, noticed) and opens a
    fight when a predator commits; keep the per-minute hazard as a fallback for unobserved fauna.
@@ -1268,8 +1382,8 @@ Fight:
   scene simulation is "precise" for hazards as well, not only cue words.
 - **NPC autonomy** [NEW]: a default `FightController` (utility: threat, morale, wounds, distance to exit, allies down)
   chooses moves for non-controlled fighters: flee when morale panic or vital ≥ shock; drag/bandage downed allies when
-  no enemy within reach; strike the nearest enemy in reach; approach otherwise; surrender when alone, wounded and
-  enemies ≥ 2. External controllers override per fighter.
+  no enemy within reach; strike the nearest enemy in reach; approach otherwise (a beast does not approach; it closes in
+  only on prey it wants, 5.11); surrender when alone, wounded and enemies ≥ 2. External controllers override per fighter.
 - **Scene NPC behaviour** [NEW]: replace pure random walk for minds with schedule-driven goals from the society
   subsystem (home/work/market), keeping random walk for fauna; predators stalk prey within sight.
 - **Event time**: all hazard events carry `AbsMinute` start and duration; consumers query intervals.

@@ -293,7 +293,7 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
 }
 
 /// Run speed of an actor who can run, m/s. None = he does not run a step: the speed is unknown (no
-/// body) or 0 (a leg that carries nobody, DECISIONS.md 26). Wherever he stands, at the edge of the
+/// body) or 0 (a leg that carries nobody, DECISIONS.md 54). Wherever he stands, at the edge of the
 /// arena or in the doorway too, his flight takes him nowhere.
 fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
     s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0)
@@ -639,11 +639,12 @@ impl Link for SpaceLink {
             return Err("space.resolve needs step_s > 0".to_string());
         }
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
-        // what capacity is left of the moment's plan, w2 3.7.4)
-        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.pos(**a).is_some()).map(|(a, _)| *a).collect();
+        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed in
+        // this moment does neither
+        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some())).map(|(a, _)| *a).collect();
         let mut late: Vec<ActorId> = Vec::new();
         for (a, m) in moves {
-            if m.fight.as_deref() != Some("flee") || leavers.contains(a) || crate::society::holds_ground(s, *a) {
+            if m.fight.as_deref() != Some("flee") || !s.actor(*a).is_some_and(|x| x.alive) || leavers.contains(a) || crate::society::holds_ground(s, *a) {
                 continue;
             }
             let (Some(p), Some(d)) = (s.pos(*a), s.door_xy) else { continue };

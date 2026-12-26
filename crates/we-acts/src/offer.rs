@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
 use we_contracts::keys::ClassId;
-use we_contracts::scales::{EntityKind, FrameSource, Role};
+use we_contracts::scales::{EntityKind, FrameSource, ItemState, Role};
 
 /// Default number of rows.
 pub const OFFER_LIMIT: usize = 3;
@@ -57,7 +57,7 @@ impl OfferUtility for PlainUtility {
 /// Need points a class serves (NEED_CLS): hunger {ingest, cook}, thirst {ingest}, sleep {sleep, rest},
 /// cold {heat}.
 pub fn need_bonus(class: &ClassId, facts: &Facts) -> f64 {
-    let n = &facts.act.needs;
+    let n = &facts.needs;
     let c = class.as_str();
     let mut w = 0.0;
     if matches!(c, "ingest" | "cook") {
@@ -83,6 +83,25 @@ fn label_of(id: &EntityId, e: &EntityFacts) -> String {
     })
 }
 
+/// How a thing is joined: not a state of its record, it holds next to every state.
+const JOINED: [&str; 2] = ["worn", "attached"];
+
+/// The `state:*` keys that hold for an entity. `EntityFacts.state` names one state, but others can hold
+/// next to it: the state of the item record behind an open one (a lit torch that was struck still
+/// burns) and how the thing is joined (a wet cloak is worn). Those are known by their props: such a key
+/// holds when the entity has every prop of its row.
+fn state_keys(cat: &ActsCatalog, e: &EntityFacts) -> Vec<String> {
+    let mut keys: Vec<String> = e.state.iter().map(|s| format!("state:{s}")).collect();
+    for state in ItemState::ALL.iter().map(|s| s.key()).chain(JOINED) {
+        let key = format!("state:{state}");
+        let props = cat.props_of(&key);
+        if !props.is_empty() && props.iter().all(|p| e.props.contains(p)) && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 struct Cand {
     weight: f64,
     class: ClassId,
@@ -101,7 +120,7 @@ pub fn offer_default(cat: &ActsCatalog, facts: &Facts) -> Vec<OfferRow> {
 /// (weight descending, class, label, id), one row per (class, label), at most 'limit' rows.
 pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn OfferUtility, rules: &JudgeRules) -> Vec<OfferRow> {
     let mut cands: Vec<Cand> = Vec::new();
-    for (id, e) in &facts.act.entities {
+    for (id, e) in &facts.entities {
         let base = if e.held {
             W_HELD
         } else if e.reach {
@@ -124,10 +143,8 @@ pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn Offer
             }
             _ => {}
         }
-        if let Some(s) = &e.state {
-            keys.push(format!("state:{s}"));
-        }
-        if let Some(k) = facts.item_kinds.get(id) {
+        keys.extend(state_keys(cat, e));
+        if let Some(k) = e.item_kind {
             keys.push(format!("kind:{}", k.key()));
         }
         let label = label_of(id, e);
@@ -163,4 +180,48 @@ pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn Offer
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::entity;
+    use we_contracts::keys::{ItemId, StateKey};
+    use we_contracts::scales::ItemKind;
+
+    /// The classes offered for one held thing. Its facts are those of we-world `thing_facts`: the open
+    /// state is the state of the facts, and the props of the record's own state count next to it.
+    fn offered(kind: ItemKind, word: &str, record: Option<&str>, open: Option<&str>) -> Vec<String> {
+        let cat = ActsCatalog::standard();
+        let key = |s: &str| StateKey::new(s).unwrap();
+        let (record, open) = (record.map(key), open.map(key));
+        let extra = open.as_ref().map(|k| cat.props_of(&format!("state:{k}")).to_vec()).unwrap_or_default();
+        let mut e = entity(EntityKind::Thing, &[]);
+        e.held = true;
+        e.words = vec![word.into()];
+        e.props = cat.thing_props(Some(kind), &e.words, record.as_ref(), &extra);
+        e.state = open.or(record);
+        let id = EntityId::Item(ItemId(1));
+        e.item_kind = Some(kind);
+        let f = crate::plan::human_facts().with_entity(id, e);
+        offer(&cat, &f, 20, &PlainUtility, &JudgeRules::default()).into_iter().map(|r| r.class.to_string()).collect()
+    }
+
+    /// An open state in front of the record's own state does not hide the acts of the latter.
+    #[test]
+    fn an_open_state_keeps_the_offers_of_the_records_own_state() {
+        let has = |rows: &[String], class: &str| rows.iter().any(|r| r == class);
+        for open in [None, Some("struck")] {
+            let lit = offered(ItemKind::Light, "torch", Some("lit"), open);
+            assert!(has(&lit, "extinguish"), "{open:?}: {lit:?}");
+            let unlit = offered(ItemKind::Light, "torch", None, open);
+            assert!(!has(&unlit, "extinguish"), "{open:?}: {unlit:?}");
+        }
+        for open in [None, Some("cut")] {
+            let wet = offered(ItemKind::Misc, "cloth", Some("wet"), open);
+            assert!(has(&wet, "dry"), "{open:?}: {wet:?}");
+            let dry = offered(ItemKind::Misc, "cloth", None, open);
+            assert!(!has(&dry, "dry"), "{open:?}: {dry:?}");
+        }
+    }
 }

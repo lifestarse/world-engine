@@ -119,12 +119,27 @@ fn easy() -> String {
     "easy".into()
 }
 
+/// Life class of a trace in the body-care and trades trace tables. The set is closed (s12 3.2.1):
+/// a table row with any other word does not parse.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceLife {
+    Minutes,
+    Hours,
+    Days,
+    Weeks,
+    Season,
+}
+
+/// Sense words of the body-care trace table (s12 3.2.1: See | Smell | Touch); any other is refused at load.
+pub const TRACE_SENSES: &[&str] = &["see", "smell", "touch"];
+
 /// One body-care trace kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BcTrace {
     pub sense: String,
     pub fade: String,
-    pub life: String,
+    pub life: TraceLife,
 }
 
 /// The body-care tables.
@@ -169,6 +184,11 @@ impl BcData {
     /// Data invariants (s12 6.1, 6.2).
     pub fn validate(&self) -> Vec<String> {
         let mut e = Vec::new();
+        for (t, d) in &self.traces {
+            if !TRACE_SENSES.contains(&d.sense.as_str()) {
+                e.push(format!("trace {t}: unknown sense {:?}", d.sense));
+            }
+        }
         for (id, c) in &self.classes {
             let WorkMin(t, lo, hi) = c.work_min;
             if !(lo > 0.0 && lo <= t && t <= hi) {
@@ -569,7 +589,9 @@ pub struct CareResult {
     pub made: Option<String>,
     #[serde(default)]
     pub reveal: Option<String>,
-    /// Class refs a trades chain hands to sibling families.
+    /// The chained steps this act hands over and did not run itself, in plan order: a sibling
+    /// family's class ("body_care:shave_other") or another trades class ("tr.take_payment"). Related
+    /// classes of the data's 'refs' column are not steps and are not listed.
     #[serde(default)]
     pub refs: Vec<String>,
     #[serde(default)]
@@ -584,13 +606,14 @@ fn signs(c: &BcClass, class_id: &str) -> Vec<(Sense, String)> {
     v
 }
 
-fn trace_hours(life: &str) -> f64 {
+/// Hours a life class of the body-care and trades trace tables lasts.
+pub(crate) fn trace_hours(life: &TraceLife) -> f64 {
     match life {
-        "minutes" => 0.25,
-        "hours" => 6.0,
-        "days" => 72.0,
-        "weeks" => 336.0,
-        _ => 2160.0,
+        TraceLife::Minutes => 0.25,
+        TraceLife::Hours => 6.0,
+        TraceLife::Days => 72.0,
+        TraceLife::Weeks => 336.0,
+        TraceLife::Season => 2160.0,
     }
 }
 
@@ -637,12 +660,12 @@ pub fn resolve(frame: &BcFrame, facts: &BcFacts, degree: Option<Degree>) -> Resu
     effects.extend(effects_of(&rows, &f.roles, facts.actor));
     if grade != Grade::Fail {
         for t in &c.traces {
-            let d = data().traces.get(t);
+            let d = data().traces.get(t).ok_or_else(|| format!("{}: unknown trace {t}", frame.class))?;
             effects.push(MatEffect::Trace {
                 place: facts.place_id.clone(),
                 kind: t.clone(),
-                sense: d.and_then(|d| Sense::of(&d.sense)).unwrap_or(Sense::Sight),
-                fade_h: d.map_or(6.0, |d| trace_hours(&d.life)),
+                sense: Sense::of(&d.sense).ok_or_else(|| format!("trace {t}: unknown sense {:?}", d.sense))?,
+                fade_h: trace_hours(&d.life),
                 by: facts.actor,
             });
         }
@@ -742,6 +765,31 @@ mod tests {
         let d = data();
         assert_eq!(d.classes.len(), 128);
         assert!(d.validate().is_empty());
+    }
+
+    #[test]
+    fn an_unknown_trace_life_is_refused() {
+        assert_eq!(trace_hours(&data().traces["wallow_pit"].life), 2160.0);
+        let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+        assert!(BcData::parse(&FILES, &traces.to_string()).is_ok());
+        // "day" is not "days": the row must not quietly last a season.
+        traces["wallow_pit"]["life"] = "day".into();
+        let err = BcData::parse(&FILES, &traces.to_string()).unwrap_err();
+        assert!(err.contains("body care traces") && err.contains("`day`"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_trace_sense_is_refused() {
+        for s in TRACE_SENSES {
+            assert!(Sense::of(s).is_some(), "{s}");
+        }
+        // No sense at all, and a sense a body-care trace cannot have (s12 3.2.1).
+        for bad in ["sihgt", "", "hear"] {
+            let mut traces: serde_json::Value = serde_json::from_str(TRACES_JSON).unwrap();
+            traces["wallow_pit"]["sense"] = bad.into();
+            let err = BcData::parse(&FILES, &traces.to_string()).unwrap_err();
+            assert_eq!(err, format!("trace wallow_pit: unknown sense {bad:?}"));
+        }
     }
 
     #[test]

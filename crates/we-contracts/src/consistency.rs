@@ -264,7 +264,6 @@ pub(crate) mod tests {
     use crate::genesis::TechTier;
     use crate::simple::SimpleValue;
     use crate::world::*;
-    use we_core::canon::Hash128;
     use we_core::id::WorldSeed;
     use we_core::time::Instant;
     use we_core::units::Money;
@@ -389,7 +388,7 @@ pub(crate) mod tests {
             monthly_income: Money(100),
             monthly_rent: Money(10),
             savings: Money(0),
-            people: vec![KnownPerson { person_id: PersonId(5), name: "x".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: site(1), city: "s1".into(), sex: None }],
+            people: vec![KnownPerson { person_id: PersonId(5), name: "x".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: site(1), city: "s1".into(), sex: None, occupation: None }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: point(site(1)),
         }
@@ -430,6 +429,5 @@ pub(crate) mod tests {
             .collect();
         assert!(memory_topic_errors(&rows).is_empty());
         assert_eq!(memory_topic_errors(&rows[1..]), vec![MemoryTopic::Myself]);
-        let _ = Hash128::ZERO;
     }
 }

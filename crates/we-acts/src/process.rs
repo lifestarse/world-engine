@@ -6,6 +6,7 @@ use crate::judge::Offence;
 use crate::outcome::ActEffect;
 use crate::plan::Plan;
 use serde::{Deserialize, Serialize};
+use we_contracts::actions::EntityId;
 use we_contracts::keys::{ActorId, PlaceId, ProcessId, StateKey};
 use we_contracts::scales::Feel;
 use we_contracts::simple::SimpleValue;
@@ -16,6 +17,15 @@ use we_core::time::Instant;
 pub const TEMPO_FLOOR: f64 = 0.05;
 /// State key of a half-finished thing.
 pub const HALF_STATE: &str = "half";
+/// State keys that say how a thing is joined to a person or to another thing, not what condition it is
+/// in (DECISIONS.md 28; `join_of` in we-sim effects.rs reads the same four). A join is made or not made:
+/// there is no half of it.
+const JOIN_STATES: [&str; 4] = ["worn", "off", "attached", "detached"];
+
+/// Whether a state change of an entity joins or unjoins it (things only, DECISIONS.md 28).
+fn is_join(entity: &EntityId, to: &StateKey) -> bool {
+    matches!(entity, EntityId::Item(_)) && JOIN_STATES.contains(&to.as_str())
+}
 
 crate::prim::closed!(
     /// State of a process.
@@ -58,6 +68,10 @@ pub struct Process {
     /// Offences tagged when it started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quals: Vec<Offence>,
+    /// \[NEW\] The family judged the plan itself when it started ('ActFamily::judges_alone'); the
+    /// re-check while it runs asks the core judge no more than the start did (DECISIONS 43).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 impl Process {
@@ -65,7 +79,7 @@ impl Process {
     #[allow(clippy::too_many_arguments)]
     pub fn start(id: ProcessId, actor: ActorId, plan: Plan, need_s: f64, place: Option<PlaceId>, effects: Vec<ActEffect>, family: FamilyId, data: SimpleValue, now: Instant) -> Process {
         let need_s = if need_s.is_finite() { need_s.max(0.0) } else { 0.0 };
-        Process { id, actor, plan, need_s, done_s: 0.0, place, effects, state: ProcState::Going, family, data, started_at: now, wall_s: 0.0, degree: None, feel: Feel::Done, n: 0, met: None, quals: Vec::new() }
+        Process { id, actor, plan, need_s, done_s: 0.0, place, effects, state: ProcState::Going, family, data, started_at: now, wall_s: 0.0, degree: None, feel: Feel::Done, n: 0, met: None, quals: Vec::new(), alone: false }
     }
     /// Advance by 'seconds' at a tempo (floored at 0.05). Returns true when the process has just finished.
     pub fn advance(&mut self, seconds: f64, tempo: f64) -> bool {
@@ -92,7 +106,8 @@ impl Process {
     /// Interrupt (s11 3.9, 3.10). A skill use is always kept. With nothing done, nothing else happens.
     /// After some work, a successful process (or one with no roll) leaves its deferred state changes
     /// as "half"; a failed one keeps its mishap: the spoil, wound and trace effects stand as rolled
-    /// (stopping early does not undo a failure).
+    /// (stopping early does not undo a failure). Putting on, taking off, attaching and detaching leave
+    /// nothing half-done: the thing stays joined as it was and keeps its condition (DECISIONS.md 28).
     pub fn interrupt(&mut self) -> Vec<ActEffect> {
         if self.state != ProcState::Going {
             return Vec::new();
@@ -115,7 +130,7 @@ impl Process {
             .effects
             .iter()
             .filter_map(|e| match e {
-                ActEffect::StateChange { entity, from, .. } => Some(ActEffect::StateChange { entity: entity.clone(), from: from.clone(), to: half.clone() }),
+                ActEffect::StateChange { entity, from, to } if !is_join(entity, to) => Some(ActEffect::StateChange { entity: entity.clone(), from: from.clone(), to: half.clone() }),
                 _ => None,
             })
             .collect();
@@ -153,5 +168,32 @@ impl Process {
             }
         }
         step_seconds.len() - 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use we_contracts::acts::ActFrame;
+    use we_contracts::keys::{ClassId, ItemId, PersonId};
+    use we_contracts::scales::FrameSource;
+    use we_core::scale::SkillId;
+
+    #[test]
+    fn a_join_that_is_broken_off_leaves_nothing_half_done() {
+        // DECISIONS.md 28: a join is made or not made; "half" would take the place of the thing's condition.
+        let key = |s: &str| StateKey::new(s).unwrap();
+        let change = |n: u64, to: &str| ActEffect::StateChange { entity: EntityId::Item(ItemId(n)), from: Some(key("cut")), to: key(to) };
+        let me = ActorId::Person(PersonId(1));
+        let used = ActEffect::SkillUsed { who: me, skill: SkillId::CRAFT };
+        for join in ["worn", "off", "attached", "detached"] {
+            let frame = ActFrame { cls: ClassId::new("dress").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
+            let effects = vec![ActEffect::Hold { who: me, entity: EntityId::Item(ItemId(1)) }, change(1, join), change(2, "cooked"), used.clone()];
+            let mut p = Process::start(ProcessId(1), me, Plan { frame, steps: vec![] }, 30.0, None, effects, FamilyId::core(), SimpleValue::NULL, Instant::ZERO);
+            assert!(!p.advance(5.0, 1.0));
+            // The condition of the other thing is half-changed as before.
+            assert_eq!(p.interrupt(), vec![change(2, HALF_STATE), used.clone()], "{join}");
+        }
     }
 }

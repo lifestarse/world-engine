@@ -12,29 +12,8 @@ use we_contracts::genesis::TechTier;
 use we_contracts::scales::Habitat;
 use we_core::math;
 
-/// Why a settlement stands where it stands. Order = the "first reason" order of F.5.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    Harbor,
-    Estuary,
-    Coast,
-    Lake,
-    Confluence,
-    River,
-    Pass,
-    Ore,
-    Salt,
-    Crossing,
-    Trade,
-    CoastShelf,
-    Vent,
-    Reef,
-    Aquifer,
-    Cavern,
-    Farmland,
-    Habitat,
-}
+/// Why a settlement stands where it stands (the contract type, s04b F.2 lore).
+pub use we_contracts::polity::SiteReason as Reason;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -546,10 +525,9 @@ impl PolityGeo {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::surface::tests::earth;
 
     pub(crate) fn geo(tier: TechTier) -> (Surface, PolityGeo) {
-        let s = Surface::from_planet(&earth());
+        let s = crate::surface::tests::earth_surface();
         let g = PolityGeo::build(&s, 5, &Species::human(), tier);
         (s, g)
     }
@@ -585,7 +563,7 @@ pub(crate) mod tests {
 
     #[test]
     fn other_habitats() {
-        let s = Surface::from_planet(&earth());
+        let s = crate::surface::tests::earth_surface();
         let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze);
         assert!(w.has_sites() && w.sites.iter().all(|x| s.sea[x.cell as usize] || s.lake[x.cell as usize]));
         assert!(w.roads.iter().all(|r| r.kind == RoadKind::Current));

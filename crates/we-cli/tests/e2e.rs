@@ -284,6 +284,43 @@ fn rollback_returns_to_a_save_point_and_the_same_future_follows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save point of another snapshot format is one of another build: `we rollback` exits 3 and the
+/// protocol answers with the same code; the save itself still opens.
+#[test]
+fn rollback_to_a_save_point_of_another_format_exits_3() {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    use we_world::engine::SNAPSHOT_FORMAT;
+    let dir = tmp("rollback-format");
+    new_bare(&dir, 22, 2);
+    let seq = {
+        let mut rec = Record::open(DirStore::open(&dir).unwrap()).unwrap();
+        let current = rec.load_snapshot().unwrap().unwrap();
+        let mut older: Value = serde_json::from_slice(&current).unwrap();
+        older["format"] = json!(SNAPSHOT_FORMAT - 1);
+        let bytes = serde_json::to_vec(&older).unwrap();
+        let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
+        rec.commit(Some(SnapshotWrite {
+            bytes: current,
+            keep: false,
+        }))
+        .unwrap();
+        kept.seq.0
+    };
+    let before = fingerprint(&dir);
+    let (code, v) = we1(&["rollback", &s(&dir), "--to", &seq.to_string()]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (3, Some("version_mismatch")),
+        "{v}"
+    );
+    let input = json!({"id": 1, "op": "rollback", "to": seq}).to_string();
+    let (code, out) = we(&["serve", &s(&dir)], &input);
+    assert_eq!(code, 0, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], "version_mismatch", "{out:?}");
+    assert_eq!(fingerprint(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Does a text carry an entity id in its text form (`<tag>_<16 hex>`)?
 fn has_id_text(t: &str) -> bool {
     let b = t.as_bytes();
@@ -536,6 +573,10 @@ fn config_lists_pending_keys_and_validates_files() {
         .as_array()
         .unwrap()
         .contains(&json!("sim.death_penalty")));
+    assert!(v["pending"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("sim.hazards.grain_demand_elasticity")));
     assert!(v.get("config").is_none());
     let (code, v) = we1(&["config", "--defaults", "--bare"]);
     assert_eq!(code, 0);
@@ -547,17 +588,16 @@ fn config_lists_pending_keys_and_validates_files() {
     let good = dir.join("good.json");
     std::fs::write(
         &good,
-        r#"{"sim":{"death_penalty":false},"scene":{"idle_moments":6}}"#,
+        r#"{"sim":{"death_penalty":false,"hazards":{"grain_demand_elasticity":-0.3}},"scene":{"idle_moments":6}}"#,
     )
     .unwrap();
     let (code, v) = we1(&["config", "--config", &s(&good)]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["config"]["scene"]["idle_moments"], 6);
     assert_eq!(v["config"]["scene"]["min_moments"], 3);
-    assert!(!v["pending"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("sim.death_penalty")));
+    for key in ["sim.death_penalty", "sim.hazards.grain_demand_elasticity"] {
+        assert!(!v["pending"].as_array().unwrap().contains(&json!(key)), "{key}");
+    }
     let bad = dir.join("bad.json");
     std::fs::write(&bad, r#"{"no_such_key": 1}"#).unwrap();
     let (code, v) = we1(&["config", "--config", &s(&bad)]);
@@ -616,6 +656,27 @@ fn config_lists_pending_keys_and_validates_files() {
         (1, Some("genesis_spec"))
     );
     assert!(!w3.exists(), "nothing is created for a bad spec");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A planet path outside the address tree is a wrong input file (exit 1), not a failed genesis
+/// (exit 4). Only the cosmos knows the fan-out, so the error comes from inside genesis.
+#[test]
+fn a_planet_path_outside_the_tree_is_a_usage_error() {
+    let dir = tmp("bad-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("spec.json");
+    // A star has at most 12 planets, so index 12 names none.
+    std::fs::write(&spec, r#"{"planet_preset": {"path": [0, 0, 0, 0, 12]}}"#).unwrap();
+    let save = dir.join("w");
+    let (code, v) = we1(&["new", &s(&save), "--seed", "1", "--genesis", &s(&spec)]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("genesis_spec")),
+        "{v}"
+    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
+    assert!(!save.exists(), "nothing is left behind for a bad spec");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -846,6 +907,13 @@ fn verify_separates_manifest_data_and_version_problems() {
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["ok"], false);
+    let has = |v: &Value, p: &str| v["problems"].as_array().unwrap().contains(&json!(p));
+    assert!(has(&v, "data") && !has(&v, "version"), "{v}");
+    // The replay is refused for the same reason: the mismatch is not reported a second time.
+    let (code, r) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{r}");
+    assert_eq!(r["replay"]["error"]["code"], "version_mismatch", "{r}");
+    assert_eq!(r["problems"], v["problems"], "{r}");
     // A garbage manifest and a missing one are verification failures, not version mismatches.
     std::fs::write(&man, "not json").unwrap();
     let (code, v) = we1(&["verify", &s(&dir)]);
@@ -856,6 +924,103 @@ fn verify_separates_manifest_data_and_version_problems() {
     assert!(v["problems"].to_string().contains("manifest"));
     std::fs::write(&man, m).unwrap();
     assert_eq!(we1(&["verify", &s(&dir)]).0, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commits the current snapshot of the save again, changed by `change` (a valid record commit).
+fn recommit_snapshot(dir: &Path, change: impl FnOnce(&mut Value)) {
+    use we_core::record::{DirStore, Record, SnapshotWrite};
+    let mut record = Record::open(DirStore::open(dir).unwrap()).unwrap();
+    let bytes = record.load_snapshot().unwrap().expect("a snapshot");
+    let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
+    change(&mut snap);
+    let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
+    record.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
+    // Dropping the record releases the writer lock.
+}
+
+/// A save of an older snapshot format is a version mismatch (exit 3), not a corrupt save, although
+/// its manifest names this build.
+#[test]
+fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
+    let dir = tmp("snapshot-format");
+    new_bare(&dir, 77, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap.as_object_mut().unwrap().remove("names_generator").expect("the hash is stored");
+    });
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "version_mismatch", "{v}");
+    assert!(v["error"]["detail"].as_str().unwrap().contains("snapshot format"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The commands that read the saved configuration before they open the world refuse a save of
+/// another snapshot format with exit 3 too, also when its configuration has a key this build does
+/// not know.
+#[test]
+fn the_saved_config_of_another_snapshot_format_exits_with_the_version_code() {
+    let dir = tmp("snapshot-format-config");
+    new_bare(&dir, 79, 2);
+    recommit_snapshot(&dir, |snap| {
+        let format = snap["format"].as_u64().expect("the format is stored");
+        snap["format"] = json!(format - 1);
+        snap["cfg"]["gone_key"] = json!(1);
+    });
+    let d = s(&dir);
+    let run = ["run", d.as_str(), "--minutes", "30", "--quiet"];
+    let run_over = ["run", d.as_str(), "--minutes", "30", "--quiet", "--save-every", "100"];
+    let config = ["config", "--dir", d.as_str()];
+    for args in [&run[..], &run_over[..], &config[..]] {
+        let (code, v) = we1(args);
+        assert_eq!(code, 3, "{args:?}: {v}");
+        assert_eq!(v["error"]["code"], "version_mismatch", "{args:?}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// s05 8.10: a save of another names generator is a version mismatch (exit 3) for `verify`, with and
+/// without `--replay`, and for every command that opens the world.
+#[test]
+fn a_save_of_another_names_generator_exits_with_the_version_code() {
+    let dir = tmp("names-generator");
+    new_bare(&dir, 76, 2);
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 0, "{v}");
+
+    // A valid commit of the same snapshot with another generator hash.
+    let save = "5a".repeat(16);
+    let mut engine = String::new();
+    recommit_snapshot(&dir, |snap| {
+        engine = snap["names_generator"].as_str().expect("the hash is stored").to_string();
+        snap["names_generator"] = json!(save);
+    });
+    assert_ne!(save, engine);
+
+    // The record itself is sound; the snapshot names another generator.
+    let (code, v) = we1(&["verify", &s(&dir)]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["problems"], json!(["names_generator"]), "{v}");
+    assert_eq!(v["replay"]["ok"], false, "{v}");
+    assert_eq!(v["replay"]["error"]["code"], "names_generator", "{v}");
+
+    let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "names_generator", "{v}");
+    let detail = v["error"]["detail"].as_str().unwrap();
+    assert!(detail.contains(&save) && detail.contains(&engine), "{detail}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -897,8 +1062,6 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     ]);
     let (code, out) = we(&["serve", &s(&dir), "--dry-run"], &reqs);
     assert_eq!(code, 0, "{out:?}");
-    let m0 = out[0]["now"].as_object().map(|_| ());
-    let _ = m0;
     let t = |i: usize| out[i]["now"]["minute"].as_i64().unwrap();
     assert_eq!(out[1]["stopped"], "budget_spent", "{out:?}");
     assert_eq!(t(2) - t(1), 1440, "{out:?}");

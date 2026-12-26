@@ -1,19 +1,16 @@
-//! The planet as the society reads it: plain per-cell arrays. Built from a full 'we_planet::Planet'
-//! (rich: resources, rivers, plate boundaries) or from the 'PlanetHandle' port alone (poor: the port has
-//! no resource, river or lake columns, so those are estimated - see requests/we-society.md).
+//! The planet as the society reads it: plain per-cell arrays, built from the 'PlanetHandle' port (its
+//! cells and its B.2 columns: resources, rivers, lakes, plate boundaries, cell areas).
 
 use we_contracts::ports::PlanetHandle;
+use we_contracts::validate::Record;
 use we_contracts::world::PlanetConditions;
 use we_core::canon::Hash128;
 use we_core::id::CellId;
 use we_core::math;
-use we_planet::{Biome, Gas, Planet, Resource};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
     pub fingerprint: Hash128,
-    /// True when built from the full planet.
-    pub rich: bool,
     pub n: usize,
     pub radius_km: f64,
     pub area_km2: f64,
@@ -69,19 +66,6 @@ fn rough_key(biome: &str) -> f64 {
     }
 }
 
-fn rough_biome(b: Biome) -> f64 {
-    match b {
-        Biome::IceSheet => 4.0,
-        Biome::Alpine => 2.4,
-        Biome::Wetland | Biome::TropicalRainforest => 2.2,
-        Biome::Desert => 1.7,
-        Biome::Taiga => 1.3,
-        Biome::Tundra => 1.5,
-        Biome::Barren => 1.8,
-        _ => 1.0,
-    }
-}
-
 fn components(nbr: &[Vec<u32>], member: &dyn Fn(usize) -> bool) -> Vec<i32> {
     let mut id = vec![-1i32; nbr.len()];
     let mut next = 0;
@@ -106,90 +90,49 @@ fn components(nbr: &[Vec<u32>], member: &dyn Fn(usize) -> bool) -> Vec<i32> {
 }
 
 impl Surface {
-    /// From the full planet.
-    pub fn from_planet(p: &Planet) -> Surface {
-        let g = p.grid();
-        let c = &p.columns;
-        let res = |r: Resource| c.res[r as usize].as_slice().to_vec();
-        let nbr: Vec<Vec<u32>> = g.nbr.iter().map(|a| a.iter().copied().collect()).collect();
-        let sea = c.sea.as_slice().to_vec();
-        let mut s = Surface {
-            fingerprint: p.fingerprint(),
-            rich: true,
-            n: g.n,
-            radius_km: p.body.radius_km,
-            area_km2: p.body.area_km2,
-            xyz: g.xyz.clone(),
-            lat: g.lat.clone(),
-            lon: g.lon.clone(),
-            frac: g.frac.clone(),
-            lake: c.lake.as_slice().iter().map(|x| *x >= 0).collect(),
-            ice: c.ice.as_slice().to_vec(),
-            river: c.river.as_slice().iter().map(|x| *x >= 0).collect(),
-            elev_m: c.elev_m.as_slice().to_vec(),
-            t_mean_c: c.t_mean_c.as_slice().to_vec(),
-            precip_mm: c.precip_mm.as_slice().to_vec(),
-            flow_km3y: c.flow_km3y.as_slice().to_vec(),
-            next: c.next.as_slice().to_vec(),
-            boundary: c.boundary.as_slice().iter().map(|b| *b as u8).collect(),
-            volcano: c.volcano.as_slice().to_vec(),
-            fertile: res(Resource::FertileSoil),
-            fresh: res(Resource::FreshWater),
-            iron: res(Resource::Iron),
-            copper: res(Resource::Copper),
-            tin: res(Resource::Tin),
-            salt: res(Resource::Salt),
-            coal: res(Resource::Coal),
-            rough: c.biome.as_slice().iter().map(|b| rough_biome(*b)).collect(),
-            land_id: Vec::new(),
-            sea_id: Vec::new(),
-            o2_bar: p.atmosphere.partial(Gas::O2),
-            pressure_bar: p.atmosphere.pressure_bar,
-            wet: matches!(p.atmosphere.water_state, we_planet::WaterState::Liquid | we_planet::WaterState::Frozen),
-            life: p.atmosphere.life,
-            land_plants: p.atmosphere.land_plants,
-            nbr,
-            sea,
-        };
-        s.finish();
-        s
-    }
-
-    /// From the port alone. \[NEW, unverified\] estimates: fertile soil and fresh water from rain and
-    /// warmth, no ores (0.2 everywhere), no rivers; lakes and ice from the biome key.
-    pub fn from_handle(h: &dyn PlanetHandle, c: &PlanetConditions) -> Surface {
+    /// From the port: the cells (centre, elevation, land, biome, climate, neighbours) and the B.2
+    /// columns (cell areas, lakes, ice, rivers, flow, plate boundaries, volcanoes, resources). Columns
+    /// that fail `PlanetColumns::errors` or do not match the card's cell count are refused.
+    pub fn from_handle(h: &dyn PlanetHandle, c: &PlanetConditions) -> Result<Surface, String> {
         let card = h.card();
         let n = card.cells as usize;
+        let cols = h.columns();
+        let bad = cols.errors();
+        if !bad.is_empty() {
+            return Err(format!("{bad:?}"));
+        }
+        if cols.cells() != n {
+            return Err(format!("{} column entries for {n} cells", cols.cells()));
+        }
         let radius_km = card.radius_m / 1000.0;
         let mut s = Surface {
             fingerprint: h.fingerprint(),
-            rich: false,
             n,
             radius_km,
             area_km2: 4.0 * std::f64::consts::PI * radius_km * radius_km,
             xyz: Vec::with_capacity(n),
             lat: Vec::with_capacity(n),
             lon: Vec::with_capacity(n),
-            frac: vec![1.0 / n.max(1) as f64; n],
+            frac: cols.area_frac,
             nbr: Vec::with_capacity(n),
-            sea: Vec::with_capacity(n),
-            lake: Vec::with_capacity(n),
-            ice: Vec::with_capacity(n),
-            river: vec![false; n],
+            sea: cols.sea,
+            lake: cols.lake,
+            ice: cols.ice,
+            river: cols.river,
             elev_m: Vec::with_capacity(n),
             t_mean_c: Vec::with_capacity(n),
             precip_mm: Vec::with_capacity(n),
-            flow_km3y: vec![0.0; n],
-            next: vec![-1; n],
-            boundary: vec![0; n],
-            volcano: vec![0.0; n],
-            fertile: Vec::with_capacity(n),
-            fresh: Vec::with_capacity(n),
-            iron: vec![0.2; n],
-            copper: vec![0.2; n],
-            tin: vec![0.2; n],
-            salt: vec![0.2; n],
-            coal: vec![0.2; n],
+            flow_km3y: cols.flow_km3y,
+            next: cols.next.iter().map(|x| x.map_or(-1, |c| c.0 as i32)).collect(),
+            boundary: cols.boundary.iter().map(|b| b.index() as u8).collect(),
+            volcano: cols.volcano,
+            fertile: cols.fertile_soil,
+            fresh: cols.fresh_water,
+            iron: cols.iron,
+            copper: cols.copper,
+            tin: cols.tin,
+            salt: cols.salt,
+            coal: cols.coal,
             rough: Vec::with_capacity(n),
             land_id: Vec::new(),
             sea_id: Vec::new(),
@@ -200,30 +143,18 @@ impl Surface {
             land_plants: c.land_plants,
         };
         for i in 0..n {
-            let info = h.cell(CellId(i as u32));
-            let (center, elev, land, biome, t, pr, nb) = match &info {
-                Some(x) => (x.center.to_xyz(), x.elev_m, x.is_land, x.biome.as_str(), x.t_mean_c, x.precip_mm_y, x.neighbors.iter().map(|c| c.0).collect()),
-                None => ([0.0, 0.0, 1.0], 0.0, false, "ocean", 0.0, 0.0, Vec::new()),
-            };
-            s.xyz.push(center);
-            s.lat.push(info.as_ref().map_or(90.0, |x| x.center.lat_deg));
-            s.lon.push(info.as_ref().map_or(0.0, |x| x.center.lon_deg));
-            s.nbr.push(nb);
-            let lake = biome == "lake";
-            s.sea.push(!land && !lake);
-            s.lake.push(lake);
-            s.ice.push(matches!(biome, "ice_sheet" | "sea_ice"));
-            s.elev_m.push(elev);
-            s.t_mean_c.push(t);
-            s.precip_mm.push(pr);
-            let rain = (pr / 900.0).clamp(0.0, 1.0);
-            let warm = (1.15 - (t - 17.0).abs() / 34.0).clamp(0.0, 1.0);
-            s.fertile.push(if land { (rain * warm).clamp(0.0, 1.0) } else { 0.0 });
-            s.fresh.push(if land { rain } else { 0.0 });
-            s.rough.push(rough_key(biome));
+            let x = h.cell(CellId(i as u32)).ok_or_else(|| format!("cell {i} of {n} is missing"))?;
+            s.xyz.push(x.center.to_xyz());
+            s.lat.push(x.center.lat_deg);
+            s.lon.push(x.center.lon_deg);
+            s.nbr.push(x.neighbors.iter().map(|c| c.0).collect());
+            s.elev_m.push(x.elev_m);
+            s.t_mean_c.push(x.t_mean_c);
+            s.precip_mm.push(x.precip_mm_y);
+            s.rough.push(rough_key(x.biome.as_str()));
         }
         s.finish();
-        s
+        Ok(s)
     }
 
     fn finish(&mut self) {
@@ -256,9 +187,6 @@ impl Surface {
     }
     /// C.3.1 step 1: area-weighted land means, scaled and clamped.
     pub fn stores(&self) -> crate::civ::Stores {
-        if !self.rich {
-            return crate::civ::Stores::UNKNOWN;
-        }
         let any_land = self.sea.iter().any(|s| !*s);
         let cells: Vec<usize> = (0..self.n).filter(|i| !any_land || !self.sea[*i]).collect();
         let w = math::sum_neumaier(cells.iter().map(|i| self.frac[*i]));
@@ -282,6 +210,7 @@ pub fn xyz_of(lat: f64, lon: f64) -> [f64; 3] {
 pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, OnceLock};
+    use we_planet::{Planet, Resource};
 
     /// A small Earth preset shared by the tests of this crate.
     pub(crate) fn earth() -> Arc<Planet> {
@@ -289,11 +218,17 @@ pub(crate) mod tests {
         P.get_or_init(|| Arc::new(we_planet::generate(11, 3, &we_planet::PlanetOverrides::earth_at(4)).unwrap())).clone()
     }
 
+    /// The society's surface of that Earth, read through the port as the engine reads it.
+    pub(crate) fn earth_surface() -> Surface {
+        let h = crate::engine::tests::handle();
+        Surface::from_handle(&h, &crate::engine::tests::conditions(&h)).unwrap()
+    }
+
     #[test]
-    fn rich_surface_is_consistent() {
-        let s = Surface::from_planet(&earth());
+    fn surface_is_consistent() {
+        let s = earth_surface();
         assert_eq!(s.n, 2562);
-        assert!(s.rich && s.o2_bar > 0.1);
+        assert!(s.o2_bar > 0.1);
         assert!((0..s.n).all(|i| (s.land_id[i] >= 0) != s.sea[i] && (s.sea_id[i] >= 0) == s.sea[i]));
         assert!(s.sea.iter().any(|x| *x) && s.sea.iter().any(|x| !*x));
         let st = s.stores();
@@ -302,5 +237,39 @@ pub(crate) mod tests {
             assert_eq!(s.nearest(s.xyz[i], 0), i);
             assert!((arc(xyz_of(s.lat[i], s.lon[i]), s.xyz[i])).abs() < 1e-6);
         }
+    }
+
+    /// requests we-society 3 / spec-society:SOC-6: the surface behind the port carries the planet's
+    /// resources, rivers, lakes, plate boundaries and cell areas, and the C.3.1 stores are the
+    /// area-weighted land means of the planet's own resource columns (not fixed middling stores).
+    #[test]
+    fn port_surface_reads_the_planet_columns() {
+        let p = earth();
+        let s = earth_surface();
+        let c = &p.columns;
+        let res = |r: Resource| c.res[r as usize].as_slice().to_vec();
+        assert_eq!(s.iron, res(Resource::Iron));
+        assert_eq!(s.copper, res(Resource::Copper));
+        assert_eq!(s.tin, res(Resource::Tin));
+        assert_eq!(s.coal, res(Resource::Coal));
+        assert_eq!(s.salt, res(Resource::Salt));
+        assert_eq!(s.fertile, res(Resource::FertileSoil));
+        assert_eq!(s.fresh, res(Resource::FreshWater));
+        assert_eq!(s.frac, p.grid().frac);
+        assert_eq!(s.flow_km3y, c.flow_km3y.as_slice().to_vec());
+        assert_eq!(s.next, c.next.as_slice().to_vec());
+        assert_eq!(s.boundary, c.boundary.as_slice().iter().map(|b| *b as u8).collect::<Vec<_>>());
+        assert_eq!(s.river, c.river.as_slice().iter().map(|x| *x >= 0).collect::<Vec<_>>());
+        assert_eq!(s.lake, c.lake.as_slice().iter().map(|x| *x >= 0).collect::<Vec<_>>());
+        assert!(s.river.iter().any(|x| *x), "an Earth has rivers");
+        // C.3.1 step 1 by hand over the planet columns.
+        let land: Vec<usize> = (0..s.n).filter(|i| !c.sea.as_slice()[*i]).collect();
+        let w: f64 = land.iter().map(|i| p.grid().frac[*i]).sum();
+        let mean = |f: &dyn Fn(usize) -> f64| land.iter().map(|i| f(*i) * p.grid().frac[*i]).sum::<f64>() / w;
+        let ore = |i: usize| res(Resource::Iron)[i].max(res(Resource::Copper)[i]).max(res(Resource::Tin)[i]);
+        let st = s.stores();
+        assert!((st.metal - (2.0 * mean(&ore)).clamp(0.0, 1.0)).abs() < 1e-9, "metal {}", st.metal);
+        assert!((st.fuel - (3.0 * mean(&|i| res(Resource::Coal)[i])).clamp(0.0, 1.0)).abs() < 1e-9, "fuel {}", st.fuel);
+        assert!((st.fertile - mean(&|i| res(Resource::FertileSoil)[i]).clamp(0.0, 1.0)).abs() < 1e-9, "fertile {}", st.fertile);
     }
 }

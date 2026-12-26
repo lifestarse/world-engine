@@ -53,8 +53,9 @@ fn scene_end_runs_all_and_returns_first_error() {
     assert_eq!((err.link, err.point), (LinkId::Body, Point::SceneEnd));
     let l = log.lock().unwrap().clone();
     assert_eq!(l, vec!["end:Body:false", "end:Fire:false", "end:Touch:false"]);
-    // both failures are in the diagnostics
-    assert_eq!(s.diag.iter().filter(|d| d.code == "scene_end").count(), 2);
+    // Both failures are in the diagnostics, each with its link: the world names it in the gap.
+    let ends: Vec<(LinkId, &str)> = s.diag.iter().filter(|d| d.code == "scene_end").map(|d| (d.link, d.subject.as_str())).collect();
+    assert_eq!(ends, [(LinkId::Body, "end failed"), (LinkId::Fire, "end failed")]);
 }
 
 #[test]
@@ -70,7 +71,8 @@ fn scene_start_failure_rolls_back_only_started_links() {
     // Body started and was ended (with None); Fire failed and is not ended; Touch never started
     assert_eq!(l, vec!["start:Body", "start:Fire", "end:Body:false"]);
     // the rollback error went to the diagnostics, the original error was returned
-    assert!(s.diag.iter().any(|d| d.link == LinkId::Body && d.code == "scene_end"));
+    let ends: Vec<(LinkId, &str)> = s.diag.iter().filter(|d| d.code == "scene_end").map(|d| (d.link, d.subject.as_str())).collect();
+    assert_eq!(ends, [(LinkId::Body, "end failed")]);
 }
 
 fn noop(_: &mut Scene, _: ActorId, _: &Intent) -> ActionResult {

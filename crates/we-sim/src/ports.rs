@@ -127,7 +127,9 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 b.wounds.iter().filter(|w| w.healed < 1.0).max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(a.severity.cmp(&b.severity)).then(b.id.0.cmp(&a.id.0))).map(|w| w.id.0)
             });
             let Some(w) = wound else { return Some(fail("aid.no_wound")) };
-            ok(vec![Effect::Aid { who, wound: we_contracts::keys::WoundId(w), kind, ok: !rolled_fail(call) }])
+            // No roll = a plain success, as in `rolled_fail`.
+            let degree = call.degree.unwrap_or(we_core::scale::Degree::Success);
+            ok(vec![Effect::Aid { who, wound: we_contracts::keys::WoundId(w), kind, degree }])
         }
         "intox.drink" => {
             let g = arg(call, "ethanol_g").and_then(|v| v.as_f64()).unwrap_or(DRINK_ETHANOL_G);
@@ -238,7 +240,15 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
             // "hide" lays the item down and hides it (Effect::ItemHidden, requests/we-sim.md 24); any
             // other move of a hidden item brings it back into view.
             let hidden = call.fixed == "hide";
+            // s09 3.18 'give': ownership passes only when the giver owned the thing.
+            let heir = match &to {
+                ItemAt::Person { holder, .. } if call.fixed == "give" && it.owner == Some(me) => Some(*holder),
+                _ => None,
+            };
             let mut fx = vec![Effect::ItemMoved { item, to }];
+            if heir.is_some() {
+                fx.push(Effect::ItemOwner { item, to: heir });
+            }
             if hidden || it.hidden {
                 fx.push(Effect::ItemHidden { item, hidden });
             }
@@ -271,5 +281,63 @@ impl<E: ActExecutor> ActExecutor for WithLocal<E> {
             }
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action;
+    use crate::state::{PersonInit, SiteState};
+    use we_contracts::actions::ActionRequest;
+    use we_contracts::keys::{SpecKey, VerbKey, WoundId};
+    use we_contracts::scales::{ItemKind, ItemSize};
+    use we_core::id::{CellId, SiteId, WorldSeed};
+    use we_core::scale::Degree;
+    use we_core::time::Instant;
+
+    /// s09 3.18 'give': the thing goes into the other's hand; it becomes his only when it was the giver's.
+    #[test]
+    fn hand_over_passes_the_owner_only_of_an_own_thing() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        let mut st = WorldState::new(WorldSeed(8), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        let [me, you, third] = ["a", "b", "c"].map(|name| {
+            let mut init = PersonInit::new(name, site);
+            init.age = Some(30.0);
+            ActorId::Person(st.add_person(&or, init).expect("person").0)
+        });
+        for (owner, after) in [(Some(me), Some(you)), (Some(third), Some(third)), (None, None)] {
+            let in_hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+            let item = st.items.create(&mut st.ids, ItemKind::Misc, SpecKey::new("bread").expect("key"), 0.4, ItemSize::Small, in_hand(me), owner);
+            let mut req = ActionRequest::new(me, VerbKey::new("hand_over").expect("verb"));
+            req.target = Some(TargetRef::Actor(you));
+            req.args = SimpleValue::of(&serde_json::json!({ "item": item })).expect("args");
+            let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &req, None);
+            assert!(out.done, "owner {owner:?}: {:?}", out.verdict);
+            let it = st.items.get(item).expect("item");
+            assert_eq!((&it.at, it.owner), (&in_hand(you), after), "owner before: {owner:?}");
+        }
+    }
+
+    /// REQ-BODY-10: the aid hook sends the degree that was rolled; an act without a check is a plain success.
+    #[test]
+    fn the_aid_hook_passes_on_the_rolled_degree() {
+        let or = WorldOracles::bare();
+        let start = Instant::at_minute(10_000);
+        let mut st = WorldState::new(WorldSeed(22), start);
+        let patient = ActorId::Person(PersonId(2));
+        let mut req = ActionRequest::new(ActorId::Person(PersonId(1)), VerbKey::new("bandage").expect("verb"));
+        req.target = Some(TargetRef::Actor(patient));
+        req.args = SimpleValue::of(&serde_json::json!({"wound": 7})).expect("args");
+        let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
+        for (rolled, degree) in [(Some(Degree::Great), Degree::Great), (Some(Degree::Failure), Degree::Failure), (Some(Degree::BadFailure), Degree::BadFailure), (None, Degree::Success)] {
+            let call = PortCall { req: &req, entry, port: "aid", fixed: "bandage", degree: rolled, start };
+            let done = local_port(&mut st, &or, &call).expect("a local port");
+            assert!(done.ok);
+            assert_eq!(done.effects, vec![Effect::Aid { who: patient, wound: WoundId(7), kind: AidKind::Bandage, degree }]);
+        }
     }
 }

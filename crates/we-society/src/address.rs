@@ -1,6 +1,7 @@
 //! Group address: hearten, hold, charge, intimidate, incite (s04b E.4). Results are adjustments for
 //! morale and ties, not commands. The persuasion check itself belongs to we-checks (p6 'persuade'),
-//! which this crate does not depend on: it arrives through the 'Persuader' trait.
+//! which this crate does not depend on: it arrives through the 'Persuader' trait (implemented in
+//! we-links over the we-checks persuasion check).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -62,12 +63,8 @@ impl AddressKind {
             AddressKind::Hearten | AddressKind::Charge => &[(TieScale::Respect, 3)],
             AddressKind::Hold => &[(TieScale::Respect, 2)],
             AddressKind::Intimidate => &[(TieScale::Fear, 5), (TieScale::Grudge, 3)],
-            AddressKind::Incite => &[],
+            AddressKind::Incite => &[(TieScale::Trust, 2)],
         }
-    }
-    /// Trust change on agreement (Incite: trust +2).
-    pub fn trust_effect(self) -> i32 {
-        if self == AddressKind::Incite { 2 } else { 0 }
     }
 }
 
@@ -89,14 +86,27 @@ pub struct Hearer {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersuadeVerdict {
     pub agreed: bool,
+    /// The listener refused, so the refusal stands and is counted. False on agreement, and also when
+    /// no words could pass between the two (p6 'CannotCommunicate' records no refusal).
+    pub refused: bool,
     /// Degrees of success (0 = unknown).
     pub degree: i32,
 }
 
-/// The persuasion check (implemented above this crate with we-checks; see 'KeyedPersuader' for the
-/// self-contained fallback).
+/// Why the persuasion check gave no answer.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PersuadeError {
+    /// The check has no sheet for this listener (or the speaker).
+    #[error("no check sheet for {0:?}")]
+    NoSheet(ActorId),
+    /// The check rejected its input.
+    #[error("persuasion check failed: {0}")]
+    Check(String),
+}
+
+/// The persuasion check (p6 'persuade'; implemented above this crate with we-checks, in we-links).
 pub trait Persuader {
-    fn persuade(&self, hearer: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> PersuadeVerdict;
+    fn persuade(&self, hearer: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError>;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,23 +114,28 @@ pub trait Persuader {
 pub enum AddressOutcome {
     Agreed,
     Refused,
+    /// Heard, but no words could pass between the two, so nothing was refused (p6 'CannotCommunicate').
+    NoWords,
     NotHeard,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AddressResult {
     pub fear: f64,
+    /// Changes of the listener's ties toward the speaker.
     pub ties: BTreeMap<TieScale, i32>,
-    pub trust: i32,
     pub outcome: AddressOutcome,
     pub agreed: bool,
-    /// The listener's refusal count after this address (write back to the person).
+    /// How often this listener has refused this speaker's address of this kind, this address included.
+    /// The caller keeps the count per (speaker, hearer, kind) for the scene, not in the person state
+    /// (DECISIONS.md 41).
     pub refusals: u32,
 }
 
 /// address_group: reached = heard && understood; a crowd (> 1 reached) adds the social-proof ground
-/// Phi((conformity - 50) / 10) (Cialdini 1984).
-pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, persuader: &dyn Persuader) -> BTreeMap<ActorId, AddressResult> {
+/// Phi((conformity - 50) / 10) (Cialdini 1984). A check that cannot answer for some listener fails
+/// the whole address (no listener gets a made-up verdict).
+pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, persuader: &dyn Persuader) -> Result<BTreeMap<ActorId, AddressResult>, PersuadeError> {
     let reached = hearers.iter().filter(|h| h.heard && h.understood).count();
     let crowd = reached > 1;
     let topic = match kind {
@@ -133,14 +148,14 @@ pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, 
     let mut out = BTreeMap::new();
     for h in hearers {
         if !(h.heard && h.understood) {
-            out.insert(h.id, AddressResult { fear: 0.0, ties: BTreeMap::new(), trust: 0, outcome: AddressOutcome::NotHeard, agreed: false, refusals: h.refusals });
+            out.insert(h.id, AddressResult { fear: 0.0, ties: BTreeMap::new(), outcome: AddressOutcome::NotHeard, agreed: false, refusals: h.refusals });
             continue;
         }
         let mut grounds = vec![Ground { kind: kind.ground(), source: "status", strength: status_weight.clamp(0.0, 1.0) }];
         if crowd {
             grounds.push(Ground { kind: GroundKind::Argument, source: "crowd", strength: we_core::math::norm_cdf((h.conformity_t - 50.0) / 10.0) });
         }
-        let v = persuader.persuade(h, &grounds, topic, kind.cost());
+        let v = persuader.persuade(h, &grounds, topic, kind.cost())?;
         let degree = if v.degree != 0 { v.degree } else { i32::from(v.agreed) };
         let k = if v.agreed { degree.clamp(1, 3) } else { 0 };
         let ties = if k > 0 { kind.tie_effect().iter().copied().collect() } else { BTreeMap::new() };
@@ -149,34 +164,19 @@ pub fn address_group(status_weight: f64, hearers: &[Hearer], kind: AddressKind, 
             AddressResult {
                 fear: kind.fear_effect() * f64::from(k),
                 ties,
-                trust: if k > 0 { kind.trust_effect() } else { 0 },
-                outcome: if v.agreed { AddressOutcome::Agreed } else { AddressOutcome::Refused },
+                outcome: if v.agreed {
+                    AddressOutcome::Agreed
+                } else if v.refused {
+                    AddressOutcome::Refused
+                } else {
+                    AddressOutcome::NoWords
+                },
                 agreed: v.agreed,
-                refusals: if v.agreed { h.refusals } else { h.refusals + 1 },
+                refusals: h.refusals + u32::from(v.refused),
             },
         );
     }
-    out
-}
-
-/// \[NEW\] Self-contained deterministic persuader used when no we-checks adapter is supplied:
-/// margin = 50 + trust / 2 + 40 * mean(ground strengths) - cost - 10 * refusals, against a keyed d100;
-/// degree = margin over the roll in tens \[unverified\].
-#[derive(Copy, Clone, Debug)]
-pub struct KeyedPersuader {
-    pub seed: u64,
-    /// Distinguishes addresses (minute, speaker...).
-    pub nonce: u64,
-}
-
-impl Persuader for KeyedPersuader {
-    fn persuade(&self, h: &Hearer, grounds: &[Ground], topic: &str, cost: u32) -> PersuadeVerdict {
-        let g = if grounds.is_empty() { 0.0 } else { grounds.iter().map(|x| x.strength).sum::<f64>() / grounds.len() as f64 };
-        let target = 50.0 + f64::from(h.trust.clamp(-100, 100)) / 2.0 + 40.0 * g - f64::from(cost) - 10.0 * f64::from(h.refusals);
-        let roll = 1.0 + (crate::stream(self.seed, crate::DOM_ADDRESS).unit((self.nonce, h.id, topic)) * 100.0).floor();
-        let agreed = roll <= target;
-        PersuadeVerdict { agreed, degree: if agreed { 1 + ((target - roll) / 10.0).floor() as i32 } else { 0 } }
-    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -186,9 +186,9 @@ mod tests {
 
     struct Always(bool, i32);
     impl Persuader for Always {
-        fn persuade(&self, _: &Hearer, g: &[Ground], _: &str, _: u32) -> PersuadeVerdict {
+        fn persuade(&self, _: &Hearer, g: &[Ground], _: &str, _: u32) -> Result<PersuadeVerdict, PersuadeError> {
             assert!(g.iter().all(|x| (0.0..=1.0).contains(&x.strength)));
-            PersuadeVerdict { agreed: self.0, degree: self.1 }
+            Ok(PersuadeVerdict { agreed: self.0, refused: !self.0, degree: self.1 })
         }
     }
     fn hearer(n: u64, heard: bool) -> Hearer {
@@ -198,26 +198,89 @@ mod tests {
     #[test]
     fn effects() {
         let hs = [hearer(1, true), hearer(2, true), hearer(3, false)];
-        let r = address_group(0.9, &hs, AddressKind::Hearten, &Always(true, 5));
+        let r = address_group(0.9, &hs, AddressKind::Hearten, &Always(true, 5)).unwrap();
         assert_eq!(r[&a(1)].fear, -30.0);
         assert_eq!(r[&a(1)].ties[&TieScale::Respect], 3);
         assert_eq!(r[&a(3)].outcome, AddressOutcome::NotHeard);
-        let r = address_group(0.9, &hs, AddressKind::Intimidate, &Always(true, 0));
+        let r = address_group(0.9, &hs, AddressKind::Intimidate, &Always(true, 0)).unwrap();
         assert_eq!((r[&a(2)].fear, r[&a(2)].ties[&TieScale::Fear], r[&a(2)].ties[&TieScale::Grudge]), (10.0, 5, 3));
-        let r = address_group(0.9, &hs, AddressKind::Charge, &Always(false, 0));
+        let r = address_group(0.9, &hs, AddressKind::Charge, &Always(false, 0)).unwrap();
         assert_eq!((r[&a(1)].fear, r[&a(1)].refusals, r[&a(1)].agreed), (0.0, 1, false));
-        assert_eq!(address_group(0.5, &hs, AddressKind::Incite, &Always(true, 1))[&a(1)].trust, 2);
+        // Incite: trust +2 (s04b E.4), once per agreement and not per degree
+        let r = address_group(0.5, &hs, AddressKind::Incite, &Always(true, 3)).unwrap();
+        assert_eq!((r[&a(1)].fear, &r[&a(1)].ties), (-12.0, &BTreeMap::from([(TieScale::Trust, 2)])));
+        let r = address_group(0.5, &hs, AddressKind::Incite, &Always(false, 0)).unwrap();
+        assert!(r[&a(1)].ties.is_empty());
+    }
+
+    /// Agrees to everything and keeps what it was asked.
+    #[derive(Default)]
+    struct Recording(std::cell::RefCell<Vec<(String, u32, Vec<Ground>)>>);
+    impl Persuader for Recording {
+        fn persuade(&self, _: &Hearer, g: &[Ground], topic: &str, cost: u32) -> Result<PersuadeVerdict, PersuadeError> {
+            self.0.borrow_mut().push((topic.to_string(), cost, g.to_vec()));
+            Ok(PersuadeVerdict { agreed: true, refused: false, degree: 1 })
+        }
     }
 
     #[test]
-    fn keyed_persuader_is_deterministic_and_wears_out() {
-        let p = KeyedPersuader { seed: 3, nonce: 1 };
-        let hs: Vec<Hearer> = (0..200).map(|i| hearer(i, true)).collect();
-        let r1 = address_group(0.8, &hs, AddressKind::Hearten, &p);
-        assert_eq!(r1, address_group(0.8, &hs, AddressKind::Hearten, &p));
-        let tired: Vec<Hearer> = hs.iter().cloned().map(|mut h| { h.refusals = 5; h }).collect();
-        let n = |r: &BTreeMap<ActorId, AddressResult>| r.values().filter(|x| x.agreed).count();
-        assert!(n(&r1) > n(&address_group(0.8, &tired, AddressKind::Hearten, &p)));
-        assert!(n(&r1) > n(&address_group(0.8, &hs, AddressKind::Charge, &p)));
+    fn each_kind_asks_with_its_own_topic_cost_and_grounds() {
+        use GroundKind::{Argument, Pressure};
+        let asked = |hs: &[Hearer], kind: AddressKind| {
+            let p = Recording::default();
+            address_group(0.9, hs, kind, &p).unwrap();
+            p.0.into_inner()
+        };
+        let status = |kind| Ground { kind, source: "status", strength: 0.9 };
+        // conformity T 60 is one sd above the mean
+        let crowd = Ground { kind: Argument, source: "crowd", strength: we_core::math::norm_cdf(1.0) };
+        for (kind, topic, cost, ground) in [
+            (AddressKind::Hearten, "address:hearten", 20, Argument),
+            (AddressKind::Hold, "address:hold", 40, Argument),
+            (AddressKind::Charge, "address:charge", 60, Argument),
+            (AddressKind::Intimidate, "address:intimidate", 50, Pressure),
+            (AddressKind::Incite, "address:incite", 40, Argument),
+        ] {
+            let in_crowd = (topic.to_string(), cost, vec![status(ground), crowd.clone()]);
+            assert_eq!(asked(&[hearer(1, true), hearer(2, true)], kind), [in_crowd.clone(), in_crowd], "{kind:?}");
+            // one listener reached is no crowd, however many stand out of hearing
+            let alone = (topic.to_string(), cost, vec![status(ground)]);
+            assert_eq!(asked(&[hearer(1, true), hearer(2, false)], kind), [alone], "{kind:?}");
+        }
+    }
+
+    struct Mute;
+    impl Persuader for Mute {
+        fn persuade(&self, _: &Hearer, _: &[Ground], _: &str, _: u32) -> Result<PersuadeVerdict, PersuadeError> {
+            Ok(PersuadeVerdict { agreed: false, refused: false, degree: 0 })
+        }
+    }
+
+    #[test]
+    fn only_a_real_refusal_is_counted() {
+        let hs = [Hearer { refusals: 2, ..hearer(1, true) }];
+        let after = |p: &dyn Persuader| {
+            let r = address_group(0.9, &hs, AddressKind::Hearten, p).unwrap();
+            (r[&a(1)].outcome, r[&a(1)].refusals)
+        };
+        assert_eq!(after(&Always(true, 1)), (AddressOutcome::Agreed, 2));
+        assert_eq!(after(&Always(false, 0)), (AddressOutcome::Refused, 3));
+        assert_eq!(after(&Mute), (AddressOutcome::NoWords, 2));
+    }
+
+    struct NoSheets;
+    impl Persuader for NoSheets {
+        fn persuade(&self, h: &Hearer, _: &[Ground], _: &str, _: u32) -> Result<PersuadeVerdict, PersuadeError> {
+            Err(PersuadeError::NoSheet(h.id))
+        }
+    }
+
+    #[test]
+    fn a_check_without_an_answer_fails_the_address() {
+        let hs = [hearer(1, true), hearer(2, true)];
+        assert_eq!(address_group(0.9, &hs, AddressKind::Hearten, &NoSheets), Err(PersuadeError::NoSheet(a(1))));
+        // Nobody reached: no check is asked for.
+        let deaf = [hearer(1, false)];
+        assert_eq!(address_group(0.9, &deaf, AddressKind::Hearten, &NoSheets).unwrap()[&a(1)].outcome, AddressOutcome::NotHeard);
     }
 }

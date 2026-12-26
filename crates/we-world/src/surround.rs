@@ -62,7 +62,7 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
         } else {
             0.5
         },
-        fog: false,
+        fog: w.fog,
         rain_mm,
         snow_mm,
         sun_elev_deg: if sun_elev_deg.is_finite() {
@@ -330,7 +330,7 @@ mod tests {
             (-1.0, f64::NAN, 0.0, (0.0, 0.0)),
             (5.0, f64::INFINITY, 0.0, (0.0, 0.0)),
         ] {
-            let w = we_sim::oracles::WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h };
+            let w = we_sim::oracles::WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h, fog: false };
             let h = sample_hour(&w, 30.0);
             assert_eq!((h.rain_mm, h.snow_mm), want, "{w:?}");
             assert_eq!(we_sim::sky::rain_and_snow(&w), want, "{w:?}");
@@ -455,7 +455,7 @@ mod tests {
         let water = |depth_m: f64| WaterAt {
             depth_m,
             flow_ms: 0.2,
-            flow_to: Compass::new(90.0),
+            flow_to: Some(Compass::new(90.0)),
             temp_c: Some(12.0),
             temp_gap: None,
             temp_hours_needed: None,

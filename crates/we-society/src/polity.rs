@@ -167,84 +167,7 @@ pub enum TreatyKind {
     Truce,
 }
 
-/// Event kinds of B.1 (era_turnover dropped with the blocks, s04 7.2) plus the \[NEW\] ones.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PKind {
-    StateFounded,
-    TaxChange,
-    Conscription,
-    Famine,
-    Siege,
-    Epidemic,
-    RegimeChange,
-    Succession,
-    SuccessionCrisis,
-    WarDeclared,
-    Peace,
-    ProvinceLost,
-    StateFell,
-    Secession,
-    Collapse,
-    Unification,
-    Alliance,
-    TradeTreaty,
-    Vassalage,
-    Annexation,
-    /// \[NEW\] the ruling house changed.
-    HouseChange,
-    /// \[NEW\] people moved between provinces (8.7).
-    Migration,
-    /// \[NEW\] the ruler of a state became the ruler's chosen heir by decree.
-    HeirNamed,
-}
-
-/// Scope of an event (B.5 events_for, s04 4).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Scope {
-    World,
-    State,
-    Place,
-}
-
-/// Typed cause of an event (s04 8.4: enum payloads and event-id links instead of cause strings).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PCause {
-    Event(u32),
-    Value(f64),
-    NoFront,
-    CapitalLost,
-    NoHeir,
-    Heir(u32),
-    Decision,
-    Tribal,
-    Exclave,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PEvent {
-    pub id: u32,
-    pub year: Year,
-    /// Day of the year, 0..365.
-    pub day: u16,
-    pub kind: PKind,
-    pub scope: Scope,
-    pub state: Option<u32>,
-    /// The other party (war, treaty, parent state, absorbing state).
-    pub other: Option<u32>,
-    pub prov: Option<u32>,
-    pub settlement: Option<u32>,
-    pub causes: Vec<PCause>,
-}
-
-impl PEvent {
-    /// Time as a year fraction.
-    pub fn t(&self) -> f64 {
-        self.year as f64 + f64::from(self.day) / 365.0
-    }
-}
+pub use we_contracts::polity::{PCause, PEvent, PKind, Scope};
 
 // ---------------------------------------------------------------- state
 
@@ -351,15 +274,7 @@ pub struct Treaty {
     pub until: Option<Year>,
 }
 
-/// One yearly ledger row (B.5 ledger).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LedgerRow {
-    pub p0: f64,
-    pub p1: f64,
-    pub tax: f64,
-    pub army: f64,
-    pub food: f64,
-}
+pub use we_contracts::polity::LedgerRow;
 
 /// Controller decisions (s04 4 "controller hooks" \[NEW\]): an external controller injects them for a state
 /// before 'step'; absent decisions the built-in rules act.
@@ -1915,7 +1830,9 @@ fn weighted(w: &[f64], u: f64) -> usize {
 
 /// The language-neutral name generator of s04 B.1 (make_name): per language seed 9 of 22 onsets, 4 of 10
 /// vowels, 5 of 13 codas; 2, 2 or 3 syllables; codas after every syllable but the first, after the first
-/// with p 0.3; capitalised. Used where the names service is not at hand.
+/// with p 0.3; capitalised. Used only by `PolityWorld` for the names in its cards. They differ from the names
+/// of the political map (`NameService`) and are not covered by `NameService::generator_hash`, so they must not
+/// be stored or shown (ARCHITECTURE.md 10.2; OPEN in requests/we-society.md).
 pub fn make_name(seed: u64, lang: u32, part: &str, id: u64) -> String {
     const ONSETS: [&str; 22] = ["b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "v", "z", "h", "sh", "kh", "th", "br", "dr", "kr", "tr", "ly", "ny"];
     const VOWELS: [&str; 10] = ["a", "e", "i", "o", "u", "ai", "ei", "ia", "ou", "ae"];

@@ -57,24 +57,22 @@ pub fn day_phase(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) 
 /// Outdoor lux at a site (`lux_under` in the weather of `at`).
 pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let s = st.sites.get(site)?;
-    let cloud = or.weather.as_ref().and_then(|wx| wx.at(s.lat, s.lon, at)).map(|w| w.cloud);
-    lux_under(st, or, s.lat, s.lon, at, cloud)
+    let w = or.weather.as_ref().and_then(|wx| wx.at(s.lat, s.lon, at));
+    lux_under(st, or, s.lat, s.lon, at, w.as_ref())
 }
 
-/// Outdoor horizontal light at a point under the known cloud cover (None = unknown weather), lux: the sky
+/// Outdoor horizontal light at a point in the weather `w` of that hour (None = unknown), lux: the sky
 /// of the planet, that is sun, moons and stars with eclipses and the star's own flux, under the cloud and
 /// the fog of the hour (w1 3.27 `lux_fn_of`); without a planet model the decided constant light of the
 /// world (`WorldOracles::bare_lux`). None if the sky, the weather or that value is unknown. The one rule
 /// for every reader (scenes, roads, wild patches, `GodView::sky_at`), so a scene and a road of the same
 /// minute lie in the same light.
-pub fn lux_under(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Instant, cloud: Option<f64>) -> Option<f64> {
+pub fn lux_under(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Instant, w: Option<&WeatherSample>) -> Option<f64> {
     let Some(m) = or.model.as_ref() else {
         return or.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
     };
-    let cloud = cloud?;
-    let fog = or.weather.as_ref()?.fog(lat, lon, at)?;
-    let view = we_sky::light::sky_view(&m.sky, lat, lon, st.epoch.seconds(at)).ok()?;
-    we_sky::light::lux_outdoor(&view, cloud, fog).ok()
+    let w = w?;
+    we_sky::light::illuminance_lux(&m.sky, lat, lon, st.epoch.seconds(at), w.cloud, w.fog).ok()
 }
 
 /// \[NEW\] Terrain slope at a point, degrees 0..=90: the planet's own gradient over 1 km, the source and
@@ -105,7 +103,7 @@ pub fn rain_and_snow(w: &WeatherSample) -> (f64, f64) {
 /// \[NEW\] Rain of a sample that wets the ground, mm/h. The planet's split of rain and snow is a logistic of
 /// the wet bulb that reaches neither 0 nor 1, so every snowfall has a trace of rain: from the snow share
 /// at which the weather engine calls the hour snow (`precip_kind`) on, the rain in it wets nothing. s09 3.16
-/// counts any rain as wet (deviation: DECISIONS.md 29); the trace of snow in a rain is the other end of the
+/// counts any rain as wet (deviation: DECISIONS.md 57); the trace of snow in a rain is the other end of the
 /// same rule (`HazardHour::to_environ`).
 pub fn wetting_rain(w: &WeatherSample) -> f64 {
     let (rain, snow) = rain_and_snow(w);
@@ -253,7 +251,7 @@ fn outside_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant,
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?.as_ref();
     let w = wx.at(s.lat, s.lon, at)?;
-    let lux = lux_under(st, or, s.lat, s.lon, at, Some(w.cloud));
+    let lux = lux_under(st, or, s.lat, s.lon, at, Some(&w));
     let ground = ground_over(st, s, wx, at, &w, or.cfg.mud_rain_mm);
     Some((body_env(&w, lux, slope_deg, ground.surface), ground))
 }
@@ -482,12 +480,12 @@ mod shelter_tests {
     #[test]
     fn a_dwelling_keeps_the_frost_and_the_wind_out_and_opens_in_the_heat() {
         let at = Instant::at_minute(1_000_000);
-        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let frost = Const(WeatherSample { air_c: -20.0, rh: 0.8, wind_m_s: 10.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&frost, 50.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(HEARTH_C));
         assert_eq!(e.wind_m_s, Some(INDOOR_WIND_M_S));
         assert!(e.rh.is_some_and(|rh| rh < 0.2), "heated winter air is dry: {:?}", e.rh);
-        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0 });
+        let heat = Const(WeatherSample { air_c: 32.0, rh: 0.5, wind_m_s: 6.0, cloud: 0.1, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false });
         let e = shelter_at(&heat, 20.0, 10.0, 1440, at).expect("env");
         assert_eq!(e.air_c, Some(32.0));
         assert_eq!(e.wind_m_s, Some(VENT_WIND_M_S));
@@ -508,7 +506,7 @@ mod ground_tests {
     use we_hazards::local::{HazardHour, MonthClimate};
 
     fn sample(air_c: f64, precip_mm_h: f64, snow_mm_h: f64) -> WeatherSample {
-        WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h }
+        WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h, fog: false }
     }
 
     fn world_at(lat: f64, lon: f64) -> (WorldState, SiteId) {
@@ -1074,15 +1072,6 @@ mod ground_tests {
     /// w1 3.27: sun, moons and stars under the cloud and the fog of the hour, as in a scene.
     #[test]
     fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour() {
-        struct Foggy(Option<bool>);
-        impl crate::oracles::WeatherOracle for Foggy {
-            fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
-                Some(sample(10.0, 0.0, 0.0))
-            }
-            fn fog(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<bool> {
-                self.0
-            }
-        }
         let model = small_model();
         let (lat, lon) = sloping_land(&model.planet);
         let (st, site) = world_at(lat, lon);
@@ -1102,12 +1091,12 @@ mod ground_tests {
 
         let cloud = sample(10.0, 0.0, 0.0).cloud;
         for at in hours() {
-            let lux = [Some(false), Some(true), None].map(|fog| {
-                or.weather = Some(Arc::new(Foggy(fog)));
+            let lux = [false, true].map(|fog| {
+                or.weather = Some(Arc::new(Const(WeatherSample { fog, ..sample(10.0, 0.0, 0.0) })));
                 outside_body_env(&st, &or, site, at).lux
             });
             let want = [false, true].map(|fog| we_sky::light::lux_outdoor(&sky(at), cloud, fog).expect("light"));
-            assert_eq!(lux, [Some(want[0]), Some(want[1]), None], "an unknown fog is an unknown light");
+            assert_eq!(lux, want.map(Some), "{at:?}");
             assert!(want[1] < want[0], "fog dims day and night: {want:?}");
         }
     }

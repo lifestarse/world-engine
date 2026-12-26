@@ -7,7 +7,7 @@ use crate::defense::gap_ev;
 use crate::ops::{apply, Ev, Op};
 use crate::options::in_water;
 use crate::predicates::*;
-use crate::strike::{free_strikes, noticed};
+use crate::strike::{able_notices, free_strikes};
 use crate::turns::{move_budget, spend_move, Budgets};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -38,7 +38,7 @@ pub fn escaped(cx: &Cx, st: &FightState, leaver: ActorId, chasers: &[ActorId]) -
                 Known::Gap(g) => return Known::Gap(g),
             }
         };
-        match noticed(cx, st, e, leaver, rear) {
+        match able_notices(cx, st, e, leaver, rear, None) {
             Known::Value(true) => return Known::Value(false),
             Known::Value(false) => {}
             Known::Gap(g) => return Known::Gap(g),
@@ -226,24 +226,35 @@ pub fn seg_dist(p: Xy, a: Xy, b: Xy) -> f64 {
 /// Members of the enemy line a gap belongs to (s10 5.8 'gap of an enemy line'): able enemies of the breacher,
 /// still in the fight, of the line's side when `FightPlace.line_side` names one, standing within their own
 /// engagement reach of the line segment (or, with no segment, of the gap's rim). A gap nobody of the enemy
-/// side flanks is no enemy line.
-pub fn line_members(cx: &Cx, st: &FightState, who: ActorId, pl: &FightPlace) -> Vec<ActorId> {
-    enemies(st, who)
-        .into_iter()
-        .filter(|e| able(cx, st, *e) && !out_of_it(st, *e))
-        .filter(|e| pl.line_side.is_none_or(|s| st.sides.get(e) == Some(&s)))
-        .filter(|e| {
-            let Some(q) = pos(st, *e) else { return false };
-            let r = melee_reach(cx, st, *e).value().unwrap_or(0.0);
-            match pl.line {
-                Some((a, b)) => seg_dist(q, a, b) <= r + 1e-9,
-                None => q.dist(pl.pos) <= pl.r_m + r + 1e-9,
-            }
-        })
-        .collect()
+/// side flanks is no enemy line. The second list holds the enemies whose reach is unknown and who do not stand
+/// on the line itself: nobody can tell whether they belong to it.
+pub fn line_members(cx: &Cx, st: &FightState, who: ActorId, pl: &FightPlace) -> (Vec<ActorId>, Vec<(ActorId, Gap)>) {
+    let (mut members, mut unknown) = (Vec::new(), Vec::new());
+    for e in enemies(st, who) {
+        if !able(cx, st, e) || out_of_it(st, e) || pl.line_side.is_some_and(|s| st.sides.get(&e) != Some(&s)) {
+            continue;
+        }
+        let Some(q) = pos(st, e) else { continue };
+        let d = match pl.line {
+            Some((a, b)) => seg_dist(q, a, b),
+            None => q.dist(pl.pos) - pl.r_m,
+        };
+        if d <= 1e-9 {
+            members.push(e); // on the line: a member whatever its reach
+            continue;
+        }
+        match melee_reach(cx, st, e) {
+            Known::Value(r) if d <= r + 1e-9 => members.push(e),
+            Known::Value(_) => {}
+            Known::Gap(g) => unknown.push((e, g)),
+        }
+    }
+    (members, unknown)
 }
 
-/// Breach through a gap of an enemy line; rear contact with line members within reach of the end point.
+/// Breach through a gap of an enemy line; rear contact with line members within reach of the end point. An
+/// unknown reach is a gap event: of an enemy, it leaves that enemy out of the line; of the breacher (or of
+/// every enemy that could form the line), there is no breach.
 pub fn breach(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, b: &mut Budgets) -> Vec<Ev> {
     let m = cx.m;
     let tz = Some(TargetRef::Zone(place));
@@ -267,16 +278,27 @@ pub fn breach(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, b: &mut Bud
     if path > l + 1e-9 {
         return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "too_far", "path_m": path, "budget_m": l}))];
     }
-    let members = line_members(cx, st, who, pl);
+    let (members, unknown) = line_members(cx, st, who, pl);
+    let mut out: Vec<Ev> = unknown.iter().map(|(e, g)| gap_ev(cx, g, Some(*e))).collect();
     if members.is_empty() {
+        if !out.is_empty() {
+            return out; // the line is unknown, not absent
+        }
         return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "not_enemy_line"}))];
     }
-    let my_reach = melee_reach(cx, st, who).value().unwrap_or(0.0);
+    let my_reach = match melee_reach(cx, st, who) {
+        Known::Value(r) => r,
+        Known::Gap(g) => {
+            out.push(gap_ev(cx, &g, Some(who)));
+            return out;
+        }
+    };
     let of: Vec<ActorId> = members.into_iter().filter(|e| pos(st, *e).is_some_and(|q| q.dist(end) <= my_reach + 1e-9)).collect();
     let facing_map: BTreeMap<ActorId, we_core::units::Compass> = of.iter().map(|e| (*e, facing(st, *e))).collect();
     spend_move(cx, st, b, who, path);
     let rear = RearInfo { of: of.clone(), facing: facing_map };
-    vec![Ev::new(Code::Breach, m).actor(who).target(tz).sound(Some(Sound::Running)).data(json!({"path_m": path, "behind": of.len()})).op(Op::Pos(who, end)).op(Op::Rear(who, Some(rear)))]
+    out.push(Ev::new(Code::Breach, m).actor(who).target(tz).sound(Some(Sound::Running)).data(json!({"path_m": path, "behind": of.len()})).op(Op::Pos(who, end)).op(Op::Rear(who, Some(rear))));
+    out
 }
 
 /// Swept by water: position += flow * step_s.
@@ -341,4 +363,67 @@ pub fn settle_steps(cx: &Cx, st: &FightState, wants: &BTreeMap<ActorId, ZoneId>,
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctx::FightCtx;
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::keys::{ItemId, SideId, WeaponKey};
+    use we_contracts::scales::FightItemKind;
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    const GAP: ZoneId = ZoneId(1);
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    /// Fighter 1 south of a gap flanked by the enemies 2 and 3; those in 'odd' hold a weapon the catalogue
+    /// does not know.
+    fn state(odd: &[u64]) -> FightState {
+        let at = [(p(1), Xy::new(0.0, -3.0), SideId(1)), (p(2), Xy::new(-0.4, 0.0), SideId(2)), (p(3), Xy::new(0.4, 0.0), SideId(2))];
+        let gap = FightPlace { pos: Xy::new(0.0, 0.0), r_m: 0.2, kind: FightPlaceKind::Gap, beyond: Some(Xy::new(0.0, 0.4)), drop_m: None, line: None, line_side: None, surface: None };
+        let odd_item = FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("no_such_weapon").unwrap()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: false };
+        let mut st = fight_state(&at);
+        st.arena.places.insert(GAP, gap);
+        for n in odd {
+            st.items.insert(ItemId(*n), odd_item.clone());
+            st.gear.insert(p(*n), Gear { hands: vec![Some(ItemId(*n)), None], worn: vec![], carried: vec![] });
+        }
+        st
+    }
+
+    /// The breach of fighter 1: (code, actor) of every event, and who it got behind (None = it did not move).
+    fn breached(st: &FightState) -> (Vec<(Code, ActorId)>, Option<Vec<ActorId>>) {
+        let ports = StubPorts::default();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let evs = breach(&Cx { p: &ports, ctx: &ctx, m: 0 }, st, p(1), GAP, &mut Budgets::new());
+        let behind = evs.iter().flat_map(|e| &e.ops).find_map(|o| match o {
+            Op::Rear(_, Some(r)) => Some(r.of.clone()),
+            _ => None,
+        });
+        (evs.iter().map(|e| (e.code().unwrap(), e.event.actor.unwrap())).collect(), behind)
+    }
+
+    #[test]
+    fn an_unknown_reach_in_a_breach_is_a_gap_not_zero_metres() {
+        // control: both flank the gap
+        assert_eq!(breached(&state(&[])), (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)])));
+        // nobody knows how far the flanking enemies reach: a gap each, not "no enemy line"
+        assert_eq!(breached(&state(&[2, 3])), (vec![(Code::Gap, p(2)), (Code::Gap, p(3))], None));
+        // one known member makes the line; the other is reported and left out
+        assert_eq!(breached(&state(&[2])), (vec![(Code::Gap, p(2)), (Code::Breach, p(1))], Some(vec![p(3)])));
+        // the breacher's own reach decides the rear contact: unknown, it does not go through without one
+        assert_eq!(breached(&state(&[1])), (vec![(Code::Gap, p(1))], None));
+    }
+
+    #[test]
+    fn an_enemy_on_the_line_is_a_member_whatever_its_reach() {
+        let mut st = state(&[2]);
+        st.arena.places.get_mut(&GAP).unwrap().line = Some((Xy::new(-2.0, 0.0), Xy::new(-0.2, 0.0)));
+        assert_eq!(breached(&st), (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)])));
+    }
 }

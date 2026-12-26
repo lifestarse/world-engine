@@ -26,7 +26,7 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 - RESOLVED: item 8 - the unused workspace `libm` warning is gone.
 - OPEN: items 1-7, 9, 10 - not implemented; workarounds stay.
-- NOTE (integration finding): `Body::pain` is 0..100 while we-world read it as 0..1 (every thirsty person was "severely hurt"); fixed on the we-world side with `observe::pain01`. A doc line on the field already says 0..100; a typed scale would prevent a repeat.
+- NOTE (integration finding): `Body::pain` is 0..100 while we-world read it as 0..1 (every thirsty person was "severely hurt"); first fixed on the we-world side with `observe::pain01`. That function was removed in chunk r1-dead-won: the one conversion to 0..1 is now `we_body::pain::pain01`, shared by we-body `signs`, we-links and we-world. A doc line on the field already says 0..100; a typed scale would prevent a repeat.
 
 ## Integration round 2 status (2026-12-20)
 
@@ -113,7 +113,7 @@ Code and tests are written; the branch had not been compiled or run when this wa
   and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
   the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,
   `growth_tissue_follows_the_curve_whatever_the_step`, `growth_takes_no_more_fat_than_the_body_has`). Daily ageing is
-  DECISIONS.md 25.
+  DECISIONS.md 53.
 - DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
   persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
   `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
@@ -128,7 +128,7 @@ Code and tests are written; the branch had not been compiled or run when this wa
   remains where that state was never stepped or is stale, or where there is no hourly weather, and the window shows no
   surface but a sign of snow (frost, snow that a thaw reached, an hour without a temperature). It also remains while snow
   from before the first stepped day may lie (`HazardState::snow_unseen_mm` is not 0) and after a day without rows (test
-  `snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw`; DECISIONS.md 28). Scenes on open ground report
+  `snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw`; DECISIONS.md 56). Scenes on open ground report
   it (we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
   `a_body_tick_in_frost_leaves_the_snow_outside_undecided`) and so do roads (`WorldOracles::road_ground_gaps`).
 - DONE, not yet built: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
@@ -143,13 +143,61 @@ Code and tests are written; the branch had not been compiled or run when this wa
   read directly, ignores the ground.
 - DONE, not yet built: spent effort slows a mover once. `Body::mover_view` gives `speed_cap` without `effort_mods`, and s06
   3.6/3.7 apply `effort_speed` once (walk, run, sprint, swim, wade, crawl, drag power); `caps().speed` =
-  `speed_cap * effort_speed` (test `spent_effort_slows_a_mover_once`; DECISIONS.md 31).
-- OPEN: `Body::aid` ignores the degree for a tourniquet. The fight rolls a surgery check, and a failed try sends
-  `Effect::Aid { ok: false }`, which we-sim `effects.rs` hands to `Body::aid` as `Degree::Failure`: the limb is tied in the
-  world although it was not in the fight. Decide whether a failed tourniquet ties nothing (s06 3.13 has no check).
+  `speed_cap * effort_speed` (test `spent_effort_slows_a_mover_once`; DECISIONS.md 59).
+- RESOLVED by main (item 10): a tourniquet of the fight is no check any more (we-fight `KernelPorts::aid` rolls only for a
+  bandage), so it cannot fail and still tie the limb in the world body; `Effect::Aid` carries the rolled degree.
 - DONE, not yet built: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
   makes the bleeding signs of the others (tests `a_wound_outside_the_schema_does_not_bleed`,
   `an_unfit_wound_does_not_hide_the_bleeding`, we-world `an_unfit_wound_opens_no_death_risk_scene`).
 - DONE, not yet built: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
   `Actor::wound_care`; test `a_tied_leg_carries_nobody_and_a_healed_one_runs`).
-- OPEN: items 4, 7, 9 (ron/toml is an owner decision), 10.
+- OPEN: items 4, 7, 9 (ron/toml is an owner decision).
+
+## Integration v3 round 1 status (2026-12-21, chunk r1-fight-records)
+
+Merged into main in 2220bec (2026-12-25): item 10 (REQ-BODY-10) is RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3493 passed, 0 failed, 3 ignored, goldens included.
+What is marked OPEN below stays open.
+
+- RESOLVED: item 10 (REQ-BODY-10), except the pressing time of the aid and the source of the aid items ("Still open" and "OPEN"
+  below). The port signature is unchanged: the scene holds the fighters' sheets, not their bodies, and we-fight (layer 2) cannot
+  see we-body. Instead, we-fight `KernelPorts::aid` now follows the `Body::aid_by` rule, and we-links `ScenePorts::aid` delegates to it. The helper is the we-checks actor of his sheet and must be able to
+  act. It takes the worst bleeder (`aid_target`). A bandage uses the helper's surgery check with an improvised tool and
+  `bandage_bleed_factor` of the wound's severity and the degree, the one rule for sheet and body. A tourniquet covers the whole limb. Press uses `PRESS_FACTOR`.
+  Both are in `we_checks::combat` (we-body `bleeding` re-exports them).
+  we-fight `rescue::aid` then sends `Effect::Aid` only for the treated wound, so the world's `Body::aid` treats the
+  same wound. Tests: we-fight `the_kernel_aid_is_the_aid_rule_of_the_body`, we-links `scene_aid_follows_the_body_rule` and
+  `a_fight_bandage_sends_the_aid_of_the_treated_wound_only`.
+  The check follows the check rules of the scene's world, as the blows do (test
+  `the_aid_of_a_scene_uses_the_check_rules_of_its_world`).
+  Still open: a fight aid takes one moment. `Body::aid_by` presses the wound for `seconds` first (60 s for a bandage, 30 s for a
+  tourniquet); the fight does not, and the helper's hands are not busy for that time. Until the aid the wound bleeds freely in the
+  world's body tick (deviation, DECISIONS.md 42, s06 3.13). It needs an aid that lasts over several moments.
+  The rolled degree goes with the aid (`AidResult.degree`, `Effect::Aid { degree }`), so the world's body applies the
+  factor the fight's sheet has. Tests: we-fight `the_degree_of_an_aid_reaches_the_effect_and_the_sheet`, we-sim
+  `a_bandage_slows_the_body_by_the_degree_rolled`, `effects::aid_tests::a_bandage_leaves_the_share_of_its_degree`,
+  `ports::tests::the_aid_hook_passes_on_the_rolled_degree`, and through the engine we-world
+  `a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight` (crates/we-world/src/scene.rs). An aid the body refuses (no such wound, a tourniquet off a
+  limb) is reported as `SimEvent::Routed`, not `Applied`, and is the gap `sim.effects.aid` (`effects::aid_tests::an_aid_the_body_refuses_is_not_applied`).
+  `Effect::Wound` carries the id the wound has on the fight's sheet (`WoundSpec.id`), so an aid in the moment of the blow reaches it in
+  the world's body; before, the body numbered the wound itself and refused the aid. Tests: we-contracts `a_wound_carries_the_id_its_source_gave`,
+  we-fight `a_wound_effect_carries_the_id_of_the_wound_on_the_sheet` and
+  `an_aid_of_a_wound_struck_in_the_same_moment_names_the_id_of_its_wound_effect`, we-sim `a_bandage_reaches_a_wound_of_the_same_batch` and
+  `a_new_wound_never_replaces_another`, we-world `a_fight_bandage_reaches_a_wound_struck_in_the_same_moment`.
+  Still open: a hazard wound (we-links `hazards::put_wound`) has an id of its own on the scene's sheet, but its effect goes out without one,
+  so an aid of it before the sheets follow the body again is refused (the gap `sim.effects.aid`).
+  OPEN: nothing in the running world gives a person a bandage or a tourniquet, so a fight aid needs an item supplied from outside; until
+  then the aid path of a fight runs only in tests. we-links `fight::sync_gear` takes an item as one only when its spec is exactly
+  `bandage` or `tourniquet`, and without one `rescue::aid` answers `no_item`. World items come from two places. we-sim
+  `gear::materialize_items` makes only rows of `gear::CATALOG`, which has neither (a `bandage` counted in a person's stock is the gap
+  `sim.gear.no_reference_mass` and becomes no item). `Effect::ItemMade` makes the products of acts, and no act has either as its product:
+  in the we-acts and we-acts-material data the two words are only verbs, wound states, names and tags of things an act can use, and
+  optional materials. Wanted: a catalogue row for each, with a sourced mass, and a source that gives them to people (stock, kit or a craft recipe). Test wanted: a we-world fight in which a helper
+  dresses a wound with an item he got that way, not one the test put into the scene.
+
+## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
+
+- OPEN (new; requests/we-sim.md 41): `profile::make_profile` and `BodyProfile::grow` need a species body reference (typical
+  adult mass from `SpeciesProfile.mass_kg`, a height or build rule, maturity and lifespan), stored in `BodyProfile` so that
+  growth uses it. Today the anthropometry is the human curve only, so we-sim `add_person_at` cannot give a native species
+  its own mass. Scaling `PopulationParams.bmi_k` is not a substitute, because it keeps the human height.

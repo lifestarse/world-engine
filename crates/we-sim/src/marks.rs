@@ -85,6 +85,9 @@ pub struct Marks {
     /// (hidden actor, from whom; None = from everyone).
     #[serde(default)]
     pub hidden: BTreeSet<(ActorId, Option<ActorId>)>,
+    /// (actor hidden from everyone, observer that found it all the same).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub found: BTreeSet<(ActorId, ActorId)>,
     #[serde(default)]
     pub lies: Vec<LieRow>,
     #[serde(default)]
@@ -102,7 +105,9 @@ impl Marks {
     pub fn door(&self, d: DoorId) -> Option<DoorState> {
         self.doors.get(&d).copied()
     }
-    /// Who holds `who` (in holder order).
+    /// Who holds `who` (in holder order). No rule reads this yet: the judge lets a held person leave.
+    /// Nothing ends a hold by itself either, and no catalogue verb releases one, so a refusal needs a
+    /// way out first (requests/we-world.md, "Review pass 1 of chunk r1-dead-won (C6)").
     pub fn held_by(&self, who: ActorId) -> Vec<ActorId> {
         self.grabs.iter().filter(|(_, t)| *t == who).map(|(h, _)| *h).collect()
     }
@@ -110,9 +115,13 @@ impl Marks {
     pub fn holding(&self, who: ActorId) -> Vec<ActorId> {
         self.grabs.iter().filter(|(h, _)| *h == who).map(|(_, t)| *t).collect()
     }
-    /// Whether `who` is hidden from `observer` (hidden from everyone counts).
+    /// Whether `who` is hidden from `observer`: by a row of his own, or hidden from everyone and not
+    /// found by him. No rule reads this yet:
+    /// daily observations and the judge treat `who` as seen, and moving away does not end the mark
+    /// (requests/we-world.md, "Review pass 1 of chunk r1-dead-won (C6)").
     pub fn hidden_from(&self, who: ActorId, observer: ActorId) -> bool {
-        self.hidden.contains(&(who, None)) || self.hidden.contains(&(who, Some(observer)))
+        let from_all = self.hidden.contains(&(who, None)) && !self.found.contains(&(who, observer));
+        from_all || self.hidden.contains(&(who, Some(observer)))
     }
     /// The forced state of `who` at `now` (it lapses after `FORCED_LIFE_MIN`, except
     /// unconsciousness, which lasts until an effect or the body clears it).
@@ -134,21 +143,32 @@ impl Marks {
             self.grabs.remove(&(holder, target));
         }
     }
-    /// Hiding from everyone replaces per-observer rows; showing to everyone clears all rows.
+    /// Hiding from everyone replaces per-observer rows, and whoever had found him has to find him anew;
+    /// showing to everyone clears all rows. Of one hidden from everyone, one observer is told apart by a
+    /// `found` row: seen by him, still hidden from the others.
     pub fn set_hidden(&mut self, who: ActorId, from: Option<ActorId>, hidden: bool) {
         match (from, hidden) {
             (None, true) => {
                 self.hidden.retain(|(w, _)| *w != who);
                 self.hidden.insert((who, None));
+                self.found.retain(|(w, _)| *w != who);
             }
-            (None, false) => self.hidden.retain(|(w, _)| *w != who),
+            (None, false) => {
+                self.hidden.retain(|(w, _)| *w != who);
+                self.found.retain(|(w, _)| *w != who);
+            }
             (Some(o), true) => {
-                if !self.hidden.contains(&(who, None)) {
+                if self.hidden.contains(&(who, None)) {
+                    self.found.remove(&(who, o));
+                } else {
                     self.hidden.insert((who, Some(o)));
                 }
             }
             (Some(o), false) => {
                 self.hidden.remove(&(who, Some(o)));
+                if self.hidden.contains(&(who, None)) {
+                    self.found.insert((who, o));
+                }
             }
         }
     }
@@ -207,5 +227,31 @@ impl Marks {
         self.forced.retain(|_, (c, at)| *c == ForcedCause::Unconscious || now.since(*at) < Span::minutes(FORCED_LIFE_MIN));
         self.processes.retain(|_, p| p.ended.is_none_or(|e| now.since(e) < Span::minutes(PROCESS_KEEP_MIN)));
         before - (self.lies.len() + self.signals.len() + self.forced.len() + self.processes.len())
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+    use we_core::id::PersonId;
+
+    /// One observer finds who hides from everyone: he stays hidden from the others.
+    #[test]
+    fn who_hides_from_everyone_is_found_by_one_observer_at_a_time() {
+        let p = |n: u64| ActorId::Person(PersonId(n));
+        let (who, b, c) = (p(1), p(2), p(3));
+        let mut m = Marks::default();
+        m.set_hidden(who, None, true);
+        m.set_hidden(who, Some(b), false);
+        assert!(!m.hidden_from(who, b) && m.hidden_from(who, c));
+        // Hidden from the finder again, by himself and by a new hiding from everyone.
+        m.set_hidden(who, Some(b), true);
+        assert!(m.hidden_from(who, b) && m.hidden_from(who, c));
+        m.set_hidden(who, Some(b), false);
+        m.set_hidden(who, None, true);
+        assert!(m.hidden_from(who, b));
+        m.set_hidden(who, Some(b), false);
+        m.set_hidden(who, None, false);
+        assert!(!m.hidden_from(who, c) && m.hidden.is_empty() && m.found.is_empty(), "{m:?}");
     }
 }

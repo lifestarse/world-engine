@@ -568,17 +568,92 @@ fn guesses() {
 fn generator_hash_tracks_inputs() {
     let a = svc();
     let b = svc();
-    assert_eq!(a.generator_hash(), b.generator_hash());
+    assert_eq!(a.generator_hash().unwrap(), b.generator_hash().unwrap());
     let c = NameService::new(NamesSettings {
         reserved_substrings: vec!["zor".into()],
         ..NamesSettings::default()
     })
     .unwrap();
-    assert_ne!(a.generator_hash(), c.generator_hash());
+    assert_ne!(a.generator_hash().unwrap(), c.generator_hash().unwrap());
     let d = svc().with_canonical_orthography(Arc::new(LatinOrthography::with_forbidden(vec![])));
-    assert_ne!(a.generator_hash(), d.generator_hash());
+    assert_ne!(a.generator_hash().unwrap(), d.generator_hash().unwrap());
     let e = svc().with_display_orthography(Arc::new(IpaOrthography));
-    assert_eq!(a.generator_hash(), e.generator_hash());
+    assert_eq!(a.generator_hash().unwrap(), e.generator_hash().unwrap());
+    // `d` and `f` both have an empty forbidden list, so only the orthography id tells them apart. A
+    // common-word list reaches the hash through this id alone (s05 section 5, Snapshot).
+    let f = svc().with_canonical_orthography(Arc::new(IpaOrthography));
+    assert_ne!(d.generator_hash().unwrap(), f.generator_hash().unwrap());
+    // The inflector only adds case forms to a name already made, so it must not refuse a save.
+    let g = svc().with_inflector(Arc::new(TestInflector { broken: false }));
+    assert_eq!(a.generator_hash().unwrap(), g.generator_hash().unwrap());
+}
+
+/// The hash decides whether a save opens, so every setting that decides names must move it.
+#[test]
+fn generator_hash_tracks_every_setting_that_decides_names() {
+    let hash = |s: NamesSettings| NameService::new(s).unwrap().generator_hash().unwrap();
+    // No `..`: a new setting does not compile here until it is sorted into one of the two groups.
+    let NamesSettings {
+        enabled,
+        reserved_substrings,
+        max_syllables,
+        max_phonemes,
+        attempts,
+        record_cache,
+    } = NamesSettings::default();
+    assert!(reserved_substrings.is_empty());
+
+    let deciding = [
+        ("default", NamesSettings::default()),
+        (
+            "enabled",
+            NamesSettings {
+                enabled: !enabled,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "reserved_substrings",
+            NamesSettings {
+                reserved_substrings: vec!["zor".into()],
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "max_syllables",
+            NamesSettings {
+                max_syllables: max_syllables + 1,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "max_phonemes",
+            NamesSettings {
+                max_phonemes: max_phonemes + 1,
+                ..NamesSettings::default()
+            },
+        ),
+        (
+            "attempts",
+            NamesSettings {
+                attempts: attempts + 1,
+                ..NamesSettings::default()
+            },
+        ),
+    ]
+    .map(|(field, s)| (field, hash(s)));
+    for (i, (field, h)) in deciding.iter().enumerate() {
+        for (other, o) in &deciding[..i] {
+            assert_ne!(h, o, "{field} and {other} give the same generator hash");
+        }
+    }
+
+    // The record cache only saves work: a save must still open when its size changes.
+    let resized = NamesSettings {
+        record_cache: record_cache / 2,
+        ..NamesSettings::default()
+    };
+    assert_eq!(hash(resized), hash(NamesSettings::default()));
 }
 
 #[test]
@@ -607,7 +682,7 @@ fn real_name_bank_through_the_service() {
                given,m,Ivan,Ivan,,0,5,label\ngiven,f,Anna,Anna,,0,5,label\nfamily,,Petrov,Petrov,,0,5,label\nfamily,,Popov,Popov,,0,4,label\n";
     let bank = Arc::new(RealNameBank::from_texts(conv, &[("aa", csv)]).unwrap());
     let s = svc().with_bank(bank.clone());
-    assert_ne!(s.generator_hash(), svc().generator_hash());
+    assert_ne!(s.generator_hash().unwrap(), svc().generator_hash().unwrap());
     let aa = CultureCode::new("aa").unwrap();
     let lang = LanguageId::base(WorldSeed(42), 0);
     let p = s
@@ -1147,7 +1222,7 @@ impl Inflector for TestInflector {
     fn inflect(
         &self,
         d: &NameDraft,
-        kind: NameKind,
+        _kind: NameKind,
         _c: Option<&CultureCode>,
         _n: Number,
     ) -> InflectedForms {
@@ -1163,7 +1238,6 @@ impl Inflector for TestInflector {
             parts: Vec::new(),
         };
         let mut f = one(d, FormSource::Rule);
-        let _ = kind;
         f.parts = d
             .parts
             .iter()

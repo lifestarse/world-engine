@@ -216,7 +216,9 @@ impl Default for EngineConfig {
 impl EngineConfig {
     /// Keys of the configuration that define the world itself (genesis mode, planet, population,
     /// tech, genesis year search). A saved world cannot change them: they would silently replace
-    /// its planet and weather (`Engine::open` refuses such an override).
+    /// its planet and weather (`Engine::open` refuses such an override). `sim` is deliberately not
+    /// listed, although genesis reads it to test whether a home is livable: `Engine::open` refuses a
+    /// `sim` override only when it moves the derived home or genesis year (`persist::same_home`).
     pub const WORLD_KEYS: &'static [&'static str] = &[
         "genesis",
         "cosmos_subdiv",
@@ -253,6 +255,7 @@ impl EngineConfig {
                 cloud: 0.4,
                 precip_mm_h: 0.0,
                 snow_mm_h: 0.0,
+                fog: false,
             }),
             bare_lux: Some(BARE_LUX),
             ..EngineConfig::default()
@@ -311,10 +314,15 @@ impl EngineConfig {
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
+        if let Err(x) = we_hazards::local::HazardParams::from_config(&self.sim.hazards) {
+            e.push(format!("sim.hazards: {x}"));
+        }
         e
     }
 
-    /// Keys an owner has not decided (`we config --pending`): they produce gaps, never guesses.
+    /// Keys an owner has not decided (`we config --pending`). They produce gaps, never guesses, but for
+    /// `sim.hazards.grain_demand_elasticity`: unset, it takes the default of s10 3.10 and reports no gap,
+    /// so this list is where the owner sees that the choice is still open (DECISIONS 29).
     pub fn pending(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.sim.fine_permille.is_none() {
@@ -325,6 +333,9 @@ impl EngineConfig {
         }
         if self.sim.mud_rain_mm.is_none() {
             out.push("sim.mud_rain_mm");
+        }
+        if self.sim.hazards.grain_demand_elasticity.is_none() {
+            out.push("sim.hazards.grain_demand_elasticity");
         }
         if self.genesis == GenesisMode::Bare && self.bare_weather.is_none() {
             out.push("bare_weather");
@@ -387,11 +398,12 @@ mod tests {
     fn bad_values_are_reported() {
         let mut c = EngineConfig::bare();
         assert!(c.errors().is_empty());
-        // The owner decisions still open in a bare world: the two law knobs and the rain that makes
-        // mud; its weather and light are set.
+        // The owner decisions still open in a bare world: the two law knobs, the rain that makes mud
+        // and the grain price response; its weather and light are set.
+        let elasticity = "sim.hazards.grain_demand_elasticity";
         assert_eq!(
             c.pending(),
-            vec!["sim.fine_permille", "sim.death_penalty", "sim.mud_rain_mm"]
+            vec!["sim.fine_permille", "sim.death_penalty", "sim.mud_rain_mm", elasticity]
         );
         c.bare_weather = None;
         c.bare_lux = None;
@@ -401,6 +413,7 @@ mod tests {
                 "sim.fine_permille",
                 "sim.death_penalty",
                 "sim.mud_rain_mm",
+                elasticity,
                 "bare_weather",
                 "bare_lux"
             ]
@@ -408,6 +421,8 @@ mod tests {
         c.sim.fine_permille = Some(100);
         c.sim.death_penalty = Some(false);
         c.sim.mud_rain_mm = Some(5.0);
+        assert_eq!(c.pending(), vec![elasticity, "bare_weather", "bare_lux"]);
+        c.sim.hazards.grain_demand_elasticity = Some(-0.3);
         assert_eq!(c.pending(), vec!["bare_weather", "bare_lux"]);
         assert!(c.errors().is_empty(), "{:?}", c.errors());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -424,13 +439,18 @@ mod tests {
         assert!(c.errors().is_empty(), "{:?}", c.errors());
         assert!(!c.pending().contains(&"bare_lux"));
         c.bare_lux = None;
+        // so close to zero that the price of a drought would overflow
+        c.sim.hazards.grain_demand_elasticity = Some(-0.001);
+        let errs = c.errors();
+        assert!(errs.len() == 1 && errs[0].starts_with("sim.hazards:"), "{errs:?}");
         c.cosmos_subdiv = 1;
         c.human_share = 1.5;
         c.skip_threshold_days = 0;
         c.first_tries = 0;
         c.scene.can_max = 2;
         c.scene.idle_moments = 0;
-        assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
+        c.sim.hazards.grain_demand_elasticity = Some(0.3);
+        assert_eq!(c.errors().len(), 7, "{:?}", c.errors());
     }
 
     #[test]
@@ -479,6 +499,7 @@ mod tests {
                 cloud: 1.0,
                 precip_mm_h: 2.0,
                 snow_mm_h: 2.0,
+                fog: false,
             };
         });
         assert!(limits.is_empty(), "{limits:?}");

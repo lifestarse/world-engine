@@ -15,7 +15,7 @@ fn offered(s: &crate::scene::Scene, a: we_core::id::ActorId, action: ActionId) -
 }
 
 fn spec(sev: u8, bleed: f64) -> WoundSpec {
-    WoundSpec { part: Some(BodyPart::Chest), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: bleed, dirty_water: false }
+    WoundSpec { id: None, part: Some(BodyPart::Chest), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: bleed, dirty_water: false }
 }
 
 #[test]
