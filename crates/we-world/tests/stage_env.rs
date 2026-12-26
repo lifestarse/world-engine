@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use we_contracts::control::Intent;
 use we_contracts::keys::{SceneKey, SideId};
-use we_contracts::scales::{CastTier, PlaceMedium, SceneKind};
+use we_contracts::scales::{CastTier, FightEndReason, PlaceMedium, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_core::id::{ActorId, PersonId, WorldSeed};
 use we_core::record::MemStore;
@@ -138,7 +138,9 @@ fn scenes_on_a_planet_have_an_environment() {
 
 /// What a fought scene left behind: the golden values and what the fight did.
 struct Fought {
+    /// The world when the fight is over and the pursuit after it waits for its first decision.
     fp: String,
+    /// World events of the fight scene (those of the pursuit are not counted).
     events: usize,
     /// Fight codes of the scene, in order.
     codes: Vec<String>,
@@ -151,14 +153,16 @@ struct Fought {
     /// Fight verbs the NPC chose itself (intents with source `Npc`), in order.
     npc_verbs: Vec<String>,
     end: String,
-    reason: Option<we_contracts::scales::FightEndReason>,
+    reason: Option<FightEndReason>,
 }
 
 /// A fought scene to its end. The controlled fighter (side 1) and the NPC (side 2) start within
 /// arm's reach in the middle of the arena. The controller strikes (or closes in when the other is
 /// out of reach) at every decision, and gives ground once, after his first wound; the NPC fights back
-/// with the s10 default FightController moves (A2). The fight ends by its own rules when one side is
-/// down (`side_stopped`), before the scene's limit of 120 moments (6 minutes).
+/// with the s10 default FightController moves (A2). The fight ends by its own rules in the moment one of
+/// them is off the arena: he has fled it (DECISIONS 69), before the scene's limit of 120 moments
+/// (6 minutes). The pursuit (w3 8.10) then opens and waits for the controller, who is given no more to
+/// do: the golden pins the fight and the opening of the pursuit, not its course.
 /// The step back is chosen, not left to a panic: fists leave closed bruises, which frighten nobody
 /// (DECISIONS 38), so fear alone seldom drives a fighter off.
 /// The fighters are named by natural key (the first roster household's head controls, the genesis
@@ -248,7 +252,13 @@ fn fought(seed: u64) -> Fought {
         };
     }
     e.run_until_decision(Span::minutes(5)).unwrap();
-    assert!(e.open_scenes().is_empty(), "the fight scene is still open");
+    let open = e.open_scenes();
+    assert!(!open.contains(&id), "the fight scene is still open");
+    assert_eq!(open.len(), 1, "one pursuit follows the flight");
+    let chase = e.god().scene(open[0]).unwrap();
+    assert_eq!((chase.spec.kind, chase.auto.as_deref()), (SceneKind::Chase, Some("fight.fled")));
+    let cast: std::collections::BTreeSet<ActorId> = chase.spec.cast.iter().map(|r| r.actor).collect();
+    assert_eq!(cast, std::collections::BTreeSet::from([me, npc]), "both fighters are in the pursuit");
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     let (end, reason) = evs
         .iter()
@@ -273,7 +283,7 @@ fn fought(seed: u64) -> Fought {
     let (wounds, own_wounds) = (wounds_of(p[1]), wounds_of(p[0]));
     Fought {
         fp: fingerprint_of(&e).hex(),
-        events: evs.iter().filter(|w| w.scene().is_some()).count(),
+        events: evs.iter().filter(|w| w.scene() == Some(id)).count(),
         codes,
         moved_m,
         wounds,
@@ -329,7 +339,8 @@ fn scene_goldens() {
     // The golden pins a real fight (goldens:G4): blows landed, somebody moved, the fight ended it.
     // Both fighters choose moves: the controller strikes, steps back once when he is first wounded and
     // closes in again; the NPC strikes back and follows him with its default FightController moves
-    // (A2); both land wounds, and the fight ends when one side is down, not at the moment limit.
+    // (A2); both land wounds, and the fight ends in flight: who goes off the arena has fled it in that
+    // moment (DECISIONS 69). It ends neither as a stopped side nor at the moment limit.
     for code in ["chosen", "approach", "retreat", "hit", "wound"] {
         assert!(f.codes.iter().any(|c| c == code), "no {code}: {:?}", f.codes);
     }
@@ -339,7 +350,7 @@ fn scene_goldens() {
     assert!(f.wounds > 0, "the opponent took no wound");
     assert!(f.own_wounds > 0, "the NPC never wounded the controlled fighter");
     assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
-    assert_eq!((f.end.as_str(), f.reason), ("side_stopped", None), "the fight did not end the scene");
+    assert_eq!((f.end.as_str(), f.reason), ("fled", Some(FightEndReason::Fled)), "the fight did not end in flight");
     let again = fought(12);
     assert_eq!((&again.fp, again.events), (&f.fp, f.events));
     let ctl = controlled(9);

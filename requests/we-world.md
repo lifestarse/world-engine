@@ -694,4 +694,8 @@ stays open.
   DECISIONS.md 68). As the last of his side he then counts as removed by force (`won`), not as fled.
 - Of these only the body step of who leaves the arena can move a golden key: one whose window has a scene somebody leaves or
   flees. The same holds for a live fight whose last fighter of a side goes off the arena: it now ends in that moment, not one later
-  (DECISIONS.md 69). Found by reading; the build step has to check it.
+  (DECISIONS.md 69). Checked in the build step at 3f71f08: matrix.json and genesis.json stay, `fight_seed12` of scenes.json moves. That
+  fight ends after the same 24 moments, but as `fled` (before: `side_stopped`, the fighter off the arena was not counted as fled), and the
+  pursuit opens. With `space::flee_the_fight` switched off the old value comes back.
+- `scene_goldens` (tests/stage_env.rs) follows that: it asks for the end `fled` and for the pursuit with both fighters, and pins the world when
+  the pursuit waits for its first decision. `fight_scene_events` counts the rows of the fight scene only. OPEN: scenes.json is not blessed yet.
