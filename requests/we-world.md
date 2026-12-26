@@ -510,7 +510,7 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
 - FIXED, not yet built: `surround::outside_point` wrote `EnvPoint.humidity` in percent (0..100), but the contract field
   is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share: `EnvPoint::body_env`
   (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
-  (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Scene goldens may move; none was blessed.
+  (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Goldens moved (requests/we-sim.md, "Goldens this branch moved").
   w3 3.6.1 now reads `rh: env.humidity?` with a note that the Python value was in percent; this is a unit note, not a
   DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 14: saves of format 13 and older
   hold percent (test `a_save_with_humidity_in_percent_is_refused`). If main has taken 14 by the next merge, take the next
@@ -544,8 +544,7 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   unknown light (`body_env_in`). Tests: `an_approach_covers_the_metres_of_this_body_on_this_ground`,
   `the_speeds_of_the_cast_are_read_at_the_open_and_before_every_moment`,
   `carried_gear_slows_a_timed_step_but_not_hand_work`, `a_room_without_a_point_keeps_its_own_floor_and_light`.
-- Expected golden failures of this branch: the list in requests/we-sim.md, "Goldens this branch moves". scenes.json may
-  also move through the resolve order, where the seconds of an act break ties. None was blessed.
+- Goldens of this branch: requests/we-sim.md, "Goldens this branch moved" (blessed 2026-12-26, a reason per key in BLESS_LOG.md).
 - OPEN: an indoor scene without an env point still gets the outdoor wind in the body tick.
 - FIXED, not yet built: `MenuKind::Go` / `Leave` in the daily mode refuse a person whose body does not carry him
   (`Engine::go_road`: `Feel::Refused`, `body.posture`, 1 minute, not moved; test
@@ -560,7 +559,7 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   `a_free_act_does_not_carry_an_actor_out_of_his_scene`, `the_way_out_of_a_scene_starts_at_the_place_of_the_scene`,
   `a_refused_free_act_tells_its_cause_and_its_reason`). A free act
   that moved him records undecided mud and snow (test `a_free_act_to_another_place_records_the_undecided_mud_and_snow`).
-  Goldens with a refused free act may move; none was blessed.
+  No golden moved through a refused free act.
   In a scene he stays too, with the failed move `exit.cannot_walk`: `Engine::cannot_walk` reads the body and not
   `walk_ms`, and before the links resolve, so he keeps his position and does not count at the door (tests
   `who_cannot_walk_does_not_leave_the_scene`, `who_cannot_swim_leaves_deep_water_and_who_cannot_walk_does_not`,

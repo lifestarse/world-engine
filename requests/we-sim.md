@@ -397,7 +397,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut`,
   `a_far_skip_ages_the_statistical_sites_to_its_last_day`,
   `the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal`,
-  `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens will move, see the list below; none was blessed.
+  `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens moved, see the list below.
 - DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
   `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
   `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
@@ -445,9 +445,16 @@ Read from the code only; nothing was built, run or blessed. For the build step:
 - Not touched: item 29 b (poison rows of the last scene) and item 30 (scene-time hazards) stay OPEN. Branch
   fix/r1-hazards-places changes the hazards code.
 
-### Goldens this branch moves (for the build step; from reading the code, nothing was run)
+### Goldens this branch moved (blessed 2026-12-26)
 
-Three we-world tests will fail in `check_golden` until the dedicated bless step.
+Blessed in three runs with a reason per key (BLESS_LOG.md). Every reason was checked by throwaway runs that undo the named
+causes: with them undone every key has the value of main at 5451e17. What the runs showed, where the list below (written from
+the code before any run) says "may":
+- `genesis` keys and `controlled_seed9`: cause 1 alone. `bare_s3_p40.d1`: cause 1 and the ageing.
+- The pace of a road moves `after_30h` and the keys from `d30` on, no `d1`. The road gaps move no bare key and not `planet_s2_p8.d1`.
+- The humidity of a scene moves `planet_s2_p8.d30`, `y1` and `y1000`, through a scene that opens on its own, and `fight_seed12`.
+- `fight_seed12` also moves by the fight speeds and by the healing of a wound (we-fight `kernel::actor_of` reads `Wound.healed`),
+  which the list does not name. The ageing and DECISIONS.md 59 do not move it. `fight_scene_events` stays 170.
 
 | test | golden | keys that change |
 |---|---|---|
@@ -486,7 +493,7 @@ Causes:
    current sweeps only who has lost his footing (DECISIONS.md 58) and carries the way it flows, and a refused free act has
    its reason in the view.
 
-What must hold; anything else is a regression, not a golden to bless:
+What had to hold before the bless, and did:
 - Cause 1 is the only one that reaches the `genesis` keys: nobody is aged or stepped before the first advance. Check it
   before the bless: a throwaway local run with `SNAPSHOT_FORMAT` set back to main's number (13) and
   `SimConfig.mud_rain_mm` marked `#[serde(skip)]` must give main's values, the `genesis` keys of matrix.json and
@@ -497,7 +504,4 @@ What must hold; anything else is a regression, not a golden to bless:
 - The three tests assert determinism, window events and the course of the fight before `check_golden`. A failure there
   is a bug. The save-and-reopen check of the genesis test comes after `check_golden`, so it runs only once that golden
   is blessed.
-- `tests/golden_log.rs` keeps passing, since no golden file was edited.
-
-Bless later, in the dedicated step and not on this branch: one test per run, `WE_BLESS=1`, `WE_BLESS_ONLY=<test>` and
-`WE_BLESS_REASON` with a reason per key.
+- `tests/golden_log.rs` passes.
