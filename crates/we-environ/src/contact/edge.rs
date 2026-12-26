@@ -241,7 +241,6 @@ mod tests {
     use we_contracts::keys::{MaterialKey, PropKey};
     use we_contracts::laws::LawSet;
     use we_contracts::matter::{Drive, Form, Limit, Matter};
-    use we_contracts::space::MaterialTable;
 
     const KEEN: Edge = Edge { tip_m: 12.5e-6, angle_deg: 33.0, len_m: 0.05 };
     const DULL: Edge = Edge { tip_m: 190e-6, ..KEEN };
@@ -508,7 +507,7 @@ mod tests {
             assert_eq!(break_n(&wet(scots), 0.5, false, laws), gaps(&["wood_pine_scots.mor", "wood_pine_scots.g", "wood_pine_scots.hardwood"]));
         });
         // The work of cutting alone is not enough: the pressure on the faces is a gap of its own.
-        let mut t = MaterialTable::default();
+        let mut t = table().clone();
         let cell = table().0[&MaterialKey::new("wood_pine_red").unwrap()][&PropKey::new("cut_j_m2").unwrap()].clone();
         t.0.entry(MaterialKey::new("wood_like").unwrap()).or_default().insert(PropKey::new("cut_j_m2").unwrap(), cell);
         let set = LawSet::default();
