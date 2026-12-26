@@ -2,19 +2,21 @@
 //!
 //! A blow brings E = m v^2 / 2. Its force is the lower of two: the elastic one (Hertz) and the one at which the softer
 //! side is crushed. Hertz alone is only an upper bound for stone. Of the limits that this force reaches, the one with
-//! the lowest force gives, and the others are not reached any more.
+//! the lowest force gives, and the others are not reached any more. A flake also takes energy: where the blow brings
+//! its force but not its energy, no piece comes off, and the higher limits are still not reached.
 //!
 //! Limits of this law:
 //! - the struck thing is taken as held fast; a loose one moves away and takes less;
 //! - the radius of a contact is half the least extent of a thing \[NEW\], and one Poisson ratio (stone) serves all;
-//! - a press leaves a dent at any force: the elastic part that springs back is not subtracted;
-//! - a blow with the edge first only cuts; whether it also splits the target or breaks the blade is not judged;
+//! - a press that splits neither side leaves a dent at any force: the elastic part that springs back is not subtracted;
+//! - a blow or press with the edge first only cuts; whether it also splits the target or breaks the blade is not judged;
+//! - an edge shorter than the target is wide does not part it: the slit is told by its depth, its length is a gap;
 //! - the angle of a rim after a flake is not known: the core keeps the old one, and the gap is named;
 //! - the bare hand is not a thing here; it comes with the movements, in the next branch.
 //!
 //! The things and the drive are taken as checked (`ContactTry`).
 
-use super::edge::{break_n, cut_by_energy, cut_by_force, dent_m, elastic_pa, hardness_pa, is_wood, Cut};
+use super::edge::{break_n, cut_by_energy, cut_by_force, dent_m, elastic_pa, hardness_pa, is_wood, strength, Cut};
 use super::flake::{flake, fresh_edge, FlakeNeed};
 use we_contracts::laws::{Laws, Missing, Num};
 use we_contracts::matter::{After, ContactOut, Drive, Edge, Form, Limit, Matter, Thing};
@@ -26,7 +28,7 @@ enum Side {
     B,
 }
 
-/// A limit that a blow can reach.
+/// A limit that a blow can reach. A press reaches the splits only.
 enum Gives {
     /// The edge of the piece; None = it crumbles.
     Flake(FlakeNeed, Option<Edge>),
@@ -42,8 +44,8 @@ pub fn strike_energy_j(tool: &Thing, body_kg: f64, speed_m_s: f64, laws: &Laws) 
 /// What happens when `a` meets `b`. Where a limit that applies lacks a number, nothing is changed, `first` is None
 /// and the number is named in `not_known`: the next limit is never taken for the first.
 ///
-/// `peak_n` of a blow is the force it reaches against a contact that holds; where a limit gave, the force rose no
-/// higher than that limit.
+/// `peak_n` of a blow is the force it reaches against a contact that holds, that of a press the force it was given;
+/// where a split or a flake gave, the force rose no higher than that limit.
 pub fn contact(a: &Thing, b: &Thing, d: &Drive, laws: &Laws) -> ContactOut {
     let whole = |t: &Thing| After { thing: t.clone(), dent_m: 0.0, cut_m: 0.0 };
     let mut out = ContactOut { first: None, energy_j: None, peak_n: None, a: whole(a), b: whole(b), pieces: Vec::new(), fines_kg: 0.0, not_known: Vec::new() };
@@ -62,11 +64,7 @@ pub fn contact(a: &Thing, b: &Thing, d: &Drive, laws: &Laws) -> ContactOut {
             if with_edge {
                 cut(&mut out, a, |edge| cut_by_force(a, edge, b, force_n, laws), laws);
             } else {
-                let mut gaps = Vec::new();
-                match softer(a, b, laws, &mut gaps) {
-                    Some((side, hard_pa)) => dent(&mut out, side, a, b, force_n, hard_pa),
-                    None => out.not_known = gaps,
-                }
+                press(&mut out, a, b, force_n, laws);
             }
         }
         Drive::Bend { force_n, span_m, one_end } => {
@@ -133,7 +131,36 @@ fn crushing_n(energy_j: f64, r_m: f64, hard_pa: f64) -> f64 {
 /// Force that splits a lump between two points: F = sigma D^2 / 0.9, D = its least extent.
 fn split_n(t: &Thing, laws: &Laws) -> Result<f64, Missing> {
     let d = t.matter.form.t_m;
-    Ok(laws.prop(&t.matter.mat, "tens_split")? * d * d / laws.num(Num::PointLoad))
+    Ok(strength(t, laws, "tens_split")? * d * d / laws.num(Num::PointLoad))
+}
+
+/// The split limit of each side that is not wood, with its force; the struck thing comes first.
+fn splits(a: &Thing, b: &Thing, laws: &Laws, gaps: &mut Vec<String>) -> Vec<(f64, Side)> {
+    let mut limits = Vec::new();
+    for (side, t) in [(Side::B, b), (Side::A, a)] {
+        if !is_wood(t, laws) {
+            if let Some(n) = known(split_n(t, laws), gaps) {
+                limits.push((n, side));
+            }
+        }
+    }
+    limits
+}
+
+/// A press without the edge: the side with the lowest split limit that the force reaches comes apart; if it reaches
+/// none, the softer side is dented.
+fn press(out: &mut ContactOut, a: &Thing, b: &Thing, force_n: f64, laws: &Laws) {
+    let mut gaps = Vec::new();
+    let soft = softer(a, b, laws, &mut gaps);
+    let limits = splits(a, b, laws, &mut gaps);
+    let (Some((soft_side, hard_pa)), true) = (soft, gaps.is_empty()) else {
+        out.not_known = gaps;
+        return;
+    };
+    match limits.into_iter().filter(|(n, _)| *n <= force_n).min_by(|x, y| x.0.total_cmp(&y.0)) {
+        Some((_, side)) => split(out, side, laws),
+        None => dent(out, soft_side, a, b, force_n, hard_pa),
+    }
 }
 
 /// A blow without the edge.
@@ -151,22 +178,14 @@ fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option
         match known(flake(b, rim_deg, depth_m, laws), &mut gaps) {
             Some(Some(need)) => {
                 let edge = if need.coarse { None } else { known(fresh_edge(b, need.form.l_m, laws), &mut gaps) };
-                if energy_j >= need.need_j {
-                    limits.push((need.need_n, Gives::Flake(need, edge)));
-                }
+                limits.push((need.need_n, Gives::Flake(need, edge)));
             }
             // The rim law does not hold for so large a piece; the split law is the one that applies.
             Some(None) => name(&mut out.not_known, "flake.half_of_core"),
             None => {}
         }
     }
-    for (side, t) in [(Side::B, b), (Side::A, a)] {
-        if !is_wood(t, laws) {
-            if let Some(n) = known(split_n(t, laws), &mut gaps) {
-                limits.push((n, Gives::Split(side)));
-            }
-        }
-    }
+    limits.extend(splits(a, b, laws, &mut gaps).into_iter().map(|(n, side)| (n, Gives::Split(side))));
     for gap in &gaps {
         name(&mut out.not_known, gap);
     }
@@ -176,13 +195,12 @@ fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option
 
     let peak = elastic.min(crushing);
     match limits.into_iter().filter(|(n, _)| *n <= peak).min_by(|x, y| x.0.total_cmp(&y.0)) {
-        Some((_, Gives::Flake(need, edge))) => detach(out, b, &need, edge, energy_j, laws),
-        Some((_, Gives::Split(side))) => {
-            out.first = Some(Limit::Split);
-            part(out, side, 0.5, Limit::Split, laws);
-        }
-        None if crushing < elastic => dent(out, side, a, b, peak, hard_pa),
-        None => {}
+        Some((_, Gives::Flake(need, edge))) if energy_j >= need.need_j => detach(out, b, &need, edge, energy_j, laws),
+        Some((_, Gives::Split(side))) => split(out, side, laws),
+        // Nothing comes off: no limit is reached, or the energy for the flake is short. The blow is spent on the
+        // dent if the softer side was crushed, else it springs back.
+        _ if crushing < elastic => dent(out, side, a, b, peak, hard_pa),
+        _ => {}
     }
 }
 
@@ -211,6 +229,12 @@ fn detach(out: &mut ContactOut, b: &Thing, need: &FlakeNeed, edge: Option<Edge>,
     let form = b.matter.form;
     core.matter.form = Form { l_m: form.l_m * shrink, w_m: form.w_m * shrink, t_m: form.t_m * shrink, round: form.round };
     name(&mut out.not_known, &format!("{limit}.rim_deg"));
+}
+
+/// The lump of a side comes apart into halves.
+fn split(out: &mut ContactOut, side: Side, laws: &Laws) {
+    out.first = Some(Limit::Split);
+    part(out, side, 0.5, Limit::Split, laws);
 }
 
 /// Parts the thing of a side across its longest extent: this share of it leaves as a piece. Which part keeps an edge
@@ -268,7 +292,8 @@ fn cut(out: &mut ContactOut, a: &Thing, drive: impl FnOnce(&Edge) -> Result<Opti
     }
 }
 
-/// The edge went in. A cut through is as deep as the thing was thick.
+/// The edge went in. A cut through is as deep as the thing was thick; it parts the thing only when the edge spans its
+/// width. A shorter edge leaves a slit in a whole thing, and that the slit is shorter is named.
 fn enter(out: &mut ContactOut, c: &Cut, laws: &Laws) {
     out.first = Some(Limit::Cut);
     out.peak_n = Some(c.force_n);
@@ -281,7 +306,12 @@ fn enter(out: &mut ContactOut, c: &Cut, laws: &Laws) {
         name(&mut out.not_known, "cut.deeper_than_blade");
     }
     if c.through {
-        part(out, Side::B, 0.5, Limit::Cut, laws);
+        let width_m = out.b.thing.matter.form.w_m;
+        if out.a.thing.matter.edge.is_some_and(|edge| edge.len_m >= width_m) {
+            part(out, Side::B, 0.5, Limit::Cut, laws);
+        } else {
+            name(&mut out.not_known, "cut.shorter_than_target");
+        }
     }
 }
 
@@ -489,6 +519,46 @@ mod tests {
         untouched(&hammer(), &round, &meet(&hammer(), &round, &strike(HARD, rim)));
     }
 
+    /// The flake of this flat core needs 5.6 kN and 4.3 J, its split 19.4 kN: blows of 2 to 2.85 m/s bring the force
+    /// of the split before the energy of the flake.
+    #[test]
+    fn a_blow_too_weak_for_the_flake_does_not_split_the_core_instead() {
+        let mut b = thing("flint", 0.768, 0.15, 0.10, 0.02);
+        b.matter.rim_deg = Some(75.0);
+        let set = LawSet::default();
+        let split = split_n(&b, &Laws::new(&set, table())).unwrap();
+        let (mut phases, mut short) = (Vec::new(), 0);
+        for step in 10..=120_u32 {
+            let speed = f64::from(step) / 20.0;
+            let out = meet(&hammer(), &b, &strike(speed, Some(0.010)));
+            if out.first.is_none() {
+                untouched(&hammer(), &b, &out);
+                assert!(out.not_known.is_empty(), "{speed} m/s: too weak, not unknown: {:?}", out.not_known);
+                short += u32::from(out.peak_n.unwrap() > split);
+            }
+            if phases.last() != Some(&out.first) {
+                phases.push(out.first);
+            }
+        }
+        assert_eq!(phases, [None, Some(Limit::Flake), Some(Limit::Crush)]);
+        assert!(short > 0, "no blow had the force of the split without the energy of the flake");
+        // Away from the rim there is no flake, and a blow of that window does split the core.
+        assert_eq!(meet(&hammer(), &b, &strike(2.5, None)).first, Some(Limit::Split));
+    }
+
+    /// 2.9 kN and 2.2 J for the flake; at 2 m/s the wood brings 3.3 kN and 1.7 J, all of it spent on its own dent.
+    #[test]
+    fn a_wooden_hammer_is_dented_until_the_flake_comes_off() {
+        let mut a = thing("wood_pine_red", 0.4, 0.076, 0.076, 0.076);
+        a.matter.form.round = true;
+        let at = |speed| meet(&a, &core(), &strike(speed, Some(0.006)));
+        let (weak, short) = (at(1.0), at(2.0));
+        assert_eq!((weak.first, short.first), (Some(Limit::Dent), Some(Limit::Dent)));
+        assert!(short.a.dent_m > weak.a.dent_m && weak.a.dent_m > 0.0 && short.b.dent_m == 0.0);
+        assert_eq!((&short.b.thing, short.pieces.len()), (&core(), 0));
+        assert_eq!(at(2.5).first, Some(Limit::Flake));
+    }
+
     #[test]
     fn a_coarse_stone_crumbles_at_the_rim() {
         let t = table_with("flint", "grain_m", PropValue::Num(0.0005));
@@ -531,7 +601,28 @@ mod tests {
         assert_eq!(out.not_known, ["hide.e_pa", "hide.hard_pa", "hide.tens_split"]);
         let out = meet(&hammer(), &hide, &Drive::Press { force_n: 100.0, with_edge: false });
         untouched(&hammer(), &hide, &out);
-        assert_eq!(out.not_known, ["hide.hard_pa"]);
+        assert_eq!(out.not_known, ["hide.hard_pa", "hide.tens_split"]);
+
+        // The dent of this cobble is known, but not whether it splits before.
+        let t = table_with("limestone", "tens_split", PropValue::None);
+        let b = cobble("limestone", 2250.0, 0.05);
+        let out = meet_in(&t, &hammer(), &b, &Drive::Press { force_n: 1000.0, with_edge: false });
+        untouched(&hammer(), &b, &out);
+        assert_eq!(out.not_known, ["limestone.tens_split"]);
+    }
+
+    /// The dry cobble splits (`a_small_cobble_splits_and_a_large_one_does_not`); how strong it is wet has no number.
+    #[test]
+    fn a_wet_stone_is_not_split_by_its_dry_strength() {
+        let mut b = cobble("limestone", 2250.0, 0.06);
+        assert_eq!(meet(&hammer(), &b, &strike(HARD, None)).first, Some(Limit::Split));
+        b.water_kg_per_kg = 0.1;
+        let out = meet(&hammer(), &b, &strike(HARD, None));
+        untouched(&hammer(), &b, &out);
+        assert_eq!(out.not_known, ["limestone.e_pa_wet", "limestone.hard_pa_wet", "limestone.tens_split_wet"]);
+        let out = meet(&hammer(), &b, &Drive::Press { force_n: 1e5, with_edge: false });
+        untouched(&hammer(), &b, &out);
+        assert_eq!(out.not_known, ["limestone.hard_pa_wet", "limestone.tens_split_wet"]);
     }
 
     /// Two rows change places: each name now behaves as the other did.
@@ -558,8 +649,33 @@ mod tests {
         assert_eq!((light.first, light.energy_j, light.peak_n), (Some(Limit::Dent), None, Some(500.0)));
         near(heavy.b.dent_m, 2.0 * light.b.dent_m, 1e-9);
         assert!(light.b.dent_m > 0.0 && light.a.dent_m == 0.0 && light.not_known.is_empty());
-        let deep = meet(&hammer(), &beam(), &press(1e6));
-        assert_eq!((deep.b.dent_m, deep.not_known), (0.038, vec!["dent.deeper_than_half".to_owned()]));
+        // Half of the hammer is sunk from 137 kN on; from 280 kN on the hammer itself splits.
+        let deep = meet(&hammer(), &beam(), &press(2e5));
+        assert_eq!((deep.first, deep.b.dent_m, deep.not_known), (Some(Limit::Dent), 0.038, vec!["dent.deeper_than_half".to_owned()]));
+        let split = meet(&hammer(), &beam(), &press(1e6));
+        assert_eq!((split.first, split.b.dent_m, &split.b.thing), (Some(Limit::Split), 0.0, &beam()));
+        assert_eq!(split.a.thing.kg, hammer().kg / 2.0);
+    }
+
+    /// Limestone of 5 cm: 5.9e6 Pa * 0.05^2 / 0.9 = 16.4 kN; the flint hammer holds 280 kN.
+    #[test]
+    fn a_press_splits_a_cobble_from_its_split_limit_on() {
+        let press = |force_n| Drive::Press { force_n, with_edge: false };
+        let b = cobble("limestone", 2250.0, 0.05);
+        let below = meet(&hammer(), &b, &press(16.3e3));
+        assert_eq!((below.first, &below.b.thing), (Some(Limit::Dent), &b));
+        assert!(below.b.dent_m > 0.0 && below.pieces.is_empty() && below.not_known.is_empty(), "{below:?}");
+
+        for force_n in [16.5e3, 1e5, 1e6] {
+            let out = meet(&hammer(), &b, &press(force_n));
+            assert_eq!((out.first, out.pieces.len(), out.b.dent_m), (Some(Limit::Split), 1, 0.0), "{force_n} N");
+            assert_eq!((&out.a.thing, out.b.thing.kg), (&hammer(), b.kg / 2.0), "{force_n} N: the weaker side gives");
+            assert_eq!(out.not_known, ["split.rim_deg"], "{force_n} N");
+        }
+
+        // The cobble is the tool: it still is the one that splits.
+        let turned = meet(&b, &hammer(), &press(1e5));
+        assert_eq!((turned.first, turned.a.thing.kg, &turned.b.thing), (Some(Limit::Split), b.kg / 2.0, &hammer()));
     }
 
     #[test]
@@ -593,6 +709,24 @@ mod tests {
         assert_eq!(out.pieces, [out.b.thing.clone()]);
         assert_eq!(out.pieces[0].matter.form, Form { l_m: 0.2, w_m: 0.02, t_m: 0.02, round: true });
         assert_eq!(out.not_known, ["edge.wear", "cut.deeper_than_blade"]);
+    }
+
+    #[test]
+    fn an_edge_parts_only_what_it_spans() {
+        let board = |w_m: f64| thing("wood_pine_red", 0.5 * w_m, 1.0, w_m, 0.001);
+        for d in [Drive::Press { force_n: 402.0, with_edge: true }, Drive::Blow { speed_m_s: HARD, body_kg: 75.0, rim_m: None, with_edge: true }] {
+            // 5 cm of edge on 30 cm of board: a slit.
+            let wide = meet(&blade(), &board(0.3), &d);
+            assert_eq!((wide.first, wide.pieces.len(), wide.b.cut_m), (Some(Limit::Cut), 0, 0.001), "{d:?}");
+            assert_eq!(wide.b.thing, board(0.3), "{d:?}");
+            assert_eq!(wide.not_known, ["edge.wear", "cut.shorter_than_target"], "{d:?}");
+
+            // The same edge on a board just as wide.
+            let narrow = meet(&blade(), &board(0.05), &d);
+            assert_eq!((narrow.first, narrow.pieces.len(), narrow.b.cut_m), (Some(Limit::Cut), 1, 0.001), "{d:?}");
+            assert_eq!((narrow.b.thing.matter.form.l_m, narrow.pieces[0].matter.form.l_m), (0.5, 0.5), "{d:?}");
+            assert_eq!(narrow.not_known, ["edge.wear"], "{d:?}");
+        }
     }
 
     #[test]

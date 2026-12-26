@@ -3,7 +3,8 @@
 //! The size of a flake follows from the depth of the blow behind the rim (PD) and the angle of the rim
 //! (EPA), not from the strength of the blow: more energy never gives a bigger piece. The stone changes the
 //! force only, not the shape (Dogandzic et al. 2020, read in Li et al. 2022). All coefficients come through
-//! [`Laws`]; outside the range in which the flakes were measured the answer is a named gap.
+//! [`Laws`]; outside the range in which the flakes were measured the answer is a named gap, and so is the
+//! force on a wet stone.
 //!
 //! What is weak here:
 //! - The tables of Dibble and Rezek 2009 could not be opened (named gap). The fits are our own, derived from
@@ -13,6 +14,7 @@
 //! - Mass, length, width and thickness are four separate fits. For a blow under about 3 mm at a steep rim
 //!   they disagree: the mass is up to twice what a box of those sizes holds.
 
+use super::edge::strength;
 use we_contracts::laws::{Laws, Missing, Num};
 use we_contracts::matter::{Edge, Form, Thing};
 use we_core::math;
@@ -73,7 +75,7 @@ pub fn flake(core: &Thing, rim_deg: f64, depth_m: f64, laws: &Laws) -> Result<Op
     if !FORCE_G.contains(&glass_g) {
         return Err(Missing("flake.force_range".into()));
     }
-    let need_n = laws.num(Num::FlakeForceK) * math::powf(glass_g, laws.num(Num::FlakeForceP)) * laws.prop(mat, "flake_force")?;
+    let need_n = laws.num(Num::FlakeForceK) * math::powf(glass_g, laws.num(Num::FlakeForceP)) * strength(core, laws, "flake_force")?;
     let coarse = form.t_m < laws.num(Num::GrainsPerPiece) * laws.prop(mat, "grain_m")?;
     Ok(Some(FlakeNeed { kg, form, need_n, need_j: need_n * laws.num(Num::CrackOpenM), coarse }))
 }
@@ -259,6 +261,19 @@ mod tests {
         for key in ["rho_solid", "flake_force", "grain_m"] {
             assert_eq!(strike_in(&flint_with(key, PropValue::None), &big("flint"), 65.0, 6.0), Err(Missing(format!("flint.{key}"))));
         }
+    }
+
+    /// Water changes the force only: the density of the solid and the grain stay what they are.
+    #[test]
+    fn the_force_at_the_rim_of_a_wet_stone_is_a_gap() {
+        let mut core = big("flint");
+        core.water_kg_per_kg = 0.01;
+        assert_eq!(strike(&core, 65.0, 6.0), Err(Missing("flint.flake_force_wet".into())));
+        let mut t = materials::table().clone();
+        let row = t.0.get_mut(&MaterialKey::new("flint").unwrap()).unwrap();
+        let cell = row[&PropKey::new("flake_force").unwrap()].clone();
+        row.insert(PropKey::new("flake_force_wet").unwrap(), cell);
+        assert_eq!(strike_in(&t, &core, 65.0, 6.0), strike(&big("flint"), 65.0, 6.0));
     }
 
     #[test]

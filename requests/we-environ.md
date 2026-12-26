@@ -53,6 +53,13 @@ needs a source that was opened, not a figure from memory.
 - OPEN: every number of `grass` and `hide` (`rho_solid`, `e_pa`, `tens_split`, `hard_pa`, `cut_j_m2`).
 - OPEN: `cut_j_m2` of every wood but `wood_pine_red` and `wood_pine_scots`; both hold values measured on Scots pine.
 - OPEN: wear of an edge per metre of cut (`edge.wear`), and the angle of the rim after a flake or a split (`<limit>.rim_deg`).
+- OPEN: wet strengths: `mor_wet`, `hard_pa_wet`, `e_pa_wet`, `tens_split_wet`, `flake_force_wet` of the stones (`mor_wet` also of brick
+  and adobe), and `cut_j_m2_wet` of every wood (the shipped values were measured at about 12 % moisture or air-dry). Until then a
+  wet stone, and a cut into wood from fibre saturation on, answer `<material>.<property>_wet`. The cell `wet_share` 0.9 of limestone
+  does not say which strength it was measured on; check NBS T349 before it is used.
+- OPEN: the length of the slit that an edge shorter than the target leaves (`cut.shorter_than_target`): the answer has only the depth.
+- OPEN: what becomes of an edge that does not go in, because the force is too small or the blade no harder than the target
+  (named as `edge.wear`).
 - OPEN, not named in an answer: a measured edge radius of a fresh flint flake. The tip is taken as half a grain [unverified].
 - OPEN, not named in an answer: the wedging of a blade across the grain. The compression strength across the grain stands in
   for the pressure on the faces [unverified], so depths of a cut are upper bounds.

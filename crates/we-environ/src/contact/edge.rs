@@ -9,8 +9,13 @@
 //! modelling step \[unverified\] at the low end (planing spruce took 37 to 64 N/mm at 1 mm depth, more than this
 //! law gives), so the depths are upper bounds.
 //!
-//! An edge loses its tip only by crushing. No wear per metre of cut was found, so a long job does not blunt an
-//! edge here; the contact law reports that gap as `edge.wear`.
+//! An edge loses its tip only by crushing: under the force F per metre it is at least F / (hardness of the blade) wide,
+//! and that width meets the target, so force and tip are solved together. A blade no harder than its target does not go
+//! in. No wear per metre of cut was found, so a long job does not blunt an edge here; the contact law reports that gap
+//! as `edge.wear`.
+//!
+//! Water. The numbers of the table are dry ones, those of wood hold at 12 % moisture. Wood from fibre saturation on has
+//! the green column of the wood table; any other strength of a wet thing is a gap, `<property>_wet`, never the dry one.
 //!
 //! All sizes are taken as checked (`Record` of the things).
 
@@ -41,17 +46,42 @@ fn is_wet(t: &Thing) -> bool {
     t.water_kg_per_kg >= WOOD_FSP_PCT / 100.0
 }
 
+/// Green to dry ratio of a property of wood.
+fn green_share(key: WoodReg, g: f64, hardwood: bool) -> f64 {
+    wood_reg(key, g, hardwood, true) / wood_reg(key, g, hardwood, false)
+}
+
+/// A number of the row that water changes. The table value holds for a dry thing, for a row with g (some wood) below
+/// fibre saturation. With more water the law asks for `<key>_wet`, so a row without it is a named gap.
+/// The cell `wet_share` of limestone is not read: it does not say which strength was measured.
+pub fn strength(t: &Thing, laws: &Laws, key: &str) -> Result<f64, Missing> {
+    let mat = &t.matter.mat;
+    let wet = if laws.prop(mat, "g").is_ok() { is_wet(t) } else { t.water_kg_per_kg > 0.0 };
+    if wet {
+        laws.prop(mat, &format!("{key}_wet"))
+    } else {
+        laws.prop(mat, key)
+    }
+}
+
 /// Pressure that leaves a dent, Pa: for wood the side hardness, otherwise hard_pa of the row.
 pub fn hardness_pa(t: &Thing, laws: &Laws) -> Result<f64, Missing> {
     match wood(t, laws) {
         Some((g, hardwood)) => Ok(wood_reg(WoodReg::Hardness, g, hardwood, is_wet(t)) / JANKA_AREA_M2),
-        None => laws.prop(&t.matter.mat, "hard_pa"),
+        None => strength(t, laws, "hard_pa"),
     }
 }
 
-/// Elastic modulus, Pa: for wood along the grain at 12 % moisture (moe), otherwise e_pa.
+/// Elastic modulus, Pa: for wood along the grain (moe, from fibre saturation on times the green to dry ratio),
+/// otherwise e_pa.
 pub fn elastic_pa(t: &Thing, laws: &Laws) -> Result<f64, Missing> {
-    laws.prop(&t.matter.mat, if is_wood(t, laws) { "moe" } else { "e_pa" })
+    match wood(t, laws) {
+        Some((g, hardwood)) => {
+            let dry_pa = laws.prop(&t.matter.mat, "moe")?;
+            Ok(if is_wet(t) { dry_pa * green_share(WoodReg::Moe, g, hardwood) } else { dry_pa })
+        }
+        None => strength(t, laws, "e_pa"),
+    }
 }
 
 /// What an edge did.
@@ -62,31 +92,71 @@ pub struct Cut {
     pub force_n: f64,
     /// Width of the tip afterwards, m; never less than before.
     pub tip_m: f64,
-    /// The target is cut through.
+    /// The edge went through the thickness of the target, over its own length only: whether that parts the target or
+    /// leaves a slit is for the contact law, which knows the width.
     pub through: bool,
     /// The opening became as thick as the blade: how much deeper it goes is not known.
     pub beyond_blade: bool,
 }
 
-/// Force per metre of edge at depth d: a + b d.
+/// Force per metre of edge at depth d: a + b d while the tip holds, deeper than `holds_m` grow (surface + b d).
+/// A crushed tip is F / blade_pa wide, so F = surface + target_pa F / blade_pa + b d, which gives
+/// grow = 1 / (1 - target_pa / blade_pa). The two lines meet at `holds_m`; the higher one is the force.
 struct Resistance {
     a: f64,
     b: f64,
     len_m: f64,
+    surface: f64,
+    grow: f64,
+    /// Depth from which on the tip is crushed; 0 = at once.
+    holds_m: f64,
+    blade_pa: f64,
 }
 
-fn resistance(edge: &Edge, b: &Thing, laws: &Laws) -> Result<Resistance, Missing> {
-    let mat = &b.matter.mat;
-    let surface = laws.prop(mat, "cut_j_m2")?;
+impl Resistance {
+    fn per_m(&self, depth_m: f64) -> f64 {
+        (self.a + self.b * depth_m).max(self.grow * (self.surface + self.b * depth_m))
+    }
+    /// Zero or less = the force does not open the target.
+    fn depth_by_force(&self, force_n: f64) -> f64 {
+        let f = force_n / self.len_m;
+        ((f - self.a) / self.b).min((f / self.grow - self.surface) / self.b)
+    }
+    fn depth_by_energy(&self, energy_j: f64) -> f64 {
+        // The way on which a force that starts at `from` and rises by `slope` does the work `e`.
+        let way = |from: f64, slope: f64, e: f64| (math::sqrt(from * from + 2.0 * slope * e) - from) / slope;
+        let e = energy_j / self.len_m;
+        let holds_e = (self.a + self.b * self.holds_m / 2.0) * self.holds_m;
+        if e <= holds_e {
+            way(self.a, self.b, e)
+        } else {
+            self.holds_m + way(self.per_m(self.holds_m), self.grow * self.b, e - holds_e)
+        }
+    }
+}
+
+/// None = the blade is no harder than the target: its tip is crushed before the target opens.
+fn resistance(a: &Thing, edge: &Edge, b: &Thing, laws: &Laws) -> Result<Option<Resistance>, Missing> {
+    let surface = strength(b, laws, "cut_j_m2")?;
     let face_pa = match wood(b, laws) {
         Some((g, hardwood)) => wood_reg(WoodReg::CompPerp, g, hardwood, is_wet(b)) * PA_PER_KPA,
-        None => laws.prop(mat, "comp_perp")?,
+        None => strength(b, laws, "comp_perp")?,
     };
-    Ok(Resistance {
-        a: surface + hardness_pa(b, laws)? * edge.tip_m,
-        b: 2.0 * face_pa * (half_angle_tan(edge) + laws.num(Num::FaceFriction)),
+    let target_pa = hardness_pa(b, laws)?;
+    let blade_pa = hardness_pa(a, laws)?;
+    if blade_pa <= target_pa {
+        return Ok(None);
+    }
+    let rise = 2.0 * face_pa * (half_angle_tan(edge) + laws.num(Num::FaceFriction));
+    Ok(Some(Resistance {
+        a: surface + target_pa * edge.tip_m,
+        b: rise,
         len_m: edge.len_m.min(b.matter.form.w_m),
-    })
+        surface,
+        grow: blade_pa / (blade_pa - target_pa),
+        holds_m: (((blade_pa - target_pa) * edge.tip_m - surface) / rise).max(0.0),
+        blade_pa,
+    }))
 }
 
 fn half_angle_tan(edge: &Edge) -> f64 {
@@ -94,34 +164,32 @@ fn half_angle_tan(edge: &Edge) -> f64 {
 }
 
 /// The cut that would go `free_m` deep in an endless target with an endless blade.
-fn cut_to(a: &Thing, edge: &Edge, b: &Thing, r: &Resistance, free_m: f64, laws: &Laws) -> Result<Option<Cut>, Missing> {
+fn cut_to(a: &Thing, edge: &Edge, b: &Thing, r: &Resistance, free_m: f64) -> Option<Cut> {
     if !(free_m > 0.0) {
-        return Ok(None);
+        return None;
     }
     let blade_m = a.matter.form.t_m / (2.0 * half_angle_tan(edge));
     let target_m = b.matter.form.t_m;
     let depth_m = free_m.min(blade_m).min(target_m);
-    let force_n = (r.a + r.b * depth_m) * r.len_m;
-    Ok(Some(Cut {
+    let force_n = r.per_m(depth_m) * r.len_m;
+    Some(Cut {
         depth_m,
         force_n,
-        tip_m: edge.tip_m.max(force_n / (hardness_pa(a, laws)? * r.len_m)),
+        tip_m: edge.tip_m.max(force_n / (r.blade_pa * r.len_m)),
         through: depth_m >= target_m,
         beyond_blade: free_m > blade_m && blade_m < target_m,
-    }))
+    })
 }
 
-/// The edge of `a` pressed into `b`; None = the force does not open it.
+/// The edge of `a` pressed into `b`; None = the force does not open it, or the blade is no harder than `b`.
 pub fn cut_by_force(a: &Thing, edge: &Edge, b: &Thing, force_n: f64, laws: &Laws) -> Result<Option<Cut>, Missing> {
-    let r = resistance(edge, b, laws)?;
-    cut_to(a, edge, b, &r, (force_n / r.len_m - r.a) / r.b, laws)
+    Ok(resistance(a, edge, b, laws)?.and_then(|r| cut_to(a, edge, b, &r, r.depth_by_force(force_n))))
 }
 
-/// The edge of `a` driven into `b` until the energy is spent: energy / length = A d + B d^2 / 2.
+/// The edge of `a` driven into `b` until the energy is spent: energy / length = A d + B d^2 / 2
+/// while the tip holds. None as in `cut_by_force`.
 pub fn cut_by_energy(a: &Thing, edge: &Edge, b: &Thing, energy_j: f64, laws: &Laws) -> Result<Option<Cut>, Missing> {
-    let r = resistance(edge, b, laws)?;
-    let free_m = (math::sqrt(r.a * r.a + 2.0 * r.b * energy_j / r.len_m) - r.a) / r.b;
-    cut_to(a, edge, b, &r, free_m, laws)
+    Ok(resistance(a, edge, b, laws)?.and_then(|r| cut_to(a, edge, b, &r, r.depth_by_energy(energy_j))))
 }
 
 /// Depth of the dent of a round tip of radius r_m, m: F / (2 pi R H).
@@ -131,18 +199,18 @@ pub fn dent_m(force_n: f64, r_m: f64, hard_pa: f64) -> f64 {
 
 /// Force that breaks `b` in bending, N: at mid-span between two supports, or at the free end of a bar held at one
 /// end (a quarter of it). The grain of wood runs along its length; from fibre saturation on, its strength falls by the
-/// green to dry ratio of the wood table. How water weakens other materials has no number and is not counted.
+/// green to dry ratio of the wood table.
 pub fn break_n(b: &Thing, span_m: f64, one_end: bool, laws: &Laws) -> Result<f64, Missing> {
     let mat = &b.matter.mat;
     let form = &b.matter.form;
-    let mut mor_pa = laws.prop(mat, "mor")?;
-    if is_wet(b) {
+    let mor_pa = match laws.prop(mat, "g") {
         // A row with g is some wood: without the hardwood flag its wet strength is a gap, not the dry one.
-        if let Ok(g) = laws.prop(mat, "g") {
-            let hardwood = laws.prop(mat, "hardwood")? >= 0.5;
-            mor_pa *= wood_reg(WoodReg::Mor, g, hardwood, true) / wood_reg(WoodReg::Mor, g, hardwood, false);
+        Ok(g) if is_wet(b) => {
+            let dry_pa = laws.prop(mat, "mor")?;
+            dry_pa * green_share(WoodReg::Mor, g, laws.prop(mat, "hardwood")? >= 0.5)
         }
-    }
+        _ => strength(b, laws, "mor")?,
+    };
     // A round section d resists as a rectangle 3 pi d / 16 wide and d high: both have the modulus pi d^3 / 32.
     let width_m = if form.round { 3.0 * math::PI * form.t_m / 16.0 } else { form.w_m };
     let mid_span = bar_bend_n(mor_pa, width_m, form.t_m, span_m).ok_or_else(|| Missing(format!("{mat}: bending with this section and span")))?;
@@ -152,10 +220,11 @@ pub fn break_n(b: &Thing, span_m: f64, one_end: bool, laws: &Laws) -> Result<f64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contact::contact;
     use crate::materials::table;
     use we_contracts::keys::{MaterialKey, PropKey};
     use we_contracts::laws::LawSet;
-    use we_contracts::matter::{Form, Matter};
+    use we_contracts::matter::{Drive, Form, Limit, Matter};
     use we_contracts::space::MaterialTable;
 
     const KEEN: Edge = Edge { tip_m: 12.5e-6, angle_deg: 33.0, len_m: 0.05 };
@@ -194,6 +263,10 @@ mod tests {
         cut_by_energy(&blade("flint"), edge, b, energy_j, laws).unwrap().unwrap()
     }
 
+    fn flint_against(edge: &Edge, b: &Thing, laws: &Laws) -> Resistance {
+        resistance(&blade("flint"), edge, b, laws).unwrap().unwrap()
+    }
+
     #[test]
     fn a_push_on_dry_pine_agrees_with_the_hand_values() {
         ordinary(|laws| {
@@ -201,7 +274,7 @@ mod tests {
             near(hardness_pa(&pine, laws).unwrap(), 26.5e6, 0.005);
             near(elastic_pa(&pine, laws).unwrap(), 11.2e9, 1e-9);
             near(elastic_pa(&block("granite"), laws).unwrap(), 29e9, 1e-9);
-            let r = resistance(&KEEN, &pine, laws).unwrap();
+            let r = flint_against(&KEEN, &pine, laws);
             near(r.a, 1168.0, 0.002);
             near(r.b, 5.82e6, 0.002);
             let cut = pushed(&KEEN, &pine, PUSH_N, laws).unwrap();
@@ -221,7 +294,7 @@ mod tests {
                 let blow = struck(&KEEN, &pine, energy_j, laws);
                 near(pushed(&KEEN, &pine, blow.force_n, laws).unwrap().depth_m, blow.depth_m, 1e-9);
                 // The work of slowly rising pushes down to the depth of the blow.
-                let r = resistance(&KEEN, &pine, laws).unwrap();
+                let r = flint_against(&KEEN, &pine, laws);
                 let start = r.a * r.len_m;
                 let (mut work, mut last) = (0.0, (start, 0.0));
                 for i in 1..=100_u32 {
@@ -259,11 +332,45 @@ mod tests {
 
     #[test]
     fn a_wider_angle_goes_less_deep_and_wet_wood_opens_more() {
+        // Test table: the work of cutting green pine, which the shipped table lacks, is that of dry pine.
+        let mut t = table().clone();
+        let row = t.0.get_mut(&MaterialKey::new("wood_pine_red").unwrap()).unwrap();
+        let cell = row[&PropKey::new("cut_j_m2").unwrap()].clone();
+        row.insert(PropKey::new("cut_j_m2_wet").unwrap(), cell);
+        let set = LawSet::default();
+        let laws = Laws::new(&set, &t);
+        let pine = block("wood_pine_red");
+        let keen = pushed(&KEEN, &pine, PUSH_N, &laws).unwrap();
+        assert!(pushed(&Edge { angle_deg: 80.0, ..KEEN }, &pine, PUSH_N, &laws).unwrap().depth_m < keen.depth_m);
+        assert!(pushed(&KEEN, &wet(pine), PUSH_N, &laws).unwrap().depth_m > keen.depth_m);
+    }
+
+    #[test]
+    fn a_wet_strength_without_a_number_is_a_gap_and_not_the_dry_one() {
         ordinary(|laws| {
-            let pine = block("wood_pine_red");
-            let keen = pushed(&KEEN, &pine, PUSH_N, laws).unwrap();
-            assert!(pushed(&Edge { angle_deg: 80.0, ..KEEN }, &pine, PUSH_N, laws).unwrap().depth_m < keen.depth_m);
-            assert!(pushed(&KEEN, &wet(pine), PUSH_N, laws).unwrap().depth_m > keen.depth_m);
+            // Dry, this limestone snaps; with any water the law cannot tell.
+            let bend = Drive::Bend { force_n: 1e7, span_m: 0.5, one_end: false };
+            let mut stone = block("limestone");
+            assert_eq!(contact(&blade("flint"), &stone, &bend, laws).first, Some(Limit::Snap));
+            stone.water_kg_per_kg = 0.001;
+            let out = contact(&blade("flint"), &stone, &bend, laws);
+            assert_eq!((out.first, &out.b.thing, out.pieces.len()), (None, &stone, 0));
+            assert_eq!(out.not_known, ["limestone.mor_wet"]);
+            assert_eq!(hardness_pa(&stone, laws), Err(Missing("limestone.hard_pa_wet".into())));
+            assert_eq!(elastic_pa(&stone, laws), Err(Missing("limestone.e_pa_wet".into())));
+
+            // The work of cutting was measured on air-dry wood: it holds below fibre saturation only.
+            let press = Drive::Press { force_n: PUSH_N, with_edge: true };
+            let mut knife = blade("flint");
+            knife.matter.edge = Some(KEEN);
+            let mut pine = block("wood_pine_red");
+            pine.water_kg_per_kg = 0.12;
+            assert_eq!(contact(&knife, &pine, &press, laws).first, Some(Limit::Cut));
+            let out = contact(&knife, &wet(pine.clone()), &press, laws);
+            assert_eq!((out.first, out.b.cut_m), (None, 0.0));
+            assert_eq!(out.not_known, ["wood_pine_red.cut_j_m2_wet"]);
+            // Stiffness has a green column: 16100 * 0.46^0.76 / (20300 * 0.46^0.83) = 0.837.
+            near(elastic_pa(&wet(pine.clone()), laws).unwrap() / elastic_pa(&pine, laws).unwrap(), 0.837, 0.001);
         });
     }
 
@@ -284,8 +391,58 @@ mod tests {
 
             // Only the part of the edge that lies on the target works.
             let narrow = thing("wood_pine_red", 1.0, 0.025, 0.025);
-            near(resistance(&KEEN, &narrow, laws).unwrap().len_m, 0.025, 1e-12);
+            near(flint_against(&KEEN, &narrow, laws).len_m, 0.025, 1e-12);
             assert!(pushed(&KEEN, &narrow, 200.0, laws).unwrap().depth_m > pushed(&KEEN, &block("wood_pine_red"), 200.0, laws).unwrap().depth_m);
+        });
+    }
+
+    #[test]
+    fn a_blade_no_harder_than_its_target_does_not_go_in() {
+        ordinary(|laws| {
+            let pine = block("wood_pine_red");
+            for soft in [blade("wood_pine_red"), wet(blade("wood_pine_red"))] {
+                assert_eq!(cut_by_force(&soft, &KEEN, &pine, 100.0 * PUSH_N, laws), Ok(None));
+                assert_eq!(cut_by_energy(&soft, &KEEN, &pine, 100.0 * BLOW_J, laws), Ok(None));
+            }
+            let mut stake = blade("wood_pine_red");
+            stake.matter.edge = Some(KEEN);
+            let out = contact(&stake, &pine, &Drive::Press { force_n: PUSH_N, with_edge: true }, laws);
+            assert_eq!((out.first, out.b.cut_m, out.not_known), (None, 0.0, vec!["edge.wear".to_owned()]));
+        });
+    }
+
+    #[test]
+    fn a_crushed_tip_meets_the_target_with_its_new_width() {
+        ordinary(|laws| {
+            let pine = block("wood_pine_red");
+            // Oak, 69.3 MPa: crushed at once. 8040 N/m = 1.62 (837 + 5.82e6 d), tip 8040 / 69.3e6.
+            let oak = cut_by_force(&blade("wood_oak_white"), &KEEN, &pine, PUSH_N, laws).unwrap().unwrap();
+            near(oak.depth_m, 0.71e-3, 0.01);
+            near(oak.tip_m, 1.16e-4, 0.01);
+            assert!(oak.depth_m < 0.7 * pushed(&KEEN, &pine, PUSH_N, laws).unwrap().depth_m, "{oak:?}");
+
+            // Limestone holds for the first 4.7 mm: the light blow ends before, the hard one after.
+            for mat in ["wood_oak_white", "limestone"] {
+                let a = blade(mat);
+                let r = resistance(&a, &KEEN, &pine, laws).unwrap().unwrap();
+                for energy_j in [0.2, BLOW_J] {
+                    let blow = cut_by_energy(&a, &KEEN, &pine, energy_j, laws).unwrap().unwrap();
+                    // An edge that had this tip from the start meets the same force at this depth.
+                    let worn = flint_against(&Edge { tip_m: blow.tip_m, ..KEEN }, &pine, laws);
+                    near(worn.per_m(blow.depth_m) * worn.len_m, blow.force_n, 1e-9);
+                    // The work of slowly rising pushes down to the depth of the blow.
+                    let start = r.per_m(0.0) * r.len_m;
+                    let (mut work, mut last) = (0.0, (start, 0.0));
+                    for i in 1..=100_u32 {
+                        let f = start + (blow.force_n - start) * f64::from(i) / 100.0;
+                        let d = cut_by_force(&a, &KEEN, &pine, f, laws).unwrap().unwrap().depth_m;
+                        work += (f + last.0) / 2.0 * (d - last.1);
+                        last = (f, d);
+                    }
+                    near(last.1, blow.depth_m, 1e-9);
+                    near(work, energy_j, 1e-5);
+                }
+            }
         });
     }
 
@@ -313,6 +470,8 @@ mod tests {
             assert_eq!(gap("wood_oak_white"), "wood_oak_white.cut_j_m2");
             assert_eq!(cut_by_energy(&blade("hide"), &KEEN, &block("wood_pine_red"), BLOW_J, laws), Err(Missing("hide.hard_pa".into())));
             assert_eq!(break_n(&block("hide"), 0.5, false, laws), Err(Missing("hide.mor".into())));
+            assert!(break_n(&block("adobe"), 0.5, false, laws).is_ok());
+            assert_eq!(break_n(&wet(block("adobe")), 0.5, false, laws), Err(Missing("adobe.mor_wet".into())));
             // A log of no named species breaks dry; how much weaker it is wet depends on what wood it is.
             assert!(break_n(&block("log"), 0.5, false, laws).is_ok());
             assert_eq!(break_n(&wet(block("log")), 0.5, false, laws), Err(Missing("log.hardwood".into())));
