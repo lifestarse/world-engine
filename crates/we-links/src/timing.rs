@@ -134,7 +134,7 @@ mod tests {
 
     impl WeatherOracle for Snowy {
         fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
-            Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: 2.0, snow_mm_h: 2.0 })
+            Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: 2.0, snow_mm_h: 2.0, fog: false })
         }
     }
 

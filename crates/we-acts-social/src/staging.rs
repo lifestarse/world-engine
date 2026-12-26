@@ -307,7 +307,7 @@ mod tests {
     use super::*;
     use crate::family::SocialFamily;
     use crate::tests::Hands;
-    use we_acts::{entity, ActEffect, ActsStore, AttemptCtx, AttemptReport, Facts, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{entity, ActEffect, ActsStore, AttemptCtx, AttemptReport, Families, FixedRoller, JudgeRules, Rolled};
     use we_contracts::acts::{ActFrame, RoleFill};
     use we_contracts::keys::DoorId;
     use we_contracts::scales::{DoorState, EntityKind, FrameSource};
@@ -342,7 +342,7 @@ mod tests {
         families.register(fam).unwrap();
         let cat = families.catalog().unwrap();
         let kind = if matches!(patient, Ent::Actor(_)) { EntityKind::Person } else { EntityKind::Thing };
-        let facts = Facts::human().with_entity(Ent::Actor(ME), entity(EntityKind::Myself, &[])).with_entity(patient.clone(), entity(kind, &["openable"]));
+        let facts = we_acts::human_facts().with_entity(Ent::Actor(ME), entity(EntityKind::Myself, &[])).with_entity(patient.clone(), entity(kind, &["openable"]));
         let frame = ActFrame { cls: cls.clone(), lemma: None, roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(patient))]), unbound: Vec::new(), source: FrameSource::Menu };
         let roller = FixedRoller(Rolled::Degree(Degree::Great));
         let ctx = AttemptCtx { cat: &cat, families: &families, rules: JudgeRules::default(), now: Instant::at_minute(100), step_s: None, roller: &roller, observers: &[] };
