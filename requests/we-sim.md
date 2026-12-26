@@ -174,6 +174,11 @@ New requests:
     steps a resting adult at 14 C then sweats about 6 l a day and dies of thirst on day 2, so it
     was reverted. Please add the evaporative and respiratory heat losses (ISO 7730 terms) or fix
     the constants, so that clothing can follow a comfort reference.
+    PARTLY: the warm branch of we-body has the respiratory and skin diffusion losses (`thermal::insensible_w_m2`), so the
+    body has a comfort band: at rest in still air it neither shivers nor sweats from 0.55 to 2.2-2.6 clo at 14 C and from 0 to
+    0.9-1.3 clo at 21 C, by humidity. Only the shivering edge (`we_checks::cold`) counts none. `dress_clo` takes the lower edge
+    on purpose (DECISIONS.md 21). OPEN: what ISO 7730 clothing needs, the area factor in the dry path and sweat litres that
+    use the vapour permeability of the clothing (`thermal::clothed_eff` is still (1 - rh)/(1 + clo)).
 32. we-links / we-world (F4): raise fear (`we_mind::effects::raise_fear`) from fight morale, scene
     threats and hazard harm; we-sim now reads the decayed fear and has a `flee` verb.
     - Hazard harm, the fear: RESOLVED (merge 105d71a; spec-mind-perc:F4) in we-sim (`hazards::frighten`, called for local hazards, household
@@ -223,8 +228,9 @@ New requests:
     s07 says no decay), trade and gift verbs for the planner, recurring household sinks.
 37. we-sim / we-world (WSPEC-07): real shelter from the person's home (is there a dwelling, its
     fuel) and clothing from owned gear instead of the universal hearth floor and `dress_clo`
-    optimiser; w1 7.3 says one outside sample also indoors, so the sheltered day needs an owner
-    decision recorded in DECISIONS.md (outside this crate). (The WSPEC-09 half is done in attempt 2.)
+    optimiser. The deviation from w1 7.3 (one outside sample also indoors) is recorded in DECISIONS.md 21, and the
+    place graph is there (`WorldOracles::place_graph`); OPEN are the dwelling, the fuel and the owned clothing.
+    (The WSPEC-09 half is done in attempt 2.)
 
 ## Integration v2, we-sim fixer attempt 2 (2026-12-21)
 

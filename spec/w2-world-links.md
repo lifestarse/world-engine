@@ -259,7 +259,7 @@ pub struct HazardStore {
                                         //   m ≤ until (`burning_at`)
     pub prices: BTreeMap<Good, PriceShift{factor (3 dp), since, cause}>,
     pub displaced: BTreeMap<PersonId, {day, cause, home}>,
-    pub fled: BTreeMap<PersonId, {day, cause, from: Option}>,   // [NEW] None = a person without a home
+    pub fled: BTreeMap<PersonId, {day, cause, home}>,   // [NEW] only a flight from the own burning home (DECISIONS 63)
     pub told: Vec<..>, pub flood_m: f64,  // last flood depth (new victims only when water rises)
 }
 pub struct HazardEvent { id: EventId, kind: HazardKind, day: i64, minute: i64, dur_min: i64, near: bool,
@@ -577,7 +577,8 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   with `u01(e,p,"ember") < e.bldg_p·ember_factor` and damage 4; `ember_factor` of the building class [NEW] (DECISIONS 29): timber 1,
   earthen and masonry 0.5, concrete 0.2.
 * People (alive, in graph, not harmed in scene for this event, body exists and not `scene_held`): wildfire_reach at burning place
-  → fled record, once per person and home (without a home: every fire) [NEW] (DECISIONS 29). **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
+  → fled. If that place is the person's home or an indoor place of it, a fled record, once per person and home [NEW]
+  (DECISIONS 29, 63); a flight from any other place is only the event `fled`, for every fire, and costs no home. **Harm** `_harm` with `u = u01(e.id, who, "harm")`:
   - eruption with pyro → killed by pyroclastic cloud, whether or not the place collapsed [NEW] (DECISIONS 29).
   - collapsed: `u < 0.1` → death "under rubble"; `u < 0.1·(1+3) = 0.4` → crush wound; else fall wound (knock).
   - quake: `mmi ≥ 8` → fall wound.
@@ -592,7 +593,7 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   - knock: `fall_wound(kg, 0.55·height, surface, dice, key, g_site)`.
   - no age → no body: deaths still decided, wounds skipped with ONE gap per call.
   Wounds appended to `body.wounds`; deaths → `apply_deaths`.
-* Displacement: anyone whose home place has damage level ≥ 3 from this day and not yet displaced from that home ([NEW]
+* Displacement: anyone whose home place, or an indoor place of that home ([NEW] DECISIONS 63), has damage level ≥ 3 from this day and not yet displaced from that home ([NEW]
   DECISIONS 29: who was rehomed can lose the next home) → record. [NEW] (DECISIONS 29) Rust does not rebuild the housing graph at
   the loss: `Engine::refresh_places` does it at the next standard midnight or listed input (w1 3.21.1). Until then `ext.home` still
   names the lost place and `Displaced.home` marks it as lost; graphs the state has moved on from are saved in `Snapshot.places`.
@@ -773,7 +774,7 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
   body takes no part in the fight's moments (DECISIONS 38).
 * **resolve:** arena ← fight positions/facings (clamped) and ground items; release grapples beyond reach, by the fight's
   release rule: the last body hold also ends the captive's Grabbed status and condition, and the world hears it.
-* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, species_card, eats, hungry = alive ∧
+* **link_beast:** each moment, for fight bodies that are creatures without mind: info `{kind: beast, species, species_card, eats, hungry = alive ∧ carnivore ∧
   full_min ≤ minute, mass_kg, weapons}` (eats = the fauna species of the diet, plus sapient for a man-eater; card: DECISIONS 42) and hide armour into `gear.worn`; beasts missing from arena are placed from creature metres
   (`from_scene`, clamped).
 * **link_creatures:** creature body = `anatomy.individual(fauna_of(seed, ANIMALS, g, t_mean, flyers)[sp], seed, id, age, human_mass)`;

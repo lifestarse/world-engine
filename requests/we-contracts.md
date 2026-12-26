@@ -92,8 +92,8 @@ unchanged against them):
   `entity_state_owner_and_trace_key_are_applied`), we-acts-social re-exports the contract `IdSource` / `SeqIds`,
   and stress mood is `MoodAxis::Stress`. The rest of the OPEN list stands.
 - s01 3.9 / 3.19 `env.mud_rain_mm`: default is now None (owner decision "no value"), so it is pending and
-  rain alone never makes mud until a world sets it. Still OPEN: `space.layout.*`, `space.residents.*`,
-  `space.places.*` keep the s09 [NEW] defaults; s01 3.19 says unset. Needs a DECISIONS.md entry (s09 vs s01).
+  rain alone never makes mud until a world sets it. RESOLVED since: `space.layout.*`,
+  `space.residents.*`, `space.places.*` keep the s09 [NEW] defaults where s01 3.19 said unset (DECISIONS.md 22).
 - item 1 follow-up (pairs adapters): KEPT. Plain serde_json cannot write an ActorId map key (the KEY_MARKER
   text form is understood only by we_core::canon), and parse/from_value and the knowledge dump use plain
   serde_json; TargetRef keys are not KEY_MARKER types. Test `pairs_stay_the_wire_form`. Needs a DECISIONS.md
@@ -162,8 +162,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   wire form of ActorId-, TargetRef- and tuple-keyed maps (test `pairs_stay_the_wire_form`).
 - RESOLVED: s01 3.19 vs s09 2.10 (`space.layout.*`, `space.residents.*`, `space.places.*`) - DECISIONS.md 22:
   the s09 [NEW] defaults stay (no code change: the defaults already matched s09); unsetting a key makes it pending.
-  The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value and
-  the pending/round-trip behaviour of an unset key.
+  The s01 3.19 sketch is corrected. Test `config::tests::space_defaults_follow_s09` pins every s09 value, the
+  transport table included, and the pending/round-trip behaviour of an unset key. What a mechanic does with an unset key: DECISIONS.md 22.
 
 ## Integration v3 round 1 status (2026-12-21, chunk r1-fight-ports)
 

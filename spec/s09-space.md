@@ -948,7 +948,8 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
   [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit. hands_used is what is held before the act,
   without the thing itself. The grips are not added to the argument of can_hold (as s13 6.3.1 does with total grips − 1),
-  because can_hold also takes the mass limit from the free hands and a thing of two grips is borne by both.
+  because can_hold also takes the mass limit from the free hands and a thing of two grips is borne by both. The carry limit
+  is that of s06 3.5 and 3.7; for a body it replaces the mass limit of s03 3.34, and gravity is not counted yet (DECISIONS 62).
   cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from the one table,
   we_body::timing::item_seconds, for the actor's body (fine hands): take/pick_up, give and draw:* are the body actions of s06 3.23, stow = 1.5 · draw [unverified]; put 1, hide:place 4,
   hide:bag 2, search:place 60, search:person 20 s (the exchange classes of s13 6.2, 6.3.6); throw 1, wear 20, take_off 15 s

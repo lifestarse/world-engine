@@ -21,6 +21,7 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 
 13. **Perceive point now opens with a sensing pass.** `pipeline::SENSE = [Hazards, Perception]` (new `Link::sense` hook) fills the raw percepts (hazard cues, base sight and hearing with the sleepers' wake rolls, gestures) before the w2 3.1 chain `[Acts witness, Body wake, Perception attention, Society guess]` runs. Without it, wake and witness ran on an empty map. If ARCHITECTURE.md lists the Perceive systems, it could mention the pre-pass.
 14. **we-environ / we-contracts: air pressure at a point.** The quench uses the boiling point of water at `Scene.air_bar` (default 1.01325 bar, host-set; None = 100 C with the gap `fire.no_air_pressure`). An air pressure on `EnvPoint` would let the scene read it from the environment.
+15. **we-world: the `space` configuration of a world.** OPEN. `WorldActionContext::new` fills in `SpaceConfig::default()`, and the engine configuration has no `space` section, so no running world can set a `space` key (DECISIONS.md 22). Nothing outside tests builds the context yet. Its first production caller should add the section and pass it in, with a test that a changed opening hour changes the answer.
 
 ## Integration round 1 status (2026-12-20)
 

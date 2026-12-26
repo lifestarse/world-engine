@@ -172,7 +172,7 @@ Pass 5 (review fixes):
   it his (`ClassMeta.to_actor`; test `buying_brings_the_thing_and_negotiating_does_not`). It is refused with `thing.none` when the frame names no person as the
   seller (role recipient; a shop included) or when the thing is not owned by a named seller (role patient; tests
   `a_purchase_needs_a_seller_whose_thing_it_is`, we-world `a_purchase_from_nobody_is_refused`). A class-table `sell` of a thing of a
-  third person is a `Stole` with him as the victim (s13 6.3.4; `ClassMeta.sells`, tests
+  third person is a `Stole` with him as the victim (s13 6.3.5; `ClassMeta.sells`, tests
   `selling_a_thing_of_somebody_else_is_a_theft_from_the_owner`, we-world `selling_a_thing_of_a_third_person_is_a_theft_from_him`). The stake of a game goes into the
   winner's hand with its ownership, unless it belongs to somebody who does not play (DECISIONS.md 27; test `the_stake_of_a_game_goes_to_the_winner`).
 - OPEN: until the things family is staged, a class-table `buy` or `sell` moves no money, and `barter` does not hand over the
@@ -182,9 +182,9 @@ Pass 5 (review fixes):
   contract form and stays kept.
 - NOTE: the state a core act leaves on a person or a place ("groomed", "clean") is stored in the world and is in the facts of the
   next act that names him or it (we-world test `the_state_of_a_person_and_of_a_place_is_read_by_the_next_act`).
-- RESOLVED (merge 3261b2d; C5): `family::actor_of` no longer falls back to `PersonId(0)`. It returns the Myself entity, else the doer of the core
-  outcome's own effects, else None. With None the hooks find no staged act and lay no trace (tests
-  `generic_traces_name_the_actor`, `hooks_without_an_actor_find_no_staging`). RESOLVED since (chunk r1-act-facts-fields): the outcome
+- RESOLVED (merge 3261b2d; C5): `family::actor_of` no longer fell back to `PersonId(0)`. It returned the Myself entity, else the doer of the core
+  outcome's own effects, else None. With None the hooks found no staged act and laid no trace (test
+  `hooks_without_an_actor_find_no_staging`). RESOLVED since (chunk r1-act-facts-fields): the outcome
   hook is told the actor and the act number, so `actor_of` is removed and the trace names the actor also with no Myself entity (test
   `generic_traces_name_the_actor`). The judge, cost and MET hooks still find the staging by the Myself entity.
 - NEW, item 12 - **we-acts: typed rows of an act that becomes a long process.** The staged engine runs when the act starts. A process

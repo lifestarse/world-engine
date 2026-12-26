@@ -443,7 +443,8 @@ step_hold(grip, frac, dt, mods): p = frac * Π mods
    left -= dt/T ; left <= 0 -> left = 0, held_s += max(0, old_left*T), released
 cold_hand_factor(hand_c): interp over (25,1.0),(15,0.85),(10,0.7),(5,0.5),(0,0.3) (owner; orientation Heus 1995, Ergonomics 38:1209 [unverified])
 max_force_n(view) = caps.strength * 41 * 9.80665 * (mass/70)^(1/3)   [the kernel's effective_force_n]
-                    * effort_mods.strength * (hand factor if known)
+                    // caps.strength already holds effort_mods.strength and the cold hands, so neither is multiplied in
+                    // again: each counts once (DECISIONS.md 59)
 frac_needed(force) = force / max(max_force_n, 1e-6)
 ~~~
 In the acute step: need = action.hold_frac; if unconscious and need > 0 -> grip.left = 0, ReleasedGrip(unconscious). Else
@@ -724,7 +725,8 @@ a HoldOther holder whose W' hit 0 / lost consciousness / left water emits Releas
 ### 3.11 Chest-compression asphyxia (asphyxia.py)
 CRUSH_LOC_S = 30, CRUSH_DEATH_S = 360 (owner; Fruin 1993, "The causes and prevention of crowd disasters" [unverified]).
 compress_chest(vent 0..1, seconds): keeps the worst vent and the longest duration. Per step: on = min(dt, crush.left_s);
-rate = 1 - vent; debt hypoxia_s grows by rate*on; debt at or above 30 while compressed and conscious -> Faint(asphyxia); crossing 360 -> Death(asphyxia).
+rate = 1 - vent; debt hypoxia_s grows by rate*on; debt at or above 30 while compressed and conscious -> Faint(asphyxia), also when the line was crossed earlier
+[NEW] (DECISIONS 38); crossing 360 -> Death(asphyxia).
 Free breathing for off = dt - on: debt -= off * 30/60; debt reaching 0 wakes a body unconscious by Asphyxia (not one its blood loss keeps
 down: its faint goes on as BloodLoss). A fight wakes a choked-out body after 20 s of breathing air (s10 5.3 step 7); that wake sets the
 debt to 0 and, on land with no compression left, the airway to Normal, so the next choke counts from 0. Airway: Choking

@@ -135,7 +135,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
 | 6 | `we-names` | 1 | Procedural proto-languages and daughters, word and name generation, optional real-name bank, orthography and inflection plugins, name registry | s05 (all but the approximate quantities of 3.12) | core | 3 800 |
 | 7 | `we-planet` | 1 | Star/body/interior/atmosphere records, icosphere grid, plates, relief, sea level, erosion, climate, hydrology, biomes, resources, sub-cell sampling, channel geometry, validation, fingerprint | s03 (planet half: 2.1-2.7, 3.1-3.25, 4.1) | core | 5 000 |
-| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.5-2.6, 3.4-3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
+| 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.6, 3.5, 3.8, 3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
 | 9 | `we-body` | 2 | One organism: generation, needs, reserves, exertion, thermal, immersion, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs, animals | s06 | core, contracts, checks | 9 500 |
 | 10 | `we-perception` | 2 | `senses`: five channels at discrete levels, attention, bearing, recognition, labels, language understanding. `knowledge`: sealed per-agent ledger, forgetting, telling, rumor, experiments, `AgentPort` | s08 | core, contracts, checks | 6 500 |
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
@@ -1564,7 +1564,7 @@ pub struct WorldState {
     pub people: Table<PersonId, Person>,           // materialised persons (Lod >= Background)
     pub creatures: Table<CreatureId, Creature>,
     pub sites: Table<SiteId, SiteState>,           // per settlement: lod, day cursor, place graph overlay, hazard ledger,
-                                                   //   snow and water temperature cells, land store, price shocks
+                                                   //   snow and water temperature cells, price shocks
     pub items: ItemRegistry,                       // we-space
     pub whereabouts: WhereaboutsRegistry,          // we-space
     pub ties: TieBook,                             // we-mind
@@ -1574,7 +1574,8 @@ pub struct WorldState {
     pub society: SocietyStore,                     // we-society (law cases, captives, musters, groups, kin graph)
     pub names: NameRegistry,                       // we-names (overrides + language splits; empty today: nothing in the
                                                    //   running world writes it, DECISIONS.md 24, OPEN in requests/we-names.md)
-    pub acts: ActsStore,                           // we-acts (traces, processes, roll counters)
+    pub acts: ActsStore,                           // we-acts (traces, processes, roll counters, family states: the land
+                                                   //   store is one)
     pub scenes: Table<SceneId, SceneSlot>,         // opaque to we-sim; the Scene struct lives in we-links
     pub agenda: Agenda<Wake>,
     pub gaps: GapLog,

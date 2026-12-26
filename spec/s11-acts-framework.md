@@ -919,7 +919,7 @@ Events emitted to the world event bus / ledger:
 - `ActAttempted{actor, class, plan_hash, ruling, degree, seconds, met}`
 - `ActRefused{actor, class, reason, role, attempt}` (attempt=true still charges the time of the started step [NEW])
 - `EntityStateChanged{entity, from, to, by}`; `ThingMade{key, kind, from:[ids], by, at}`; `TraceLeft{place, kind, by, life_s}`
-- `WoundInflicted{actor, kind, site, severity}` -> body subsystem
+- `WoundInflicted{actor, victim, kind, site, severity}` -> body subsystem (`actor` did the act, `victim` is the wounded body [NEW], DECISIONS.md 39)
 - `OffenceCommitted{kind, actor, victim, witnesses}` -> society/law subsystem
 - `ActNoticed{observer, actor, channel, level, bearing}` -> perception/mind
 - `ProcessStarted/Advanced/Finished/Interrupted{pid, actor, family}`

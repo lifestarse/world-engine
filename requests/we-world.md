@@ -54,6 +54,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 7. **we-acts: no `Facts` builder from the world or a scene.** The dispatcher starts from `Facts::human()`,
    adjusts pain and sleep from the body and adds the entities the frame names. Wanted: `Facts` from
    `(WorldState, PersonId)` and from `(Scene, ActorId)`.
+   PARTLY RESOLVED: the first is `Engine::own_facts` over `act_facts_without` (crates/we-world/src/dispatch.rs; it starts from
+   `we_acts::human_facts()`). OPEN: one from `(Scene, ActorId)`; an open scene reaches the facts only by the things its links moved.
 
 8. **we-cosmos -> we-hazards adapter.** `PlanetModel::cataclysm_planet` and
    `we_hazards::cataclysm::PlanetInput` are different types; we-world converts through a serde re-read
@@ -396,8 +398,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `the_way_out_of_a_scene_starts_at_the_place_of_the_scene`.
 - DONE: while a scene is open, acts and the gear of a cast member follow the scene's copy of a thing its links moved
   (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
-  it down, and does not bring it into a second scene or back into the first. Tests:
-  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
+  it down, unless who has it now is within arm's reach (s11 3.3), and does not bring it into a second scene or back into the first. Tests:
+  `one_who_lost_a_thing_in_a_scene_cannot_lay_it_down`, `one_who_lost_a_thing_lays_it_down_out_of_a_hand_in_reach`, `one_who_lost_a_thing_in_a_scene_does_not_bring_it_along`.
 - DONE: a thing dropped or wrested in a scene and taken back by the one its record still names is his again in the scene
   (`Engine::moves_of`, `Engine::note_moves`, `Engine::refresh_gear`; DECISIONS 28). Tests:
   `a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there`,

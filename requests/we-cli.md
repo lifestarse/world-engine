@@ -83,7 +83,7 @@ Upstream API changes that would let the CLI drop a local work-around. None block
 - OPEN: `serve` / `observe --dry-run` (`fork`), `inspect`, `verify` and `rollback` without `--to` have the same race beside a live writer, as on main.
 - CHANGED: over the serve protocol a `subscribe` during an active subscription only replaces its `kinds`; it no longer skips the rows an `event_error` named. Test: `a_subscribe_during_a_subscription_keeps_the_undelivered_rows_due` (src/serve.rs).
 - NEW tests of a rollback to a save point of another build through the command and the protocol: `a_rollback_to_a_save_point_of_another_build_exits_with_the_version_code`, `rollback_over_the_protocol_names_a_save_point_of_another_build` (src/serve.rs).
-- NOTE: the tests named without a file are in crates/we-cli/tests/e2e.rs, src/commands.rs or src/error.rs. None of them has been compiled or run yet.
+- NOTE: the tests named without a file are in crates/we-cli/tests/e2e.rs, src/commands.rs or src/error.rs. They pass in the workspace run of merge 0b40d43 (4020 passed, 0 failed, 3 ignored).
 
 ## Round 2, team saves (2026-12-26)
 

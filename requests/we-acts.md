@@ -67,8 +67,9 @@ grows them (we-sim's `apply_effects` would route them):
 * **Things made**: lowered to `ItemMade` only when the mass of the inputs is known (`ThingSpec.mass_kg` must be
   positive); the product kind is a `SpecKey` (mixture, thing, produce, text). The `ItemMade` rows come last, because they use up their inputs.
 * **Wound side**: a hand wound is lowered to the arm of the hand holding something (else the first usable hand,
-  right first) when `Facts.slots` is given; with derived slots it is `BodyPart::RightArm` as in Python. Handedness
-  itself is not in the facts.
+  right first) when `BodyCaps.slots` is given. Derived slots name the things held in id order, so the arm
+  follows from them in the same way (`ActFacts::working_arm`). Handedness itself is not in the facts. Whose body the wound is
+  on: see spec-acts:ACTS-2 at the end of this file.
 
 ## 3. we-core: `Degree::Impossible` (-4) versus s11 PY-BUG-8
 
@@ -127,12 +128,13 @@ we-core that -4 is never rolled, would settle it.
 we-acts now provides (additive API only; no existing signature changed, the save of a world with no stateful family is byte-identical because the new field is skipped when empty):
 
 * `ActFamily::state() -> Option<SimpleValue>`, `ActFamily::load_state(&SimpleValue)`, `ActFamily::daily(&DailyCtx)` (all default no-ops) and `ActsStore.family_state: BTreeMap<FamilyId, SimpleValue>` (serde default, skipped when empty). `ActsStore::attempt`, `advance_processes_with` (re-check) and the new `ActsStore::daily(&Families, &DailyCtx)` / `ActsStore::price_in` load the stored state into the family before its hooks and take it back after. So a family state lives in `WorldState.acts` and its snapshot even when the world rebuilds `FamilyRegistry::standard()` per act.
-* `DailyCtx { day, now, world: &dyn DailyWorld }`, `DailyWorld::weather(&TargetRef, day) -> DayWeatherView { t_c, rain_mm, density }`.
+* `DailyCtx { day, now, world: &dyn DailyWorld }`, `DailyWorld::weather(&TargetRef, day) -> Option<DayWeatherView { t_c, rain_mm, density }>`.
 * `ActsStore::close_day(&ActsCatalog, day) -> DayActs { day, time_use, rows }`: takes every log row except those of processes still going, and sums them with `time_use`. It is the day-boundary drain; `drain_log` still takes everything.
 
 Requests (REQ-ACTS-MAT-3, REQ-ACTS-WIRE-3):
 
 1. we-acts-material: implement `state` / `load_state` / `daily` on `MaterialFamily` for LAND_ANIMALS. `state` serializes the `LandStore` and returns `SimpleValue::NULL` when it equals `LandStore::default()`, so no golden changes until land is used. `load_state(NULL)` resets to the default. `daily` calls `daily_to(ctx.day, weather adapter over ctx.world, now_h from ctx.now)`. Callers of `set_land_store` / `land_store` must then go through `ActsStore.family_state`.
+   - RESOLVED (merge 23694bf, chunk r1-family-state-world).
 2. we-world, two parts:
    - RESOLVED (chunk r1-family-state-world): `Engine::acts_day` calls `ActsStore::daily` with a weather adapter at each standard day boundary, and once at the end of `Engine::long_skip` for the last midnight it passed. Tests: we-world `a_plowed_field_is_saved_with_the_world_and_ticks_every_day`, `a_long_skip_ticks_the_land_store_like_the_same_days_in_steps`.
    - RESOLVED: the `close_day` part. `Engine::acts_day` (crates/we-world/src/dispatch.rs), called from `grid_hooks` at each day boundary and once at the end of a long skip, closes the day that ended and logs its time use as `WorldEvent::ActsDay`; only the rows of long acts still going stay in the log (we-acts test `close_day_bounds_the_log_and_keeps_going_processes`; the event is asserted in we-world tests/long_acts.rs).
@@ -147,9 +149,10 @@ Merged into main in fb45ab9 (2026-12-25): item 1 (REQ-ACTS-1; `consent` stays em
   - Tests: we-contracts `act_fields_round_trip_and_old_records_read_with_defaults`, `act_fields_are_validated`, `grasp_slots_are_explicit_or_derived`, `unbound_names_speak_for_their_role`; we-acts `judge_unknown_and_unbound`; we-world `held_things_have_the_props_mass_and_kind_of_their_items`, `the_body_fills_the_grasp_slots_manual_factor_and_walking_speed`, `a_two_handed_thing_fills_both_hands`, `a_hand_whose_arm_does_not_work_is_lost`, `water_soaked_into_worn_things_slows_the_walk`, `numb_hands_and_alcohol_slow_manual_work`.
   - OPEN (we-world): `consent` stays empty, because the world records no permission. The core judge asks it before it names an offence (`quals` in judge.rs), so in a world it never finds a consent.
 - RESOLVED: spec-acts:ACTS-2 (item 2, "Wound side"). The core mishap wound names its victim: `ActEffect::Wound { who, by, .. }`, with `who` the living patient within reach of a cut or burn of a matter primitive (`living_patient` in outcome.rs) and else the actor (DECISIONS 39). The actor feels `hurt` only by a wound of his own.
+  - What reaches the rule in a world: `heat` and `cook` (a burn) and `assemble`, as in `sew` (a cut). The judge refuses `cut`, `ignite` and `dismantle` on a living body, which has none of the props they need (`cuttable`, `flammable`, `assembled`). OPEN, owner: whether an act outside a fight can cut a living body.
   - Outcome and lowering: we-acts `a_fumbled_cut_wounds_the_living_patient_not_the_actor`, `a_slip_does_not_wound_a_patient_out_of_reach`, `the_actor_feels_hurt_only_by_a_wound_of_his_own`.
-  - Pipeline (effects, event and contract): we-acts `an_attempt_that_burns_a_living_patient_wounds_the_patient`.
-  - Bodies of a world: we-world `a_mishap_on_a_living_patient_wounds_the_patients_body` (cut and heat).
+  - Pipeline (effects, event and contract): we-acts `an_attempt_that_burns_a_living_patient_wounds_the_patient`, `an_attempt_that_sews_a_living_patient_wounds_the_patient`; the refusal `the_judge_refuses_to_cut_a_living_body`.
+  - Bodies of a world: we-world `a_mishap_on_a_living_patient_wounds_the_patients_body` (sew and heat, both let through by the judge; it refuses cut).
 - `ActFamily::outcome_extra` is told the actor and the act number (`actor: ActorId, n: u64`, requests/we-acts-material.md 8 and 10). `ActEffect::doer`, by which the families guessed the actor, is removed.
 - `ActsCatalog::thing_props` takes the tool props from a broken thing (DECISIONS 40).
 - A name left unresolved in the frame is never replaced (s11 3.3, PY-BUG-4 and PY-BUG-10): the core judge translates a step role back to its frame role and refuses an unresolved tool as `ThingNotSeen`, the material and the social families refuse an unresolved name of any entity role, and we-world stages no act with one. Tests: we-acts `unbound_name_follows_the_renamed_role_of_fill`, `an_unresolved_tool_is_not_replaced`; we-acts-material `an_unresolved_name_is_not_seen`; we-acts-social `an_unresolved_name_is_not_seen`; we-world `a_vanished_thing_is_not_replaced_by_another`, `a_vanished_opponent_is_not_replaced_by_who_is_around`.

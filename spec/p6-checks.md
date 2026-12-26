@@ -825,7 +825,7 @@ fn observe(result: &Resolved, viewer: ObserverRole) -> Observation; // outcome c
 
 Events emitted to the world ledger (`[NEW]` explicit event types; Python only returns sealed dicts):
 `CheckResolved{actor, skill, key, target, rolls, degree}`, `ContestResolved{kind, a, b, outcome}`,
-`AttackResolved`, `DamageResolved`, `WoundInflicted{actor, wound}`, `ConditionChanged`, `SaveResolved`,
+`AttackResolved`, `DamageResolved`, `WoundInflicted{actor, victim, wound}` (`actor` did the act, `victim` is the wounded body; DECISIONS.md 39), `ConditionChanged`, `SaveResolved`,
 `AttitudeChanged{listener, persuader, topic, from, to}`, `VitalStatusChanged`.
 
 ---------------------------------------------------------------------------------------------------------------------
