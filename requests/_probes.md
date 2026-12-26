@@ -151,6 +151,8 @@ Small defects found by the second wave; each is a few lines and a test.
   - Cause: These are different talks of one day, not one talk written many times. off_screen_day plans each talk at its own minute `m` and applies the tie rule there (at least 60 min apart), but returns the events without the minute. The daily pipeline then stamps them all with the closing midnight, so they look identical. Closeness itself is changed by the normal talk rule; only the log is wrong.
   - Where: crates/we-sim/src/contacts.rs:113-122 (called from crates/we-sim/src/daily.rs:914)
   - Fix: Sum the changes per (a, b, axis) in off_screen_day and return one row per pair and axis for the day. Keeping each talk's own instant would need timed events out of the daily systems, which is a larger change.
+- **P298 OPEN** (seen in the sweep of all acts, cause from its rows and a look at the code, impact 2): In a scene every act with a door as destination is refused without a code.
+  - All 63 refusals without a code have one cause: the act was given an exit as destination inside a shared scene. The engine knows why (only the Leave move takes a person out of a scene, cause 'exit.by_leave') but the player gets an empty refusal, even for attacks and hugs that have nothing to do with leaving. Expected: A reason such as 'leave the scene first'; acts that do not travel ignore the destination or say that the target is missing.
 
 ## 2. People answer, know each other and are told what happens to them
 - **P5 OPEN** (missing_feature, impact 3, size M; 20 of 49 reports: w03.1, w21.1, w28.2, w06.1, w09.1, w11.1, w28.1, w25.1, ...): Inhabitants hear speech but never answer, react or remember it.
