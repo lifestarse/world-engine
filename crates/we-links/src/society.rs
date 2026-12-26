@@ -991,7 +991,7 @@ mod tests {
     }
 
     /// The dead, wounded, fled and captured of a side.
-    fn row(s: &Scene, side: u64) -> [u32; 4] {
+    fn counts(s: &Scene, side: u64) -> [u32; 4] {
         tally(s).sides[&SideId(side)]
     }
 
@@ -1007,21 +1007,21 @@ mod tests {
         hurt(&mut s, hurt_one, 9_001);
         crate::fight::leave(&mut s, &[hurt_one]);
         walk_out(&mut s, &mut data, hurt_one);
-        assert_eq!(row(&s, 2), [0, 1, 1, 0], "wounded, and he fled a live fight");
+        assert_eq!(counts(&s, 2), [0, 1, 1, 0], "wounded, and he fled a live fight");
         // sides 1 and 3 still fight: whoever leaves now flees too, unhurt
         crate::fight::leave(&mut s, &[whole]);
         walk_out(&mut s, &mut data, whole);
-        assert_eq!(row(&s, 3), [0, 0, 1, 0]);
+        assert_eq!(counts(&s, 3), [0, 0, 1, 0]);
         assert!(!s.fight_live());
         // the last one leaves a fight that is over
         crate::fight::leave(&mut s, &[stays]);
         walk_out(&mut s, &mut data, stays);
-        assert_eq!(row(&s, 1), [0; 4]);
+        assert_eq!(counts(&s, 1), [0; 4]);
         close(&mut s, &mut st, &mut data);
         assert_eq!(data.engagements.last().unwrap().sides, tally(&s).sides);
         // back in the scene he has not fled any more; his wound of it stays
         come_back(&mut s, &data, 3, &[]);
-        assert_eq!(row(&s, 2), [0, 1, 0, 0]);
+        assert_eq!(counts(&s, 2), [0, 1, 0, 0]);
     }
 
     /// Both sides walk out in one moment: each of them left a live fight, whoever is named first.
@@ -1040,7 +1040,7 @@ mod tests {
             for a in who {
                 walk_out(&mut s, &mut data, a);
             }
-            assert_eq!((row(&s, 1), row(&s, 2)), ([0, 0, 1, 0], [0, 0, 1, 0]));
+            assert_eq!((counts(&s, 1), counts(&s, 2)), ([0, 0, 1, 0], [0, 0, 1, 0]));
         }
     }
 
