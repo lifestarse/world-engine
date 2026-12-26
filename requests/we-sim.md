@@ -154,7 +154,7 @@ Fixed inside we-sim (each with a test in `src/tests_v2.rs` that fails on HEAD; c
   rolled back on a refused batch), F2 (sleep growth on the household path and the background
   day's gains reported), F3 (traits, partner_close), F4 (decayed fear; `flee` verb + Role::Flee),
   F12 (kin bases where a tie is created: talk and the router's mind batch), WSPEC-02
-  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`; the queue tests are in, no full green run yet: see
+  (`contest_after` through we-checks contests), WSPEC-06 (`agents::role_road_minutes`; RESOLVED with its queue tests in merge a48d397: see
   "chunk r1-far-skip-rollup" below),
   WSPEC-08 (`polity::muster_gear`), WSPEC-10 (no place events -> not judged; the NPC fake arrival is removed).
 
@@ -280,7 +280,10 @@ Still open (new):
 
 ## Integration v3, chunk r1-far-skip-rollup (2026-12-25)
 
-FIXED IN CODE, NO FULL GREEN RUN YET. First build and run at 390c5a6 (2026-12-26): no warnings, 3248 tests passed, 7 failed.
+Merged into main in a48d397 (2026-12-26): life:WB-12, spec-world:WSPEC-06 and the far-skip part of goldens:G6 are RESOLVED;
+`wecargo test --workspace --no-fail-fast` on the merged tree: 3935 passed, 0 failed, 3 ignored, goldens included.
+
+History: first build and run at 390c5a6 (2026-12-26): no warnings, 3248 tests passed, 7 failed.
 Two of the seven are golden files only (`genesis_full`, `stage_env`), and `golden_matrix` failed on its needs and on its
 goldens. No golden was blessed in that step (they were blessed later on 2026-12-26, see BLESS_LOG.md). The other causes were changed after that run:
 - `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut` (we-sim): the gap log depended on the cut, because the
@@ -289,12 +292,12 @@ goldens. No golden was blessed in that step (they were blessed later on 2026-12-
   `the_yearly_rows_of_a_far_skip_are_in_time_order` (now seed 2) and the war need of `planet_s1_p8.y1000` (dropped, seed 2
   keeps it): requests/we-world.md, "goldens v3".
 - `a_skipped_month_talks_and_spends_like_a_lived_one`: the food of the dependents, counted in pieces, rose in the LIVE run
-  (56 -> 66) while their cash fell (1500 -> 288), so the test no longer compares the food sums. Not run again since.
+  (56 -> 66) while their cash fell (1500 -> 288), so the test no longer compares the food sums.
 
-The next build step has to run everything again. The rules are in DECISIONS 60.
+All of them pass on the merged tree. The rules are in DECISIONS 60.
 
-- goldens:G6 (far skip): see requests/we-world.md, "goldens v3".
-- life:WB-12: an off-screen day has the talks the NPC queue would choose (`contacts::off_screen_day`) before the decay of
+- RESOLVED (merge a48d397), goldens:G6 (far skip): see requests/we-world.md, "goldens v3".
+- RESOLVED (merge a48d397), life:WB-12: an off-screen day has the talks the NPC queue would choose (`contacts::off_screen_day`) before the decay of
   ties, and a folded day also runs the weather and the hazards of its day (`daily::folded_day`). Tests:
   `a_month_off_screen_brings_people_as_close_as_a_month_on_screen` (skip and live over 30 days, closeness of all pairs),
   `wb12_a_folded_month_is_the_month_lived_day_by_day`, `wb12_the_folded_days_of_a_two_year_skip_have_weather_hazards_and_ties`,
@@ -308,7 +311,7 @@ The next build step has to run everything again. The rules are in DECISIONS 60.
   `a_split_far_skip_has_the_same_wounds_and_illnesses`) and at once in the sampled days (`daily::settle_unwell`);
   attendance is not judged on days nobody acted on; the owner of a site is read on its first refresh of each year at
   every level of detail (`polity::refresh`); ties fade by their half-lives (requests/we-mind.md item 10). Tests: DECISIONS 60.
-- spec-world:WSPEC-06: the queue runs the request at pm + road. Tests in `agents::wspec06_tests`:
+- RESOLVED (merge a48d397), spec-world:WSPEC-06: the queue runs the request at pm + road. Tests in `agents::wspec06_tests`:
   `wspec06_the_queue_runs_work_at_pm_plus_road`, `wspec06_who_leaves_in_time_starts_with_the_shift`,
   `wspec06_only_a_role_done_elsewhere_waits_for_the_road`, `wspec06_the_chosen_minutes_include_the_road`. Checked in a
   trial run (2026-12-26, undone): without the `road_minutes` override of `Daily` all four fail.

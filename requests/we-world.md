@@ -192,8 +192,8 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 
 ## Integration v3: goldens v3 (golden matrix, ARCHITECTURE 11.6)
 
-- FIXED IN CODE, NO FULL GREEN RUN YET (goldens:G6, chunk r1-far-skip-rollup; results of the first run in requests/we-sim.md,
-  "Integration v3, chunk r1-far-skip-rollup"): a far long skip (over
+- RESOLVED (merge a48d397; the far-skip part of goldens:G6, chunk r1-far-skip-rollup; test results in requests/we-sim.md,
+  "Integration v3, chunk r1-far-skip-rollup"; still OPEN in G6: no aarch64 golden run): a far long skip (over
   `far_threshold_years`) used to run nothing of ARCHITECTURE 7.2 for its Statistical sites. They now settle one timeline
   year after the other (`we_sim::daily`, DECISIONS 60): polity and planetary tier, population, `Rollup` and
   `RolledUp` rows, which the +1000 y window of tests/golden_matrix.rs asks for.
@@ -220,7 +220,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     (`hazards_to_cursor`) together with those of `settle_missed`, sorted by time, which carry the earlier instants of
     that step and of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
     days first would order a far skip; for `Engine::watch` on a Statistical site the log already stands at the present.
-  - Also fixed in code: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
+  - RESOLVED in the same merge: life:WB-12 and spec-world:WSPEC-06 (requests/we-sim.md, "Integration v3, chunk
     r1-far-skip-rollup").
   - Goldens: the keys that moved, each with its reason, are in the same section of requests/we-sim.md. Blessed 2026-12-26 (a reason per key in BLESS_LOG.md).
     One more reason for `.y1000`: the local hazards of the last year now fall on the survivors at the return, not on
