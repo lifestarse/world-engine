@@ -278,11 +278,10 @@ impl<S: EventStore> Engine<S> {
         // The light at the place, the same the person's acts have (`lux_at`). Unknown light is taken as
         // dark, as in the dispatch of an act; `note_unknown_light` records the gap when the decision is
         // applied.
+        let lux = self.lux_at(p.core.site, Some(here));
         let light = match self.lux_of(p.core.site, now).map(stage::light_view) {
             None => LightView::Dark,
-            Some(_) if indoors => self
-                .lux_at(p.core.site, Some(here))
-                .map_or(LightView::Dark, stage::light_view),
+            Some(_) if indoors => lux.map_or(LightView::Dark, stage::light_view),
             Some(open) => place
                 .sky_light
                 .map_or(open, |share| stage::canopy_light(open, share)),

@@ -1111,6 +1111,7 @@ impl FightPorts for MoraleProbe {
         duration_s(&self, key: &we_contracts::keys::DurationKey, sheet: &ActorSheet) -> we_core::gap::Known<f64>;
         drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> we_core::gap::Known<DragResult>;
         hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> we_core::gap::Known<f64>;
+        water_at(&self, env: &FightEnv, pos: we_core::geo::Xy) -> Option<FightWater>;
         swim_speed_m_s(&self, sheet: &ActorSheet, w: &FightWater) -> we_core::gap::Known<f64>;
         head_under(&self, sheet: &ActorSheet, w: &FightWater, posture: Posture) -> we_core::gap::Known<bool>;
         move_speed_m_s(&self, sheet: &ActorSheet, mode: MoveMode) -> we_core::gap::Known<f64>;
