@@ -724,7 +724,8 @@ Config `perception.meets_by_relation = 10` (meets credited to a known relation; 
 * **Captives:** surrender move → Asked; verbs accept (→ Held, tie event "spared"), disarm, bind (`can_fight=false`), guard,
   release (tie "spared"). Persisted to world.
 * **scene_end:** captives to world; fight events from log: engagement tally (`OUT_OF_CODE: died/drowned→dead, wound→wounded,
-  fled→fled`, captured = held) per side group; law: `LAW_OF_CODE: hit→struck, wound→wounded, died→killed`;
+  fled→fled`, captured = held) per side group ([NEW] who walked out of the scene counts as he left it: fled if the fight was live,
+  wounded if he got the wound here; DECISIONS 69); law: `LAW_OF_CODE: hit→struck, wound→wounded, died→killed`;
   `self_defence = the victim struck, wounded or choked the actor before the actor first did so to the victim` (an aggressor does not
   gain it by being struck back); a choke is no law code of its own, but the first one counts as an attack, before the blows of its
   moment. Killer: a death by asphyxia is a killing by the holder who choked the dead in that moment, any other death by the last one

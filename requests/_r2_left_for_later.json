@@ -1466,8 +1466,8 @@
   "files": [
    "crates/we-links/src/society.rs"
   ],
-  "effect": "A fighter who walked out of a fight scene is missing from the wounded and fled counts of its engagement record; the law case itself runs the same.",
-  "fix": "In tally, for an actor not in s.actors: count a wound if society.left_wounded contains him, and a flight if the fight has status Fled for him. In record_case use `s.actor(c.actor).is_none_or(|x| x.pos.is_none())`. Test with a wounded fighter who left.",
+  "effect": "The law case of somebody who walked out of a scene is recorded as if he were still there (actor_left false), so its first steps have no search; the later recomputation has it. The missing counts of the engagement record are fixed (DECISIONS.md 69).",
+  "fix": "In record_case use `s.actor(c.actor).is_none_or(|x| x.pos.is_none())`. Test with a fighter who left.",
   "size": "small"
  },
  {

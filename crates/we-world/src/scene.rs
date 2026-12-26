@@ -1890,6 +1890,7 @@ impl<S: EventStore> Engine<S> {
             let held: BTreeSet<ActorId> = we_links::space::exit_held(&mut run.scene, &who);
             let free: Vec<ActorId> = who.iter().copied().filter(|a| !held.contains(a)).collect();
             let _ = we_links::space::exit_commit(&mut run.scene, &free);
+            we_links::fight::leave(&mut run.scene, &free);
             for (a, to) in &leaving {
                 if held.contains(a) {
                     self.emit(WorldEvent::MoveFailed {
@@ -1913,7 +1914,10 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
-        for (a, to) in self.schedule_leavers(&run, at) {
+        let by_schedule = self.schedule_leavers(&run, at);
+        let who: Vec<ActorId> = by_schedule.iter().map(|l| l.0).collect();
+        we_links::fight::leave(&mut run.scene, &who);
+        for (a, to) in by_schedule {
             run.busy.remove(&a);
             self.interrupt_in_scene(a, &mut run, at);
             self.leave_scene(&mut run.scene, a, Some(to), at);
@@ -3025,7 +3029,8 @@ impl<S: EventStore> Engine<S> {
     /// the scene left on them now: the fear, while the scene still knows their state (at the end of
     /// the scene it would have calmed), and the events already settled for them, which a midnight
     /// before the end of the scene must not settle again. Their captivity goes to the world with them
-    /// (`society::leave`). The world acts for them from here on.
+    /// (`society::leave`). The fight of the scene has to know before (`fight::leave`), of everybody who
+    /// leaves in the moment at once. The world acts for them from here on.
     fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
         {
             let mut w =
@@ -7316,6 +7321,60 @@ mod fight_body_tests {
             return;
         }
         panic!("no scene had a hit and a bandage of its wound");
+    }
+
+    /// w3 3.17, w2 3.9: the last fighter of a side walks out of a live fight. The fight ends in flight in
+    /// that very moment, and the engagement record counts him as fled, with the wound he got in it.
+    #[test]
+    fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
+        for hurt in [false, true] {
+            let (mut e, id, a, b) = pair(SceneKind::Fight);
+            let (stays, leaves) = (ActorId::Person(a), ActorId::Person(b));
+            let to = e.graphs[&e.scenes[&id].site].street;
+            all_wait(&mut e, &[a]);
+            let run = e.scenes.get_mut(&id).unwrap();
+            // Nothing holds him: no door to queue at.
+            run.scene.door_xy = None;
+            assert!(run.fight_opened && run.scene.fight_live());
+            if hurt {
+                let new = we_contracts::body::Wound::new(
+                    WoundId(9_001),
+                    Some(BodyPart::LeftArm),
+                    WoundKind::Cut,
+                    1,
+                    run.spec.start,
+                );
+                run.scene.actors.get_mut(&leaves).unwrap().sheet.wounds.push(new.clone());
+                run.scene.fight.as_mut().unwrap().bodies.get_mut(&leaves).unwrap().wounds.push(new);
+                let mut own = leg_cut(0.0, e.st.now);
+                (own.id, own.part, own.severity) = (WoundId(9_001), BodyPart::LeftArm, 1);
+                e.st.people.get_mut(b).unwrap().body.as_mut().unwrap().wounds.push(own);
+            }
+            let ctrl = e.attach(b, ControlMode::External).unwrap();
+            e.sessions.get_mut(&ctrl).unwrap().pending =
+                Some(Pending { kind: MenuKind::Leave { to }, say: None, to: None });
+            e.resolve_moment(id).unwrap();
+            assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+            e.commit(false, false).unwrap();
+            let events = e.god().events_of::<WorldEvent>().unwrap();
+            assert!(events.iter().any(|w| matches!(
+                w,
+                WorldEvent::ActorLeft { actor, reason: LeftReason::Go, .. } if *actor == leaves
+            )));
+            let ends: Vec<(String, Option<FightEndReason>)> = events
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => {
+                        Some((end, fight_reason))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, vec![("fled".to_string(), Some(FightEndReason::Fled))]);
+            let sides = &e.link.engagements.last().unwrap().sides;
+            assert_eq!(sides[&SideId(1)], [0; 4], "{stays:?} held the place");
+            assert_eq!(sides[&SideId(2)], [0, u32::from(hurt), 1, 0]);
+        }
     }
 
     /// What was used up in the scene is still his in the world until the close; the gear of a person who
