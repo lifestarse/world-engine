@@ -1721,7 +1721,7 @@ mod tests {
         assert_eq!((road(&st, Role::Sleep, now), road(&st, Role::Drink, now)), (WALK, 0));
         // custody lets a person sleep (a restoring verb), but where it is held; once released it goes home
         let held = crate::law::accept("guard", crate::law::surrender(me, "", now), now).expect("held");
-        let released = crate::law::release(held.clone(), "law").expect("released");
+        let released = crate::law::release(held.clone(), "law", now).expect("released");
         for (rec, to, minutes, place) in [(held, None, 0, STREET), (released, Some(h), WALK, h)] {
             let mut st = st.clone();
             let state = rec.state;

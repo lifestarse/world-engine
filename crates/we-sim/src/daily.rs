@@ -745,6 +745,8 @@ fn economy(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, 
     let ref_income = s.ref_income;
     let cal = crate::time::week_calendar(st.seed);
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
+    // Before the paydays, and also for whom a scene holds.
+    crate::work::withhold_in_custody(st, site, LocalDay(day.0 - 1), 1);
     for pid in st.residents(site) {
         let mut fx = Vec::new();
         // The household purse (integration v3, life:WB-12): off screen a member eats from the
@@ -1111,6 +1113,7 @@ pub(crate) fn sampled_economy(st: &mut WorldState, or: &WorldOracles, site: Site
     }
     // The day that starts at `to` is lived after the fold.
     let last = LocalDay(clock.local(to).day.0 - 1);
+    crate::work::withhold_in_custody(st, site, LocalDay(first.0 - 1), rest);
     // The payments of a folded day are no rows of the log (`folded_day`), so these are none either.
     let mut out = settle_periodic(st, or, site, to, |econ, pid, _| we_mind::effects::econ_day(econ, pid, last).0);
     // Every share is sampled on the economies with their incomes, then applied in id order.

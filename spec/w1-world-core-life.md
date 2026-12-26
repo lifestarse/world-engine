@@ -1251,9 +1251,11 @@ non-empty task, else none.
   * otherwise (prison, hard labour, outlawry, undecided execution): gap "sentence without execution"; the person
     stays held.
   **Fugitive**: not held, the search step ("розыск") done and the offender no longer in the settlement -> closed.
+  [NEW] (DECISIONS 66) When several cases hold one prisoner, the one that ends last releases him; the others only close.
 * **Captive state machine** (pure functions over `CaptiveStatus`): `surrender(actor, side, now, to) -> Asked`;
   `accept(captor, rec, now)`: Asked -> Held (else error); `refuse(rec)`: Asked -> no status; `disarm`, `bind`,
-  `guard(guards)` (sorted unique) only when Held; `release(by)` / `escape()`: Held -> Free with `ended_by`;
+  `guard(guards)` (sorted unique) only when Held; `release(by)` / `escape()`: Held -> Free with `ended_by` and
+  [NEW] (DECISIONS 66) `until`, the instant the custody ended;
   `can_fight(rec) = !(held && bound)`. The engine never decides whether a surrender is accepted - that is the
   opponent's move. Test: surrender -> accept -> disarm -> bind (cannot fight) -> guard(["c","b"]) = ("b","c") ->
   escape = (Free, "escape"); bind on Asked is an error.
@@ -1266,7 +1268,9 @@ person -> unknown (the day is **not judged**, gap "no place events"); first "arr
 minute; events but no arrival -> known, None (absent). `(job, events) = work.attendance(job, arrived, true)`
 (lateness, absence, deduction, warning, dismissal; `sim/person/work`); money effects of the events are applied
 (deduction from the worker, credit to the employer if it has an economy). [NEW] (DECISIONS 66) A shift that began before
-the person decided for itself (the end of a skip, a site that came into focus, a release, a newcomer) is not judged. On "fired": remove salary dues (kinds
+the person decided for itself (the end of a skip, a site that came into focus, a discharge, a newcomer) is not judged, nor
+is one that began while the worker was in custody. Such a day in custody earns no wage either: the next payday comes a day
+later, and the job stays. On "fired": remove salary dues (kinds
 "зарплата"/"доход") and set `job.state = Fired` so payroll stops. No double pay: salary is only ever paid by
 `money.settle`.
 

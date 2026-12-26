@@ -441,6 +441,10 @@ impl<S: EventStore> Engine<S> {
         if let Some(pid) = persons.iter().find(|p| !self.person_lives(**p)) {
             return Err(SceneError::Spec(format!("{pid:?} died before the scene")));
         }
+        // The scene gives a prisoner back the clock of its end, so the custody before it goes by now.
+        for pid in &persons {
+            we_sim::law::pass_custody(&mut self.st, *pid, now);
+        }
         let id: SceneId = self.st.ids.alloc();
         let mut s = Scene::new(
             self.seed,
@@ -665,6 +669,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(slot) = self.st.scenes.get_mut(id) {
             slot.cast.push(actor);
         }
+        we_sim::law::pass_custody(&mut self.st, who, now);
         if let Some(p) = self.st.people.get_mut(who) {
             p.scene_held = Some(id);
         }
@@ -6484,6 +6489,47 @@ mod entry_tests {
         // The end of the scene does not take him for one released in it.
         e.close_scene(id, "test", None).unwrap();
         assert_eq!(e.link.captives.get(&actor), Some(&held));
+    }
+
+    /// DECISIONS 66: a prisoner two days in custody comes into a scene, as its cast or later, and is freed at its end.
+    /// He was fed and slept in prison: neither the scene nor the release leaves him the hunger of the custody.
+    #[test]
+    fn a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody() {
+        use we_contracts::effect::OffenceKind;
+        use we_core::time::LocalDay;
+        use we_sim::law::{accept, in_custody, surrender, LawCase, LawStep, LawStepKind, RawCase, Sentence};
+        for admitted in [false, true] {
+            let (mut e, p) = world();
+            let me = p[2];
+            let now = e.st.now;
+            let arrest = now - Span::std_days(2);
+            let today = e.st.clock_of(me).local(now).day;
+            let x = e.st.people.get_mut(me).unwrap();
+            let site = x.core.site;
+            x.plan.busy_until = arrest.minute().0;
+            let old = arrest.minute().0 - 60;
+            (x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk) = (old, old, old, old, old);
+            let acts_from = x.ext.acts_from;
+            e.st.society.captives.insert(me, accept("guard", surrender(me, "", arrest), arrest).unwrap());
+            let raw = RawCase { at: arrest, kind: OffenceKind::Stole, actor: me, victim: Some(p[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+            let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
+            e.st.society.cases.push(LawCase { n: 1, raw, site, steps, done: Vec::new(), held: true, held_day: Some(LocalDay(today.0 - 2)), sentence: Some(Sentence::Prison), fine: None, release_day: Some(today), death: false, closed: false });
+
+            let id = if admitted {
+                let id = open(&mut e, &p[..2]).unwrap();
+                e.admit(id, me).unwrap();
+                id
+            } else {
+                open(&mut e, &p[..3]).unwrap()
+            };
+            e.close_scene(id, "test", None).unwrap();
+            assert!(!in_custody(&e.st, me) && e.st.society.cases[0].closed, "admitted {admitted}: released");
+            let x = e.st.people.get(me).unwrap();
+            assert_eq!(x.plan.busy_until, now.minute().0, "admitted {admitted}");
+            let fed = now.minute().0 - 60;
+            assert_eq!([x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk], [fed; 5], "admitted {admitted}");
+            assert_eq!(x.ext.acts_from, acts_from, "admitted {admitted}: he decided for himself up to the arrest");
+        }
     }
 
     /// `who` fell asleep `lag` ago and his body was not stepped since. He is slept out: once awake

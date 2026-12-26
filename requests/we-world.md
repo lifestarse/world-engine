@@ -55,10 +55,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    requests/we-acts.md; act-facts-fields#43): `Engine::act_facts_without` (dispatch.rs) builds the facts from `(WorldState, PersonId)`:
    species, body, hands, load, things, place. `Engine::own_facts` does the same for a person in a scene, without
    the things that were dropped or wrested from him there. The species card starts from `we_acts::human_facts()`;
-   `Facts::human()` is gone. OPEN: facts for an actor of a scene who is no person (a beast); no act of his goes
-   through the acts pipeline today.
-   PARTLY RESOLVED: the first is `Engine::own_facts` over `act_facts_without` (crates/we-world/src/dispatch.rs; it starts from
-   `we_acts::human_facts()`). OPEN: one from `(Scene, ActorId)`; an open scene reaches the facts only by the things its links moved.
+   `Facts::human()` is gone. Otherwise the facts are those of the world: an open scene reaches them only by the things its
+   links moved. OPEN: facts for an actor of a scene who is no person (a beast); no act of his goes through the acts
+   pipeline today.
 
 8. **we-cosmos -> we-hazards adapter.** `PlanetModel::cataclysm_planet` and
    `we_hazards::cataclysm::PlanetInput` are different types; we-world converts through a serde re-read

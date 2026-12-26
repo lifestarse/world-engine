@@ -268,7 +268,8 @@ Still open (new):
     share of the grain factor that reaches the price of a meal (at the default elasticity -0.3 a loss of half the
     harvest gives a factor of 10.08, while food is about 13 % of income). Moves goldens.
 40. RESOLVED (2026-12-26, DECISIONS 66, not built; hazards-places#13, #14): `law::free` passes the custody off screen, test
-    `law::tests::a_released_prisoner_does_not_live_the_custody_again`. The request was: a prisoner on an Active
+    `law::tests::a_released_prisoner_does_not_live_the_custody_again`; so does the entry into a scene (`law::pass_custody`), test
+    we-world `a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody`. The request was: a prisoner on an Active
     site is no actor of the NPC loop (`agents::actors`), so `plan.busy_until` stands still for the whole custody.
     `law::free` does not move it, so after the release the NPC loop acts out the days in prison one by one, with their
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
@@ -681,7 +682,7 @@ above except the outdoor workplaces, which came later and were blessed on their 
 
 - RESOLVED (DECISIONS.md 67; society-port-planet#2, #16, far-skip-rollup#15): `PolityOracle::facts`, `site_guard` and `site_polity` return
   a `Result` with the reason (`PolityUnavailable`), and the gaps name it. `sim.polity.unavailable` has the first year without facts,
-  `sim.polity.years_unavailable` the range when the facts are back; `SiteState.polity_lost` holds an open loss. The casualties of a year without
+  `sim.polity.years_unavailable` the range when the facts are back or another reason or country begins a new loss; `SiteState.polity_lost` holds an open loss. The casualties of a year without
   facts are kept on purpose: the daily pipeline has them too. Tests: `polity::tests::{years_without_facts_are_one_range_with_their_reason,
   a_fault_of_the_society_is_named_in_the_gap, unknown_guards_are_a_gap}`.
 
@@ -689,6 +690,12 @@ above except the outdoor workplaces, which came later and were blessed on their 
 
 - RESOLVED (far-skip-rollup#40): a shift that began before the person decided for itself (`PlanExt.acts_from`) is not judged. Test:
   `work::tests::a_shift_that_began_before_the_focus_is_not_judged`.
+- RESOLVED (last review of this branch): a shift that began in custody is not judged, whoever drives the prisoner, and earns no wage; the
+  record of a captive keeps the end of the custody (`Captive.until`), so a release just past midnight does not wipe the day of the arrest; of
+  two cases against one prisoner the last to end frees him. Tests: `work::tests::{a_prisoner_is_not_absent_from_work,
+  an_arrest_after_the_start_of_the_shift_leaves_the_day_judged, a_release_before_the_attendance_leaves_the_last_day_of_custody_out,
+  a_release_past_midnight_leaves_the_day_of_the_arrest_judged, a_prisoner_draws_no_wage_for_the_days_in_custody,
+  the_sampled_days_of_a_fold_pay_no_wage_for_the_sentence}`, `law::tests::a_prisoner_of_two_cases_is_freed_by_the_last_to_end`.
 - RESOLVED (far-skip-rollup#22): no off-screen talks at minutes lived on screen. Test:
   `contacts::tests::the_hours_lived_on_screen_have_no_second_talks`.
 - RESOLVED (far-skip-rollup#0): the population of a settlement is the count of its year (`PolityOracle::site_people`), read before the
@@ -697,5 +704,9 @@ above except the outdoor workplaces, which came later and were blessed on their 
   `the_sleep_phase_does_not_count_the_days_of_a_fold`, we-world `a_neighbour_is_awake_by_the_clock_of_the_moment`.
 - OPEN - we-sim (known limits of DECISIONS 66; found by reading, not run): the day a skip begins in runs the economy of a whole off-screen
   day on top of the part lived on screen, and a day that begins off screen and ends in focus has no talks for its first part.
+- OPEN - we-sim / we-mind (known limit of DECISIONS 66; found by reading, not run): a prisoner of a site out of focus lives the ordinary
+  background day (`agency::background::background_day`): the row says he worked, the skill of his job is used and grows, and he buys his food
+  from his own purse. Needed: `BackgroundCtx` says that he is in custody, and such a day has no work and no shopping. The wage is right already.
 - Goldens that move: every fingerprint (`acts_from`, `SNAPSHOT_FORMAT` 17); the planet worlds also by the people of their
-  settlements; windows with a skip also by the attendance and the talks of the days at its ends.
+  settlements; windows with a skip also by the attendance and the talks of the days at its ends; windows with a prisoner also by his
+  attendance on an Active site, his paydays at every level of detail but Statistical, and the case that frees him.

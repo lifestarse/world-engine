@@ -220,7 +220,8 @@ fn lose_facts(st: &mut WorldState, site: SiteId, polity: PolityId, year: i64, wh
     out
 }
 
-/// The missing years of a site's country are over in `year`: one gap with the range, `year` excluded.
+/// A loss of a site's country ends in `year`, the first year with facts again or the one in which the country or the
+/// reason changed (`lose_facts`): one gap with the range, `year` excluded.
 fn end_loss(st: &mut WorldState, site: SiteId, year: i64) -> Option<SimEvent> {
     let lost = st.sites.get_mut(site)?.polity_lost.take()?;
     st.gap("sim.polity.years_unavailable", format!("{site:?}:{:?}:{}..{year}", lost.polity, lost.from))

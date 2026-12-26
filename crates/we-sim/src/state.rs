@@ -181,8 +181,8 @@ pub struct PlanExt {
     /// End of the last action this person performed (w1 3.15 `onscreen_m`).
     pub onscreen: Option<Instant>,
     /// \[NEW\] (DECISIONS 66) From when on this person has decided for itself: since it came into the world,
-    /// or since the end of the last hours that went by without a decision (`daily::pass_off_screen`, `law::step`). A shift
-    /// that began before is not judged (`work::judge_day`).
+    /// or since the end of the last hours that went by without a decision (`daily::pass_off_screen`). A shift that
+    /// began before is not judged (`work::judge_day`). Custody does not move it: `law::Captive` keeps its hours.
     pub acts_from: Instant,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,

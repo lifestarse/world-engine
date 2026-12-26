@@ -59,3 +59,7 @@
     (`scale_at` reads them lazily) and only a sparse scale whose value at now is 0 with base 0 is removed. Tests:
     `frequent_decay_calls_do_not_stop_the_decay`, `sparse_scales`, we-sim `ties_fade_in_a_fold_by_their_half_lives`.
     Goldens with fear, respect or grudge may move.
+11. OPEN - we-mind (older than branch fix/r2-world; found by reading, not run): a dismissed worker is paid on. w1 3.25 sets `job.state = Fired` "so
+    payroll stops", but `person::work::pay_due` and `advance_pay` do not read the state, so `econ_day` and `background_day` pay the full wage
+    every month. It shows only when `WorkConfig.fire_after` is set (default None). Needed: a rule for the days worked since the last payday
+    (paid at the dismissal or lost, owner to say), then no wage for a job that is not `Employed`, with a test over the next payday.

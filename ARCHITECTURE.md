@@ -1906,7 +1906,8 @@ myworld/
   format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
   1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` 17
-  (DECISIONS.md 66, 67, 69) adds `PlanExt.acts_from` and `SiteState.polity_lost`, among others. `SNAPSHOT_FORMAT` covers everything the snapshot
+  (DECISIONS.md 65, 66, 67, 69) adds `WhereaboutsRegistry.trail`, `Wildfire.seen`, `PlanExt.acts_from`,
+  `Captive.until`, `SiteState.polity_lost` and `SocietyScene.left_fled`, and drops `LinkConfig.draw_s`. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it

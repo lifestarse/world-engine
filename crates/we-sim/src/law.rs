@@ -35,6 +35,8 @@ pub struct Captive {
     pub captor: String,
     pub side: String,
     pub since: Instant,
+    /// \[NEW\] (DECISIONS 66) When the custody ended; None as long as it has not.
+    pub until: Option<Instant>,
     pub state: CaptiveState,
     pub disarmed: bool,
     pub bound: bool,
@@ -44,7 +46,7 @@ pub struct Captive {
 
 /// A person asks to surrender.
 pub fn surrender(actor: PersonId, side: &str, now: Instant) -> Captive {
-    Captive { actor, captor: String::new(), side: side.to_string(), since: now, state: CaptiveState::Asked, disarmed: false, bound: false, guarded_by: Vec::new(), ended_by: String::new() }
+    Captive { actor, captor: String::new(), side: side.to_string(), since: now, until: None, state: CaptiveState::Asked, disarmed: false, bound: false, guarded_by: Vec::new(), ended_by: String::new() }
 }
 /// Asked -> Held.
 pub fn accept(captor: &str, mut rec: Captive, now: Instant) -> SimResult<Captive> {
@@ -84,22 +86,28 @@ pub fn guard(mut rec: Captive, guards: &[PersonId]) -> SimResult<Captive> {
     rec.guarded_by = g;
     Ok(rec)
 }
-/// Held -> Free.
-pub fn release(mut rec: Captive, by: &str) -> SimResult<Captive> {
+/// Held -> Free at `now`.
+pub fn release(mut rec: Captive, by: &str, now: Instant) -> SimResult<Captive> {
     held(&rec, "release needs a held captive")?;
     rec.state = CaptiveState::Free;
+    rec.until = Some(now);
     rec.ended_by = format!("release:{by}");
     Ok(rec)
 }
-/// Held -> Free.
-pub fn escape(mut rec: Captive) -> SimResult<Captive> {
+/// Held -> Free at `now`.
+pub fn escape(mut rec: Captive, now: Instant) -> SimResult<Captive> {
     held(&rec, "escape needs a held captive")?;
     rec.state = CaptiveState::Free;
+    rec.until = Some(now);
     rec.ended_by = "escape".to_string();
     Ok(rec)
 }
 pub fn is_held(rec: &Captive) -> bool {
     rec.state == CaptiveState::Held
+}
+/// \[NEW\] Whether the captive was held at `t`, in a custody that lasts or in one that is over.
+pub fn held_at(rec: &Captive, t: Instant) -> bool {
+    rec.state != CaptiveState::Asked && rec.since <= t && rec.until.is_none_or(|end| t < end)
 }
 pub fn can_fight(rec: &Captive) -> bool {
     !(is_held(rec) && rec.bound)
@@ -224,6 +232,15 @@ pub struct SocietyStore {
     pub drafted: BTreeMap<PersonId, Drafted>,
     pub musters: Vec<MusterNotice>,
     pub war: BTreeMap<String, WarTally>,
+}
+
+impl SocietyStore {
+    /// \[NEW\] The local day the sentences of `pid` end: the last release day of the open cases that hold him. None
+    /// while one of them has none yet.
+    pub(crate) fn release_day(&self, pid: PersonId) -> Option<LocalDay> {
+        let holding = self.cases.iter().filter(|c| c.raw.actor == pid && c.held && !c.closed);
+        holding.map(|c| c.release_day).collect::<Option<Vec<LocalDay>>>()?.into_iter().max()
+    }
 }
 
 /// The deed kind of we-society's law table for an offence effect; a lie has no row (a matter of
@@ -453,7 +470,7 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
                             }
                         }
                         case.fine = Some(Money(cut));
-                        free(st, actor, at);
+                        free(st, i, at);
                         case.closed = true;
                     }
                     None => out.extend(st.gap("sim.law.fine_share_undecided", "world.law.fine_share")),
@@ -475,9 +492,10 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
         }
         // Custody has a duration [NEW].
         if case.held && !case.closed && case.release_day.is_some_and(|d| day >= d) {
-            free(st, actor, at);
             case.closed = true;
-            out.push(SimEvent::Law { case: case.n, step: "released".to_string() });
+            if free(st, i, at) {
+                out.push(SimEvent::Law { case: case.n, step: "released".to_string() });
+            }
         }
         // Fugitive: searched for and gone -> closed.
         if !case.held && !case.closed && case.done.contains(&LawStepKind::Search) && !here {
@@ -492,25 +510,35 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
     out
 }
 
-/// Lets a prisoner go at `at`. The NPC loop leaves out who is in custody, so his personal clock stands at the
-/// arrest: he was fed and slept in prison, and the clock and the needs go to the release with him
-/// (`daily::pass_off_screen`). The clock of a person driven by a controller on an Active site is his
-/// controller's. Everybody decides for himself again only from the release on: a scene that ends just past a
-/// midnight frees before the attendance of that midnight is judged (`work::judge_day`).
-fn free(st: &mut WorldState, actor: PersonId, at: Instant) {
-    if let Some(c) = st.society.captives.remove(&actor) {
-        if let Ok(c) = release(c, "law") {
-            st.society.captives.insert(actor, c);
-            if let Some(p) = st.people.get_mut(actor) {
-                p.ext.acts_from = at;
-            }
-        }
+/// Ends the custody of the prisoner of case `i` at `at`, unless another open case still holds him: the case
+/// that ends last frees him. Returns whether he went free. The end stays on his record (`Captive.until`), so a
+/// day judged later knows which hours he was held (`held_at`).
+fn free(st: &mut WorldState, i: usize, at: Instant) -> bool {
+    let actor = st.society.cases[i].raw.actor;
+    if st.society.cases.iter().enumerate().any(|(j, c)| j != i && c.raw.actor == actor && c.held && !c.closed) {
+        return false;
     }
-    let driven = st.people.get(actor).is_some_and(|p| {
-        matches!(p.control, crate::state::ControlKind::External(_)) && st.sites.get(p.core.site).is_some_and(|s| s.lod >= we_core::sched::Lod::Active)
-    });
-    if !driven {
-        crate::daily::pass_off_screen(st, actor, at);
+    let Some(Ok(freed)) = st.society.captives.get(&actor).cloned().map(|c| release(c, "law", at)) else { return false };
+    pass_custody(st, actor, at);
+    st.society.captives.insert(actor, freed);
+    true
+}
+
+/// \[NEW\] (DECISIONS 66) The custody of a prisoner up to `at` goes by off screen; nothing for who is free. The NPC loop
+/// leaves out who is in custody, so his personal clock stands at the arrest: he was fed and slept in prison, and
+/// the clock and the needs go to `at` with him (`daily::pass_off_screen`). The clock of a person driven by a
+/// controller on an Active site is his controller's. From when on he decides for himself (`PlanExt::acts_from`)
+/// stays: he did so up to the arrest, and which hours he was held is on his record.
+pub fn pass_custody(st: &mut WorldState, actor: PersonId, at: Instant) {
+    let Some(p) = st.people.get(actor).filter(|_| in_custody(st, actor)) else { return };
+    let active = st.sites.get(p.core.site).is_some_and(|s| s.lod >= we_core::sched::Lod::Active);
+    if active && matches!(p.control, crate::state::ControlKind::External(_)) {
+        return;
+    }
+    let acts_from = p.ext.acts_from;
+    crate::daily::pass_off_screen(st, actor, at);
+    if let Some(p) = st.people.get_mut(actor) {
+        p.ext.acts_from = acts_from;
     }
 }
 
@@ -529,9 +557,13 @@ mod tests {
         assert!(!can_fight(&c));
         let c = guard(c, &[PersonId(9), PersonId(3), PersonId(9)]).unwrap();
         assert_eq!(c.guarded_by, vec![PersonId(3), PersonId(9)]);
-        let c = escape(c).unwrap();
+        let (before, end) = (Instant::at_minute(4), Instant::at_minute(9));
+        assert_eq!([before, t, end].map(|x| held_at(&c, x)), [false, true, true]);
+        let c = escape(c, end).unwrap();
         assert_eq!((c.state, c.ended_by.as_str()), (CaptiveState::Free, "escape"));
         assert!(can_fight(&c));
+        assert_eq!([before, t, end].map(|x| held_at(&c, x)), [false, true, false], "the record keeps the hours he was held");
+        assert!(!held_at(&surrender(PersonId(1), "s", t), t), "who only asks is not held");
     }
 
     #[test]
@@ -588,6 +620,40 @@ mod tests {
             step(&mut st, &or, site_a(), day, at);
             assert_eq!(held_since(&st, me), Some(first), "case {n}");
             assert!(st.society.cases.iter().all(|c| c.held), "case {n}");
+        }
+    }
+
+    /// DECISIONS 66: two cases hold one prisoner. The one that ends first closes without freeing him; he goes free
+    /// once, on the last release day.
+    #[test]
+    fn a_prisoner_of_two_cases_is_freed_by_the_last_to_end() {
+        use crate::tests::{oracles, site_a, world};
+        let mut or = oracles(true);
+        or.cfg.fine_permille = Some(100);
+        or.cfg.prison_days = 3;
+        let (fine, prison) = (OffenceKind::Stole, OffenceKind::Tortured);
+        // (deed, days from the arrest to the day the guard came for it), and the day he goes free.
+        for (deeds, freed) in [([(fine, 0), (prison, 0)], 4), ([(prison, 0), (fine, 0)], 4), ([(prison, 0), (prison, 1)], 5), ([(prison, 1), (prison, 0)], 5)] {
+            let (mut st, ids) = world(51, &or);
+            let me = ids[2];
+            st.sites.get_mut(site_a()).expect("site").law_code = Some(LawCode::Codified);
+            let (now, clock) = (st.now, st.clock_of(me));
+            let today = clock.local(now).day.0;
+            for (n, (kind, later)) in (1..).zip(deeds) {
+                let raw = RawCase { at: now, kind, actor: me, victim: Some(ids[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
+                let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
+                st.society.cases.push(LawCase { n, raw, site: site_a(), steps, done: Vec::new(), held: true, held_day: Some(LocalDay(today + later)), sentence: None, fine: None, release_day: None, death: false, closed: false });
+            }
+            st.society.captives.insert(me, accept("guard", surrender(me, "", now), now).expect("held"));
+            let mut released = Vec::new();
+            for d in 1..=6 {
+                let day = LocalDay(today + d);
+                let ev = step(&mut st, &or, site_a(), day, clock.day_start(day));
+                released.extend(ev.iter().filter(|e| matches!(e, SimEvent::Law { step, .. } if step == "released")).map(|_| d));
+                assert_eq!(held_since(&st, me), (d < freed).then_some(now), "{deeds:?}: day {d}");
+            }
+            assert_eq!(released, [freed], "{deeds:?}");
+            assert!(st.society.cases.iter().all(|c| c.closed), "{deeds:?}");
         }
     }
 

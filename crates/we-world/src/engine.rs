@@ -95,7 +95,8 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// replayed under other rules. DECISIONS.md 69: an open scene keeps who left it in flight
 /// (`SocietyScene.left_fled`) and no draw times of its own (`LinkConfig.draw_s` is gone), and a hazard
 /// wound has one id in the scene and in the body. DECISIONS.md 66: a person keeps since when it decides for
-/// itself (`PlanExt.acts_from`), and the population anchor of a site is the count of its year.
+/// itself (`PlanExt.acts_from`), the record of a captive when his custody ended (`Captive.until`), and the
+/// population anchor of a site is the count of its year.
 /// DECISIONS.md 65: the whereabouts registry keeps the movements since the last hazard pass
 /// (`WhereaboutsRegistry.trail`), a tracked wildfire knows whether it was seen from the town
 /// (`Wildfire.seen`), and hazards meet people where they were at the hour of the event.
