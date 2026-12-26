@@ -736,6 +736,7 @@ pub fn oracles(
     let mut or = WorldOracles::bare();
     or.names = d.names.clone();
     or.cfg = cfg.sim.clone();
+    or.laws = Arc::new(cfg.world_laws.clone());
     or.judge = if cfg.python_parity {
         we_checks::Judge::python_parity()
     } else {
@@ -1502,6 +1503,35 @@ mod tests {
         let (day, dark) = (pace(10_000.0), pace(0.1));
         assert!(dark.outdoors_ms > 0.0 && dark.outdoors_ms < day.outdoors_ms, "{dark:?} vs {day:?}");
         assert_eq!(dark.indoors_ms, day.indoors_ms);
+    }
+
+    /// The laws of a world come from its configuration, and a set this build cannot run stops genesis.
+    #[test]
+    fn the_laws_of_a_world_are_those_of_its_configuration() {
+        use we_contracts::laws::Num;
+        let ordinary = crate::scene::fixture::bare(43, 2, |_| ());
+        assert!(ordinary.or.laws.is_ordinary());
+        assert_eq!(ordinary.or.laws().num(Num::PointLoad), Num::PointLoad.ordinary().value);
+        let bytes = ordinary.snapshot_bytes().expect("snapshot");
+        assert!(!String::from_utf8_lossy(&bytes).contains("world_laws"), "an ordinary world has no such key");
+
+        let seed = WorldSeed(43);
+        let mut spec: GenesisSpec = serde_json::from_str("{}").expect("spec");
+        spec.persons = 2;
+        let mut cfg = EngineConfig::bare();
+        let d = derive(seed, &spec, &cfg).expect("an ordinary world");
+        cfg.world_laws.numbers.insert(Num::PointLoad, 1.2);
+        // `derive` refuses the set (below); the oracles hand on what the configuration says, never the ordinary
+        // numbers in its place.
+        let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
+        assert_eq!(*or.laws, cfg.world_laws);
+        assert_eq!(or.laws().num(Num::PointLoad), 1.2);
+
+        let made = crate::engine::Engine::genesis(seed, &spec, cfg, we_core::record::MemStore::new());
+        match made.err() {
+            Some(GenesisError::Config(m)) => assert_eq!(m, "world_laws.numbers.point_load: not read by this build yet"),
+            other => panic!("expected a refused configuration, got {other:?}"),
+        }
     }
 
     #[test]

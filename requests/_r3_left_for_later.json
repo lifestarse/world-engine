@@ -1,0 +1,126 @@
+[
+ {
+  "id": "r3-contact#1",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/edge.rs"
+  ],
+  "effect": "No test holds the hardwood half of the wood formulas to a number.",
+  "fix": "Hand values for wood_oak_white: hardness_pa dry = 15880 * 0.68^2.15 / 1e-4 = 69.3 MPa; break_n wet/dry = (118800 * 0.68^1.16) / (171200 * 0.68^1.13) = 0.686; face pressure through a cloned table that gives the oak row a cut_j_m2 cell.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#2",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "No test holds the split force or the stiffness of a pair to a number: a wrong factor passes the suite.",
+  "fix": "split_n of the 6 cm limestone cobble = 5.9e6 * 0.06^2 / 0.9 = 23600 N, also once under a LawSet with another PointLoad; pair_elastic_pa of flint on limestone = 27.23 GPa, the same with the sides exchanged.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#3",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs",
+   "crates/we-environ/tests/contact.rs",
+   "crates/we-cli/tests/e2e.rs"
+  ],
+  "effect": "The crushing threshold CrushExcessJ (6.7 J) can change without a failing test; only the order flake, crush is tested.",
+  "fix": "Take need_j from flake() and strike at the speeds that bring need_j + 6.6 J and need_j + 6.8 J; expect Flake and Crush, with 6.7 as a literal. In the e2e core: 4.0 m/s flake, 4.2 m/s crush.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#4",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "The rule that of two equally hard things the struck one is dented has no test.",
+  "fix": "Press hammer() on core() (both flint) and assert a.dent_m == 0 and b.dent_m > 0.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#5",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "a_cut_through_parts_the_thing_and_blunts_the_edge feeds enter() a Cut that the law cannot produce (through and beyond_blade).",
+  "fix": "Drive it through contact with a real blade and a thin board, and a limestone blade for the blunted tip, or at least set beyond_blade: false.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#6",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "No test checks that pieces and the rest keep the water of the thing they came from.",
+  "fix": "Repeat one snap and one split or flake case with water_kg_per_kg > 0, compare the shares, and add the water mass to balanced().",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#7",
+  "impact": "cleanup",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "strike_energy_j writes out the formula that we_checks::combat::kinetic_energy_j has; results are the same.",
+  "fix": "End the function with we_checks::combat::kinetic_energy_j(kg, speed_m_s).",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#8",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-contracts/src/matter.rs"
+  ],
+  "effect": "The test of an impossible ContactOut covers 2 of its 7 checks.",
+  "fix": "Break each field in turn and compare the field names, as a_thing_that_is_wrong_in_itself_is_refused does.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#9",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "That a blow which splits a side leaves its dent in the softer side is tested for a press only.",
+  "fix": "Add a blow of a 2 cm limestone cobble on the beam: first split, b.dent_m about 1.891 mm, the same dent for a faster blow.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#10",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/force.rs"
+  ],
+  "effect": "No test covers the rule that crushing of the core itself is not charged to the flake.",
+  "fix": "Core with hard_pa 2.65e7 in a cloned table, blow at 2.3 m/s, rim 6 mm: first flake, one piece, both dents 0; with the crushing charged it would be a dent.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#11",
+  "impact": "open_for_next_branch",
+  "files": [
+   "crates/we-environ/data/materials.json",
+   "DECISIONS.md",
+   "requests/we-environ.md"
+  ],
+  "effect": "The fire numbers t_ig_c and krc of wood_pine_red and grass are not named as gaps; no law of this branch reads them.",
+  "fix": "In the fire branch: add null cells with a reason, after checking that no reader of ordinary worlds changes.",
+  "size": "small"
+ },
+ {
+  "id": "r3-contact#12",
+  "impact": "test_gap",
+  "files": [
+   "crates/we-environ/src/contact/flake.rs"
+  ],
+  "effect": "near() in the flake tests allows 2.5 %, so a small slip in a coefficient passes.",
+  "fix": "Compare with values calculated independently at two depths and two angles, relative tolerance about 1e-3.",
+  "size": "small"
+ }
+]
