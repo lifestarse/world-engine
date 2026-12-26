@@ -6,6 +6,7 @@ pub mod built;
 pub mod built_hours;
 pub mod cell;
 pub mod consts;
+pub mod contact;
 pub mod daylight;
 pub mod dwelling;
 pub mod stock;

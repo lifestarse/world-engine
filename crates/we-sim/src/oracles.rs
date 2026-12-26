@@ -6,6 +6,7 @@ use std::sync::Arc;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::PolityId;
+use we_contracts::laws::{LawSet, Laws};
 use we_contracts::polity::SocietyFault;
 use we_contracts::scales::{LinkKind, PlaceMedium};
 use we_contracts::space::{Address, Place, PlaceGraph};
@@ -335,12 +336,19 @@ pub struct WorldOracles {
     pub mind: we_mind::MindConfig,
     pub body: we_body::params::BodyParams,
     pub cfg: SimConfig,
+    /// \[NEW\] The numbers of the laws of this world (`EngineConfig::world_laws`); read through `laws()`.
+    pub laws: Arc<LawSet>,
 }
 
 impl WorldOracles {
     /// No planet model, no polity, no weather: every dependent read yields a gap.
     pub fn bare() -> WorldOracles {
-        WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default() }
+        WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default(), laws: Arc::new(LawSet::default()) }
+    }
+
+    /// \[NEW\] What a physical law reads in this world: its numbers and the material table (DECISIONS.md 70).
+    pub fn laws(&self) -> Laws<'_> {
+        Laws::new(&self.laws, we_environ::materials::table())
     }
 
     /// \[NEW\] The facts of a country in a timeline year, or why there are none.

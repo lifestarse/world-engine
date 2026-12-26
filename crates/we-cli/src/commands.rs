@@ -1,8 +1,8 @@
 //! The subcommands of `we` (ARCHITECTURE.md 10.3). Every command prints JSON: progress lines as
 //! compact JSON lines, the final object compact or, with `--pretty`, indented.
 use crate::args::{
-    Cmd, ConfigArgs, InspectArgs, InspectWhat, NewArgs, RollbackArgs, RunArgs, ServeArgs,
-    SpanArgs, VerifyArgs,
+    Cmd, ConfigArgs, InspectArgs, InspectWhat, LawsArgs, LawsWhat, NewArgs, RollbackArgs, RunArgs,
+    ServeArgs, SpanArgs, VerifyArgs,
 };
 use crate::error::{CliError, EXIT_OK, EXIT_VERIFY, EXIT_VERSION};
 use crate::inspect::{inspect_upto, Selector};
@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use we_contracts::genesis::GenesisSpec;
+use we_contracts::laws::LawSet;
+use we_contracts::matter::ContactTry;
 use we_core::canon::Hash128;
 use we_core::id::{EventSeq, WorldSeed};
 use we_core::record::{DirStore, EventStore, Record};
@@ -84,6 +86,7 @@ pub fn dispatch(cmd: &Cmd, io: &mut Io<'_>) -> Result<Outcome, CliError> {
         Cmd::Verify(a) => cmd_verify(a),
         Cmd::Rollback(a) => cmd_rollback(a),
         Cmd::Config(a) => cmd_config(a),
+        Cmd::Laws(a) => cmd_laws(a),
     }
 }
 
@@ -746,6 +749,27 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
         v["pending"] = json!(cfg.pending());
     }
     Ok(Outcome::value(v))
+}
+
+/// `we laws try`: what happens when the two things of the file meet, by the ordinary laws. A file that
+/// is not a valid `ContactTry`, names an unknown material or gives no finite answer is a usage error; a
+/// number that the laws lack is part of the answer.
+pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
+    match &a.what {
+        LawsWhat::Try { file } => {
+            let refuse = |why: String| {
+                CliError::usage("contact", format!("{}: {why}", file.display()))
+            };
+            // Read from the text and not from a JSON value: a key given twice is refused.
+            let text = std::fs::read_to_string(file).map_err(|e| refuse(e.to_string()))?;
+            let input: ContactTry = we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
+            let out = we_world::laws::try_contact(&LawSet::default(), &input)
+                .map_err(|e| refuse(e.to_string()))?;
+            Ok(Outcome::value(
+                json!({"ok": true, "laws": "ordinary", "result": val(&out)}),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

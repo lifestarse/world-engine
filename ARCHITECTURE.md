@@ -129,7 +129,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | # | Crate | Wave | Responsibility | Specs | Depends on (workspace) | LoC |
 |---|---|---|---|---|---|---|
 | 1 | `we-core` | 0 | Ids, time, keyed RNG, math and float policy, units, geo, universal scales, gaps, errors, canonical serialization and fingerprints, event log, record and ledger, tables, scheduler primitives, config and data helpers | s02 (2.1-2.4, 3.1-3.3, record and ledger tests of 6), s01 (2, 3.19 rules, 3.20) | - | 5 500 |
-| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks. No simulation logic | s01 | core | 4 200 |
+| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks, the numbers of the physical laws (`laws`) and described things (`matter`, both DECISIONS.md 70). No simulation logic | s01 | core | 4 200 |
 | 3 | `we-astro` | 1 | `stars`: cosmology, stellar evolution, galaxy census, transients, radiation, eras, night sky. `orbits`: elements, secular theory, system generator, small bodies, encounters, collisions, optional N-body | p1, p2 | core | 8 200 |
 | 4 | `we-sky` | 1 | `system`: spin, moons, calendar. `sky`: sun and moon positions, light state, insolation, illuminance. `tides`. `weather`: climate-driven hourly/daily/monthly weather and storms. One calendar for all of it | p3, p4, p6 (3.17) | core | 6 900 |
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
@@ -138,7 +138,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 8 | `we-cosmos` | 2 | `address`: implicit address tree, fixed-point positions, planet refs. `service`: far cards, planet cache, life windows, conditions. `life`: minds per epoch, species, biosphere, bodies by age, capability gates. `assembly`: one consistent `PlanetModel` (host star -> orbit system -> planet -> sky system -> weather engine). No `wanderer` feature: trajectory and tube are dropped (DECISIONS.md 2) | s02 (2.6, 3.5, 3.8, 3.9), s03 (life half: 2.8, 3.26-3.36, 4.2) | core, contracts, astro, sky, planet | 4 500 |
 | 9 | `we-body` | 2 | One organism: generation, needs, reserves, exertion, thermal, immersion, wounds and bleeding, healing, illness, substances, arousal and pain, capability read-outs, animals | s06 | core, contracts, checks | 9 500 |
 | 10 | `we-perception` | 2 | `senses`: five channels at discrete levels, attention, bearing, recognition, labels, language understanding. `knowledge`: sealed per-agent ledger, forgetting, telling, rumor, experiments, `AgentPort` | s08 | core, contracts, checks | 6 500 |
-| 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
+| 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock, what happens when two described things meet (`contact`, DECISIONS.md 70) | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
 | 12 | `we-fight` | 2 | Resolve one combat moment for all fighters at once (11 phases, 24 moves), behind `FightPorts` | s10 (2.8, 5, 6.3) | core, contracts, checks | 3 000 |
 | 13 | `we-acts` | 2 | Universal action pipeline: 65 primitives, decompose, judge, cost, outcome, processes, traces, notice, offer; `ActFamily` trait | s11 | core, contracts, checks | 3 200 |
 | 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, names | 7 500 |
@@ -150,7 +150,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
-| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `config` | section 10 of this document | core, contracts, world | 1 500 |
+| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, world | 1 500 |
 
 Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
@@ -1636,7 +1636,8 @@ pub enum Effect {
 `we_cosmos::PlanetModel` is the read-only, `Arc`-shared bundle of everything derived for the world's planet:
 `{ refs, host: HostStar, system: StarSystem, planet: Arc<Planet>, sky: Arc<PlanetSystem>,
 weather: Arc<WeatherEngine>, conditions: PlanetConditions, biosphere }`. `we-sim` adds the society-dependent
-oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`. Systems receive `&WorldOracles`; nothing in it
+oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`, and the numbers of the physical laws of the world with the
+material table (`WorldOracles::laws`, DECISIONS.md 70). Systems receive `&WorldOracles`; nothing in it
 is serialized. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
 boundaries and cell areas of s04 B.2 through the port method `PlanetHandle::columns` (`PlanetColumns` in
 `we-contracts`), which `we_cosmos::SurfaceHandle` fills from the generated planet.
@@ -1811,6 +1812,10 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Large or licensed tables | O*NET work activities for trades (DWA 2 087 rows, IWA, GWA, rules; CC BY 4.0), the Earth real-name bank (Wikidata CC0) | `data/<pack>/` at the workspace root, outside the binaries | optional `DataPack` given with `--data-dir`; listed hashes are verified; a missing pack disables the feature and logs a gap |
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
+The numbers of the physical laws are a table in code (`we_contracts::laws::Num`), and `EngineConfig.world_laws` names those
+of a world that differ. Only the empty set, the ordinary world, runs in this build; every entry is refused with a reason
+(DECISIONS.md 70).
+
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
 embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. The stamp
 is `we_core::data::data_hash` over the data files of all crates (`EMBEDDED_DATA` in
@@ -1889,7 +1894,8 @@ myworld/
   genesis-defining key (`EngineConfig::WORLD_KEYS`) nor the home or genesis year derived from the seed: genesis
   tests the home with the body model under `cfg.sim`, so a `sim` override that moves the home or the year is
   refused with `LoadError::WorldKeys` before anything is written; the same difference under the saved `sim` is
-  `LoadError::Drift`. Only the tail logged before the override may diverge. A read-only open writes nothing.
+  `LoadError::Drift`. The law numbers of a world (`world_laws`, 10.1) are such a genesis-defining key; an ordinary world
+  has no such key in its save. Only the tail logged before the override may diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
 * Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
@@ -1932,6 +1938,7 @@ we verify   <dir> [--replay]                                   # chain, anchor, 
                                                                # snapshot format, names generator
 we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
+we laws try <file>                                             # what happens when two described things meet; no save
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
@@ -1940,6 +1947,10 @@ format, error code `version_mismatch`, or of another names generator, error code
 snapshot or a commit; DECISIONS.md 20; for `config --dir` also a save whose snapshot a live writer kept replacing
 during the read, error code `busy`). All output is JSON or JSON lines unless `--pretty` is given; there is
 no prose output.
+
+`laws try` reads a `ContactTry` (`we_contracts::matter`; `we laws try --help` shows one) and prints the answer of the contact
+law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read, describes no valid
+meeting, names a material that is no row of the table or gives no finite answer is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code

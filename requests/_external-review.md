@@ -48,3 +48,15 @@ Merged into main in 12f998f (2026-12-26): `wecargo test --workspace --no-fail-fa
 - wildfire-rate RESOLVED (merge 12f998f): requests/we-hazards.md 7, DECISIONS.md 65.
 - postponed#0, #1, #2, #3, #5 RESOLVED (merge 12f998f): DECISIONS.md 21 and 22, spec/s01-contracts.md, the test `space_defaults_follow_s09` and the status notes of the request files.
 - postponed#4 RESOLVED as a record only (merge 12f998f): DECISIONS.md 22 says that no running world can set a `space` key yet. The wiring itself stays OPEN: requests/we-links.md 15.
+
+## G. A controlled character acts by physical laws, first branch (chunk r3-contact)
+Merged into main in 7a885d4 (2026-12-26): `wecargo test --workspace --no-fail-fast` on the merged tree: 4186 passed, 0 failed, 3 ignored, goldens unchanged and nothing blessed. Each item has a test that failed when its code was taken out. No simulation code reads the laws yet: that is for the next branches. Known test gaps are in _r3_left_for_later.json, missing numbers in requests/we-environ.md ("Numbers missing for the contact laws"); both stay OPEN.
+- laws-place RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `the_laws_of_a_world_are_those_of_its_configuration`, `a_save_with_other_laws_is_refused_at_open`.
+- contact-force RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `the_flake_gives_first_and_more_energy_never_makes_it_bigger`, `wood_is_crushed_before_the_elastic_force_is_reached`. Test gaps OPEN: r3-contact#4, #6, #9, #10.
+- flake-geometry RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `every_piece_fits_inside_its_stone_and_no_mass_is_lost`, `flakes_have_the_sizes_and_needs_calculated_by_hand`. Test gap OPEN: r3-contact#12.
+- flake-cost RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `flakes_have_the_sizes_and_needs_calculated_by_hand`, `a_blow_too_weak_for_the_flake_does_not_split_the_core_instead`. Test gap OPEN: r3-contact#3.
+- split-no-rim RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `a_small_cobble_splits_and_a_large_one_does_not`, `a_press_splits_a_cobble_from_its_split_limit_on`. Test gap OPEN: r3-contact#2.
+- edge-and-cut RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `a_push_on_dry_pine_agrees_with_the_hand_values`, `a_dull_edge_goes_less_deep`. Test gaps OPEN: r3-contact#1, #5.
+- bend-dent RESOLVED (merge 7a885d4): DECISIONS.md 70. Tests: `bars_break_as_beam_theory_says`, `a_press_dents_the_softer_side_up_to_half_of_it`.
+- laws-try-command RESOLVED (merge 7a885d4): `we laws try <file>`, DECISIONS.md 70. Tests: `laws_try_tells_what_happens_when_two_things_meet`, `laws_try_refuses_a_bad_file_as_a_usage_error`.
+- material-numbers RESOLVED (merge 7a885d4): requests/we-environ.md, DECISIONS.md 70. Tests: `every_number_of_the_contact_laws_is_marked_or_a_named_gap`, `the_empty_cells_of_the_reference_table_stay_empty`.

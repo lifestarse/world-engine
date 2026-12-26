@@ -15,7 +15,7 @@ use we_core::id::{ActorId, EventSeq};
 use we_core::record::{MemStore, Record, SnapshotWrite};
 use we_core::time::Span;
 use we_world::engine::SNAPSHOT_FORMAT;
-use we_world::{ControlMode, Engine, EngineConfig, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
+use we_world::{ControlMode, Engine, EngineConfig, GenesisError, LoadError, RollbackError, SceneError, StopReason, WorldEvent};
 
 #[test]
 fn rollback_returns_to_the_save_point_and_the_future_repeats() {
@@ -788,6 +788,29 @@ fn a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine(
     e.rollback(sp).unwrap();
     e.advance(Span::hours(72)).unwrap();
     assert_reopens_under_its_own_config(e, &cfg);
+}
+
+/// DECISIONS.md 70: a save cannot be opened with law numbers that this build does not read, neither its own nor
+/// those of an override.
+#[test]
+fn a_save_with_other_laws_is_refused_at_open() {
+    let mut e = bare(87, 4);
+    e.close().unwrap();
+    let store = e.into_store();
+    let refused = |store: MemStore, over: Option<EngineConfig>| Engine::open(store, over).map(|_| ()).unwrap_err();
+
+    let own = rewrite_snapshot(store.clone(), |v| v["cfg"]["world_laws"] = serde_json::json!({"numbers": {"point_load": 1.2}}));
+    match refused(own, None) {
+        LoadError::Genesis(GenesisError::Config(m)) => assert_eq!(m, "world_laws.numbers.point_load: not read by this build yet"),
+        other => panic!("expected a refused configuration, got {other:?}"),
+    }
+
+    let mut over = EngineConfig::bare();
+    over.world_laws.numbers.insert(we_contracts::laws::Num::PointLoad, 1.2);
+    match refused(store, Some(over)) {
+        LoadError::WorldKeys(m) => assert_eq!(m, "world_laws"),
+        other => panic!("expected a refused override, got {other:?}"),
+    }
 }
 
 /// A store that counts the rows it hands out, to see how much of the log a load reads.
