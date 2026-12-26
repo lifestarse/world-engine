@@ -203,8 +203,9 @@ pub enum WorldEvent {
         person: PersonId,
     },
     /// \[NEW\] An observation at a decision point changed the session: new handles, a new menu
-    /// (input: replay observes again, so that later handles get the same numbers). Not logged for
-    /// the observation behind an `IntentSubmitted`, which replay repeats by itself.
+    /// (input: replay observes again, so that later handles get the same numbers), or it showed the
+    /// controller something new. Not logged for the observation behind an `IntentSubmitted`, which
+    /// replay repeats by itself.
     Observed {
         controller: ControllerId,
     },

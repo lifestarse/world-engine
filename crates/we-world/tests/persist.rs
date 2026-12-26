@@ -556,7 +556,17 @@ fn an_observation_of_a_scripted_controller_is_replayed() {
             self.0.clone()
         }
     }
-    for decision in [Decision::Defer, Decision::Wait(Span::minutes(90))] {
+    // A walk to nowhere is refused: every answer but the first follows a result he was shown.
+    let walk = we_contracts::control::Frame {
+        class: we_contracts::keys::ClassId::new("motion.walk").unwrap(),
+        roles: Default::default(),
+        amount: None,
+    };
+    let walk = Decision::Act(Intent {
+        choice: we_contracts::control::Choice::Free(walk),
+        ..Intent::wait()
+    });
+    for decision in [Decision::Defer, Decision::Wait(Span::minutes(90)), walk] {
         let mut e = bare(85, 6);
         let who = e.info().head.unwrap();
         e.run_until_decision(Span::hours(8)).unwrap();

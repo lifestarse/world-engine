@@ -724,6 +724,24 @@ impl<S: EventStore> Engine<S> {
 /// The acts that are nothing but a way to another place.
 const NEEDS_A_WAY: [&str; 2] = ["motion.walk", "motion.travel"];
 
+impl<S: EventStore> Engine<S> {
+    /// Whom a free act of plain going leads `actor` up to: the other person its frame names.
+    pub(crate) fn walks_up_to(&self, c: ControllerId, actor: ActorId, frame: &Frame) -> Option<ActorId> {
+        let class = frame.class.as_str();
+        if class != "motion.approach" && !NEEDS_A_WAY.contains(&class) {
+            return None;
+        }
+        let s = self.sessions.get(&c)?;
+        frame.roles.values().find_map(|r| match r {
+            EntityRef::Known(h) | EntityRef::Stranger(h) => match s.resolve(h.0)? {
+                HKey::Actor(a) if a != actor => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+}
+
 /// Gives an act of moving the destination its `move_self` step reads when the frame names the place it
 /// leads to in the role `place` or `patient` only. An act of another family can be about a place without
 /// going there.

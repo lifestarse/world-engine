@@ -243,7 +243,7 @@ impl<S: EventStore> Engine<S> {
                 ..
             } => {
                 self.attached(*controller, "intent")?;
-                self.observe(*controller)
+                self.observe_session(*controller, false)
                     .map_err(|e| format!("intent: {e}"))?;
                 self.apply_intent(*controller, normalized, issues);
                 self.settle().map_err(|e| format!("settle: {e}"))?;

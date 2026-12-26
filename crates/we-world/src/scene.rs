@@ -1413,7 +1413,7 @@ impl<S: EventStore> Engine<S> {
                             // A free act (w3 3.12 step 4): the acts pipeline through the family
                             // dispatcher, bounded by the step; a longer act keeps running.
                             if let (Some(c), Some(pid)) = (ctrl, a.person()) {
-                                let r = self.with_gear(&mut run, |e, run| {
+                                let mut r = self.with_gear(&mut run, |e, run| {
                                     e.dispatch_free_in(c, pid, frame, Some(run))
                                 });
                                 // An act longer than the step (or durative) runs on as a
@@ -1430,6 +1430,28 @@ impl<S: EventStore> Engine<S> {
                                         actor: a,
                                         cause: cause.into(),
                                     });
+                                }
+                                // The dispatcher knows no metres: up to somebody on the arena he goes by
+                                // the Approach of the menu, or he is told what keeps him where he is.
+                                if let Some(b) = self.walks_up_to(c, a, frame).filter(|_| r.done) {
+                                    let up = Target::Actor(b);
+                                    match self.apply_link(&mut run, id, a, ActionId::Approach, &up, None, &mut deeds) {
+                                        Ok(m) => {
+                                            r.feel = m.feel;
+                                            if m.refused {
+                                                (r.done, r.seconds) = (false, 0.0);
+                                                r.refusal = Some(if run.scene.pos(b).is_some() {
+                                                    RefuseReason::BodyPosture
+                                                } else {
+                                                    RefuseReason::ThingNoReach
+                                                });
+                                            }
+                                        }
+                                        Err(e) => {
+                                            link_err = Some(e);
+                                            break;
+                                        }
+                                    }
                                 }
                                 // The links read the verb as a deed: a refused flight takes him
                                 // nowhere, a refused surrender makes no captive.
@@ -2030,7 +2052,7 @@ impl<S: EventStore> Engine<S> {
                         s.known.push(*p);
                     }
                 }
-                s.inbox = b;
+                s.deliver(b);
             }
         }
         // End rules (w3 3.17).
@@ -4379,6 +4401,51 @@ mod body_wiring_tests {
         assert!(refused, "no class of the catalogue is called so");
         assert!(stands.is_some());
         assert_eq!(stands, after(MenuKind::Wait).1);
+    }
+
+    /// Who goes up to somebody in a scene stands beside him then and can touch him. Who lies is told that it
+    /// is his posture, and who goes up to one who is not on the arena that he does not reach him.
+    #[test]
+    fn a_free_approach_ends_within_reach() {
+        use we_contracts::control::{EntityRef, Frame, Handle};
+        for class in ["motion.approach", "motion.walk"] {
+            for (hindrance, want) in [
+                ("none", (Feel::Done, None)),
+                ("lies", (Feel::Refused, Some(RefuseReason::BodyPosture))),
+                ("gone", (Feel::Refused, Some(RefuseReason::ThingNoReach))),
+            ] {
+                let (mut e, id, [me, other]) = driven_scene();
+                let h = e.sessions.get_mut(&me.1).unwrap().handle(crate::control::HKey::Actor(other.0));
+                let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
+                let (from, far) = (we_core::geo::Xy::new(1.0, 1.0), we_core::geo::Xy::new(2.2, 1.0));
+                sc.set_pos(me.0, from);
+                sc.set_pos(other.0, far);
+                match hindrance {
+                    "lies" => sc.actors.get_mut(&me.0).unwrap().posture = Posture::LieDown,
+                    "gone" => sc.actors.get_mut(&other.0).unwrap().pos = None,
+                    _ => {}
+                }
+                let act = |e: &mut Engine<MemStore>, class: &str| {
+                    let patient = EntityRef::Stranger(Handle(h));
+                    let frame = Frame {
+                        class: we_contracts::keys::ClassId::new(class).unwrap(),
+                        roles: [(we_contracts::scales::Role::Patient, patient)].into_iter().collect(),
+                        amount: None,
+                    };
+                    e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending { kind: MenuKind::Free { frame }, say: None, to: None });
+                    e.resolve_moment(id).unwrap();
+                    let view = e.sessions[&me.1].inbox.results.last().unwrap();
+                    (view.feel, view.refusal)
+                };
+                assert_eq!(act(&mut e, class), want, "{class}, {hindrance}");
+                if hindrance != "none" {
+                    assert_eq!(e.scenes[&id].scene.pos(me.0), Some(from), "{class}, {hindrance}");
+                    continue;
+                }
+                assert!(e.scenes[&id].scene.dist(me.0, other.0).unwrap() < 0.7, "{class}");
+                assert_eq!(act(&mut e, "body_care.embrace").1, None, "{class}: he is in reach");
+            }
+        }
     }
 
     /// Who is refused a free act is told why: a way out of the scene is left to the Leave move, and
