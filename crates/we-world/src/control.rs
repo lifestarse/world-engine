@@ -115,7 +115,7 @@ pub struct Session {
     pub handles: BTreeMap<HKey, u32>,
     pub next_handle: u32,
     pub pending: Option<Pending>,
-    /// The menu of the current observation.
+    /// The menu of the current observation; empty once it is answered (`decided`).
     pub menu: Vec<MenuEntry>,
     pub inbox: Inbox,
     pub died: bool,
@@ -124,6 +124,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// The controller has decided: what he was shown at this decision point is not shown again. A menu is
+    /// there only while a shown decision is open, so what he was not shown yet (a deferral by `advance`, a
+    /// wait while he is still busy) stays for his next look.
+    pub(crate) fn decided(&mut self) {
+        if !self.menu.is_empty() {
+            self.menu.clear();
+            self.inbox = Inbox::default();
+        }
+    }
+
     /// The handle of an entity, assigned on first perception and stable for the session.
     pub fn handle(&mut self, k: HKey) -> u32 {
         if let Some(h) = self.handles.get(&k) {
@@ -628,6 +638,7 @@ impl<S: EventStore> Engine<S> {
         };
         let person = s.person;
         s.tick += 1;
+        s.decided();
         s.autopilot = true;
         let in_scene = self
             .st
@@ -637,10 +648,6 @@ impl<S: EventStore> Engine<S> {
             .and_then(|id| self.scenes.get(&id))
             .map(|run| run.time_of(run.scene.moment + 1));
         s.defer_until = Some(in_scene.unwrap_or(now.saturating_add(Span::hours(1))));
-        if in_scene.is_none() {
-            // As in `apply_intent`: what he was told belongs to the decision he has now given away.
-            s.inbox = Inbox::default();
-        }
         let _ = self.st.set_control(person, ControlKind::Npc);
         self.emit(WorldEvent::Deferred {
             controller: c,
@@ -660,12 +667,12 @@ impl<S: EventStore> Engine<S> {
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {
         self.note_unknown_light(c);
-        let asked = self.sessions.get(&c).is_some_and(|s| self.needs_decision(s));
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };
         let person = s.person;
         s.tick += 1;
+        s.decided();
         let minutes = span.as_minutes_ceil().max(1);
         self.emit(WorldEvent::Waited {
             controller: c,
@@ -686,11 +693,6 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         } else {
-            // As in `apply_intent`: the next decision shows what comes from here on. A wait added while
-            // he is still busy answers nothing: the result he was not asked after yet stays.
-            if let Some(s) = self.sessions.get_mut(&c).filter(|_| asked) {
-                s.inbox = Inbox::default();
-            }
             self.busy(person, minutes);
         }
     }
@@ -703,10 +705,7 @@ impl<S: EventStore> Engine<S> {
             .get_mut(&c)
             .ok_or(ControlError::NotAttached(c))?;
         let person = s.person;
-        if on && !s.autopilot {
-            // As in `defer_inner`: the old result does not come back after the hours of habit.
-            s.inbox = Inbox::default();
-        }
+        s.decided();
         s.autopilot = on;
         s.defer_until = None;
         let _ = self.st.set_control(
@@ -793,11 +792,11 @@ impl<S: EventStore> Engine<S> {
             .people
             .get(person)
             .is_some_and(|p| p.scene_held.is_some());
+        s.decided();
         if in_scene {
             s.pending = Some(Pending { kind, say, to });
             return;
         }
-        s.inbox = Inbox::default();
         // The words are said where he stands now, before the act takes him anywhere.
         if let Some((text, volume, act)) = say {
             self.say_daily(person, &text, volume, act);
@@ -1737,6 +1736,32 @@ mod tests {
             let again = Engine::open(e.into_store(), None).expect("the save opens");
             assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
         }
+    }
+
+    /// What the controller was not shown yet outlives the deferrals of `advance`: the refused walk is told at
+    /// his next look, once.
+    #[test]
+    fn a_result_nobody_saw_outlives_an_advance() {
+        use we_contracts::control::Frame;
+        let (mut e, head) = world();
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let walk = Frame { class: we_contracts::keys::ClassId::new("motion.walk").unwrap(), roles: Default::default(), amount: None };
+        e.submit(c, Intent { choice: Choice::Free(walk), ..Intent::wait() }).expect("submit");
+        let deferred = e.advance(Span::minutes(90)).expect("advance").deferred;
+        assert!(deferred > 0, "the set-up: a deferral on the way");
+        e.run_until_decision(Span::std_days(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        let results = e.observe(c).expect("observation").results;
+        assert!(matches!(&results[..], [r] if r.verb.as_str() == "motion.walk"), "{results:?}");
+
+        e.advance(Span::minutes(90)).expect("advance");
+        e.run_until_decision(Span::std_days(1)).expect("run");
+        let results = e.observe(c).expect("observation").results;
+        assert!(results.is_empty(), "{results:?}");
+        e.run_until_decision(Span::ZERO).expect("run");
+        let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("the save opens");
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
     }
 
     /// A moment that brings the person nothing new does not repeat what the moment before it brought.

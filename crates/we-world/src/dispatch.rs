@@ -333,7 +333,10 @@ impl<S: EventStore> Engine<S> {
             // arousal, alcohol, tremor, wounds and age, so no second factor is applied. The
             // walking speed is the body's own on level ground with what it carries.
             let p = &self.or.body;
-            act.body.manual = 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor);
+            let caps = b.caps(&ctx, p);
+            act.body.manual = 1.0 / caps.fine.max(p.cfg.manual_floor);
+            // What he can lift (s12 craft): that of an able human by his strength. A heavier thing is refused.
+            act.body.lift_kg = Some(we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0));
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -582,8 +585,15 @@ impl<S: EventStore> Engine<S> {
         // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
         // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 54).
         let mut walk = None;
-        // A walk that names nothing leads nowhere: it is refused, not done where he stands.
-        if frame.roles.is_empty() && NEEDS_A_WAY.contains(&verb.as_str()) {
+        // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere: it is
+        // refused, not done where he stands. A name nobody could resolve keeps its own refusal.
+        let to_somewhere = af.roles.contains_key(&we_contracts::scales::Role::Destination)
+            || af.roles.values().any(|f| match f {
+                RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
+                RoleFill::Entity(TargetRef::Item(_)) => true,
+                _ => false,
+            });
+        if NEEDS_A_WAY.contains(&verb.as_str()) && af.unbound.is_empty() && !to_somewhere {
             self.emit(WorldEvent::FamilyAct { actor, family, class: verb.clone(), done: false, seconds: 0.0 });
             return FreeRun { refusal: Some(RefuseReason::ThingNone), ..fail(verb) };
         }
@@ -2215,6 +2225,16 @@ pub(crate) mod tests {
             let (mut e, c, who, _, _) = way_out(class, 0);
             let want = refused(class, Some(RefuseReason::ThingNone));
             assert_eq!(e.dispatch_free(c, who, &frame(class, &[])), want);
+            // The place he sets out from is no place to go to.
+            let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(here));
+            let from = EntityRef::Place(we_contracts::control::Handle(h));
+            assert_eq!(e.dispatch_free(c, who, &frame(class, &[(Role::Source, from)])), want);
+            for role in [Role::Destination, Role::Place] {
+                let unknown = EntityRef::Place(we_contracts::control::Handle(9999));
+                let r = e.dispatch_free(c, who, &frame(class, &[(role, unknown)]));
+                assert_eq!((r.done, r.refusal), (false, Some(RefuseReason::ThingNotSeen)), "{class} {role:?}");
+            }
         }
     }
 
@@ -2230,8 +2250,14 @@ pub(crate) mod tests {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(other)));
         let touch = |class: &str| frame(class, &[(Role::Patient, EntityRef::Stranger(Handle(h)))]);
-        for class in ["body_contact", "body_care.touch_other", "body_care.embrace", "body_care.examine"] {
-            let r = e.dispatch_free(c, who, &touch(class));
+        let to = |class: &str| frame(class, &[(Role::Recipient, EntityRef::Stranger(Handle(h)))]);
+        let mut acts = ["body_contact", "body_care.touch_other", "body_care.embrace", "body_care.examine"].map(touch).to_vec();
+        for class in ["talk_society.hug", "talk_society.kiss", "talk_society.comfort"] {
+            acts.extend([touch(class), to(class)]);
+        }
+        for act in &acts {
+            let class = act.class.as_str();
+            let r = e.dispatch_free(c, who, act);
             assert_eq!(r.refusal, None, "{class}: {r:?}");
             assert_ne!(r.feel, Feel::Refused, "{class}: {r:?}");
         }
@@ -2815,18 +2841,41 @@ pub(crate) mod tests {
             assert_eq!(e.st.items.get(loaf).unwrap().at, there);
             assert_eq!(e.st.whereabouts.place_of(me), Some(here));
         }
-        // The going is rolled (athletics, routine): a failed try changes nothing and is made again.
-        let fetch = frame("fetch", &[patient, from_there]);
-        for _ in 0..40 {
-            let done = e.dispatch_free(c, who, &fetch).done;
-            let refusal = &e.st.acts.log.last().unwrap().refusal;
-            assert!(refusal.is_none(), "{refusal:?}");
-            if done {
-                break;
-            }
-        }
+        // Neither the going nor the taking is rolled.
+        let r = e.dispatch_free(c, who, &frame("fetch", &[patient, from_there]));
+        assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
         assert_eq!(e.st.whereabouts.place_of(me), Some(away), "gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(loaf).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    }
+
+    /// P2: a load he can lift is carried without a roll, a heavier one is refused with that reason and stays.
+    #[test]
+    fn a_load_beyond_his_strength_is_refused_and_a_lighter_one_carried() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PlaceSlot, RefuseReason, Role};
+        for (class, share, done) in [("bring", 0.9, true), ("bring", 1.1, false), ("fetch", 0.9, true), ("fetch", 1.1, false)] {
+            let (mut e, c, who, _, _, _) = bread_and_knife(80);
+            empty_hands(&mut e, who);
+            let me = ActorId::Person(who);
+            let acts = Arc::clone(&e.acts);
+            let kg = share * e.act_facts(who, &acts.catalog).body.lift_kg.unwrap();
+            let (g, here) = e.place_of(who).unwrap();
+            let away = g.neighbours(here)[0].0;
+            let (lies, role) = if class == "bring" { (here, Role::Destination) } else { (away, Role::Source) };
+            let at = ItemAt::Place { slot: PlaceSlot::Place, holder: lies, pos: None };
+            let sack = put(&mut e, ItemKind::Food, "bread", kg, at.clone(), None);
+            let s = e.sessions.get_mut(&c).unwrap();
+            let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(sack)))));
+            let place = (role, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
+            let r = e.dispatch_free(c, who, &frame(class, &[patient, place]));
+            let why = (!done).then_some(RefuseReason::BodyWeak);
+            assert_eq!((r.done, r.refusal), (done, why), "{class} {kg} kg: {r:?} gaps {:?}", e.st.gaps);
+            assert_eq!(e.st.items.get(sack).unwrap().at == at, !done, "{class} {kg} kg");
+            if !done {
+                assert_eq!(e.st.whereabouts.place_of(me), Some(here), "{class} {kg} kg");
+            }
+        }
     }
 
     /// An item the gear sync drops leaves the registry without an act; its food state goes at the next

@@ -332,7 +332,18 @@ impl SocialFamily {
                 Ok((c.key().to_string(), k.plan.to_vec(), m, false, vec![120101], k.offence.map(Offence::kind)))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Self::build(TALK, rows)
+        let mut f = Self::build(TALK, rows)?;
+        // As the typed plan ('talk::phased'): the one hugged, kissed or comforted is the patient of the touch, also
+        // when the frame names him as the recipient only. Letting go of him lays no held thing down.
+        for c in &mut f.classes {
+            if c.plan.iter().any(|s| s.prim == Prim::BodyContact) {
+                c.plan.retain(|s| s.prim != Prim::Release);
+                for s in c.plan.iter_mut().filter(|s| s.prim == Prim::BodyContact) {
+                    s.bind = StepBind::Explicit(vec![(Role::Patient, Role::Recipient), (Role::Patient, Role::Patient)]);
+                }
+            }
+        }
+        Ok(f)
     }
 
     /// The play, art and faith family.

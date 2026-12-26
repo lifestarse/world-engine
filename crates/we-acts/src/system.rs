@@ -15,6 +15,7 @@ use crate::timeuse::{time_use, TimeUse};
 use crate::trace::{TraceRec, TraceStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_checks::resolve::{Tool, IMPROVISED_QUALITY};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
@@ -234,10 +235,22 @@ fn cannot_reason(r: we_checks::resolve::ImpossibleReason) -> RefuseReason {
     }
 }
 
+/// The setting of a check of an act. Surgery is never done without a tool (we-checks): the needs of the act have
+/// asked for the instrument it takes, and what has none is done with what is at hand, as an aid in a fight
+/// (s06 3.13).
+fn check_ctx(spec: &RollSpec) -> CheckCtx {
+    let ctx = CheckCtx::at(spec.difficulty);
+    if spec.skill == SkillId::SURGERY {
+        ctx.with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]))
+    } else {
+        ctx
+    }
+}
+
 impl SkillPort for SheetRoller<'_> {
     fn roll(&self, spec: &RollSpec) -> Rolled {
         let Some(sheet) = self.sheets.get(&spec.actor) else { return Rolled::NoSheet };
-        match self.judge.check(sheet, spec.skill, &self.dice, &spec.key(), &CheckCtx::at(spec.difficulty)) {
+        match self.judge.check(sheet, spec.skill, &self.dice, &spec.key(), &check_ctx(spec)) {
             Ok(res) if res.possible() => Rolled::Degree(res.degree()),
             Ok(res) => Rolled::Cannot(res.plan.reasons.first().copied().map_or(RefuseReason::BodyDown, cannot_reason)),
             Err(_) => Rolled::NoSheet,
@@ -245,7 +258,7 @@ impl SkillPort for SheetRoller<'_> {
     }
     fn expect(&self, spec: &RollSpec) -> Option<f64> {
         let sheet = self.sheets.get(&spec.actor)?;
-        self.judge.expected_success(sheet, spec.skill, &CheckCtx::at(spec.difficulty)).ok()
+        self.judge.expected_success(sheet, spec.skill, &check_ctx(spec)).ok()
     }
 }
 
