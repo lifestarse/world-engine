@@ -179,6 +179,108 @@ pub struct BodyEvent {
     pub at_s: f64,
 }
 
+/// The contract scale value of a body event kind, without its payload. The two enums share a name:
+/// this one is the closed, payload-free scale of we-contracts (RNG keys, `key()`).
+///
+/// No catch-all arm: a new body event kind does not compile until it is named here.
+impl From<&BodyEventKind> for we_contracts::scales::BodyEventKind {
+    fn from(k: &BodyEventKind) -> we_contracts::scales::BodyEventKind {
+        use we_contracts::scales::BodyEventKind as Scale;
+        match k {
+            BodyEventKind::Faint => Scale::Faint,
+            BodyEventKind::Woke => Scale::Woke,
+            BodyEventKind::Death => Scale::Death,
+            BodyEventKind::Drowned => Scale::Drowned,
+            BodyEventKind::Hypothermia => Scale::Hypothermia,
+            BodyEventKind::Heatstroke => Scale::Heatstroke,
+            BodyEventKind::HeatExhaustion => Scale::HeatExhaustion,
+            BodyEventKind::HandsNumb => Scale::HandsNumb,
+            BodyEventKind::ColdShock => Scale::ColdShock,
+            BodyEventKind::Gasp => Scale::Gasp,
+            BodyEventKind::Aspirate => Scale::Aspirate,
+            BodyEventKind::OutOfWater => Scale::OutOfWater,
+            BodyEventKind::ReleasedGrip => Scale::ReleasedGrip,
+            BodyEventKind::ReleasedHold { .. } => Scale::ReleasedHold,
+            BodyEventKind::Shock { .. } => Scale::Shock,
+            BodyEventKind::LimbThreat { .. } => Scale::LimbThreat,
+            BodyEventKind::LimbLost { .. } => Scale::LimbLost,
+            BodyEventKind::Healed { .. } => Scale::Healed,
+            BodyEventKind::Infected { .. } => Scale::Infected,
+            BodyEventKind::InfectionCleared { .. } => Scale::InfectionCleared,
+            BodyEventKind::Fever { .. } => Scale::Fever,
+            BodyEventKind::Sepsis { .. } => Scale::Sepsis,
+            BodyEventKind::FellIll { .. } => Scale::FellIll,
+            BodyEventKind::Recovered { .. } => Scale::Recovered,
+            BodyEventKind::Vomit => Scale::Vomit,
+            BodyEventKind::Seizure => Scale::Seizure,
+            BodyEventKind::FellAsleep => Scale::FellAsleep,
+            BodyEventKind::BurnShock => Scale::BurnShock,
+            BodyEventKind::Dehydration { .. } => Scale::Dehydration,
+            BodyEventKind::FatLow => Scale::FatLow,
+            BodyEventKind::Hit => Scale::Hit,
+            BodyEventKind::Miss => Scale::Miss,
+            BodyEventKind::Prone => Scale::Prone,
+            BodyEventKind::Frostbite { .. } => Scale::Frostbite,
+        }
+    }
+}
+
+/// The contract record of a body event (s01 3.8, requests/we-body.md 5), at its world instant.
+///
+/// The contract record has no field for three things, so they are not in the result: the `cause`,
+/// the body-clock second `at_s` (`at` keeps the instant, ms resolution), and the `IllnessId` of
+/// FellIll and Recovered (a `we_checks` id, which we-contracts cannot see). A caller that needs one
+/// of them reads the we-body event.
+///
+/// No catch-all arm: a new kind does not compile until its payload is placed here.
+impl From<&BodyEvent> for we_contracts::body::BodyEvent {
+    fn from(e: &BodyEvent) -> we_contracts::body::BodyEvent {
+        let mut out = we_contracts::body::BodyEvent {
+            kind: we_contracts::scales::BodyEventKind::from(&e.kind),
+            at: we_contracts::body::BodyEventAt::Instant(e.at),
+            part: None,
+            wound: None,
+            other: None,
+            level: None,
+        };
+        match e.kind {
+            BodyEventKind::LimbThreat { part } | BodyEventKind::LimbLost { part } | BodyEventKind::Frostbite { part } => out.part = Some(part),
+            BodyEventKind::Healed { id } | BodyEventKind::Infected { id } | BodyEventKind::InfectionCleared { id } => out.wound = Some(id),
+            BodyEventKind::Fever { id, add_c_x10 } | BodyEventKind::Sepsis { id, add_c_x10 } => {
+                out.wound = Some(id);
+                out.level = Some(add_c_x10);
+            }
+            BodyEventKind::Shock { class } => out.level = Some(class),
+            BodyEventKind::Dehydration { pct } => out.level = Some(pct),
+            BodyEventKind::ReleasedHold { other } => out.other = Some(other),
+            // the illness id has no contract field (see above)
+            BodyEventKind::FellIll { id: _ } | BodyEventKind::Recovered { id: _ } => {}
+            BodyEventKind::Faint
+            | BodyEventKind::Woke
+            | BodyEventKind::Death
+            | BodyEventKind::Drowned
+            | BodyEventKind::Hypothermia
+            | BodyEventKind::Heatstroke
+            | BodyEventKind::HeatExhaustion
+            | BodyEventKind::HandsNumb
+            | BodyEventKind::ColdShock
+            | BodyEventKind::Gasp
+            | BodyEventKind::Aspirate
+            | BodyEventKind::OutOfWater
+            | BodyEventKind::ReleasedGrip
+            | BodyEventKind::Vomit
+            | BodyEventKind::Seizure
+            | BodyEventKind::FellAsleep
+            | BodyEventKind::BurnShock
+            | BodyEventKind::FatLow
+            | BodyEventKind::Hit
+            | BodyEventKind::Miss
+            | BodyEventKind::Prone => {}
+        }
+        out
+    }
+}
+
 /// One wound in the full schema (s06 2; Rust: part always present, 7.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -466,6 +568,19 @@ impl Vitals {
             sink.push(BodyEventKind::Woke, Some(cause), at_s);
         }
     }
+    /// The cause of a faint is over: the body wakes, unless its blood loss keeps it down (`blood_down`). Then the
+    /// faint goes on without an event as a blood-loss faint, which ends when the blood is back. True when it woke.
+    pub fn end_faint(&mut self, blood_down: bool, cause: Cause, sink: &mut Sink<'_>, at_s: f64) -> bool {
+        if !self.alive || self.loc_cause.is_none() {
+            return false;
+        }
+        if blood_down {
+            self.loc_cause = Some(LocCause::BloodLoss);
+            return false;
+        }
+        self.wake(cause, sink, at_s);
+        true
+    }
     /// Final death: emitted exactly once.
     pub fn die(&mut self, cause: DeathCause, sink: &mut Sink<'_>, at_s: f64) {
         if !self.death_reported {
@@ -533,6 +648,85 @@ mod tests {
         let z = Wound::new(WoundId(4), BodyPart::Head, WoundKind::Cut, 0, 0.0, Instant::ZERO);
         assert!(z.to_check().is_none());
         assert!(w.on_limb());
+    }
+
+    /// The payload a contract event must carry: part, wound, other, level.
+    type Payload = (Option<BodyPart>, Option<WoundId>, Option<we_core::id::ActorId>, Option<u8>);
+
+    /// One event kind of every we-body kind, with the contract payload it must turn into.
+    fn every_kind() -> Vec<(BodyEventKind, Payload)> {
+        let id = WoundId(7);
+        let ill = IllnessId::named("flu");
+        let other = we_core::id::ActorId::Person(we_core::id::PersonId(3));
+        let none: Payload = (None, None, None, None);
+        let wound: Payload = (None, Some(id), None, None);
+        vec![
+            (BodyEventKind::Faint, none),
+            (BodyEventKind::Woke, none),
+            (BodyEventKind::Death, none),
+            (BodyEventKind::Drowned, none),
+            (BodyEventKind::Hypothermia, none),
+            (BodyEventKind::Heatstroke, none),
+            (BodyEventKind::HeatExhaustion, none),
+            (BodyEventKind::HandsNumb, none),
+            (BodyEventKind::ColdShock, none),
+            (BodyEventKind::Gasp, none),
+            (BodyEventKind::Aspirate, none),
+            (BodyEventKind::OutOfWater, none),
+            (BodyEventKind::ReleasedGrip, none),
+            (BodyEventKind::ReleasedHold { other }, (None, None, Some(other), None)),
+            (BodyEventKind::Shock { class: 3 }, (None, None, None, Some(3))),
+            (BodyEventKind::LimbThreat { part: BodyPart::LeftArm }, (Some(BodyPart::LeftArm), None, None, None)),
+            (BodyEventKind::LimbLost { part: BodyPart::RightLeg }, (Some(BodyPart::RightLeg), None, None, None)),
+            (BodyEventKind::Healed { id }, wound),
+            (BodyEventKind::Infected { id }, wound),
+            (BodyEventKind::InfectionCleared { id }, wound),
+            (BodyEventKind::Fever { id, add_c_x10: 12 }, (None, Some(id), None, Some(12))),
+            (BodyEventKind::Sepsis { id, add_c_x10: 25 }, (None, Some(id), None, Some(25))),
+            (BodyEventKind::FellIll { id: ill }, none),
+            (BodyEventKind::Recovered { id: ill }, none),
+            (BodyEventKind::Vomit, none),
+            (BodyEventKind::Seizure, none),
+            (BodyEventKind::FellAsleep, none),
+            (BodyEventKind::BurnShock, none),
+            (BodyEventKind::Dehydration { pct: 8 }, (None, None, None, Some(8))),
+            (BodyEventKind::FatLow, none),
+            (BodyEventKind::Hit, none),
+            (BodyEventKind::Miss, none),
+            (BodyEventKind::Prone, none),
+            (BodyEventKind::Frostbite { part: BodyPart::Head }, (Some(BodyPart::Head), None, None, None)),
+        ]
+    }
+
+    #[test]
+    fn every_body_event_becomes_a_valid_contract_event() {
+        use we_contracts::validate::Record;
+        let rows = every_kind();
+        assert_eq!(rows.len(), 34);
+        for (kind, payload) in rows {
+            let e = BodyEvent { kind, cause: Some(Cause::Wound), at: Instant::at_minute(5), at_s: 300.0 };
+            let c = we_contracts::body::BodyEvent::from(&e);
+            // the contract key is the serde tag of the we-body kind
+            let tagged = serde_json::to_value(kind).unwrap();
+            assert_eq!(tagged["kind"].as_str(), Some(c.kind.key()), "{kind:?}");
+            assert_eq!(c.at, we_contracts::body::BodyEventAt::Instant(Instant::at_minute(5)), "{kind:?}");
+            assert_eq!((c.part, c.wound, c.other, c.level), payload, "{kind:?}");
+            assert!(c.check().is_ok(), "{kind:?}: {:?}", c.check());
+        }
+    }
+
+    #[test]
+    fn mapped_and_contract_only_kinds_cover_the_scale() {
+        use std::collections::BTreeSet;
+        use we_contracts::scales::BodyEventKind as Scale;
+        let mapped: BTreeSet<Scale> = every_kind().iter().map(|(k, _)| Scale::from(k)).collect();
+        assert_eq!(mapped.len(), 34, "two we-body kinds share a contract kind");
+        // names of the contract scale that no we-body event produces
+        let contract_only = BTreeSet::from([Scale::Unconscious, Scale::IllDeath, Scale::PoisonDeath, Scale::Panic, Scale::Shaken, Scale::Hangover]);
+        assert!(mapped.is_disjoint(&contract_only));
+        let all: BTreeSet<Scale> = Scale::ALL.iter().copied().collect();
+        assert_eq!(all.len(), 40);
+        assert_eq!(mapped.union(&contract_only).copied().collect::<BTreeSet<Scale>>(), all);
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub(crate) struct Mild;
 impl WeatherOracle for Mild {
     fn at(&self, lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
         let h = (at.minute().0.rem_euclid(1440)) as f64 / 60.0;
-        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 
@@ -104,11 +104,11 @@ fn same_seed_same_world_and_snapshot_round_trips() {
     assert_eq!(a.fingerprint().expect("fp"), b.fingerprint().expect("fp"));
     assert_ne!(a.fingerprint().expect("fp"), c.fingerprint().expect("fp"));
     let bytes = a.snapshot().expect("snapshot");
-    let back = WorldState::restore(&bytes).expect("restore");
+    let back: WorldState = we_core::canon::from_json_bytes(&bytes).expect("decode");
     assert_eq!(back.snapshot().expect("snapshot"), bytes);
-    let mut bad = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
-    bad["format"] = serde_json::json!(99);
-    assert!(WorldState::restore(&serde_json::to_vec(&bad).expect("bytes")).is_err());
+    // The number of the enclosing snapshot is the only format number of a save (DECISIONS.md 41).
+    let json = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
+    assert!(json.get("seed").is_some() && json.get("format").is_none(), "{:?}", json.as_object().map(|o| o.keys().collect::<Vec<_>>()));
 }
 
 #[test]
@@ -384,6 +384,28 @@ fn house_fire_displaces_the_household_once() {
     let (mut again, _) = world(43, &or);
     let ev2 = crate::wide::house_fires(&mut again, &or, site_a(), day, at, 1.0);
     assert_eq!(ev, ev2);
+}
+
+/// A rumour nobody could learn is not lost in silence, and a kind without a fact key is not
+/// marked as told.
+#[test]
+fn a_rumour_that_is_not_learned_is_a_gap() {
+    let or = oracles(false);
+    let (mut st, _) = world(44, &or);
+    let (day, at) = (we_core::time::LocalDay(3), st.now);
+    let is_gap = |e: &SimEvent| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.wide.rumor:"));
+    let ev = crate::wide::rumor(&mut st, site_a(), "Not a key!", day, 0.6, at);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    assert!(st.site(site_a()).expect("a").wide.told.is_empty());
+    // An importance outside 0..1 is refused by every ledger.
+    let ev = crate::wide::rumor(&mut st, site_a(), "flood", day, 2.0, at);
+    assert!(!ev.is_empty());
+    assert_eq!(ev.len(), st.residents(site_a()).len(), "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    // A good one is told without a word, and once.
+    assert!(crate::wide::rumor(&mut st, site_a(), "storm", day, 0.6, at).is_empty());
+    assert_eq!(st.site(site_a()).expect("a").wide.told.len(), 2);
 }
 
 /// Weather with hourly detail for the local hazard stepper: dry hot afternoons with storms.

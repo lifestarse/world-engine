@@ -362,7 +362,7 @@ fn people_age_are_born_and_die_over_a_year() {
 }
 
 #[test]
-fn candidates_carry_the_life_stage_of_their_own_species() {
+fn candidates_and_the_god_view_give_the_same_life_stage() {
     let e = full(42, 12);
     let c = e.candidates(&we_world::BodyFilter::default());
     assert!(!c.is_empty());

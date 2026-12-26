@@ -16,11 +16,12 @@ use crate::places::{site_graph, SiteGraph};
 use crate::scene::SceneRun;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use we_contracts::control::Controller;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
 use we_core::canon::{self, Hash128, Versions};
+use we_core::data::Embedded;
 use we_core::event::{Event, Scope};
 use we_core::id::{ActorId, EventSeq, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
 use we_core::record::{EventStore, Record, SnapshotWrite, StoreError};
@@ -31,26 +32,69 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 
 /// Snapshot format of this crate. 3: `LinkWorldData::last_daily` counts settlement local days
 /// (w1 7.4), no longer standard 1440-minute days, so a format-2 save would never run the links
-/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10).
-/// 5: the hazard state of an open scene carries the offset of the
-/// site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the settlement
-/// (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`); a
-/// format-4 scene has no offset and would read the ledger on the wrong clock. It no longer has the
-/// flag `thunder`: the thunder sign is read from the hourly rows in `HazardScene.weather`. The place
-/// graphs in use are saved while the state has moved on from them (`Snapshot.places`). The world
-/// state changed too, with or without an open scene: `SiteState.hazard_site` carries the required
-/// `Site.t_cold_c`, so a format-4 save of a planet world that has had its first daily hazard pass
-/// does not parse; and a displaced person carries the home place it lost
-/// (`we_sim::wide::Displaced.home`), which an older save does not name.
-/// `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
+/// daily again and is refused. 4: the snapshot stores `NameService::generator_hash` (s05 8.10). 5: a
+/// stored trace carries its exact key and the sense that finds it (`TraceRec.key`,
+/// `TraceRec.channel`), the state holds `WorldState::entity_states` and `WorldState::attached`, and a
+/// deferred residue effect keeps the class of its act (`ActsExt::router`) and the food state it was
+/// planned from (`ActsExt::planned_from`). An older save with traces cannot be read, and one without
+/// traces would replay its log under other effect rules. 6: the hazard state of an open scene carries
+/// the offset of the site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the
+/// settlement (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`); an
+/// older scene has no offset and would read the ledger on the wrong clock. It no longer has the flag
+/// `thunder`: the thunder sign is read from the hourly rows in `HazardScene.weather`. The place graphs in
+/// use are saved while the state has moved on from them (`Snapshot.places`). The world state changed too,
+/// with or without an open scene: `SiteState.hazard_site` carries the required `Site.t_cold_c`, so an
+/// older save of a planet world that has had its first daily hazard pass does not parse; and a displaced
+/// person carries the home place it lost (`we_sim::wide::Displaced.home`), which an older save does not
+/// name. `LinkWorldData.hazards_applied` is gone: the people a scene settled an event for are kept only in
 /// the `applied` of the site ledger.
-/// 6: `Snapshot.roster`, the generation of residents that fills the home settlement
-/// (`genesis::RosterEpoch`, DECISIONS 26): after a far skip it cannot be derived from the seed.
+/// 7: `SceneRun.busy` holds the verb only, and the checks and contests of acts roll under
+/// `we_checks::resolve::act_key`, so the rows after an older snapshot would be replayed with other
+/// dice.
+/// 8 (DECISIONS.md 38): the body-environment state of a fighter in an open scene is `ActorSheet.body`,
+/// no longer sheet conditions (`core_c`, `breath_held`, ...), `SceneActor.world_body` names the
+/// fighters whose world body owns their breath in water, and the fight's morale save is keyed by its own
+/// `("fear", moment, actor)` stream. An older save would parse, but lose that state and replay its fights
+/// with other dice.
+/// 9: the deferred effects of a going act name the doer of a wound next to the wounded body
+/// (`ActEffect::Wound.by`), and the frame of the act keeps its unresolved names per role
+/// (`ActFrame.unbound`).
+/// 10 (DECISIONS.md 41): `SocietyScene::refusals` is keyed by (speaker, hearer, kind), the site and
+/// the scene hold the land law of their state, `WorldState` has lost its own `format`, and a load
+/// derives the society again from species profiles that carry their own grip and tech ceiling; the RNG
+/// domains `society.civ.body`, `society.address` and `society.civ.space` of we-society are gone.
+/// 11 (DECISIONS.md 42): the attack records of the fights are kept in `WorldState.attacks` and, until
+/// the world takes them, in the open scene (`Scene.attacks`); an open scene also stores what a beast
+/// hunts and can do (`CombatantInfo.hungry`, `eats`, `species_card`; `BeastInfo.prey`, `card`); a free
+/// strike rolls under its own `free_strike` key and a bandage in a fight follows the body's aid rule. A
+/// stored `Effect::Aid` has the degree of the check (`degree`) instead of `ok`, so an older one does not
+/// parse. Any other format-10 save can, but it would start with an empty ledger although fights came
+/// before it, and replay its fights with other dice.
+/// 12 (DECISIONS.md 43 to 51): the state holds the land store (`ActsStore.family_state`), the snapshot
+/// holds the fires and water that acts left (`ActsExt::elements`), and their earthworks and shelters are
+/// in `LinkWorldData.features` with those of the scenes, a deferred element port call names its doer and
+/// its place (`PortCall.actor`, `PortCall.place`), and a going act keeps whether its family judged it
+/// alone (`Process.alone`). An older save with a deferred port call cannot be read, and
+/// one without would replay its land and element acts under other effect rules.
+/// 13 (DECISIONS.md 52): the layout is that of 12, but a load derives the society from the real
+/// planet columns (deposits, rivers, lakes, plate boundaries, cell areas), which gives other sites,
+/// maps, homes and polities than under format 12, `genesis_home` draws the occupations of the
+/// known people under the new key `("job", pid)` of the RNG domain `society.home`, and relatives
+/// live only in settlements that pass the livability test.
+/// 14: `EnvPoint.humidity` of an open scene (`Scene.env`, `Scene.outside`) is a share 0..1; format 13 and
+/// older stored percent, and the scene would read 60 % as the share 60.0 until the next world minute.
+/// 15 (DECISIONS.md 60): `Snapshot.roster`, the generation of residents that fills the home settlement
+/// (`genesis::RosterEpoch`): after a far skip it cannot be derived from the seed.
+///
+/// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
+/// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
+/// we-core (ARCHITECTURE.md 10.2). This is the only number of the snapshot: it also covers the
+/// embedded `WorldState` and `LinkWorldData` with the tables of the lower crates in them.
 ///
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
-/// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 25).
-pub const SNAPSHOT_FORMAT: u32 = 6;
+/// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
+pub const SNAPSHOT_FORMAT: u32 = 15;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +118,8 @@ pub struct StepReport {
     /// Decisions this call deferred to the NPC policy (`advance` only).
     #[serde(default)]
     pub deferred: u64,
-    /// Scenes a link error stopped since the previous report (w2 3.1), in order; each also has a
+    /// Scenes a link error stopped since the previous report (w2 3.1), in order, without those
+    /// `Engine::take_failures` handed out in between; each also has a
     /// `WorldEvent::SceneFailed` row and was closed with the end `SCENE_FAILED`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<SceneFailure>,
@@ -114,6 +159,8 @@ pub(crate) enum SnapshotError {
 /// The serialized world (ARCHITECTURE.md 10.2): inputs, state and the facade's own open work.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Snapshot {
+    /// `SNAPSHOT_FORMAT` of the build that wrote it; `Snapshot::decode` refuses any other
+    /// number, also when the other fields no longer decode.
     pub format: u32,
     pub seed: WorldSeed,
     /// `NameService::generator_hash` of the run that wrote the snapshot (s05 8.10). The state keeps
@@ -229,7 +276,7 @@ pub struct Engine<S: EventStore> {
     pub(crate) read_only: bool,
     /// The link registry of the scene and daily points (never serialized: code, not state).
     pub(crate) links: &'static LinkRegistry,
-    /// Scene failures not yet handed out in a `StepReport` (never serialized).
+    /// Scene failures not yet handed out by `take_failures` or a `StepReport` (never serialized).
     pub(crate) failures: Vec<SceneFailure>,
     /// The last journal commit failed (its text): pending rows are not durable and inputs are
     /// refused until a commit succeeds (requests/_external-review.md B3). Never serialized.
@@ -237,13 +284,77 @@ pub struct Engine<S: EventStore> {
     /// Family state the contract records cannot carry: food states of items and the deferred
     /// family effects (`dispatch::ActsExt`; saved in the snapshot).
     pub(crate) acts_ext: crate::dispatch::ActsExt,
+    /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
+    /// None: none is running). Never serialized.
+    pub(crate) moves_seen: Option<BTreeSet<we_core::id::ItemId>>,
 }
 
-/// The embedded-data stamp of this build (`Versions::data`): bumped by hand, not a hash of the tables.
-/// Bump the literal in the same commit as any change to an embedded data table (ARCHITECTURE.md 10.1,
-/// OPEN in requests/we-world.md).
+/// The named files of `crates/` as embedded tables.
+macro_rules! embedded_tables {
+    ($($path:literal),* $(,)?) => {
+        &[$(Embedded { name: $path, text: include_str!(concat!("../../", $path)) }),*]
+    };
+}
+
+/// Every data file the crates embed (ARCHITECTURE.md 10.1, "structured small tables"). Not here: the
+/// O*NET pack of we-acts-material (`data/onet`), which the engine does not load (DECISIONS.md 12),
+/// and test fixtures. The test `the_data_stamp_covers_every_data_file` finds a missing file.
+const EMBEDDED_DATA: &[Embedded] = embedded_tables![
+    "we-acts-material/data/body_care_beast.json",
+    "we-acts-material/data/body_care_care.json",
+    "we-acts-material/data/body_care_home.json",
+    "we-acts-material/data/body_care_self.json",
+    "we-acts-material/data/body_care_traces.json",
+    "we-acts-material/data/body_care_treat.json",
+    "we-acts-material/data/craft_actions.json",
+    "we-acts-material/data/craft_materials.json",
+    "we-acts-material/data/craft_recipes.json",
+    "we-acts-material/data/craft_things.json",
+    "we-acts-material/data/elements_classes.json",
+    "we-acts-material/data/elements_world.json",
+    "we-acts-material/data/food_classes.json",
+    "we-acts-material/data/food_foods.json",
+    "we-acts-material/data/food_spoil.json",
+    "we-acts-material/data/food_tools.json",
+    "we-acts-material/data/land_beasts.json",
+    "we-acts-material/data/land_classes.json",
+    "we-acts-material/data/land_crops.json",
+    "we-acts-material/data/land_forage.json",
+    "we-acts-material/data/land_tools.json",
+    "we-acts-material/data/land_traces.json",
+    "we-acts-material/data/trades_atus05.tsv",
+    "we-acts-material/data/trades_classes.json",
+    "we-acts-material/data/trades_gwa.tsv",
+    "we-acts-material/data/trades_traces.json",
+    "we-acts-material/data/trades_world.json",
+    "we-acts-social/data/paf_classes.json",
+    "we-acts-social/data/paf_customs.json",
+    "we-acts-social/data/paf_society.json",
+    "we-acts-social/data/paf_traces.json",
+    "we-acts/data/classes.tsv",
+    "we-acts/data/primitives.tsv",
+    "we-acts/data/props.tsv",
+    "we-acts/data/rules.tsv",
+    "we-environ/data/materials.json",
+    "we-environ/data/service_life.json",
+    "we-environ/data/trees.json",
+    "we-names/data/meanings.tsv",
+    "we-planet/data/biomes.json",
+    "we-planet/data/resources.json",
+    "we-society/data/households/modern.json",
+    "we-society/data/households/premodern.json",
+];
+
+/// The embedded-data stamp of this build (`Versions::data`, ARCHITECTURE.md 10.1): the hash of the
+/// text of every embedded data file, so any edit of one makes older saves another build's. Tables
+/// written as Rust constants are code, not data files: this hash does not see them.
 fn data_hash() -> Hash128 {
-    canon::hash128(b"we-world.data.v1")
+    static HASH: OnceLock<Hash128> = OnceLock::new();
+    *HASH.get_or_init(|| hash_tables(EMBEDDED_DATA))
+}
+
+fn hash_tables(tables: &[Embedded]) -> Hash128 {
+    we_core::data::data_hash(&tables.iter().collect::<Vec<_>>())
 }
 
 impl<S: EventStore> Engine<S> {
@@ -260,7 +371,7 @@ impl<S: EventStore> Engine<S> {
             return Err(GenesisError::NotEmpty);
         }
         if record.versions()?.is_none() {
-            record.stamp(Versions::current(data_hash()))?;
+            record.stamp(versions())?;
         }
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
@@ -294,6 +405,7 @@ impl<S: EventStore> Engine<S> {
             links: we_links::registry::standard(),
             failures: Vec::new(),
             acts_ext: Default::default(),
+            moves_seen: None,
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -450,8 +562,10 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Appends world-state events.
+    /// Appends world-state events. A replay appends none, but it still notes the things they moved, so
+    /// that it brings the open scenes in step the same way.
     pub(crate) fn log_sim(&mut self, evs: Vec<SimEvent>) {
+        self.note_moves(&evs);
         if self.replaying || evs.is_empty() {
             return;
         }
@@ -487,15 +601,9 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(ev.into_iter().collect());
     }
 
-    /// Logs a gap found by a reader of the state that cannot write the gap log itself.
-    pub(crate) fn report_gap(&mut self, gap: Option<we_core::gap::Gap>) {
-        let ev = gap.and_then(|g| self.st.report_gap(g));
-        self.log_sim(ev.into_iter().collect());
-    }
-
     /// Logs the gaps the links noted in a scene (`Scene.diag`) since the last call: `logged` counts
     /// the rows already taken over. It is only a scan cursor and is not saved: `WorldState.gaps`
-    /// (through `report_gap`) keeps each gap to one row of the log. The subject leads with the link
+    /// (through `WorldState::report_gap`) keeps each gap to one row of the log. The subject leads with the link
     /// that noted the gap (w2 3.1: `scene_end: <link>: <msg>`), so equal texts of two links stay two
     /// gaps, each with its source.
     pub(crate) fn log_link_gaps(&mut self, s: &we_links::Scene, logged: &mut usize) {
@@ -510,6 +618,12 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         *logged = s.diag.len();
+        self.log_sim(evs);
+    }
+
+    /// Records gaps in the world, each once, and logs the new ones.
+    pub(crate) fn report_gaps(&mut self, gaps: impl IntoIterator<Item = we_core::gap::Gap>) {
+        let evs: Vec<SimEvent> = gaps.into_iter().filter_map(|g| self.st.report_gap(g)).collect();
         self.log_sim(evs);
     }
 
@@ -733,7 +847,7 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// \[NEW\] (DECISIONS 26) Brings the local hazards of `sites` up to their cursors (`daily_done`). The
+    /// \[NEW\] (DECISIONS 60) Brings the local hazards of `sites` up to their cursors (`daily_done`). The
     /// yearly step of a Statistical site moves the cursor and not the hazard ledger, and the next daily
     /// pass applies every day the ledger is behind to whoever lives there by then. A skip that ends
     /// before the next local midnight leaves no missed day to do that in time. A ledger that was never
@@ -755,7 +869,7 @@ impl<S: EventStore> Engine<S> {
         out
     }
 
-    /// \[NEW\] (goldens:G6, DECISIONS 26) The return from a far skip: a new generation of residents fills the
+    /// \[NEW\] (goldens:G6, DECISIONS 60) The return from a far skip: a new generation of residents fills the
     /// home settlement around those who still live there. The deaths of the skip must be settled.
     fn next_generation(&mut self) {
         let epoch = genesis::next_epoch(self.roster.epoch, &self.st, self.roster.site, self.st.now);
@@ -835,6 +949,8 @@ impl<S: EventStore> Engine<S> {
             self.emit(WorldEvent::Watch { site, on });
             self.reassign_lod();
             self.refresh_places();
+            // The residents it brought in may stand beside a controller who is asked next.
+            self.bodies_to_clock();
         }
         Ok(())
     }
@@ -881,16 +997,21 @@ impl<S: EventStore> Engine<S> {
         self.run_mode(target, many, false)
     }
 
-    /// Defers every waiting external controller; the number deferred.
+    /// Defers every waiting external controller, in id order; the number deferred. The world
+    /// settles after each, as the replay of each `Deferred` row does: the moments of two scenes
+    /// due at one instant are resolved in the same order in both.
     fn defer_waiting(&mut self) -> Result<u64, EngineError> {
-        let w = self.waiting();
-        for c in &w {
-            self.defer_inner(*c);
-        }
-        if !w.is_empty() {
+        let mut n = 0;
+        for c in self.waiting() {
+            // A moment resolved for an earlier one can have taken this decision away.
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+                continue;
+            }
+            self.defer_inner(c);
             self.settle()?;
+            n += 1;
         }
-        Ok(w.len() as u64)
+        Ok(n)
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
@@ -972,8 +1093,15 @@ impl<S: EventStore> Engine<S> {
             events: self.events - ev0,
             waiting: self.waiting(),
             deferred,
-            failed: std::mem::take(&mut self.failures),
+            failed: self.take_failures(),
         })
+    }
+
+    /// The scene failures nobody was told of yet, each handed out once. A `StepReport` takes them
+    /// itself; `defer`, `wait` and `submit` can stop a scene too and return no report, so their
+    /// caller asks here (or finds them in the next report).
+    pub fn take_failures(&mut self) -> Vec<SceneFailure> {
+        std::mem::take(&mut self.failures)
     }
 
     /// The next fixed instant after now, not beyond `target`.
@@ -1086,14 +1214,15 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
-    /// the focus is promoted again at the end; detail inside the skip is folded.
+    /// the focus is promoted again at the end; detail inside the skip is folded. The day upkeep of the
+    /// acts store is brought up to the last midnight of the skip, once, at its end (DECISIONS 49).
     ///
     /// Folded days and the days after them run hazards and the economy, which read the homes of the
     /// place graphs (`ext.home`: who a hazard finds in which building, who shares a purse). So the
     /// graphs are brought up to date at the start of the skip, right after its fold (no standard
     /// midnight in general), at every later standard midnight, as in the master loop, and at the end of
     /// the skip: who lost a home before or in the skip is judged at the new one from the next of these
-    /// on (DECISIONS 25). Inside the fold they stay as they are; its hazards find a home taken since by
+    /// on (DECISIONS 29). Inside the fold they stay as they are; its hazards find a home taken since by
     /// themselves (`we_sim::hazards`). The fold comes first and by itself, because its end depends on
     /// the end of the skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up
     /// to the target itself, so the facade work it owes is done at its end (`clock_moved`) and does not
@@ -1153,6 +1282,13 @@ impl<S: EventStore> Engine<S> {
                 self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
             }
         }
+        // The day boundary of the acts store, as `grid_hooks` runs it at every midnight. Here it runs once, for
+        // the last midnight passed: the families catch up the days before it, so what is done after the
+        // skip finds the plots, fires and traces of its own day.
+        let day = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
+        if day > from.minute().0.div_euclid(STD_DAY_MINUTES) {
+            self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day);
+        }
         self.reassign_lod();
         self.refresh_places();
         Ok(())
@@ -1178,11 +1314,11 @@ impl<S: EventStore> Engine<S> {
         self.record.save_points()
     }
 
-    /// Loads snapshot bytes into this engine (state, sessions, scenes); in-process controllers are lost.
-    /// The place graphs are those the saved world was using, and nobody is moved: a refresh here
-    /// would come earlier than in the world that ran on, and change its state and decisions.
-    pub(crate) fn load_snapshot(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let snap = Snapshot::decode(bytes).map_err(|e| e.to_string())?;
+    /// Loads a decoded snapshot (`Snapshot::decode` checks its format) into this engine
+    /// (state, sessions, scenes); in-process controllers are lost. The place graphs are those the saved
+    /// world was using, and nobody is moved: a refresh here would come earlier than in the world that ran
+    /// on, and change its state and decisions.
+    pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
@@ -1249,6 +1385,7 @@ impl WorldEvent {
             | WorldEvent::ActorSeated { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
+            | WorldEvent::MomentReady { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }
             | WorldEvent::Utterance { scene, .. }
             | WorldEvent::Introduced { scene, .. }
@@ -1271,6 +1408,10 @@ impl WorldEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::{LoadError, RollbackError};
+    use we_contracts::keys::SceneKey;
+    use we_contracts::scales::{CastTier, SceneKind};
+    use we_contracts::scene::{CastRole, SceneSpec};
     use we_core::record::MemStore;
 
     fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -1280,24 +1421,63 @@ mod tests {
             .expect("bare genesis")
     }
 
+    /// A sown field after one long skip is the field after the same days in short steps, already when the
+    /// skip ends (in the middle of a day), and the next midnight ticks one day in both worlds.
+    #[test]
+    fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
+        use we_acts_material::land::{LandStore, Plot};
+        use we_contracts::actions::TargetRef;
+        use we_contracts::simple::SimpleValue;
+        let family = we_acts::FamilyId::new(we_acts_material::common::LAND).unwrap();
+        let day = |e: &Engine<MemStore>| e.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
+        let land = |e: &Engine<MemStore>| -> LandStore {
+            serde_json::from_value(e.st.acts.family_state[&family].get().clone()).unwrap()
+        };
+        // At noon the field is sown; the act that did it dated the store.
+        let sown = Plot { tilled: 1.0, crop: Some("wheat".into()), sown: 1.0, ..Plot::default() };
+        let world = || {
+            let mut e = bare(88, 4);
+            let to_noon = (STD_DAY_MINUTES / 2 - e.st.now.minute().0).rem_euclid(STD_DAY_MINUTES);
+            e.advance(Span::minutes(to_noon)).unwrap();
+            let field = TargetRef::Place(e.graphs[&e.info.home_site].keys["field"]);
+            let mut store = LandStore { last_day: Some(day(&e)), ..LandStore::default() };
+            store.plots.insert(field.clone(), sown.clone());
+            e.st.acts.family_state.insert(family.clone(), SimpleValue::of(&store).unwrap());
+            (e, field)
+        };
+        let ((mut skipped, field), (mut stepped, _)) = (world(), world());
+        let start = day(&skipped);
+        assert!((20..40).contains(&skipped.cfg.skip_threshold_days));
+        skipped.advance(Span::std_days(40)).unwrap();
+        for _ in 0..2 {
+            stepped.advance(Span::std_days(20)).unwrap();
+        }
+        for days in [40, 41] {
+            let (a, b) = (land(&skipped), land(&stepped));
+            assert_eq!(b.last_day, Some(start + days));
+            assert_ne!(b.plots[&field], sown, "the field changed over the days");
+            assert_eq!(a, b, "{days} days after the sowing");
+            for e in [&mut skipped, &mut stepped] {
+                e.advance(Span::std_days(1)).unwrap();
+            }
+        }
+    }
+
     /// A save of another format is refused by its format, also when an open scene of it lacks a field
-    /// this format requires (a format-4 scene has no `ledger_off_min`). In this format such a scene
-    /// does not decode.
+    /// this format requires (an older scene has no `ledger_off_min`).
     #[test]
     fn a_snapshot_of_another_format_is_refused_by_its_format() {
-        let mut e = bare(7, 4);
+        let e = bare(7, 4);
         let bytes = e.snapshot_bytes().expect("snapshot");
-        assert_eq!(Snapshot::decode(&bytes).err(), None);
+        assert!(Snapshot::decode(&bytes).is_ok());
         let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         old["scenes"] = serde_json::json!([{ "id": 1 }]);
         let unreadable = serde_json::to_vec(&old).expect("bytes");
         let err = Snapshot::decode(&unreadable).err().expect("a scene without its fields");
         assert!(matches!(err, SnapshotError::Decode(_)), "{err:?}");
-        old["format"] = serde_json::json!(SNAPSHOT_FORMAT - 1);
+        old["format"] = serde_json::json!(3);
         let old = serde_json::to_vec(&old).expect("bytes");
-        let want = SnapshotError::Format(SNAPSHOT_FORMAT - 1);
-        assert_eq!(e.load_snapshot(&old), Err(want.to_string()));
-        assert_eq!(Snapshot::decode(&old).err(), Some(want));
+        assert_eq!(Snapshot::decode(&old).err(), Some(SnapshotError::Format(3)));
     }
 
     /// The manifest versions of a save do not name the snapshot format, so an older snapshot is found
@@ -1451,7 +1631,7 @@ mod tests {
 
     /// Two quakes inside one long skip bring down every house. Who was rehomed after the first one
     /// is judged at the new home by the second and loses that too, as in a world that runs day by
-    /// day (DECISIONS 25). `we_sim::hazards::home_on` finds that home also without rebuilt place
+    /// day (DECISIONS 29). `we_sim::hazards::home_on` finds that home also without rebuilt place
     /// graphs; that the graphs follow the homes in the skip is what the next test shows.
     #[test]
     fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
@@ -1689,7 +1869,7 @@ mod tests {
         assert_eq!(e.fingerprint().expect("fingerprint"), young);
     }
 
-    /// DECISIONS 26: a far skip that ends between the last local midnight of a year and the next one leaves
+    /// DECISIONS 60: a far skip that ends between the last local midnight of a year and the next one leaves
     /// no missed day. The local hazards before that midnight are settled all the same before the new
     /// generation comes: they hit those who still live there, and no newcomer at the next daily pass.
     #[test]
@@ -1869,6 +2049,7 @@ mod tests {
             seq: 1,
             k: 0,
             actor: ActorId::Person(e.info.head.expect("head")),
+            class: we_contracts::keys::ClassId::new("food.thaw").unwrap(),
             attend: false,
             effects: Vec::new(),
         });
@@ -1982,6 +2163,266 @@ mod tests {
         assert_eq!(e.events, events, "no SavePoint event without a fingerprint");
     }
 
+    /// A closed save whose snapshot carries the format number given and is otherwise this build's.
+    fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
+        let mut e = bare(8, 4);
+        e.close().expect("closes");
+        let bytes = e.snapshot_bytes().expect("serializes");
+        let mut snap: Snapshot = canon::from_json_bytes(&bytes).expect("reads back");
+        snap.format = format;
+        let bytes = canon::to_canon_bytes(&snap).expect("serializes");
+        let mut r = Record::open(e.into_store()).expect("the record opens");
+        r.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })).expect("commits");
+        (r.into_store(), bytes)
+    }
+
+    /// A save of format 7 keeps the body state of its fighters in sheet conditions this build no
+    /// longer reads, and its fights rolled other morale dice (DECISIONS.md 38): it can parse, so
+    /// only the format number refuses it. The save is intact, so the error is a version mismatch.
+    #[test]
+    fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(7);
+        match Engine::open(store, None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 7");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(7)));
+        // the same save under this build's number opens: the number alone was refused
+        let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
+        assert!(Engine::open(store, None).is_ok());
+        assert_eq!(Snapshot::decode(&bytes).err(), None);
+    }
+
+    /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_species_profiles_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(9);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(9)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 9");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A save of format 10 has no attack ledger, and its free strikes rolled other dice (DECISIONS.md 42).
+    /// It can parse, so only the number refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_attack_ledger_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(10);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(10)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 10");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// Format 12 has today's layout, but its society was not derived from the planet columns and its
+    /// known people have no drawn occupation (DECISIONS.md 52). Every field decodes, so only the number
+    /// refuses it, on both ways to open a save.
+    #[test]
+    fn a_snapshot_from_before_the_planet_columns_is_a_version_mismatch() {
+        let (store, bytes) = save_of_format(12);
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(12)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, "snapshot format 12");
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+    }
+
+    /// A save of format 13 or older holds the humidity of its open scenes in percent. The field still
+    /// decodes, so only the format number keeps it from being read as a share, on both ways to open a
+    /// save and as a save point to return to.
+    #[test]
+    fn a_save_with_humidity_in_percent_is_refused() {
+        let formats = ("snapshot format 13".to_string(), format!("snapshot format {SNAPSHOT_FORMAT}"));
+        let (store, bytes) = save_of_format(13);
+        assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(13)));
+        let refused = [
+            Engine::open(store.clone(), None).err(),
+            Engine::open_read_only(store, None).err(),
+        ];
+        for err in refused {
+            match err {
+                Some(LoadError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+                other => panic!("expected a version mismatch, got {other:?}"),
+            }
+        }
+        let mut e = bare(8, 4);
+        let kept = e
+            .record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .expect("the store takes any bytes")
+            .seq;
+        match e.rollback(kept) {
+            Err(RollbackError::VersionMismatch { save, engine }) => assert_eq!((save, engine), formats),
+            other => panic!("rollback to a format-13 save point: {other:?}"),
+        }
+    }
+
+    /// A snapshot of another format may lack fields of this one: the format number is the reason
+    /// told, not the first missing field. In this build's own format a missing field is damage.
+    #[test]
+    fn a_snapshot_of_another_format_that_does_not_decode_is_refused_by_its_format() {
+        let bytes = bare(10, 4).snapshot_bytes().expect("serializes");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v.as_object_mut().expect("object").remove("info").expect("a required field");
+        let same = serde_json::to_vec(&v).expect("bytes");
+        assert!(matches!(Snapshot::decode(&same).err(), Some(SnapshotError::Decode(_))));
+        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
+            v["format"] = format.into();
+            let other = serde_json::to_vec(&v).expect("bytes");
+            assert_eq!(Snapshot::decode(&other).err(), Some(SnapshotError::Format(format)));
+        }
+    }
+
+    /// A save of format 3 or 6 (`busy` with the seconds left, act dice under other keys) is refused by
+    /// its format number on open and on rollback, whether or not its fields still decode.
+    #[test]
+    fn a_snapshot_of_the_old_act_state_is_refused_by_its_format() {
+        let mut e = bare(10, 4);
+        let cast: Vec<ActorId> = e
+            .st
+            .people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.body.is_some())
+            .map(|(id, _)| ActorId::Person(id))
+            .take(2)
+            .collect();
+        let place = e.st.whereabouts.place_of(cast[0]).expect("a placed person");
+        for a in &cast {
+            assert!(put(&mut e.st, *a, place));
+        }
+        e.open_scene(SceneSpec {
+            key: SceneKey::new("t.format").expect("key"),
+            kind: SceneKind::Daily,
+            place,
+            start: e.st.now,
+            step: Span::seconds(60),
+            cast: cast
+                .iter()
+                .map(|a| CastRole {
+                    actor: *a,
+                    tier: CastTier::Lead,
+                    side: None,
+                    group: None,
+                    at_m: None,
+                    face_deg: None,
+                })
+                .collect(),
+            ends: Vec::new(),
+            max_moments: 20,
+            beats: Vec::new(),
+        })
+        .expect("scene");
+        let current: serde_json::Value =
+            canon::from_json_bytes(&e.snapshot_bytes().expect("snapshot")).expect("json");
+        let with = |format: u32, busy: serde_json::Value| {
+            let mut v = current.clone();
+            v["format"] = format.into();
+            v["scenes"][0]["busy"] = serde_json::json!([[cast[0], busy]]);
+            serde_json::to_vec(&v).expect("bytes")
+        };
+        let (verb, timed) = (serde_json::json!("rest"), serde_json::json!(["rest", 90.0]));
+        assert_eq!(Snapshot::decode(&with(SNAPSHOT_FORMAT, verb.clone())).err(), None);
+        assert!(matches!(
+            Snapshot::decode(&with(SNAPSHOT_FORMAT, timed.clone())).err(),
+            Some(SnapshotError::Decode(_))
+        ));
+        let old = [
+            (3, with(3, verb.clone())),
+            (3, with(3, timed.clone())),
+            (6, with(6, verb)),
+            (6, with(6, timed)),
+        ];
+        for (format, bytes) in &old {
+            assert_eq!(Snapshot::decode(bytes).err(), Some(SnapshotError::Format(*format)));
+        }
+
+        let fp = e.fingerprint().expect("fingerprint");
+        for (format, bytes) in old {
+            let sp = e
+                .record
+                .commit(Some(SnapshotWrite { bytes, keep: true }))
+                .expect("the record takes any snapshot bytes")
+                .seq;
+            match e.rollback(sp) {
+                Err(RollbackError::VersionMismatch { save, engine }) => {
+                    assert_eq!(save, format!("snapshot format {format}"));
+                    assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+                }
+                other => panic!("expected a refused rollback, got {other:?}"),
+            }
+            assert_eq!(e.head(), sp, "a refused rollback writes no row");
+            assert_eq!(e.fingerprint().expect("fingerprint"), fp, "nor changes the world");
+        }
+        // The last of them is now the current snapshot of the store.
+        match Engine::open(e.into_store(), None).map(|_| ()) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 6");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {other:?}"),
+        }
+    }
+
+    /// Format 4 has no trace keys and no `entity_states` or `attached`. A format-4 save without
+    /// traces decodes here field by field, so only the number can refuse it.
+    #[test]
+    fn a_format_4_save_that_decodes_is_refused_by_its_number() {
+        let mut e = bare(12, 2);
+        e.close().expect("close writes a snapshot");
+        let bytes = e.record.load_snapshot().expect("read").expect("a snapshot");
+        let mut v: serde_json::Value = canon::from_json_bytes(&bytes).expect("json");
+        v["format"] = 4.into();
+        let state = v["state"].as_object_mut().expect("the state is an object");
+        state.remove("entity_states");
+        state.remove("attached");
+        let bytes = canon::to_canon_bytes(&v).expect("bytes");
+        canon::from_json_bytes::<Snapshot>(&bytes).expect("every field of this build decodes");
+        e.record
+            .commit(Some(SnapshotWrite { bytes, keep: false }))
+            .expect("the record takes any snapshot bytes");
+        match Engine::open(e.into_store(), None) {
+            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 4");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
     /// A names generator that differs from the standard one (another reserved substring).
     fn other_names() -> Arc<we_names::NameService> {
         let settings = we_names::NamesSettings {
@@ -2017,7 +2458,7 @@ mod tests {
         assert_ne!(save, engine);
         e.close().expect("close writes a snapshot");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::NamesGenerator { save: s, engine: g }) => {
+            Err(LoadError::NamesGenerator { save: s, engine: g }) => {
                 assert_eq!((s, g), (save, engine));
             }
             other => panic!("expected a names generator mismatch, got {:?}", other.map(|_| ())),
@@ -2045,11 +2486,89 @@ mod tests {
             .commit(Some(SnapshotWrite { bytes: old, keep: false }))
             .expect("the record takes any snapshot bytes");
         match Engine::open(e.into_store(), None) {
-            Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
+            Err(LoadError::VersionMismatch { save, engine }) => {
                 assert_eq!(save, format!("snapshot format {}", SNAPSHOT_FORMAT - 1));
                 assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
             }
             other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    /// A save written under other tables is of another build: one with the hand-written stamp of
+    /// older builds, and one whose prop table differs from this build's by a single row.
+    #[test]
+    fn a_save_of_other_data_tables_is_refused() {
+        let mut tables = EMBEDDED_DATA.to_vec();
+        let props = tables
+            .iter_mut()
+            .find(|t| t.name == "we-acts/data/props.tsv")
+            .expect("the prop table is embedded");
+        let without: String = props
+            .text
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("state:attached\t"))
+            .collect();
+        assert!(without.len() < props.text.len(), "the row is in the table");
+        props.text = Box::leak(without.into_boxed_str());
+        for data in [canon::hash128(b"we-world.data.v1"), hash_tables(&tables)] {
+            let mut record = Record::open(MemStore::new()).expect("empty record");
+            record
+                .stamp(Versions::current(data))
+                .expect("an empty log takes the stamp");
+            let mut spec: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
+            spec.persons = 2;
+            // Genesis keeps the stamp a store already has.
+            let mut e = Engine::genesis(WorldSeed(13), &spec, EngineConfig::bare(), record.into_store())
+                .expect("bare genesis");
+            e.close().expect("close writes a snapshot");
+            let opened = Engine::open(e.into_store(), None).map(|_| ());
+            assert!(
+                matches!(opened, Err(crate::error::LoadError::VersionMismatch { .. })),
+                "{opened:?}"
+            );
+        }
+    }
+
+    /// ARCHITECTURE.md 10.1: `Versions.data` is the hash of all embedded data. The files are read
+    /// from the source tree here, so a data file that is not in `EMBEDDED_DATA` fails the test.
+    #[test]
+    fn the_data_stamp_covers_every_data_file() {
+        fn walk(dir: &std::path::Path, name: &str, out: &mut BTreeMap<String, String>) {
+            for entry in std::fs::read_dir(dir).expect("a readable directory") {
+                let entry = entry.expect("a directory entry");
+                let file = entry.file_name().into_string().expect("a UTF-8 name");
+                let path = format!("{name}/{file}");
+                if !entry.file_type().expect("a file type").is_dir() {
+                    let text = std::fs::read_to_string(entry.path()).expect("a text table");
+                    out.insert(path, text);
+                } else if path != "we-acts-material/data/onet" && file != "fixtures" {
+                    walk(&entry.path(), &path, out);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crates directory");
+        let mut on_disk = BTreeMap::new();
+        for entry in std::fs::read_dir(crates).expect("the crates directory is readable") {
+            let entry = entry.expect("a directory entry");
+            let data = entry.path().join("data");
+            if data.is_dir() {
+                let krate = entry.file_name().into_string().expect("a UTF-8 name");
+                walk(&data, &format!("{krate}/data"), &mut on_disk);
+            }
+        }
+        let names: Vec<&str> = EMBEDDED_DATA.iter().map(|t| t.name).collect();
+        let files: Vec<&str> = on_disk.keys().map(String::as_str).collect();
+        assert_eq!(names, files, "EMBEDDED_DATA lists every data file, in name order");
+        for t in EMBEDDED_DATA {
+            assert_eq!(on_disk[t.name], t.text, "{}", t.name);
+        }
+        assert_eq!(versions().data, hash_tables(EMBEDDED_DATA));
+        for i in 0..EMBEDDED_DATA.len() {
+            let mut edited = EMBEDDED_DATA.to_vec();
+            edited[i].text = "";
+            assert_ne!(versions().data, hash_tables(&edited), "{}", edited[i].name);
         }
     }
 

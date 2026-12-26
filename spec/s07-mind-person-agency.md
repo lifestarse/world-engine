@@ -736,7 +736,7 @@ shift_scale(book, a, b, s, delta, now, base): d = clamp(round(delta), -MAX_STEP 
    cur = scale_at; new = clamp(cur + d); if new == cur and tie existed: no-op
    else store; anchor = now (close/trust -> last_m)
 decay(book, now): drop sparse scales whose value at now is 0 with base 0; value and anchor of the others stay,
-   scale_at reads them lazily [NEW] (DECISIONS 26)
+   scale_at reads them lazily [NEW] (DECISIONS 60)
 ~~~
 Base per pair can come from kinship (society.kin).
 
@@ -1047,9 +1047,9 @@ Agency
 8.4 Personality in choice [NEW]: multiply talk score by (0.5 + share(talk)), rest by (1 + stress/1000), work by
     (0.75 + 0.5*share(obedience)); keep off by default for Python parity (config flag).
 8.5 Fear inside mind [NEW]: FearAnchor with half-life 10 min; fear >= threshold produces a Flee role with score
-    = highest score of the other roles + 10 * fear [NEW] (DECISIONS 25; was 10 * fear alone): in the
+    = highest score of the other roles + 10 * fear [NEW] (DECISIONS 29; was 10 * fear alone): in the
     NPC loop, that is outside scenes, it comes before the schedule, every need and the mood.
-    [NEW] (DECISIONS 25) Outside scenes: when a hazard of the daily pass raises an NPC's fear to the threshold or above,
+    [NEW] (DECISIONS 29) Outside scenes: when a hazard of the daily pass raises an NPC's fear to the threshold or above,
     it breaks off the current action at that minute and wakes, if it has somewhere to run: its standing home, else the
     home of whoever took it in, else the nearest outdoor place. Without that the fear, halving every 10 min, would be
     gone before the next decision: a panic of 90 falls below the flee threshold (60) after about 6 minutes.

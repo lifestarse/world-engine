@@ -39,6 +39,13 @@ fn what(p: &Percepts, a: we_core::id::ActorId, code: &str) -> bool {
     p.get(&a).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == code)))
 }
 
+/// A hand-made stream for direct calls of the morale port, one per person 'i'. It stands in for the
+/// resolver's: that the resolver keys its stream per moment and actor is checked where the key is made
+/// (we-fight, `resolver_gives_morale_the_moments_events_and_a_stream_per_actor_and_moment`).
+fn fear_rng(i: u64) -> we_core::rng::Stream {
+    we_core::rng::Stream::root(SEED).sub(("fear", 0u32, pid(i)))
+}
+
 #[test]
 fn a_quake_is_felt_only_in_its_moment() {
     let (mut st, mut data) = world_with(vec![quake()]);
@@ -96,7 +103,7 @@ fn a_certain_death_needs_no_roll_and_is_recorded_as_applied() {
     reg.scene_end(&mut s, &mut w, None).unwrap();
     let ss = w.state.sites.get(site()).unwrap();
     assert_eq!(ss.hazards.applied["tsunami.d0.0"].len(), 2);
-    // The site ledger is the only record of the settled (DECISIONS 25), so its daily trim must drop
+    // The site ledger is the only record of the settled (DECISIONS 29), so its daily trim must drop
     // the scene's record together with the event: kept while the event is in the window, gone with it.
     use we_hazards::local as hz;
     let who = we_core::id::PersonId(1);
@@ -322,7 +329,7 @@ fn water_is_drawn_from_open_water_or_rain() {
     assert_eq!(reg.call_port(&mut s, a, PortId::WaterDraw, &rain).reason, Some(PortFail::NoRain));
     assert!((crate::water::rain_kg(10.0, 1.0, 3600.0) - 10.0).abs() < 1e-9);
     // open water fills the pot at once: round(cap) units of 1 kg
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: we_core::units::Compass::new(90.0), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m: 0.5, flow_ms: 0.2, flow_to: Some(we_core::units::Compass::new(90.0)), temp_c: Some(8.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("gravel").unwrap(), kind: we_contracts::keys::PropKey::new("river").unwrap(), wade: we_contracts::scales::WadeLevel::Knee, lake_depth_m: None, temp_window_full: true });
     let r = reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default());
     assert!(r.ok && r.finished);
     assert_eq!(s.items[&p].water_units, 3);
@@ -345,6 +352,8 @@ fn earthworks_take_their_time_and_partial_work_persists() {
     assert!(!r2.finished);
     let r3 = reg.call_port(&mut s, a, PortId::WaterDig, &keep);
     assert!(r3.finished && r3.ok);
+    // REQ-TRACEKEY: the finished ditch leaves a Dug trace keyed by what it is.
+    assert!(s.effects.iter().any(|e| matches!(e, we_contracts::effect::Effect::Trace { kind: we_contracts::effect::TraceKind::Dug, key, .. } if key.as_str() == "ditch")), "{:?}", s.effects);
     // a second job stopped half way leaves a partial feature
     reg.call_port(&mut s, a, PortId::WaterDam, &PortCall { seconds: Some(12.0), ..Default::default() });
     let stop = reg.call_port(&mut s, a, PortId::WaterDam, &PortCall { primitive: Primitive::Stop, ..Default::default() });
@@ -437,7 +446,7 @@ fn morale_uses_the_world_stress_and_morale_config() {
     let mut worse = 0;
     for i in [1u64, 2, 3, 4, 11, 12, 13, 14] {
         tense.stress.insert(pid(i), 1000);
-        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[]).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[]).value().map(|r| r.effect)));
+        let (r0, r1) = (rank(calm.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)), rank(tense.morale(st2, pid(i), &[], fear_rng(i)).value().map(|r| r.effect)));
         assert!(r1 >= r0, "fighter {i}");
         worse += usize::from(r1 > r0);
     }
@@ -628,29 +637,29 @@ fn the_rumor_talk_share_is_the_talkativeness_trait() {
 }
 
 #[test]
-fn fight_ports_use_the_scene_moment_and_morale_is_keyed() {
+fn fight_ports_use_the_scene_step_and_morale_repeats_on_one_stream() {
     let (s, _, _) = scenario("ports");
     use we_contracts::fight::FightPorts;
     let ports = crate::fight::ScenePorts::of(&s);
     assert_eq!(ports.step_seconds(we_contracts::scales::SceneKind::Fight), 6.0);
     let st = s.fight.as_ref().unwrap();
     // no events for anybody: steady, no roll
-    let m = ports.morale(st, pid(1), &[]);
+    let m = ports.morale(st, pid(1), &[], fear_rng(1));
     assert_eq!(m.value().map(|r| r.effect), Some(we_contracts::scales::FearState::Steady));
-    // darkness alone is an event; the same key gives the same answer
+    // darkness alone is an event; the same stream gives the same answer
     let mut dark = crate::fight::ScenePorts::of(&s);
     dark.lux = Some(0.0);
-    let a = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
-    let b = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let a = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
+    let b = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert_eq!(a, b);
     // a fear shift from an intimidation can only make it worse
     let rank = |f: Option<we_contracts::scales::FearState>| f.map_or(0, |f| f as u8);
     dark.shift.insert(pid(1), 100.0);
-    let c = dark.morale(st, pid(1), &[]).value().map(|r| r.effect);
+    let c = dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect);
     assert!(rank(c) >= rank(a));
     // fear held in the scene is a floor
     dark.fear.insert(pid(1), we_contracts::scales::FearState::Panic);
-    assert_eq!(dark.morale(st, pid(1), &[]).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
+    assert_eq!(dark.morale(st, pid(1), &[], fear_rng(1)).value().map(|r| r.effect), Some(we_contracts::scales::FearState::Panic));
 }
 
 
@@ -705,14 +714,25 @@ fn a_scene_item_is_built_from_a_world_item() {
 #[test]
 fn a_scene_actor_is_built_from_a_world_person() {
     // we-world request 4: population::actor_of(st, or, pid, pos, first)
+    use crate::population::ActorError;
     let or = we_sim::WorldOracles::bare();
     let (mut st, _data) = world_with(vec![]);
     let who = st.add_person(&or, we_sim::PersonInit::new("actor.of", site())).unwrap().0;
     {
-        let b = st.people.get_mut(who).unwrap().body.as_mut().expect("a body");
+        let p = st.people.get_mut(who).unwrap();
+        p.econ.income = we_core::units::Money(4_200);
+        let b = p.body.as_mut().expect("a body");
         b.blood.lost_l = 0.4;
         b.pain = 50.0;
+        let mut cut = we_body::types::Wound::new(we_core::id::WoundId(3), we_core::scale::BodyPart::LeftLeg, we_contracts::scales::WoundKind::Cut, 3, 30.0, b.now());
+        cut.infected = true;
+        cut.infected_day = Some(2);
+        b.wounds.push(cut);
+        b.vit.loc_cause = Some(we_body::types::LocCause::Shock);
     }
+    // above the cap of the levels derived from a job (90), so it can only be the learned one
+    let craft = we_core::scale::SkillId::CRAFT;
+    st.people.get_mut(who).unwrap().mind.learned.insert(craft, 97);
     let pos = we_core::geo::Xy::new(4.0, 5.0);
     let (a, gap) = crate::population::actor_of(&st, &or, who, pos, st.now).expect("a known person");
     assert_eq!(gap, None);
@@ -724,10 +744,38 @@ fn a_scene_actor_is_built_from_a_world_person() {
     assert_eq!((a.sheet.sex, a.posture, a.alive), (b.profile.sex, b.posture, b.vit.alive));
     assert_eq!((a.sheet.blood_lost_l, a.pain), (0.4, 0.5));
     assert!(a.needs.is_some());
+    assert!(a.world_body, "the world body owns his breath in water");
     assert_eq!(a.job, p.core.occupation);
     assert_eq!(a.langs.len(), p.langs.len());
-    assert!(!a.sheet.skills.is_empty(), "the mind's skill sheet");
-    assert!(crate::population::actor_of(&st, &or, we_core::id::PersonId(u64::MAX), pos, st.now).is_none());
+    // The speeds need the ground, the light and the posture of the scene: unknown until the host reads
+    // them there, and never the constants of the bare actor.
+    let sheet = crate::scene::SceneActor::person(a.id, pos);
+    assert!(sheet.walk_ms.is_some() && sheet.run_ms.is_some() && sheet.swim_ms.is_some());
+    assert_eq!((a.walk_ms, a.run_ms, a.swim_ms), (None, None, None));
+    // a wounded and unconscious person does not enter the scene as a healthy one
+    assert!(a.unconscious);
+    assert_eq!(a.sheet.wounds, b.wounds.iter().map(we_contracts::body::Wound::from).collect::<Vec<_>>());
+    assert_eq!(a.sheet.wounds.iter().map(|w| (w.id, w.part, w.severity, w.bleed_ml_min, w.infected)).collect::<Vec<_>>(), [(we_core::id::WoundId(3), Some(we_core::scale::BodyPart::LeftLeg), 3, 30.0, true)]);
+    // the mind's whole skill sheet, the learned level over the derived one
+    let years = p.econ.job.as_ref().and_then(|j| j.years);
+    let levels = we_mind::mind::skills::skill_sheet(st.seed, who, p.core.occupation.as_deref(), years, &p.mind.learned).unwrap();
+    assert_eq!(a.sheet.skills, levels.pairs().into_iter().collect::<std::collections::BTreeMap<_, _>>());
+    assert_eq!(a.sheet.skills[&craft], 97);
+    let nobody = we_core::id::PersonId(u64::MAX);
+    assert_eq!(crate::population::actor_of(&st, &or, nobody, pos, st.now).err(), Some(ActorError::Unknown(nobody)));
+    // The standing: the monthly income, and the rank in the squad (1 = Ten, 2 = Hundred).
+    assert_eq!((a.income, a.rank), (Some(4_200.0), 0));
+    use we_sim::polity::{Rank, SquadMembership};
+    for (rank, post) in [(Rank::Private, 0), (Rank::Sergeant, 1), (Rank::Captain, 2)] {
+        st.people.get_mut(who).unwrap().ext.squad = Some(SquadMembership { unit: "u.alpha".into(), rank, leader: who, enemy: we_core::id::PolityId(9), kit: false });
+        assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).unwrap().0.rank, post, "{rank:?}");
+    }
+    // Skills that cannot be read are an error, not an actor without skills.
+    let odd = we_core::scale::SkillId(u16::MAX);
+    st.people.get_mut(who).unwrap().mind.learned.insert(odd, 50);
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::Skills(who, we_mind::MindError::UnknownSkill(odd))));
+    st.people.get_mut(who).unwrap().body = None;
+    assert_eq!(crate::population::actor_of(&st, &or, who, pos, st.now).err(), Some(ActorError::NoBody(who)));
 }
 
 #[test]

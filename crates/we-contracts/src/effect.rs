@@ -74,10 +74,15 @@ pub struct ThingSpec {
     pub state: ItemState,
 }
 
-/// A wound to inflict (the body crate allocates the wound id).
+/// A wound to inflict.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WoundSpec {
+    /// The id the wound already has at its source (a fight: the id on the fighter's sheet), so that a later
+    /// effect of the same batch, such as `Effect::Aid`, names the same wound. None = the world's body gives
+    /// it a free one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<WoundId>,
     pub part: Option<BodyPart>,
     pub kind: WoundKind,
     pub severity: u8,
@@ -151,7 +156,9 @@ pub enum Effect {
     Thing { from: Party, to: Party, good: GoodId, count: i32 },
     Tie { a: PersonId, b: PersonId, scale: TieScale, delta: i8 },
     Wound { who: ActorId, wound: WoundSpec },
-    Aid { who: ActorId, wound: WoundId, kind: AidKind, ok: bool },
+    /// First aid to a wound. `degree` = the degree of the helper's check (`Success` for an aid without a
+    /// check), so that the world body applies the same factor as the fight sheet.
+    Aid { who: ActorId, wound: WoundId, kind: AidKind, degree: Degree },
     Learn { who: PersonId, fact: FactRef, source: KnowSource },
     /// Acquaintance.
     Known { who: PersonId, whom: PersonId },
@@ -181,9 +188,15 @@ pub enum Effect {
     /// \[NEW\] An open state key of any entity the act pipeline sees (`EntityFacts.state`):
     /// "tied", "lit", "dug", ... (requests/we-acts.md 2). `from` = the state the act expects (checked in
     /// batch order like `PlaceState`); an item's closed `ItemState` scale stays `ItemState`, and a
-    /// place's state stays `PlaceState`.
+    /// place's state stays `PlaceState`. How an item is joined holds next to its state and is not kept as
+    /// one: "worn" / "off" move it into and out of the `Worn` slot of its holder, "attached" / "detached"
+    /// set and clear `WorldState::attached` (we-sim).
     EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId, life: Span },
+    /// `kind` is the coarse class; `key` the exact family trace key perception renders (a core trace:
+    /// `TraceKey::from(kind)`); `channel` the sense that finds it, from the row of the family's own trace
+    /// table (s12 `TraceDef.sense`). The coarse kind does not tell the channel: the blood of a kill is
+    /// smelled (s12 land), blood in the kitchen is seen (s12 food).
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },
     /// Time spent by an actor.
@@ -293,9 +306,10 @@ impl Record for Effect {
     }
 }
 
-/// \[NEW\] Allocator of store ids handed to an effect lowering (requests/we-acts-social.md 3: one allocator
-/// shared by `we_acts::lower` and the families, so two lowerings of one batch never hand out the same id).
-/// The world implements it over its own counters; `SeqIds` is a deterministic counter for tests and replays.
+/// \[NEW\] Allocator of store ids handed to an effect lowering that creates obligations or processes
+/// (requests/we-acts-social.md 3). `SeqIds` is the only implementer: the world has none yet, and
+/// `we_acts::lower` allocates no ids. A world that calls such a lowering must first implement this over the
+/// counters its stores already use; the ids of a separate `SeqIds` could collide with theirs.
 pub trait IdSource {
     fn obligation(&mut self) -> ObligationId;
     fn process(&mut self) -> ProcessId;
@@ -418,6 +432,35 @@ mod tests {
     }
 
     #[test]
+    fn a_wound_carries_the_id_its_source_gave() {
+        let cut = |id: Option<WoundId>| Effect::Wound { who: ActorId::Person(PersonId(2)), wound: WoundSpec { id, part: Some(BodyPart::Chest), kind: WoundKind::Cut, severity: 2, bleed_ml_min: 5.0, dirty_water: false } };
+        // without an id the row is the old one, both ways
+        let old = r#"{"wound":{"who":{"person":2},"wound":{"part":"chest","kind":"cut","severity":2,"bleed_ml_min":5.0}}}"#;
+        assert_eq!(serde_json::to_string(&cut(None)).unwrap(), old);
+        assert_eq!(serde_json::from_str::<Effect>(old).unwrap(), cut(None));
+        let j = serde_json::to_string(&cut(Some(WoundId(7)))).unwrap();
+        assert!(j.contains(r#""wound":{"id":7,"part""#), "{j}");
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), cut(Some(WoundId(7))));
+    }
+
+    #[test]
+    fn aid_carries_the_degree_of_the_check() {
+        let aid = Effect::Aid { who: ActorId::Person(PersonId(2)), wound: WoundId(7), kind: AidKind::Bandage, degree: Degree::Great };
+        assert_eq!((aid.owner(), aid.kind()), (StoreOwner::Body, "aid"));
+        assert!(aid.check().is_ok());
+        let j = serde_json::to_string(&aid).unwrap();
+        assert_eq!(j, r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great"}}"#);
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), aid);
+        // The old form has no degree: it is refused, never read as a guessed degree.
+        let old = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","ok":true}}"#;
+        let err = serde_json::from_str::<Effect>(old).unwrap_err().to_string();
+        assert!(err.contains("missing field `degree`"), "{err}");
+        // `Effect` does not deny unknown fields: next to a degree a stray `ok` is ignored, it decides nothing.
+        let both = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great","ok":false}}"#;
+        assert_eq!(serde_json::from_str::<Effect>(both).unwrap(), aid);
+    }
+
+    #[test]
     fn entity_state_and_item_owner() {
         let tied = StateKey::new("tied").unwrap();
         let rope = Effect::EntityState { entity: EntityId::Item(ItemId(7)), from: None, to: tied.clone() };
@@ -433,6 +476,23 @@ mod tests {
         let j = serde_json::to_string(&gift).unwrap();
         assert_eq!(j, r#"{"item_owner":{"item":7,"to":{"person":2}}}"#);
         assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), gift);
+    }
+
+    /// The channel travels with the trace: the same coarse kind is smelled or seen, by the family's table,
+    /// and a trace that does not say which is refused instead of guessed.
+    #[test]
+    fn a_trace_carries_its_own_channel() {
+        let trace = |key: &str, kind: TraceKind, channel: Channel| Effect::Trace { place: PlaceId(2), kind, key: TraceKey::new(key).unwrap(), channel, by: ActorId::Person(PersonId(1)), life: Span::ms(1000) };
+        let blood = trace("blood", TraceKind::Blood, Channel::Smell);
+        assert_eq!((blood.owner(), blood.kind()), (StoreOwner::Acts, "trace"));
+        assert!(blood.check().is_ok());
+        let j = serde_json::to_value(&blood).unwrap();
+        assert_eq!(j["trace"]["channel"], "smell");
+        assert_eq!(serde_json::from_value::<Effect>(j.clone()).unwrap(), blood);
+        assert_ne!(blood, trace("blood", TraceKind::Blood, Channel::Sight));
+        let mut silent = j;
+        assert!(silent["trace"].as_object_mut().unwrap().remove("channel").is_some());
+        assert!(serde_json::from_value::<Effect>(silent).is_err());
     }
 
     #[test]

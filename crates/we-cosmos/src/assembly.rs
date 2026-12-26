@@ -4,10 +4,10 @@
 //! of critic C1 (climate cell -> weather engine, planet -> cataclysm planet input) and the audit
 //! fingerprints of s03 4.3.
 
-use crate::chain::{Origin, Resolved, SystemStar};
+use crate::chain::{ChartFailure, Origin, Resolved, SystemStar};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::LifeSpan;
-use crate::life::service::{BiosphereResolved, LifeEnv, LifeService};
+use crate::life::service::{BiosphereResolved, LifeService};
 use crate::service::{PlanetCosmosService, SurfaceHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
-use we_planet::{Boundary, Planet, Volcanism};
+use we_planet::{Boundary, Planet};
 use we_sky::calendar::{Calendar, CalendarConfig};
 use we_sky::weather::climate::ClimateColumns;
 use we_sky::weather::engine::WeatherEngine;
@@ -67,6 +67,8 @@ pub const KIND_AUDIENCES: &[(&str, Audience)] =
 pub struct PlanetModel {
     pub refs: PlanetRef,
     pub origin: Origin,
+    /// Set when the charted search failed and Earth-like conditions were forced: what it met.
+    pub forced: Option<ChartFailure>,
     pub star: SystemStar,
     pub host: HostStar,
     pub system: StarSystem,
@@ -78,7 +80,6 @@ pub struct PlanetModel {
     pub weather: Arc<WeatherEngine>,
     pub conditions: PlanetConditions,
     pub window: LifeSpan,
-    pub env: LifeEnv,
     /// Set by [`PlanetModel::with_life`].
     pub biosphere: Option<Biosphere>,
     pub fingerprints: ModelFingerprints,
@@ -207,15 +208,6 @@ pub fn mirror_system(seed: WorldSeed, res: &Resolved, sky: &PlanetSystem) -> Sta
     }
 }
 
-/// Does the planet have hydrothermal vents (s03 8.10): plate tectonics or strong volcanism, and a sea.
-pub fn life_env(planet: &Planet) -> LifeEnv {
-    let i = &planet.interior;
-    // The planet model's own vent rule (s03 8.10), plus a sea for the vents to be under.
-    let own = planet.has_hydrothermal_vents();
-    debug_assert_eq!(own, i.plate_tectonics || matches!(i.volcanism, Volcanism::High | Volcanism::Extreme));
-    LifeEnv { vents: planet.has_sea() && own }
-}
-
 /// Assemble the model of a planet. Fails with `NoSky` for the rare planet whose star or orbit is
 /// outside the sky model's ranges.
 pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<PlanetModel> {
@@ -236,10 +228,10 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
     Ok(PlanetModel {
         refs: r.clone(),
         origin: res.origin,
+        forced: res.forced.clone(),
         star: res.star.clone(),
         host: res.star.host.clone(),
         system,
-        env: life_env(&planet),
         surface,
         planet,
         sky,
@@ -250,16 +242,6 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
         biosphere: None,
         fingerprints,
     })
-}
-
-/// Genesis in one call: register the preset, pick the world, assemble its model and resolve the
-/// genesis biosphere at the planet's snapshot year.
-pub fn assemble_world(cosmos: &PlanetCosmosService, life: &LifeService, seed: WorldSeed, spec: &GenesisSpec) -> CosmosResult<PlanetModel> {
-    let r = cosmos.try_genesis_world(seed, spec)?;
-    let mut model = assemble(cosmos, &r)?;
-    let year = model.window.snapshot;
-    model.with_life(life, spec, year);
-    Ok(model)
 }
 
 /// Plain-number star input of the cataclysm model (p5 2.2).
@@ -575,10 +557,10 @@ fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
 }
 
 impl PlanetModel {
-    /// Resolve the genesis biosphere (the model's vents are told to the life service first).
-    pub fn with_life(&mut self, life: &LifeService, spec: &GenesisSpec, year: f64) {
-        life.set_env(self.refs.planet_id, self.env);
-        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year));
+    /// Resolve the genesis biosphere (the planet's vents travel in `conditions`).
+    pub fn with_life(&mut self, life: &LifeService, spec: &GenesisSpec, year: f64) -> CosmosResult<()> {
+        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year)?);
+        Ok(())
     }
 
     /// The audit record to log at first materialization.
@@ -724,6 +706,62 @@ impl PlanetModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::MAX_CHART_ATTEMPTS;
+    use crate::service::CosmosConfig;
+    use we_contracts::genesis::PlanetPreset;
+    use we_contracts::world::LifeConfig;
+
+    fn svc() -> PlanetCosmosService {
+        PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 64, ..CosmosConfig::default() }).unwrap()
+    }
+
+    /// The first of a few seeds whose genesis world assembles after a search that failed (`forced`)
+    /// or not, with what the resolver says of that search.
+    fn first_model(cosmos: &PlanetCosmosService, spec: &GenesisSpec, forced: bool) -> (Option<ChartFailure>, PlanetModel) {
+        let mut passed = Vec::new();
+        for s in 0..16u64 {
+            let r = cosmos.try_genesis_world(WorldSeed(s), spec).unwrap();
+            match cosmos.resolve(&r).and_then(|res| Ok((res.forced.clone(), assemble(cosmos, &r)?))) {
+                Ok(found) if found.0.is_some() == forced => return found,
+                Ok((f, _)) => passed.push(format!("seed {s}: forced {f:?}")),
+                Err(e) => passed.push(format!("seed {s}: {e}")),
+            }
+        }
+        panic!("no such genesis world among the seeds: {passed:?}");
+    }
+
+    #[test]
+    fn a_model_says_what_its_failed_search_met() {
+        let cosmos = svc();
+        // Around a host younger than 1 Gyr no planet has oxygenic photosynthesis yet, so none has
+        // land plants: every attempt is turned down on every seed, and the conditions are forced.
+        let young = GenesisSpec { planet_preset: PlanetPreset::Random { host_age_gyr: 0.8 }, ..GenesisSpec::default() };
+        let (resolved, model) = first_model(&cosmos, &young, true);
+        assert_eq!(model.forced, resolved);
+        let f = model.forced.expect("the model of a forced world says so");
+        assert_eq!(f.unsuited + f.bad_land + f.failed, MAX_CHART_ATTEMPTS, "{f}");
+        // A world the search found was not forced, and its model does not claim it was.
+        let (_, model) = first_model(&cosmos, &GenesisSpec::default(), false);
+        assert_eq!(model.forced, None);
+    }
+
+    #[test]
+    fn with_life_hands_on_a_refusal_and_sets_no_biosphere() {
+        let (cosmos, spec) = (svc(), GenesisSpec::default());
+        let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+        let (_, mut m) = first_model(&cosmos, &spec, false);
+        let year = m.window.snapshot;
+        assert!(matches!(m.with_life(&life, &spec, f64::NAN), Err(CosmosError::Life(_))));
+        assert!(m.biosphere.is_none());
+        let age = std::mem::replace(&mut m.conditions.star_age_gyr, f64::NAN);
+        let refused = m.with_life(&life, &spec, year).unwrap_err();
+        assert!(refused.to_string().contains("star_age_gyr"), "{refused}");
+        assert!(m.biosphere.is_none());
+        // The same model with its own age and year gets its biosphere.
+        m.conditions.star_age_gyr = age;
+        m.with_life(&life, &spec, year).unwrap();
+        assert!(m.biosphere.is_some());
+    }
 
     #[test]
     fn plate_poles_are_keyed_and_in_range() {

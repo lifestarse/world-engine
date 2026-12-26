@@ -47,6 +47,13 @@ pub struct Place {
     pub sight_path_m: Option<f64>,
 }
 
+impl Place {
+    /// \[NEW\] Is the place inside a building (w3 3.2): light class not outdoor and not a water medium.
+    pub fn is_indoors(&self) -> bool {
+        self.light != Light::Outdoor && self.medium != PlaceMedium::Water
+    }
+}
+
 impl Record for Place {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
@@ -839,6 +846,14 @@ mod tests {
         assert_eq!(parse::<Place>(&to_json(&p).unwrap()).unwrap(), p);
         let j = to_json(&p).unwrap().replace("\"forest\",\"light\"", "\"woods\",\"light\"");
         assert!(parse::<Place>(&j).is_err());
+    }
+
+    #[test]
+    fn indoors_is_a_roof_over_dry_land() {
+        assert!(!forest().is_indoors());
+        assert!(Place { light: Light::Indoor, ..forest() }.is_indoors());
+        assert!(Place { light: Light::Window, ..forest() }.is_indoors());
+        assert!(!Place { light: Light::Indoor, medium: PlaceMedium::Water, ..forest() }.is_indoors());
     }
 
     #[test]

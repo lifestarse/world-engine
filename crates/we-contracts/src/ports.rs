@@ -1,12 +1,15 @@
 //! Subsystem ports (s01 4.1) as Rust traits. Every method is deterministic in its arguments and the world
-//! seed; query methods never mutate the world; heavy objects are generated lazily and cached with a size
-//! bound. Book-era parts (tube queries, contacts bound to a protagonist) are dropped.
+//! seed (the cosmos also in the genesis preset, see [`PlanetCosmos::genesis_world`]); query methods never
+//! mutate the world; heavy objects are generated lazily and cached with a size bound. Book-era parts
+//! (tube queries, contacts bound to a protagonist) are dropped.
 
 use crate::actions::{ActionRequest, Outcome, Verdict};
 use crate::body::Wound;
 use crate::control::Observation;
-use crate::genesis::{GenesisSpec, GiftKey};
+use crate::error::PortResult;
+use crate::genesis::{GenesisSpec, GiftKey, TechTier};
 use crate::keys::*;
+use crate::polity::{Coexistence, GenesisCounts, MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use crate::scales::*;
 use crate::world::*;
 use std::sync::Arc;
@@ -30,53 +33,100 @@ pub trait PlanetHandle {
     fn sample(&self, lat: f64, lon: f64) -> SurfaceSample;
     /// level City, n 33 by default.
     fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch;
+    /// The per-cell columns of s04 B.2 (resources, rivers, lakes, plate boundaries, cell areas).
+    /// MUST pass `PlanetColumns::errors` and have `card().cells` entries.
+    fn columns(&self) -> PlanetColumns;
     fn fingerprint(&self) -> Hash128;
 }
 
 /// The cosmos: planets by reference.
+///
+/// Call order: [`PlanetCosmos::genesis_world`] comes before any query of the genesis star system, on
+/// every new service, also after loading a save.
 pub trait PlanetCosmos {
-    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PlanetRef;
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef;
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef>;
-    /// Cheap; false GUARANTEES no life.
-    fn may_host(&self, r: &PlanetRef) -> bool;
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions;
-    /// Lazy + cached; the same ref gives the same fingerprint.
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle>;
+    /// Register the genesis preset (`spec.planet_preset`) of `seed` in this service and return the ref
+    /// of the genesis world: the seed's first world for `Earth` and `Random`, the planet at the given
+    /// path for `Path`. Generates nothing.
+    ///
+    /// Contract: call it once per service and seed, with the spec the world was created with, before
+    /// any query of the genesis system. A [`PlanetRef`] does not carry the preset and a save does not
+    /// restore it into the service, so the same call is due after loading a save.
+    ///
+    /// * `Earth` and `Random` decide the physics of the first world, and the star, orbits and
+    ///   masses of the other planets of its system. Before the call nothing reports the omission:
+    ///   queries of these planets answer for the ordinary planet at that address, which is a
+    ///   different planet, and `planets_of` lists the ordinary slots of the system. No other star
+    ///   system depends on the preset.
+    /// * `Path` changes no planet: the world is the ordinary planet at that address.
+    /// * Repeating the call with the same preset changes nothing. A different preset replaces the
+    ///   earlier one and empties the planet caches; values handed out before keep the old physics.
+    /// * A `Path` outside the tree is `PortError::BadAddress`, and a `Random` host star age outside
+    ///   `genesis::HOST_AGE_RANGE_GYR` (or not finite) is `PortError::BadArg`. In both cases nothing is
+    ///   registered: an earlier preset stays in force.
+    fn genesis_world(&self, seed: WorldSeed, spec: &GenesisSpec) -> PortResult<PlanetRef>;
+    /// A path outside the tree is an error (never folded into another planet).
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef>;
+    /// Refs of the planets of a star system. A path outside the tree is an error.
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>>;
+    /// Cheap; `Ok(false)` GUARANTEES no life (an error says nothing about life).
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool>;
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions>;
+    /// Lazy + cached; the same ref gives the same fingerprint (under the same genesis preset).
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>>;
     fn cache_info(&self) -> CacheInfo;
-    fn snapshot_year(&self, r: &PlanetRef) -> CosmicYear;
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear>;
     /// Without surface generation.
-    fn window(&self, r: &PlanetRef) -> LifeWindow;
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow>;
 }
 
 /// Life on a planet.
 pub trait Life {
-    /// False GUARANTEES no human species.
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> bool;
-    /// None = no minds.
-    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> Option<Biosphere>;
-    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> Biosphere;
-    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> BodyFacts;
+    /// `Ok(false)` GUARANTEES no human species (an error says nothing about them).
+    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;
+    /// `Ok(None)` = no minds; a failure is an error, never `None`.
+    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;
+    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
+    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts>;
     /// Deterministic by the stream key.
-    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft;
-    /// Sex and age from the spec when given; drawn from the stream otherwise.
-    fn genesis_body(&self, spec: &GenesisSpec, rng: Stream) -> BodyDraft;
+    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft>;
+    /// A genesis body of the species `p` (a species of the genesis biosphere): sex and age from the
+    /// spec when given; drawn from the stream otherwise.
+    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft>;
     /// Does not affect memory.
-    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64;
+    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;
 }
 
-/// Society on a planet.
+/// Society on a planet. An input with no answer is an error (s04b F.2-F.4: no species, a genesis
+/// biosphere, no settlement sites at the tech, unknown settlement, roll outside [0, 1), no home), never
+/// an empty map or a degenerate home. `SocietyWorld.tech` is `WorldConfig.tech`.
 pub trait Society {
-    /// MUST pass population_errors.
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> PoliticalMap;
-    /// MUST pass population_errors and home_setup_errors.
-    fn genesis_home(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> (PoliticalMap, HomeSetup);
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint;
+    /// The map at `year` with its lore. MUST pass population_errors.
+    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// MUST pass population_errors and home_setup_errors. `site_ok(lat, lon)`, when given, must accept
+    /// the centre of the home settlement and of every settlement a known person of the home lives in
+    /// (relatives who live elsewhere): the caller knows the weather and the body, the society does not.
+    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.
-    fn genesis_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> PoliticalMap;
+    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// The countries, their people and the owner of every settlement of `genesis_map` at the same
+    /// arguments (`GenesisCounts::of` that map), without its names and its lore.
+    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault>;
+    /// The tech timeline of the genesis world: the tier of the genesis species at `home_year` and its
+    /// steps (year, new tier) in (floor(home_year), to], ascending by year. The same tech source as the
+    /// maps (`SocietyWorld.tech`): the tier equals `genesis_map(.., home_year, home_year)`'s `tech`.
+    fn genesis_tech(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;
     /// Nearest settlement + local density here.
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> ScenePoint;
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault>;
     fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute>;
+    /// The s04 B.5 polity world at `year`: ownership, capitals and people from the history behind
+    /// `political_map`, run on from there with the full state model.
+    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    /// The polity world of a genesis world: the same history and settlement people as genesis_map at
+    /// home_year (a genesis biosphere is allowed). A map place's state is `PolityQuery::state_of(cell)`.
+    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    /// s04 8.9 multi-species coexistence: per-species polity layers and contact edges at `year`.
+    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault>;
 }
 
 /// An open scene.

@@ -207,7 +207,7 @@ pub fn body_view(b: &Body, p: &BodyParams) -> BodyView {
         wounds: b.wounds.iter().map(|w| w.to_contract()).collect(),
         blood_lost_l: b.blood.lost_l.min(b.blood_volume_l()),
         bac_g_l: b.intox.bac_g_l,
-        pain: (b.pain / 100.0).clamp(0.0, 1.0),
+        pain: crate::pain::pain01(b.pain),
         arousal: b.arousal.level.clamp(-1.0, 1.0),
         core_c: b.thermal.core_c,
         shiver,
@@ -312,7 +312,7 @@ pub fn urges(b: &Body, ctx: &StepCtx, p: &BodyParams) -> Urges {
         thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0).max(lvl(nv.water_level)),
         warmth: (f64::from(cold_level(core, b.thermal.shiver, b.thermal.hand_exposure)) / 3.0).clamp(0.0, 1.0),
         cool: crate::util::ramp(core, 37.5, 39.5, 0.0, 1.0),
-        pain_relief: (b.pain / 100.0).clamp(0.0, 1.0),
+        pain_relief: crate::pain::pain01(b.pain),
         breath: if matches!(b.airway, AirwayState::Held | AirwayState::Choking | AirwayState::None) { 1.0 } else { 1.0 - b.effort.frac() },
         safety: b.arousal.level.clamp(0.0, 1.0),
     }
@@ -356,6 +356,19 @@ mod tests {
         assert_eq!(v.wounds.len(), 1);
         let u = urges(&b, &ctx, &p);
         assert!(u.pain_relief >= 0.0 && u.safety == 0.0);
+    }
+
+    /// REQ-SIM-29: a wound outside the schema shows no blood and does not hide that of a valid one.
+    #[test]
+    fn an_unfit_wound_does_not_hide_the_bleeding() {
+        let mut b = body();
+        let blow = |id: u64, part: BodyPart, bleed_ml_min: f64| Wound::new(WoundId(id), part, WoundKind::Blunt, 1, bleed_ml_min, Instant::at_minute(0));
+        b.wounds = vec![blow(1, BodyPart::LeftArm, 30.0), blow(2, BodyPart::RightArm, f64::NAN)];
+        assert!(own_signs(&b, &StepCtx::default(), &BodyParams::default()).contains(&OwnSign::Bleeding));
+        let vis = visible_signs(&b);
+        assert!(vis.contains(&VisibleSign::Blood), "{vis:?}");
+        let on: Vec<_> = vis.iter().filter(|s| matches!(s, VisibleSign::BloodOn(_))).collect();
+        assert_eq!(on, [&VisibleSign::BloodOn(BodyPart::LeftArm)]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use crate::tech::tier_from_rung;
 use std::sync::OnceLock;
 use we_contracts::genesis::TechTier;
+use we_contracts::world::FINE_GRIP;
 
 pub type KnowMask = u128;
 pub type TagMask = u16;
@@ -337,7 +338,7 @@ pub fn rung(mask: KnowMask, cap: u8, bio: u8) -> u8 {
 
 /// Living-tech ceiling by manipulator grade.
 pub fn bio_limit(grip: f64) -> u8 {
-    if grip >= 0.6 {
+    if grip >= FINE_GRIP {
         11
     } else if grip >= 0.35 {
         8

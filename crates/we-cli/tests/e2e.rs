@@ -659,6 +659,27 @@ fn config_lists_pending_keys_and_validates_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A planet path outside the address tree is a wrong input file (exit 1), not a failed genesis
+/// (exit 4). Only the cosmos knows the fan-out, so the error comes from inside genesis.
+#[test]
+fn a_planet_path_outside_the_tree_is_a_usage_error() {
+    let dir = tmp("bad-path");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = dir.join("spec.json");
+    // A star has at most 12 planets, so index 12 names none.
+    std::fs::write(&spec, r#"{"planet_preset": {"path": [0, 0, 0, 0, 12]}}"#).unwrap();
+    let save = dir.join("w");
+    let (code, v) = we1(&["new", &s(&save), "--seed", "1", "--genesis", &s(&spec)]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("genesis_spec")),
+        "{v}"
+    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
+    assert!(!save.exists(), "nothing is left behind for a bad spec");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn usage_verification_and_version_errors_have_their_exit_codes() {
     let (code, v) = we1(&[]);
@@ -835,7 +856,7 @@ fn a_full_world_on_a_coarse_planet_answers_planet_weather_and_polity() {
     // The facade's sky query (GodView::sky_at) has the moons: no "moons" gap any more.
     assert!(sky["result"]["gap"].is_null(), "{sky}");
     assert!(sky["result"]["moons"].is_array(), "{sky}");
-    assert!(sky["result"]["lux_sky"].is_f64(), "{sky}");
+    assert!(sky["result"]["lux"].is_f64(), "{sky}");
     assert!(sky["result"]["cloud"].is_f64());
     let sun = &sky["result"]["sun"];
     let alt = sun["altitude_deg"].as_f64().expect("a planet has a sun");
@@ -1041,8 +1062,6 @@ fn protocol_advance_and_step_defer_a_waiting_controller() {
     ]);
     let (code, out) = we(&["serve", &s(&dir), "--dry-run"], &reqs);
     assert_eq!(code, 0, "{out:?}");
-    let m0 = out[0]["now"].as_object().map(|_| ());
-    let _ = m0;
     let t = |i: usize| out[i]["now"]["minute"].as_i64().unwrap();
     assert_eq!(out[1]["stopped"], "budget_spent", "{out:?}");
     assert_eq!(t(2) - t(1), 1440, "{out:?}");

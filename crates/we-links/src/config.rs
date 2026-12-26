@@ -31,7 +31,9 @@ pub struct LinkConfig {
     pub substances: BTreeMap<String, Substance>,
     /// Meets credited to a known relation (w2 3.8: 10; familiarity 1 - exp(-10/3) ~ 0.96).
     pub meets_by_relation: f64,
-    /// Lethality by severity 0..5 of an own wound for the morale port (w2 3.11).
+    /// Lethality by severity 0..5: the fallback for an own wound the body physics cannot judge and the floor
+    /// for a burn or a frostbite, which does not bleed (`body::worst_new_lethality`, w2 3.10 c and 3.11), and the weights of the expected lethality of an aimed
+    /// weapon (`body::aimed_lethality`, w2 3.10 d).
     pub self_wound_lethality: [f64; 6],
     /// Forest sight path of the place, m (w2 3.7: beyond it only motion, beyond twice it nothing);
     /// None = open ground.
@@ -64,6 +66,11 @@ pub struct LinkConfig {
     /// read by the knowledge link. Left out of the written config when default, like `perception`.
     #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
     pub rumor: we_perception::RumorConfig,
+    /// Check rules of the world (we-checks): the improved ones or the Python-parity ones
+    /// (`EngineConfig.python_parity`). The host sets them when it opens a scene; read by the fear
+    /// saves, the fight and the persuasion of a group address.
+    #[serde(skip_serializing_if = "we_contracts::validate::is_default")]
+    pub rules: we_checks::Rules,
 }
 
 impl Default for LinkConfig {
@@ -93,6 +100,7 @@ impl Default for LinkConfig {
             door_loss_db: crate::perception::DOOR_LOSS_DB,
             perception: we_perception::PerceptionConfig::default(),
             rumor: we_perception::RumorConfig::default(),
+            rules: we_checks::Rules::default(),
         }
     }
 }

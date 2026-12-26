@@ -193,6 +193,8 @@ pub enum PortFail {
     NoVerb,
     NoPort,
     NoReach,
+    /// No words could pass: the speaker cannot speak, or no listener could take the words in.
+    NoWords,
     Wet,
     Transfer(String),
 }

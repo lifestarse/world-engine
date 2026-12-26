@@ -56,6 +56,9 @@ pub struct RoomFire {
     pub building: BuildingFire,
     pub here: RoomId,
     pub rooms: BTreeMap<PlaceId, RoomId>,
+    /// The ignition of `here` was already reported by the action that lit it (`apply_set`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lit_told: bool,
 }
 
 impl RoomFire {
@@ -243,7 +246,7 @@ pub fn build_room_fire(s: &mut Scene) {
             rooms.insert(pid, rid);
         }
     }
-    s.fire.room = Some(RoomFire { building: b, here, rooms });
+    s.fire.room = Some(RoomFire { building: b, here, rooms, lit_told: false });
 }
 
 /// Ignites the room of the scene place; true if it caught.
@@ -421,12 +424,21 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
             let was_lit = s.fire.fires.get(&FireId::Room).is_some_and(|f| f.lit());
             s.fire.fires.insert(FireId::Room, PlaceFire { body: FireBody::Source(src), at, label: FireLabel::RoomFire, radius_m: radius });
             if !was_lit && q > 0.0 {
-                out.push(SceneEvent::new(SceneEventKind::FireLit { fire: FireId::Room }, None, s.moment).on(Target::House));
+                let told = s.fire.room.as_mut().is_some_and(|rf| std::mem::take(&mut rf.lit_told));
+                if !told {
+                    out.push(SceneEvent::new(SceneEventKind::FireLit { fire: FireId::Room }, None, s.moment).on(Target::House));
+                }
             }
-        } else if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&FireId::Room) {
-            if src.lit {
-                src.lit = false;
-                out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Room, cause: FireOutCause::BurntOut }, None, s.moment).on(Target::House));
+        } else {
+            // A fire that went out before it gave heat: the next ignition is a new one.
+            if let Some(rf) = s.fire.room.as_mut() {
+                rf.lit_told = false;
+            }
+            if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&FireId::Room) {
+                if src.lit {
+                    src.lit = false;
+                    out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Room, cause: FireOutCause::BurntOut }, None, s.moment).on(Target::House));
+                }
             }
         }
     }
@@ -737,6 +749,9 @@ fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
         Target::House => {
             let at = s.pos(a);
             if ignite_room(s, at) {
+                if let Some(rf) = s.fire.room.as_mut() {
+                    rf.lit_told = true;
+                }
                 ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::FireLit { fire: FireId::Room }), target: Target::House, ..Default::default() }
             } else {
                 ActionResult::refused(PortFail::NoFire)
@@ -807,10 +822,6 @@ fn water_held(s: &Scene, a: ActorId) -> Vec<ItemId> {
 }
 
 /// What the actor can quench now (the quench offer rows).
-pub fn quench_targets(s: &Scene, a: ActorId) -> Vec<Target> {
-    offer_quench(s, a)
-}
-
 fn offer_quench(s: &Scene, a: ActorId) -> Vec<Target> {
     if !s.actor(a).is_some_and(|x| x.able()) {
         return vec![];
@@ -953,8 +964,10 @@ fn danger(s: &Scene, a: ActorId) -> bool {
     s.fire.room.as_ref().is_some_and(|r| r.any_burning()) || s.fire.fed.get(&a).is_some_and(|f| *f > 0.0) || s.fire.fires.values().any(|f| f.lit() && matches!(f.body, FireBody::Cell(_)))
 }
 
+/// Offer of "flee the fire": able, a known run speed above 0 (a leg that carries nobody gives a known
+/// speed of 0: no flight to offer) and a fire that endangers him.
 fn offer_flee(s: &Scene, a: ActorId) -> Vec<Target> {
-    if s.actor(a).is_some_and(|x| x.able() && x.run_ms.is_some()) && danger(s, a) {
+    if s.actor(a).is_some_and(|x| x.able() && x.run_ms.is_some_and(|v| v > 0.0)) && danger(s, a) {
         vec![Target::None]
     } else {
         vec![]
@@ -981,8 +994,20 @@ fn apply_flee(s: &mut Scene, a: ActorId, _i: &Intent) -> ActionResult {
 
 // ------------------------------------------------------------------ ports
 
+/// The fire of `ids` whose edge is nearest to the actor (ties by id).
+fn nearest_fire(s: &Scene, a: ActorId, ids: impl Iterator<Item = FireId>) -> Option<FireId> {
+    let p = s.pos(a)?;
+    ids.filter_map(|id| s.fire.fires.get(&id).map(|f| (p.dist(f.at) - f.radius_m, id))).min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))).map(|(_, id)| id)
+}
+
 fn nearest_lit_in_reach(s: &Scene, a: ActorId) -> Option<FireId> {
-    s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id).next()
+    nearest_fire(s, a, s.fire.fires.iter().filter(|(_, f)| f.lit() && in_reach(s, a, f)).map(|(id, _)| *id))
+}
+
+/// The nearest fire the actor is offered to quench. Burning clothes and the burning room are fires of
+/// their own, quenched as a person and as the house, so they are never picked here.
+fn nearest_quenchable(s: &Scene, a: ActorId) -> Option<FireId> {
+    nearest_fire(s, a, offer_quench(s, a).into_iter().filter_map(|t| if let Target::Fire(id) = t { Some(id) } else { None }))
 }
 
 /// fire.heat: query "is a lit fire in reach?" or heat an item in a pot (boil, melt, warm).
@@ -1096,10 +1121,12 @@ fn port_feed(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
 fn port_set(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     via(apply_set, ActionId::FireSet, s, a, c)
 }
+/// fire.quench: the fire, person, thing or house named as patient or destination; with neither, the
+/// nearest fire the actor can quench (none: refused, nothing in reach).
 fn port_quench(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     let mut c2 = c.clone();
-    if c2.patient == Target::None {
-        if let Some(f) = nearest_lit_in_reach(s, a) {
+    if c2.patient == Target::None && c2.destination == Target::None {
+        if let Some(f) = nearest_quenchable(s, a) {
             c2.patient = Target::Fire(f);
         }
     }
@@ -1178,8 +1205,12 @@ impl Link for FireActsLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{begin, room, scene, world};
+    use crate::attend::utility_policy;
+    use crate::fixtures::{add, begin, room, scene, world};
+    use we_contracts::effect::WoundSpec;
+    use we_contracts::scales::{FearState, WoundKind};
     use we_core::id::{CellId, SiteId};
+    use we_core::scale::BodyPart;
     use we_core::time::{Epoch, Instant};
     use we_hazards::local::{self as hz, HazardEvent, HazardKind, PlaceInfo};
     use we_sim::state::SiteState;
@@ -1245,5 +1276,27 @@ mod tests {
         assert_eq!(started(scene("ledger_clock"), 60), (false, false), "out at 00:00");
         assert_eq!(started(room("ledger_clock_room"), 90), (false, true), "the room burns until 00:30");
         assert_eq!(started(room("ledger_clock_room"), 60), (false, false), "the room is out at 00:00");
+    }
+
+    /// The leg carries nobody (run and walk speed 0): in panic near a burning cell he has no flight to
+    /// take, so he presses his wound. With a leg that runs he flees first.
+    #[test]
+    fn who_cannot_run_is_offered_no_flight_and_presses_his_wound() {
+        let mut s = scene("flee-lame");
+        let a = add(&mut s, 1, 15.0, 15.0);
+        add_cells(&mut s, Fuel::Grass, 5.0, 1.0, Some(Xy::new(0.5, 0.5)));
+        assert!(danger(&s, a), "a cell burns");
+        assert!(crate::fire::flux_at(&s, a).0 < CONTINUOUS_SAFE_KW_M2, "too far for the step away from heat");
+        let leg = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 5, bleed_ml_min: 40.0, dirty_water: false };
+        assert!(crate::hazards::put_wound(&mut s, a, "test.leg", 0, &leg));
+        let reg = crate::registry::standard();
+        let x = s.actor_mut(a).unwrap();
+        x.fear = FearState::Panic;
+        x.run_ms = Some(4.0);
+        assert_eq!(utility_policy(reg, &mut s, a).map(|i| i.action), Some(ActionId::FireFlee));
+        let x = s.actor_mut(a).unwrap();
+        (x.walk_ms, x.run_ms) = (Some(0.0), Some(0.0));
+        assert_eq!(offer_flee(&s, a), vec![]);
+        assert_eq!(utility_policy(reg, &mut s, a).map(|i| (i.action, i.target)), Some((ActionId::PressWound, Target::Myself)));
     }
 }

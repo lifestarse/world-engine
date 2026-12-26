@@ -317,7 +317,7 @@ impl TieBook {
 
     /// Drops the sparse scales that have faded to a base of 0. Value and anchor of the others stay:
     /// `scale_at` reads them lazily, and rewriting the rounded value at every call would stop the decay as
-    /// soon as the loss between two calls is under half a point (DECISIONS 26).
+    /// soon as the loss between two calls is under half a point (DECISIONS 60).
     pub fn decay(&mut self, now: i64, bases: &dyn TieBases, day_min: u32, cfg: &TieConfig) {
         for (a, row) in self.0.iter_mut() {
             for (b, tie) in row.iter_mut() {

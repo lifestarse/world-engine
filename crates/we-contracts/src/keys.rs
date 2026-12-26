@@ -21,6 +21,8 @@ we_core::define_id!(
 we_core::define_id!(
     /// A species of a biosphere (life model).
     SpeciesId, "sp");
+/// The template human species. Ids derived for other species never collide with it.
+pub const HUMAN_SPECIES: SpeciesId = SpeciesId(1);
 /// RNG domain of the fauna species ids (`SpeciesId::of_fauna`).
 pub const FAUNA_SPECIES_DOMAIN: we_core::rng::Domain = we_core::rng::Domain("links.fauna.species_id");
 
@@ -30,7 +32,7 @@ impl SpeciesId {
     /// derived id at or below 1 is moved up by 2, as in `we_cosmos::life::species::species_id`.
     pub fn of_fauna(seed: we_core::id::WorldSeed, name: &str) -> SpeciesId {
         let id: SpeciesId = we_core::id::derive_id(we_core::rng::Stream::root(seed).domain(FAUNA_SPECIES_DOMAIN), name);
-        if id.0 <= 1 {
+        if id.0 <= HUMAN_SPECIES.0 {
             SpeciesId(id.0 + 2)
         } else {
             id
@@ -110,6 +112,20 @@ key_type!(
     /// A state key of an item or place ("lit", "open", "cooked").
     StateKey, is_dotted);
 key_type!(
+    /// The exact kind of a trace ("lock_scratches", "rope_bits", "pyre_ash", "footprint"): the family key
+    /// next to the coarse `effect::TraceKind`, so perception can tell what exactly lies there (s11 2:
+    /// `TraceKind::Other(Sym)`; requests/we-acts-material.md 4, we-acts-social.md 1).
+    TraceKey, is_dotted);
+
+impl From<crate::effect::TraceKind> for TraceKey {
+    /// A core trace: the coarse kind is the exact kind (every TraceKind key is a valid TraceKey,
+    /// checked by `trace_key_of_every_kind_is_its_key`).
+    fn from(k: crate::effect::TraceKind) -> TraceKey {
+        TraceKey(k.key().to_string())
+    }
+}
+
+key_type!(
     /// A property key of an entity or place ("sharp", "water", "fire").
     PropKey, is_dotted);
 key_type!(
@@ -185,5 +201,18 @@ mod tests {
     fn ids_text_form() {
         assert_eq!(DoorId(1).to_string(), "dr_0000000000000001");
         assert_eq!("sd_00000000000000ff".parse::<SideId>().unwrap(), SideId(255));
+    }
+
+    #[test]
+    fn trace_key_of_every_kind_is_its_key() {
+        use crate::effect::TraceKind;
+        for i in 0.. {
+            let Some(k) = TraceKind::from_index(i) else { break };
+            let key = TraceKey::from(k);
+            assert_eq!(key.as_str(), k.key());
+            assert!(TraceKey::is_valid(key.as_str()), "{k:?}");
+        }
+        assert!(TraceKey::new("lock_scratches").is_ok());
+        assert!(TraceKey::new("rope bits").is_err());
     }
 }

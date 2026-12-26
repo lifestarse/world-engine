@@ -53,6 +53,8 @@ pub mod work;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_body_wiring;
+#[cfg(test)]
 mod tests_pass3;
 #[cfg(test)]
 mod tests_pass4;

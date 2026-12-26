@@ -240,7 +240,7 @@ mod tests {
     }
 
     /// The one listed key that takes a default instead of a gap is named where the owner reads about
-    /// the list (DECISIONS 25).
+    /// the list (DECISIONS 29).
     #[test]
     fn pending_help_names_the_key_that_takes_a_default() {
         let cli = Cli::command();

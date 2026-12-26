@@ -3,14 +3,14 @@ use crate::creatures::{self, Reaction};
 use crate::fixtures::*;
 use crate::ids::{ActionId, LinkId, PortId, Target};
 use crate::registry::{LinkWorld, PortCall, Primitive};
-use crate::scene::{BeastInfo, Intent, MoveRec, Moves, OfferRow, Percepts, Scene, SceneEventKind};
+use crate::scene::{BeastInfo, Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use crate::social::{self, SideGuess};
 use crate::touch::{self, BreathSign};
 use std::collections::BTreeMap;
 use we_contracts::keys::{LangId, WoundId};
 use we_contracts::scales::{Breath, FearState, Feel, HearLevel, ItemKind, LangLevel, PerceptFlag, PersonSlot, Understand, Volume, WoundKind};
 use we_core::id::ActorId;
-use we_core::scale::BodyPart;
+use we_core::scale::{BodyPart, SkillId};
 
 fn reg() -> &'static crate::registry::LinkRegistry {
     crate::registry::standard()
@@ -316,6 +316,17 @@ fn orders_reach_stand_and_fade() {
 }
 
 #[test]
+fn an_order_nobody_hears_fails_and_is_no_gap() {
+    let (mut s, boss, man, foe) = squad("order_unheard");
+    for a in [man, foe] {
+        s.actors.get_mut(&a).unwrap().unconscious = true;
+    }
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Order, Target::Actor(man))).unwrap();
+    assert!(!r.done);
+    assert!(s.diag.is_empty(), "{:?}", s.diag);
+}
+
+#[test]
 fn an_order_in_a_foreign_tongue_does_not_reach() {
     let (mut s, boss, man, _) = squad("order_lang");
     speak(&mut s, boss, &[(1, LangLevel::Native)], 1);
@@ -349,6 +360,261 @@ fn intimidate_has_one_row_per_enemy_and_only_in_a_fight() {
     assert_eq!(a1, a2);
     assert!(social::fear_shift(&s, man) <= 0.0);
     assert_eq!(s.society.fear, s2.society.fear);
+}
+
+/// 200 average listeners (persons 10..210) with the same trust in the speaker.
+fn listeners(trust: i32) -> Vec<we_society::address::Hearer> {
+    (10..210u64).map(|i| we_society::address::Hearer { id: pid(i), trust, conformity_t: 50.0, heard: true, understood: true, refusals: 0 }).collect()
+}
+
+/// Person 1 with this persuasion skill before the 'listeners', always on the same dice and key.
+fn persuader_before_listeners(skill: u8) -> social::ChecksPersuader {
+    social::ChecksPersuader {
+        judge: crate::fear::judge(we_checks::Rules::default()),
+        dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
+        speaker: we_checks::actor::sheet(pid(1), 30.0, &[(we_core::scale::SkillId::PERSUASION, skill)], &[]).unwrap(),
+        hearers: listeners(0).iter().map(|h| (h.id, we_checks::actor::sheet(h.id, 30.0, &[], &[]).unwrap())).collect(),
+        key: we_checks::RollKey::new("address-test"),
+    }
+}
+
+#[test]
+fn the_persuader_is_the_we_checks_persuasion_check() {
+    use we_society::address::{address_group, AddressKind, Hearer, PersuadeError};
+    let hearers = listeners(0);
+    let persuader = persuader_before_listeners;
+    let agreed = |skill: u8, hs: &[Hearer]| address_group(0.8, hs, AddressKind::Hearten, &persuader(skill)).unwrap().values().filter(|r| r.agreed).count();
+    // The speaker's persuasion skill decides through the check (a keyed draw ignores it).
+    let (good, poor) = (agreed(90, &hearers), agreed(5, &hearers));
+    assert!(good > poor + 40, "skill 90: {good}, skill 5: {poor} of {}", hearers.len());
+    // Earlier refusals of the same exhortation make it harder (the repeat penalty).
+    let tired: Vec<Hearer> = hearers.iter().cloned().map(|mut h| {
+        h.refusals = 4;
+        h
+    }).collect();
+    assert!(agreed(90, &tired) < good);
+    // The same key gives the same verdicts.
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)), address_group(0.8, &hearers, AddressKind::Hearten, &persuader(90)));
+    // A listener without a check sheet is an error, never a made-up verdict.
+    let mut p = persuader(90);
+    p.hearers.remove(&pid(10));
+    assert_eq!(address_group(0.8, &hearers, AddressKind::Hearten, &p), Err(PersuadeError::NoSheet(pid(10))));
+}
+
+#[test]
+fn trust_cost_and_degree_of_an_address_go_through_the_check() {
+    use we_society::address::{address_group, AddressKind};
+    let p = persuader_before_listeners(50);
+    let say = |trust: i32, kind: AddressKind| address_group(0.8, &listeners(trust), kind, &p).unwrap();
+    let agreed = |trust: i32, kind: AddressKind| say(trust, kind).values().filter(|r| r.agreed).count();
+    // p6 3.16 + 3.10: 25 + 0.6 * 50 + 0.3 * trust + 30 * 0.8 - 0.6 * cost
+    // hearten (cost 20): 91 with trust 80, 67 with trust 0, 43 with trust -80; charge (cost 60): 43
+    let (loyal, hostile) = (agreed(80, AddressKind::Hearten), agreed(-80, AddressKind::Hearten));
+    assert!(loyal > hostile + 40, "trust 80: {loyal}, trust -80: {hostile} of 200");
+    let (cheap, dear) = (agreed(0, AddressKind::Hearten), agreed(0, AddressKind::Charge));
+    assert!(cheap > dear + 10, "hearten: {cheap}, charge: {dear} of 200");
+    // -10 of fear per degree of success of the roll: a plain, a great and a critical success all occur
+    let fear: std::collections::BTreeSet<i32> = say(0, AddressKind::Hearten).values().map(|r| r.fear as i32).collect();
+    assert_eq!(fear, [-30, -20, -10, 0].into_iter().collect());
+}
+
+#[test]
+fn the_persuader_gives_the_verdict_of_a_direct_persuasion_check() {
+    use we_checks::social as p6;
+    use we_society::address::{Ground, GroundKind, PersuadeVerdict, Persuader};
+    let p = persuader_before_listeners(50);
+    let topic = "address:test";
+    for trust in [-80, 0, 80] {
+        for h in listeners(trust) {
+            for (kind, p6_kind, cost) in [(GroundKind::Argument, p6::GroundKind::Argument, 20), (GroundKind::Argument, p6::GroundKind::Argument, 60), (GroundKind::Pressure, p6::GroundKind::Pressure, 50)] {
+                let got = p.persuade(&h, &[Ground { kind, source: "status", strength: 0.8 }], topic, cost).unwrap();
+                let ask = p6::Ask { topic: we_checks::TopicId::named(topic), cost: f64::from(cost) };
+                let ground = p6::Ground { kind: p6_kind, id: we_checks::GroundId::named("status"), weight: 0.8 };
+                let (r, _) = p.judge.persuade(&p.speaker, &p.hearers[&h.id], &p6::Attitude::new(trust), &ask, &[ground], &p.dice, &p.key.sub(h.id)).unwrap();
+                let c = r.check.as_ref().expect("no case here is hopeless: a roll decides");
+                let degree = if c.success() { i32::from(c.degree().value()) } else { 0 };
+                assert_eq!(got, PersuadeVerdict { agreed: c.success(), refused: !c.success(), degree }, "{:?}, trust {trust}, {kind:?}, cost {cost}", h.id);
+            }
+        }
+    }
+    // Without a ground only goodwill agrees, without a roll (degree 0): up to a cost of trust / 2.
+    let friend = &listeners(80)[0];
+    assert_eq!(p.persuade(friend, &[], topic, 40), Ok(PersuadeVerdict { agreed: true, refused: false, degree: 0 }));
+    assert_eq!(p.persuade(friend, &[], topic, 41), Ok(PersuadeVerdict { agreed: false, refused: true, degree: 0 }));
+}
+
+#[test]
+fn heartening_in_a_scene_uses_the_listeners_trust_in_the_speaker() {
+    let calmed = |trust: i8| {
+        let mut n = 0;
+        for k in 0..40 {
+            let (mut s, boss, man, _) = squad("hearten_trust");
+            assert!(crate::fight::open_fight(&mut s));
+            s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, 20);
+            // the man's trust in the boss counts, not the boss's in the man
+            s.actors.get_mut(&man).unwrap().ties.insert(boss, (0, trust));
+            s.actors.get_mut(&boss).unwrap().ties.insert(man, (0, -trust));
+            s.seconds = f64::from(k) * 7.0;
+            reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+            if social::fear_shift(&s, man) < 0.0 {
+                n += 1;
+            }
+        }
+        n
+    };
+    // p6 3.16 + 3.10, status weight 1: 25 + 0.6 * 20 + 30 - 0.6 * 20 = 55, and 30 more or less by trust
+    let (loyal, hostile) = (calmed(100), calmed(-100));
+    assert!(loyal > hostile + 10, "trust 100: {loyal}, trust -100: {hostile} of 40");
+}
+
+#[test]
+fn heartening_in_a_scene_uses_the_speakers_persuasion_skill() {
+    let calmed = |skill: u8| {
+        let mut n = 0;
+        for k in 0..40 {
+            let (mut s, boss, man, _) = squad("hearten_skill");
+            assert!(crate::fight::open_fight(&mut s));
+            s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, skill);
+            s.seconds = f64::from(k) * 7.0;
+            assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).is_ok());
+            if social::fear_shift(&s, man) < 0.0 {
+                n += 1;
+            }
+        }
+        n
+    };
+    let (good, poor) = (calmed(95), calmed(0));
+    assert!(good > poor + 10, "skill 95: {good}, skill 0: {poor} of 40");
+}
+
+#[test]
+fn refusals_are_counted_per_speaker_hearer_and_kind() {
+    use we_society::address::AddressKind;
+    let (mut s, boss, man, foe) = squad("refusal_key");
+    s.set_pos(foe, we_core::geo::Xy::new(6.0, 5.0));
+    let foe2 = add_side(&mut s, 4, 5.0, 6.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    // Every speaker here ranks below the boss and speaks to him alone: status weight 0 and no crowd,
+    // so there is no ground and (trust 0) no goodwill. p6 3.16 refuses without a roll, every time.
+    let say = |s: &mut Scene, who: ActorId, action: ActionId, to: Target| {
+        assert!(!reg().apply(s, who, &Intent::new(action, to)).unwrap().done, "{action:?} by {who:?} is refused");
+    };
+    say(&mut s, foe, ActionId::Intimidate, Target::Actor(boss));
+    say(&mut s, foe, ActionId::Intimidate, Target::Actor(boss));
+    assert_eq!(s.society.refusals, BTreeMap::from([((foe, boss, AddressKind::Intimidate), 2)]), "the same speaker and kind count up");
+    // another speaker with the same kind, and other kinds, start from 0
+    say(&mut s, foe2, ActionId::Intimidate, Target::Actor(boss));
+    say(&mut s, man, ActionId::Charge, Target::All);
+    say(&mut s, man, ActionId::Hearten, Target::All);
+    say(&mut s, man, ActionId::Charge, Target::All);
+    assert_eq!(
+        s.society.refusals,
+        BTreeMap::from([
+            ((foe, boss, AddressKind::Intimidate), 2),
+            ((foe2, boss, AddressKind::Intimidate), 1),
+            ((man, boss, AddressKind::Charge), 2),
+            ((man, boss, AddressKind::Hearten), 1),
+        ])
+    );
+}
+
+#[test]
+fn only_refusals_of_the_same_address_make_it_harder() {
+    use we_society::address::AddressKind;
+    // The fear shift of the man after the boss heartens him, given the refusals that stand before.
+    let hearten = |k: u32, before: &[(u64, AddressKind, u32)]| {
+        let (mut s, boss, man, _) = squad("refusal_scope");
+        assert!(crate::fight::open_fight(&mut s));
+        s.actors.get_mut(&boss).unwrap().sheet.skills.insert(we_core::scale::SkillId::PERSUASION, 95);
+        s.seconds = f64::from(k) * 7.0;
+        for (speaker, kind, n) in before {
+            s.society.refusals.insert((pid(*speaker), man, *kind), *n);
+        }
+        reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+        let shift = social::fear_shift(&s, man);
+        // an agreement adds no count, a refusal adds one to this speaker, hearer and kind
+        let had = before.iter().find(|b| (b.0, b.1) == (1, AddressKind::Hearten)).map_or(0, |b| b.2);
+        let want = if shift < 0.0 { had } else { had + 1 };
+        assert_eq!(s.society.refusals.get(&(boss, man, AddressKind::Hearten)).copied(), (want > 0).then_some(want), "no zero counts");
+        shift
+    };
+    let (mut fresh, mut tired) = (0, 0);
+    for k in 0..100 {
+        let clean = hearten(k, &[]);
+        // the boss's refused charge and the enemy's failed intimidation leave his heartening as it was
+        assert_eq!(hearten(k, &[(1, AddressKind::Charge, 4), (3, AddressKind::Intimidate, 4)]), clean, "k = {k}");
+        fresh += i32::from(clean < 0.0);
+        tired += i32::from(hearten(k, &[(1, AddressKind::Hearten, 4)]) < 0.0);
+    }
+    // p6 3.16 + 3.10, status weight 1: 25 + 0.6 * 95 + (30 - 0.6 * 20) = 100, clamped to 99; four
+    // refusals cost 4 * 8, so 68
+    assert!(fresh > tired + 10, "fresh {fresh}, after four refusals {tired} of 100");
+}
+
+#[test]
+fn a_speech_barrier_is_not_a_refusal() {
+    use we_society::address::{address_group, AddressKind, AddressOutcome, Hearer};
+    let (speaker, man) = (pid(1), pid(2));
+    let answer_to = |speaker_age: f64| {
+        let p = social::ChecksPersuader {
+            judge: crate::fear::judge(we_checks::Rules::default()),
+            dice: we_checks::DiceSource::new(we_core::id::WorldSeed(5), we_checks::DiceScope::Scene),
+            speaker: we_checks::actor::sheet(speaker, speaker_age, &[], &[]).unwrap(),
+            hearers: BTreeMap::from([(man, we_checks::actor::sheet(man, 30.0, &[], &[]).unwrap())]),
+            key: we_checks::RollKey::new("barrier-test"),
+        };
+        let hearer = Hearer { id: man, trust: 0, conformity_t: 50.0, heard: true, understood: true, refusals: 2 };
+        // status weight 0 and one hearer: no ground, so an adult is refused without a roll
+        let r = address_group(0.0, &[hearer], AddressKind::Hearten, &p).unwrap();
+        assert!(!r[&man].agreed);
+        (r[&man].outcome, r[&man].refusals)
+    };
+    assert_eq!(answer_to(30.0), (AddressOutcome::Refused, 3), "a refusal counts");
+    assert_eq!(answer_to(1.0), (AddressOutcome::NoWords, 2), "a baby cannot put its case, so nobody refused it");
+}
+
+#[test]
+fn an_address_without_a_usable_sheet_is_refused_with_a_gap() {
+    let (mut s, boss, man, _) = squad("address_sheet");
+    let other = add_side(&mut s, 4, 6.0, 5.0, 1);
+    assert!(crate::fight::open_fight(&mut s));
+    // no body weighs nothing: the check sheet of one of the two hearers cannot be built
+    s.actors.get_mut(&man).unwrap().sheet.mass_kg = 0.0;
+    let effects = s.effects.len();
+    let r = reg().apply(&mut s, boss, &Intent::new(ActionId::Hearten, Target::All)).unwrap();
+    assert!(!r.done);
+    assert_eq!(r.reason, Some(crate::ids::PortFail::NoBody));
+    assert!(s.has_gap("society.address.sheet"));
+    // nobody gets a made-up verdict, the hearer with a good sheet included
+    assert_eq!((social::fear_shift(&s, man), social::fear_shift(&s, other)), (0.0, 0.0));
+    assert!(s.society.refusals.is_empty());
+    assert_eq!(s.effects.len(), effects);
+}
+
+#[test]
+fn the_fight_of_a_scene_uses_the_check_rules_of_its_world() {
+    use we_checks::Rules;
+    let (mut s, ..) = squad("fight_rules");
+    for rules in [Rules::default(), Rules::python_parity()] {
+        s.config.rules = rules;
+        assert_eq!(crate::fight::ScenePorts::of(&s).kernel.judge.rules, rules);
+    }
+}
+
+#[test]
+fn society_scene_with_refusals_round_trips() {
+    use we_society::address::AddressKind;
+    let c = crate::society::SocietyScene {
+        refusals: BTreeMap::from([
+            ((pid(1), pid(2), AddressKind::Hearten), 1),
+            ((pid(1), pid(2), AddressKind::Charge), 3),
+            ((pid(3), pid(2), AddressKind::Intimidate), 2),
+        ]),
+        ..Default::default()
+    };
+    let j = serde_json::to_string(&c).unwrap();
+    let back: crate::society::SocietyScene = serde_json::from_str(&j).unwrap();
+    assert_eq!(back, c);
 }
 
 #[test]
@@ -457,16 +723,25 @@ fn new_wounds_and_near_misses_are_feared_once() {
     let mut s = scene("fear");
     let mut ids = vec![];
     for i in 0..30u64 {
-        ids.push(add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64));
+        let a = add(&mut s, i + 1, 1.0 + (i % 10) as f64, 1.0 + (i / 10) as f64);
+        // trained nerves: the save of an untrained man is at its floor from intensity 50 up, so it
+        // could not tell a mortal wound from a grave one
+        s.actors.get_mut(&a).unwrap().sheet.skills.insert(SkillId::COMPOSURE, 50);
+        ids.push(a);
     }
     begin(&mut s, &mut st, &mut data);
     assert!(crate::body::fear_step(&mut s).is_empty(), "no new wound, no fear");
     for a in &ids {
-        wound(&mut s, *a, 100, 4, 0.0);
+        wound(&mut s, *a, 100, 4, 800.0);
     }
     let ev = crate::body::fear_step(&mut s);
     let afraid = ev.iter().filter(|e| matches!(e.kind, SceneEventKind::FearShaken | SceneEventKind::FearPanic)).count();
-    assert!(afraid > 3, "a grave wound (intensity 60) frightens most: {afraid}/30");
+    assert!(afraid > 25, "a mortal wound frightens nearly all: {afraid}/30");
+    // the strength of the fear: everybody made the save of intensity 100, keyed by actor and moment
+    let saves = |s: &Scene, x: f64| -> Vec<FearState> { ids.iter().map(|a| crate::fear::save(s, &s.actors[a].sheet, x, ("fear", *a, u64::from(s.moment))).expect("a sound sheet")).collect() };
+    let felt: Vec<FearState> = ids.iter().map(|a| s.actors[a].fear).collect();
+    assert_eq!(felt, saves(&s, 100.0));
+    assert_ne!(felt, saves(&s, 60.0), "these people tell a mortal wound from a grave one");
     assert_eq!(afraid, s.actors.values().filter(|a| a.fear != FearState::Steady).count());
     // the same wounds are not feared again
     assert!(crate::body::fear_step(&mut s).is_empty());
@@ -558,11 +833,10 @@ fn creature_reactions_follow_the_rule_order() {
     let n = |e: &[crate::scene::SceneEvent]| e.iter().filter(|x| matches!(&x.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks")).count();
     assert_eq!((n(&e1), n(&e2)), (1, 0));
     assert!(!s.diag.iter().any(|d| d.link == LinkId::Creatures), "an attack is an event, not a gap: {:?}", s.diag);
-    let _ = OfferRow { action: ActionId::Touch, target: Target::None };
 }
 
 fn waist_water(s: &mut Scene, depth_m: f64) {
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m, flow_ms: 0.0, flow_to: we_core::units::Compass::new(0.0), temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("sand").unwrap(), kind: we_contracts::keys::PropKey::new("lake").unwrap(), wade: we_contracts::scales::WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
+    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt { depth_m, flow_ms: 0.0, flow_to: None, temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None, bottom: we_contracts::keys::PropKey::new("sand").unwrap(), kind: we_contracts::keys::PropKey::new("lake").unwrap(), wade: we_contracts::scales::WadeLevel::Waist, lake_depth_m: None, temp_window_full: true });
 }
 
 #[test]
@@ -602,11 +876,32 @@ fn a_head_under_water_is_heard_across_the_surface_loss() {
     assert!(lying_under.is_none_or(|h| Some(h) < standing), "{lying_under:?} vs {standing:?}");
 }
 
+/// Hearing and the fight ask one water: the zones and the env water over the whole arena, the deepest wins.
+#[test]
+fn the_deepest_water_wins_for_hearing_and_the_fight_alike() {
+    use we_contracts::arena::{Rect, Zone};
+    use we_core::geo::Xy;
+    let pool = |id: u64, x0: f64, depth_m: f64| Zone { id: we_contracts::keys::ZoneId(id), kind: we_contracts::scales::ZoneKind::Ford, rect: Some(Rect { x0, y0: 0.0, x1: 12.0, y1: 20.0 }), polygon: vec![], crossing_m: 4.0, depth_m, beyond: None };
+    let (deep, shallow, bank) = (Xy::new(11.0, 5.0), Xy::new(9.0, 5.0), Xy::new(2.0, 5.0));
+    for (env_m, want) in [(None, [1.5, 0.4, 0.0]), (Some(0.9), [1.5, 0.9, 0.9]), (Some(2.0), [2.0, 2.0, 2.0])] {
+        let mut s = scene("one_water");
+        s.space.water = vec![pool(1, 8.0, 0.4), pool(2, 10.0, 1.5)];
+        if let Some(m) = env_m {
+            waist_water(&mut s, m);
+        }
+        let ports = crate::fight::ScenePorts::of(&s);
+        for (p, m) in [deep, shallow, bank].into_iter().zip(want) {
+            assert_eq!(attend::water_depth_at(&s, p), m, "hearing at {p:?}, env water {env_m:?}");
+            assert_eq!(ports.water.at(p).map_or(0.0, |w| w.depth_m), m, "the fight at {p:?}, env water {env_m:?}");
+        }
+    }
+}
+
 #[test]
 fn head_medium_follows_the_fight_kernel_head_under_rule() {
     use we_contracts::fight::{FightPorts, FightWater};
     use we_contracts::scales::{Medium, Posture};
-    let k = we_fight::kernel::KernelPorts::new(we_core::rng::Stream::root(SEED));
+    let k = we_fight::kernel::KernelPorts::new();
     for posture in [Posture::Stand, Posture::Kneel, Posture::Sit, Posture::LieDown, Posture::LieUp, Posture::Swim] {
         for depth in [0.1, 0.29, 0.31, 0.8, 1.2, 1.6, 2.5] {
             for h in [1.1, 1.75] {
@@ -616,10 +911,26 @@ fn head_medium_follows_the_fight_kernel_head_under_rule() {
                 s.actors.get_mut(&a).unwrap().sheet.height_m = h;
                 waist_water(&mut s, depth);
                 let x = &s.actors[&a];
-                let under = k.head_under(&x.sheet, &FightWater { depth_m: depth, flow_m_s: we_core::geo::Xy::new(0.0, 0.0) }, posture);
+                let under = k.head_under(&x.sheet, &FightWater { depth_m: depth, flow_m_s: we_core::geo::Xy::new(0.0, 0.0), undirected_ms: None }, posture);
                 let want = if matches!(under, we_core::gap::Known::Value(true)) { Medium::Water } else { Medium::Air };
                 assert_eq!(attend::head_medium(&s, a), want, "{posture:?} {depth} m, {h} m tall");
             }
         }
     }
+}
+
+#[test]
+fn a_fighter_held_under_hears_through_water() {
+    // the fight's Under status puts the head in water even where the depth alone would not
+    use we_contracts::scales::{FightStatus, Medium};
+    let mut s = scene("held_under");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let b = add(&mut s, 2, 6.0, 5.0);
+    s.actors.get_mut(&a).unwrap().side = Some(we_contracts::keys::SideId(1));
+    s.actors.get_mut(&b).unwrap().side = Some(we_contracts::keys::SideId(2));
+    waist_water(&mut s, 0.6);
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(attend::head_medium(&s, a), Medium::Air, "standing in waist-deep water");
+    s.fight.as_mut().unwrap().status.entry(a).or_default().insert(FightStatus::Under);
+    assert_eq!(attend::head_medium(&s, a), Medium::Water, "held under by the fight");
 }

@@ -37,7 +37,7 @@ pub mod tech;
 pub mod world;
 
 pub use civ::{Civ, CivMode, CivWorld};
-pub use engine::{polity_seed, CountryCount, GenesisCounts, MapLore, SocietyEngine, SocietyError, StateLore};
+pub use engine::{polity_seed, MapLore, SocietyEngine, SocietyError, StateLore};
 pub use geo::PolityGeo;
 pub use hist::{Hist, HistInput};
 pub use polity::{PolitySim, SimConfig};
@@ -53,20 +53,18 @@ pub const DOM_CULTURE: Domain = Domain("society.culture");
 pub const DOM_HIST: Domain = Domain("society.hist");
 pub const DOM_POLITY: Domain = Domain("society.polity");
 pub const DOM_CIV: Domain = Domain("society.civ");
-pub const DOM_CIV_BODY: Domain = Domain("society.civ.body");
 pub const DOM_CIV_STEP: Domain = Domain("society.civ.tech-step");
 pub const DOM_MUSTER: Domain = Domain("society.muster");
 pub const DOM_ORDER: Domain = Domain("society.order");
-pub const DOM_ADDRESS: Domain = Domain("society.address");
 pub const DOM_HOME: Domain = Domain("society.home");
 pub const DOM_PLACE: Domain = Domain("society.place");
 pub const DOM_LAW: Domain = Domain("society.law");
-pub const DOM_SPACE: Domain = Domain("society.civ.space");
 
-/// Every RNG domain of this crate (unique across the workspace by the "society." prefix).
+/// Every RNG domain of this crate (unique across the workspace by the "society." prefix). The names are part
+/// of the save format: ARCHITECTURE.md 10.2 says which format number rises when one is added, renamed or dropped.
 pub const DOMAINS: &[Domain] = &[
-    DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_BODY, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_ADDRESS, DOM_HOME,
-    DOM_PLACE, DOM_LAW, DOM_SPACE,
+    DOM_SEED, DOM_SITE, DOM_CULTURE, DOM_HIST, DOM_POLITY, DOM_CIV, DOM_CIV_STEP, DOM_MUSTER, DOM_ORDER, DOM_HOME,
+    DOM_PLACE, DOM_LAW,
 ];
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). It emits none of its own (we-sim logs polity rows).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];

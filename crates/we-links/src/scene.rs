@@ -6,11 +6,11 @@
 use crate::config::LinkConfig;
 use crate::ids::{ActionId, FireId, LinkId, PortFail, Target};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::body::{Clothing, Wound};
 use we_contracts::effect::Effect;
 use we_contracts::env::EnvPoint;
-use we_contracts::fight::{ActorSheet, FightState};
+use we_contracts::fight::{ActorSheet, FightState, SpeciesCard};
 use we_contracts::keys::{GroupId, ItemId, LangId, PlaceId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::perception::Percept;
 use we_contracts::scales::{Breath, FearState, Feel, ItemKind, ItemState, LangLevel, Light, PersonSlot, PlaceKind, Posture, SceneKind, Volume};
@@ -50,7 +50,8 @@ pub struct NeedsSnap {
     pub hunger: f64,
     /// 0..1.
     pub thirst: f64,
-    /// Hours of sleep debt.
+    /// Hours of sleep debt: awake-equivalent hours over the waking part of a normal day
+    /// (`population::sleep_debt_h`); a sleeper has the part not slept off yet.
     pub sleep_debt_h: f64,
 }
 
@@ -58,7 +59,13 @@ pub struct NeedsSnap {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BeastInfo {
     pub species: Option<SpeciesId>,
+    /// What its body can do in a fight (s10 2.8 species_card); None = its species is unknown.
+    #[serde(default)]
+    pub card: Option<SpeciesCard>,
     pub carnivore: bool,
+    /// The species of its diet (s10 2.8 eats); plants are no species of the fauna.
+    #[serde(default)]
+    pub prey: BTreeSet<SpeciesId>,
     pub eats_humans: bool,
     /// Minute until which the beast is fed (hungry = alive and full_min <= minute).
     pub full_min: i64,
@@ -96,9 +103,10 @@ pub struct SceneActor {
     pub breath_held: bool,
     /// Hoarse breathing: gasping, choking or coughing.
     pub hoarse: bool,
-    /// Walk speed, m/s (None = unknown: no walk-based verb, gap).
+    /// Walk speed, m/s, on the ground and in the light of the scene (None = unknown: no walk-based
+    /// verb, gap). The host sets it from the body (we-body `locomotion::speed_ms`) before every moment.
     pub walk_ms: Option<f64>,
-    /// Run speed, m/s.
+    /// Run speed, m/s, set like `walk_ms`.
     pub run_ms: Option<f64>,
     /// Hands (None = empty hand); a beast has none.
     pub hands: Vec<Option<ItemId>>,
@@ -142,23 +150,36 @@ pub struct SceneActor {
     /// chase 'hears', 3.8 speech).
     #[serde(default)]
     pub hearing_loss_db: f64,
-    /// Swimming speed, m/s (None = unknown: deep water stops the actor in a chase).
+    /// Swimming speed in still water, m/s (None = unknown: deep water stops the actor in a chase). A host
+    /// that knows the body sets it from the body (we-body `locomotion::swim_speed`).
     #[serde(default)]
     pub swim_ms: Option<f64>,
+    /// The body as its locomotion sees it (we-body `Body::mover_view`: speed capacity now and healthy,
+    /// effort factor), read by the host together with `walk_ms`; the fight moves on it. None = no body behind
+    /// the sheet (a creature): the fight reads the sheet alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mover: Option<we_body::locomotion::MoverView>,
     /// Kin terms of others to this actor (what the other is to me), from the world (w2 3.9 address).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub kin: BTreeMap<ActorId, we_society::kin::KinTerm>,
     /// Monthly income for the status rule (None = unknown).
     #[serde(default)]
     pub income: Option<f64>,
+    /// \[NEW\] A simulated world body stands behind this actor: it owns his breath, his head and his
+    /// drowning in water, and his blood (w3 3.15), so the fight's body port leaves them alone: it neither bleeds
+    /// his sheet nor lets him die of blood loss. False = the fight has no other owner for them (a beast, a
+    /// hand-built actor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub world_body: bool,
 }
 
 impl SceneActor {
-    /// A standing adult on the arena at 'pos' with an empty two-hand sheet.
+    /// A standing adult on the arena at 'pos' with an empty two-hand sheet. Age, mass, height and the
+    /// speeds are those of a healthy adult on level dry ground: a caller that knows the body sets its own.
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
             id,
-            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new() },
+            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() },
             pos: Some(pos),
             facing: Compass::new(0.0),
             side: None,
@@ -197,8 +218,10 @@ impl SceneActor {
             shelter: None,
             hearing_loss_db: 0.0,
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
+            mover: None,
             kin: BTreeMap::new(),
             income: None,
+            world_body: false,
         }
     }
     pub fn height_m(&self) -> f64 {
@@ -392,7 +415,7 @@ pub enum SceneEventKind {
     LawCase { offence: String },
     ProcessDone { kind: String },
     /// A fight row (s10 event): its code, and the fight's own data on it: forced (a forced-phase row),
-    /// the weapon used and the body part struck.
+    /// the weapon used, the body part struck, and the cause the fight gave (of a death, a faint, a sinking).
     Fight {
         code: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -401,6 +424,8 @@ pub enum SceneEventKind {
         weapon: Option<WeaponKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part: Option<we_core::scale::BodyPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
     },
     Gesture,
     Drank,
@@ -490,7 +515,8 @@ impl ActionResult {
     }
 }
 
-/// An engine-side diagnostic (w2 5: never agent input).
+/// A missing input a link met (w2 5: never agent input). The world copies every row into its permanent gap
+/// ledger as `core.gap`, so a refusal the rules ask for or a mark of a link's own does not belong here.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Diag {
     pub link: LinkId,
@@ -503,12 +529,15 @@ pub struct Diag {
 pub struct RawFightFact {
     pub code: String,
     pub actor: Option<ActorId>,
+    /// Whom the fact threatens: the target of a strike; for `swept` and `into_water` the body in the water, who
+    /// is the actor too.
     pub target: Option<ActorId>,
     pub weapon: Option<WeaponKey>,
     /// Hit probability of the strike (0..1), when known.
     pub p_hit: Option<f64>,
-    /// Water depth and flow of a swept / into-water fact.
+    /// Water depth of a swept / into-water fact; None = unknown.
     pub depth_m: Option<f64>,
+    /// Speed of its current, known also when its direction is not; None = no depth, so no water told of.
     pub flow_ms: Option<f64>,
     /// Target aware of the attack (miss / parry / dodge count only then).
     pub aware: bool,
@@ -582,10 +611,16 @@ pub struct Scene {
     /// Battle background noise sources (perception link).
     pub bg_sources: Vec<we_contracts::perception::BgSound>,
     pub fight_facts: Vec<RawFightFact>,
+    /// Attack records of the fight moments not yet taken by the world (p6 8.1: the engine's attack
+    /// ledger; the world layer moves them into `WorldState.attacks` after every resolved moment and
+    /// when the scene closes).
+    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    pub attacks: we_checks::combat::AttackLedger,
     /// Every event of the scene (end rule "event").
     pub events: Vec<SceneEvent>,
     /// Effects for the world, applied by the world layer at moment or scene end.
     pub effects: Vec<Effect>,
+    /// The gaps of the scene (`Scene::gap`).
     pub diag: Vec<Diag>,
 }
 
@@ -639,6 +674,7 @@ impl Scene {
             processes: Default::default(),
             bg_sources: vec![],
             fight_facts: vec![],
+            attacks: Default::default(),
             events: vec![],
             effects: vec![],
             diag: vec![],
@@ -658,7 +694,7 @@ impl Scene {
         self.rng.sub(parts).die("d100", 100)
     }
 
-    /// Records a diagnostic once per (link, code, subject).
+    /// Records a missing input once per (link, code, subject); it reaches the world's gap ledger.
     pub fn gap(&mut self, link: LinkId, code: &str, subject: impl std::fmt::Display) {
         let d = Diag { link, code: code.to_string(), subject: subject.to_string() };
         if !self.diag.contains(&d) {

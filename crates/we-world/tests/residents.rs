@@ -1,6 +1,6 @@
 //! Lazy residents (owner decision 10, w1 8.5; life:WB-10): the home settlement is a statistical
 //! roster of households, and only the households near observed agents are materialised. After a far
-//! skip (goldens:G6, DECISIONS 26) the next generation of the roster lives there by the same rule.
+//! skip (goldens:G6, DECISIONS 60) the next generation of the roster lives there by the same rule.
 #![allow(clippy::unwrap_used)]
 mod common;
 use common::*;

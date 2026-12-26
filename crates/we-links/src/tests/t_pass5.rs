@@ -5,10 +5,10 @@ use crate::fire::acts::new_source;
 use crate::fire::{self, FireBody, FireLabel, PlaceFire};
 use crate::fixtures::*;
 use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
-use crate::registry::{HandMove, Link, LinkWorld, PortCall};
+use crate::registry::{Link, LinkWorld, PortCall};
 use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
-use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Volume, WoundKind};
+use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Surface, Volume, WoundKind};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::scale::BodyPart;
@@ -85,6 +85,33 @@ fn grapples_end_out_of_reach_and_the_fight_env_follows_the_scene() {
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
     assert!(!s.fight.as_ref().unwrap().grabbed.contains_key(&a), "out of reach: released");
     assert_eq!(s.fight.as_ref().unwrap().env.lux, 3.0, "the light of the moment");
+}
+
+#[test]
+fn the_fight_body_env_takes_light_slope_and_surface_only() {
+    use we_contracts::body::BodyEnv;
+    let mut s = scene("fight-ground");
+    add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 2, 8.0, 5.0, 2);
+    let e = s.env.as_mut().unwrap();
+    e.lux = 50.0;
+    e.ground.slope_deg = 12.0;
+    e.ground.surface = Surface::Mud;
+    assert!(crate::fight::open_fight(&mut s));
+    let body = s.fight.as_ref().unwrap().env.body.clone();
+    assert_eq!(body.air_c, None, "the scene's air stays with the world's body tick");
+    assert_eq!(body, BodyEnv { lux: Some(50.0), slope_deg: Some(12.0), surface: Some(Surface::Mud), ..BodyEnv::default() });
+    // the scene's light and ground change during the fight: the next moment sees them
+    let e = s.env.as_mut().unwrap();
+    e.lux = 3.0;
+    e.ground.slope_deg = 20.0;
+    e.ground.surface = Surface::Ice;
+    crate::fight::FightLink.before_inputs(&mut s).unwrap();
+    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv { lux: Some(3.0), slope_deg: Some(20.0), surface: Some(Surface::Ice), ..BodyEnv::default() });
+    // no env: nothing invented
+    s.env = None;
+    assert!(crate::fight::open_fight(&mut s));
+    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv::default(), "light, slope and surface unknown");
 }
 
 #[test]
@@ -276,17 +303,16 @@ fn a_held_candle_is_seen_as_a_candle() {
 #[test]
 fn no_air_temperature_no_ignition_and_a_gap() {
     let mut s = scene("no-air");
-    let a = add(&mut s, 1, 5.0, 5.0);
+    add(&mut s, 1, 5.0, 5.0);
     campfire(&mut s, 1, 5.0, 5.3, 20.0);
     let mut it = crate::scene::SceneItem::new(ItemId(7), "rag", ItemKind::Misc, 0.2);
     it.material = Some("cotton".into());
     it.at = Some(Xy::new(5.0, 5.35));
     s.items.insert(ItemId(7), it);
     s.env = None;
-    let _ = reg().resolve(&mut s, &Moves::new());
+    reg().resolve(&mut s, &Moves::new()).unwrap();
     assert!(!s.items.get(&ItemId(7)).is_some_and(|x| x.lit()), "nothing catches on a guessed temperature");
     assert!(s.has_gap("fire.items.air_c"));
-    let _ = a;
 }
 
 // ---------------------------------------------------------------- body
@@ -347,7 +373,7 @@ fn scene_start_keeps_what_the_host_set() {
 #[test]
 fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     let mut s = scene("zone");
-    let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+    add_side(&mut s, 1, 5.0, 5.0, 1);
     let b = add_side(&mut s, 2, 5.5, 5.0, 2);
     assert!(crate::fight::open_fight(&mut s));
     let z = ZoneId(1);
@@ -362,7 +388,6 @@ fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     assert!(ev.iter().any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
     assert_eq!(s.space.objective_done, Some(SideId(1)));
     assert!(s.space.contested.is_empty());
-    let _ = a;
 }
 
 #[test]
@@ -454,7 +479,6 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     assert!(s2.actors[&a].holds(ItemId(3)), "the draw is complete");
     // and it can be stowed again
     assert!(offered(&s2, a, ActionId::Stow).contains(&Target::Item(ItemId(3))));
-    let _ = HandMove { actor: a, draw: true, ready_s: None, from: None };
 }
 
 #[test]
@@ -596,7 +620,6 @@ fn same_seed_same_moments_with_the_new_wiring() {
         (serde_json::to_string(&out).unwrap(), s.actors[&b].asleep, s.body.wake_n)
     };
     assert_eq!(run(), run());
-    let _ = LinkId::Perception;
 }
 
 #[test]
@@ -644,4 +667,135 @@ fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen()
     let chosen = crate::fight::default_moves(&mut s);
     assert!(!chosen.contains_key(&b), "a fainted fighter chooses nothing: {chosen:?}");
     assert!(chosen.contains_key(&a));
+}
+
+// ---------------------------------------------------------------- fight ports (r1-fight-ports)
+
+#[test]
+fn a_body_port_death_in_the_fight_kills_the_scene_actor() {
+    // The death is FightStatus::Dead (no `dead` sheet condition any more); the scene reads the status.
+    let mut s = scene("fight-heat");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    {
+        let f = s.fight.as_mut().unwrap();
+        f.env.body.air_c = Some(60.0);
+        f.env.body.rh = Some(0.9);
+    }
+    // the body state rides on the sheet into the fight: a core a hair under the heat death line
+    s.actors.get_mut(&a).unwrap().sheet.body.core_c = Some(42.999);
+    let ev = crate::fight::run_moment(&mut s, &Moves::new());
+    let told = |e: &crate::scene::SceneEvent| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heatstroke");
+    assert!(ev.iter().any(told), "the scene row keeps the cause of the death: {ev:?}");
+    let f = s.fight.as_ref().unwrap();
+    assert!(f.has_status(a, we_contracts::scales::FightStatus::Dead), "{:?}", f.status.get(&a));
+    assert!(!s.actors[&a].alive, "the scene actor died with the fighter");
+    assert!(!s.actors[&a].sheet.conditions.keys().any(|k| k.as_str() == "dead"));
+    assert!(s.actors[&a].sheet.body.core_c.is_some_and(|c| c >= 43.0), "the core comes back on the scene sheet");
+}
+
+#[test]
+fn scene_morale_draws_on_the_stream_the_fight_gives() {
+    use we_contracts::fight::FightPorts;
+    let mut s = scene("fight-fear");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 2.5, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let ports = crate::fight::ScenePorts::of(&s);
+    let mut st = s.fight.clone().unwrap();
+    // a fresh wound of this moment that bleeds (a closed one has lethality 0): self_wounded
+    let mut w = we_contracts::body::Wound::new(WoundId(77), Some(BodyPart::Chest), WoundKind::Cut, 4, start());
+    w.bleed_ml_min = 60.0;
+    st.bodies.get_mut(&a).unwrap().wounds.push(w);
+    let effects: std::collections::BTreeSet<String> = (0..200u64)
+        .map(|i| ports.morale(&st, a, &[], we_core::rng::Stream::root(we_core::id::WorldSeed(i))).value().unwrap().effect.key().to_string())
+        .collect();
+    assert!(effects.len() > 1, "the save depends on the given stream: {effects:?}");
+    let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
+    assert_eq!(ports.morale(&st, a, &[], rng), ports.morale(&st, a, &[], rng));
+}
+
+#[test]
+fn a_refused_fear_save_is_a_gap_not_a_calm_fighter() {
+    use we_contracts::fight::FightPorts;
+    let mut s = scene("fight-fear-gap");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 2.5, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let mut ports = crate::fight::ScenePorts::of(&s);
+    // darkness is the morale event: without one there is no save at all
+    ports.lux = Some(0.0);
+    let st = s.fight.clone().unwrap();
+    let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
+    ports.shift.insert(a, 5.0);
+    let known = ports.morale(&st, a, &[], rng);
+    assert!(known.is_known(), "a finite shift is judged: {known:?}");
+    ports.shift.insert(a, f64::NAN);
+    let refused = ports.morale(&st, a, &[], rng);
+    let gap = refused.gap().unwrap_or_else(|| panic!("no gap in {refused:?}"));
+    assert_eq!(gap.code.as_str(), "fight.morale.save");
+    assert!(gap.subject.as_ref().is_some_and(|s| s.starts_with(&format!("{a}:"))), "{gap:?}");
+}
+
+#[test]
+fn scene_morale_reads_the_moments_fight_events() {
+    // w2 3.11 own_fell_near: an ally who died in this moment's events frightens, a foe's death does not.
+    use we_contracts::fight::{FightEvent, FightPorts};
+    use we_contracts::scales::FearState;
+    let mut s = scene("fight-fell");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    let ally = add_side(&mut s, 2, 2.5, 2.0, 1);
+    let foe = add_side(&mut s, 3, 6.0, 2.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let ports = crate::fight::ScenePorts::of(&s);
+    let st = s.fight.clone().unwrap();
+    let died = |who| FightEvent { code: we_contracts::actions::CodeKey::new("died").unwrap(), actor: Some(who), target: None, forced: true, part: None, sound: None, moment: 0, data: we_contracts::simple::SimpleValue::NULL };
+    let afraid = |evs: &[FightEvent]| (0..200u64).filter(|i| ports.morale(&st, a, evs, we_core::rng::Stream::root(we_core::id::WorldSeed(*i))).value().unwrap().effect != FearState::Steady).count();
+    assert_eq!(afraid(&[]), 0, "nothing happened: no fear check");
+    assert_eq!(afraid(&[died(foe)]), 0);
+    assert!(afraid(&[died(ally)]) > 0, "an own one fell near");
+}
+
+#[test]
+fn a_mortal_wound_kills_the_fighter_and_ends_the_fight() {
+    use we_contracts::scales::FightStatus;
+    let mut s = scene("fight-mortal");
+    let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+    add_side(&mut s, 2, 18.0, 18.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    crate::fight::run_moment(&mut s, &Moves::new());
+    assert!(s.fight_live(), "control: two unhurt sides");
+    wound(&mut s, a, 9, WoundKind::Pierce, 5);
+    crate::fight::run_moment(&mut s, &Moves::new());
+    assert!(s.fight.as_ref().unwrap().has_status(a, FightStatus::Dead));
+    assert!(!s.actors[&a].alive);
+    assert!(!s.fight_live(), "he was the last of his side");
+}
+
+#[test]
+fn an_ally_dying_in_the_moment_frightens_the_survivor() {
+    // the resolver hands the events of the moment to the scene's morale rule (own_fell_near)
+    let frightened = |dies: bool| {
+        (0..200)
+            .filter(|n| {
+                let mut s = scene(&format!("fight-ally-{n}"));
+                let a = add_side(&mut s, 1, 2.0, 2.0, 1);
+                let ally = add_side(&mut s, 2, 2.5, 2.0, 1);
+                add_side(&mut s, 3, 18.0, 18.0, 2);
+                assert!(crate::fight::open_fight(&mut s));
+                let f = s.fight.as_mut().unwrap();
+                f.env.body.air_c = Some(60.0);
+                f.env.body.rh = Some(0.9);
+                if dies {
+                    s.actors.get_mut(&ally).unwrap().sheet.body.core_c = Some(42.999);
+                }
+                let ev = crate::fight::run_moment(&mut s, &Moves::new());
+                assert_eq!(s.actors[&ally].alive, !dies);
+                ev.iter().any(|e| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "shaken" || code == "panic"))
+            })
+            .count()
+    };
+    assert_eq!(frightened(false), 0, "control: nobody falls");
+    assert!(frightened(true) > 0);
 }

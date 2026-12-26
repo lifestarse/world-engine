@@ -1,39 +1,9 @@
-//! Inputs of one moment besides the state and the moves: dice, moment length, percept oracle, arena extras
-//! the contract does not carry, and tunables.
+//! Inputs of one moment besides the state and the moves: dice, moment length, percept oracle and tunables.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::fight::FightPorts;
-use we_contracts::keys::{SpeciesId, WeaponKey};
 use we_core::id::ActorId;
 use we_core::rng::Stream;
-
-/// What a beast eats (s10 5.11 'eats').
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Prey {
-    /// Persons ("Sapient" in the Python diet lists).
-    Sapient,
-    Species(SpeciesId),
-}
-
-/// Hunger and diet of a beast (the contract's CombatantInfo has no such fields; s10 2.8 FighterInfo had).
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct BeastDrive {
-    pub hungry: bool,
-    pub eats: BTreeSet<Prey>,
-}
-
-/// \[NEW\] A missile weapon's ranges (the contract's WeaponRecord has no range field; requests/we-fight.md 8).
-/// The record's reach_m is the longest strike distance; 'range_m' is the effective range the kernel
-/// penalises beyond. A ranged weapon does not engage: free strikes and breach lines use arm reach.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RangedSpec {
-    pub range_m: f64,
-    pub max_range_m: f64,
-}
 
 /// Tunables (s10 10 'FightParams'): every unsourced constant lives here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,10 +54,7 @@ pub struct FightCtx<'a> {
     /// Moment length, s (C5: never assumed; usually 'ports.step_seconds(SceneKind::Fight)').
     pub step_s: f64,
     pub percepts: Option<Percepts<'a>>,
-    pub beasts: BTreeMap<ActorId, BeastDrive>,
     pub params: FightParams,
-    /// \[NEW\] Missile weapons by key (see RangedSpec); missing = melee.
-    pub ranged: BTreeMap<WeaponKey, RangedSpec>,
 }
 
 impl<'a> FightCtx<'a> {
@@ -96,21 +63,11 @@ impl<'a> FightCtx<'a> {
             rng,
             step_s,
             percepts: None,
-            beasts: BTreeMap::new(),
             params: FightParams::default(),
-            ranged: BTreeMap::new(),
         }
     }
     pub fn with_percepts(mut self, f: Percepts<'a>) -> FightCtx<'a> {
         self.percepts = Some(f);
-        self
-    }
-    pub fn with_ranged(mut self, r: BTreeMap<WeaponKey, RangedSpec>) -> FightCtx<'a> {
-        self.ranged.extend(r);
-        self
-    }
-    pub fn with_beast(mut self, a: ActorId, d: BeastDrive) -> FightCtx<'a> {
-        self.beasts.insert(a, d);
         self
     }
 }

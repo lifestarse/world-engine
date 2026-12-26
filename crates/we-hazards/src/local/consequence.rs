@@ -176,7 +176,7 @@ impl BuildingClass {
     /// fail two degrees earlier, unreinforced masonry one, reinforced concrete one degree later. An
     /// engine proposal, not derived from EMS-98: read with one vulnerability class per degree, that
     /// scale would set earth and masonry walls further from timber, and concrete without
-    /// earthquake-resistant design no safer than timber (DECISIONS 25, owner to confirm).
+    /// earthquake-resistant design no safer than timber (DECISIONS 29, owner to confirm).
     pub fn mmi_shift(self) -> f64 {
         match self {
             BuildingClass::Timber => 0.0,
@@ -512,7 +512,7 @@ fn part_roll(dice: &DiceSource, eid: &str, who: PersonId) -> u8 {
 
 fn crush_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body) -> WoundSpec {
     let part = pick_part(body, part_roll(dice, eid, who));
-    WoundSpec { part: Some(part), kind: WoundKind::Crush, severity: CRUSH_SEVERITY, bleed_ml_min: wound_bleed_ml_min(CRUSH_SEVERITY, DamageKind::Blunt, part), dirty_water: false }
+    WoundSpec { id: None, part: Some(part), kind: WoundKind::Crush, severity: CRUSH_SEVERITY, bleed_ml_min: wound_bleed_ml_min(CRUSH_SEVERITY, DamageKind::Blunt, part), dirty_water: false }
 }
 
 /// [NEW] Knock-down fall from centre-of-mass height onto wood (indoors) or soil (outdoors).
@@ -521,7 +521,7 @@ fn fall_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body, indoor: 
     let energy = body.mass_kg * G0 * COM_PER_HEIGHT * body.height_m * BLUNT_TRANSFER;
     let density = if indoor { FLOOR_WOOD } else { FLOOR_SOIL };
     let sev = grade(injury_ratio(energy, part, DamageKind::Blunt, density, body.mass_kg)).min(FALL_MAX_SEVERITY);
-    (sev > 0).then(|| WoundSpec { part: Some(part), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: wound_bleed_ml_min(sev, DamageKind::Blunt, part), dirty_water: false })
+    (sev > 0).then(|| WoundSpec { id: None, part: Some(part), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: wound_bleed_ml_min(sev, DamageKind::Blunt, part), dirty_water: false })
 }
 
 /// Harm of one event to one person.
@@ -562,7 +562,7 @@ fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>,
             if u01(dice, (eid, who, "strike")) < STRIKE_DEATH {
                 HarmOutcome::Death(DeathCause::Lightning)
             } else {
-                HarmOutcome::Wounds(vec![WoundSpec { part: None, kind: WoundKind::Burn, severity: STRIKE_BURN_SEVERITY, bleed_ml_min: 0.0, dirty_water: false }])
+                HarmOutcome::Wounds(vec![WoundSpec { id: None, part: None, kind: WoundKind::Burn, severity: STRIKE_BURN_SEVERITY, bleed_ml_min: 0.0, dirty_water: false }])
             }
         }
         HazardKind::WildfireReach { .. } if pid.is_some_and(|p| im.burning.contains(&p)) => HarmOutcome::Fled,
@@ -752,6 +752,8 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
     if day - first + 1 > ctx.params.catch_up_days {
         start = day - ctx.params.catch_up_days + 1;
         out.push(WorldEffect::Gap { from: first, to: start - 1 });
+        // the skipped days may have brought snow
+        ledger.state.snow_unseen_mm = None;
     }
     for d in start..=day {
         let hours = ctx.weather.hours(d);
@@ -759,6 +761,8 @@ pub fn daily(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> V
         let mut evs = step_day(&mut ledger.state, ctx.site, ctx.tables, &hours, &month, d, day_min, ctx.settle_km, ctx.dice, ctx.params);
         if hours.is_empty() {
             ledger.state.day = Some(d);
+            // a day nobody read may have brought snow
+            ledger.state.snow_unseen_mm = None;
         }
         let temps: Vec<f64> = hours.iter().map(|h| h.temp_c).collect();
         let sun: Vec<f64> = hours.iter().map(|h| h.sun_elevation_deg).collect();
@@ -1041,7 +1045,7 @@ mod threat_tests {
         assert!(fled.values().any(|h| h.is_none()) && fled.values().any(|h| h.is_some()));
     }
 
-    /// Review fix (spec-body-env:SPEC5-05): the class numbers of DECISIONS 25.
+    /// Review fix (spec-body-env:SPEC5-05): the class numbers of DECISIONS 29.
     #[test]
     fn building_class_numbers() {
         let rows = [

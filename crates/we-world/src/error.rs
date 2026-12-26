@@ -122,6 +122,10 @@ pub enum SceneError {
     StartBeforeClock,
     #[error("scene spec: {0}")]
     Spec(String),
+    /// A world person cannot be read as a scene actor: a fault of the saved person, not of the
+    /// request.
+    #[error("{0}")]
+    Actor(#[from] we_links::population::ActorError),
     #[error("cast member {0:?} is held by another scene")]
     Held(we_core::id::ActorId),
     #[error("no place {0:?} in the site graph")]

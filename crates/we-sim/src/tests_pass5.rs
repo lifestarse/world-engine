@@ -129,10 +129,12 @@ fn a_failing_batch_applies_nothing() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(53, &or, 1, 500);
     let at = st.now;
+    let gut = |st: &WorldState| st.people.get(ids[0]).and_then(|p| p.body.as_ref()).map(|b| b.needs.reserves.gut_kcal).expect("body");
+    let gut0 = gut(&st);
     let before = st.fingerprint().expect("fp");
     let bad = [Effect::Need { who: ids[0], need: NeedKey::Hunger, delta: 500 }, Effect::Need { who: PersonId(987_654), need: NeedKey::Hunger, delta: 500 }];
     assert!(crate::effects::apply_effects(&mut st, &or, &bad, None, at).is_err());
-    assert_eq!(st.people.get(ids[0]).map(|p| p.ext.ate_kcal), Some(0));
+    assert_eq!(gut(&st), gut0, "the meal of the failed batch is not in the gut");
     assert_eq!(st.fingerprint().expect("fp"), before);
     // Money moved by the mind batch is not committed when a later effect fails.
     let pay = Effect::Money { from: we_contracts::effect::Party::World, to: we_contracts::effect::Party::Person(ids[0]), amount: we_core::units::Money(77) };
@@ -187,10 +189,11 @@ fn patch_kill_of_the_focus_reaches_the_world_and_rows_reach_knowledge() {
     assert!(st.people.get(ids[0]).is_some_and(|p| !p.core.alive));
 }
 
+/// A road over open ground that takes the same minutes at any pace above 0.
 struct FixedRoad(f64);
 impl RoadOracle for FixedRoad {
-    fn road_minutes(&self, _who: PersonId, _site: SiteId, _from: PlaceId, _to: PlaceId) -> Option<f64> {
-        Some(self.0)
+    fn road_minutes(&self, _site: SiteId, _from: PlaceId, _to: PlaceId, pace: &crate::oracles::WalkPace) -> Option<f64> {
+        (pace.outdoors_ms > 0.0).then_some(self.0)
     }
 }
 
@@ -200,18 +203,105 @@ fn commute_lead_comes_from_the_road() {
     let (mut st, ids) = small_world(56, &or, 1, 500);
     let me = ids[0];
     let now = st.now;
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "no workplace or road known");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "no workplace or road known");
     let work = PlaceId(70);
     let j = st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("a cook has a job");
     j.place = Some(work);
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: PlaceId(71), pos: None } }], None, now).expect("move");
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "no road oracle");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "no road oracle");
     or.roads = Some(Arc::new(FixedRoad(12.2)));
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 13);
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 13);
     crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: work, pos: None } }], None, now).expect("move");
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0, "already at work");
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0, "already at work");
     or.roads = Some(Arc::new(FixedRoad(f64::INFINITY)));
-    assert_eq!(crate::agents::road_lead(&st, &or, me), 0);
+    assert_eq!(crate::agents::road_lead(&st, &or, me, now), 0);
+}
+
+/// The same precipitation every hour, snow in frost and else rain.
+struct Falling {
+    air_c: f64,
+    mm_h: f64,
+}
+impl crate::oracles::WeatherOracle for Falling {
+    fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<crate::oracles::WeatherSample> {
+        Some(crate::oracles::WeatherSample { air_c: self.air_c, rh: 0.8, wind_m_s: 1.0, cloud: 0.9, precip_mm_h: self.mm_h, snow_mm_h: if self.air_c < 0.0 { self.mm_h } else { 0.0 }, fog: false })
+    }
+}
+
+/// How often the events report the undecided (mud, snow) of a road.
+fn road_gaps(ev: &[SimEvent]) -> (usize, usize) {
+    let count = |code: &str, about: &str| {
+        let want = format!("{code}:{about}");
+        ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == want)).count()
+    };
+    (count(crate::sky::MUD_GAP, crate::oracles::ROAD_MUD_ABOUT), count(crate::sky::SNOW_GAP, crate::oracles::ROAD_SNOW_ABOUT))
+}
+
+#[test]
+fn a_commute_records_the_undecided_mud_or_snow_once() {
+    let (home, work) = (PlaceId(71), PlaceId(70));
+    let go = |air_c: f64, mm_h: f64, mud_rain_mm: Option<f64>, steps: &[i64]| {
+        let mut or = WorldOracles::bare();
+        or.roads = Some(Arc::new(FixedRoad(12.2)));
+        or.weather = Some(Arc::new(Falling { air_c, mm_h }));
+        or.cfg.mud_rain_mm = mud_rain_mm;
+        let (mut st, ids) = small_world(59, &or, 1, 500);
+        let me = ids[0];
+        let now = st.now;
+        let day_minutes = st.clock_of(me).local(now).day_minutes;
+        let p = st.people.get_mut(me).expect("me");
+        p.ext.home = Some(home);
+        let job = p.econ.job.as_mut().expect("a cook has a job");
+        job.place = Some(work);
+        job.workdays = we_mind::person::work::WeekMask(0x7f);
+        job.shift = we_mind::person::work::Shift::new(day_minutes / 3, day_minutes / 3 * 2, day_minutes);
+        crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: home, pos: None } }], None, now).expect("move");
+        let ev: Vec<SimEvent> = steps.iter().flat_map(|m| advance_minutes(&mut st, &or, &mut NoExecutor, *m).expect("advance")).collect();
+        assert!(ev.iter().any(|e| matches!(e, SimEvent::Arrived { who, place, .. } if *who == ActorId::Person(me) && *place == work)), "he went to work");
+        road_gaps(&ev)
+    };
+    let days = 3 * 1440;
+    let cut = [700, 1, 1500, days - 2201];
+    assert_eq!(go(10.0, 4.0, None, &[days]), (1, 0));
+    assert_eq!(go(10.0, 4.0, None, &cut), (1, 0), "one gap however the run is cut");
+    assert_eq!(go(10.0, 0.0, None, &[days]), (0, 0), "no rain");
+    assert_eq!(go(10.0, 4.0, Some(5.0), &[days]), (0, 0), "a decided threshold");
+    // s09 3.16: dry frost leaves the snow of before the weather window undecided, whatever the threshold.
+    for threshold in [None, Some(5.0)] {
+        assert_eq!(go(-10.0, 0.0, threshold, &[days]), (0, 1), "{threshold:?}");
+        assert_eq!(go(-10.0, 0.0, threshold, &cut), (0, 1), "{threshold:?}, cut");
+        assert_eq!(go(-10.0, 4.0, threshold, &[days]), (0, 0), "{threshold:?}: the window shows the snow");
+    }
+}
+
+#[test]
+fn a_flight_records_the_undecided_mud_or_snow_once() {
+    let cases = [
+        (10.0, 4.0, None, (1, 0)),
+        (10.0, 0.0, None, (0, 0)),
+        (10.0, 4.0, Some(5.0), (0, 0)),
+        (-10.0, 0.0, None, (0, 1)),
+        (-10.0, 0.0, Some(5.0), (0, 1)),
+        (-10.0, 4.0, None, (0, 0)),
+    ];
+    for (air_c, mm_h, mud_rain_mm, want) in cases {
+        let mut or = WorldOracles::bare();
+        or.roads = Some(Arc::new(FixedRoad(12.2)));
+        or.weather = Some(Arc::new(Falling { air_c, mm_h }));
+        or.cfg.mud_rain_mm = mud_rain_mm;
+        let (mut st, ids) = small_world(60, &or, 1, 500);
+        let (me, now) = (ids[0], st.now);
+        st.people.get_mut(me).expect("me").ext.home = Some(PlaceId(71));
+        let mut ev = Vec::new();
+        for _ in 0..2 {
+            crate::effects::apply_effects(&mut st, &or, &[Effect::Move { who: ActorId::Person(me), to: Location { place: PlaceId(72), pos: None } }], None, now).expect("move");
+            let (out, got) = crate::action::run(&mut st, &or, &mut NoExecutor, &crate::tests::req(me, crate::action::FLEE), None);
+            assert!(out.done, "{out:?}");
+            assert_eq!(out.cost.minutes, 13);
+            ev.extend(got);
+        }
+        assert_eq!(road_gaps(&ev), want, "{air_c} C, {mm_h} mm/h, threshold {mud_rain_mm:?}");
+    }
 }
 
 #[test]
@@ -234,6 +324,7 @@ fn an_npc_commutes_to_work_and_home_again() {
     assert_eq!(commute_target(&st, me, "work", now), None, "already at work");
     assert_eq!(commute_target(&st, me, "talk", now), None, "colleagues talk at work");
     assert_eq!(commute_target(&st, me, "drink", now), None);
+    assert_eq!(commute_target(&st, me, crate::action::GO_TO_PLACE, now), None, "it walks its own road");
     assert_eq!(commute_target(&st, me, "sleep", now), Some(home));
     st.people.get_mut(me).expect("me").control = crate::state::ControlKind::External(we_contracts::keys::ControllerId(1));
     assert_eq!(commute_target(&st, me, "sleep", now), None, "a controlled person goes where the controller says");
@@ -251,7 +342,6 @@ fn a_head_with_an_age_draws_the_first_person_span() {
     let span = crate::life::span_of_first(st.seed, pid, 40.0).max(41.0);
     let lived = p.core.dies.since(p.core.born).as_minutes_floor() as f64 / we_core::time::STD_YEAR_MIN as f64;
     assert!((lived - span).abs() < 0.01, "{lived} vs {span}");
-    let _ = Span::ZERO;
 }
 
 #[test]

@@ -44,12 +44,14 @@
    `Stress => "stress"` to `MoodAxis` (we-contracts/src/scales.rs:40) and map it in we-acts-social contract.rs:76.
    Then we-mind effects.rs sums a third component per person and passes it as `dstress` to `MindState::feel`
    (today hard-wired 0). Not done here: the variant does not exist, and we-mind cannot add it.
+   RESOLVED (merge 3261b2d, integration v3 round 1): `MoodAxis::Stress` exists; `apply_action_effects` sums it per person and
+   passes it as `dstress` (test `stress_effect_moves_stress_and_weights_memory`).
 9. **Skill decay call in the active day (spec-mind-perc:F6).** `SkillConfig::default().decay` is now `false`
    (s07 8.10 "off by default"), and `background_day` runs `MindState::decay_skills` after growth. Persons on the
    active path never reach `background_day`; request for we-sim daily.rs: once per person and local day, call
    `p.mind.decay_skills(&derived_sheet(seed, pid, occ, years)?, now, &or.mind)` (a no-op while the switch is off;
    the pass is lazy, so it catches up the unused span since the last pass or use).
-10. RESOLVED in code, not built yet (chunk r1-far-skip-rollup, DECISIONS 26): **`TieBook::decay` stopped the decay when it
+10. RESOLVED in code, not built yet (chunk r1-far-skip-rollup, DECISIONS 60): **`TieBook::decay` stopped the decay when it
     was called often.** It stored the value rounded to an integer and moved its anchor to now. `DailySystem::TiesDecay`
     calls it on the whole book once per site and local day. One site with a 24 h day was enough: over 330 daily calls a
     grudge of 60 ended at 21 and a respect of 60 stayed at 60. More sites made it worse (two sites about 16 h apart: a

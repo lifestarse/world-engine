@@ -8,7 +8,7 @@ use crate::state::{ControlKind, WorldState};
 use we_core::id::{PersonId, SiteId};
 use we_core::time::{Instant, LocalDay};
 use we_core::units::Money;
-use we_mind::agency::choose::{best_roles, talk_target, AgentView};
+use we_mind::agency::choose::{best_roles, talk_target, AgentView, WAKING_DAY};
 use we_mind::agency::schedule::Role;
 use we_mind::events::{MindEvent, TieChanged};
 use we_mind::person::verbs::{plan_verb, verb, vkey, VerbArgs};
@@ -31,8 +31,10 @@ fn lives_at(st: &WorldState, pid: PersonId, m: i64) -> bool {
 /// queue (`best_roles`: windows of the day, needs, traits, mood) one after the other, each lasting as long
 /// as its verb. A choice that only counts minutes of a need would miss the free hours, in which a talkative
 /// person talks again and again. The person eats, washes and sleeps when it wants to (off screen it is fed);
-/// rent and fear are not its business here. The walk begins a day earlier with every need met, so that the
-/// day does not depend on what was simulated before it, and a night shift needs no special case.
+/// rent and fear are not its business here. The walk begins a day earlier, at the midnight after a normal
+/// waking day (`WAKING_DAY`) with every other need met, so that the day does not depend on what was simulated
+/// before it, and a night shift needs no special case. The sleep pressure is the time awake of the walk, not
+/// the one the body has now.
 fn talk_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, ids: &[PersonId], day: LocalDay, (start, end): (i64, i64)) -> Vec<i64> {
     let mut out = Vec::new();
     let Some(p) = st.people.get(pid) else { return out };
@@ -43,12 +45,12 @@ fn talk_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, ids: &[Person
     let noon = |from: i64| crate::agents::agent_view(st, or, &[other], pid, from + len / 2);
     let (eve, today) = (noon(start - len), noon(start));
     let mut t = start - len;
-    let (mut ate, mut drank, mut woke, mut washed, mut talked) = (t, t, t, t, t);
+    let (mut ate, mut drank, mut woke, mut washed, mut talked) = (t, t, t - i64::from(WAKING_DAY), t, t);
     let mut last = None;
     while t < end {
         let since = |m: i64| Some((t - m).clamp(0, i64::from(u32::MAX)) as u32);
         let base = if t < start { &eve } else { &today };
-        let view = AgentView { pm: t, last, food_min: since(ate), drink_min: since(drank), awake_min: since(woke), wash_min: since(washed), talk_min: since(talked), rent_overdue_min: None, fear: 0.0, ..base.clone() };
+        let view = AgentView { pm: t, last, food_min: since(ate), drink_min: since(drank), awake_min: since(woke), sleep_pressure_min: None, wash_min: since(washed), talk_min: since(talked), rent_overdue_min: None, fear: 0.0, ..base.clone() };
         let minute = clock.local(Instant::at_minute(t)).minute;
         let role = best_roles(&view, minute, &or.mind).into_iter().map(|(r, _)| r).find(|r| !matches!(r, Role::Housing | Role::Flee)).unwrap_or(Role::Rest);
         // The key of each of these roles is its verb.
@@ -201,7 +203,7 @@ mod tests {
         assert_eq!(live(&mut again, &or, 6), events);
         let (mut split, mut parts) = (start.clone(), Vec::new());
         for (day, at) in days(&start, 6) {
-            split = WorldState::restore(&split.snapshot().expect("snapshot")).expect("restore");
+            split = we_core::canon::from_json_bytes(&split.snapshot().expect("snapshot")).expect("decode");
             parts.extend(off_screen_day(&mut split, &or, site_a(), day, at));
         }
         assert_eq!(parts, events);
@@ -251,10 +253,10 @@ mod tests {
                 let a_day = f64::from(count.get(pid).copied().unwrap_or(0)) / n as f64;
                 if share < 0.5 {
                     quiet += 1;
-                    assert!((0.4..=2.5).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
+                    assert!((0.4..=3.0).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
                 } else if share > 0.5 {
                     talkative += 1;
-                    assert!((2.5..=8.5).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
+                    assert!((3.0..=11.5).contains(&a_day), "{pid:?}, share {share}: {a_day} talks a day");
                 }
             }
         }

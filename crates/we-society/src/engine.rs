@@ -8,8 +8,8 @@
 //! (world, year) and never on the order of queries.
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
-use crate::civ::chronicle::{CivEventKind, BIO_EPOCH};
-use crate::civ::space::{SyntheticTargets, TargetProvider};
+use crate::civ::chronicle::{CivEventKind, SpaceTarget, BIO_EPOCH};
+use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{PolityGeo, Reason};
 use crate::hist::{Fill, Hist, HistInput, ShockKind, Year, WINDOW};
@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use we_contracts::genesis::{GenesisSpec, GiftKey, TechConfig, TechTier};
 use we_contracts::keys::{CurrencyKey, GoodId, PolityId, PropKey, ProvinceId, SpeciesId};
+use we_contracts::polity::{Coexistence, CountryCount, GenesisCounts, LedgerRow, PEvent, PolityCard, PolityPlace, PolityQuery, SocietyFault, SocietyWorld};
 use we_contracts::ports::{PlanetHandle, Society};
 use we_contracts::scales::{Habitat, TravelMode};
 use we_contracts::world::{
@@ -31,7 +32,6 @@ use we_core::id::{CellId, PersonId, SiteId, WorldSeed};
 use we_core::math;
 use we_core::units::Money;
 use we_names::{LanguageId, NameKey, NameKind, NameRequest, NameService};
-use we_planet::Planet;
 
 pub const CITY_PEOPLE_PER_KM2: f64 = 3000.0;
 /// Below this rural density the place is wilderness.
@@ -50,30 +50,7 @@ pub const WALK_DAY_SHARE: f64 = 1.0 / 3.0;
 /// query steps at most HORIZON_YEARS + WINDOW years. // [unverified] the length is a cost choice.
 pub const HORIZON_YEARS: Year = 20_000;
 
-/// Why the history behind a map starts where it does (s04 7.2: no silent turnover).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RestartCause {
-    /// No earlier forcing input: the segment starts at cosmic year 0.
-    CosmicStart,
-    /// The planet's minds appear (CivWorld.minds_from).
-    MindsArrive,
-    /// A new chronicle epoch (Chronicle mode).
-    Epoch,
-    /// The lead species changed tech tier, so the province grid (PolityGeo) changed.
-    TechTier,
-    /// \[NEW\] The HORIZON_YEARS cost cap inside one long segment.
-    Horizon,
-}
-
-/// Where the run behind a map starts: 'start' (the first simulated year, WINDOW years of warm-up before
-/// the segment when the run is the segment's first), the forced 'segment' start and its cause.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct HistoryOrigin {
-    pub start: Year,
-    pub segment: Year,
-    pub cause: RestartCause,
-}
+pub use we_contracts::polity::{HistoryOrigin, MapLore, RestartCause, StateLore};
 /// A.3.10: chronicle shocks are moved up to this many years earlier (proto-shock jitter).
 pub const SHOCK_JITTER_YEARS: f64 = 500.0;
 
@@ -107,53 +84,43 @@ pub enum SocietyError {
     /// The household pack has no job open at the home (F.5 job draw).
     #[error("household: {0}")]
     Household(#[from] crate::household::PackError),
+    /// The planet behind the handle gave inconsistent columns (PlanetColumns::errors).
+    #[error("planet columns: {0}")]
+    Planet(String),
+    /// The space-branch target provider could not list the targets (s04b C.3.4).
+    #[error(transparent)]
+    Targets(#[from] crate::civ::space::TargetError),
+    /// The space branch is on but the engine was built without a target provider.
+    #[error("the chronicle's space branch needs a target provider (SocietyEngine::with_targets)")]
+    NoTargetProvider,
+}
+
+impl From<SocietyError> for SocietyFault {
+    fn from(e: SocietyError) -> SocietyFault {
+        match e {
+            SocietyError::BadYear => SocietyFault::BadYear,
+            SocietyError::NoSpecies => SocietyFault::NoSpecies,
+            SocietyError::GenesisBiosphere => SocietyFault::GenesisBiosphere,
+            SocietyError::NoSites => SocietyFault::NoSites,
+            SocietyError::SpeciesMissing => SocietyFault::SpeciesMissing,
+            SocietyError::UnknownSettlement => SocietyFault::UnknownSettlement,
+            SocietyError::TechMismatch { want, have } => SocietyFault::TechMismatch { want, have },
+            SocietyError::BadRoll => SocietyFault::BadRoll,
+            SocietyError::NoHome => SocietyFault::NoHome,
+            SocietyError::Gift(g) => SocietyFault::Gift(g),
+            SocietyError::HistoryUnavailable(w) => SocietyFault::HistoryUnavailable(w.to_string()),
+            SocietyError::Household(p) => SocietyFault::Household(p.to_string()),
+            SocietyError::Planet(p) => SocietyFault::Planet(p),
+            // The bare reason: both error types put "space targets" in front of it.
+            SocietyError::Targets(t) => SocietyFault::Targets(t.0),
+            SocietyError::NoTargetProvider => SocietyFault::NoTargetProvider,
+        }
+    }
 }
 
 /// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
 pub const MODERN_PEOPLE: f64 = 8.2e9;
 pub const MODERN_LAND_KM2: f64 = 1.49e8;
-
-/// What the map knows beyond the population record (Python lore_of).
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct MapLore {
-    pub prov_lang: Vec<u32>,
-    pub prov_faith: Vec<i64>,
-    pub prov_kin: Vec<i64>,
-    pub states: BTreeMap<PolityId, StateLore>,
-    pub site_reasons: BTreeMap<SiteId, Vec<Reason>>,
-    pub history: String,
-    /// Where (and why) the history behind this map starts.
-    pub origin: Option<HistoryOrigin>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct StateLore {
-    pub level: i64,
-    pub law: i64,
-    pub house: i64,
-    pub faith: i64,
-    pub founded: Year,
-    pub capital_province: ProvinceId,
-    pub at_war_with: Option<PolityId>,
-    pub army_share: f64,
-}
-
-/// \[NEW\] One country of a map without its name (try_genesis_counts).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CountryCount {
-    pub country_id: PolityId,
-    /// The cell of the capital settlement.
-    pub capital: CellId,
-    pub population: u64,
-}
-
-/// \[NEW\] The people and the borders of a genesis map without a single name: its countries (in the
-/// map's order) and the country of every settlement (empty when nobody lives on the map).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct GenesisCounts {
-    pub countries: Vec<CountryCount>,
-    pub owners: BTreeMap<SiteId, PolityId>,
-}
 
 /// What a map of one year is read from: the lead species, its grid and its history at that year.
 struct Reading {
@@ -228,6 +195,7 @@ struct World {
 
 /// The society engine. Construct once per world.
 pub struct SocietyEngine {
+    /// The tech of the inherent 'try_*' queries. The 'Society' port reads 'SocietyWorld.tech' instead.
     tech: TechConfig,
     /// The names generator of the world: every name on a map and in a genesis home comes from it.
     names: Arc<NameService>,
@@ -239,7 +207,9 @@ pub struct SocietyEngine {
     /// its last few snapshots, so without this every later year would replay the run up to the home year.
     home_people: Mutex<BTreeMap<String, f64>>,
     /// s04b C.3.4: the colonisation target provider (used when ChronicleConfig.space is on).
-    targets: Arc<dyn TargetProvider>,
+    targets: Option<Arc<dyn TargetProvider>>,
+    /// The targets of each world, fetched once (C.3.4).
+    skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -255,6 +225,12 @@ fn tier_key(s: &str) -> TierKey {
 }
 fn prop(s: &str) -> PropKey {
     PropKey::new(s).unwrap_or_else(|_| unreachable!("static prop key"))
+}
+
+/// A key drawn from the built-in household pack (F.5) as a contract key. A key the contract refuses is a
+/// fault of the pack, never replaced or dropped.
+fn pack_key<K: TryFrom<String>>(key: &str) -> Result<K, crate::household::PackError> {
+    K::try_from(key.to_string()).map_err(|_| crate::household::PackError::BadKey { pack: crate::household::HouseholdPack::builtin().name.clone(), key: key.to_string() })
 }
 
 /// polity_seed: 48 bits of (seed, planet, path, epoch).
@@ -284,7 +260,7 @@ impl SocietyEngine {
     /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
     /// so a caller cannot end up with a second, unstamped generator.
     pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
-        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), home_people: Mutex::default(), targets: Arc::new(SyntheticTargets) }
+        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), home_people: Mutex::default(), targets: None, skies: Mutex::default() }
     }
 
     /// The names generator behind every name this engine gives.
@@ -292,42 +268,42 @@ impl SocietyEngine {
         &self.names
     }
 
-    /// Replace the space-branch target provider (default: the \[NEW\] SyntheticTargets). Clears the
-    /// civilisation caches so no chronicle simulated with the old targets is reused.
+    /// Set the space-branch target provider (none by default). With 'ChronicleConfig.space' on, every
+    /// query that builds the world (the port's and the 'try_*' ones) fails with 'NoTargetProvider'
+    /// without a provider and with 'Targets' when the provider cannot list its targets.
+    /// Clears the caches so nothing simulated with old targets is reused.
+    ///
+    /// The colonies, contacts and empires of the branch stay in the 'Chronicle': no map, history or tier
+    /// query reads them yet (requests/we-society.md item 11).
     pub fn with_targets(mut self, provider: Arc<dyn TargetProvider>) -> SocietyEngine {
-        self.targets = provider;
+        self.targets = Some(provider);
+        lock(&self.skies).clear();
         lock(&self.civs).clear();
         lock(&self.hists).clear();
         lock(&self.home_people).clear();
         self
     }
 
-    /// Give the engine the full planet behind a handle (matched by fingerprint): resources, rivers
-    /// and plate boundaries then come from the real columns instead of estimates.
-    pub fn attach_planet(&self, planet: &Planet) {
-        let s = Surface::from_planet(planet);
-        lock(&self.surfaces).insert(s.fingerprint.hex(), Arc::new(s));
-    }
-
-    fn surface(&self, h: &dyn PlanetHandle, c: &PlanetConditions) -> Arc<Surface> {
+    /// The surface behind a handle, built once per planet fingerprint from the port's cells and columns.
+    fn surface(&self, h: &dyn PlanetHandle, c: &PlanetConditions) -> Result<Arc<Surface>, SocietyError> {
         let fp = h.fingerprint().hex();
         if let Some(s) = lock(&self.surfaces).get(&fp) {
-            return s.clone();
+            return Ok(s.clone());
         }
-        let s = Arc::new(Surface::from_handle(h, c));
+        let s = Arc::new(Surface::from_handle(h, c).map_err(SocietyError::Planet)?);
         lock(&self.surfaces).insert(fp, s.clone());
-        s
+        Ok(s)
     }
 
-    fn world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, mut mode: CivMode) -> Result<World, SocietyError> {
+    fn world(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, mut mode: CivMode) -> Result<World, SocietyError> {
         if b.species.is_empty() {
             return Err(SocietyError::NoSpecies);
         }
-        let surface = self.surface(h, c);
+        let surface = self.surface(h, c)?;
         let cw = CivWorld::new(c, b, surface.stores());
-        if let (CivMode::Chronicle { targets, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, &self.tech) {
+        if let (CivMode::Chronicle { space, .. }, TechConfig::Chronicle(cfg)) = (&mut mode, tech) {
             if cfg.space {
-                *targets = self.targets.targets(&cw);
+                *space = Some(self.space_branch(&cw)?);
             }
         }
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
@@ -335,8 +311,23 @@ impl SocietyEngine {
         Ok(World { surface, seed: polity_seed(c, b), species: civ.world.species.clone(), shares: civ.world.shares.clone(), civ, planet: c.planet.clone() })
     }
 
-    fn mode(&self, gifts: &[GiftKey]) -> Result<CivMode, SocietyError> {
-        let mut m = CivMode::from_config(&self.tech).map_err(|e| SocietyError::Gift(e.to_string()))?;
+    fn space_branch(&self, cw: &CivWorld) -> Result<SpaceBranch, SocietyError> {
+        let provider = self.targets.clone().ok_or(SocietyError::NoTargetProvider)?;
+        let k = format!("{cw:?}");
+        let hit = lock(&self.skies).get(&k).cloned();
+        let targets = match hit {
+            Some(t) => t,
+            None => {
+                let t = Arc::new(provider.targets(cw)?);
+                lock(&self.skies).insert(k, t.clone());
+                t
+            }
+        };
+        Ok(SpaceBranch { targets, provider })
+    }
+
+    fn mode(tech: &TechConfig, gifts: &[GiftKey]) -> Result<CivMode, SocietyError> {
+        let mut m = CivMode::from_config(tech).map_err(|e| SocietyError::Gift(e.to_string()))?;
         if let CivMode::Chronicle { gifts: g, .. } = &mut m {
             let extra: Vec<String> = gifts.iter().map(|k| k.as_str().replace(':', "|")).collect();
             g.extend(crate::civ::chronicle::Gift::parse_all(&extra).map_err(|e| SocietyError::Gift(e.to_string()))?);
@@ -499,10 +490,6 @@ impl SocietyEngine {
         }
     }
 
-    fn empty_map(&self, c: &PlanetConditions, year: CosmicYear) -> PoliticalMap {
-        PoliticalMap { planet: c.planet.clone(), year, tech: TechTier::Neolithic, population: 0, civ_population: 0, unclaimed_population: 0, by_species: vec![], countries: vec![], provinces: vec![], settlements: vec![] }
-    }
-
     /// F.2 assemble.
     fn assemble(&self, w: &World, year: CosmicYear, r: &Reading) -> (PoliticalMap, MapLore) {
         let (lead, geo, hist) = (r.lead, &r.geo, &r.hist);
@@ -601,7 +588,7 @@ impl SocietyEngine {
     }
 
     fn map_of(&self, w: &World, year: CosmicYear, anchor_from: Year) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        self.map_with(w, year, anchor_from, false)
+        self.map_with(w, year, anchor_from, None)
     }
 
     /// s04b F.4 step 2 population anchor for a Modern genesis world: total = round(8.2e9 x land_km2 /
@@ -629,18 +616,21 @@ impl SocietyEngine {
         p
     }
 
-    fn map_with(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: bool) -> Result<(PoliticalMap, MapLore), SocietyError> {
+    /// The map of 'w' at 'year'. 'genesis' is the genesis species (index in the world's species) when 'w'
+    /// is a genesis world: that species leads the map in every year, so its tier, grid and history are
+    /// the ones 'genesis_world' checked. None: the lead species of the year.
+    fn map_with(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: Option<usize>) -> Result<(PoliticalMap, MapLore), SocietyError> {
         Ok(self.assemble(w, year, &self.reading(w, year, anchor_from, genesis)?))
     }
 
-    /// The history, the grid and the total behind the map of 'year'.
-    fn reading(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: bool) -> Result<Reading, SocietyError> {
+    /// The history, the grid and the total behind the map of 'year' (map_with's arguments).
+    fn reading(&self, w: &World, year: CosmicYear, anchor_from: Year, genesis: Option<usize>) -> Result<Reading, SocietyError> {
         if !year.0.is_finite() || year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
         let y = year.0.floor() as Year;
         self.check_history(w, y)?;
-        let lead = self.lead(w, y);
+        let lead = genesis.unwrap_or_else(|| self.lead(w, y));
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
         let (gk, geo) = self.geo(w, sp, tier);
@@ -650,7 +640,7 @@ impl SocietyEngine {
         let origin = self.origin(w, sp.id, anchor_from);
         let anchor = origin.start;
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
-        let scripted_total = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
+        let scripted_total = w.civ.civ_fill(year.0).map(|f| civ_people(f, geo.sum_ks, tier)).or_else(|| (genesis.is_some() && tier == TechTier::Modern).then(|| self.genesis_total(w, &geo, &gk, sp.id, anchor_from, y)));
         Ok(Reading { lead, geo, hist, scripted_total, origin })
     }
 
@@ -691,13 +681,17 @@ impl SocietyEngine {
     /// different species that share or neighbour cells. The port map keeps showing the lead species'
     /// polities (other species are counted in its settlements by affinity).
     pub fn try_coexistence(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<crate::coexist::Coexistence, SocietyError> {
+        self.coexistence_in(&self.tech, h, c, b, year, gifts)
+    }
+
+    fn coexistence_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<crate::coexist::Coexistence, SocietyError> {
         if b.genesis {
             return Err(SocietyError::GenesisBiosphere);
         }
         if !year.0.is_finite() || year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
-        let w = self.world(h, c, b, self.mode(gifts)?)?;
+        let w = self.world(tech, h, c, b, Self::mode(tech, gifts)?)?;
         let y = year.0.floor() as Year;
         self.check_history(&w, y)?;
         let mut species = Vec::new();
@@ -723,10 +717,14 @@ impl SocietyEngine {
 
     /// political_map with its lore; errors instead of an empty map.
     pub fn try_political_map(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyError> {
+        self.political_map_in(&self.tech, h, c, b, year, gifts)
+    }
+
+    fn political_map_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyError> {
         if b.genesis {
             return Err(SocietyError::GenesisBiosphere);
         }
-        let w = self.world(h, c, b, self.mode(gifts)?)?;
+        let w = self.world(tech, h, c, b, Self::mode(tech, gifts)?)?;
         self.map_of(&w, year, year.0.max(0.0).floor() as Year)
     }
 
@@ -734,23 +732,27 @@ impl SocietyEngine {
     /// capitals and settlement people at 'year' come from the history the map is built from, and the
     /// returned world runs on from there with the full state model (economy, diplomacy, rulers).
     pub fn try_polity_world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<crate::world::PolityWorld, SocietyError> {
+        self.polity_world_in(&self.tech, h, c, b, year, gifts)
+    }
+
+    fn polity_world_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> Result<crate::world::PolityWorld, SocietyError> {
         if b.genesis {
             return Err(SocietyError::GenesisBiosphere);
         }
         if !year.0.is_finite() || year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
-        let w = self.world(h, c, b, self.mode(gifts)?)?;
+        let w = self.world(tech, h, c, b, Self::mode(tech, gifts)?)?;
         let y = year.0.floor() as Year;
         self.check_history(&w, y)?;
-        self.polity_of(&w, y, None)
+        self.polity_of(&w, y, self.lead(&w, y), None)
     }
 
-    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world). 'people'
+    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world) for the
+    /// species 'lead' (index in the world's species), the one the map of that year is built on. 'people'
     /// replaces the history's settlement people (same order as the geo sites), e.g. a genesis map's
     /// anchored populations.
-    fn polity_of(&self, w: &World, y: Year, people: Option<Vec<f64>>) -> Result<crate::world::PolityWorld, SocietyError> {
-        let lead = self.lead(w, y);
+    fn polity_of(&self, w: &World, y: Year, lead: usize, people: Option<Vec<f64>>) -> Result<crate::world::PolityWorld, SocietyError> {
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
         let (gk, geo) = self.geo(w, sp, tier);
@@ -773,83 +775,70 @@ impl SocietyEngine {
     /// allowed here, unlike try_polity_world. Map country ids are history labels; find a map place's
     /// state with PolityWorld::state_of(cell).
     pub fn try_genesis_polity(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<crate::world::PolityWorld, SocietyError> {
-        let (w, _) = self.genesis_world(h, c, b, spec, home_year)?;
+        self.genesis_polity_in(&self.tech, h, c, b, spec, home_year)
+    }
+
+    fn genesis_polity_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<crate::world::PolityWorld, SocietyError> {
+        let (w, sp) = self.genesis_world(tech, h, c, b, spec, home_year)?;
         let y = home_year.0.floor() as Year;
-        let (map, _) = self.map_with(&w, home_year, y, true)?;
+        let (map, _) = self.map_with(&w, home_year, y, Some(sp))?;
         let people: Vec<f64> = map.settlements.iter().map(|s| s.population as f64).collect();
-        self.polity_of(&w, y, Some(people))
+        self.polity_of(&w, y, sp, Some(people))
     }
 
     /// The civilisation mode of the genesis world (s04b C.5). Schedule and Chronicle: the configured
     /// mode itself, so the tech_tier query stays the single tier source and a genesis map read at another
     /// year follows the configured tier changes. Fixed: spec.tech is the owner's explicit choice for the
     /// genesis world and overrides the fixed tier (Python first_home builds at spec.tech directly) \[NEW\].
-    fn genesis_mode(&self, spec: &GenesisSpec) -> Result<CivMode, SocietyError> {
-        match &self.tech {
+    fn genesis_mode(tech: &TechConfig, spec: &GenesisSpec) -> Result<CivMode, SocietyError> {
+        match tech {
             TechConfig::Fixed(_) => Ok(CivMode::Fixed(spec.tech)),
-            _ => self.mode(&[]),
+            _ => Self::mode(tech, &[]),
         }
     }
 
-    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every
-    /// mode (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until
-    /// it does.
-    fn check_genesis_tier(&self, w: &World, species: SpeciesId, spec: &GenesisSpec, year: CosmicYear) -> Result<(), SocietyError> {
-        if !year.0.is_finite() || year.0 < 0.0 {
+    /// The genesis world and the index of its genesis species (`GenesisSpec::wanted_species`, else the
+    /// lead species of the maps). That one species leads the home map, the map at another year, the polity
+    /// world and the tech timeline (s04b F.4 step 1), also where another species outweighs it.
+    ///
+    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every mode
+    /// (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until it
+    /// does.
+    fn genesis_world(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, usize), SocietyError> {
+        if !home_year.0.is_finite() || home_year.0 < 0.0 {
             return Err(SocietyError::BadYear);
         }
-        let have = w.civ.tech_tier(species, year.0.floor() as Year);
+        let y = home_year.0.floor() as Year;
+        let w = self.world(tech, h, c, b, Self::genesis_mode(tech, spec)?)?;
+        let sp = match spec.wanted_species() {
+            Some(id) => w.species.iter().position(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?,
+            None => self.lead(&w, y),
+        };
+        let have = w.civ.tech_tier(w.species[sp].id, y);
         if have != spec.tech {
             return Err(SocietyError::TechMismatch { want: spec.tech, have });
         }
-        Ok(())
-    }
-
-    /// The genesis world and species, with the genesis tier checked at 'home_year'.
-    fn genesis_world(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear) -> Result<(World, SpeciesId), SocietyError> {
-        let w = self.world(h, c, b, self.genesis_mode(spec)?)?;
-        let sp = match spec.species {
-            Some(id) => w.species.iter().find(|s| s.id == id).ok_or(SocietyError::SpeciesMissing)?.id,
-            None => w.species[w.civ.world.lead_order().first().copied().unwrap_or(0)].id,
-        };
-        self.check_genesis_tier(&w, sp, spec, home_year)?;
         Ok((w, sp))
     }
 
     /// genesis_map: the same history as the home map, read at another year.
     pub fn try_genesis_map(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        let (w, r) = self.genesis_reading(h, c, b, spec, home_year, year)?;
+        self.genesis_map_in(&self.tech, h, c, b, spec, home_year, year)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn genesis_map_in(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyError> {
+        let (w, r) = self.genesis_reading(tech, h, c, b, spec, home_year, year)?;
         Ok(self.assemble(&w, year, &r))
     }
 
-    /// \[NEW\] The countries, their people and the owner of every settlement of try_genesis_map at the same
-    /// arguments, without making a name: a yearly walk over centuries reads one per year.
-    pub fn try_genesis_counts(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyError> {
-        Ok(self.genesis_reading(h, c, b, spec, home_year, year)?.1.genesis_counts())
-    }
-
-    /// The genesis world and its history, started for the home year and read at 'year'.
-    fn genesis_reading(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(World, Reading), SocietyError> {
-        let (w, _) = self.genesis_world(h, c, b, spec, home_year)?;
-        let r = self.reading(&w, year, home_year.0.max(0.0).floor() as Year, true)?;
+    /// The genesis world and its history, started for the home year and read at 'year': the source of
+    /// both the genesis map and its nameless counts.
+    #[allow(clippy::too_many_arguments)]
+    fn genesis_reading(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(World, Reading), SocietyError> {
+        let (w, sp) = self.genesis_world(tech, h, c, b, spec, home_year)?;
+        let r = self.reading(&w, year, home_year.0.floor() as Year, Some(sp))?;
         Ok((w, r))
-    }
-
-    /// \[NEW\] (stubs:S16) The tech timeline of the genesis world: the tier of the genesis species at
-    /// 'home_year' and its steps in (floor(home_year), to], from the same tech_tier query as the maps
-    /// (Fixed: spec.tech, no steps). we-world turns it into the cataclysm tech epochs (p5 2.3).
-    pub fn try_genesis_tech(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        spec: &GenesisSpec,
-        home_year: CosmicYear,
-        to: Year,
-    ) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyError> {
-        let (w, sp) = self.genesis_world(h, c, b, spec, home_year)?;
-        let from = home_year.0.floor() as Year;
-        Ok((w.civ.tech_tier(sp, from), w.civ.tech_changes(sp, from, to)))
     }
 
     // ------------------------------------------------------------------ places (F.3)
@@ -987,17 +976,23 @@ impl SocietyEngine {
     // ------------------------------------------------------------------ genesis home (F.4, F.5)
 
     pub fn try_genesis_home(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        self.try_genesis_home_where(h, c, b, spec, year, None)
+        self.genesis_home_in(&self.tech, h, c, b, spec, year, None)
     }
 
-    /// \[NEW\] `try_genesis_home` with a test of the home settlement's coordinates (lat, lon): only
-    /// a settlement that passes can become the home, and up to `HOME_TRIES_TESTED` settlements
-    /// are tried instead of `HOME_TRIES`. The society knows a cell by its annual mean only; the
-    /// caller knows the weather and the body (requests: a home where the body model kills
-    /// everybody in the first hot season).
-    pub fn try_genesis_home_where(&self, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        let (w, species) = self.genesis_world(h, c, b, spec, year)?;
-        let (map, lore) = self.map_with(&w, year, year.0.max(0.0).floor() as Year, true)?;
+    /// The home, and \[NEW\] the caller's test 'ok' of the home settlement's coordinates (lat, lon):
+    /// with it, only a settlement that passes can become the home, and up to `HOME_TRIES_TESTED`
+    /// settlements are tried instead of `HOME_TRIES`. The society knows a cell by its annual mean only;
+    /// the caller knows the weather and the body (requests: a home where the body model kills
+    /// everybody in the first hot season). A relative who lives away from home lives in a settlement
+    /// that passes too: the place drawn for him, else the next one of the neighbour list that does;
+    /// when none of them does, the household is drawn without neighbour settlements. Only the drawn
+    /// places are tested, because the caller's test may be costly.
+    #[allow(clippy::too_many_arguments)]
+    fn genesis_home_in(&self, cfg: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear, ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
+        let (w, sp) = self.genesis_world(cfg, h, c, b, spec, year)?;
+        let species = w.species[sp].id;
+        let (map, mut lore) = self.map_with(&w, year, year.0.floor() as Year, Some(sp))?;
+        lore.species = Some(species);
         let seed = w.seed;
         let st = stream(seed, DOM_HOME);
         let in_town = st.unit("in-town") < tech(map.tech).urban;
@@ -1045,18 +1040,35 @@ impl SocietyEngine {
         }
         let lang = lore.prov_lang.get(home.province_id.0 as usize).copied().unwrap_or(0);
         let reasons = lore.site_reasons.get(&home.settlement_id).cloned().ok_or(SocietyError::UnknownSettlement)?;
-        let details = crate::household::Household::draw(&crate::household::HomeInput {
+        let draw = |near: usize| crate::household::Household::draw(&crate::household::HomeInput {
             seed,
             tier: map.tech,
             in_town,
             capital: home.tier.as_str() == "capital",
             rank: tier_of(home.urban).rank(),
             reasons: &reasons,
-            near: near.len(),
+            near,
             country: home.country_id.map_or(0, |c| c.0),
             t_mean_c: point.t_mean_c,
-        })?;
+        });
+        let mut details = draw(near.len())?;
+        if let Some(f) = ok {
+            let mut verdicts: Vec<Option<bool>> = vec![None; near.len()];
+            let mut passes = |k: usize| *verdicts[k].get_or_insert_with(|| f(near[k].lat, near[k].lon));
+            let mut refused = false;
+            for p in &mut details.people {
+                let Some(k) = p.away else { continue };
+                p.away = (0..near.len()).map(|d| (k + d) % near.len()).find(|j| passes(*j));
+                refused |= p.away.is_none();
+            }
+            if refused {
+                // No neighbour settlement passes: the same draws with nobody away, so that the
+                // housing knows of a parent who lives at home.
+                details = draw(0)?;
+            }
+        }
         let name_seed = w.planet.seed.0 ^ seed;
+        let tier = map.tech.index() as u8;
         let people = details
             .people
             .iter()
@@ -1065,16 +1077,33 @@ impl SocietyEngine {
                 let at = p.away.and_then(|k| near.get(k).copied()).unwrap_or(home);
                 let id: PersonId = we_core::id::derive_id(st, ("person", i as u32, p.relation));
                 let sex = crate::household::person_sex(seed, p.relation, id);
-                KnownPerson {
+                let occupation = if crate::household::known_person_works(p.relation) {
+                    // The job rows open where the person lives (the home: the household's town flag;
+                    // a neighbour settlement: town when urban outnumbers rural).
+                    let reasons = lore.site_reasons.get(&at.settlement_id).ok_or(SocietyError::UnknownSettlement)?;
+                    let town = if p.away.is_some() { at.urban > at.rural } else { in_town };
+                    let rank = tier_of(at.urban).rank();
+                    let job = if crate::household::works_with_head(p.relation) {
+                        // Always at home, so these are the rows the head's own job was drawn from.
+                        crate::household::coworker_job(seed, id, tier, rank, town, reasons, &details.workplace)?
+                    } else {
+                        crate::household::person_job(seed, id, tier, rank, town, reasons)?
+                    };
+                    Some(pack_key(&job)?)
+                } else {
+                    None
+                };
+                Ok(KnownPerson {
                     person_id: id,
                     name: self.person_name(name_seed, lang, id, sex),
                     relation: RelationKey::new(p.relation).unwrap_or_else(|_| unreachable!("static relation key")),
                     settlement_id: at.settlement_id,
                     city: at.name.clone(),
                     sex: Some(sex),
-                }
+                    occupation,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, SocietyError>>()?;
         let street = self.name(name_seed, lang, NameKind::Street, NameKey::raw(&format!("street:{}:{}", home.cell.0, details.street)), || format!("Street {}", details.street));
         let address = match details.flat {
             Some(f) => format!("{street} {}-{f}", details.house),
@@ -1084,55 +1113,86 @@ impl SocietyEngine {
             city_id: home.settlement_id,
             city_kind: tier_key(details.place_kind),
             housing: prop(details.housing),
-            occupation: PropKey::new(details.occupation.as_str()).unwrap_or_else(|_| prop("worker")),
-            workplace: PropKey::new(details.workplace.as_str()).unwrap_or_else(|_| prop("workplace")),
+            occupation: pack_key(&details.occupation)?,
+            workplace: pack_key(&details.workplace)?,
             address,
             currency: CurrencyKey::new(format!("currency.{}", home.country_id.map_or(0, |c| c.0))).unwrap_or_else(|_| unreachable!("dotted key")),
             monthly_income: Money(details.income),
             monthly_rent: Money(details.rent),
             savings: Money(details.savings),
             people,
-            belongings: details.belongings.iter().filter_map(|g| GoodId::new(g.as_str()).ok()).collect(),
+            belongings: details.belongings.iter().map(|g| pack_key::<GoodId>(g)).collect::<Result<Vec<_>, _>>()?,
             point,
         };
         Ok((map, setup, lore))
     }
 }
 
-impl Society for SocietyEngine {
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, gifts: &[GiftKey]) -> PoliticalMap {
-        self.try_political_map(planet, c, b, year, gifts).map(|x| x.0).unwrap_or_else(|_| self.empty_map(c, year))
+/// The polity world behind the port's polity facade (s04 B.5).
+impl PolityQuery for crate::world::PolityWorld {
+    fn now(&self) -> f64 {
+        crate::world::PolityWorld::now(self)
     }
-
-    fn genesis_home(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> (PoliticalMap, HomeSetup) {
-        match self.try_genesis_home(planet, c, b, spec, year) {
-            Ok((m, h, _)) => (m, h),
-            Err(_) => {
-                // The port is infallible (see requests/we-society.md): a degenerate, visibly empty answer.
-                let m = self.empty_map(c, year);
-                let site = SiteId { cell: CellId(0), nth: 0 };
-                let point = ScenePoint { planet: c.planet.clone(), year, lat: 0.0, lon: 0.0, cell: CellId(0), biome: key("barren", "barren"), elev_m: 0.0, t_mean_c: 0.0, is_land: false, settlement_id: site, settlement_name: String::new(), province_id: ProvinceId(0), province_name: String::new(), country_id: None, country_name: None, local_people: 0, tech: spec.tech };
-                let home = HomeSetup { city_id: site, city_kind: tier_key("empty"), housing: prop("none"), occupation: prop("none"), workplace: prop("none"), address: String::new(), currency: key("currency.0", "currency.0"), monthly_income: Money(0), monthly_rent: Money(0), savings: Money(0), people: vec![], belongings: vec![], point };
-                (m, home)
-            }
-        }
+    fn year(&self) -> Year {
+        crate::world::PolityWorld::year(self)
     }
-
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint {
-        let fixed = PlaceQuery { settlement_id: q.settlement_id, roll: if q.roll.is_finite() { q.roll.clamp(0.0, 0.999_999_9) } else { 0.0 } };
-        self.try_scene_point(planet, m, &fixed).unwrap_or_else(|_| self.point_at(planet, m, 0.0, 0.0))
+    fn advance(&mut self, years: f64) -> Result<(), SocietyFault> {
+        crate::world::PolityWorld::advance(self, years).map_err(|e| SocietyFault::Polity(e.to_string()))
     }
-
-    fn genesis_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> PoliticalMap {
-        self.try_genesis_map(planet, c, b, spec, home_year, year).map(|x| x.0).unwrap_or_else(|_| self.empty_map(c, year))
+    fn state_of(&self, cell: CellId) -> Option<u32> {
+        crate::world::PolityWorld::state_of(self, cell.0)
     }
-
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> ScenePoint {
-        self.try_point_at(planet, m, lat, lon).unwrap_or_else(|| {
-            let cell = planet.nearest(lat, lon);
-            let info = planet.cell(cell);
-            ScenePoint { planet: m.planet.clone(), year: m.year, lat, lon, cell, biome: info.as_ref().map(|i| i.biome.clone()).unwrap_or_else(|| key("barren", "barren")), elev_m: info.as_ref().map_or(0.0, |i| i.elev_m), t_mean_c: info.as_ref().map_or(0.0, |i| i.t_mean_c), is_land: info.is_some_and(|i| i.is_land), settlement_id: SiteId { cell, nth: 0 }, settlement_name: String::new(), province_id: ProvinceId(0), province_name: String::new(), country_id: None, country_name: None, local_people: 0, tech: m.tech }
+    fn states(&self, alive_only: bool) -> Vec<u32> {
+        crate::world::PolityWorld::states(self, alive_only)
+    }
+    fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault> {
+        crate::world::PolityWorld::state_card(self, id).map(|c| PolityCard::from(&c)).map_err(|e| SocietyFault::Polity(e.to_string()))
+    }
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
+        use crate::world::PolityError;
+        crate::world::PolityWorld::events_for(self, place, t0, t1).map_err(|e| match e {
+            PolityError::UnknownSettlement(_) => SocietyFault::UnknownSettlement,
+            e => SocietyFault::Polity(e.to_string()),
         })
+    }
+    fn ledger(&self, id: u32, year: Year) -> Option<LedgerRow> {
+        crate::world::PolityWorld::ledger(self, id, year)
+    }
+}
+
+impl Society for SocietyEngine {
+    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        Ok(self.political_map_in(w.tech, w.planet, w.conditions, w.biosphere, year, gifts)?)
+    }
+
+    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault> {
+        Ok(self.genesis_home_in(w.tech, w.planet, w.conditions, w.biosphere, spec, year, site_ok)?)
+    }
+
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault> {
+        Ok(self.try_scene_point(planet, m, q)?)
+    }
+
+    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        Ok(self.genesis_map_in(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year, year)?)
+    }
+
+    /// \[NEW\] Without making a name: a yearly walk over centuries reads one per year.
+    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault> {
+        Ok(self.genesis_reading(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year, year)?.1.genesis_counts())
+    }
+
+    /// \[NEW\] (stubs:S16) From the same tech_tier query as the maps (Fixed: spec.tech, no steps).
+    /// we-world turns it into the cataclysm tech epochs (p5 2.3).
+    fn genesis_tech(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, to: Year) -> Result<(TechTier, Vec<(Year, TechTier)>), SocietyFault> {
+        let (world, sp) = self.genesis_world(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year)?;
+        let sp = world.species[sp].id;
+        let from = home_year.0.floor() as Year;
+        Ok((world.civ.tech_tier(sp, from), world.civ.tech_changes(sp, from, to)))
+    }
+
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault> {
+        self.try_point_at(planet, m, lat, lon).ok_or(SocietyFault::NoSettlement)
     }
 
     fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute> {
@@ -1144,6 +1204,18 @@ impl Society for SocietyEngine {
         let rail = matches!(m.tech, TechTier::Industrial | TechTier::Modern);
         let kmh = if rail { RAIL_KMH } else { WALK_KMH * WALK_DAY_SHARE };
         Ok(Trip { km, minutes: (km / kmh * 60.0).ceil().clamp(1.0, f64::from(u32::MAX)) as u32, mode: if rail { TravelMode::Rail } else { TravelMode::Foot } })
+    }
+
+    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        Ok(Box::new(self.polity_world_in(w.tech, w.planet, w.conditions, w.biosphere, year, gifts)?))
+    }
+
+    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        Ok(Box::new(self.genesis_polity_in(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year)?))
+    }
+
+    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault> {
+        Ok(self.coexistence_in(w.tech, w.planet, w.conditions, w.biosphere, year, gifts)?)
     }
 }
 
@@ -1180,6 +1252,7 @@ pub(crate) mod tests {
             sea_fraction: card.sea_fraction,
             land_fraction: card.land_fraction,
             ice_fraction: card.ice_fraction,
+            hydrothermal_vents: false,
             solar_day_h: card.solar_day_h,
             year_days: card.year_days,
             has_life: true,
@@ -1195,6 +1268,7 @@ pub(crate) mod tests {
         SpeciesProfile {
             species_id: SpeciesId(id), is_human: human, solo_mind: false, name: format!("sp{id}"), habitat, diet: prop(if human { "omnivore" } else { "filter" }), fire: human,
             density: 1.0, communication: we_contracts::scales::Communication::ALL[0], lifespan_y: 70.0, maturity_y: 16.0, o2_min_bar: 0.1, t_min_c: -15.0, t_max_c: 40.0, p_min_bar: 0.3, p_max_bar: 3.0,
+            mass_kg: 70.0, sex_system: we_contracts::scales::SexSystem::Two, manipulator: if human { 0.9 } else { 0.5 }, tech_cap: if human { 16 } else { 9 },
         }
     }
 
@@ -1207,14 +1281,12 @@ pub(crate) mod tests {
     }
 
     fn engine(tech: TechConfig) -> SocietyEngine {
-        let e = bare_engine(tech);
-        e.attach_planet(&earth());
-        e
+        SocietyEngine::new(tech, Arc::new(NameService::default_service()))
     }
 
-    /// An engine without the full planet.
-    fn bare_engine(tech: TechConfig) -> SocietyEngine {
-        SocietyEngine::new(tech, Arc::new(NameService::default_service()))
+    /// The port's view of a test world.
+    fn port<'a>(h: &'a SurfaceHandle, c: &'a PlanetConditions, b: &'a Biosphere, tech: &'a TechConfig) -> SocietyWorld<'a> {
+        SocietyWorld { planet: h, conditions: c, biosphere: b, tech }
     }
 
     const Y: f64 = 4.0e9 + 12_345.0;
@@ -1238,20 +1310,28 @@ pub(crate) mod tests {
         assert!(urban > 0 && (urban as f64) < 0.5 * m.population as f64);
         // Another engine, queried in another order, answers the same.
         let later = CosmicYear(Y + 150.0);
-        let m2 = a.political_map(&h, &c, &b, later, &[]);
+        let tech = TechConfig::default();
+        let w = port(&h, &c, &b, &tech);
+        let m2 = a.political_map(&w, later, &[]).unwrap().0;
         let z = engine(TechConfig::default());
-        assert_eq!(z.political_map(&h, &c, &b, later, &[]), m2);
-        assert_eq!(z.political_map(&h, &c, &b, CosmicYear(Y), &[]), m);
+        assert_eq!(z.political_map(&w, later, &[]).unwrap().0, m2);
+        assert_eq!(z.political_map(&w, CosmicYear(Y), &[]).unwrap(), (m.clone(), lore.clone()));
         assert_ne!(m2.population, m.population);
         assert_eq!(population_errors(&m2), vec![]);
         // Places.
         let big = m.settlements.iter().max_by_key(|s| s.urban).unwrap();
-        let p = a.scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 0.0 });
+        let p = a.scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 0.0 }).unwrap();
         assert_eq!((p.settlement_id, p.local_people, p.is_land), (big.settlement_id, big.urban, true));
-        let wild = a.scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 0.999 });
+        let wild = a.scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 0.999 }).unwrap();
         assert!(wild.local_people <= RURAL_MAX_PEOPLE && wild.is_land);
         assert!(a.try_scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 1.0 }).is_err());
-        let at = a.point_at(&h, &m, big.lat, big.lon);
+        // The port refuses a bad roll and an unknown settlement instead of answering somewhere else.
+        assert_eq!(a.scene_point(&h, &m, &PlaceQuery { settlement_id: big.settlement_id, roll: 1.0 }), Err(SocietyFault::BadRoll));
+        let nowhere = SiteId { cell: CellId(u32::MAX), nth: 0 };
+        assert_eq!(a.scene_point(&h, &m, &PlaceQuery { settlement_id: nowhere, roll: 0.5 }), Err(SocietyFault::UnknownSettlement));
+        let empty = PoliticalMap { settlements: vec![], ..m.clone() };
+        assert_eq!(a.point_at(&h, &empty, big.lat, big.lon), Err(SocietyFault::NoSettlement));
+        let at = a.point_at(&h, &m, big.lat, big.lon).unwrap();
         assert_eq!((at.settlement_id, at.local_people), (big.settlement_id, big.urban));
         // Trips: on foot, 1.4 km/h of elapsed time; none across the sea.
         let near = m.settlements.iter().filter(|s| s.cell != big.cell && SocietyEngine::same_landmass(&h, big.cell, s.cell)).min_by(|x, y| gc_km((x.lat, x.lon), (big.lat, big.lon), 6371.0).total_cmp(&gc_km((y.lat, y.lon), (big.lat, big.lon), 6371.0))).unwrap();
@@ -1265,14 +1345,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_space_branch_needs_a_provider_and_asks_it_once() {
+        use crate::civ::space::{tests::SyntheticTargets, TargetError};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        #[derive(Debug, Default)]
+        struct Counted(AtomicU32);
+        impl TargetProvider for Counted {
+            fn targets(&self, w: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                SyntheticTargets.targets(w)
+            }
+            fn minds(&self, w: &CivWorld, t: &SpaceTarget, y: f64) -> bool {
+                SyntheticTargets.minds(w, t, y)
+            }
+        }
+        #[derive(Debug)]
+        struct Broken;
+        impl TargetProvider for Broken {
+            fn targets(&self, _: &CivWorld) -> Result<Vec<SpaceTarget>, TargetError> {
+                Err(TargetError("no sky".into()))
+            }
+            fn minds(&self, _: &CivWorld, _: &SpaceTarget, _: f64) -> bool {
+                false
+            }
+        }
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let cfg = |space| TechConfig::Chronicle(we_contracts::genesis::ChronicleConfig { space, ..Default::default() });
+        let world = |e: &SocietyEngine| e.world(&e.tech, &h, &c, &b, SocietyEngine::mode(&e.tech, &[]).unwrap());
+        // No invented neighbourhood: without a provider the query fails, and a provider's error is passed on.
+        assert!(matches!(world(&engine(cfg(true))), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(engine(cfg(true)).try_political_map(&h, &c, &b, CosmicYear(Y), &[]), Err(SocietyError::NoTargetProvider)));
+        assert!(matches!(world(&engine(cfg(true)).with_targets(Arc::new(Broken))), Err(SocietyError::Targets(e)) if e.0 == "no sky"));
+        // The port reports both, for the tech of the world that is asked about (the engine's own has no
+        // space branch).
+        let on = cfg(true);
+        let asked = port(&h, &c, &b, &on);
+        let spec = GenesisSpec::default();
+        let no_sky = SocietyFault::Targets("no sky".into());
+        for (e, want) in [(engine(TechConfig::default()), SocietyFault::NoTargetProvider), (engine(TechConfig::default()).with_targets(Arc::new(Broken)), no_sky.clone())] {
+            assert_eq!(e.political_map(&asked, CosmicYear(Y), &[]).unwrap_err(), want);
+            assert_eq!(e.genesis_home(&asked, &spec, CosmicYear(Y), None).unwrap_err(), want);
+        }
+        assert_eq!(no_sky.to_string(), "space targets: no sky");
+        // The branch is off by default: no provider is asked.
+        let counted = Arc::new(Counted::default());
+        assert!(world(&engine(cfg(false)).with_targets(counted.clone())).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 0);
+        // With a provider its targets reach the civilisation, and they are fetched once.
+        let e = engine(cfg(true)).with_targets(counted.clone());
+        let w = world(&e).unwrap_or_else(|x| panic!("{x}"));
+        let CivMode::Chronicle { space: Some(s), .. } = &w.civ.mode else { panic!("space branch") };
+        assert_eq!(*s.targets, SyntheticTargets.targets(&w.civ.world).unwrap());
+        assert_eq!(w.civ.world.path, c.planet.path);
+        assert!(world(&e).is_ok());
+        assert_eq!(counted.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn two_species_coexist_with_their_own_histories() {
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, true);
-        let e = bare_engine(TechConfig::Fixed(TechTier::Bronze));
+        let e = engine(TechConfig::Fixed(TechTier::Bronze));
         let co = e.try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap();
         assert_eq!(co.species.len(), 2);
-        assert_eq!(co, bare_engine(TechConfig::Fixed(TechTier::Bronze)).try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap());
+        assert_eq!(co, engine(TechConfig::Fixed(TechTier::Bronze)).try_coexistence(&h, &c, &b, CosmicYear(Y), &[]).unwrap());
         let lead = &co.species[0];
         assert!(lead.sites > 0 && lead.states > 0 && lead.people > 0.0 && !lead.history.is_empty());
         // The lead layer is the one the port map is built from.
@@ -1290,18 +1429,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn port_only_surface_and_two_species_still_add_up() {
+    fn two_species_add_up_through_the_port() {
         let h = handle();
         let c = conditions(&h);
         let b = biosphere(&c, true);
-        let poor = bare_engine(TechConfig::Fixed(TechTier::Bronze));
-        let m = poor.political_map(&h, &c, &b, CosmicYear(Y), &[]);
+        let poor = engine(TechConfig::Fixed(TechTier::Bronze));
+        let bronze = TechConfig::Fixed(TechTier::Bronze);
+        let (m, _) = poor.political_map(&port(&h, &c, &b, &bronze), CosmicYear(Y), &[]).unwrap();
         assert_eq!(population_errors(&m), vec![]);
         assert!(m.population > 0 && m.by_species.len() == 2);
         let water = m.by_species[1].people as f64 / m.population as f64;
         assert!((water - 0.2).abs() < 0.02, "the second species keeps its share: {water}");
         assert!(poor.try_political_map(&h, &c, &Biosphere { genesis: true, ..b.clone() }, CosmicYear(Y), &[]).is_err());
-        assert_eq!(poor.political_map(&h, &c, &Biosphere { species: vec![], shares: vec![], ..b }, CosmicYear(Y), &[]).population, 0);
+        let genesis = Biosphere { genesis: true, ..b.clone() };
+        assert_eq!(poor.political_map(&port(&h, &c, &genesis, &bronze), CosmicYear(Y), &[]).unwrap_err(), SocietyFault::GenesisBiosphere);
+        let none = Biosphere { species: vec![], shares: vec![], ..b };
+        assert_eq!(poor.political_map(&port(&h, &c, &none, &bronze), CosmicYear(Y), &[]).unwrap_err(), SocietyFault::NoSpecies);
     }
 
     #[test]
@@ -1328,26 +1471,28 @@ pub(crate) mod tests {
         let c = conditions(&h);
         let b = biosphere(&c, false);
         let e = engine(TechConfig::default());
+        let tech = TechConfig::default();
+        let w = port(&h, &c, &b, &tech);
         for tier in [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern] {
             let spec = GenesisSpec { tech: tier, ..Default::default() };
-            let (m, home) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+            let (m, home, _) = e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
             assert_eq!(population_errors(&m), vec![], "{tier:?}");
             assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: tier }, &home, &m), vec![], "{tier:?}");
-            assert_eq!(e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).1, home);
+            assert_eq!(e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap().1, home);
             // The same history read at the home year and a generation later.
-            assert_eq!(e.genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y)), m);
-            let next = e.genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y + 25.0));
+            assert_eq!(e.genesis_map(&w, &spec, CosmicYear(Y), CosmicYear(Y)).unwrap().0, m);
+            let (next, _) = e.genesis_map(&w, &spec, CosmicYear(Y), CosmicYear(Y + 25.0)).unwrap();
             assert_eq!(population_errors(&next), vec![]);
             let kept = next.countries.iter().filter(|k| m.countries.iter().any(|o| o.country_id == k.country_id && o.name == k.name)).count();
             assert!(kept * 2 >= m.countries.len(), "most countries survive 25 years: {kept} of {}", m.countries.len());
             let home_city = next.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap();
             assert_eq!(home_city.name, home.point.settlement_name);
         }
-        let modern = e.genesis_map(&h, &c, &b, &GenesisSpec { tech: TechTier::Modern, ..Default::default() }, CosmicYear(Y), CosmicYear(Y));
-        let stone = e.genesis_map(&h, &c, &b, &GenesisSpec { tech: TechTier::Neolithic, ..Default::default() }, CosmicYear(Y), CosmicYear(Y));
+        let (modern, _) = e.genesis_map(&w, &GenesisSpec { tech: TechTier::Modern, ..Default::default() }, CosmicYear(Y), CosmicYear(Y)).unwrap();
+        let (stone, _) = e.genesis_map(&w, &GenesisSpec { tech: TechTier::Neolithic, ..Default::default() }, CosmicYear(Y), CosmicYear(Y)).unwrap();
         assert!(modern.population > 20 * stone.population, "{} vs {}", modern.population, stone.population);
         // F.4 step 2: the Modern genesis map carries the Earth 2026 land density.
-        let s = Surface::from_planet(&earth());
+        let s = crate::surface::tests::earth_surface();
         let land: f64 = (0..s.n).filter(|i| !s.sea[*i]).map(|i| s.area_km2 * s.frac[i]).sum();
         let want = MODERN_PEOPLE * land / MODERN_LAND_KM2;
         assert!((modern.population as f64 - want).abs() <= 1.0 + 1e-9 * want, "{} vs {want}", modern.population);
@@ -1366,22 +1511,101 @@ pub(crate) mod tests {
         let c = conditions(&h);
         let b = biosphere(&c, false);
         let spec = GenesisSpec::default();
-        let (m, home) = engine(TechConfig::default()).genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let tech = TechConfig::default();
+        let w = port(&h, &c, &b, &tech);
+        let (m, home, _) = engine(tech.clone()).genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
         let kin = &home.people[0];
         // Another generator: it may not give the names the default one gave to these two.
         let taken = [m.settlements[0].name.to_lowercase(), kin.name.to_lowercase()];
         let svc = Arc::new(NameService::new(we_names::NamesSettings { reserved_substrings: taken.to_vec(), ..Default::default() }).unwrap());
         assert_ne!(svc.generator_hash().unwrap(), NameService::default_service().generator_hash().unwrap());
         let e = SocietyEngine::new(TechConfig::default(), svc.clone());
-        e.attach_planet(&earth());
         assert!(Arc::ptr_eq(e.names(), &svc));
-        let (m2, home2) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let (m2, home2, _) = e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
         assert_eq!((m2.population, m2.settlements.len(), home2.city_id), (m.population, m.settlements.len(), home.city_id), "only the names differ");
         let names: Vec<&String> = m2.settlements.iter().map(|s| &s.name).chain(m2.provinces.iter().map(|p| &p.name)).chain(m2.countries.iter().map(|k| &k.name)).chain(home2.people.iter().map(|p| &p.name)).collect();
         for n in names {
             assert!(!taken.iter().any(|t| n.to_lowercase().contains(t.as_str())), "{n} is reserved in the given service ({taken:?})");
         }
         assert_eq!(home2.people[0].person_id, kin.person_id);
+    }
+
+    /// The home belongs to the wanted species: the human on the Earth preset also where a native
+    /// outweighs them, the lead species elsewhere, and the named one wherever a species is named.
+    #[test]
+    fn the_genesis_home_is_placed_for_the_wanted_species() {
+        use we_contracts::genesis::PlanetPreset;
+        let h = handle();
+        let c = conditions(&h);
+        let native = SpeciesProfile { fire: true, tech_cap: 16, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), native], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        for (planet_preset, species, want) in [
+            (PlanetPreset::Earth, None, SpeciesId(1)),
+            (PlanetPreset::Earth, Some(SpeciesId(2)), SpeciesId(2)),
+            (PlanetPreset::default(), None, SpeciesId(2)),
+            (PlanetPreset::default(), Some(SpeciesId(1)), SpeciesId(1)),
+        ] {
+            let spec = GenesisSpec { planet_preset, species, ..Default::default() };
+            let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+            assert_eq!(lore.species, Some(want), "{spec:?}");
+            let city = m.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap();
+            assert!(city.species.iter().any(|x| x.species_id == want && x.people > 0), "{spec:?}: {:?}", city.species);
+            // A map alone has no home, so it names no species.
+            assert_eq!(e.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y)).unwrap().1.species, None);
+        }
+    }
+
+    /// The tier that was checked is the tier of the whole genesis world: a fire-less native with the
+    /// larger share does not pull the map, the home or the polity of a human genesis to the Neolithic.
+    #[test]
+    fn a_genesis_world_is_built_at_the_tier_of_its_own_species() {
+        use we_contracts::genesis::PlanetPreset;
+        let h = handle();
+        let c = conditions(&h);
+        let native = SpeciesProfile { fire: false, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), native], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        let year = CosmicYear(Y);
+        for (planet_preset, species) in [(PlanetPreset::Earth, None), (PlanetPreset::default(), Some(SpeciesId(1)))] {
+            let spec = GenesisSpec { planet_preset, species, tech: TechTier::Medieval, ..Default::default() };
+            let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, year).unwrap();
+            assert_eq!((m.tech, lore.species), (TechTier::Medieval, Some(SpeciesId(1))), "{spec:?}");
+            assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: TechTier::Medieval }, &home, &m), vec![], "{spec:?}");
+            assert_eq!(population_errors(&m), vec![]);
+            // The tech timeline and the map of a later year agree with the home map.
+            assert_eq!(e.genesis_tech(&port(&h, &c, &b, &e.tech), &spec, year, Y as i64 + 100).unwrap(), (m.tech, vec![]));
+            let (later, _) = e.try_genesis_map(&h, &c, &b, &spec, year, CosmicYear(Y + 25.0)).unwrap();
+            assert_eq!(later.tech, m.tech);
+            assert!(later.settlements.iter().any(|s| s.settlement_id == home.city_id && s.name == home.point.settlement_name));
+            // So does the polity world: the same settlements with the same people.
+            let w = e.try_genesis_polity(&h, &c, &b, &spec, year).unwrap();
+            assert_eq!(w.sim.geo.tier, m.tech);
+            let diff = (w.sim.world_population() as f64 - m.population as f64).abs();
+            assert!(diff <= m.settlements.len() as f64 + 0.001 * m.population as f64, "{} vs {}", w.sim.world_population(), m.population);
+        }
+        // With no species asked for the native leads, and it has no Medieval tier.
+        let native_led = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &native_led, year).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Medieval, have: TechTier::Neolithic });
+    }
+
+    /// With no species asked for, the genesis species is the lead species of the maps: the first by share
+    /// that can settle the planet, not one that has no settlement on it.
+    #[test]
+    fn the_genesis_lead_species_can_settle_the_planet() {
+        let h = handle();
+        let c = conditions(&h);
+        let nowhere = SpeciesProfile { t_min_c: 90.0, t_max_c: 100.0, ..profile(2, false, Habitat::Land) };
+        let b = Biosphere { species: vec![profile(1, true, Habitat::Land), nowhere], shares: vec![0.3, 0.7], ..biosphere(&c, false) };
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        let (m, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        assert_eq!(lore.species, Some(SpeciesId(1)));
+        assert_eq!(home_setup_errors(&HomeSpec { species_id: SpeciesId(1), tech: spec.tech }, &home, &m), vec![]);
+        // Asked for by name, it is refused instead of being replaced.
+        let named = GenesisSpec { species: Some(SpeciesId(2)), tech: TechTier::Neolithic, ..Default::default() };
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &named, CosmicYear(Y)).unwrap_err(), SocietyError::NoSites);
+        assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(f64::NAN)).unwrap_err(), SocietyError::BadYear);
     }
 
     #[test]
@@ -1398,30 +1622,18 @@ pub(crate) mod tests {
         let (later, _) = sched.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), CosmicYear(Y + 25.0)).unwrap();
         assert_eq!(later.tech, TechTier::Iron, "the scheduled change at Y+10 is followed");
         // The tech timeline of the same genesis world names the same step.
-        let (at, steps) = sched
-            .try_genesis_tech(&h, &c, &b, &spec, CosmicYear(Y), Y as i64 + 100)
-            .unwrap();
+        let to = Y as i64 + 100;
+        let timeline = (TechTier::Bronze, vec![(Y as i64 + 10, TechTier::Iron)]);
+        assert_eq!(sched.genesis_tech(&port(&h, &c, &b, &sched.tech), &spec, CosmicYear(Y), to).unwrap(), timeline);
+        // The timeline follows the tech of the world that is asked about, not the engine's own.
+        let fixed = engine(TechConfig::default());
+        assert_eq!(fixed.genesis_tech(&port(&h, &c, &b, &sched.tech), &spec, CosmicYear(Y), to).unwrap(), timeline);
+        let iron = GenesisSpec { tech: TechTier::Iron, ..Default::default() };
+        assert_eq!(fixed.genesis_tech(&port(&h, &c, &b, &fixed.tech), &iron, CosmicYear(Y), to).unwrap(), (TechTier::Iron, vec![]), "Fixed: spec.tech for the whole span");
         assert_eq!(
-            (at, steps),
-            (TechTier::Bronze, vec![(Y as i64 + 10, TechTier::Iron)])
-        );
-        let fixed = engine(TechConfig::default())
-            .try_genesis_tech(
-                &h,
-                &c,
-                &b,
-                &GenesisSpec {
-                    tech: TechTier::Iron,
-                    ..Default::default()
-                },
-                CosmicYear(Y),
-                Y as i64 + 100,
-            )
-            .unwrap();
-        assert_eq!(
-            fixed,
-            (TechTier::Iron, vec![]),
-            "Fixed: spec.tech for the whole span"
+            fixed.genesis_tech(&port(&h, &c, &b, &sched.tech), &iron, CosmicYear(Y), to).unwrap_err(),
+            SocietyFault::TechMismatch { want: TechTier::Iron, have: TechTier::Bronze },
+            "rule 6 holds for the timeline too"
         );
         assert_eq!(population_errors(&later), vec![]);
         // Rule 6 with the fire cap: a fire-less species cannot found a Medieval genesis world.
@@ -1451,14 +1663,6 @@ pub(crate) mod tests {
         assert_eq!(fits.len(), 1, "{fits:?}");
     }
 
-    /// The counts a map holds, read back from its records.
-    fn counts_of(m: &PoliticalMap) -> GenesisCounts {
-        GenesisCounts {
-            countries: m.countries.iter().map(|k| CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id).unwrap().cell, population: k.population }).collect(),
-            owners: m.settlements.iter().filter_map(|s| s.country_id.map(|k| (s.settlement_id, k))).collect(),
-        }
-    }
-
     #[test]
     fn genesis_counts_are_those_of_the_genesis_map() {
         let h = handle();
@@ -1469,37 +1673,46 @@ pub(crate) mod tests {
         for (cfg, tier) in [(TechConfig::default(), TechTier::Medieval), (TechConfig::default(), TechTier::Modern), (schedule, TechTier::Bronze)] {
             let spec = GenesisSpec { tech: tier, ..Default::default() };
             // One engine answers only counts, the other only maps: neither leans on the other's caches.
-            let (counting, mapping) = (engine(cfg.clone()), engine(cfg));
+            let (counting, mapping) = (engine(cfg.clone()), engine(cfg.clone()));
+            let w = port(&h, &c, &b, &cfg);
             let mut seen = Vec::new();
             for later in [0.0, 1.0, 25.0, 150.0] {
                 let year = CosmicYear(Y + later);
-                let n = counting.try_genesis_counts(&h, &c, &b, &spec, home, year).unwrap();
-                let (m, lore) = mapping.try_genesis_map(&h, &c, &b, &spec, home, year).unwrap();
+                let n = counting.genesis_counts(&w, &spec, home, year).unwrap();
+                let (m, lore) = mapping.genesis_map(&w, &spec, home, year).unwrap();
                 assert_eq!(population_errors(&m), vec![], "{tier:?} +{later}");
-                assert_eq!(n, counts_of(&m), "{tier:?} +{later}");
+                assert_eq!(n, GenesisCounts::of(&m), "{tier:?} +{later}");
                 assert!(!n.countries.is_empty() && n.owners.len() == m.settlements.len(), "{tier:?} +{later}");
                 assert_eq!(n.countries.iter().map(|k| k.population).sum::<u64>() + m.unclaimed_population, m.population);
                 // The map is the same after a query for counts.
-                assert_eq!(counting.try_genesis_map(&h, &c, &b, &spec, home, year).unwrap(), (m, lore), "{tier:?} +{later}");
+                assert_eq!(counting.genesis_map(&w, &spec, home, year).unwrap(), (m, lore), "{tier:?} +{later}");
                 seen.push(n);
             }
             assert_ne!(seen[0], seen[3], "{tier:?}: 150 years change the people or the borders");
             // Read backwards the years answer the same.
-            assert_eq!(counting.try_genesis_counts(&h, &c, &b, &spec, home, home).unwrap(), seen[0]);
+            assert_eq!(counting.genesis_counts(&w, &spec, home, home).unwrap(), seen[0]);
             // The Modern anchor reads the home year once, not once per year asked.
             assert_eq!(lock(&counting.home_people).len(), usize::from(tier == TechTier::Modern));
         }
         let e = engine(TechConfig::default());
+        let tech = TechConfig::default();
+        let w = port(&h, &c, &b, &tech);
         let spec = GenesisSpec::default();
-        assert_eq!(e.try_genesis_counts(&h, &c, &b, &spec, home, CosmicYear(-1.0)).unwrap_err(), SocietyError::BadYear);
+        assert_eq!(e.genesis_counts(&w, &spec, home, CosmicYear(-1.0)).unwrap_err(), SocietyFault::BadYear);
         let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
-        assert_eq!(e.try_genesis_counts(&h, &c, &b, &missing, home, home).unwrap_err(), SocietyError::SpeciesMissing);
+        assert_eq!(e.genesis_counts(&w, &missing, home, home).unwrap_err(), SocietyFault::SpeciesMissing);
+        // The tech is the world's, not the engine's: the counts of an engine built for another tech.
+        let bronze = TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![] };
+        let of_bronze = GenesisSpec { tech: TechTier::Bronze, ..Default::default() };
+        let asked = port(&h, &c, &b, &bronze);
+        assert_eq!(e.genesis_counts(&asked, &of_bronze, home, home), engine(bronze.clone()).genesis_counts(&asked, &of_bronze, home, home));
+        assert_eq!(e.genesis_counts(&asked, &spec, home, home).unwrap_err(), SocietyFault::TechMismatch { want: spec.tech, have: TechTier::Bronze });
         // A map without people has no countries and no owners; the counts say the same.
-        let (w, mut r) = e.genesis_reading(&h, &c, &b, &spec, home, home).unwrap();
+        let (w, mut r) = e.genesis_reading(&tech, &h, &c, &b, &spec, home, home).unwrap();
         r.scripted_total = Some(0);
         let (empty, _) = e.assemble(&w, home, &r);
         assert_eq!((empty.population, r.genesis_counts()), (0, GenesisCounts::default()));
-        assert_eq!(counts_of(&empty), GenesisCounts::default());
+        assert_eq!(GenesisCounts::of(&empty), GenesisCounts::default());
     }
 
     #[test]
@@ -1511,7 +1724,7 @@ pub(crate) mod tests {
         let spec = GenesisSpec::default();
         // A genesis biosphere has no polity through the generic query, but has one through the genesis query.
         assert_eq!(e.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap_err(), SocietyError::GenesisBiosphere);
-        let (map, home) = e.genesis_home(&h, &c, &b, &spec, CosmicYear(Y));
+        let (map, home, _) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
         let mut w = e.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
         assert!(w.validate().is_empty(), "{:?}", w.validate());
         assert_eq!(w.year(), Y.floor() as Year);
@@ -1539,7 +1752,7 @@ pub(crate) mod tests {
         let c = conditions(&h);
         let b = biosphere(&c, false);
         let e = engine(TechConfig::default());
-        let w = e.world(&h, &c, &b, e.mode(&[]).unwrap()).unwrap();
+        let w = e.world(&e.tech, &h, &c, &b, SocietyEngine::mode(&e.tech, &[]).unwrap()).unwrap();
         let sp = w.species[e.lead(&w, Y as i64)].id;
         let m0 = 4_000_000_000i64;
         // One run behind every year of the segment window: no restart at 4000-year marks.
@@ -1569,7 +1782,7 @@ pub(crate) mod tests {
         // Schedule mode: a tier change restarts the run on the new grid, reported as such.
         let ch = m0 + 2500;
         let s = engine(TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(ch, TechTier::Iron)] });
-        let ws = s.world(&h, &c, &b, s.mode(&[]).unwrap()).unwrap();
+        let ws = s.world(&s.tech, &h, &c, &b, SocietyEngine::mode(&s.tech, &[]).unwrap()).unwrap();
         assert_eq!(s.origin(&ws, sp, ch + 10), HistoryOrigin { start: ch - WINDOW, segment: ch, cause: RestartCause::TechTier });
         assert_eq!(s.origin(&ws, sp, ch - 10).cause, RestartCause::MindsArrive);
     }
@@ -1583,12 +1796,312 @@ pub(crate) mod tests {
         let year = CosmicYear(4.0e9 + 900_000.0);
         let (m, _) = e.try_political_map(&h, &c, &b, year, &[]).unwrap();
         assert_eq!(population_errors(&m), vec![]);
-        let again = engine(TechConfig::Chronicle(Default::default())).political_map(&h, &c, &b, year, &[]);
+        let chronicle = TechConfig::Chronicle(Default::default());
+        let (again, _) = engine(TechConfig::Chronicle(Default::default())).political_map(&port(&h, &c, &b, &chronicle), year, &[]).unwrap();
         assert_eq!(again, m);
         assert!(m.population > 0, "minds have lived here for 900 000 years");
         // Before the minds: nobody, and the history says why.
         assert_eq!(e.try_political_map(&h, &c, &b, CosmicYear(3.0e9), &[]).unwrap_err(), SocietyError::HistoryUnavailable("the year lies outside the mind window"));
-        assert_eq!(e.political_map(&h, &c, &b, CosmicYear(3.0e9), &[]).population, 0);
+        assert_eq!(e.political_map(&port(&h, &c, &b, &chronicle), CosmicYear(3.0e9), &[]).unwrap_err(), SocietyFault::HistoryUnavailable("the year lies outside the mind window".into()));
+    }
+
+    /// requests we-society 2: the port takes WorldConfig.tech per call; an engine built with another
+    /// tech answers the port with the world's tech.
+    #[test]
+    fn the_port_reads_the_world_tech() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        // A schedule, because the genesis queries read a Fixed tech of any tier as the tier of the spec.
+        let e = engine(TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![] });
+        let medieval = TechConfig::Fixed(TechTier::Medieval);
+        let own = engine(medieval.clone());
+        let w = port(&h, &c, &b, &medieval);
+        let (m, lore) = e.political_map(&w, CosmicYear(Y), &[]).unwrap();
+        assert_eq!(m.tech, TechTier::Medieval);
+        assert_eq!(own.try_political_map(&h, &c, &b, CosmicYear(Y), &[]).unwrap(), (m, lore));
+        assert_eq!(e.try_political_map(&h, &c, &b, CosmicYear(Y), &[]).unwrap().0.tech, TechTier::Bronze, "the inherent API keeps the engine's tech");
+        // The genesis map, read at another year than the home's; the engine's own tech has no such genesis.
+        let spec = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+        let later = CosmicYear(Y + 25.0);
+        assert_eq!(e.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), later).unwrap_err(), SocietyError::TechMismatch { want: TechTier::Medieval, have: TechTier::Bronze });
+        assert_eq!(e.genesis_map(&w, &spec, CosmicYear(Y), later).unwrap(), own.try_genesis_map(&h, &c, &b, &spec, CosmicYear(Y), later).unwrap());
+        // The polity worlds: the year, the states and their cards.
+        let cards = |q: &dyn PolityQuery| q.states(false).into_iter().map(|s| q.state_card(s).unwrap()).collect::<Vec<_>>();
+        let genesis = e.genesis_polity(&w, &spec, CosmicYear(Y)).unwrap();
+        let polity = e.polity(&w, CosmicYear(Y), &[]).unwrap();
+        for (q, want) in [(genesis, own.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap()), (polity, own.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap())] {
+            assert_eq!((q.year(), want.year()), (Y as Year, Y as Year));
+            assert!(!q.states(true).is_empty());
+            assert_eq!(cards(&*q), cards(&want));
+            assert_ne!(cards(&*q), cards(&e.try_polity_world(&h, &c, &b, CosmicYear(Y), &[]).unwrap()), "the engine's own tech gives other states");
+        }
+    }
+
+    /// requests we-society 9: `polity` refuses a genesis biosphere (that world has `genesis_polity`) and
+    /// reads the gifts of the call: a gift it cannot parse is an error, not a world without the gift.
+    #[test]
+    fn the_port_polity_refuses_a_genesis_biosphere_and_a_bad_gift() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let genesis = Biosphere { genesis: true, ..b.clone() };
+        let e = engine(TechConfig::default());
+        let tech = TechConfig::default();
+        assert_eq!(e.polity(&port(&h, &c, &genesis, &tech), CosmicYear(Y), &[]).err(), Some(SocietyFault::GenesisBiosphere));
+        let chronicle = TechConfig::Chronicle(Default::default());
+        let bad = GiftKey::new("no_such_gift").unwrap();
+        let fault = e.polity(&port(&h, &c, &b, &chronicle), CosmicYear(Y), &[bad]).err();
+        assert!(matches!(&fault, Some(SocietyFault::Gift(why)) if why.contains("no_such_gift")), "{fault:?}");
+    }
+
+    /// requests we-society 1: a genesis home that cannot be placed is an error through the port, not
+    /// a degenerate home.
+    #[test]
+    fn the_port_refuses_a_home_it_cannot_place() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let tech = TechConfig::default();
+        let never = |_: f64, _: f64| false;
+        let e = engine(TechConfig::default());
+        assert_eq!(e.genesis_home(&port(&h, &c, &b, &tech), &GenesisSpec::default(), CosmicYear(Y), Some(&never)).unwrap_err(), SocietyFault::NoHome);
+        let missing = GenesisSpec { species: Some(SpeciesId(99)), ..Default::default() };
+        assert_eq!(e.genesis_home(&port(&h, &c, &b, &tech), &missing, CosmicYear(Y), None).unwrap_err(), SocietyFault::SpeciesMissing);
+    }
+
+    /// The caller's test holds for the relatives of the genesis home too: nobody lives in a settlement
+    /// it refuses (a relative placed in a too hot one died of heatstroke on his third day). Who lived
+    /// there lives in another neighbour settlement, or at home when none passes; the others stay.
+    #[test]
+    fn relatives_live_only_where_the_caller_lets_people_live() {
+        let h = handle();
+        let base = conditions(&h);
+        let tech = TechConfig::default();
+        let e = engine(tech.clone());
+        // A parent who comes home can change the housing, and with it whether there is a landlord.
+        let household = |s: &HomeSetup| s.people.iter().filter(|k| k.relation.as_str() != "landlord").count();
+        // Relatives who lived in a refused settlement and live in another one now.
+        let mut moved = 0;
+        for seed in 1..=24 {
+            let c = PlanetConditions { planet: PlanetRef { seed: WorldSeed(seed), ..base.planet.clone() }, ..base.clone() };
+            let b = biosphere(&c, false);
+            let w = port(&h, &c, &b, &tech);
+            // Soon after the minds arrive: the shortest history.
+            let spec = GenesisSpec { tech: TechTier::Medieval, ..Default::default() };
+            let home_with = |ok: Option<&dyn Fn(f64, f64) -> bool>| e.genesis_home(&w, &spec, CosmicYear(4.0e9 + 50.0), ok).unwrap();
+            let (map, free, _) = home_with(None);
+            let Some(gone) = free.people.iter().map(|k| k.settlement_id).find(|s| *s != free.city_id) else { continue };
+            let at = |id: SiteId| map.settlements.iter().find(|s| s.settlement_id == id).map(|s| (s.lat, s.lon)).unwrap();
+            assert_eq!(home_with(Some(&|_: f64, _: f64| true)).1, free, "seed {seed}: a test that refuses nothing changes nothing");
+
+            let hot = at(gone);
+            let (_, spared, _) = home_with(Some(&|lat: f64, lon: f64| (lat, lon) != hot));
+            assert_eq!((spared.city_id, household(&spared)), (free.city_id, household(&free)), "seed {seed}");
+            for (was, now) in free.people.iter().zip(&spared.people) {
+                if was.settlement_id == gone {
+                    assert_eq!(now.person_id, was.person_id, "seed {seed}");
+                    assert_ne!(at(now.settlement_id), hot, "seed {seed}: {} lives in a refused settlement", now.relation.as_str());
+                    moved += usize::from(now.settlement_id != free.city_id);
+                } else {
+                    assert_eq!(now, was, "seed {seed}");
+                }
+            }
+
+            let centre = at(free.city_id);
+            let (_, alone, _) = home_with(Some(&|lat: f64, lon: f64| (lat, lon) == centre));
+            assert_eq!(alone.city_id, free.city_id, "seed {seed}");
+            assert!(alone.people.iter().all(|k| k.settlement_id == free.city_id), "seed {seed}: only the home passes: {:?}", alone.people);
+            if moved > 0 {
+                return;
+            }
+        }
+        panic!("no home of the 24 has a relative who moves to another neighbour settlement");
+    }
+
+    /// requests we-society 9 and 12: the polity facade and the coexistence query of the port answer
+    /// what the engine's own polity world and coexistence answer.
+    #[test]
+    fn the_port_polity_facade_and_coexistence_follow_the_engine() {
+        let h = handle();
+        let c = conditions(&h);
+        let b = Biosphere { genesis: true, ..biosphere(&c, false) };
+        let tech = TechConfig::default();
+        let e = engine(TechConfig::default());
+        let spec = GenesisSpec::default();
+        let w = port(&h, &c, &b, &tech);
+        let (map, home, _) = e.genesis_home(&w, &spec, CosmicYear(Y), None).unwrap();
+        let mut q = e.genesis_polity(&w, &spec, CosmicYear(Y)).unwrap();
+        let mut own = e.try_genesis_polity(&h, &c, &b, &spec, CosmicYear(Y)).unwrap();
+        let home_cell = map.settlements.iter().find(|s| s.settlement_id == home.city_id).unwrap().cell;
+        let state = q.state_of(home_cell).expect("the home is in a state");
+        assert_eq!(Some(state), own.state_of(home_cell.0));
+        let card = q.state_card(state).unwrap();
+        assert_eq!(card, PolityCard::from(&own.state_card(state).unwrap()));
+        assert!(card.alive && card.army > 0.0 && card.population > 0);
+        assert!(q.advance(-1.0).is_err(), "time only runs forward");
+        q.advance(30.0).unwrap();
+        own.advance(30.0).unwrap();
+        assert_eq!(q.year(), own.year());
+        assert_eq!(q.states(true), own.states(true));
+        let t0 = Y.floor();
+        let events = q.events_for(PolityPlace::World, t0, t0 + 30.0).unwrap();
+        assert_eq!(events, own.events_for(PolityPlace::World, t0, t0 + 30.0).unwrap());
+        assert!(!events.is_empty(), "thirty years of a world have events");
+        // A known place answers; an unknown one is an error, not a quiet place.
+        assert_eq!(q.events_for(PolityPlace::State(state), t0, t0 + 30.0).unwrap(), own.events_for(PolityPlace::State(state), t0, t0 + 30.0).unwrap());
+        for (place, fault) in [
+            (PolityPlace::Settlement(u32::MAX), SocietyFault::UnknownSettlement),
+            (PolityPlace::Province(u32::MAX), SocietyFault::Polity("unknown province 4294967295".into())),
+            (PolityPlace::State(u32::MAX), SocietyFault::Polity("unknown state 4294967295".into())),
+        ] {
+            assert_eq!(q.events_for(place, t0, t0 + 30.0), Err(fault), "{place:?}");
+        }
+        let y = own.year() - 1;
+        assert!(q.ledger(state, y).is_some() || !own.state_card(state).unwrap().alive);
+        assert_eq!(q.ledger(state, y), own.ledger(state, y));
+        assert!(q.state_card(u32::MAX).is_err());
+        // Coexistence (s04 8.9) through the port.
+        let two = biosphere(&c, true);
+        let bronze = TechConfig::Fixed(TechTier::Bronze);
+        let co = e.coexistence(&port(&h, &c, &two, &bronze), CosmicYear(Y), &[]).unwrap();
+        assert_eq!(co, engine(bronze.clone()).try_coexistence(&h, &c, &two, CosmicYear(Y), &[]).unwrap());
+        assert_eq!(co.species.len(), 2);
+        assert_eq!(e.coexistence(&port(&h, &c, &b, &bronze), CosmicYear(Y), &[]).unwrap_err(), SocietyFault::GenesisBiosphere);
+    }
+
+    /// requests we-society 3: columns the planet gets wrong are refused through the port, not patched up,
+    /// and the refusal is not remembered for the planet.
+    #[test]
+    fn the_port_refuses_a_planet_with_broken_columns() {
+        use we_contracts::world::{CellInfo, PlanetCard, PlanetColumns, RefineLevel, RefinedPatch, SurfaceSample};
+        /// The test planet with the given columns.
+        struct WithColumns<'a>(&'a SurfaceHandle, PlanetColumns);
+        impl PlanetHandle for WithColumns<'_> {
+            fn card(&self) -> PlanetCard {
+                PlanetHandle::card(self.0)
+            }
+            fn cell(&self, i: CellId) -> Option<CellInfo> {
+                PlanetHandle::cell(self.0, i)
+            }
+            fn nearest(&self, lat: f64, lon: f64) -> CellId {
+                PlanetHandle::nearest(self.0, lat, lon)
+            }
+            fn sample(&self, lat: f64, lon: f64) -> SurfaceSample {
+                PlanetHandle::sample(self.0, lat, lon)
+            }
+            fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> RefinedPatch {
+                PlanetHandle::refine(self.0, lat, lon, level, n)
+            }
+            fn columns(&self) -> PlanetColumns {
+                self.1.clone()
+            }
+            fn fingerprint(&self) -> we_core::canon::Hash128 {
+                PlanetHandle::fingerprint(self.0)
+            }
+        }
+        let h = handle();
+        let c = conditions(&h);
+        let b = biosphere(&c, false);
+        let tech = TechConfig::default();
+        let spec = GenesisSpec::default();
+        let e = engine(TechConfig::default());
+        let whole = WithColumns(&h, PlanetHandle::columns(&h));
+        let mut short = WithColumns(&h, PlanetHandle::columns(&h));
+        short.1.iron.pop();
+        let w = SocietyWorld { planet: &short, conditions: &c, biosphere: &b, tech: &tech };
+        let faults = [
+            e.political_map(&w, CosmicYear(Y), &[]).err(),
+            e.genesis_home(&w, &spec, CosmicYear(Y), None).err(),
+            e.genesis_map(&w, &spec, CosmicYear(Y), CosmicYear(Y)).err(),
+            e.genesis_tech(&w, &spec, CosmicYear(Y), Y as i64 + 100).err(),
+            e.polity(&w, CosmicYear(Y), &[]).err(),
+            e.genesis_polity(&w, &spec, CosmicYear(Y)).err(),
+            e.coexistence(&w, CosmicYear(Y), &[]).err(),
+        ];
+        for (i, f) in faults.iter().enumerate() {
+            assert!(matches!(f, Some(SocietyFault::Planet(why)) if why.contains("one entry per cell in every column")), "query {i}: {f:?}");
+        }
+        assert_eq!(e.genesis_tech(&SocietyWorld { planet: &whole, ..w }, &spec, CosmicYear(Y), Y as i64 + 100), Ok((spec.tech, vec![])));
+    }
+
+    /// F.5: a key of the household pack that is no contract key is a fault of the pack for the head, the
+    /// relatives and the belongings alike. (The engine always draws from the built-in pack, whose keys are
+    /// valid, so the rule itself is tested.)
+    #[test]
+    fn a_bad_key_of_the_household_pack_is_refused() {
+        use crate::household::PackError;
+        assert_eq!(pack_key::<PropKey>("salt_boiler"), Ok(prop("salt_boiler")));
+        for bad in ["Smith", "salt boiler", ""] {
+            let fault = PackError::BadKey { pack: "builtin".into(), key: bad.into() };
+            assert_eq!(pack_key::<PropKey>(bad), Err(fault.clone()));
+            assert_eq!(pack_key::<GoodId>(bad), Err(fault.clone()));
+            assert_eq!(SocietyFault::from(SocietyError::from(fault.clone())), SocietyFault::Household(fault.to_string()));
+        }
+    }
+
+    /// truth:T3: the working known people of a genesis home (relatives, friend, neighbour, landlord) carry
+    /// the job drawn for them from the rows open where they live (the reasons of the lore, the rank of the
+    /// urban population, the town flag), and the colleague and the boss a job of the head's workplace;
+    /// children and grandparents carry none.
+    #[test]
+    fn known_people_of_a_home_have_occupations() {
+        use crate::household::{coworker_job, known_person_works, person_job, works_with_head, HouseholdPack};
+        let h = handle();
+        let base = conditions(&h);
+        let e = engine(TechConfig::default());
+        let tiers = [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern].map(|tier| (11, Y, tier));
+        // More homes, soon after the minds arrive (the shortest history), until each wrong argument below
+        // would have been noticed.
+        let more = (1..=24).map(|seed| (seed, 4.0e9 + 50.0, TechTier::Medieval));
+        let mut noticed = [0usize; 5];
+        for (n, (seed, year, tier)) in tiers.into_iter().chain(more).enumerate() {
+            if n >= tiers.len() && noticed.iter().all(|k| *k > 0) {
+                break;
+            }
+            let c = PlanetConditions { planet: PlanetRef { seed: WorldSeed(seed), ..base.planet.clone() }, ..base.clone() };
+            let b = biosphere(&c, false);
+            let spec = GenesisSpec { tech: tier, ..Default::default() };
+            let (map, home, lore) = e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(year)).unwrap();
+            let place = |id: SiteId| {
+                let at = map.settlements.iter().find(|s| s.settlement_id == id).unwrap();
+                (at, tier_of(at.urban).rank(), lore.site_reasons[&id].as_slice())
+            };
+            let (_, home_rank, home_reasons) = place(home.city_id);
+            let job = |k: &KnownPerson, rank: usize, town: bool, reasons: &[Reason]| person_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons).unwrap();
+            for r in ["friend", "neighbour", "colleague", "boss"] {
+                assert!(home.people.iter().any(|k| k.relation.as_str() == r), "every home knows a {r}");
+            }
+            for k in &home.people {
+                let relation = k.relation.as_str();
+                assert_eq!(k.occupation.is_some(), known_person_works(relation), "{tier:?} {relation}: {:?}", k.occupation);
+                assert!(k.occupation.is_some() || !matches!(relation, "friend" | "neighbour" | "landlord" | "colleague" | "boss"), "{tier:?} {relation} has no job");
+                let Some(o) = &k.occupation else { continue };
+                let (at, rank, reasons) = place(k.settlement_id);
+                // At home the household's own flag, which the kind of the home place tells; elsewhere the
+                // larger part of the people.
+                let town = if k.settlement_id == home.city_id { !matches!(home.city_kind.as_str(), "suburb" | "countryside") } else { at.urban > at.rural };
+                let open: Vec<(&str, &str)> = HouseholdPack::builtin().job_rows(tier.index() as u8, rank, town, reasons).into_iter().map(|(j, _)| (j.occupation.as_str(), j.workplace.as_str())).collect();
+                assert!(open.iter().any(|(j, _)| *j == o.as_str()), "{tier:?} {relation}: {o:?} is not a job open in {} ({open:?})", at.name);
+                if works_with_head(relation) {
+                    let work = home.workplace.as_str();
+                    assert_eq!(k.settlement_id, home.city_id, "{tier:?} {relation} works with the head");
+                    assert!(open.contains(&(o.as_str(), work)), "{tier:?} {relation}: {o:?} is not a job at the {work} of the head ({open:?})");
+                    let want = coworker_job(polity_seed(&c, &b), k.person_id, tier.index() as u8, rank, town, reasons, work).unwrap();
+                    assert_eq!(o.as_str(), want, "seed {seed} {tier:?} {relation}");
+                    noticed[4] += usize::from(job(k, rank, town, reasons).as_str() != o.as_str());
+                    continue;
+                }
+                assert_eq!(o.as_str(), job(k, rank, town, reasons), "seed {seed} {tier:?} {relation} in {}", at.name);
+                let wrong = [job(k, 0, town, reasons), job(k, rank, town, &[]), job(k, rank, !town, reasons), job(k, home_rank, town, home_reasons)];
+                for (seen, w) in noticed.iter_mut().zip(&wrong) {
+                    *seen += usize::from(w.as_str() != o.as_str());
+                }
+            }
+            if n < tiers.len() {
+                assert_eq!(e.try_genesis_home(&h, &c, &b, &spec, CosmicYear(year)).unwrap().1, home, "deterministic");
+            }
+        }
+        assert!(noticed.iter().all(|k| *k > 0), "people whose job tells a wrong rank, reasons, town flag, place, a job apart from the head's workplace: {noticed:?}");
     }
 }
-

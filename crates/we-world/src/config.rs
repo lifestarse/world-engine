@@ -255,6 +255,7 @@ impl EngineConfig {
                 cloud: 0.4,
                 precip_mm_h: 0.0,
                 snow_mm_h: 0.0,
+                fog: false,
             }),
             bare_lux: Some(BARE_LUX),
             ..EngineConfig::default()
@@ -282,6 +283,34 @@ impl EngineConfig {
         if self.scene.idle_moments == 0 {
             e.push("scene.idle_moments: >= 1".to_string());
         }
+        if self.sim.mud_rain_mm.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+            e.push("sim.mud_rain_mm: a finite number > 0".to_string());
+        }
+        if self.bare_lux.is_some_and(|x| !(x.is_finite() && x >= 0.0)) {
+            e.push("bare_lux: a finite number >= 0".to_string());
+        }
+        if let Some(w) = &self.bare_weather {
+            if !w.air_c.is_finite() {
+                e.push("bare_weather.air_c: a finite number".to_string());
+            }
+            for (key, x) in [("rh", w.rh), ("cloud", w.cloud)] {
+                if !(0.0..=1.0).contains(&x) {
+                    e.push(format!("bare_weather.{key}: 0..=1"));
+                }
+            }
+            for (key, x) in [("wind_m_s", w.wind_m_s), ("precip_mm_h", w.precip_mm_h)] {
+                if !(x.is_finite() && x >= 0.0) {
+                    e.push(format!("bare_weather.{key}: a finite number >= 0"));
+                }
+            }
+            // Snow is a part of the precipitation: more of it than falls in all is a mistake of the
+            // owner, not a dry day.
+            if !(w.snow_mm_h.is_finite() && w.snow_mm_h >= 0.0) {
+                e.push("bare_weather.snow_mm_h: a finite number >= 0".to_string());
+            } else if w.precip_mm_h >= 0.0 && w.snow_mm_h > w.precip_mm_h {
+                e.push("bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow".to_string());
+            }
+        }
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
         }
@@ -293,7 +322,7 @@ impl EngineConfig {
 
     /// Keys an owner has not decided (`we config --pending`). They produce gaps, never guesses, but for
     /// `sim.hazards.grain_demand_elasticity`: unset, it takes the default of s10 3.10 and reports no gap,
-    /// so this list is where the owner sees that the choice is still open (DECISIONS 25).
+    /// so this list is where the owner sees that the choice is still open (DECISIONS 29).
     pub fn pending(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.sim.fine_permille.is_none() {
@@ -302,11 +331,17 @@ impl EngineConfig {
         if self.sim.death_penalty.is_none() {
             out.push("sim.death_penalty");
         }
+        if self.sim.mud_rain_mm.is_none() {
+            out.push("sim.mud_rain_mm");
+        }
         if self.sim.hazards.grain_demand_elasticity.is_none() {
             out.push("sim.hazards.grain_demand_elasticity");
         }
         if self.genesis == GenesisMode::Bare && self.bare_weather.is_none() {
             out.push("bare_weather");
+        }
+        if self.genesis == GenesisMode::Bare && self.bare_lux.is_none() {
+            out.push("bare_lux");
         }
         out
     }
@@ -363,28 +398,47 @@ mod tests {
     fn bad_values_are_reported() {
         let mut c = EngineConfig::bare();
         assert!(c.errors().is_empty());
-        // The owner decisions still open in a bare world: the two law knobs and the grain price
-        // response; its weather is set.
+        // The owner decisions still open in a bare world: the two law knobs, the rain that makes mud
+        // and the grain price response; its weather and light are set.
         let elasticity = "sim.hazards.grain_demand_elasticity";
         assert_eq!(
             c.pending(),
-            vec!["sim.fine_permille", "sim.death_penalty", elasticity]
+            vec!["sim.fine_permille", "sim.death_penalty", "sim.mud_rain_mm", elasticity]
         );
         c.bare_weather = None;
+        c.bare_lux = None;
         assert_eq!(
             c.pending(),
             vec![
                 "sim.fine_permille",
                 "sim.death_penalty",
+                "sim.mud_rain_mm",
                 elasticity,
-                "bare_weather"
+                "bare_weather",
+                "bare_lux"
             ]
         );
         c.sim.fine_permille = Some(100);
         c.sim.death_penalty = Some(false);
-        assert_eq!(c.pending(), vec![elasticity, "bare_weather"]);
+        c.sim.mud_rain_mm = Some(5.0);
+        assert_eq!(c.pending(), vec![elasticity, "bare_weather", "bare_lux"]);
         c.sim.hazards.grain_demand_elasticity = Some(-0.3);
-        assert_eq!(c.pending(), vec!["bare_weather"]);
+        assert_eq!(c.pending(), vec!["bare_weather", "bare_lux"]);
+        assert!(c.errors().is_empty(), "{:?}", c.errors());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            c.sim.mud_rain_mm = Some(bad);
+            assert_eq!(c.errors(), vec!["sim.mud_rain_mm: a finite number > 0"], "{bad}");
+        }
+        c.sim.mud_rain_mm = None;
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            c.bare_lux = Some(bad);
+            assert_eq!(c.errors(), vec!["bare_lux: a finite number >= 0"], "{bad}");
+        }
+        // Darkness is a decided value: neither an error nor pending.
+        c.bare_lux = Some(0.0);
+        assert!(c.errors().is_empty(), "{:?}", c.errors());
+        assert!(!c.pending().contains(&"bare_lux"));
+        c.bare_lux = None;
         // so close to zero that the price of a drought would overflow
         c.sim.hazards.grain_demand_elasticity = Some(-0.001);
         let errs = c.errors();
@@ -397,6 +451,58 @@ mod tests {
         c.scene.idle_moments = 0;
         c.sim.hazards.grain_demand_elasticity = Some(0.3);
         assert_eq!(c.errors().len(), 7, "{:?}", c.errors());
+    }
+
+    #[test]
+    fn an_impossible_bare_weather_is_reported() {
+        let errors = |set: &dyn Fn(&mut WeatherSample)| {
+            let mut c = EngineConfig::bare();
+            set(c.bare_weather.as_mut().unwrap());
+            c.errors()
+        };
+        let not_finite = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+        for bad in not_finite {
+            assert_eq!(errors(&|w| w.air_c = bad), vec!["bare_weather.air_c: a finite number"], "{bad}");
+        }
+        for bad in not_finite.into_iter().chain([-0.1, 1.1]) {
+            assert_eq!(errors(&|w| w.rh = bad), vec!["bare_weather.rh: 0..=1"], "{bad}");
+            assert_eq!(errors(&|w| w.cloud = bad), vec!["bare_weather.cloud: 0..=1"], "{bad}");
+        }
+        for bad in not_finite.into_iter().chain([-2.0]) {
+            assert_eq!(
+                errors(&|w| w.wind_m_s = bad),
+                vec!["bare_weather.wind_m_s: a finite number >= 0"],
+                "{bad}"
+            );
+            assert_eq!(
+                errors(&|w| w.precip_mm_h = bad),
+                vec!["bare_weather.precip_mm_h: a finite number >= 0"],
+                "{bad}"
+            );
+            assert_eq!(
+                errors(&|w| w.snow_mm_h = bad),
+                vec!["bare_weather.snow_mm_h: a finite number >= 0"],
+                "{bad}"
+            );
+        }
+        // Snow set over the dry preset, whose total stays 0: refused, not a dry day.
+        assert_eq!(
+            errors(&|w| (w.air_c, w.snow_mm_h) = (-5.0, 2.0)),
+            vec!["bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow"]
+        );
+        // The limits themselves are valid: all of it snow, saturated air, a closed sky, no wind.
+        let limits = errors(&|w| {
+            *w = WeatherSample {
+                air_c: -5.0,
+                rh: 1.0,
+                wind_m_s: 0.0,
+                cloud: 1.0,
+                precip_mm_h: 2.0,
+                snow_mm_h: 2.0,
+                fog: false,
+            };
+        });
+        assert!(limits.is_empty(), "{limits:?}");
     }
 
     #[test]

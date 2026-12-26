@@ -141,7 +141,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 11 | `we-environ` | 2 | Environment at a point (light, water, snow, footing), 41x41 terrain patch, fire (wildland, sources, compartment, smoke, burn dose), materials table, construction choice, dwelling physics, household stock | s09 (2.7-2.10, 3.2, 3.3, 3.16, 3.17, 3.19), s10 (4.1) | core, contracts, checks, sky, planet | 6 500 |
 | 12 | `we-fight` | 2 | Resolve one combat moment for all fighters at once (11 phases, 24 moves), behind `FightPorts` | s10 (2.8, 5, 6.3) | core, contracts, checks | 3 000 |
 | 13 | `we-acts` | 2 | Universal action pipeline: 65 primitives, decompose, judge, cost, outcome, processes, traces, notice, offer; `ActFamily` trait | s11 | core, contracts, checks | 3 200 |
-| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, planet, cosmos, names | 7 500 |
+| 14 | `we-society` | 3 | Political map, province-level history, block simulator, kinship, groups; sides, status, law, muster, command, engagement, households and homes | s04, s01 (3.14), w1 (3.22-3.24 as the interim source for the pending parts of s04) | core, contracts, names | 7 500 |
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
@@ -206,7 +206,7 @@ we-perception    -> contracts, checks
 we-environ       -> contracts, checks, sky, planet
 we-fight         -> contracts, checks
 we-acts          -> contracts, checks
-we-society       -> contracts, planet, cosmos, names
+we-society       -> contracts, names
 we-mind          -> contracts, checks, body, perception
 we-space         -> contracts, checks, body, environ
 we-hazards       -> contracts, checks, planet, sky, environ
@@ -224,7 +224,8 @@ we-cli           -> contracts, world
 Rules:
 
 1. **Acyclic and layered.** A crate may depend only on crates of a strictly lower layer that are listed above.
-   Adding an edge is an architecture change (edit this file first).
+   Adding an edge is an architecture change (edit this file first). The lists hold normal dependencies only: a
+   dev-dependency, used by tests alone (`we-society` on `we-planet` and `we-cosmos`), is not an edge.
 2. **Same-layer crates never see each other.** What one needs from the other arrives as a plain
    `we-contracts` value built by an upper layer (for example `BodyEnv` for the body is built in `we-sim` /
    `we-links` from weather, sky, fire and place; `ActorFacts` for an action family is built in `we-world`).
@@ -317,7 +318,7 @@ Mersenne Twister streams, the 3-multiply mixer, SplitMix64).
   PTRS above), gamma, beta, weighted pick, Fisher-Yates shuffle, `die(sides)`.
 * **Domains** are `&'static str` constants named `"<crate>.<purpose>"`; every crate exports
   `pub const DOMAINS: &[Domain]`; a workspace test in `we-world` asserts global uniqueness. Domain names
-  and the key layout of each draw are part of the save format.
+  and the key layout of each draw are part of the save format; 10.2 says which format number a change bumps.
 * `RNG_VERSION` is stored in every save. Changing the encoding, the mixer or a distribution algorithm bumps it.
 * Dice of p6 (`d100`, advantage, initiative) are built on this scheme in `we-checks`; the SHA-256 dice,
   HMAC seals and their golden vectors are not ported.
@@ -1265,7 +1266,7 @@ pub mod data {
     pub fn parse_json<T: serde::de::DeserializeOwned>(e: &Embedded) -> Result<T, DataError>;
     /// Tab-separated text with a header row; '#' starts a comment line. Rows as string slices.
     pub fn parse_tsv<'a>(e: &'a Embedded, columns: &[&str]) -> Result<Vec<Vec<&'a str>>, DataError>;
-    /// Hash of a set of data texts in name order; meant for canon::Versions.data (not used there yet, 10.1).
+    /// Hash of a set of data texts in name order; we-world makes canon::Versions.data with it (10.1).
     pub fn data_hash(parts: &[&Embedded]) -> crate::canon::Hash128;
     /// Optional runtime pack: a directory with an index.json listing files and their hashes.
     pub struct DataPack { /* ... */ }
@@ -1492,14 +1493,15 @@ Rules:
   demotes every site to Background, and over more than `far_threshold` (default 5 years) to Statistical:
   only the polity and planetary tiers run; persons that matter are kept through ledger identities and
   re-materialised deterministically on return (age advanced, deaths settled by keyed lifespan draws,
-  `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 26):
+  `Rollup` rows written for what was not simulated in detail). As built (DECISIONS.md 60):
   * A Statistical site takes one step per timeline year, at its last local midnight of the year: natural deaths,
     cataclysms, the country of the year with its wars, population growth, one `Rollup` and one `RolledUp` row. No cash
     moves: paydays and rents of these years lapse. The hurt and the ill live their days until they are well, in a
-    step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths.
+    step of their own at each local midnight (`daily::statistical_step`), in time order with the natural deaths. All bodies age at
+    each local midnight.
   * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
     catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
-    folded day runs bodies (only of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
+    folded day ages the bodies, runs them (only those of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
     logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold wages, incomes and
     rents are paid by whole periods, the living costs are sampled and only cataclysms run.
   * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
@@ -1577,6 +1579,8 @@ pub struct WorldState {
     pub agenda: Agenda<Wake>,
     pub gaps: GapLog,
     pub lod: Table<PersonId, Lod>,
+    pub attacks: AttackLedger,                     // we-checks: one record per blow of the scene fights, taken from the scenes
+                                                   //   by we-world, never pruned (DECISIONS.md 42); absent while empty
 }
 pub struct Person {                                // one aggregate across all tiers (s07 8.1, w1 8.5)
     pub core: PersonCore,                          // species, sex, born, origin, home site, lifespan draw key
@@ -1611,7 +1615,8 @@ pub enum Effect {
     Wound { who: ActorId, wound: WoundSpec },                   Learn { who: PersonId, fact: FactRef, source: Source },
     ItemState { item: ItemId, from: StateKey, to: StateKey },   ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
     Move { who: ActorId, to: Location },                        Posture { who: ActorId, to: Posture },
-    Trace { place: PlaceId, kind: TraceKind, by: ActorId },     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
+    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
+    Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
     // ... closed enum, one variant per store operation
 }
@@ -1628,7 +1633,9 @@ pub enum Effect {
 `{ refs, host: HostStar, system: StarSystem, planet: Arc<Planet>, sky: Arc<PlanetSystem>,
 weather: Arc<WeatherEngine>, conditions: PlanetConditions, biosphere }`. `we-sim` adds the society-dependent
 oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`. Systems receive `&WorldOracles`; nothing in it
-is serialized.
+is serialized. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
+boundaries and cell areas of s04 B.2 through the port method `PlanetHandle::columns` (`PlanetColumns` in
+`we-contracts`), which `we_cosmos::SurfaceHandle` fills from the generated planet.
 
 ---
 
@@ -1656,7 +1663,8 @@ pub struct Observation {
     pub tick: ObsTick,                 // opaque counter + mode: Daily | Scene { step_s }
     pub time: PerceivedTime,           // day part, season and calendar as far as the person can tell
     pub me: SelfView,                  // own signs: needs levels, pain bands, wound tiers, posture, breath, held items, coins
-    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split)
+    pub place: WhereView,              // kind of place, light, weather percept, exits seen, spot (near/far split),
+                                       // traces seen, smelled or felt (exact key, channel, freshness band; never who left them)
     pub seen: Vec<SeenEntity>,         // who and what, at their perception level; handle, bearing, distance band, visible signs
     pub heard: Vec<HeardItem>,         // utterances at the level heard (noise, voice, words, foreign, gist) and other sounds
     pub felt: Vec<FeltItem>,           // touch, smell, vibration, contacts in a fight
@@ -1713,13 +1721,19 @@ impl Engine {
     pub fn waiting(&self) -> Vec<ControllerId>;                          // controllers whose person can act now
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError>;
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
+    pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
 
     // god view (never reachable through a ControllerId)
     pub fn god(&self) -> GodView<'_>;                                    // state(), person(id), site(id), oracles(), events(range)
 }
 pub enum ControlMode { External, Scripted(Box<dyn Controller>) }
-pub struct StepReport { pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId> }
+pub struct StepReport {
+    pub now: Instant, pub stopped: StopReason, pub events: u64, pub waiting: Vec<ControllerId>,
+    pub deferred: u64,                 // decisions this call left to the NPC policy (`advance` only)
+    pub failed: Vec<SceneFailure>,     // scenes a link error stopped, not yet handed out by `take_failures`
+}
+pub struct SceneFailure { pub scene: SceneId, pub link: LinkId, pub point: Point, pub error: String }
 pub enum StopReason { BudgetSpent, NeedDecision, ControlledPersonDied(ControllerId), WorldEnded }
 ~~~
 
@@ -1739,10 +1753,22 @@ loop:
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
-  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`).
+  catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`). A body outside scenes stands at its
+  last daily step; before a decision point the person's body and those at his place are brought to the clock.
 * **Validation.** `submit` checks menu membership, target handles, speech budget and volume (w3 3.11), and
-  for free frames that every role refers to a perceived or held entity (s11 frame validation). Intents and
-  their normalized form are logged, so a run with external controllers is replayable.
+  for free frames that every role refers to a perceived or held entity (s11 frame validation).
+* **Replay.** A run with controllers replays from the record without them. Intents and their normalized form
+  are logged (`IntentSubmitted`), and so are deferrals and waits. `observe` at a decision point can change the
+  session (new handles, a new menu); such a change is logged as an `Observed` input row, so that replay gives
+  later handles the same numbers. The observation the engine makes itself for an `IntentSubmitted` has no row
+  of its own: replay repeats it with the intent. Away from a decision point `observe` changes and logs nothing.
+  A due scene moment that was made ready and waits for a controller is logged as `MomentReady` (not an input):
+  replay settles the world before an input that follows a `MomentReady`, `MomentResolved` or `SceneFailed` row,
+  as the run that logged them did.
+* **Stopped scenes.** A link error stops its scene (w2 3.1): the scene closes and a `SceneFailed` row is
+  logged. `step` and `advance` return such scenes in `StepReport.failed`. `submit`, `defer` and `wait` can stop
+  a scene too but return no report, and a run that ends in an `Err` has none either: the client then calls
+  `take_failures`, or finds the failures in the next report.
 * **Embodiment rules.** One controller per person; a person in `Statistical` Lod must be materialised first
   (`attach` does it). When the person dies the session ends with `ControlledPersonDied`; attaching to
   another person is a new, explicit call. No memory travels between bodies.
@@ -1782,11 +1808,11 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
 Rules: no file I/O below `we-world` except `DirStore` and `DataPack` in core; a crate works with its
-embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. Today that stamp
-is a constant bumped by hand (`data_hash` in `crates/we-world/src/engine.rs`), not a hash of the tables: a
-change of any embedded table must bump it in the same commit, and a forgotten bump is not detected. The
-target is `we_core::data::data_hash` over the embedded tables of all crates, plus the hashes of loaded packs
-once packs are used (version 1 loads none, DECISIONS.md 12); this is OPEN in requests/we-world.md. Data tables are imported
+embedded defaults alone; `Versions.data` stamps the embedded data and is checked on load. The stamp
+is `we_core::data::data_hash` over the data files of all crates (`EMBEDDED_DATA` in
+`crates/we-world/src/engine.rs`), so any edit of a table makes older saves another build's; a unit test finds a
+data file that is missing from the list. Tables written as Rust constants are code and are not in it. Once packs
+are used, the hashes of the loaded ones must join it (version 1 loads none, DECISIONS.md 12). Data tables are imported
 once from the tables printed in the specs (and, for the large packs, from the original data files); the
 Python sources are not a runtime dependency.
 
@@ -1815,8 +1841,8 @@ myworld/
   names of people born or materialised later, with the parts taken from the recorded parents (only people born
   in the simulation have them) and from the spouse, come from the generator, so another names generator would
   give names that do not fit the stored ones. A site name is also copied into the residents' knowledge ledger
-  (`home.settlement`), and from there into the ledger of anyone who learned it by rumor
-  (`about.<teller>.home.settlement`, we-perception `rumor::pass_facts`). Even with the same generator, a name
+  (`home.city`), and from there into the ledger of anyone who learned it by rumor
+  (`about.<teller>.home.city`, we-perception `rumor::pass_facts`). Even with the same generator, a name
   part taken from a relative may differ from that relative's stored name, above all for genesis kin and a
   head named in the spec (DECISIONS.md 24, known limit; OPEN in requests/we-names.md).
 * A world has one names service (`we_world::genesis::Derived.names`): `SocietyEngine`, which names the
@@ -1825,9 +1851,11 @@ myworld/
   Exception: the running polity simulator (`we_society::PolityWorld`) does not use this service. It makes the
   names in its cards (state, province, settlement, house, currency, figure) with its own generator,
   `we_society::polity::make_name` (s04 B.1; DECISIONS.md 24), so a country or settlement has another
-  name there than on the map. The hash does not cover these names and the save does not hold them:
-  `MapPolity` reads only numbers, ids and laws from a state card (`we_sim::society::facts_of`). Until `PolityWorld` takes the shared service (OPEN in
-  requests/we-society.md), no code may show or store a name from its cards.
+  name there than on the map. The hash does not cover these names and the save does not hold them.
+  `MapPolity` runs the simulator through the `Society` port (`Society::genesis_polity`, `PolityQuery`). The state
+  card of the port (`we_contracts::polity::PolityCard`) does carry the simulator's name of the state, but
+  `MapPolity` takes only numbers, ids and laws from it (`we_sim::society::facts_of`). Until `PolityWorld` takes
+  the shared service (OPEN in requests/we-society.md), no code may show or store a name from its cards.
 * Load = verify anchor and chain tail, compare manifest.json with the manifest row of the log
   (`Record::versions`; a difference is `LoadError::Store(StoreError::VersionMismatch { found })`, where `found`
   is what manifest.json says), check `Versions` against this build, load `snapshot.json` (its `format`
@@ -1856,13 +1884,27 @@ myworld/
   `LoadError::Drift`. Only the tail logged before the override may diverge. A read-only open writes nothing.
 * Snapshot policy: at every `save_point`, at clean exit, and every N committed rows (default 50 000).
 * `Engine::fingerprint()` = BLAKE2b-128 of the canonical snapshot (without caches): the regression primitive.
-* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`; the manifest
-  `format` bumps on any change of the record layout or of the RNG domain names, next to the engine, RNG and
-  data stamps of `Versions`. The data stamp is bumped by hand (10.1), so it refuses an old save after a table
-  change only if the bump was made; the names generator hash covers the meaning list by content, no
-  other embedded table. Version 1 offers no migration, only a clear refusal:
-  `LoadError::VersionMismatch` naming both sides for the manifest or for another snapshot format,
-  `LoadError::NamesGenerator` naming both hashes for another names generator.
+* Compatibility: a change of the snapshot layout or of its meaning bumps `SNAPSHOT_FORMAT`
+  (`we_world::engine`), the number stored in the snapshot itself; the manifest `format` (we-core
+  `FORMAT_VERSION`) bumps on any change of the record layout, next to the engine, RNG and data stamps of
+  `Versions`. A change of the RNG domains (a name added to or removed from the draws, or another key layout)
+  bumps one of the two, by the crate that owns the domain: `FORMAT_VERSION` for the domains of we-core (the
+  ids of ledger entities and the root of all streams), `SNAPSHOT_FORMAT` for those of every other crate. Their
+  draws only reach what a load derives again from the seed or replays after the snapshot, and no load, replay or
+  rollback gets there before the number in the snapshot is checked. So the three domains of we-society that
+  DECISIONS.md 41 removes (`society.civ.body`, `society.address`, `society.civ.space`) are covered by
+  `SNAPSHOT_FORMAT` 10, and `FORMAT_VERSION` stays 1. `SNAPSHOT_FORMAT` 13 (DECISIONS.md 52) keeps the layout of 12
+  but not its meaning: a load derives the society from the planet columns (`PlanetHandle::columns`, 8.4) where
+  format 12 estimated them, which moves sites, maps, homes and polities, and the domain `society.home` has a new
+  draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
+  1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` covers everything the snapshot
+  embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
+  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
+  it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
+  refuses an old save after any table change; the names generator hash also covers the version and the settings of
+  the names generator. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch` naming
+  both sides for the manifest or for another snapshot format, `LoadError::NamesGenerator` naming both hashes for
+  another names generator.
 * Compression is not part of version 1 (plain JSON); a `.gz` variant can be added in `DirStore` later
   without touching hashes, which are always over uncompressed bytes.
 
@@ -1919,6 +1961,8 @@ Unsolicited lines come only after a `subscribe`: `{"event": ...}`, or
 rows stay due, and each later request tries them again. A `subscribe` during an active subscription only
 replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from` in its response is the first of
 them. `unsubscribe` gives them up; a new subscription starts at the head.
+A response, success or failure, also has `"failed":[{scene, link, point, error}]` when a link error stopped
+scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
 
 ~~~text
 -> {"id":1,"op":"hello"}

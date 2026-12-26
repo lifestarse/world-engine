@@ -204,7 +204,7 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
     // screen meals, ways and an empty purse move the free hours. That moves a talk over the edge of a day,
     // and people who talk only when the need asks for it have two or three talks a day: one of them more
     // or less is a factor of 1.5. A rule of its own for the skip lies outside: one that counts only the
-    // need gives the talkative one or two talks a day in place of three to eight.
+    // need gives the talkative one or two talks a day in place of four to ten.
     const TALKS: f64 = 1.5;
     let per = |n: [f64; 2], of: usize| n.map(|x| x / of as f64);
     for (what, [l, s]) in [

@@ -172,6 +172,9 @@ pub fn refresh(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalD
         if facts.law.is_some() {
             s.law_code = facts.law;
         }
+        if facts.land.is_some() {
+            s.land_law = facts.land;
+        }
         s.polity_now = Some(PolityNow { year, polity, wars: facts.wars, allies: facts.allies, army: facts.army, conscription: facts.conscription, guard: facts.guard, since });
     }
     out
@@ -536,6 +539,30 @@ mod tests {
         assert!(lo >= 10.0 && hi > lo);
     }
 
+    /// The site takes the laws of its country from the facts; facts that do not know a law keep the
+    /// one known before.
+    #[test]
+    fn a_refresh_brings_the_laws_of_the_country_to_the_site() {
+        use we_society::culture::{LandLaw, LawCode};
+        let site = crate::tests::site_a();
+        let (mut st, _) = crate::tests::world(11, &WorldOracles::bare());
+        st.sites.get_mut(site).expect("site").polity = Some(PolityId(7));
+        let at = st.now;
+        for (law, land) in [(Some(LawCode::Written), Some(LandLaw::Feudal)), (None, None)] {
+            let mut t = crate::society::PolityTimeline::new();
+            t.insert(
+                at.year(),
+                crate::oracles::PolityFacts { polity: PolityId(7), population: 10_000, army: 0, wars: BTreeSet::new(), allies: BTreeSet::new(), conscription: LevyWay::Levy, guard: 0, law, land, food_months: None },
+            );
+            let mut or = WorldOracles::bare();
+            or.polity = Some(std::sync::Arc::new(t));
+            refresh(&mut st, &or, site, LocalDay(0), at);
+            let s = st.sites.get(site).expect("site");
+            assert!(s.polity_now.is_some());
+            assert_eq!((s.law_code, s.land_law), (Some(LawCode::Written), Some(LandLaw::Feudal)));
+        }
+    }
+
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }
@@ -581,7 +608,7 @@ mod tests {
 
     /// Facts of a country at war with the given ones.
     fn facts(polity: PolityId, wars: &[PolityId]) -> crate::oracles::PolityFacts {
-        crate::oracles::PolityFacts { polity, population: 10_000, army: 400, wars: wars.iter().copied().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, food_months: None }
+        crate::oracles::PolityFacts { polity, population: 10_000, army: 400, wars: wars.iter().copied().collect(), allies: Default::default(), conscription: LevyWay::Levy, guard: 0, law: None, land: None, food_months: None }
     }
 
     /// Oracles whose country (of site a) is at war or at peace.

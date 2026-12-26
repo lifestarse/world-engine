@@ -288,6 +288,137 @@ fn wspec02_a_lie_seen_through_is_not_done() {
     assert!(st.marks.lies.iter().any(|l| !l.believed), "the seen-through lie is recorded");
 }
 
+/// The check record, the degrees and the consequence (effects, failure reason) of one contest action,
+/// next to the contest recomputed from the same sheets and the same dice key.
+fn contest_matches_its_record(st: &mut WorldState, or: &WorldOracles, verb: &str, me: PersonId, other: PersonId, key: String) -> (Option<we_core::scale::Degree>, bool) {
+    use we_checks::resolve::{act_key, Role};
+    use we_checks::{DiceScope, DiceSource};
+    // Non-zero and unequal: a lie that drops or swaps them is not the contest recomputed below.
+    let (plausibility, evidence) = (15.0, 30.0);
+    // Only a lie has arguments; those of another verb would be refused.
+    let args = if verb == "lie" { serde_json::json!({"plausibility": plausibility, "evidence": evidence}) } else { serde_json::json!({}) };
+    let mut r = with_args(req(me, verb), args);
+    r.versus = Some(ActorId::Person(other));
+    r.key = key;
+    let start = st.now.max(Instant::at_minute(st.people.get(me).expect("me").plan.busy_until));
+    let mine = action::sheet_of(st, or, me, start).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(st, or, other, start).expect("their sheet").expect("a body");
+    let (out, ev) = action::run(st, or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "{verb}: {:?}", out.verdict);
+    let dice = DiceSource::new(st.seed, DiceScope::Act);
+    let roll = act_key(out.n, Role::Actor).expect("a numbered action");
+    let (own, versus, won) = match verb {
+        "hide" => {
+            let c = or.judge.stealth_vs_attention(&mine, &theirs, &dice, &roll, None, false, None, None).expect("hide");
+            assert!(c.seek.is_none(), "passive attention does not roll");
+            (Some(c.hide.degree()), None, !c.detected)
+        }
+        "lie" => {
+            let c = or.judge.lie_vs_insight(&mine, &theirs, &dice, &roll, plausibility, evidence).expect("lie");
+            assert!(c.barrier.is_none(), "{:?}", c.barrier);
+            (c.lie.map(|x| x.degree()), c.probe.map(|x| x.degree()), c.believed)
+        }
+        "wrestle" => {
+            let c = or.judge.force_vs_force(&mine, &theirs, &dice, &roll).expect("wrestle");
+            assert_eq!(c.auto, c.a_check.is_none());
+            (c.a_check.map(|x| x.degree()), c.b_check.map(|x| x.degree()), c.a_wins)
+        }
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    let check = out.check.as_ref().expect("check record");
+    let recorded = |k: &str| check.get(k).and_then(|v| v.get().as_i64());
+    let n = out.n;
+    assert_eq!(check.get("won").and_then(|v| v.get().as_bool()), Some(won), "{verb} {n}: won");
+    assert_eq!(out.done, won, "{verb} {n}: {:?}", out.verdict);
+    // What the contest did: the effects and the reason of a loss. A lost hide ends the hidden mark and
+    // a listener knows it was lied to; a lost wrestle leaves no effect.
+    let (me, other) = (ActorId::Person(me), ActorId::Person(other));
+    let (effect, lost_reason) = match verb {
+        "hide" => (Some(Effect::Hidden { who: me, from: Some(other), hidden: won }), "detected"),
+        "lie" => (Some(Effect::Lie { speaker: me, listener: other, believed: won }), "seen_through"),
+        "wrestle" => (won.then_some(Effect::Grab { who: me, target: other, on: true }), "overpowered"),
+        _ => panic!("not a contest verb: {verb}"),
+    };
+    // The pipeline adds one Time effect to every action.
+    let did: Vec<&Effect> = out.effects.iter().filter(|e| !matches!(e, Effect::Time { .. })).collect();
+    assert_eq!(did, effect.iter().collect::<Vec<_>>(), "{verb} {n}: effects, won {won}");
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), (!won).then_some(lost_reason), "{verb} {n}: reason");
+    assert_eq!(out.degree, own, "{verb} {n}: degree");
+    assert_eq!(recorded("degree"), own.map(|d| i64::from(d.value())), "{verb} {n}: recorded degree");
+    assert_eq!(check.contains_key("degree"), own.is_some());
+    assert_eq!(recorded("versus_degree"), versus.map(|d| i64::from(d.value())), "{verb} {n}: versus degree");
+    assert_eq!(check.contains_key("versus_degree"), versus.is_some());
+    let logged = ev.iter().find_map(|e| match e {
+        SimEvent::Action { n: k, degree, check, versus, .. } if *k == n => Some((*degree, check.clone(), *versus)),
+        _ => None,
+    });
+    assert_eq!(logged, Some((own, out.check.clone(), Some(other))), "{verb} {n}: logged degree, record and opponent");
+    (own, won)
+}
+
+/// C6 / stubs:S19: the record of a contest verb (won, both degrees) is the contest that decided it
+/// (w1 3.7.1 step 5), not a second, independent opposed roll, and its effects and failure reason
+/// follow from that contest.
+#[test]
+fn c6_a_contest_verb_records_the_contest_that_decided_it() {
+    use we_core::scale::SkillId;
+    let or = oracles(false);
+    let (mut st, ids) = world(27, &or);
+    let (me, other) = (ids[2], ids[1]);
+    st.people.get_mut(me).expect("me").mind.learned.extend([(SkillId::STEALTH, 60), (SkillId::DECEPTION, 60), (SkillId::WRESTLING, 50)]);
+    st.people.get_mut(other).expect("other").mind.learned.extend([(SkillId::ATTENTION, 40), (SkillId::INSIGHT, 40), (SkillId::WRESTLING, 50)]);
+    for verb in ["lie", "wrestle", "hide"] {
+        let mut wins = 0;
+        for i in 0..60 {
+            let (own, won) = contest_matches_its_record(&mut st, &or, verb, me, other, format!("{verb}{i}"));
+            assert!(own.is_some(), "{verb}: two adults roll");
+            wins += usize::from(won);
+        }
+        assert!(wins > 0 && wins < 60, "{verb}: both outcomes occur: {wins} of 60 won");
+    }
+}
+
+/// C6: a force contest decided by physics (p6 3.13, ratio of 8 or more) has no degrees to record.
+#[test]
+fn c6_a_force_contest_without_dice_records_no_degree() {
+    let or = oracles(false);
+    let (mut st, ids) = world(28, &or);
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let (own, won) = contest_matches_its_record(&mut st, &or, "wrestle", ids[2], baby, "grab_baby".to_string());
+    assert_eq!(own, None, "no dice were rolled");
+    assert!(won, "an adult holds a baby");
+}
+
+/// C6: a lie to a listener who cannot understand it is no contest (p6 3.13 speech barrier): the action
+/// fails, and its record names the skill but neither a degree nor a winner.
+#[test]
+fn c6_a_lie_that_is_not_understood_records_no_contest() {
+    use we_checks::contests::{speech_barrier, Barrier};
+    let or = oracles(false);
+    let (mut st, ids) = world(29, &or);
+    let me = ids[2];
+    let mut init = crate::state::PersonInit::new("baby", site_a());
+    init.age = Some(0.5);
+    let (baby, _) = st.add_person(&or, init).expect("baby");
+    let mine = action::sheet_of(&st, &or, me, st.now).expect("my sheet").expect("a body");
+    let theirs = action::sheet_of(&st, &or, baby, st.now).expect("the baby's sheet").expect("a body");
+    assert_eq!(speech_barrier(&mine, &theirs), Some(Barrier::ListenerCannotUnderstand));
+    let mut r = with_args(req(me, "lie"), serde_json::json!({"plausibility": 40, "evidence": 0}));
+    r.versus = Some(ActorId::Person(baby));
+    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &r, None);
+    assert!(out.n > 0, "the lie was told: {:?}", out.verdict);
+    assert!(!out.done);
+    assert_eq!(out.verdict.reason.as_ref().map(|c| c.as_str()), Some("not_understood"));
+    assert_eq!(out.degree, None, "no dice were rolled");
+    let check = out.check.as_ref().expect("check record");
+    assert_eq!(check.keys().map(String::as_str).collect::<Vec<_>>(), ["skill"], "no degree and no winner");
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+    assert!(st.marks.lies.is_empty(), "a lie that was not understood is not remembered");
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { n, done: false, degree: None, .. } if *n == out.n)), "{ev:?}");
+}
+
 /// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free.
 #[test]
 fn wb02_an_onscreen_npc_without_food_or_money_goes_hungry() {
@@ -344,7 +475,7 @@ fn wspec06_roles_pay_their_road() {
     use we_mind::agency::schedule::Role;
     struct Road(f64);
     impl crate::oracles::RoadOracle for Road {
-        fn road_minutes(&self, _: PersonId, _: SiteId, _: PlaceId, _: PlaceId) -> Option<f64> {
+        fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &crate::oracles::WalkPace) -> Option<f64> {
             Some(self.0)
         }
     }
@@ -527,10 +658,9 @@ fn s13_turn_knock_ring_look_out_are_not_silent_successes() {
         if verb != "turn" {
             r.target = Some(we_contracts::actions::TargetRef::Door(we_contracts::keys::DoorId(5)));
         }
-        let (out, ev) = action::run(&mut st, &or, &mut ex, &r, None);
+        let (out, _) = action::run(&mut st, &or, &mut ex, &r, None);
         assert!(!out.done, "{verb} succeeded with no consequence");
         assert!(out.effects.is_empty(), "{verb}");
-        let _ = ev;
     }
     // A door verb with a local consequence still works.
     let mut r = req(me, "open");
@@ -717,7 +847,7 @@ struct HotHours {
 impl crate::oracles::WeatherOracle for HotHours {
     fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<crate::oracles::WeatherSample> {
         let air_c = if at >= self.from && at < self.to { self.hot } else { self.base };
-        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(crate::oracles::WeatherSample { air_c, rh: 0.5, wind_m_s: 1.0, cloud: 0.3, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 
@@ -1152,7 +1282,7 @@ fn spec5_05_homes_get_their_building_class() {
     assert!(old >= 3 && modern == 0, "70 m/s gust: {old} stone-age houses down, {modern} modern flats down");
 }
 
-/// spec-body-env:SPEC5-05 (DECISIONS 25): flat or house comes from the address of the living
+/// spec-body-env:SPEC5-05 (DECISIONS 29): flat or house comes from the address of the living
 /// residents, not from the `urban` flag of the site, which only decides for a place nobody lives in.
 /// A modern town and a modern village hold the same flats and houses here: the class of a home
 /// (`home_places`) follows the address in both, and the daily pass ruins exactly the same homes in both,
@@ -1518,7 +1648,7 @@ fn f4_a_wound_alone_frightens_by_its_threat_level() {
         let (mut st, _) = world(45, &or);
         let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
         let ids = st.residents(site_a());
-        let old = WoundSpec { part: Some(BodyPart::RightLeg), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 300.0, dirty_water: false };
+        let old = WoundSpec { id: None, part: Some(BodyPart::RightLeg), kind: WoundKind::Cut, severity: 3, bleed_ml_min: 300.0, dirty_water: false };
         for pid in &ids {
             assert!(crate::daily::wound_body(st.people.get_mut(*pid).expect("p").body.as_mut().expect("body"), &old));
         }
@@ -1528,7 +1658,7 @@ fn f4_a_wound_alone_frightens_by_its_threat_level() {
         (st, ids, ev)
     };
     let told = |ev: &[SimEvent], who: PersonId| ev.iter().filter(|e| matches!(e, SimEvent::Mind(MindEvent::FearChanged(f)) if f.pid == who)).count();
-    let crush = WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min: 10.0, dirty_water: false };
+    let crush = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Crush, severity: 4, bleed_ml_min: 10.0, dirty_water: false };
 
     let (st, ids, ev) = hurt(crush.clone());
     let mut by_threat = 0;
@@ -1568,7 +1698,7 @@ fn f4_a_wound_that_does_not_bleed_brings_no_fear() {
     let (mut st, _) = world(45, &or);
     let (at, day) = (st.now, LocalDay(first_day(&st, site_a())));
     let ids = st.residents(site_a());
-    let bruise = WoundSpec { part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+    let bruise = WoundSpec { id: None, part: Some(BodyPart::LeftLeg), kind: WoundKind::Blunt, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
     let fx: Vec<WorldEffect> = ids.iter().map(|pid| WorldEffect::Wound { event: "quake.test".into(), person: *pid, wound: bruise.clone(), fresh: true }).collect();
     let ev = crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
     assert!(!ids.is_empty());
