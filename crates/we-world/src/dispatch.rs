@@ -1316,7 +1316,7 @@ impl<S: EventStore> Engine<S> {
             Err(e) => self.gap("world.acts.families", e),
         }
         self.st.acts.decay_traces(at);
-        let d = self.st.acts.close_day(&acts.catalog, day.saturating_sub(1));
+        let d = self.st.acts.close_day(&acts.catalog, closes);
         if !d.rows.is_empty() {
             self.emit(WorldEvent::ActsDay {
                 day: d.day,
