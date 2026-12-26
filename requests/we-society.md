@@ -105,9 +105,11 @@ Upstream API needs found while implementing we-society. Each has a local workaro
 
 ## Integration v3 round 1 (chunk r1-society-port-planet, 2026-12-21, updated 2026-12-25)
 
-Written from reading the code. A first test run was made on 2026-12-26; its failures are fixed by reading and not run
-again yet (requests/we-world.md, same chunk). No golden was blessed. RESOLVED below means done in the code of the
-branch. Decision and deviations: DECISIONS.md 52.
+Merged into main in 9328eef (2026-12-26): items 1, 2, 9 and 12 (REQ-SOC-PORT-1-2-9-12), item 3 (REQ-SOC-3),
+spec-society:SOC-6 and truth:T3 are RESOLVED; `wecargo test --workspace --no-fail-fast` on
+the merged tree: 3685 passed, 0 failed, 3 ignored, goldens included.
+The goldens this chunk moved were re-derived in cc5744e (reasons in BLESS_LOG.md). What is marked OPEN below stays open.
+Decision and deviations: DECISIONS.md 52.
 
 - RESOLVED: item 1 - the `Society` port is fallible (`Result<_, we_contracts::polity::SocietyFault>`); the
   degenerate-home / empty-map / clamped-roll fallbacks of the port impl are gone (`empty_map` deleted). The faults of

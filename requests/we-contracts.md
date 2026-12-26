@@ -154,8 +154,8 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   `world::tests::known_person_occupation_is_optional_and_round_trips`; the tests of the implementations are listed in
   requests/we-society.md, same chunk.
 - With this the `Society` part of "Port signatures" in the v2 list above is done; `FightPorts` and we-body 10 stay.
-- Checked by reading the code only: at the time of writing nothing of this chunk is compiled or tested, and no golden was
-  blessed.
+- Merged into main in 9328eef (2026-12-26): REQ-SOC-PORT-1-2-9-12, REQ-SOC-3 and truth:T3 are RESOLVED. The test result
+  and the goldens are in requests/we-society.md, same chunk.
 
 ## Integration v3 coordinator round 1 status (chunk r1-docs-decisions)
 
