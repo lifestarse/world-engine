@@ -8,7 +8,7 @@
 use crate::config::EngineConfig;
 use crate::dispatch::ActsSetup;
 use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
-use crate::error::{GenesisError, LoadError, RollbackError};
+use crate::error::{EngineError, GenesisError, LoadError, RollbackError};
 use crate::events::WorldEvent;
 use crate::genesis;
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,8 +133,12 @@ impl<S: EventStore> Engine<S> {
             .map_err(|x| LoadError::Snapshot(x.to_string()))?;
         e.emit(WorldEvent::Resumed { fingerprint });
         // The stored snapshot has the old configuration; the rows to come are made under this one.
-        e.commit(reconfigured, false)
-            .map_err(|x| LoadError::Replay(x.to_string()))?;
+        // The replay is over: a store that cannot take the row is no damage of the save.
+        e.commit(reconfigured, false).map_err(|x| match x {
+            EngineError::Store(s) => LoadError::Store(s),
+            EngineError::Snapshot(m) => LoadError::Snapshot(m),
+            other => LoadError::Replay(other.to_string()),
+        })?;
         Ok(e)
     }
 
@@ -1017,6 +1021,19 @@ mod tests {
         }
         fn manifest(&self) -> Result<Option<Versions>, StoreError> {
             self.inner.manifest()
+        }
+    }
+
+    /// A store that cannot take the `Resumed` row is a failure of the store, not a damaged save.
+    #[test]
+    fn a_store_failure_while_opening_is_not_a_failed_replay() {
+        let mut e = bare(16);
+        e.close().expect("close");
+        let store = FailsLater { inner: e.into_store(), fail_after: Some(0) };
+        match Engine::open(store, None) {
+            Err(LoadError::Store(StoreError::Io(m))) => assert!(m.contains("injected"), "{m}"),
+            Err(other) => panic!("expected the error of the store, got {other:?}"),
+            Ok(_) => panic!("the Resumed row was not committed"),
         }
     }
 

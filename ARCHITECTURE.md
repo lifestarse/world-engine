@@ -1872,7 +1872,11 @@ myworld/
   was interrupted or failed, the last `Snapshot` mark of the log names the pending file (rows may follow it): a
   writable open finishes the rename, a read-only open reads the pending file and changes nothing. A live writer
   reports the failure through `anchor_lag` and finishes the rename before its next append, which is refused
-  (`StoreError::Io`) while the rename still fails. Any other pending file is an orphan.
+  (`StoreError::Io`) while the rename still fails. Any other pending file is an orphan. A head anchor that could
+  not be written is reported the same way and catches up on the next commit or writable open. A read-only open
+  reads `anchor_lag` from the files: a committed pending snapshot, an anchor behind the head.
+* A store that fails while `Engine::open` commits the `Resumed` row is `LoadError::Store` (CLI: exit 4 for an I/O
+  error), not `LoadError::Replay`, which is only for a log that does not replay.
 * The configuration of a save is the one in its current snapshot. Opening with a changed configuration writes a
   snapshot together with the `Resumed` row, and a rollback to a save point of another configuration writes one
   together with the `RolledBack` row (the engine keeps its own configuration), so later rows are replayed under
@@ -1945,6 +1949,12 @@ nothing could be compared (a snapshot that is damaged, missing, or of another bu
 not decode, or a save whose manifest.json disagrees with the log). Save points that cannot be listed are the problem
 `kept_missing`, with the text in `record.save_points.error`.
 
+`anchor_lag` in the final object of `new`, `run`, `observe` and `rollback --to` says what the last commit could not
+finish after its rows were durable (10.2), or is null. The command still succeeds: no row is lost, but until the
+anchor catches up the rows after it are not protected against a cut tail. `verify` has the state of the files in
+`record.anchor_lag`. It is no problem of the save (exit 0), and beside a live writer it can be a commit that is
+just being finished.
+
 A manifest.json that names this build but disagrees with the manifest row of the log is a damaged save, not a
 save of another build: `verify` and every command that opens the world or reads its saved configuration report
 it as `manifest_mismatch`, exit 2. This holds whatever format number or names generator hash the snapshot shows:
@@ -1963,6 +1973,8 @@ replaces its `kinds`: undelivered rows stay due, under the new kinds, and `from`
 them. `unsubscribe` gives them up; a new subscription starts at the head.
 A response, success or failure, also has `"failed":[{scene, link, point, error}]` when a link error stopped
 scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
+The responses to `info`, `close` and `quit` have `anchor_lag` (10.3). A session that ends with its input instead of
+`quit` has no response after its last commit; `we verify` shows a lag of that commit.
 
 ~~~text
 -> {"id":1,"op":"hello"}

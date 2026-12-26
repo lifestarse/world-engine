@@ -10,8 +10,10 @@
 //! read them. A `subscribe` during an active subscription only replaces its `kinds`: undelivered rows
 //! stay due, under the new kinds, and `from` in its response is the first of them. `unsubscribe`
 //! gives them up. A response, success or failure, also has `"failed":[..]` when a link error stopped
-//! scenes (w2 3.1) that no earlier response named; each is named once. The wire types are the serde
-//! forms of the `we-contracts` and `we-world` types; this module adds only the envelope.
+//! scenes (w2 3.1) that no earlier response named; each is named once. `info`, `close` and `quit` have
+//! `anchor_lag`: what the last commit could not finish after its rows were durable (the head anchor, the
+//! rename of the snapshot), or null. The wire types are the serde forms of the `we-contracts` and
+//! `we-world` types; this module adds only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
 //! `hello`, `info`, `candidates {filter}`, `attach {person, autopilot?}`, `detach {controller}`,
@@ -400,6 +402,7 @@ impl<S: EventStore> Server<S> {
             "info" => Ok(reply(json!({
                 "now": val(&e.now()),
                 "head": e.head().0,
+                "anchor_lag": e.record().anchor_lag(),
                 "info": val(e.info()),
                 "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
                 "save_points": save_points(e)?,
@@ -559,7 +562,11 @@ impl<S: EventStore> Server<S> {
             }))),
             "close" | "quit" => {
                 let head = e.close().map_err(engine_error)?;
-                let body = json!({"head": head.0, "fingerprint": val(&fingerprint(e)?)});
+                let body = json!({
+                    "head": head.0,
+                    "anchor_lag": e.record().anchor_lag(),
+                    "fingerprint": val(&fingerprint(e)?),
+                });
                 if op == "quit" {
                     self.done = true;
                 }
@@ -983,6 +990,23 @@ mod tests {
             let out = s.handle(&req);
             assert_eq!(out[0]["save_points"], json!([seq]), "{op}: {out:?}");
         }
+    }
+
+    /// The rows of a commit whose anchor could not be written are durable, so the request succeeds;
+    /// `info`, `close` and `quit` name the lag until a commit writes the anchor.
+    #[test]
+    fn an_anchor_that_could_not_be_written_is_named_until_it_catches_up() {
+        let store = we_core::record::Shared::new(MemStore::new());
+        let mut s = server_on(6, false, store.clone());
+        let lag = json!("injected anchor write failure");
+        let info = ask(&mut s, json!({"op": "info"}));
+        assert_eq!(info.get("anchor_lag"), Some(&Value::Null), "{info}");
+        store.0.borrow_mut().fail_next_anchor_writes(2);
+        ask(&mut s, json!({"op": "save_point"}));
+        assert_eq!(ask(&mut s, json!({"op": "info"}))["anchor_lag"], lag);
+        assert_eq!(ask(&mut s, json!({"op": "close"}))["anchor_lag"], lag);
+        let quit = ask(&mut s, json!({"op": "quit"}));
+        assert_eq!(quit.get("anchor_lag"), Some(&Value::Null), "{quit}");
     }
 
     #[test]

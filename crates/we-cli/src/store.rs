@@ -577,6 +577,19 @@ mod tests {
         );
     }
 
+    /// A sound save on a disk that takes no more rows: an I/O failure (exit 4), not a damaged save.
+    #[test]
+    fn a_store_that_fails_during_the_open_is_a_runtime_failure() {
+        let seed = we_core::id::WorldSeed(5);
+        let mut e =
+            Engine::genesis(seed, &two_persons(), EngineConfig::bare(), MemStore::new()).unwrap();
+        e.close().unwrap();
+        let mut store = e.into_store();
+        store.fail_next_appends(1);
+        let e = open_engine(store, None).err().expect("the open cannot commit its row");
+        assert_eq!((e.exit, e.code), (EXIT_RUNTIME, "io"), "{e}");
+    }
+
     #[test]
     fn a_memory_store_copies_into_an_equal_world() {
         let mut e = Engine::genesis(
