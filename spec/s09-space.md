@@ -87,7 +87,7 @@ pub enum LinkKind { Door, Opening, Stairs, Street, Water, Window, Road }
 pub struct Place {
     pub id: PlaceId,
     pub kind: PlaceKind,
-    pub key: String,                // natural dotted key, unique in the graph (DECISIONS 32)
+    pub key: String,                // natural dotted key, unique in the graph (DECISIONS 61)
     pub name: Option<String>,       // display name only
     pub capacity: Option<u32>,      // standing capacity = floor(area / 0.5 m²), min 1 (Fruin)
     pub light: LightKind,
@@ -96,7 +96,7 @@ pub struct Place {
     pub hide_spots: Option<u32>,    // number of spots a standing person can hide behind
     pub cover: Option<f64>,         // 0..1 share of the place offering cover
     pub area_m2: Option<f64>,
-    pub parent: Option<PlaceId>,    // entry place of the dwelling (rooms) or stairs of the building (entry of a flat), DECISIONS 32
+    pub parent: Option<PlaceId>,    // entry place of the dwelling (rooms) or stairs of the building (entry of a flat), DECISIONS 61
     pub address: Option<Address>,
     pub tags: SmallSet<PlaceTag>,   // Home, Own, Work, Wild
     pub sky_light: Option<f64>,     // 0..1 fraction of outdoor light under canopy (wild places)
@@ -112,7 +112,7 @@ pub struct PlaceGraph {
     pub home: Option<PlaceId>,      // entry place of the household's dwelling (hall or room0)
     pub work: Option<PlaceId>,      // "work.hero" in Python -> [NEW] per-person map PersonId -> PlaceId
 }
-pub struct Address { pub street: u32, pub house: u32, pub flat: Option<u32> }   // we_contracts::space, the only address type (DECISIONS 32)
+pub struct Address { pub street: u32, pub house: u32, pub flat: Option<u32> }   // we_contracts::space, the only address type (DECISIONS 61)
 \`\`\`
 
 Python address strings are Russian ("ул. X, д. N, кв. M", regex \`ул\.\s*(?P<street>.+?),\s*д\.\s*(?P<house>\d+)(?:,\s*кв\.\s*(?P<flat>\d+))?\`).
@@ -370,7 +370,7 @@ n = living rooms (Build.living_rooms, min 1). Joins (a, b, link kind, door kind,
 | all | every room_i – street: **window** link, door kind Window, lockable |
 
 IDs: base = "bld.s{h(street)%100000}.h{house}" + (".f{flat}" if flat). Room id = base.key; the stairs of a flat are shared
-per building: id = "bld…h{house}.stairs", no parent (DECISIONS 32: the building id is no place), tags () ; other rooms tags = (Home[,Own]) for the
+per building: id = "bld…h{house}.stairs", no parent (DECISIONS 61: the building id is no place), tags () ; other rooms tags = (Home[,Own]) for the
 protagonist household, () for added dwellings. Door id = "door.{base}.{a}.{b}"; key_holders = holders if lockable else ().
 Doors start Closed.
 
@@ -839,14 +839,14 @@ melted |= melt > 0; all gone → melted false. Potential (mm w.e., ≥ 0) = radi
 Convection mm/day = K_c·(9/5)·(p/1013.25)·(T_a − 0)·v; condensation = K_e·(e_a − 6.11)·v; with K = EM coefficient
 (0.00629 conv, 0.054 cond, inch/day per mph) × ((2/0.3048)(10/0.3048))^(−1/6) × 25.4 / 0.44704 → ≈ 0.263 and 1.25 [calc].
 Snow on ground = replay of the full hourly history from bare ground (Python) → **Rust: incremental state per cell**.
-[Rust, DECISIONS.md 29: at a snow share of 0.1 or less the snow of an hour counts as rain and does not lie. DECISIONS.md 28:
+[Rust, DECISIONS.md 57: at a snow share of 0.1 or less the snow of an hour counts as rain and does not lie. DECISIONS.md 56:
 snow from before the first stepped day is unknown, bounded by `HazardState::snow_unseen_mm`, not 0.]
 
 **Ground footing** ground_at(cell, history, water, height, air, indoors, flux):
 cramped → Cramped; water deeper than ankle → Poor (+reason water_<level>), surface ShallowWater; outdoors: snow > 0 and
 surface dry → Snow/Poor; wet = rain in last MOIST_H hours > 0; wet and air < 0 °C and no water → Ice/Ice; else wet, dry
 surface and ground ∈ {earth, clay, field, path} → Mud/Poor if rain ≥ mud threshold (config; Python unset → reason
-mud_unknown). [Rust, DECISIONS.md 29: in an hour with a snow share of 0.9 or more the rain wets nothing.] Slope: slips if required friction (locomotion.required_friction(tan θ, walk); μ_req 0.17–0.20, Redfern 2001)
+mud_unknown). [Rust, DECISIONS.md 57: in an hour with a snow share of 0.9 or more the rain wets nothing.] Slope: slips if required friction (locomotion.required_friction(tan θ, walk); μ_req 0.17–0.20, Redfern 2001)
 > available COF of the surface → Poor. Worst footing by penalty (Good 0 > Poor −10 > Cramped −15 > Ice −25).
 
 
@@ -943,7 +943,7 @@ chain/h → m/s ×20.1168/3600; t/ac → kg/m² ×0.2242; residence τ = 384/σ 
   hide (in hand/bag/place → hidden in place or bag), wear/take_off (kinds clothing, armor, shield, float, container),
   stow (hand → belt/sheath/bag/back; bag rejects large/huge), draw (stowed → hand), search (place or person: hidden or
   bagged items become visible; which ones are found is decided by an external stealth-vs-attention contest).
-  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 33), which
+  Hold check: can_hold(kg, held_kg, hands_used) and load_ok(total_kg) of the body's HoldLimits (DECISIONS 62), which
   HoldCtx carries as data beside the actor's place. can_hold: a free usable hand, kg ≤ force of one hand · free hands
   [unverified], held_kg + kg ≤ carry limit. load_ok: total_kg ≤ carry limit.
   cost_key ("take", "draw:sheath", "stow:bag", "hide:place", "search:person", …) → seconds from the one table,

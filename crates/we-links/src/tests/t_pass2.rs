@@ -375,6 +375,45 @@ fn kin_terms_come_from_the_households_and_silence_titles() {
 }
 
 #[test]
+fn the_world_hooks_count_the_hands_of_the_species() {
+    use we_contracts::keys::SpeciesId;
+    let (mut st, _) = world();
+    let sid = site(&mut st, 1, None);
+    let a = person(&mut st, "hook.native", sid);
+    let mut or = WorldOracles::bare();
+    or.model = Some(native_model(&[(78, 0.4), (79, 0.12)]));
+    let no_hands = (Some(0), Err(HookRefusal::NoHands));
+    let hands = (Some(2), Ok(()));
+    // A species the biosphere does not list (99) has human hands.
+    for (species, want) in [(Some(78), hands), (Some(79), no_hands), (Some(99), hands), (None, hands)] {
+        st.people.get_mut(a).unwrap().core.species = species.map(SpeciesId);
+        let cx = WorldActionContext::new(&st, &or, None);
+        assert_eq!((cx.species_hands(a), cx.needs_check(a, None, 1)), want, "{species:?}");
+    }
+}
+
+#[test]
+fn a_scene_has_the_land_law_of_the_state_of_its_settlement() {
+    use we_society::culture::LandLaw;
+    let (mut st, mut data) = world();
+    let sites = [site(&mut st, 1, Some(7)), site(&mut st, 2, Some(8)), site(&mut st, 3, None)];
+    st.sites.get_mut(sites[0]).unwrap().land_law = Some(LandLaw::Feudal);
+    st.sites.get_mut(sites[0]).unwrap().urban = true;
+    // The law of the state; not known yet; no state at all is the communal law.
+    for (i, (sid, law)) in sites.into_iter().zip([Some(LandLaw::Feudal), None, Some(LandLaw::Communal)]).enumerate() {
+        let mut s = scene(&format!("land.{i}"));
+        s.site = Some(sid);
+        begin(&mut s, &mut st, &mut data);
+        assert_eq!(s.society.land_law, law, "{sid:?}");
+        assert_eq!(s.society.urban, sid == sites[0], "{sid:?}");
+    }
+    let mut nowhere = scene("land.nowhere");
+    begin(&mut nowhere, &mut st, &mut data);
+    assert_eq!(nowhere.society.land_law, None);
+    assert!(!nowhere.society.urban);
+}
+
+#[test]
 fn item_ports_move_things_and_report_law_cases() {
     let mut s = scene("items");
     let a = add(&mut s, 1, 5.0, 5.0);
@@ -571,4 +610,318 @@ fn same_seed_same_chase_through_water() {
         serde_json::to_string(&(ev, s.actors.values().collect::<Vec<_>>())).unwrap()
     };
     assert_eq!(run(), run());
+}
+
+/// REQ-FIGHT-2: the fight's fighter info carries the beast's hunger and diet (s10 2.8 FighterInfo), and
+/// follows the scene beast when it is fed.
+#[test]
+fn fight_info_carries_the_beast_drive() {
+    let mut s = scene("wolf_drive");
+    let cid = ActorId::Creature(we_core::id::CreatureId(7));
+    let mut wolf = crate::creatures::individual(&s, &fauna_rows(), 10.0, "wolf", cid, 7, 4.0, Xy::new(10.0, 10.0)).expect("a wolf");
+    wolf.side = Some(SideId(9));
+    {
+        let b = wolf.beast.as_mut().unwrap();
+        b.eats_humans = true;
+        b.full_min = s.minute;
+    }
+    s.actors.insert(cid, wolf);
+    let man = add_side(&mut s, 1, 9.0, 10.0, 1);
+    assert!(crate::fight::open_fight(&mut s));
+    let info = &s.fight.as_ref().unwrap().info;
+    assert!(info[&cid].hungry);
+    assert!(info[&cid].eats.contains(&we_contracts::fight::DietItem::Sapient));
+    assert!(!info[&man].hungry && info[&man].eats.is_empty());
+    assert_eq!(crate::fight::with_cx(&s, |cx, st| we_fight::strike::choose_prey(cx, st, cid)).flatten(), Some(man));
+    // fed since: the next refresh makes the fight's wolf sated
+    s.actors.get_mut(&cid).unwrap().beast.as_mut().unwrap().full_min = s.minute + 600;
+    crate::fight::refresh_bodies(&mut s);
+    assert!(!s.fight.as_ref().unwrap().info[&cid].hungry);
+    assert_eq!(crate::fight::with_cx(&s, |cx, st| we_fight::strike::choose_prey(cx, st, cid)).flatten(), None);
+}
+
+/// REQ-FIGHT-2: a beast of the fauna brings the prey of its ecology row and its species card (s10 2.8) into
+/// the fight: it hunts the species it eats, and its moves are gated by what its body can do.
+#[test]
+fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
+    use we_body::animals::{EcologyRow, Medium};
+    use we_contracts::fight::{DietItem, SpeciesCard};
+    use we_fight::options::{gate, GateReason};
+    use we_fight::MoveKind;
+    let mut rows = fauna_rows();
+    rows.push(EcologyRow { name: "trout".into(), density_km2: 200.0, lifespan_y: 7.0, speed_m_s: 2.0, medium: Medium::Water, diet: vec!["algae".into()] });
+    rows.push(EcologyRow { name: "crow".into(), density_km2: 20.0, lifespan_y: 10.0, speed_m_s: 12.0, medium: Medium::Air, diet: vec!["seeds".into()] });
+    let mut s = scene("wolf_prey");
+    let mut put = |n: u64, species: &str, age: f64, x: f64, side: u64| {
+        let id = ActorId::Creature(we_core::id::CreatureId(n));
+        let mut a = crate::creatures::individual(&s, &rows, 10.0, species, id, n, age, Xy::new(x, 10.0)).expect("in the fauna");
+        a.side = Some(SideId(side));
+        a.beast.as_mut().unwrap().eats_humans = false;
+        s.actors.insert(id, a);
+        id
+    };
+    let wolf = put(1, "wolf", 4.0, 10.0, 1);
+    let deer = put(2, "deer", 6.0, 9.0, 2);
+    let trout = put(3, "trout", 3.0, 15.0, 3);
+    let crow = put(4, "crow", 5.0, 17.0, 3);
+    let pup = put(5, "wolf", 0.0, 19.0, 1);
+    let man = add_side(&mut s, 6, 10.5, 10.0, 4);
+    assert!(crate::fight::open_fight(&mut s));
+    let info = &s.fight.as_ref().unwrap().info;
+    let deer_id = crate::creatures::fauna_species_id(SEED, "deer");
+    assert_eq!(info[&wolf].eats.iter().cloned().collect::<Vec<_>>(), vec![DietItem::Species(deer_id)]);
+    assert!(info[&deer].eats.is_empty(), "grass is no species of the fauna");
+    let card = |run: bool, swim: bool| Some(SpeciesCard { run, swim });
+    assert_eq!(info[&wolf].species_card, card(true, true));
+    assert_eq!(info[&deer].species_card, card(true, true));
+    assert_eq!(info[&trout].species_card, card(false, true));
+    assert_eq!(info[&crow].species_card, card(true, false));
+    assert_eq!(info[&pup].species_card, card(false, false), "a newborn neither runs nor swims");
+    assert_eq!(info[&man].species_card, None);
+    let (prey, trout_flees, wolf_flees) = crate::fight::with_cx(&s, |cx, st| (we_fight::strike::choose_prey(cx, st, wolf), gate(cx, st, trout, MoveKind::Flee), gate(cx, st, wolf, MoveKind::Flee))).unwrap();
+    assert_eq!(prey, Some(deer), "not the nearer man");
+    assert_eq!((trout_flees, wolf_flees), (Err(GateReason::Species), Ok(())));
+}
+
+/// REQ-FIGHT-2: outside a fight the beast link goes by the same hunger and diet as the fight
+/// (`beast_drive`): only a hungry beast that eats persons closes on one, any other keeps its flight distance.
+#[test]
+fn a_beast_outside_a_fight_closes_only_on_what_it_eats() {
+    use crate::scene::{BeastInfo, SceneActor};
+    use we_contracts::fight::DietItem;
+    let deer = crate::creatures::fauna_species_id(SEED, "deer");
+    // (carnivore, eats persons, fed until later) -> closes on the person
+    for (carnivore, eats_humans, fed, closes) in [(true, true, false, true), (true, true, true, false), (true, false, false, false), (false, true, false, false)] {
+        let mut s = scene("beast_link");
+        let man = add(&mut s, 1, 10.0, 10.0);
+        let id = ActorId::Creature(we_core::id::CreatureId(7));
+        let mut x = SceneActor::person(id, Xy::new(13.0, 10.0));
+        x.hands = vec![];
+        let full_min = if fed { s.minute + 600 } else { s.minute };
+        x.beast = Some(BeastInfo { carnivore, eats_humans, full_min, prey: [deer].into_iter().collect(), flee_m: 5.0, speed_m_min: 30.0, ..BeastInfo::default() });
+        let (hungry, eats) = crate::fight::beast_drive(&x, s.minute);
+        assert_eq!(hungry && eats.contains(&DietItem::Sapient), closes);
+        s.actors.insert(id, x);
+        crate::fight::BeastLink::step(&mut s);
+        let d = s.dist(id, man).unwrap();
+        assert_eq!(d < 3.0, closes, "carnivore {carnivore}, man-eater {eats_humans}, fed {fed}: {d} m");
+        assert_eq!(d > 3.0, !closes, "{d} m");
+    }
+}
+
+/// REQ-CHECKS-4-LEDGER: every blow of a scene fight moment leaves its attack record in the scene's
+/// ledger (p6 8.1), one per strike.
+#[test]
+fn fight_moments_log_their_attacks() {
+    let mut s = scene("ledger");
+    let a = add_side(&mut s, 1, 10.0, 10.0, 1);
+    let b = add_side(&mut s, 2, 10.5, 10.0, 2);
+    assert!(crate::fight::open_fight(&mut s));
+    let mut blows = 0;
+    for _ in 0..4 {
+        let moves: Moves = [(a, b), (b, a)].into_iter().map(|(x, y)| (x, MoveRec { fight: Some("strike".into()), target: Target::Actor(y), ..MoveRec::default() })).collect();
+        let ev = crate::fight::run_moment(&mut s, &moves);
+        blows += ev.iter().filter(|e| matches!(&e.kind, SceneEventKind::Fight { code, .. } if matches!(code.as_str(), "hit" | "free_strike" | "miss" | "dodged" | "parried"))).count();
+        s.moment += 1;
+    }
+    assert!(blows > 0);
+    assert_eq!(s.attacks.len(), blows, "one ledger record per blow");
+    for rec in s.attacks.iter() {
+        assert!(rec.verify());
+        assert!([a, b].contains(&rec.attacker()) && [a, b].contains(&rec.defender()));
+    }
+    // the ledger survives the scene's wire form
+    let back: Scene = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back.attacks, s.attacks);
+}
+
+/// REQ-CHECKS-4-LEDGER: a record that differs from the one the scene's ledger holds under its id is refused,
+/// and every refused record leaves a gap that names its blow.
+#[test]
+fn every_attack_record_the_scene_refuses_is_a_gap_that_names_its_blow() {
+    use we_checks::combat::AttackLedger;
+    // One moment of two fighters who strike each other, over a ledger. The dice key is the same for every
+    // distance, so the ids are too, and only the content of the records differs.
+    let fight = |key: &str, x: f64, held: &AttackLedger| {
+        let mut s = scene(key);
+        let a = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let b = add_side(&mut s, 2, x, 10.0, 2);
+        assert!(crate::fight::open_fight(&mut s));
+        s.attacks = held.clone();
+        let moves: Moves = [(a, b), (b, a)].into_iter().map(|(x, y)| (x, MoveRec { fight: Some("strike".into()), target: Target::Actor(y), ..MoveRec::default() })).collect();
+        crate::fight::run_moment(&mut s, &moves);
+        s
+    };
+    let mut most = 0;
+    for i in 0..8 {
+        let key = format!("ledger_clash{i}");
+        let kept = fight(&key, 10.5, &AttackLedger::new()).attacks;
+        let struck = fight(&key, 10.4, &AttackLedger::new()).attacks;
+        let refused: Vec<_> = struck.iter().filter(|r| kept.get(r.id()).is_some_and(|k| k != *r)).collect();
+        let s = fight(&key, 10.4, &kept);
+        for rec in kept.iter() {
+            assert_eq!(s.attacks.get(rec.id()), Some(rec), "the kept records stay");
+        }
+        let rows: Vec<&str> = s.diag.iter().filter(|d| d.code == "fight.attack_ledger").map(|d| d.subject.as_str()).collect();
+        assert_eq!(rows.len(), refused.len(), "{key}: {rows:?}");
+        for rec in &refused {
+            let blow = format!("{key}: {} {} -> {} {}", rec.id(), rec.attacker(), rec.defender(), rec.digest());
+            assert_eq!(rows.iter().filter(|r| r.starts_with(&blow)).count(), 1, "{blow}: {rows:?}");
+        }
+        most = most.max(refused.len());
+    }
+    assert!(most >= 2, "no moment had two refused records");
+}
+
+/// REQ-BODY-10: the scene's aid port follows the body's aid rule (`Body::aid_by`): one wound, the
+/// worst bleeder, the helper's surgery check and the body's bandage factor; a helper who cannot act
+/// does nothing; a tourniquet goes on the limb of the worst limb bleeder.
+#[test]
+fn scene_aid_follows_the_body_rule() {
+    use we_contracts::body::Wound;
+    use we_contracts::fight::{ActorSheet, FightPorts};
+    use we_contracts::scales::{AidKind, Treatment, WoundKind};
+    use we_core::scale::BodyPart;
+    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() };
+    let wound = |id: u64, part: BodyPart, bleed: f64| {
+        let mut w = Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = bleed;
+        w
+    };
+    let s = scene("aid_body_rule");
+    let ports = crate::fight::ScenePorts::of(&s);
+    let helper = sheet(1);
+    let mut patient = sheet(2);
+    patient.wounds = vec![wound(1, BodyPart::Chest, 80.0), wound(2, BodyPart::LeftArm, 40.0), wound(3, BodyPart::LeftArm, 10.0)];
+    let mut bandaged = 0;
+    // about one improvised bandage in ten holds in unskilled hands
+    for i in 0..200u64 {
+        let rng = we_core::rng::Stream::root(SEED).sub(("aid", i));
+        let r = ports.aid(&helper, &patient, AidKind::Bandage, rng).value().unwrap();
+        // only the worst bleeder is touched, by a factor of the body's table
+        assert_eq!(r.sheet.wounds[1], patient.wounds[1]);
+        assert_eq!(r.sheet.wounds[2], patient.wounds[2]);
+        let degree = r.degree.expect("a bandage is a check");
+        let f = r.sheet.wounds[0].bleed_ml_min / 80.0;
+        assert!((f - we_body::bleeding::bandage_bleed_factor(2, degree)).abs() < 1e-9, "{degree:?}: {f}");
+        assert_eq!(r.sheet.wounds[0].treated, Treatment::Dressing);
+        assert_eq!(r.done, degree.is_success());
+        assert_eq!(r.done, f < 0.5, "a success is a factor below a half");
+        bandaged += usize::from(r.done);
+    }
+    assert!(bandaged > 0 && bandaged < 200, "{bandaged} of 200 succeed");
+    // a tourniquet: the worst limb wound's limb, both its wounds, the chest untouched
+    let r = ports.aid(&helper, &patient, AidKind::Tourniquet, we_core::rng::Stream::root(SEED)).value().unwrap();
+    assert!(r.done);
+    assert_eq!(r.degree, None, "a tourniquet needs no check");
+    assert_eq!(r.sheet.wounds[0], patient.wounds[0]);
+    assert!(r.sheet.wounds[1..].iter().all(|w| w.tourniquet_s == Some(0.0) && w.bleed_ml_min == 0.0));
+    // an unconscious helper cannot aid
+    let mut out = helper.clone();
+    out.conditions.insert(we_contracts::keys::ConditionKey::new("unconscious").unwrap(), we_contracts::fight::SheetCondition { level: 1, until_s: None });
+    let r = ports.aid(&out, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED)).value().unwrap();
+    assert!(!r.done);
+    assert_eq!(r.sheet, patient);
+}
+
+/// The surgery check of a fight aid follows the check rules of the scene's world (`LinkConfig.rules`), as
+/// the blows do: the pain of the helper's own wounds counts only where the rules have it.
+#[test]
+fn the_aid_of_a_scene_uses_the_check_rules_of_its_world() {
+    use we_checks::Rules;
+    use we_contracts::body::Wound;
+    use we_contracts::fight::{ActorSheet, BodyState, FightPorts};
+    use we_contracts::scales::{AidKind, WoundKind};
+    use we_core::scale::{BodyPart, SkillId};
+    let sheet = |n: u64| ActorSheet { actor: pid(n), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+    let wound = |id: u64, part: BodyPart, severity: u8| Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, severity, start());
+    let mut helper = sheet(1);
+    helper.skills.insert(SkillId::SURGERY, 80);
+    helper.wounds = (1..=3).map(|i| wound(i, BodyPart::LeftLeg, 3)).collect();
+    let mut patient = sheet(2);
+    patient.wounds = vec![wound(9, BodyPart::Chest, 2)];
+    patient.wounds[0].bleed_ml_min = 80.0;
+    let mut s = scene("aid_rules");
+    let mut held = |rules: Rules| {
+        s.config.rules = rules;
+        let ports = crate::fight::ScenePorts::of(&s);
+        (0..200u64).filter(|i| ports.aid(&helper, &patient, AidKind::Bandage, we_core::rng::Stream::root(SEED).sub(("aid", *i))).value().unwrap().done).count()
+    };
+    let (with_pain, without) = (held(Rules::default()), held(Rules { pain: false, ..Rules::default() }));
+    assert!(with_pain > 0 && with_pain < without, "{with_pain} aids hold with the pain, {without} without it");
+}
+
+/// REQ-BODY-10: a fight bandage in the scene reaches the world's body as the aid of the one wound the
+/// body rule treats (the worst bleeder), not of every bleeding wound, and with the degree of the check: the
+/// world's body then bleeds as the fight's sheet does, after a failed check too.
+#[test]
+fn a_fight_bandage_sends_the_aid_of_the_treated_wound_only() {
+    let done: Vec<bool> = (0..24).map(|i| bandage_moment(&format!("bandage{i}")).is_success()).collect();
+    assert!(done.contains(&true) && done.contains(&false), "both a success and a failure are checked: {done:?}");
+}
+
+/// A used bandage goes back to the world as a broken item (`ItemsLink::scene_end`) and comes into its
+/// owner's next scene so: there it dresses no wound, nor does a used tourniquet.
+#[test]
+fn a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene() {
+    use we_contracts::scales::{ItemState, WoundKind};
+    use we_core::scale::BodyPart;
+    for (spec, state, treats) in [("bandage", ItemState::Whole, true), ("bandage", ItemState::Broken, false), ("tourniquet", ItemState::Whole, true), ("tourniquet", ItemState::Broken, false)] {
+        let mut s = scene("used_aid");
+        let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+        let patient = add_side(&mut s, 2, 10.5, 10.0, 1);
+        add_side(&mut s, 3, 2.0, 2.0, 2);
+        let mut w = we_contracts::body::Wound::new(we_contracts::keys::WoundId(1), Some(BodyPart::LeftArm), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = 30.0;
+        s.actors.get_mut(&patient).unwrap().sheet.wounds.push(w);
+        let mut it = crate::scene::SceneItem::new(ItemId(50), spec, ItemKind::Misc, 0.1);
+        it.holder = Some(helper);
+        it.state = state;
+        s.items.insert(ItemId(50), it);
+        assert!(crate::fight::open_fight(&mut s));
+        let moves: Moves = [(helper, MoveRec { fight: Some(spec.into()), target: Target::Actor(patient), ..MoveRec::default() })].into_iter().collect();
+        crate::fight::run_moment(&mut s, &moves);
+        assert_eq!(s.effects.iter().any(|e| matches!(e, Effect::Aid { .. })), treats, "{spec} {state:?}: {:?}", s.effects);
+    }
+}
+
+/// One bandage in the fight of the scene `key`, checked against its Aid effect. Returns the degree.
+fn bandage_moment(key: &str) -> we_core::scale::Degree {
+    use we_contracts::scales::WoundKind;
+    use we_core::scale::BodyPart;
+    let mut s = scene(key);
+    let helper = add_side(&mut s, 1, 10.0, 10.0, 1);
+    // half trained: with an improvised dressing about two bandages in five hold
+    s.actors.get_mut(&helper).unwrap().sheet.skills.insert(we_core::scale::SkillId::SURGERY, 50);
+    let patient = add_side(&mut s, 2, 10.5, 10.0, 1);
+    add_side(&mut s, 3, 2.0, 2.0, 2);
+    for (id, part, bleed) in [(1u64, BodyPart::Chest, 80.0), (2, BodyPart::LeftArm, 30.0)] {
+        let mut w = we_contracts::body::Wound::new(we_contracts::keys::WoundId(id), Some(part), WoundKind::Cut, 2, start());
+        w.bleed_ml_min = bleed;
+        s.actors.get_mut(&patient).unwrap().sheet.wounds.push(w);
+    }
+    let mut it = crate::scene::SceneItem::new(ItemId(50), "bandage", ItemKind::Misc, 0.1);
+    it.holder = Some(helper);
+    s.items.insert(ItemId(50), it);
+    assert!(crate::fight::open_fight(&mut s));
+    let moves: Moves = [(helper, MoveRec { fight: Some("bandage".into()), target: Target::Actor(patient), ..MoveRec::default() })].into_iter().collect();
+    let ev = crate::fight::run_moment(&mut s, &moves);
+    let codes: Vec<String> = ev.iter().filter_map(|e| match &e.kind { SceneEventKind::Fight { code, .. } => Some(code.clone()), _ => None }).collect();
+    assert!(codes.iter().any(|c| c == "aided" || c == "aid_failed"), "{codes:?}");
+    let aids: Vec<_> = s.effects.iter().filter_map(|e| match e { Effect::Aid { who, wound, degree, .. } => Some((*who, wound.0, *degree)), _ => None }).collect();
+    let [(who, 1, degree)] = aids[..] else { panic!("one aid, of the worst bleeder: {aids:?} {codes:?}") };
+    assert_eq!(who, patient);
+    assert_eq!(codes.iter().any(|c| c == "aided"), degree.is_success(), "{codes:?}");
+    // the fight sheet has the factor of the same degree, and the other wound is untouched on it
+    let bleed = |id: u64| s.fight.as_ref().unwrap().bodies[&patient].wounds.iter().find(|w| w.id.0 == id).unwrap().bleed_ml_min;
+    assert!((bleed(1) - 80.0 * we_body::bleeding::bandage_bleed_factor(2, degree)).abs() < 1e-9, "{degree:?}: {}", bleed(1));
+    assert!((bleed(2) - 30.0).abs() < 1e-9);
+    // the bandage is on the wound, well or badly: it left the scene and dresses nothing in the next moment
+    assert!(!s.items.contains_key(&ItemId(50)), "{degree:?}: the bandage is used up");
+    assert_eq!(s.consumed, vec![ItemId(50)]);
+    s.effects.clear();
+    s.moment += 1;
+    crate::fight::run_moment(&mut s, &moves);
+    assert!(!s.effects.iter().any(|e| matches!(e, Effect::Aid { .. })), "{:?}", s.effects);
+    degree
 }

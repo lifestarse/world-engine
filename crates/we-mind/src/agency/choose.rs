@@ -2,9 +2,11 @@
 //! (Dave Mark 2009, quadratic urgency curves); ties are broken by a keyed draw, never by iteration order.
 //!
 //! [NEW] terms, switched by `AgencyConfig` (on by default, DECISIONS.md 11): personality multipliers (8.4),
-//! hygiene and social needs (8.3), rent urgency (8.2), a Flee role from fear (8.5).
+//! hygiene and social needs (8.3), rent urgency (8.2), a Flee role from fear (8.5). With the needs of 8.3
+//! comes the rule of the night's sleep: who has slept it off is not sent back to bed by the night window,
+//! and nobody goes to bed outside it before a normal waking day is over (DECISIONS.md 36).
 
-use crate::agency::schedule::{schedule_window, Role, RoleScores};
+use crate::agency::schedule::{schedule_window, Role, RoleScores, SCORE_REST, SLEEP_MIN};
 use crate::config::MindConfig;
 use crate::det::{det_u64, D_CHOOSE};
 use crate::mind::traits::{Trait, Traits};
@@ -23,6 +25,12 @@ pub const LIMIT_EAT: u32 = 360;
 pub const LIMIT_DRINK: u32 = 240;
 /// FED_MIN = 120: a meal window is skipped this soon after food.
 pub const FED_MIN: u32 = 120;
+/// [NEW] The night window is skipped below this sleep pressure (minutes awake that build it): its own
+/// length, so who wakes rested inside the window is up for the rest of it, whenever he went to bed.
+pub const RESTED_MIN: u32 = SLEEP_MIN as u32;
+/// [NEW] The need for sleep sends nobody to bed outside the night window below this sleep pressure: the
+/// normal waking day of the body (s06 3.2, 16 h).
+pub const WAKING_DAY: u32 = we_body::needs::NORM_WAKE as u32;
 /// BASE_REST = 100.
 pub const BASE_REST: i32 = 100;
 /// SAD = -300 (below: rest and talk + 300).
@@ -55,6 +63,13 @@ pub fn urgency(min: Option<u32>, limit: u32) -> i32 {
     }
 }
 
+/// [NEW] 8.3 The social limit of a person in minutes since its last talk: `LIMIT_SOCIAL` over
+/// (0.5 + share of the talk trait); without traits the average person's.
+pub fn social_limit(traits: Option<Traits>) -> u32 {
+    let talk_share = traits.map_or(0.5, |t| t.share(Trait::Talk));
+    (f64::from(LIMIT_SOCIAL) / (0.5 + talk_share)).round() as u32
+}
+
 /// What the world shows the brain at one decision (Py "view" dict).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
@@ -85,6 +100,10 @@ pub struct AgentView {
     pub traits: Option<Traits>,
     #[serde(default)]
     pub stress: i16,
+    /// Sleep pressure as the minutes awake that build it (we-body `awake_equiv_min`). A sleep that was
+    /// broken off leaves much of it, which `awake_min` cannot tell. None: `awake_min` stands for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep_pressure_min: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wash_min: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +137,7 @@ impl AgentView {
             refused: BTreeSet::new(),
             traits: None,
             stress: 0,
+            sleep_pressure_min: None,
             wash_min: None,
             talk_min: None,
             rent_overdue_min: None,
@@ -152,15 +172,30 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
     if out.contains_key(&Role::Eat) && view.food_min.is_some_and(|f| f < FED_MIN) {
         out.remove(&Role::Eat);
     }
-    raise(&mut out, Role::Sleep, urgency(view.awake_min, LIMIT_SLEEP));
+    let mut sleepy = true;
+    if ag.extra_needs {
+        let pressure = view.sleep_pressure_min.or(view.awake_min);
+        if out.contains_key(&Role::Sleep) {
+            if pressure.is_some_and(|p| p < RESTED_MIN) {
+                // He has slept: what is left of the night is quiet free time.
+                out.remove(&Role::Sleep);
+                out.insert(Role::Rest, SCORE_REST);
+                sleepy = false;
+            }
+        } else {
+            // The urgency alone passes the free time after 14 h, and bedtime would creep back day by day.
+            sleepy = pressure.is_some_and(|p| p >= WAKING_DAY);
+        }
+    }
+    if sleepy {
+        raise(&mut out, Role::Sleep, urgency(view.awake_min, LIMIT_SLEEP));
+    }
     raise(&mut out, Role::Eat, urgency(view.food_min, LIMIT_EAT));
     raise(&mut out, Role::Drink, urgency(view.drink_min, LIMIT_DRINK));
     if ag.extra_needs {
         raise(&mut out, Role::Wash, urgency(view.wash_min, LIMIT_HYGIENE));
-        let talk_share = view.traits.map_or(0.5, |t| t.share(Trait::Talk));
-        let social_limit = (f64::from(LIMIT_SOCIAL) / (0.5 + talk_share)).round() as u32;
         if !view.partners.is_empty() {
-            raise(&mut out, Role::Talk, urgency(view.talk_min, social_limit));
+            raise(&mut out, Role::Talk, urgency(view.talk_min, social_limit(view.traits)));
         }
         let rent = view.rent_overdue_min.map(|m| m.max(1));
         raise(&mut out, Role::Housing, urgency(rent, RENT_RAMP_DAYS * view.day_minutes.max(1)).max(if rent.is_some() { 1 } else { 0 }));
@@ -191,8 +226,11 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
         mul(&mut out, Role::Rest, 1.0 + f64::from(view.stress.clamp(0, 1000)) / 1000.0);
         mul(&mut out, Role::Work, 0.75 + 0.5 * tr.share(Trait::Obedience));
     }
+    // [NEW] 8.5: fear at the threshold comes before every need, window and mood. It halves in 10
+    // minutes, so a flight put off is a flight lost.
     if ag.fear_role && view.fear >= cfg.morale.flee_threshold {
-        out.insert(Role::Flee, (10.0 * view.fear).round() as i32);
+        let top = out.values().copied().max().unwrap_or(0);
+        out.insert(Role::Flee, top + (10.0 * view.fear).round() as i32);
     }
     out
 }
@@ -395,5 +433,76 @@ mod tests {
         let mut close = dv();
         close.partner_close.insert(PersonId(3), 90);
         assert_eq!(talk_target(&close, &c), Some(PersonId(3)));
+    }
+
+    /// s07 8.3: the social limit shrinks with the talk trait, and the talk score is full at it.
+    #[test]
+    fn the_social_limit_follows_the_talk_trait() {
+        let of = |talk: u8| social_limit(Some(Traits::default().with(Trait::Talk, talk)));
+        assert_eq!((social_limit(None), of(50)), (LIMIT_SOCIAL, LIMIT_SOCIAL));
+        // shares 0.99865 and 0.00135 (z of +3 and -3)
+        assert_eq!((of(80), of(20)), (480, 1436));
+        let c = MindConfig { agency: crate::config::AgencyConfig { personality: false, ..Default::default() }, ..MindConfig::default() };
+        for talk in [20, 50, 80] {
+            let talked = |ago: u32| AgentView { traits: Some(Traits::default().with(Trait::Talk, talk)), talk_min: Some(ago), ..dv() };
+            assert_eq!(scores(&talked(of(talk)), 600, &c)[&Rl::Talk], 1000, "{talk}");
+            assert!(scores(&talked(of(talk) - 1), 600, &c)[&Rl::Talk] < 1000, "{talk}");
+        }
+    }
+
+    /// Who wakes rested inside the night window stays up; who was woken early in his sleep goes back to bed.
+    #[test]
+    fn the_night_window_sends_no_rested_person_back_to_bed() {
+        let c = MindConfig::default();
+        let at_four = |awake: u32, pressure: Option<u32>, cfg: &MindConfig| {
+            let v = AgentView { awake_min: Some(awake), sleep_pressure_min: pressure, ..dv() };
+            best_roles(&v, 240, cfg)[0].0
+        };
+        for (awake, pressure) in [(10, Some(0)), (400, Some(RESTED_MIN - 1)), (RESTED_MIN - 1, None)] {
+            assert_eq!(at_four(awake, pressure, &c), Rl::Rest, "awake {awake}, pressure {pressure:?}");
+        }
+        // an hour of sleep after a long day, broken off ten minutes ago
+        for (awake, pressure) in [(10, Some(632)), (RESTED_MIN, None)] {
+            assert_eq!(at_four(awake, pressure, &c), Rl::Sleep, "awake {awake}, pressure {pressure:?}");
+        }
+        assert_eq!(at_four(10, Some(0), &p()), Rl::Sleep, "the parity brain knows only the window");
+    }
+
+    /// Outside the night window the need for sleep speaks only after a normal waking day.
+    #[test]
+    fn nobody_goes_to_bed_before_the_night_unless_his_day_was_long() {
+        let c = MindConfig::default();
+        let evening = |awake: u32, cfg: &MindConfig| scores(&AgentView { workday: false, awake_min: Some(awake), ..dv() }, 1230, cfg).get(&Rl::Sleep).copied();
+        assert_eq!(evening(WAKING_DAY - 1, &c), None);
+        assert_eq!(evening(WAKING_DAY, &c), Some(640));
+        assert_eq!(evening(LIMIT_SLEEP, &c), Some(1000));
+        assert_eq!(evening(900, &p()), Some(562), "the parity brain has the bare urgency");
+    }
+
+    /// spec-mind-perc:F4 (s07 8.5): fear at the threshold wins over every need at its cap, the sad
+    /// and stressed mood, the shift and the night's sleep; just under it there is no flight.
+    #[test]
+    fn fear_at_the_threshold_beats_every_other_role() {
+        let c = MindConfig::default();
+        let limit = c.morale.flee_threshold;
+        let worst = AgentView {
+            awake_min: Some(9999),
+            food_min: Some(9999),
+            drink_min: Some(9999),
+            wash_min: Some(9999),
+            talk_min: Some(9999),
+            rent_overdue_min: Some(99_999),
+            mood_p: -301,
+            stress: 1000,
+            traits: Some(Traits::default().with(Trait::Talk, 100)),
+            fear: limit,
+            ..dv()
+        };
+        for minute in [100, 600, 783, 1200] {
+            let best = best_roles(&worst, minute, &c);
+            assert_eq!(best[0].0, Rl::Flee, "minute {minute}: {best:?}");
+            assert!(best[1].1 > (10.0 * limit) as i32, "minute {minute}: ten times the fear alone would lose: {best:?}");
+            assert!(!scores(&AgentView { fear: limit - 1.0, ..worst.clone() }, minute, &c).contains_key(&Rl::Flee), "minute {minute}");
+        }
     }
 }

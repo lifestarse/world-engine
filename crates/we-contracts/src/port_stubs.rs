@@ -5,13 +5,16 @@
 
 use crate::consistency::{home_setup_errors, population_errors};
 use crate::control::Observation;
+use crate::error::{PortError, PortResult};
 use crate::genesis::{GenesisSpec, GiftKey, HomeSpec, TechTier};
 use crate::keys::*;
+use crate::polity::*;
 use crate::ports::*;
 use crate::scales::*;
 use crate::simple::SimpleValue;
 use crate::validate::Record;
 use crate::world::*;
+use crate::world_acts::LevyWay;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -115,6 +118,32 @@ impl PlanetHandle for ToyPlanet {
             elev_m: elev,
         }
     }
+    /// Equal cell areas; land cells carry middling soil and water, every third land cell some ore; a
+    /// river runs east along the land.
+    fn columns(&self) -> PlanetColumns {
+        let n = self.cells as usize;
+        let land: Vec<bool> = (0..self.cells).map(|i| self.elev(i) > 0.0).collect();
+        let on = |i: usize, x: f64| if land[i] { x } else { 0.0 };
+        let ore = |i: usize| if land[i] && i % 3 == 0 { 0.4 } else { 0.0 };
+        PlanetColumns {
+            area_frac: vec![1.0 / n as f64; n],
+            sea: land.iter().map(|l| !l).collect(),
+            lake: vec![false; n],
+            ice: vec![false; n],
+            river: land.clone(),
+            flow_km3y: (0..n).map(|i| on(i, 1.0)).collect(),
+            next: (0..n).map(|i| land[i].then(|| CellId(((i + 1) % n) as u32))).collect(),
+            boundary: vec![PlateBoundary::None; n],
+            volcano: vec![0.0; n],
+            fertile_soil: (0..n).map(|i| on(i, 0.6)).collect(),
+            fresh_water: (0..n).map(|i| on(i, 0.7)).collect(),
+            iron: (0..n).map(ore).collect(),
+            copper: (0..n).map(ore).collect(),
+            tin: vec![0.0; n],
+            salt: (0..n).map(|i| on(i, 0.1)).collect(),
+            coal: (0..n).map(|i| on(i, 0.2)).collect(),
+        }
+    }
     fn fingerprint(&self) -> Hash128 {
         let elev: Vec<i64> = (0..self.cells).map(|i| self.elev(i) as i64).collect();
         fp(&(&self.r, elev))
@@ -133,25 +162,37 @@ impl ToyCosmos {
 }
 
 impl PlanetCosmos for ToyCosmos {
-    fn genesis_world(&self, seed: WorldSeed, _spec: &GenesisSpec) -> PlanetRef {
+    fn genesis_world(&self, seed: WorldSeed, _spec: &GenesisSpec) -> PortResult<PlanetRef> {
         // The first hosting planet of system 0.
-        (0..).map(|k| self.planet_ref(seed, [0, 0, 0, 0, k])).find(|r| self.may_host(r)).expect("some planet hosts")
+        for k in 0..64 {
+            let r = self.planet_ref(seed, [0, 0, 0, 0, k])?;
+            if self.may_host(&r)? {
+                return Ok(r);
+            }
+        }
+        Err(PortError::Unavailable { what: "genesis world", reason: "no hosting planet in system 0".into() })
     }
-    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
-        let h = fp(&(seed, path)).low_u64() >> 1; // 63-bit hash id
-        PlanetRef { seed, path, planet_id: PlanetId(h) }
+    fn planet_ref(&self, seed: WorldSeed, path: [i64; 5]) -> PortResult<PlanetRef> {
+        if path.iter().any(|c| *c < 0) {
+            return Err(PortError::BadAddress(format!("{path:?}")));
+        }
+        Ok(ToyCosmos::make_ref(seed, path))
     }
-    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> Vec<PlanetRef> {
+    fn planets_of(&self, seed: WorldSeed, system: [i64; 4]) -> PortResult<Vec<PlanetRef>> {
+        if system.iter().any(|c| *c < 0) {
+            return Err(PortError::BadAddress(format!("{system:?}")));
+        }
         let n = Stream::root(seed).sub("planets").below(fp(&system).low_u64(), 6) as i64 + 1;
-        (0..n).map(|k| self.planet_ref(seed, [system[0], system[1], system[2], system[3], k])).collect()
+        Ok((0..n).map(|k| ToyCosmos::make_ref(seed, [system[0], system[1], system[2], system[3], k])).collect())
     }
-    fn may_host(&self, r: &PlanetRef) -> bool {
-        r.path[4] % 2 == 1
+    fn may_host(&self, r: &PlanetRef) -> PortResult<bool> {
+        ToyCosmos::check(r)?;
+        Ok(r.path[4] % 2 == 1)
     }
-    fn conditions(&self, r: &PlanetRef) -> PlanetConditions {
-        let life = self.may_host(r);
-        let card = self.planet(r).card();
-        PlanetConditions {
+    fn conditions(&self, r: &PlanetRef) -> PortResult<PlanetConditions> {
+        let life = self.may_host(r)?;
+        let card = self.planet(r)?.card();
+        Ok(PlanetConditions {
             planet: r.clone(),
             world_type: card.world_type,
             star_class: "G2V".into(),
@@ -164,6 +205,7 @@ impl PlanetCosmos for ToyCosmos {
             sea_fraction: card.sea_fraction,
             land_fraction: card.land_fraction,
             ice_fraction: 0.0,
+            hydrothermal_vents: false,
             solar_day_h: card.solar_day_h,
             year_days: card.year_days,
             has_life: life,
@@ -172,30 +214,48 @@ impl PlanetCosmos for ToyCosmos {
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),
             fingerprint: card.fingerprint,
-        }
+        })
     }
-    fn planet(&self, r: &PlanetRef) -> Arc<dyn PlanetHandle> {
+    fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {
+        ToyCosmos::check(r)?;
         let mut c = self.cache.borrow_mut();
         if let Some(p) = c.get(r) {
-            return p.clone();
+            return Ok(p.clone());
         }
         if c.len() >= self.limit {
-            let first = c.keys().next().cloned().expect("non-empty");
-            c.remove(&first);
+            if let Some(first) = c.keys().next().cloned() {
+                c.remove(&first);
+            }
         }
         let p = Arc::new(ToyPlanet { r: r.clone(), cells: 16 });
         c.insert(r.clone(), p.clone());
-        p
+        Ok(p)
     }
     fn cache_info(&self) -> CacheInfo {
         CacheInfo { planets: self.cache.borrow().len(), limit: self.limit }
     }
-    fn snapshot_year(&self, _r: &PlanetRef) -> CosmicYear {
-        CosmicYear(4.6e9)
+    fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear> {
+        ToyCosmos::check(r)?;
+        Ok(CosmicYear(4.6e9))
     }
-    fn window(&self, r: &PlanetRef) -> LifeWindow {
-        let life = self.may_host(r);
-        LifeWindow { minds_from: life.then_some(CosmicYear(4.0e9)), life_until: life.then_some(CosmicYear(5.5e9)) }
+    fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow> {
+        let life = self.may_host(r)?;
+        Ok(LifeWindow { minds_from: life.then_some(CosmicYear(4.0e9)), life_until: life.then_some(CosmicYear(5.5e9)) })
+    }
+}
+
+impl ToyCosmos {
+    fn make_ref(seed: WorldSeed, path: [i64; 5]) -> PlanetRef {
+        let h = fp(&(seed, path)).low_u64() >> 1; // 63-bit hash id
+        PlanetRef { seed, path, planet_id: PlanetId(h) }
+    }
+    /// A ref whose id does not match its path is forged.
+    fn check(r: &PlanetRef) -> PortResult<()> {
+        if ToyCosmos::make_ref(r.seed, r.path) == *r {
+            Ok(())
+        } else {
+            Err(PortError::ForgedRef)
+        }
     }
 }
 
@@ -221,6 +281,10 @@ fn human() -> SpeciesProfile {
         t_max_c: 45.0,
         p_min_bar: 0.5,
         p_max_bar: 3.0,
+        mass_kg: 65.0,
+        sex_system: SexSystem::Two,
+        manipulator: 0.9,
+        tech_cap: 16,
     }
 }
 
@@ -239,40 +303,61 @@ fn draft(p: &SpeciesProfile, sex: Sex, age: f64) -> BodyDraft {
     BodyDraft { species_id: p.species_id, age_years: age, span_years: p.lifespan_y, sex, stage, phase: 0 }
 }
 
-impl Life for ToyLife {
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> bool {
-        ToyCosmos::new().window(r).minds_from.is_some_and(|m| m.0 <= year.0)
+/// A year outside the timeline is a bad argument, never "no humans" or "no minds".
+fn check_year(year: CosmicYear) -> PortResult<()> {
+    if year.0.is_finite() {
+        Ok(())
+    } else {
+        Err(PortError::BadArg(format!("year {}", year.0)))
     }
-    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> Option<Biosphere> {
-        let minds = c.minds_from?;
-        (year.0 >= minds.0 && c.life_until.is_none_or(|u| year.0 < u.0)).then(|| Biosphere {
+}
+
+fn check_age(age_years: f64) -> PortResult<f64> {
+    if age_years.is_finite() && age_years >= 0.0 {
+        Ok(age_years)
+    } else {
+        Err(PortError::BadArg(format!("age {age_years}")))
+    }
+}
+
+impl Life for ToyLife {
+    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool> {
+        check_year(year)?;
+        Ok(ToyCosmos::new().window(r)?.minds_from.is_some_and(|m| m.0 <= year.0))
+    }
+    fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>> {
+        check_year(year)?;
+        let Some(minds) = c.minds_from else { return Ok(None) };
+        Ok((year.0 >= minds.0 && c.life_until.is_none_or(|u| year.0 < u.0)).then(|| Biosphere {
             planet: c.planet.clone(),
             epoch: 0,
             year,
             species: vec![human()],
             shares: vec![1.0],
             genesis: false,
-        })
+        }))
     }
-    fn genesis_biosphere(&self, c: &PlanetConditions, _spec: &GenesisSpec, year: CosmicYear) -> Biosphere {
-        Biosphere { planet: c.planet.clone(), epoch: 0, year, species: vec![human()], shares: vec![1.0], genesis: true }
+    fn genesis_biosphere(&self, c: &PlanetConditions, _spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere> {
+        check_year(year)?;
+        Ok(Biosphere { planet: c.planet.clone(), epoch: 0, year, species: vec![human()], shares: vec![1.0], genesis: true })
     }
-    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> BodyFacts {
+    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts> {
+        let age_years = check_age(age_years)?;
         let imprint = Stream::root(seed).sub("imprint").unit(p.species_id.0);
-        BodyFacts { species_id: p.species_id, is_human: p.is_human, solo_mind: p.solo_mind, imprint, age_years }
+        Ok(BodyFacts { species_id: p.species_id, is_human: p.is_human, solo_mind: p.solo_mind, imprint, age_years })
     }
-    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> BodyDraft {
+    fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft> {
         let sex = if rng.chance("sex", 0.5) { Sex::Female } else { Sex::Male };
-        draft(p, sex, rng.range_f64("age", 0.0, p.maturity_y))
+        Ok(draft(p, sex, rng.range_f64("age", 0.0, p.maturity_y)))
     }
-    fn genesis_body(&self, spec: &GenesisSpec, rng: Stream) -> BodyDraft {
-        let p = human();
+    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft> {
+        let asked = spec.age_years.map(check_age).transpose()?;
         let sex = spec.sex.unwrap_or(if rng.chance("sex", 0.5) { Sex::Female } else { Sex::Male });
-        let age = spec.age_years.unwrap_or_else(|| rng.range_f64("age", p.maturity_y, 40.0));
-        draft(&p, sex, age)
+        let age = asked.unwrap_or_else(|| rng.range_f64("age", p.maturity_y, 40.0));
+        Ok(draft(p, sex, age))
     }
-    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> f64 {
-        (age_years / p.maturity_y).clamp(0.0, 1.0)
+    fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64> {
+        Ok((check_age(age_years)? / p.maturity_y).clamp(0.0, 1.0))
     }
 }
 
@@ -329,37 +414,16 @@ impl ToySociety {
     }
 }
 
-impl Society for ToySociety {
-    fn political_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, year: CosmicYear, _gifts: &[GiftKey]) -> PoliticalMap {
-        self.map_of(planet, c, b, year, TechTier::DEFAULT)
-    }
-    fn genesis_home(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, year: CosmicYear) -> (PoliticalMap, HomeSetup) {
-        let m = self.map_of(planet, c, b, year, spec.tech);
-        let city = m.settlements[0].clone();
-        let point = self.scene_point(planet, &m, &PlaceQuery { settlement_id: city.settlement_id, roll: 0.0 });
-        let home = HomeSetup {
-            city_id: city.settlement_id,
-            city_kind: city.tier.clone(),
-            housing: PropKey::new("house").unwrap(),
-            occupation: PropKey::new("farmer").unwrap(),
-            workplace: PropKey::new("field").unwrap(),
-            address: "1 Mill Lane".into(),
-            currency: CurrencyKey::new("coin").unwrap(),
-            monthly_income: Money(100),
-            monthly_rent: Money(10),
-            savings: Money(0),
-            people: vec![KnownPerson { person_id: PersonId(2), name: "Ana".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: city.settlement_id, city: city.name.clone(), sex: Some(crate::scales::Sex::Female) }],
-            belongings: vec![GoodId::new("knife").unwrap()],
-            point,
-        };
-        (m, home)
-    }
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> ScenePoint {
-        let s = m.settlement(q.settlement_id).expect("settlement of the map");
-        let cell = planet.cell(s.cell).expect("cell");
-        let p = m.province(s.province_id).expect("province");
+impl ToySociety {
+    fn point_of(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault> {
+        if !(0.0..1.0).contains(&q.roll) {
+            return Err(SocietyFault::BadRoll);
+        }
+        let s = m.settlement(q.settlement_id).ok_or(SocietyFault::UnknownSettlement)?;
+        let cell = planet.cell(s.cell).ok_or(SocietyFault::UnknownSettlement)?;
+        let p = m.province(s.province_id).ok_or(SocietyFault::UnknownSettlement)?;
         let country = s.country_id.and_then(|id| m.country(id));
-        ScenePoint {
+        Ok(ScenePoint {
             planet: m.planet.clone(),
             year: m.year,
             lat: s.lat,
@@ -378,19 +442,150 @@ impl Society for ToySociety {
             // The roll picks a spot; denser near the centre.
             local_people: ((1.0 - q.roll) * s.population as f64).ceil() as u64,
             tech: m.tech,
+        })
+    }
+    fn lore(m: &PoliticalMap) -> MapLore {
+        MapLore { prov_lang: vec![0; 2], site_reasons: m.settlements.iter().map(|s| (s.settlement_id, vec![SiteReason::Farmland])).collect(), ..MapLore::default() }
+    }
+}
+
+/// One state that owns the cells of the toy map's settlements; its army grows by one per year.
+struct ToyPolity {
+    year: i64,
+    cells: Vec<CellId>,
+    population: u64,
+}
+
+impl PolityQuery for ToyPolity {
+    fn now(&self) -> f64 {
+        self.year as f64
+    }
+    fn year(&self) -> i64 {
+        self.year
+    }
+    fn advance(&mut self, years: f64) -> Result<(), SocietyFault> {
+        if !(years.is_finite() && years >= 0.0) {
+            return Err(SocietyFault::Polity("time only runs forward".into()));
+        }
+        self.year += years.floor() as i64;
+        Ok(())
+    }
+    fn state_of(&self, cell: CellId) -> Option<u32> {
+        self.cells.contains(&cell).then_some(0)
+    }
+    fn states(&self, _alive_only: bool) -> Vec<u32> {
+        vec![0]
+    }
+    fn state_card(&self, id: u32) -> Result<PolityCard, SocietyFault> {
+        if id != 0 {
+            return Err(SocietyFault::Polity(format!("unknown state {id}")));
+        }
+        Ok(PolityCard {
+            id,
+            name: "Realm".into(),
+            alive: true,
+            population: self.population,
+            urban: self.population / 2,
+            army: self.year as f64,
+            guard: 1,
+            tax: 0.1,
+            treasury: 0.0,
+            stability: 0.5,
+            legitimacy: 0.5,
+            food: 6.0,
+            conscription: LevyWay::Levy,
+            law: LawCode::Custom,
+            land: LandLaw::Communal,
+            capital: 0,
+            founded: 0,
+            died: None,
+            overlord: None,
+            provinces: vec![0],
+            vassals: vec![],
+            wars: vec![],
+            allies: vec![],
+            neighbours: vec![],
+        })
+    }
+    fn events_for(&self, place: PolityPlace, _t0: f64, _t1: f64) -> Result<Vec<PEvent>, SocietyFault> {
+        match place {
+            PolityPlace::Settlement(i) if i as usize >= self.cells.len() => Err(SocietyFault::UnknownSettlement),
+            PolityPlace::State(id) if id != 0 => Err(SocietyFault::Polity(format!("unknown state {id}"))),
+            PolityPlace::Province(id) if id != 0 => Err(SocietyFault::Polity(format!("unknown province {id}"))),
+            _ => Ok(Vec::new()),
         }
     }
-    fn genesis_map(&self, planet: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, spec: &GenesisSpec, _home_year: CosmicYear, year: CosmicYear) -> PoliticalMap {
-        self.map_of(planet, c, b, year, spec.tech)
+    fn ledger(&self, _id: u32, _year: i64) -> Option<LedgerRow> {
+        None
     }
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, _lat: f64, lon: f64) -> ScenePoint {
-        let s = m.settlements.iter().min_by(|a, b| (a.lon - lon).abs().total_cmp(&(b.lon - lon).abs()).then(a.settlement_id.cmp(&b.settlement_id))).expect("settlements");
-        self.scene_point(planet, m, &PlaceQuery { settlement_id: s.settlement_id, roll: 0.5 })
+}
+
+impl Society for ToySociety {
+    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, _gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        if w.biosphere.species.is_empty() {
+            return Err(SocietyFault::NoSpecies);
+        }
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, TechTier::DEFAULT);
+        let lore = Self::lore(&m);
+        Ok((m, lore))
+    }
+    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault> {
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let city = m.settlements.iter().find(|s| site_ok.is_none_or(|f| f(s.lat, s.lon))).ok_or(SocietyFault::NoHome)?.clone();
+        let point = self.point_of(w.planet, &m, &PlaceQuery { settlement_id: city.settlement_id, roll: 0.0 })?;
+        let home = HomeSetup {
+            city_id: city.settlement_id,
+            city_kind: city.tier.clone(),
+            housing: PropKey::new("house").unwrap(),
+            occupation: PropKey::new("farmer").unwrap(),
+            workplace: PropKey::new("field").unwrap(),
+            address: "1 Mill Lane".into(),
+            currency: CurrencyKey::new("coin").unwrap(),
+            monthly_income: Money(100),
+            monthly_rent: Money(10),
+            savings: Money(0),
+            people: vec![KnownPerson { person_id: PersonId(2), name: "Ana".into(), relation: RelationKey::new("mother").unwrap(), settlement_id: city.settlement_id, city: city.name.clone(), sex: Some(crate::scales::Sex::Female), occupation: Some(PropKey::new("weaver").unwrap()) }],
+            belongings: vec![GoodId::new("knife").unwrap()],
+            point,
+        };
+        let lore = MapLore { species: Some(w.biosphere.species[0].species_id), ..Self::lore(&m) };
+        Ok((m, home, lore))
+    }
+    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault> {
+        self.point_of(planet, m, q)
+    }
+    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, _home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault> {
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let lore = Self::lore(&m);
+        Ok((m, lore))
+    }
+    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault> {
+        Ok(GenesisCounts::of(&self.genesis_map(w, spec, home_year, year)?.0))
+    }
+    fn genesis_tech(&self, _w: &SocietyWorld<'_>, spec: &GenesisSpec, _home_year: CosmicYear, _to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault> {
+        Ok((spec.tech, vec![]))
+    }
+    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, _lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault> {
+        let s = m.settlements.iter().min_by(|a, b| (a.lon - lon).abs().total_cmp(&(b.lon - lon).abs()).then(a.settlement_id.cmp(&b.settlement_id))).ok_or(SocietyFault::NoSettlement)?;
+        self.point_of(planet, m, &PlaceQuery { settlement_id: s.settlement_id, roll: 0.5 })
     }
     fn trip(&self, _planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute> {
         let to = m.settlement(settlement).ok_or(NoLandRoute { to: settlement })?;
         let km = (to.lon - from.lon).abs() * 111.32;
         Ok(Trip { km, minutes: (km / 5.0 * 60.0).round() as u32, mode: TravelMode::Foot })
+    }
+    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        let (m, _) = self.political_map(w, year, gifts)?;
+        Ok(Box::new(ToyPolity { year: year.0.floor() as i64, cells: m.settlements.iter().map(|s| s.cell).collect(), population: m.population }))
+    }
+    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault> {
+        let (m, _) = self.genesis_map(w, spec, home_year, home_year)?;
+        Ok(Box::new(ToyPolity { year: home_year.0.floor() as i64, cells: m.settlements.iter().map(|s| s.cell).collect(), population: m.population }))
+    }
+    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault> {
+        let (m, _) = self.political_map(w, year, gifts)?;
+        let species = w.biosphere.species.iter().map(|p| SpeciesPolity { species_id: p.species_id, tier: m.tech, provinces: 1, sites: m.settlements.len() as u32, states: 1, people: m.population as f64, history: String::new() }).collect();
+        Ok(Coexistence { year: year.0.floor() as i64, species, contacts: vec![] })
     }
 }
 
@@ -511,38 +706,42 @@ impl BodyTiming for ToyTiming {
 
 fn world() -> (ToyCosmos, PlanetRef, PlanetConditions, Biosphere) {
     let cos = ToyCosmos::new();
-    let r = cos.genesis_world(WorldSeed(42), &GenesisSpec::default());
-    let c = cos.conditions(&r);
-    let b = ToyLife.biosphere(&c, cos.snapshot_year(&r)).expect("minds");
+    let r = cos.genesis_world(WorldSeed(42), &GenesisSpec::default()).unwrap();
+    let c = cos.conditions(&r).unwrap();
+    let b = ToyLife.biosphere(&c, cos.snapshot_year(&r).unwrap()).unwrap().expect("minds");
     (cos, r, c, b)
 }
 
 #[test]
 fn planet_and_cosmos_contracts() {
     let (cos, r, c, _) = world();
-    assert!(cos.may_host(&r));
+    assert!(cos.may_host(&r).unwrap());
     assert!(c.check().is_ok(), "{:?}", c.errors());
     // Same ref -> same fingerprint, through the cache and after eviction.
-    let fp1 = cos.planet(&r).fingerprint();
+    let fp1 = cos.planet(&r).unwrap().fingerprint();
     for k in 0..4 {
-        cos.planet(&cos.planet_ref(WorldSeed(42), [9, 9, 9, 9, k]));
+        cos.planet(&cos.planet_ref(WorldSeed(42), [9, 9, 9, 9, k]).unwrap()).unwrap();
     }
     assert!(cos.cache_info().planets <= cos.cache_info().limit);
-    assert_eq!(cos.planet(&r).fingerprint(), fp1);
-    assert_eq!(ToyCosmos::new().planet(&r).fingerprint(), fp1);
+    assert_eq!(cos.planet(&r).unwrap().fingerprint(), fp1);
+    assert_eq!(ToyCosmos::new().planet(&r).unwrap().fingerprint(), fp1);
     // A different seed gives a different planet.
-    assert_ne!(cos.planet_ref(WorldSeed(43), r.path).planet_id, r.planet_id);
+    assert_ne!(cos.planet_ref(WorldSeed(43), r.path).unwrap().planet_id, r.planet_id);
     // may_host false GUARANTEES no life.
-    for pr in cos.planets_of(WorldSeed(42), [0, 0, 0, 0]) {
-        if !cos.may_host(&pr) {
-            let pc = cos.conditions(&pr);
+    for pr in cos.planets_of(WorldSeed(42), [0, 0, 0, 0]).unwrap() {
+        if !cos.may_host(&pr).unwrap() {
+            let pc = cos.conditions(&pr).unwrap();
             assert!(!pc.has_life && pc.minds_from.is_none());
-            assert!(ToyLife.biosphere(&pc, CosmicYear(4.6e9)).is_none());
-            assert!(!ToyLife.may_have_humans(&pr, CosmicYear(4.6e9)));
-            assert_eq!(cos.window(&pr), LifeWindow::default());
+            assert!(ToyLife.biosphere(&pc, CosmicYear(4.6e9)).unwrap().is_none());
+            assert!(!ToyLife.may_have_humans(&pr, CosmicYear(4.6e9)).unwrap());
+            assert_eq!(cos.window(&pr).unwrap(), LifeWindow::default());
         }
     }
-    let p = cos.planet(&r);
+    // Bad input is an error, never folded into another planet or a panic.
+    assert!(matches!(cos.planet_ref(WorldSeed(42), [-1, 0, 0, 0, 0]), Err(PortError::BadAddress(_))));
+    let forged = PlanetRef { planet_id: PlanetId(r.planet_id.0 ^ 1), ..r.clone() };
+    assert_eq!(cos.conditions(&forged), Err(PortError::ForgedRef));
+    let p = cos.planet(&r).unwrap();
     let card = p.card();
     assert!(card.check().is_ok());
     assert!(p.cell(CellId(card.cells)).is_none());
@@ -551,6 +750,10 @@ fn planet_and_cosmos_contracts() {
     let patch = p.refine(0.0, 10.0, RefineLevel::City, REFINE_N);
     assert!(patch.check().is_ok());
     assert_eq!(patch, p.refine(0.0, 10.0, RefineLevel::City, REFINE_N));
+    let cols = p.columns();
+    assert_eq!(cols.errors(), vec![], "MUST pass PlanetColumns::errors");
+    assert_eq!(cols.cells(), card.cells as usize);
+    assert_eq!(cols, p.columns(), "columns are a pure function of the planet");
 }
 
 #[test]
@@ -558,43 +761,98 @@ fn life_contracts() {
     let (_, r, c, b) = world();
     assert!(b.check().is_ok());
     assert!(b.has_human());
-    assert!(ToyLife.may_have_humans(&r, b.year));
+    assert!(ToyLife.may_have_humans(&r, b.year).unwrap());
     let p = &b.species[0];
+    assert!(p.check().is_ok(), "{:?}", p.errors());
     let st = Stream::root(WorldSeed(7)).sub("young");
-    let d1 = ToyLife.young_body(p, st);
-    assert_eq!(d1, ToyLife.young_body(p, st), "same stream, same body");
+    let d1 = ToyLife.young_body(p, st).unwrap();
+    assert_eq!(d1, ToyLife.young_body(p, st).unwrap(), "same stream, same body");
     assert!(d1.check().is_ok());
     let spec = GenesisSpec { sex: Some(Sex::Female), age_years: Some(30.0), ..GenesisSpec::default() };
-    let g = ToyLife.genesis_body(&spec, st);
+    let g = ToyLife.genesis_body(p, &spec, st).unwrap();
     assert_eq!((g.sex, g.age_years, g.stage), (Sex::Female, 30.0, LifeStage::Adult));
-    assert!(ToyLife.genesis_biosphere(&c, &spec, b.year).genesis);
-    let f = ToyLife.body_facts(p, WorldSeed(7), 30.0);
+    assert!(ToyLife.genesis_biosphere(&c, &spec, b.year).unwrap().genesis);
+    let f = ToyLife.body_facts(p, WorldSeed(7), 30.0).unwrap();
     assert!(f.check().is_ok());
-    assert_eq!(f, ToyLife.body_facts(p, WorldSeed(7), 30.0));
-    assert_eq!(ToyLife.brain_power(p, 40.0), 1.0);
+    assert_eq!(f, ToyLife.body_facts(p, WorldSeed(7), 30.0).unwrap());
+    assert_eq!(ToyLife.brain_power(p, 40.0).unwrap(), 1.0);
+    // Bad input is an error, never "no humans", "no minds" or a made-up value.
+    let lifeless = PlanetConditions { minds_from: None, ..c.clone() };
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let year = CosmicYear(bad);
+        assert!(matches!(ToyLife.may_have_humans(&r, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.biosphere(&c, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.biosphere(&lifeless, year), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.genesis_biosphere(&c, &spec, year), Err(PortError::BadArg(_))), "{bad}");
+    }
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        let asked = GenesisSpec { age_years: Some(bad), ..GenesisSpec::default() };
+        assert!(matches!(ToyLife.genesis_body(p, &asked, st), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.body_facts(p, WorldSeed(7), bad), Err(PortError::BadArg(_))), "{bad}");
+        assert!(matches!(ToyLife.brain_power(p, bad), Err(PortError::BadArg(_))), "{bad}");
+    }
 }
 
 #[test]
 fn society_contracts() {
     let (cos, r, c, b) = world();
-    let planet = cos.planet(&r);
-    let m = ToySociety.political_map(planet.as_ref(), &c, &b, b.year, &[]);
+    let planet = cos.planet(&r).unwrap();
+    let tech = crate::genesis::TechConfig::default();
+    let w = SocietyWorld { planet: planet.as_ref(), conditions: &c, biosphere: &b, tech: &tech };
+    let (m, lore) = ToySociety.political_map(&w, b.year, &[]).unwrap();
     assert_eq!(population_errors(&m), vec![], "MUST pass population_errors");
     assert!(m.check().is_ok());
+    assert!(m.settlements.iter().all(|s| lore.site_reasons.contains_key(&s.settlement_id)), "lore covers every settlement");
     let spec = GenesisSpec::default();
-    let (gm, home) = ToySociety.genesis_home(planet.as_ref(), &c, &b, &spec, b.year);
+    let (gm, home, home_lore) = ToySociety.genesis_home(&w, &spec, b.year, None).unwrap();
     let hs = HomeSpec { species_id: b.species[0].species_id, tech: spec.tech };
     assert_eq!(home_setup_errors(&hs, &home, &gm), vec![]);
     assert!(home.check().is_ok());
-    assert_eq!(ToySociety.genesis_map(planet.as_ref(), &c, &b, &spec, b.year, b.year), gm, "same history as genesis_home");
-    let pt = ToySociety.point_at(planet.as_ref(), &gm, 0.0, home.point.lon);
+    let (gm2, map_lore) = ToySociety.genesis_map(&w, &spec, b.year, b.year).unwrap();
+    assert_eq!(gm2, gm, "same history as genesis_home");
+    assert_eq!(home_lore.species, Some(b.species[0].species_id), "the home names its genesis species");
+    assert_eq!(map_lore.species, None, "a map without a home has no genesis species");
+    let counts = ToySociety.genesis_counts(&w, &spec, b.year, b.year).unwrap();
+    assert_eq!(counts, GenesisCounts::of(&gm), "the counts of the genesis map");
+    assert_eq!((counts.countries.len(), counts.owners.len()), (gm.countries.len(), gm.settlements.len()));
+    // The tech timeline agrees with the genesis map, for a tier other than the default too.
+    for tech in [spec.tech, TechTier::Bronze] {
+        let asked = GenesisSpec { tech, ..spec.clone() };
+        let (map, _) = ToySociety.genesis_map(&w, &asked, b.year, b.year).unwrap();
+        let to = b.year.0.floor() as i64 + 100;
+        assert_eq!(ToySociety.genesis_tech(&w, &asked, b.year, to).unwrap(), (map.tech, vec![]), "{tech}");
+        assert_eq!(map.tech, tech);
+    }
+    // A site test that refuses every settlement gives an error, not a degenerate home.
+    let never = |_: f64, _: f64| false;
+    assert_eq!(ToySociety.genesis_home(&w, &spec, b.year, Some(&never)).err(), Some(SocietyFault::NoHome));
+    let pt = ToySociety.point_at(planet.as_ref(), &gm, 0.0, home.point.lon).unwrap();
     assert_eq!(pt.settlement_id, home.city_id);
     assert!(pt.check().is_ok());
+    let bad_roll = PlaceQuery { settlement_id: home.city_id, roll: 1.0 };
+    assert_eq!(ToySociety.scene_point(planet.as_ref(), &gm, &bad_roll), Err(SocietyFault::BadRoll));
     let other = gm.settlements[1].settlement_id;
     let t = ToySociety.trip(planet.as_ref(), &gm, &home.point, other).unwrap();
     assert!(t.km > 0.0 && t.minutes > 0);
     let nowhere = SiteId { cell: CellId(999), nth: 0 };
     assert_eq!(ToySociety.trip(planet.as_ref(), &gm, &home.point, nowhere), Err(NoLandRoute { to: nowhere }));
+    // The polity facade: time runs forward only; the home cell belongs to a state with a card.
+    let mut pw = ToySociety.genesis_polity(&w, &spec, b.year).unwrap();
+    let state = pw.state_of(home.point.cell).expect("home cell has a state");
+    let y0 = pw.year();
+    pw.advance(2.0).unwrap();
+    assert_eq!(pw.year(), y0 + 2);
+    assert!(pw.advance(-1.0).is_err());
+    assert!(pw.state_card(state).unwrap().alive);
+    // The events of a known place are a list; an unknown place is an error.
+    let (t0, t1) = (y0 as f64, y0 as f64 + 2.0);
+    assert!(pw.events_for(PolityPlace::State(state), t0, t1).is_ok());
+    assert_eq!(pw.events_for(PolityPlace::Settlement(u32::MAX), t0, t1), Err(SocietyFault::UnknownSettlement));
+    for (place, what) in [(PolityPlace::State(u32::MAX), "state"), (PolityPlace::Province(u32::MAX), "province")] {
+        assert_eq!(pw.events_for(place, t0, t1), Err(SocietyFault::Polity(format!("unknown {what} {}", u32::MAX))));
+    }
+    let co = ToySociety.coexistence(&w, b.year, &[]).unwrap();
+    assert_eq!(co.species.len(), b.species.len());
     // A broken map is caught.
     let mut bad = m.clone();
     bad.settlements[0].urban += 1;
@@ -602,16 +860,40 @@ fn society_contracts() {
 }
 
 #[test]
+fn planet_columns_catch_bad_rows() {
+    let (cos, r, _, _) = world();
+    let good = cos.planet(&r).unwrap().columns();
+    let mut short = good.clone();
+    short.iron.pop();
+    assert!(!short.errors().is_empty(), "a short column is refused");
+    let mut rich = good.clone();
+    rich.coal[0] = 1.5;
+    assert!(!rich.errors().is_empty(), "a resource outside 0..1 is refused");
+    let mut area = good.clone();
+    area.area_frac[0] += 0.5;
+    assert!(!area.errors().is_empty(), "cell areas must sum to 1");
+    let fields = |c: &PlanetColumns| c.errors().iter().map(|e| e.field()).collect::<Vec<_>>();
+    let mut next = good.clone();
+    next.next[0] = Some(CellId(good.cells() as u32));
+    assert_eq!(fields(&next), vec![Some("columns.next")], "a downstream cell outside the planet is refused");
+    let mut flow = good;
+    flow.flow_km3y[0] = -1.0;
+    assert_eq!(fields(&flow), vec![Some("columns.flow_km3y")], "a negative discharge is refused");
+}
+
+#[test]
 fn scene_contracts() {
     let (cos, r, c, b) = world();
-    let planet = cos.planet(&r);
-    let (_, home) = ToySociety.genesis_home(planet.as_ref(), &c, &b, &GenesisSpec::default(), b.year);
+    let planet = cos.planet(&r).unwrap();
+    let tech = crate::genesis::TechConfig::default();
+    let w = SocietyWorld { planet: planet.as_ref(), conditions: &c, biosphere: &b, tech: &tech };
+    let (_, home, _) = ToySociety.genesis_home(&w, &GenesisSpec::default(), b.year, None).unwrap();
     let req = SceneRequest {
         seed: WorldSeed(42),
         minute: Minute(600),
         place_key: SceneKey::new("street").unwrap(),
         point: home.point.clone(),
-        body: ToyLife.genesis_body(&GenesisSpec::default(), Stream::root(WorldSeed(42)).sub("body")),
+        body: ToyLife.genesis_body(&b.species[0], &GenesisSpec::default(), Stream::root(WorldSeed(42)).sub("body")).unwrap(),
         roster: vec![SpeciesCount { species_id: b.species[0].species_id, people: 3 }],
         contacts: vec![],
         spot: None,

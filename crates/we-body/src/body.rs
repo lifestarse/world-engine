@@ -65,11 +65,15 @@ pub struct BodyAction {
     pub bare_ground: bool,
     /// Extra internal heat (fire, warm drink), W.
     pub extra_heat_w: f64,
+    /// Somebody or he himself puts his head under water for this step (a dive, a shove under). A conscious
+    /// body holds its breath and comes up before that runs out.
+    #[serde(default)]
+    pub head_under: bool,
 }
 
 impl Default for BodyAction {
     fn default() -> Self {
-        BodyAction { met: None, hold_force_n: None, swim: SwimMode::Tread, threat: 0.0, posture: None, ambient_db: None, bare_ground: false, extra_heat_w: 0.0 }
+        BodyAction { met: None, hold_force_n: None, swim: SwimMode::Tread, threat: 0.0, posture: None, ambient_db: None, bare_ground: false, extra_heat_w: 0.0, head_under: false }
     }
 }
 
@@ -429,6 +433,7 @@ impl Body {
                 self.posture = if self.vit.conscious() { Posture::Stand } else { Posture::LieDown };
             }
         }
+        self.water.diving = act.head_under && self.water.in_water;
         if self.water.in_water && env.water_clean != Some(true) {
             // s06 3.26 step 2: wounds in water not known to be clean get dirty_water.
             for w in &mut self.wounds {
@@ -540,6 +545,7 @@ impl Body {
                 hand_exposure: self.thermal.hand_exposure,
                 w_frac: self.effort.frac(),
                 water_c: env.water_c,
+                blood_down: self.blood.keeps_down(self.blood_volume_l()),
             };
             let mut k: f64 = 0.0;
             while self.water.carry_s >= 1.0 - 1e-9 {
@@ -557,10 +563,11 @@ impl Body {
             let mut sink = Sink { epoch: self.epoch, out };
             self.blood.step(&mut self.wounds[..valid], v, h, &self.press, &mut self.vit, at0, &mut sink);
         }
+        let blood_down = self.blood.keeps_down(v);
         // compression
         {
             let mut sink = Sink { epoch: self.epoch, out };
-            if let Some(a) = self.asph.step(&mut self.vit, h, at0, p, &mut sink) {
+            if let Some(a) = self.asph.step(&mut self.vit, h, at0, blood_down, p, &mut sink) {
                 if !self.water.in_water {
                     self.airway = a;
                 }
@@ -572,7 +579,6 @@ impl Body {
         if !self.water.in_water && self.vit.alive && self.vit.unconscious() {
             self.vit.unconscious_s += h;
         }
-        let blood_down = self.blood.keeps_down(v);
         // waking from shock after shock_wake_s with the class back below 3 and status not Unconscious/Dead
         if self.vit.loc_cause == Some(LocCause::Shock) && crate::bleeding::shock_class_of(self.blood.lost_l, v) < 3 && !blood_down && self.vit.unconscious_s >= p.shock_wake_s {
             self.vit.wake(Cause::Rested, &mut Sink { epoch: self.epoch, out }, at1);
@@ -1004,29 +1010,57 @@ impl Body {
         let t = self.t_s;
         self.arousal.apply_fear(state, t, p);
     }
-    /// A faint laid on by a fight (w3 3.15 body_faint): unconscious from shock at the body clock, the Faint
-    /// event goes to `out`; the unconscious time starts at `FIGHT_FAINT_ON_S` so the body counts as out
-    /// before its next step. False when the body was not conscious (nothing changes).
-    pub fn faint_from_fight(&mut self, out: &mut Vec<BodyEvent>) -> bool {
+    /// A faint laid on by a fight (w3 3.15 body_faint): unconscious at the body clock from `cause` (Shock for a
+    /// failed shock save, Asphyxia for a choke), the Faint event goes to `out`; the unconscious time starts at
+    /// `FIGHT_FAINT_ON_S` so the body counts as out before its next step. False when the body was not conscious
+    /// (nothing changes).
+    pub fn faint_from_fight(&mut self, cause: LocCause, out: &mut Vec<BodyEvent>) -> bool {
         if !self.vit.alive || !self.vit.conscious() {
             return false;
         }
         let at = self.t_s;
-        self.vit.faint(LocCause::Shock, &mut Sink { epoch: self.epoch, out }, at);
+        self.vit.faint(cause, &mut Sink { epoch: self.epoch, out }, at);
         self.vit.unconscious_s = FIGHT_FAINT_ON_S;
         true
     }
-    /// The fight's shock faint ends (w3 3.15 body_faint, a shock row that cleared the fainted condition): the
-    /// body wakes with a Woke event (cause Shock) in `out`. Only a shock faint is ended; false otherwise.
+    /// The fight's faint ends (w3 3.15 body_faint: a shock save that held, a choked-out body that came to): the
+    /// body wakes with a Woke event in `out` (cause Shock after a shock faint, Breathing after a choke). Only
+    /// these two faints are ended. A body its blood loss keeps down does not wake: its faint goes on as a
+    /// blood-loss faint, which ends when the blood is back. True only when the body woke.
+    /// The end of an asphyxia faint is the end of its hypoxia debt (s06 3.11: that faint lasts until the debt is
+    /// 0), so the fight's shorter wait settles the debt too: a body left awake above the faint line would not faint
+    /// from the next choke.
     pub fn wake_from_fight(&mut self, out: &mut Vec<BodyEvent>) -> bool {
-        if self.vit.loc_cause != Some(LocCause::Shock) {
+        if !self.vit.alive {
+            return false;
+        }
+        let cause = match self.vit.loc_cause {
+            Some(LocCause::Shock) => Cause::Shock,
+            Some(LocCause::Asphyxia) => Cause::Breathing,
+            _ => return false,
+        };
+        if cause == Cause::Breathing {
+            self.asph.hypoxia_s = 0.0;
+            // With no debt and no load the asphyxia step leaves the airway alone, so it is opened here.
+            if self.asph.crush.is_none() && !self.water.in_water {
+                self.airway = AirwayState::Normal;
+            }
+        }
+        let (at, blood_down) = (self.t_s, self.blood.keeps_down(self.blood_volume_l()));
+        self.vit.end_faint(blood_down, cause, &mut Sink { epoch: self.epoch, out }, at)
+    }
+    /// A death in a fight (w3 3.15): the body dies of `cause` at its clock, the Death event goes to `out`. False
+    /// when it was dead already (nothing changes).
+    pub fn die_from_fight(&mut self, cause: DeathCause, out: &mut Vec<BodyEvent>) -> bool {
+        if !self.vit.alive {
             return false;
         }
         let at = self.t_s;
-        self.vit.wake(Cause::Shock, &mut Sink { epoch: self.epoch, out }, at);
+        self.vit.die(cause, &mut Sink { epoch: self.epoch, out }, at);
         true
     }
-    /// Someone holds this body up in water for the next step.
+    /// Someone holds this body up in water for the next step. Only for a body that is in water already (s06 3.10,
+    /// checked by `care::hold_in_water`): entering water starts a new immersion, which nobody holds yet.
     pub fn hold_in_water(&mut self, by: Option<ActorId>) {
         self.water.held_by = by;
     }
@@ -1466,11 +1500,12 @@ mod tests {
     fn a_fight_faint_and_wake_go_through_the_body_events() {
         let mut b = body(6);
         let mut out = Vec::new();
-        assert!(b.faint_from_fight(&mut out));
+        assert!(b.faint_from_fight(LocCause::Shock, &mut out));
         assert_eq!(b.vit.loc_cause, Some(LocCause::Shock));
         assert!(b.vit.unconscious_s > 0.0);
         assert!(out.iter().any(|e| e.kind == BodyEventKind::Faint));
-        assert!(!b.faint_from_fight(&mut out), "already out");
+        assert!(!b.faint_from_fight(LocCause::Asphyxia, &mut out), "already out");
+        assert_eq!(b.vit.loc_cause, Some(LocCause::Shock));
         assert!(b.wake_from_fight(&mut out));
         assert!(b.vit.conscious());
         assert!(out.iter().any(|e| e.kind == BodyEventKind::Woke && e.cause == Some(Cause::Shock)));
@@ -1478,6 +1513,105 @@ mod tests {
         b.vit.loc_cause = Some(LocCause::Alcohol);
         assert!(!b.wake_from_fight(&mut out));
         assert_eq!(b.vit.loc_cause, Some(LocCause::Alcohol));
+    }
+
+    #[test]
+    fn the_fight_does_not_wake_a_body_its_blood_loss_keeps_down() {
+        let p = BodyParams::default();
+        for cause in [LocCause::Asphyxia, LocCause::Shock] {
+            let mut b = body(6);
+            let mut out = Vec::new();
+            assert!(b.faint_from_fight(cause, &mut out));
+            b.blood.lost_l = 0.45 * b.blood_volume_l();
+            assert!(!b.wake_from_fight(&mut out), "{cause:?}");
+            assert_eq!(b.vit.loc_cause, Some(LocCause::BloodLoss), "{cause:?}");
+            // one faint and no waking, in the body's own step too
+            b.step(6.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, &mut out);
+            assert!(b.vit.alive && b.vit.unconscious(), "{cause:?}: {out:?}");
+            assert!(!out.iter().any(|e| e.kind == BodyEventKind::Woke), "{cause:?}: {out:?}");
+            assert_eq!(out.iter().filter(|e| e.kind == BodyEventKind::Faint).count(), 1, "{cause:?}: {out:?}");
+            // he comes to when the blood is back
+            b.blood.lost_l = 0.0;
+            b.step(6.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, &mut out);
+            assert!(b.vit.conscious(), "{cause:?}: {out:?}");
+        }
+        // a dead body is not woken
+        let mut b = body(6);
+        let mut out = Vec::new();
+        assert!(b.faint_from_fight(LocCause::Asphyxia, &mut out));
+        assert!(b.die_from_fight(DeathCause::Asphyxia, &mut out));
+        assert!(!b.wake_from_fight(&mut out));
+        assert_eq!(b.vit.loc_cause, Some(LocCause::Asphyxia));
+    }
+
+    #[test]
+    fn a_choke_faint_and_a_death_in_the_fight_go_through_the_body_events() {
+        let mut b = body(6);
+        let mut out = Vec::new();
+        assert!(b.faint_from_fight(LocCause::Asphyxia, &mut out));
+        assert_eq!(b.vit.loc_cause, Some(LocCause::Asphyxia));
+        assert!(b.vit.unconscious_s > 0.0);
+        assert!(b.wake_from_fight(&mut out));
+        assert!(b.vit.conscious());
+        assert!(out.iter().any(|e| e.kind == BodyEventKind::Woke && e.cause == Some(Cause::Breathing)));
+        assert!(b.die_from_fight(DeathCause::Asphyxia, &mut out));
+        assert!(!b.vit.alive);
+        assert_eq!(b.vit.death_cause, Some(DeathCause::Asphyxia));
+        assert!(!b.die_from_fight(DeathCause::BloodLoss, &mut out), "one death");
+        assert_eq!(b.vit.death_cause, Some(DeathCause::Asphyxia));
+        assert_eq!(out.iter().filter(|e| e.kind == BodyEventKind::Death).count(), 1);
+    }
+
+    #[test]
+    fn a_wake_from_a_choke_settles_the_hypoxia_debt() {
+        let p = BodyParams::default();
+        let mut b = body(6);
+        let mut out = Vec::new();
+        let run = |b: &mut Body, out: &mut Vec<BodyEvent>, choked: bool, steps: usize| {
+            for _ in 0..steps {
+                if choked {
+                    b.compress_chest(0.0, 5.0);
+                }
+                b.step(5.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, out);
+            }
+        };
+        let count = |out: &[BodyEvent], k: BodyEventKind| out.iter().filter(|e| e.kind == k).count();
+        // 45 s of choke, then the fight's 20 s of free breathing: 10 s of the debt are repaid
+        run(&mut b, &mut out, true, 9);
+        assert_eq!(b.vit.loc_cause, Some(LocCause::Asphyxia));
+        run(&mut b, &mut out, false, 4);
+        assert!((b.asph.hypoxia_s - 35.0).abs() < 1e-6, "{}", b.asph.hypoxia_s);
+        assert!(!b.vit.conscious());
+        assert_eq!(b.airway, AirwayState::Gasping);
+        assert!(b.wake_from_fight(&mut out));
+        assert!(b.vit.conscious());
+        assert_eq!(b.asph.hypoxia_s, 0.0);
+        run(&mut b, &mut out, false, 1);
+        assert_eq!(b.airway, AirwayState::Normal);
+        // a second choke puts him out at the body's own line, not before it and not never
+        run(&mut b, &mut out, true, 5);
+        assert!(b.vit.conscious());
+        run(&mut b, &mut out, true, 2);
+        assert_eq!(b.vit.loc_cause, Some(LocCause::Asphyxia));
+        assert_eq!(count(&out, BodyEventKind::Faint), 2);
+        assert_eq!(count(&out, BodyEventKind::Woke), 1);
+    }
+
+    #[test]
+    fn a_step_with_the_head_put_under_ends_with_the_next_step() {
+        let p = BodyParams::default();
+        let mut b = body(6);
+        b.profile.swim = 60.0;
+        let mut out = Vec::new();
+        let env = BodyEnv { air_c: Some(20.0), water_c: Some(28.0), depth_m: Some(3.0), rh: Some(0.5), ..BodyEnv::default() };
+        let under = BodyAction { head_under: true, ..BodyAction::default() };
+        for (act, head) in [(&under, HeadPos::Under), (&BodyAction::default(), HeadPos::Above)] {
+            b.step(3.0, &env, act, &StepCtx::default(), &p, &mut out);
+            assert_eq!(b.water.head, head);
+        }
+        // on land there is nothing to be under
+        b.step(3.0, &land(), &under, &StepCtx::default(), &p, &mut out);
+        assert!(!b.water.diving && b.water.head == HeadPos::Above);
     }
 
     #[test]
@@ -1849,7 +1983,6 @@ mod tests {
 
     #[test]
     fn grow_to_ages_the_reserves_and_the_physical_body() {
-        let p = BodyParams::default();
         // a two-year-old one year on: taller, heavier, a higher BMR and water norm
         let mut kid = person(8, 2.0, Sex::Male, 1440.0);
         let r0 = kid.needs.reserves.clone();
@@ -1879,7 +2012,6 @@ mod tests {
         assert!((a0.bmr() - a.bmr() - 5.0).abs() < 1e-9);
         assert_eq!(man.phys.mass_kg, a.kg);
         assert_eq!(man.profile.kg, a.kg);
-        let _ = p;
     }
 
     /// The masses and the height `grow_to` sets.

@@ -20,7 +20,7 @@ pub(crate) struct Mild;
 impl WeatherOracle for Mild {
     fn at(&self, lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
         let h = (at.minute().0.rem_euclid(1440)) as f64 / 60.0;
-        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0 })
+        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
     }
 }
 
@@ -111,11 +111,11 @@ fn same_seed_same_world_and_snapshot_round_trips() {
     assert_eq!(a.fingerprint().expect("fp"), b.fingerprint().expect("fp"));
     assert_ne!(a.fingerprint().expect("fp"), c.fingerprint().expect("fp"));
     let bytes = a.snapshot().expect("snapshot");
-    let back = WorldState::restore(&bytes).expect("restore");
+    let back: WorldState = we_core::canon::from_json_bytes(&bytes).expect("decode");
     assert_eq!(back.snapshot().expect("snapshot"), bytes);
-    let mut bad = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
-    bad["format"] = serde_json::json!(99);
-    assert!(WorldState::restore(&serde_json::to_vec(&bad).expect("bytes")).is_err());
+    // The number of the enclosing snapshot is the only format number of a save (DECISIONS.md 41).
+    let json = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
+    assert!(json.get("seed").is_some() && json.get("format").is_none(), "{:?}", json.as_object().map(|o| o.keys().collect::<Vec<_>>()));
 }
 
 #[test]
@@ -393,6 +393,28 @@ fn house_fire_displaces_the_household_once() {
     assert_eq!(ev, ev2);
 }
 
+/// A rumour nobody could learn is not lost in silence, and a kind without a fact key is not
+/// marked as told.
+#[test]
+fn a_rumour_that_is_not_learned_is_a_gap() {
+    let or = oracles(false);
+    let (mut st, _) = world(44, &or);
+    let (day, at) = (we_core::time::LocalDay(3), st.now);
+    let is_gap = |e: &SimEvent| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.wide.rumor:"));
+    let ev = crate::wide::rumor(&mut st, site_a(), "Not a key!", day, 0.6, at);
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    assert!(st.site(site_a()).expect("a").wide.told.is_empty());
+    // An importance outside 0..1 is refused by every ledger.
+    let ev = crate::wide::rumor(&mut st, site_a(), "flood", day, 2.0, at);
+    assert!(!ev.is_empty());
+    assert_eq!(ev.len(), st.residents(site_a()).len(), "{ev:?}");
+    assert!(ev.iter().all(is_gap), "{ev:?}");
+    // A good one is told without a word, and once.
+    assert!(crate::wide::rumor(&mut st, site_a(), "storm", day, 0.6, at).is_empty());
+    assert_eq!(st.site(site_a()).expect("a").wide.told.len(), 2);
+}
+
 /// Weather with hourly detail for the local hazard stepper: dry hot afternoons with storms.
 pub(crate) struct Stormy;
 impl WeatherOracle for Stormy {
@@ -499,4 +521,41 @@ fn creature_bodies_are_ticked_daily() {
     let died = ev.iter().filter(|e| matches!(e, SimEvent::CreatureDied { id, .. } if *id == cid)).count();
     assert_eq!(died, 1);
     assert!(!st.creatures.get(cid).expect("creature").alive);
+}
+
+/// life:WB-12: a skip and a live run of the same month bring the neighbours equally close to each other.
+/// Off screen nobody acts, so the talks of a day come from `contacts`; they have to be as many as the NPC
+/// queue makes. Closeness is capped, so a month alone hides a wrong count: the first days show it.
+#[test]
+fn a_month_off_screen_brings_people_as_close_as_a_month_on_screen() {
+    const SEEDS: u64 = 6;
+    let or = oracles(true);
+    // the closeness of all pairs of site a after five days and after the month, over all seeds
+    let closeness = |lod: Lod| -> [i64; 2] {
+        let mut sum = [0i64; 2];
+        for seed in 1..=SEEDS {
+            let (mut st, ids) = world(seed, &or);
+            for (_, p) in st.people.iter_mut() {
+                // strangers with money: no kin base, and no death ends the talks of one run only
+                (p.core.relation, p.core.head, p.core.dies) = (Some(Relation::Neighbor), None, Instant::MAX);
+                p.econ.wallet.cash = we_core::units::Money(10_000_000);
+            }
+            st.set_site_lod(site_a(), lod).expect("lod");
+            // The world begins 40 minutes after a midnight of site a. Each step ends in the night after
+            // one, so that no waking hours of the off-screen run are left unsettled.
+            for (total, minutes) in sum.iter_mut().zip([5 * 1440 + 60, 25 * 1440]) {
+                advance_minutes(&mut st, &or, &mut NoExecutor, minutes).expect("advance");
+                for a in &ids[..5] {
+                    *total += ids[..5].iter().filter_map(|b| st.ties.get(*a, *b)).map(|t| i64::from(t.close)).sum::<i64>();
+                }
+            }
+        }
+        sum
+    };
+    let (live, skip) = (closeness(Lod::Active), closeness(Lod::Background));
+    for (when, l, s) in [("five days", live[0], skip[0]), ("a month", live[1], skip[1])] {
+        assert!(l > 0, "people talk on screen within {when}");
+        let ratio = s as f64 / l as f64;
+        assert!((0.7..=1.4).contains(&ratio), "after {when}: closeness {s} off screen, {l} on screen");
+    }
 }

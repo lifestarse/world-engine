@@ -1,4 +1,4 @@
-//! The body timing port (requests/we-acts-social.md 6, DECISIONS 35): how long the short acts of the action
+//! The body timing port (requests/we-acts-social.md 6, DECISIONS 64): how long the short acts of the action
 //! families take the body of a person as he is now, over the timing model of we-body (s06 3.23).
 
 use we_body::locomotion::MoveEnv;

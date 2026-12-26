@@ -2,8 +2,8 @@
 
 Workspace members of the world engine. Design, rules and the foundation API are in
 [../ARCHITECTURE.md](../ARCHITECTURE.md); the implementation contract of each crate is the listed file(s) in
-[../spec/](../spec/). A crate may depend only on crates of earlier waves that are listed in its row; crates of
-the same wave can be built in parallel.
+[../spec/](../spec/). A crate may depend only on crates of earlier waves that are listed in its row
+(dev-dependencies, used by tests alone, are not listed); crates of the same wave can be built in parallel.
 
 | Wave | Crate | Responsibility | Specs | Depends on |
 |---|---|---|---|---|
@@ -20,7 +20,7 @@ the same wave can be built in parallel.
 | 2 | `we-environ` | Environment at a point, terrain patch, fire, materials and buildings | s09-space, s10-hazards-scene-fight | core, contracts, checks, sky, planet |
 | 2 | `we-fight` | One combat moment for all fighters at once | s10-hazards-scene-fight | core, contracts, checks |
 | 2 | `we-acts` | Universal action pipeline and the ActFamily trait | s11-acts-framework | core, contracts, checks |
-| 3 | `we-society` | Political map, history, kinship, groups, law, muster | s04-society, s01-contracts, w1-world-core-life | core, contracts, planet, cosmos, names |
+| 3 | `we-society` | Political map, history, kinship, groups, law, muster | s04-society, s01-contracts, w1-world-core-life | core, contracts, names |
 | 3 | `we-mind` | Mind, person economy and ties, daily agency | s07-mind-person-agency | core, contracts, checks, body, perception |
 | 3 | `we-space` | Places, routes, whereabouts, arenas, crowds, items | s09-space | core, contracts, checks, body, environ |
 | 3 | `we-hazards` | Cataclysm schedule, local daily hazards, consequences | p5-cataclysms, s10-hazards-scene-fight | core, contracts, checks, planet, sky, environ |

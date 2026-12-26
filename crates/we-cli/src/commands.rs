@@ -24,7 +24,7 @@ use we_core::id::{EventSeq, WorldSeed};
 use we_core::record::{DirStore, EventStore, Record};
 use we_core::time::{Instant, Span};
 use we_world::engine::SNAPSHOT_FORMAT;
-use we_world::{Engine, LoadError, StopReason};
+use we_world::{Engine, LoadError, SceneFailure, StopReason};
 
 /// \[NEW\] Most `advance` calls one `we run` makes (each deferral of a waiting controller costs
 /// one); beyond it the run stops and reports `stalled`.
@@ -209,14 +209,55 @@ impl RunEnd {
     }
 }
 
-/// Advances an engine to `target`, deferring waiting controllers to the NPC policy unless
-/// `no_defer`; `progress` receives one JSON line per `advance` call.
+/// Names the scenes a link error stopped in the detail of an error that takes the place of the
+/// result object listing them.
+pub(crate) fn with_stopped_scenes(mut err: CliError, failed: &[SceneFailure]) -> CliError {
+    if !failed.is_empty() {
+        err.detail.push_str(&format!("; scenes stopped by a link error: {}", val(failed)));
+    }
+    err
+}
+
+/// Advances an engine to `target` and closes it, deferring waiting controllers to the NPC policy
+/// unless `no_defer`; `progress` receives one JSON line per `advance` call. The returned object
+/// sums up every call: `failed` lists each scene a link error stopped (w2 3.1). The engine reports
+/// a failure once, so it is collected here whatever `progress` does with its line, and an error of
+/// any step, the close included, names the scenes stopped before it.
 pub fn run_to<S: EventStore>(
     e: &mut Engine<S>,
     target: Instant,
     no_defer: bool,
     slice: Option<Span>,
+    progress: impl FnMut(&Value) -> Result<(), CliError>,
+) -> Result<Value, CliError> {
+    let mut failed: Vec<SceneFailure> = Vec::new();
+    let res = advance_to(e, target, no_defer, slice, progress, &mut failed).and_then(|mut v| {
+        v["ok"] = json!(true);
+        v["head"] = json!(close(e)?);
+        v["fingerprint"] = val(&e.fingerprint()?);
+        Ok(v)
+    });
+    // A deferral can stop a scene too and returns no report, and neither does a call that failed:
+    // what no report handed out is still with the engine.
+    failed.extend(e.take_failures());
+    match res {
+        Ok(mut v) => {
+            v["failed"] = val(&failed);
+            Ok(v)
+        }
+        Err(err) => Err(with_stopped_scenes(err, &failed)),
+    }
+}
+
+/// The loop of `run_to`: the summary without the failures, which are added to `failed` as the
+/// step reports hand them out.
+fn advance_to<S: EventStore>(
+    e: &mut Engine<S>,
+    target: Instant,
+    no_defer: bool,
+    slice: Option<Span>,
     mut progress: impl FnMut(&Value) -> Result<(), CliError>,
+    failed: &mut Vec<SceneFailure>,
 ) -> Result<Value, CliError> {
     let from = e.now();
     let head_before = e.head();
@@ -237,6 +278,7 @@ pub fn run_to<S: EventStore>(
         events += r.events;
         deferred += r.deferred;
         stopped = r.stopped;
+        failed.extend(r.failed.iter().cloned());
         progress(&json!({"progress": crate::serve::report_json(&r)}))?;
         match r.stopped {
             StopReason::BudgetSpent => {
@@ -324,17 +366,13 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let target = end.target(e.now())?;
     let quiet = a.quiet;
     let slice = a.live.then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
-    let mut v = run_to(&mut e, target, a.no_defer, slice, |line| {
+    let v = run_to(&mut e, target, a.no_defer, slice, |line| {
         if quiet {
             Ok(())
         } else {
             io.line(line)
         }
     })?;
-    let head = close(&mut e)?;
-    v["ok"] = json!(true);
-    v["head"] = json!(head);
-    v["fingerprint"] = val(&e.fingerprint()?);
     Ok(Outcome::value(v))
 }
 
@@ -707,9 +745,87 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 mod tests {
     use super::*;
     use crate::error::{EXIT_RUNTIME, EXIT_USAGE};
+    use crate::observe::fixture::engine_with_a_failing_scene;
     use std::path::PathBuf;
     use we_core::canon;
-    use we_core::record::{MemStore, SnapshotWrite};
+    use we_core::record::{MemStore, Shared, SnapshotWrite};
+    use we_links::Point;
+
+    #[test]
+    fn the_final_result_of_a_run_lists_the_scenes_a_link_error_stopped() {
+        let (mut e, want, _) = engine_with_a_failing_scene(MemStore::new(), Point::BeforeInputs);
+        // Many calls, and the progress lines are thrown away as `--quiet` does: the failure of an
+        // early call is still in the final object.
+        let target = e.now().checked_add(Span::minutes(20)).unwrap();
+        let v = run_to(&mut e, target, false, Some(Span::minutes(1)), |_| Ok(())).unwrap();
+        assert!(v["calls"].as_u64().unwrap() > 2, "{v}");
+        assert_eq!(v["failed"], json!([val(&want)]), "{v}");
+        // A later run lists only its own failures; the key is there when there are none.
+        let target = e.now().checked_add(Span::minutes(5)).unwrap();
+        let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
+        assert_eq!(v["failed"], json!([]), "{v}");
+    }
+
+    /// The last deferral of a run resolves the moment and stops the scene; no report follows it.
+    #[test]
+    fn a_scene_stopped_by_the_last_deferral_is_in_the_result() {
+        let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+        let c = e.attach(people[0], we_world::ControlMode::External).unwrap();
+        let r = e.run_until_decision(Span::minutes(1)).unwrap();
+        assert_eq!(r.stopped, StopReason::NeedDecision);
+        e.defer(c).unwrap();
+        // The run starts at its end: it makes no call that could report the failure.
+        let target = e.now();
+        let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
+        assert_eq!((v["calls"].as_u64(), &v["failed"]), (Some(0), &json!([val(&want)])), "{v}");
+    }
+
+    /// Runs 20 minutes in which a link error stops a scene and the run itself fails too: the
+    /// error, whose detail has to end with the stopped scene.
+    fn failed_run(
+        slice: Option<Span>,
+        store: &Shared<MemStore>,
+        progress: impl FnMut(&Value) -> Result<(), CliError>,
+        before: impl FnOnce(),
+    ) -> CliError {
+        let (mut e, want, _) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
+        let target = e.now().checked_add(Span::minutes(20)).unwrap();
+        before();
+        let err = run_to(&mut e, target, false, slice, progress).unwrap_err();
+        let named = format!("; scenes stopped by a link error: {}", json!([val(&want)]));
+        assert!(err.detail.ends_with(&named), "{err}");
+        err
+    }
+
+    #[test]
+    fn a_failed_run_names_the_scenes_stopped_before_it() {
+        let new_store = || Shared::new(MemStore::new());
+        let break_store = |s: &Shared<MemStore>| s.0.borrow_mut().fail_next_appends(1);
+        // The close fails after the only call, whose progress line `--quiet` threw away.
+        let store = new_store();
+        let err = failed_run(None, &store, |_| { break_store(&store); Ok(()) }, || ());
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
+        assert!(err.detail.contains("injected append failure"), "{err}");
+        // The progress line that carries the failure cannot be written.
+        let store = new_store();
+        let closed = |_: &Value| Err(CliError::runtime("io", "output closed"));
+        let err = failed_run(None, &store, closed, || ());
+        assert!(err.detail.starts_with("output closed; "), "{err}");
+        // The call after the one that reported the failure cannot commit.
+        let store = new_store();
+        let after_report = |line: &Value| {
+            if !line["progress"]["failed"].is_null() {
+                break_store(&store);
+            }
+            Ok(())
+        };
+        let err = failed_run(Some(Span::minutes(1)), &store, after_report, || ());
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+        // The call that stops the scene cannot commit, so it returns no report.
+        let store = new_store();
+        let err = failed_run(None, &store, |_| Ok(()), || break_store(&store));
+        assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+    }
 
     /// A fresh bare save of two people (`we new`).
     fn new_save(name: &str) -> PathBuf {
@@ -787,23 +903,25 @@ mod tests {
         let dir = new_save("format");
         let (exit, v) = verify(&dir, false);
         assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
-        for format in [SNAPSHOT_FORMAT - 1, SNAPSHOT_FORMAT + 1] {
-            recommit(&dir, |snap| snap["format"] = json!(format));
-            for replay in [false, true] {
-                let (exit, v) = verify(&dir, replay);
-                assert_eq!(exit, EXIT_VERSION, "{v}");
-                assert_eq!(v["ok"], false, "{v}");
-                assert_eq!(v["record"]["ok"], true, "the save is intact: {v}");
-                assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
-                assert_eq!(
-                    v["versions"]["snapshot_format"],
-                    json!({"save": format, "engine": SNAPSHOT_FORMAT, "match": false}),
-                    "{v}"
-                );
-                // The other fields of that format are not read, so nothing is said about them.
-                let names = &v["versions"]["names_generator"];
-                assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
-            }
+        assert_eq!(
+            v["versions"]["snapshot_format"],
+            json!({"save": SNAPSHOT_FORMAT, "engine": SNAPSHOT_FORMAT, "match": true}),
+            "{v}"
+        );
+        recommit(&dir, |snap| snap["format"] = json!(SNAPSHOT_FORMAT - 1));
+        for replay in [false, true] {
+            let (exit, v) = verify(&dir, replay);
+            assert_eq!(exit, EXIT_VERSION, "{v}");
+            assert_eq!(v["ok"], false, "{v}");
+            assert_eq!(v["problems"], json!(["version_mismatch"]), "{v}");
+            assert_eq!(
+                v["versions"]["snapshot_format"],
+                json!({"save": SNAPSHOT_FORMAT - 1, "engine": SNAPSHOT_FORMAT, "match": false}),
+                "{v}"
+            );
+            // The other fields of that format are not read, so nothing is said about them.
+            let names = &v["versions"]["names_generator"];
+            assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

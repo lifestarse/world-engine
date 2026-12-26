@@ -10,13 +10,15 @@
 //! One act sends one call per plan step. Only the step that does the physical work (the "key"
 //! primitive of the port, e.g. 'ignite' for fire.kindle) changes the state; the other steps are
 //! acknowledged with no effect. Every state map is a BTreeMap keyed by 'ent_key', so the state
-//! serializes and iterates in a fixed order. There is no randomness: the roll has already been
-//! made (the call carries the grade).
+//! serializes and iterates in a fixed order. A call that names no thing for a role is kept under its
+//! place or its actor, so the calls of several actors in one pass do not share a state. There is no
+//! randomness: the roll has already been made (the call carries the grade).
 
 use super::{ElGrade, ElementPort, PortCall, PortReply};
 use crate::common::ent_key;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::actions::TargetRef;
 
 /// Heat output of a lit open wood fire, W. [NEW] [unverified] a small campfire or hearth fire,
 /// 3-10 kW; 5 kW taken.
@@ -145,6 +147,13 @@ pub fn key_primitive(port: &str, cls: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a call is the step of its act that does the physical work; None for an unknown port. A drain
+/// without a vessel digs a channel instead of bailing: its plan has that one `dig` step and no `pour`.
+pub fn is_key_step(c: &PortCall) -> Option<bool> {
+    let key = key_primitive(&c.port, &c.cls)?;
+    Some(c.primitive == key || (c.port == "water.drain" && c.primitive == "dig"))
+}
+
 fn eff(who: &str, what: &str, key: &str, delta: impl Into<String>) -> (String, String, String, String) {
     (who.to_string(), what.to_string(), key.to_string(), delta.into())
 }
@@ -155,6 +164,16 @@ fn ok(effects: Vec<(String, String, String, String)>) -> PortReply {
 
 fn fail(reason: &str) -> PortReply {
     PortReply { ok: false, reason: Some(reason.into()), ..PortReply::default() }
+}
+
+/// The key of the place of a call: works, holes, shelters and fires of the place's own fuel.
+fn here(c: &PortCall) -> String {
+    c.place.as_ref().map_or_else(|| "here".into(), ent_key)
+}
+
+/// The key of the actor of a call.
+fn doer(c: &PortCall) -> String {
+    ent_key(&TargetRef::Actor(c.actor))
 }
 
 /// Grade share of the work done: full 1, partial 0.5, spoil and injury 0.
@@ -175,15 +194,20 @@ impl LocalPorts {
         names.iter().find_map(|n| c.roles.get(*n)).map(ent_key)
     }
 
-    /// The fire a call is about: the named entity, else the single burning fire, else "here".
+    /// The fire a call is about: the named entity, else the fire of the place, else the single burning
+    /// fire, else the place.
     fn fire_key(&self, c: &PortCall, names: &[&str]) -> String {
         if let Some(k) = Self::role(c, names) {
             return k;
         }
+        let here = here(c);
+        if self.fires.contains_key(&here) {
+            return here;
+        }
         let mut burning = self.fires.iter().filter(|(_, f)| f.burning() || f.fuel_kg > 0.0);
         match (burning.next(), burning.next()) {
             (Some((k, _)), None) => k.clone(),
-            _ => "here".into(),
+            _ => here,
         }
     }
 
@@ -221,7 +245,7 @@ impl LocalPorts {
         }
         let ph = &c.physics;
         let p_w = fire.power_w() * HEAT_EFFICIENCY;
-        let target = Self::role(c, &["patient"]).unwrap_or_else(|| "pot".into());
+        let target = Self::role(c, &["patient"]).unwrap_or_else(|| format!("{}.pot", here(c)));
         let t0 = self.temp(&target);
         let boil = ph.boil_c_sea_level;
         let water_kg = self.water_l.get(&target).copied().map(|l| l * ph.water_kg_l);
@@ -281,7 +305,7 @@ impl LocalPorts {
         let g = share(c);
         match c.port.as_str() {
             "fire.kindle" | "fire.set" => {
-                let site = Self::role(c, &["patient", "destination"]).unwrap_or_else(|| "here".into());
+                let site = Self::role(c, &["patient", "destination"]).unwrap_or_else(|| here(c));
                 if g <= 0.0 {
                     return fail("no_catch");
                 }
@@ -316,7 +340,7 @@ impl LocalPorts {
             }
             "fire.carry" => {
                 let from = self.fire_key(c, &["source"]);
-                let to = Self::role(c, &["destination"]).unwrap_or_else(|| "carried".into());
+                let to = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.carried", doer(c)));
                 if Self::role(c, &["source"]).is_some() && !self.fires.get(&from).is_some_and(FireRec::burning) {
                     return fail("fire_out");
                 }
@@ -351,13 +375,13 @@ impl LocalPorts {
             "fire.warm" => {
                 let site = self.fire_key(c, &["source", "destination"]);
                 match self.fires.get(&site) {
-                    Some(f) if f.burning() => ok(vec![eff("actor", "heat", "source_w", format!("{:.0}", f.power_w() * g))]),
+                    Some(f) if f.burning() => ok(vec![eff(&doer(c), "heat", "source_w", format!("{:.0}", f.power_w() * g))]),
                     _ => fail("no_fire"),
                 }
             }
             "fire.heat" => self.heat(c),
             "fire.dry" | "water.dry" => {
-                let target = Self::role(c, &["patient"]).unwrap_or_else(|| "actor".into());
+                let target = Self::role(c, &["patient"]).unwrap_or_else(|| doer(c));
                 if c.port == "fire.dry" {
                     let src = self.fire_key(c, &["instrument", "source"]);
                     if !self.fires.get(&src).is_some_and(FireRec::burning) {
@@ -380,15 +404,15 @@ impl LocalPorts {
                 ok(vec![eff(&l, "light", "raised", "true")])
             }
             "water.draw" => {
-                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| "hands".into());
+                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
                 let l = c.amount.unwrap_or(DEFAULT_SCOOP_L) * g;
                 *self.water_l.entry(dest.clone()).or_insert(0.0) += l;
                 ok(vec![eff(&dest, "water", "ml", format!("+{:.0}", l * 1000.0))])
             }
             "water.carry" => ok(Vec::new()),
             "water.pour" => {
-                let src = Self::role(c, &["source"]).unwrap_or_else(|| "hands".into());
-                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| "ground".into());
+                let src = Self::role(c, &["source"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
+                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.ground", here(c)));
                 let have = self.water_l.get(&src).copied().unwrap_or(0.0);
                 if have <= 0.0 {
                     return fail("empty");
@@ -417,7 +441,7 @@ impl LocalPorts {
                 ok(out)
             }
             "water.dam" | "water.dig" | "water.drain" => {
-                let place = Self::role(c, &["patient", "place", "destination"]).unwrap_or_else(|| "here".into());
+                let place = Self::role(c, &["patient", "place", "destination"]).unwrap_or_else(|| here(c));
                 let secs = c.seconds.unwrap_or(3600.0);
                 let m3 = DIG_M3_H * secs / 3600.0 * g;
                 let w = self.works.entry(place.clone()).or_default();
@@ -445,18 +469,18 @@ impl LocalPorts {
                 if g <= 0.0 {
                     return fail("ice_holds");
                 }
-                let k = Self::role(c, &["patient"]).unwrap_or_else(|| "ice".into());
+                let k = Self::role(c, &["patient"]).unwrap_or_else(|| here(c));
                 self.ice_holes.insert(k.clone());
                 ok(vec![eff(&k, "ice", "hole", "true")])
             }
             "water.wallow" => {
-                let k = Self::role(c, &["patient"]).unwrap_or_else(|| "actor".into());
+                let k = Self::role(c, &["patient"]).unwrap_or_else(|| doer(c));
                 self.wet.insert(k.clone());
                 self.muddy.insert(k.clone());
                 ok(vec![eff(&k, "body", "mud", "true")])
             }
             "hazard.shelter" => {
-                let place = Self::role(c, &["destination", "place"]).unwrap_or_else(|| "here".into());
+                let place = Self::role(c, &["destination", "place"]).unwrap_or_else(|| here(c));
                 if c.cls == "el.build_shelter" {
                     if g <= 0.0 {
                         return fail("collapsed");
@@ -466,7 +490,7 @@ impl LocalPorts {
                     ok(vec![eff(&place, "shelter", "quality", format!("{:.2}", *q))])
                 } else {
                     let q = self.shelters.get(&place).copied().unwrap_or(0.5 * g);
-                    ok(vec![eff("actor", "hazard", "sheltered", format!("{q:.2}"))])
+                    ok(vec![eff(&doer(c), "hazard", "sheltered", format!("{q:.2}"))])
                 }
             }
             _ => fail("no_port"),
@@ -479,9 +503,9 @@ impl ElementPort for LocalPorts {
         port.starts_with("fire.") || port.starts_with("water.") || port.starts_with("hazard.")
     }
     fn call(&mut self, c: &PortCall) -> PortReply {
-        match key_primitive(&c.port, &c.cls) {
-            Some(p) if p == c.primitive => self.handle(c),
-            Some(_) => ok(Vec::new()),
+        match is_key_step(c) {
+            Some(true) => self.handle(c),
+            Some(false) => ok(Vec::new()),
             None => fail("no_port"),
         }
     }

@@ -28,7 +28,7 @@ pub const DEFAULT_DEEP_M: f64 = 4000.0;
 pub const MAIN_KEEP_N: f64 = 0.01;
 
 /// [NEW] [unverified] Months of normal precipitation that bound the snow lying before the first stepped
-/// day (DECISIONS.md 28).
+/// day (DECISIONS.md 56).
 pub const UNSEEN_SNOW_MONTHS: f64 = 12.0;
 
 /// A uniform in [0, 1) for a hazard roll.

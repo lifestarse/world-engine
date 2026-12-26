@@ -31,7 +31,9 @@ pub mod units;
 #[doc(hidden)]
 pub use serde as __serde;
 
-/// Version of the save format written by this crate (stored in `canon::Versions::format`).
+/// Version of the save format written by this crate (stored in `canon::Versions::format`). It rises
+/// with every change of the record layout or of the RNG domains of this crate; the domains of the
+/// other crates are covered by `we_world::engine::SNAPSHOT_FORMAT` (ARCHITECTURE.md 10.2).
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Engine version string stored in every save (`canon::Versions::engine`).

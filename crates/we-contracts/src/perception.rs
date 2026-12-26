@@ -619,10 +619,11 @@ impl Record for SensesBodyView {
         }
         e.opt_nonneg("senses_body.lux_before", self.lux_before);
         if let Some(p) = &self.part_functions {
-            for (f, x) in [("eyes", p.eyes), ("left_eye", p.left_eye), ("right_eye", p.right_eye), ("ears", p.ears), ("head", p.head)] {
-                let _ = f;
-                e.opt_share("senses_body.part_functions", x);
-            }
+            e.opt_share("senses_body.part_functions.eyes", p.eyes);
+            e.opt_share("senses_body.part_functions.left_eye", p.left_eye);
+            e.opt_share("senses_body.part_functions.right_eye", p.right_eye);
+            e.opt_share("senses_body.part_functions.ears", p.ears);
+            e.opt_share("senses_body.part_functions.head", p.head);
         }
         e.finish()
     }
@@ -733,6 +734,26 @@ mod tests {
         assert!((v.bac_pct().unwrap() - 0.08).abs() < 1e-12);
         assert!(SensesBodyView { pain: Some(2.0), ..Default::default() }.check().is_err());
         assert!(parse::<SensesBodyView>(r#"{"dark_adapt_min":null}"#).is_ok());
+    }
+
+    #[test]
+    fn a_bad_part_function_names_the_part() {
+        // One bad part at a time, the others in range: a swapped or missing name shows up.
+        let ok = SensesPartFunctions { eyes: Some(0.7), left_eye: Some(0.7), right_eye: Some(0.7), ears: Some(0.7), head: Some(0.7) };
+        let bad = Some(2.0);
+        let cases = [
+            (ok.clone(), None),
+            (SensesPartFunctions { eyes: bad, ..ok.clone() }, Some("senses_body.part_functions.eyes")),
+            (SensesPartFunctions { left_eye: bad, ..ok.clone() }, Some("senses_body.part_functions.left_eye")),
+            (SensesPartFunctions { right_eye: bad, ..ok.clone() }, Some("senses_body.part_functions.right_eye")),
+            (SensesPartFunctions { ears: bad, ..ok.clone() }, Some("senses_body.part_functions.ears")),
+            (SensesPartFunctions { head: bad, ..ok }, Some("senses_body.part_functions.head")),
+        ];
+        for (parts, want) in cases {
+            let errs = SensesBodyView { part_functions: Some(parts), ..Default::default() }.errors();
+            let got: Vec<_> = errs.iter().map(|e| e.field()).collect();
+            assert_eq!(got, want.map(Some).into_iter().collect::<Vec<_>>());
+        }
     }
 
     #[test]

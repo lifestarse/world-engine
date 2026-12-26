@@ -120,7 +120,7 @@ impl Staged {
         }
     }
 
-    /// The hole in the price of a body-timed act (s13 3.3.7, 6.3.6; DECISIONS 35): the port gave no
+    /// The hole in the price of a body-timed act (s13 3.3.7, 6.3.6; DECISIONS 64): the port gave no
     /// seconds of the actor's body. None = the price is known or not needed (a delegated act, a refusal
     /// without an attempt). The act was refused, so the world reads the gap from the act it takes back
     /// with 'SocialFamily::unstage'.
@@ -350,7 +350,7 @@ mod tests {
         (rep, fam.unstage(ME, &cls))
     }
 
-    /// REQ-SOC-6 (DECISIONS 35): the pipeline does not open the door at the seconds of the class table
+    /// REQ-SOC-6 (DECISIONS 64): the pipeline does not open the door at the seconds of the class table
     /// when nobody timed the body; the act does nothing, takes no time and leaves its gap to the world.
     #[test]
     fn the_pipeline_opens_no_door_for_an_untimed_body() {

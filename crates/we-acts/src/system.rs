@@ -6,21 +6,21 @@ use crate::catalog::{ActsCatalog, ClassDef, FamilyData, FamilyId, PropRow, RuleR
 use crate::cost::{attempt_met, attempt_seconds, duration_class, plan_met, plan_seconds, step_seconds, MET_HOLD_MIN_S, SLOW_FACTOR};
 use crate::error::CatalogError;
 use crate::events::ActEvent;
-use crate::judge::{judge_with, ActRuling, JudgeRules, Offence};
+use crate::judge::{judge_family_plan, judge_with, ActRuling, JudgeRules, Offence};
 use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView};
 use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
 use crate::process::{ProcState, Process};
 use crate::timeuse::{time_use, TimeUse};
-use crate::trace::{TraceEnv, TraceRec, TraceStore};
+use crate::trace::{TraceRec, TraceStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
 use we_contracts::effect::{Effect, ProcessOp, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey};
-use we_contracts::scales::{CostClass, Feel, RefuseReason, Role};
+use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, TraceKey};
+use we_contracts::scales::{Channel, CostClass, Feel, RefuseReason, Role};
 use we_contracts::simple::SimpleValue;
 use we_core::id::IdAlloc;
 use we_core::scale::{Degree, Difficulty, SkillId};
@@ -46,6 +46,21 @@ pub trait ActFamily: Send + Sync {
     fn judge_extra(&self, _plan: &Plan, _facts: &Facts, _core: &ActRuling) -> Option<ActRuling> {
         None
     }
+    /// \[NEW\] Whether the family judges this plan itself: 'judge_extra' holds the typed facts of the
+    /// tools, the materials and the ground, which the needs of the core primitives cannot read. The core
+    /// then only checks who can act at all, the hands that work (for a plan that 'uses_hands'), that the
+    /// named things are there and, for a step that heats, the fire of the place ('judge_family_plan',
+    /// DECISIONS 43). A family that answers true must refuse in 'judge_extra' what cannot be done.
+    fn judges_alone(&self, _plan: &Plan, _facts: &Facts) -> bool {
+        false
+    }
+    /// \[NEW\] Whether the class of this plan needs hands at all, for a plan the family judges itself
+    /// ('judges_alone'). When false, 'judge_family_plan' asks no step for hands: the plan of the class may
+    /// list steps the family does only under a condition. It is asked again in every re-check of a long act,
+    /// when the typed facts are used up, so it must depend on the plan only.
+    fn uses_hands(&self, _plan: &Plan) -> bool {
+        true
+    }
     /// Seconds of the plan given the core price.
     fn cost_extra(&self, _plan: &Plan, _facts: &Facts, base_s: f64) -> f64 {
         base_s
@@ -58,8 +73,17 @@ pub trait ActFamily: Send + Sync {
     fn difficulty_shift(&self, _plan: &Plan, _facts: &Facts) -> i8 {
         0
     }
-    /// Add, change or remove effects of the core outcome.
-    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _out: &mut Vec<ActEffect>) {}
+    /// \[NEW\] The degree of a work this plan goes on with, when the family rolls once for the whole work
+    /// (s12 3.6.2). Asked only when the ruling has no skill: no roll is made, and the log, the price and the
+    /// outcome use this degree. None: nothing was rolled before.
+    fn kept_degree(&self, _plan: &Plan, _facts: &Facts) -> Option<Degree> {
+        None
+    }
+    /// Add, change or remove effects of the core outcome. \[NEW\] 'actor' is the acting actor and 'n' the
+    /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
+    /// and in 'ActLogEntry' (DECISIONS 39): a family's own things and wounds are named with them, also
+    /// when the core outcome is empty and the facts carry no 'Myself' entity.
+    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _actor: ActorId, _n: u64, _out: &mut Vec<ActEffect>) {}
     /// Opaque payload stored on a process this family's class starts.
     fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
         SimpleValue::NULL
@@ -94,8 +118,9 @@ pub struct DayWeatherView {
 
 /// \[NEW\] What the world supplies to a family's day upkeep.
 pub trait DailyWorld {
-    /// Weather of world day 'day' at 'place'.
-    fn weather(&self, place: &TargetRef, day: i64) -> DayWeatherView;
+    /// Weather of world day 'day' at 'place'; None = unknown (a family then does not run the day
+    /// on made-up weather).
+    fn weather(&self, place: &TargetRef, day: i64) -> Option<DayWeatherView>;
 }
 
 /// \[NEW\] Inputs of one day upkeep ('ActFamily::daily').
@@ -317,7 +342,9 @@ pub struct AttemptReport {
     pub ledger: ActLogEntry,
     /// Typed effects to route (for a started process: only time and process control; the rest is deferred).
     pub effects: Vec<ActEffect>,
-    /// The same effects lowered to contract effects, plus offences and process operations.
+    /// The same effects lowered to contract effects, plus offences and process operations. The
+    /// 'Effect::Trace' rows tell what was laid: this store has laid those traces already, so a caller must
+    /// not apply them again.
     pub contract: Vec<Effect>,
     pub events: Vec<ActEvent>,
     pub noticed: Vec<NoticeRec>,
@@ -336,6 +363,11 @@ pub struct ProcessReport {
     pub refused: Option<Refusal>,
     pub feel: Feel,
     pub effects: Vec<ActEffect>,
+    /// The effects lowered, as planned when the act STARTED: this store knows neither which things still
+    /// exist nor their states of now (the facts of the re-check name only the things of the roles). The
+    /// caller resolves them against its stores before applying them ('we_sim::effects::settle_late'), so
+    /// that a thing used up or changed meanwhile does not cost the time, the skill use and the wounds. The
+    /// 'Effect::Trace' rows are laid already, as in 'AttemptReport.contract'.
     pub contract: Vec<Effect>,
     pub events: Vec<ActEvent>,
     pub noticed: Vec<NoticeRec>,
@@ -380,6 +412,29 @@ fn span_of(seconds: f64) -> Span {
     Span::from_seconds_f64(if seconds.is_finite() { seconds.max(0.0) } else { 0.0 }).unwrap_or(Span::MAX)
 }
 
+/// The core's part of the ruling on a plan: the core judge, or only its gate for a plan the family judges
+/// 'alone'.
+fn core_ruling(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
+    if alone {
+        judge_family_plan(cat, plan, facts, rules, fam.is_none_or(|f| f.uses_hands(plan)))
+    } else {
+        judge_with(cat, plan, facts, rules)
+    }
+}
+
+/// The family's own judge on a plan the core allows.
+fn family_ruling(fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, core: ActRuling) -> ActRuling {
+    if !core.ok {
+        return core;
+    }
+    fam.and_then(|f| f.judge_extra(plan, facts, &core)).unwrap_or(core)
+}
+
+/// The ruling on a plan: the core's part ('core_ruling'), then the family's own judge.
+fn ruling_of(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
+    family_ruling(fam, plan, facts, core_ruling(cat, rules, fam, plan, facts, alone))
+}
+
 impl ActsStore {
     pub fn new() -> ActsStore {
         ActsStore::default()
@@ -393,13 +448,8 @@ impl ActsStore {
         }
         let plan = decompose(ctx.cat, frame).ok()?;
         let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
-        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
-        if ruling.ok {
-            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
-                ruling = r;
-            }
-        }
-        if !ruling.ok {
+        let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
+        if !ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone).ok {
             return None;
         }
         let base = plan_seconds(ctx.cat, &plan, facts);
@@ -424,7 +474,7 @@ impl ActsStore {
         AttemptReport {
             observation: ActObservation { done: false, feel: Feel::Refused, refused: Some(refusal), duration: duration_class(seconds), going: false },
             ledger,
-            contract: lower(&effects, &Facts::human()),
+            contract: lower(&effects, &crate::plan::human_facts()),
             effects,
             events,
             noticed: Vec::new(),
@@ -432,20 +482,21 @@ impl ActsStore {
         }
     }
 
-    /// Commit effects that belong to this store (traces, made things) and describe the rest.
-    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, facts_env: TraceEnv, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
+    /// Commit effects that belong to this store (traces, made things) and describe the rest. A trace
+    /// effect carries its life: its maker has already applied the weather ('trace::life_of').
+    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
         for fx in effects {
             match fx {
-                ActEffect::Trace { place: Some(place), kind, by, life } => {
-                    self.traces.add(*place, *kind, *by, ctx_now, facts_env, family.clone(), Some(*life), SimpleValue::NULL);
-                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, by: *by, life: *life });
+                ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => {
+                    self.traces.add(*place, *kind, key.clone(), *channel, *by, ctx_now, family.clone(), *life, SimpleValue::NULL);
+                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, key: key.clone(), by: *by, life: *life });
                 }
                 ActEffect::Made { key, kind, from, by, at } => {
                     self.made.push(MadeRec { by: *by, key: *key, kind: kind.clone(), at: *at });
                     events.push(ActEvent::ThingMade { key: *key, kind: kind.clone(), from: from.clone(), by: *by, at: *at });
                 }
                 ActEffect::StateChange { entity, from, to } => events.push(ActEvent::EntityStateChanged { entity: entity.clone(), from: from.clone(), to: to.clone(), by: actor }),
-                ActEffect::Wound { who, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *who, kind: *kind, site: *site, severity: *severity }),
+                ActEffect::Wound { who, by, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *by, victim: *who, kind: *kind, site: *site, severity: *severity }),
                 _ => {}
             }
         }
@@ -519,12 +570,8 @@ impl ActsStore {
             Err(r) => return self.refuse(ctx, actor, frame, family, r, false, 0.0, None),
         };
         // 3. Judge: physics forbids, society only qualifies.
-        let mut ruling = judge_with(ctx.cat, &plan, facts, &ctx.rules);
-        if ruling.ok {
-            if let Some(r) = fam.and_then(|f| f.judge_extra(&plan, facts, &ruling)) {
-                ruling = r;
-            }
-        }
+        let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
+        let ruling = ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone);
         if !ruling.ok {
             let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
             let (secs, met) = if ruling.attempt {
@@ -559,21 +606,20 @@ impl ActsStore {
                     Rolled::Cannot(reason) => return self.refuse(ctx, actor, frame, family, Refusal { reason, role: None, detail: None }, false, 0.0, None),
                 }
             }
-            None => None,
+            None => fam.and_then(|f| f.kept_degree(&plan, facts)),
         };
         if degree == Some(Degree::Success) {
             seconds *= SLOW_FACTOR;
         }
         // 6. Outcome.
-        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place().id, n };
+        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place.id, n };
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
-            f.outcome_extra(&plan, result.degree, facts, &mut result.effects);
+            f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });
         }
-        let env = TraceEnv { indoors: facts.place().indoors, rain: facts.place().rain, wind: facts.place().wind };
         let sig = signature(ctx.cat, &plan);
         let noticed = notices(&sig, actor, &frame.cls, patient_label(&plan, facts).as_deref(), ctx.observers);
         let mut events = vec![ActEvent::Attempted { actor, class: frame.cls.clone(), family: family.clone(), n, skill: ruling.skill, difficulty, degree, seconds, met }];
@@ -590,12 +636,13 @@ impl ActsStore {
         if long {
             let pid: ProcessId = ids.alloc();
             // Work-seconds at tempo 1: the tick multiplies elapsed time by the tempo of the moment.
-            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place().id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
+            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place.id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
             p.degree = degree;
             p.feel = result.feel;
             p.n = n;
             p.met = met;
             p.quals = ruling.quals.clone();
+            p.alone = alone;
             self.processes.insert(pid, p);
             if let Some(m) = met {
                 self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
@@ -609,7 +656,7 @@ impl ActsStore {
         }
         // 8. Commit at once.
         result.effects.push(ActEffect::Time { who: actor, seconds });
-        self.commit(ctx.now, actor, &family, env, &result.effects, &mut events);
+        self.commit(ctx.now, actor, &family, &result.effects, &mut events);
         if let Some(m) = met {
             self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
             events.push(ActEvent::EnergySpent { actor, met: m, seconds });
@@ -621,8 +668,9 @@ impl ActsStore {
     }
 
     /// Advance every going process by 'dt_s' seconds at the actor's current tempo, in id order. A
-    /// finished process commits its deferred effects; a process whose plan the judge now refuses is
-    /// interrupted (s11 8.6); observers notice the step being worked on.
+    /// finished process commits its deferred effects, and an offence that only the re-check of its last
+    /// tick finds (the owner had taken his thing back since) is tagged then; a process whose plan the
+    /// judge now refuses is interrupted (s11 8.6); observers notice the step being worked on.
     pub fn advance_processes(&mut self, cat: &ActsCatalog, rules: &JudgeRules, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
         self.advance_processes_with(cat, rules, None, world, now, dt_s)
     }
@@ -648,17 +696,20 @@ impl ActsStore {
         for id in ids {
             let Some(p) = self.processes.get(&id).cloned() else { continue };
             let facts = world.facts(p.actor);
+            // The offences the act is by the facts of now. Only those of the core judge (its gate, for a plan the
+            // family judges alone): a family's own may rest on facts staged for the attempt alone, and it
+            // tagged them then.
+            let mut quals = Vec::new();
             if let Some(f) = &facts {
-                let mut ruling = judge_with(cat, &p.plan, f, rules);
-                if ruling.ok {
-                    if let Some(fam) = families.and_then(|fs| fs.get(&p.family)) {
-                        self.load_family(fam);
-                        let extra = fam.judge_extra(&p.plan, f, &ruling);
-                        self.keep_family(fam);
-                        if let Some(r) = extra {
-                            ruling = r;
-                        }
-                    }
+                let fam = families.and_then(|fs| fs.get(&p.family));
+                let core = core_ruling(cat, rules, fam, &p.plan, f, p.alone);
+                quals = core.quals.clone();
+                if let Some(fam) = fam {
+                    self.load_family(fam);
+                }
+                let ruling = family_ruling(fam, &p.plan, f, core);
+                if let Some(fam) = fam {
+                    self.keep_family(fam);
                 }
                 if !ruling.ok {
                     let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
@@ -669,7 +720,7 @@ impl ActsStore {
                     continue;
                 }
             }
-            let human = Facts::human();
+            let human = crate::plan::human_facts();
             let f = facts.as_ref().unwrap_or(&human);
             let secs: Vec<f64> = p.plan.steps.iter().map(|s| step_seconds(cat, s, f)).collect();
             let noticed = match p.plan.steps.get(p.current_step(&secs)) {
@@ -689,10 +740,13 @@ impl ActsStore {
                 effects = p.effects.clone();
                 effects.push(ActEffect::Time { who: p.actor, seconds: tick_s });
                 feel = p.feel;
-                let place = f.place();
-                let env = TraceEnv { indoors: place.indoors, rain: place.rain, wind: place.wind };
-                self.commit(now, p.actor, &p.family, env, &effects, &mut events);
+                self.commit(now, p.actor, &p.family, &effects, &mut events);
                 contract.push(Effect::Process { op: ProcessOp::Finish { id } });
+                let fresh: Vec<Offence> = quals.into_iter().filter(|q| !p.quals.contains(q)).collect();
+                contract.extend(offence_effects(p.actor, &fresh));
+                for q in &fresh {
+                    events.push(ActEvent::OffenceCommitted { kind: q.kind, actor: p.actor, victim: q.victim, witnesses: noticed.iter().map(|x| x.observer).collect() });
+                }
                 contract.extend(lower(&effects, f));
                 events.push(ActEvent::ProcessFinished { pid: id, actor: p.actor, family: p.family.clone() });
                 if let Some(m) = p.met {
@@ -701,6 +755,7 @@ impl ActsStore {
                 }
                 if let Some(row) = self.log.iter_mut().rev().find(|r| r.process == Some(id)) {
                     row.effects = effects.clone();
+                    row.quals.extend(fresh);
                 }
             } else {
                 effects.push(ActEffect::Time { who: p.actor, seconds: dt_s.max(0.0) });
@@ -716,20 +771,21 @@ impl ActsStore {
         out
     }
 
-    /// Interrupt a going process: deferred state changes become "half" if any work was done. None when
-    /// the process does not exist or is not going.
+    /// Interrupt a going process: deferred state changes become "half" if any work was done (a join such
+    /// as worn or attached is left out, see `Process::interrupt`). None when the process does not exist
+    /// or is not going.
     pub fn interrupt(&mut self, id: ProcessId, now: Instant, facts: Option<&Facts>) -> Option<ProcessReport> {
         let p = self.processes.get_mut(&id).filter(|p| p.state == ProcState::Going)?;
         let effects = p.interrupt();
         let (actor, family) = (p.actor, p.family.clone());
         let mut events = Vec::new();
-        self.commit(now, actor, &family, TraceEnv::default(), &effects, &mut events);
+        self.commit(now, actor, &family, &effects, &mut events);
         events.push(ActEvent::ProcessInterrupted { pid: id, actor, family });
         let mut contract = Vec::new();
         if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
             contract.push(Effect::Process { op: ProcessOp::Interrupt { id, why } });
         }
-        let human = Facts::human();
+        let human = crate::plan::human_facts();
         contract.extend(lower(&effects, facts.unwrap_or(&human)));
         Some(ProcessReport { id, actor, state: ProcState::Stopped, refused: None, feel: Feel::Stopped, effects, contract, events, noticed: Vec::new() })
     }
@@ -762,10 +818,12 @@ impl ActsStore {
         self.traces.alive(place, now, family)
     }
 
-    /// Leave a trace directly (families, the fight, the weather).
+    /// Leave a trace directly (families, the fight, the weather). 'channel' is the sense that finds it;
+    /// 'life' None = permanent. The weather does not change the life given here: for the lifetime of a
+    /// kind in an environment pass 'Some(life_of(kind, env))'.
     #[allow(clippy::too_many_arguments)]
-    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, by: ActorId, at: Instant, env: TraceEnv, family: FamilyId, life: Option<Option<Span>>, extra: SimpleValue) {
-        self.traces.add(place, kind, by, at, env, family, life, extra);
+    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, family: FamilyId, life: Option<Span>, extra: SimpleValue) {
+        self.traces.add(place, kind, key, channel, by, at, family, life, extra);
     }
 
     pub fn decay_traces(&mut self, now: Instant) {
@@ -798,5 +856,40 @@ impl ActsStore {
     /// Take the made-thing records (the items crate allocates real ids).
     pub fn drain_made(&mut self) -> Vec<MadeRec> {
         std::mem::take(&mut self.made)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use we_contracts::keys::PersonId;
+
+    /// REQ-TRACEKEY: the store keeps the sense the family gave the trace, not the one of its coarse kind.
+    #[test]
+    fn a_committed_trace_keeps_its_channel() {
+        let (place, by, now) = (PlaceId(9), ActorId::Person(PersonId(1)), Instant::ZERO);
+        let key = TraceKey::new("offal").expect("key");
+        let offal = ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by, life: Some(Span::hours(1)) };
+        let mut store = ActsStore::new();
+        store.commit(now, by, &FamilyId::core(), &[offal], &mut Vec::new());
+        store.leave_trace(place, TraceKind::Smell, key, Channel::Sight, by, now, FamilyId::core(), Some(Span::hours(1)), SimpleValue::NULL);
+        let senses: Vec<Channel> = store.traces.present(place, now).iter().map(|t| t.channel).collect();
+        assert_eq!(senses, [Channel::Smell, Channel::Sight]);
+    }
+
+    /// The store lays exactly the life it is given, None = permanent, on both ways in: it never puts the
+    /// lifetime of the coarse kind (a smell: 2 h) in its place.
+    #[test]
+    fn a_trace_keeps_the_life_it_is_given() {
+        let (place, by, now) = (PlaceId(9), ActorId::Person(PersonId(1)), Instant::ZERO);
+        let lives = [Some(Span::minutes(7)), None];
+        let mut store = ActsStore::new();
+        for life in lives {
+            let fx = ActEffect::Trace { place: Some(place), kind: TraceKind::Smell, key: TraceKey::from(TraceKind::Smell), channel: Channel::Smell, by, life };
+            store.commit(now, by, &FamilyId::core(), &[fx], &mut Vec::new());
+            store.leave_trace(place, TraceKind::Smell, TraceKey::from(TraceKind::Smell), Channel::Smell, by, now, FamilyId::core(), life, SimpleValue::NULL);
+        }
+        let laid: Vec<Option<Span>> = store.traces_at(place, now, None).into_iter().map(|(t, _)| t.life).collect();
+        assert_eq!(laid, [lives[0], lives[0], lives[1], lives[1]]);
     }
 }

@@ -17,10 +17,16 @@
 //!   (`we_sim::det::person_id`), so their heights are fixed draws of the world too.
 
 use crate::registry::LinkWorldData;
-use crate::scene::SceneActor;
+use crate::scene::{Scene, SceneActor};
+use we_body::needs::{EARTH_DAY_MIN, NORM_WAKE};
 use we_body::profile::{make_profile, population_params, BodyProfile, Occupation, PopulationParams};
-use we_core::id::PersonId;
-use we_sim::{Relation, WorldState};
+use we_contracts::scales::FearState;
+use we_core::gap::Gap;
+use we_core::id::{ActorId, PersonId};
+use we_core::time::Instant;
+use we_sim::{Person, Relation, WorldOracles, WorldState};
+
+pub use we_sim::action::{hands_of, native_profile};
 
 /// Heredity key of a person's population (w2 3.11): the country, else the settlement, else the
 /// world.
@@ -136,44 +142,320 @@ pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     }
 }
 
-
-/// A scene actor of a world person (we-world request 4, w3 3.2): standing at 'pos', with the
-/// stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain, needs,
-/// life, consciousness, blood loss and wounds, the occupation, the mind's skill sheet and the
-/// languages. Scene placement (facing, side, group), gear and ties are the host's (they come
-/// from the scene spec and the item and tie books). So are the walk, run and swim speeds: they need
-/// the ground, the light and the posture of the scene, which a person alone does not have. They are
-/// None (unknown, not the figures of the bare `SceneActor::person`) until the host reads them from
-/// the body in the scene. None for an unknown person.
-pub fn actor_of(st: &WorldState, or: &we_sim::WorldOracles, pid: PersonId, pos: we_core::geo::Xy, now: we_core::time::Instant) -> Option<SceneActor> {
-    let p = st.people.get(pid)?;
-    let id = we_core::id::ActorId::Person(pid);
-    let mut a = SceneActor::person(id, pos);
-    (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
-    if let Some(b) = p.body.as_ref() {
-        apply_profile(&mut a, &b.profile);
-        let ctx = st.step_ctx(pid, now);
-        a.posture = b.posture;
-        a.asleep = b.asleep();
-        a.pain = if b.pain.is_finite() { (b.pain / 100.0).clamp(0.0, 1.0) } else { 0.0 };
-        let nv = b.needs_view(&ctx, &or.body);
-        a.needs = Some(crate::scene::NeedsSnap { hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0), thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0), sleep_debt_h: 0.0 });
-        a.alive = b.vit.alive;
-        a.unconscious = b.vit.loc_cause.is_some();
-        if b.blood.lost_l.is_finite() {
-            a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
-        }
-        a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
-    } else {
-        a.alive = p.core.alive;
-    }
+/// Puts a person's standing on a scene actor, the inputs of the status rule (w2 3.9): occupation,
+/// monthly income (the unit of `SiteState::ref_income`, which gives the median) and the rank of the
+/// squad he serves in. The income is the person's own (`Econ.income`: wage or dues), not that of the
+/// household; zero adds no income term to the status. The rank is numbered as `social::post_of`
+/// reads it (w1 3.22.4: Sergeant = Ten, Captain = Hundred; a private has no post).
+pub fn apply_standing(a: &mut SceneActor, p: &we_sim::Person) {
+    use we_sim::polity::Rank;
     a.job = p.core.occupation.clone();
-    let years = p.econ.job.as_ref().and_then(|j| j.years);
-    if let Ok(sk) = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned) {
-        a.sheet.skills = we_mind::mind::skills::all_skills().filter_map(|s| sk.0.get(usize::from(s.0)).map(|l| (s, *l))).collect();
+    a.income = Some(p.econ.income.0 as f64);
+    a.rank = match p.ext.squad.as_ref().map(|s| s.rank) {
+        None | Some(Rank::Private) => 0,
+        Some(Rank::Sergeant) => 1,
+        Some(Rank::Captain) => 2,
+    };
+}
+
+/// Why a world person cannot be read as a scene actor.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum ActorError {
+    #[error("unknown person {0:?}")]
+    Unknown(PersonId),
+    #[error("{0:?} cannot act")]
+    NoBody(PersonId),
+    #[error("skills of {0:?}: {1}")]
+    Skills(PersonId, we_mind::MindError),
+}
+
+/// \[NEW\] (spec-mind-perc:F4) The fear state a person is in at `at` from its stored fear
+/// (`mind.fear`, 0..100, halving every 10 minutes): the heaviest state whose arousal bound
+/// (`arousal_fear_level`, 0.7 / 0.9 = 70 / 90) the fear reaches. The hazard writers store at least
+/// the bound of panic for who panics, so that minute reads back as Panic.
+pub fn felt_fear(p: &Person, or: &WorldOracles, at: Instant) -> FearState {
+    let fear = p.mind.fear.at(at.minute().0, &or.mind.morale);
+    let level = &or.body.cfg.arousal_fear_level;
+    FearState::ALL.iter().rev().copied().find(|f| level.get(f).is_some_and(|x| fear >= 100.0 * x)).unwrap_or(FearState::Steady)
+}
+
+/// \[NEW\] Hours of sleep debt (w2 3.10 scene_start): the sleep pressure as waking time
+/// (`NeedsView::awake_min`) beyond the normal waking span of 16 h, both on a 24 h day (a longer world
+/// day stretches the span, as it does the sleep levels of s06 3.2). Sleep pays it off, so a sleeper
+/// still owes what he has not slept off; `NeedsView::sleep_level` is no use here, it is 0 in sleep.
+/// `body::sleep_level` reads it back on the s06 3.2 scale: the debt plus those 16 h against
+/// 20/28/40/52/72 h.
+pub fn sleep_debt_h(awake_min: f64, day_min: f64) -> f64 {
+    (awake_min * EARTH_DAY_MIN / day_min - NORM_WAKE).max(0.0) / 60.0
+}
+
+/// Sleep phase of the scene's sleepers from their bodies (w2 3.10 scene_start, "asleep"):
+/// `BodyScene::asleep_min`, the minutes slept when the scene started, negative for one who fell
+/// asleep after it. The scene clock is added when a sound is heard, so the figure is the same whenever
+/// it is read: for the cast at the open, for a newcomer, and for one who dozes off in the scene. An
+/// awake person has no entry. The host has stepped the bodies to the scene's time (see `actor_of`).
+pub fn load_sleep(s: &mut Scene, st: &WorldState) {
+    let start_min = s.start.total_ms() as f64 / 60_000.0;
+    let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+    for a in ids {
+        let Some(b) = a.person().and_then(|pid| st.people.get(pid)).and_then(|p| p.body.as_ref()) else { continue };
+        if b.asleep() {
+            s.body.asleep_min.insert(a, start_min - b.needs.sleep.since);
+        } else {
+            s.body.asleep_min.remove(&a);
+        }
     }
+}
+
+/// A scene actor of a world person (we-world request 4, w3 3.2). It reads the body as it stands and
+/// steps nothing, so the host first steps the body to the world's now: outside scenes a body lags at
+/// its last daily tick, and its sleep and blood alcohol are those of that minute. Standing at 'pos',
+/// with the stored body profile (age, sex, height, mass, hearing), the body's posture, sleep, pain,
+/// needs (hunger, thirst, sleep debt), blood alcohol, life, consciousness, blood loss and wounds, the
+/// occupation, the mind's skill sheet, the languages and the fear state of the stored fear
+/// ([`felt_fear`]) at `first`, the actor's first moment: a scene never lowers a fear state, so a fear
+/// that calms before a scene that starts later is not brought in. Scene placement (facing,
+/// side, group), gear and ties are the host's (they come from the scene spec and the item and tie
+/// books), and so is the call of `load_sleep` once he is in the scene. So are the walk, run and swim
+/// speeds: they need the ground, the light and the posture of the scene, which a person alone does not
+/// have. They are None (unknown, not the figures of the bare `SceneActor::person`) until the host reads
+/// them from the body in the scene. The hands are those of the
+/// species (`hands_of`), the income and rank come from `apply_standing`. A person whose skills cannot be
+/// read (bad job years, an unknown learned skill) is an error: he never plays as an unskilled one. The
+/// gap is a species the biosphere does not list (`native_profile`): the host reports it.
+pub fn actor_of(st: &WorldState, or: &WorldOracles, pid: PersonId, pos: we_core::geo::Xy, first: Instant) -> Result<(SceneActor, Option<Gap>), ActorError> {
+    let p = st.people.get(pid).ok_or(ActorError::Unknown(pid))?;
+    let b = p.body.as_ref().ok_or(ActorError::NoBody(pid))?;
+    let years = p.econ.job.as_ref().and_then(|j| j.years);
+    let skills = we_mind::mind::skills::skill_sheet(st.seed, pid, p.core.occupation.as_deref(), years, &p.mind.learned).map_err(|e| ActorError::Skills(pid, e))?;
+    let mut a = SceneActor::person(ActorId::Person(pid), pos);
+    a.world_body = true;
+    (a.walk_ms, a.run_ms, a.swim_ms) = (None, None, None);
+    let gap = match native_profile(st, or, pid) {
+        Ok(Some(sp)) => {
+            a.hands = vec![None; usize::from(hands_of(sp))];
+            None
+        }
+        Ok(None) => None,
+        Err(g) => Some(g),
+    };
+    apply_profile(&mut a, &b.profile);
+    a.posture = b.posture;
+    a.asleep = b.asleep();
+    a.pain = we_body::pain::pain01(b.pain);
+    let ctx = st.step_ctx(pid, st.now);
+    let nv = b.needs_view(&ctx, &or.body);
+    a.needs = Some(crate::scene::NeedsSnap { hunger: (nv.hunger_pm / 1000.0).clamp(0.0, 1.0), thirst: (nv.thirst_pm / 1000.0).clamp(0.0, 1.0), sleep_debt_h: sleep_debt_h(nv.awake_min, ctx.day_min) });
+    if b.intox.bac_g_l.is_finite() {
+        a.bac_g_l = b.intox.bac_g_l.max(0.0);
+    }
+    a.alive = b.vit.alive;
+    a.unconscious = b.vit.loc_cause.is_some();
+    if b.blood.lost_l.is_finite() {
+        a.sheet.blood_lost_l = b.blood.lost_l.max(0.0);
+    }
+    // Body wounds become sheet wounds (the contract wound keeps the body's extra fields).
+    a.sheet.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
+    a.sheet.skills = skills.pairs().into_iter().collect();
+    apply_standing(&mut a, p);
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
     a.home_lang = a.native;
-    Some(a)
+    a.fear = felt_fear(p, or, first);
+    Ok((a, gap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{native_model, scene, start, world};
+    use we_body::needs::{s_norm, SleepAnchor};
+    use we_body::sleep::sleep_stage;
+    use we_contracts::config::SleepStage;
+    use we_contracts::keys::{SpeciesId, HUMAN_SPECIES};
+    use we_core::geo::Xy;
+    use we_core::id::{CellId, SiteId};
+    use we_core::scale::SkillId;
+    use we_core::time::Span;
+    use we_mind::MindError;
+
+    const POS: Xy = Xy { x: 4.0, y: 5.0 };
+
+    /// A world with one grown person, his body given to `set` with the body's own minute.
+    fn world_of(set: impl FnOnce(&mut we_body::body::Body, f64)) -> (WorldState, we_sim::WorldOracles, PersonId) {
+        let or = we_sim::WorldOracles::bare();
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, start()));
+        let who = st.add_person(&or, we_sim::PersonInit::new("sleeper", site)).expect("a person").0;
+        let b = st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("a body");
+        let now = b.now_min();
+        set(b, now);
+        (st, or, who)
+    }
+
+    /// The scene with the person in it, as the host opens it.
+    fn cast(st: &WorldState, or: &we_sim::WorldOracles, who: PersonId) -> (Scene, ActorId) {
+        let mut s = scene("sleepers");
+        let (a, _) = actor_of(st, or, who, Xy::new(1.0, 1.0), st.now).expect("an actor");
+        let id = a.id;
+        s.actors.insert(id, a);
+        load_sleep(&mut s, st);
+        (s, id)
+    }
+
+    fn wakes(s: &mut Scene, id: ActorId, db: f64) -> usize {
+        (0..200).filter(|_| crate::body::wake_check(s, id, db, None, false)).count()
+    }
+
+    #[test]
+    fn a_drunk_and_sleepless_sleeper_is_harder_to_wake() {
+        // awake for 60 h, then asleep for half an hour, 1.5 g/L
+        let (st, or, who) = world_of(|b, now| {
+            b.needs.sleep = SleepAnchor::awake(now - 30.0 - 60.0 * 60.0, s_norm()).apply_sleep(now - 30.0, 480.0, None);
+            b.intox.bac_g_l = 1.5;
+        });
+        let (mut s, id) = cast(&st, &or, who);
+        let a = &s.actors[&id];
+        assert!(a.asleep);
+        assert_eq!(a.bac_g_l, 1.5);
+        assert_eq!(crate::body::sleep_level(a.needs.as_ref()), 2, "{:?}", a.needs);
+        assert!((s.body.asleep_min[&id] - 30.0).abs() < 1e-6);
+        assert_eq!(sleep_stage(s.body.asleep_min[&id]), SleepStage::N3);
+
+        // the same person after a normal day, just dozed off, sober
+        let (st, or, who) = world_of(|b, now| {
+            b.needs.sleep = SleepAnchor::awake(now - NORM_WAKE, s_norm()).apply_sleep(now, 480.0, None);
+        });
+        let (mut rested, rid) = cast(&st, &or, who);
+        let a = &rested.actors[&rid];
+        assert!(a.asleep);
+        assert_eq!((a.bac_g_l, crate::body::sleep_level(a.needs.as_ref())), (0.0, 0));
+        assert!(rested.body.asleep_min[&rid].abs() < 1e-6);
+
+        // 65 dB: far above the threshold of light sleep, far below that of the drunk in deep sleep
+        assert!(wakes(&mut rested, rid, 65.0) > 100);
+        assert!(wakes(&mut s, id, 65.0) < 20);
+    }
+
+    #[test]
+    fn sleep_debt_is_the_waking_time_beyond_a_normal_day() {
+        assert_eq!(sleep_debt_h(0.0, 1440.0), 0.0);
+        assert_eq!(sleep_debt_h(16.0 * 60.0, 1440.0), 0.0);
+        assert_eq!(sleep_debt_h(30.0 * 60.0, 1440.0), 14.0);
+        // a day twice as long has a waking span twice as long
+        assert_eq!(sleep_debt_h(32.0 * 60.0, 2880.0), 0.0);
+        assert_eq!(sleep_debt_h(60.0 * 60.0, 2880.0), 14.0);
+    }
+
+    /// The debt reaches the wake threshold on the owner's scale of s06 3.2 (20/28/40/52/72 h awake,
+    /// level 0..5), for a sleeper too: 3 dB a level (s06 3.21).
+    #[test]
+    fn the_sleep_level_of_a_sleeper_has_the_thresholds_of_the_spec() {
+        for (awake_h, level) in [(19.0, 0), (20.0, 1), (28.0, 2), (30.0, 2), (40.0, 3), (52.0, 4), (72.0, 5)] {
+            let (st, or, who) = world_of(|b, now| {
+                b.needs.sleep = SleepAnchor::awake(now - awake_h * 60.0, s_norm()).apply_sleep(now, 480.0, None);
+            });
+            let (s, id) = cast(&st, &or, who);
+            let a = &s.actors[&id];
+            assert!(a.asleep);
+            assert_eq!(crate::body::sleep_level(a.needs.as_ref()), level, "{awake_h} h awake: {:?}", a.needs);
+        }
+        // on a day twice as long the thresholds are twice as far
+        for (awake_h, level) in [(38.0, 0), (40.0, 1), (60.0, 2), (104.0, 4)] {
+            let n = crate::scene::NeedsSnap { sleep_debt_h: sleep_debt_h(awake_h * 60.0, 2880.0), ..Default::default() };
+            assert_eq!(crate::body::sleep_level(Some(&n)), level, "{awake_h} h awake on a 48 h day");
+        }
+    }
+
+    #[test]
+    fn the_sleep_phase_follows_the_body_through_the_scene() {
+        let (mut st, or, who) = world_of(|_, _| {});
+        let (mut s, id) = cast(&st, &or, who);
+        assert!(!s.body.asleep_min.contains_key(&id), "awake: no phase");
+        // he dozes off 20 min into the scene; 30 min later he has slept 30 min, not 50
+        let b = st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("a body");
+        let from = b.now_min() + 20.0;
+        b.t_s += 50.0 * 60.0;
+        b.needs.sleep = b.needs.sleep.apply_sleep(from, 480.0, None);
+        s.seconds = 50.0 * 60.0;
+        load_sleep(&mut s, &st);
+        assert!((s.body.asleep_min[&id] + s.seconds / 60.0 - 30.0).abs() < 1e-6);
+        // awake again: no phase is kept for the next sleep
+        let b = st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("a body");
+        b.needs.sleep = b.needs.sleep.wake_at(b.now_min());
+        load_sleep(&mut s, &st);
+        assert!(!s.body.asleep_min.contains_key(&id));
+    }
+
+    /// spec-mind-perc:F4: an actor built from a world person has the state of its stored fear at its
+    /// first moment, while the body is that of the world's now.
+    #[test]
+    fn an_actor_brings_the_stored_fear_of_its_first_moment() {
+        let or = WorldOracles::bare();
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start()));
+        let [scared, calm] = ["scared", "calm"].map(|k| st.add_person(&or, we_sim::PersonInit::new(k, site)).unwrap().0);
+        let mind = &mut st.people.get_mut(scared).unwrap().mind;
+        we_mind::effects::raise_fear(mind, scared, st.now.minute().0, 90.0, &or.mind);
+        let actor = |p: PersonId, min: i64| actor_of(&st, &or, p, Xy::new(1.0, 2.0), st.now.saturating_add(Span::minutes(min))).unwrap().0;
+        assert_eq!((actor(scared, 0).fear, actor(calm, 0).fear), (FearState::Panic, FearState::Steady));
+        // 90 halves every 10 min: 73 after 3 min, 1.4 after an hour
+        assert_eq!((actor(scared, 3).fear, actor(scared, 60).fear), (FearState::Shaken, FearState::Steady));
+        assert_eq!(actor(scared, 60).needs, actor(scared, 0).needs, "the body is read at the world's now");
+    }
+
+    /// A world with one settlement and a smith of 30.
+    fn smith(or: &WorldOracles) -> (WorldState, PersonId) {
+        let (mut st, _) = world();
+        let site = SiteId { cell: CellId(0), nth: 0 };
+        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, st.now));
+        let init = we_sim::PersonInit { age: Some(30.0), occupation: Some("smith".into()), ..we_sim::PersonInit::new("population.smith", site) };
+        let who = st.add_person(or, init).unwrap().0;
+        (st, who)
+    }
+
+    /// A skill sheet the mind refuses is an error that names the person and the reason, not a silent
+    /// actor without skills.
+    #[test]
+    fn a_refused_skill_sheet_is_an_error_not_an_actor_without_skills() {
+        let or = WorldOracles::bare();
+        let (mut st, who) = smith(&or);
+        assert!(!actor_of(&st, &or, who, POS, st.now).unwrap().0.sheet.skills.is_empty());
+        st.people.get_mut(who).unwrap().econ.job.as_mut().expect("a smith has a job").years = Some(-1.0);
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::Skills(who, MindError::BadYears(-1.0))));
+        let p = st.people.get_mut(who).unwrap();
+        p.econ.job.as_mut().unwrap().years = None;
+        let unknown = SkillId(SkillId::BUILTIN);
+        p.mind.learned.insert(unknown, 40);
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::Skills(who, MindError::UnknownSkill(unknown))));
+        let nobody = PersonId(u64::MAX);
+        assert_eq!(actor_of(&st, &or, nobody, POS, st.now), Err(ActorError::Unknown(nobody)));
+        st.people.get_mut(who).unwrap().mind.learned.remove(&unknown);
+        st.people.get_mut(who).unwrap().body = None;
+        assert_eq!(actor_of(&st, &or, who, POS, st.now), Err(ActorError::NoBody(who)));
+    }
+
+    #[test]
+    fn a_scene_actor_has_the_hands_of_the_species() {
+        let mut or = WorldOracles::bare();
+        let (mut st, who) = smith(&or);
+        or.model = Some(native_model(&[(78, we_contracts::acts::SpeciesCaps::GRIP_MIN), (79, 0.12)]));
+        let mut built = |or: &WorldOracles, species: Option<SpeciesId>| {
+            st.people.get_mut(who).unwrap().core.species = species;
+            let (a, gap) = actor_of(&st, or, who, POS, st.now).unwrap();
+            (a.hands, gap.map(|g| g.code.to_string()))
+        };
+        let two = vec![None, None];
+        assert_eq!(built(&or, Some(SpeciesId(79))), (vec![], None), "a body that cannot grip has no hands");
+        assert_eq!(built(&or, Some(SpeciesId(78))), (two.clone(), None));
+        // The template human needs no row in the biosphere; another missing species is a gap.
+        assert_eq!(built(&or, Some(HUMAN_SPECIES)), (two.clone(), None));
+        assert_eq!(built(&or, None), (two.clone(), None));
+        assert_eq!(built(&or, Some(SpeciesId(99))), (two.clone(), Some("world.dispatch.species".into())));
+        // A bare world has no biosphere to read.
+        or.model = None;
+        assert_eq!(built(&or, Some(SpeciesId(79))), (two, None));
+    }
 }

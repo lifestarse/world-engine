@@ -4,6 +4,7 @@
 //! * `effects`: `apply_effects`, the single-writer router with events (8.3).
 //! * `action`: static catalogue, `RefusalCode`, pure `decide`, `judge` / `run`, `ActExecutor`.
 //! * `agents`: the NPC queue on the agenda; `daily`: the const-ordered daily pipeline and `advance`.
+//! * `contacts`: the talks of the days nobody acted on (out of focus or folded).
 //! * `guests`, `origin`, `homes`, `gear`, `polity`, `law`, `work`, `langs`: bridges of w1 3.16-3.26.
 //! * `sky`, `wide`: sky/weather glue and wide hazards (w1 3.27, 3.28).
 //! * `patch`: the wild patch simulation (s10 2.7, 4.2-4.8, 6.2).
@@ -19,6 +20,7 @@
 
 pub mod action;
 pub mod agents;
+pub(crate) mod contacts;
 pub mod daily;
 pub mod det;
 pub mod effects;
@@ -63,7 +65,7 @@ mod tests_v2;
 
 pub use action::{judge, menu, run, ActExecutor, CatalogEntry, NoExecutor, PortCall, RefusalCode, CATALOG};
 pub use agents::{run_npcs, step_people};
-pub use daily::{advance, advance_minutes, advance_timed, advance_years, catch_up, catch_up_timed, DailySystem, DAILY_PIPELINE};
+pub use daily::{advance, advance_minutes, advance_timed, advance_years, catch_up, catch_up_timed, fold_timed, DailySystem, DAILY_PIPELINE};
 pub use effects::apply_effects;
 pub use ports::{local_port, LocalExecutor, WithLocal};
 pub use error::{SimError, SimResult};

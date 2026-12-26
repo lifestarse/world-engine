@@ -2,7 +2,8 @@
 //! (seed, genesis, script) the world fingerprint after genesis, +1 day, +30 days, +1 year and a
 //! +1000-year long skip. Every window must have done something before its fingerprint counts: each
 //! names the subsystem events it has to contain (people act, weather days, birthdays, hazards, the
-//! folded skip), so a golden can never pin a world in which nothing happened. The scripted scenes
+//! folded skip, the rolled-up years with their wars and cataclysms), and somebody has to live in the home
+//! settlement at its end, so a golden can never pin a world in which nothing happened. The scripted scenes
 //! (a fought scene and a controller's daily scene) are the scene goldens of `stage_env.rs`.
 //! Blessing: see `check_golden` in tests/common (WE_BLESS=1, WE_BLESS_ONLY, WE_BLESS_REASON).
 #![allow(clippy::unwrap_used)]
@@ -42,8 +43,9 @@ struct Window {
 }
 
 /// Runs `e` through `windows`, records `<name>.genesis` and `<name>.<label>` fingerprints into
-/// `out`, and checks that every window grew each of its needed counts. Same inputs twice give the
-/// same fingerprints (the second engine is built by `make` again).
+/// `out`, and checks that every window grew each of its needed counts and left at least one living
+/// resident in the home settlement. Same inputs twice give the same fingerprints (the second engine is
+/// built by `make` again).
 fn scenario(
     out: &mut serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -84,6 +86,11 @@ fn scenario(
                 w.label
             );
         }
+        assert!(
+            !e.god().state().residents(e.info().home_site).is_empty(),
+            "{name}.{}: nobody lives in the home settlement",
+            w.label
+        );
         out.insert(
             format!("{name}.{}", w.label),
             fingerprint_of(&e).hex().into(),
@@ -105,14 +112,20 @@ fn golden_matrix() {
     // Planet worlds: the full genesis chain, the weather of the planet, local hazards and the
     // cataclysm schedule of the planet; then a year (a long skip, the sites in Background) and a
     // far long skip of 999 years more (the sites Statistical). Seed 1 has local hazard events and
-    // damaged places within the first month; seed 2 has cataclysm onsets from the first day and a
-    // burning place within the year.
-    // The y1000 window pins the far skip as it is implemented today, which is thinner than
-    // ARCHITECTURE 7.2: no site is rolled up (`we_sim::daily::rollup` skips Statistical sites, so
-    // there is no Rollup row and no population growth), no polity or planetary tier runs (no
-    // weather or hazard rows), and natural deaths settle everyone. Its needs are what that far
-    // skip does; when the Statistical tier is built, this window gets Rollup and tier needs.
-    let planet_windows = |extra_d30: &'static [&'static str], extra_y1: &'static [&'static str]| {
+    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 12
+    // has homes set on fire by wildfires within the year.
+    // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
+    // `we_sim::daily`): a Rollup and a RolledUp row each, the wars of its country (polity tier,
+    // `sim.war_declared`) and the cataclysms that reach it (planetary tier, `hazard:cataclysm`).
+    // Seed 2 pins the wars. Seed 1 cannot: its home country is one province that borders no other
+    // country, and without a player's decision the polity simulator (`we_society::polity`) starts wars
+    // only between neighbours, so the wars of that planet are all between other countries.
+    // Everybody who lived at the start dies in it; at its end a new generation of the roster lives in the
+    // home settlement (DECISIONS 60). A seed that lacks a tier event is a finding to explain first
+    // (as the wars of seed 1 above), not a need to drop.
+    let planet_windows = |needs_d30: &'static [&'static str],
+                          needs_y1: &'static [&'static str],
+                          needs_y1000: &'static [&'static str]| {
         [
             Window {
                 label: "d1",
@@ -122,17 +135,17 @@ fn golden_matrix() {
             Window {
                 label: "d30",
                 span: d29(),
-                needs: extra_d30,
+                needs: needs_d30,
             },
             Window {
                 label: "y1",
                 span: Span::std_days(365 - 30),
-                needs: extra_y1,
+                needs: needs_y1,
             },
             Window {
                 label: "y1000",
                 span: Span::years(999).expect("999 years"),
-                needs: &["world.long_skip", "sim.person_died"],
+                needs: needs_y1000,
             },
         ]
     };
@@ -155,6 +168,13 @@ fn golden_matrix() {
                 "sim.weather",
                 "hazard:cataclysm",
             ],
+            &[
+                "world.long_skip",
+                "sim.person_died",
+                "sim.rollup",
+                "sim.rolled_up",
+                "hazard:cataclysm",
+            ],
         ),
     );
     scenario(
@@ -174,9 +194,42 @@ fn golden_matrix() {
                 "sim.background",
                 "sim.birthday",
                 "hazard:cataclysm",
-                "hazard:place_burning",
+            ],
+            &[
+                "world.long_skip",
+                "sim.person_died",
+                "sim.rollup",
+                "sim.rolled_up",
+                "sim.war_declared",
+                "hazard:cataclysm",
             ],
         ),
+    );
+    // The burning place: a wildfire can light only a home somebody lives in (the hazard graph of a
+    // site holds the homes of its residents). In seed 2 the quakes have driven people out of the home
+    // its wildfire would light; in seed 4 a flood drowns the whole home settlement on day 29, before
+    // any wildfire. No far skip here: seeds 1 and 2 pin it.
+    scenario(
+        &mut out,
+        "planet_s12_p8",
+        &|| planet(12, 8),
+        &[
+            Window {
+                label: "d1",
+                span: d1(),
+                needs: &["sim.background"],
+            },
+            Window {
+                label: "d30",
+                span: d29(),
+                needs: &["sim.background", "hazard:place_damaged", "sim.displaced"],
+            },
+            Window {
+                label: "y1",
+                span: Span::std_days(365 - 30),
+                needs: &["world.long_skip", "sim.background", "hazard:place_burning"],
+            },
+        ],
     );
     // A bare world (no planet) of a larger settlement for a year.
     scenario(

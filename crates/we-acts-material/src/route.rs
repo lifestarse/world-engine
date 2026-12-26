@@ -7,6 +7,9 @@
 //! (for example 'elements::ports::LocalPorts') and keeps deferred 'Process' effects in a queue that
 //! releases them in a fixed order (due time, act seq, position) once the world clock reaches them.
 //!
+//! The sink hears of each port call once: a call the port served comes as 'port_reply', one that no
+//! port served comes as 'apply' (owner 'Port'), so only the latter is work the world has no owner for.
+//!
 //! The router is plain data (serde), so a save keeps the pending queue.
 
 use crate::common::*;
@@ -15,6 +18,7 @@ use crate::family::Residue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::actions::{EntityId, TargetRef};
+use we_contracts::keys::ClassId;
 use we_core::id::ActorId;
 
 /// The store that owns an effect.
@@ -69,14 +73,19 @@ pub fn owner_of(e: &MatEffect) -> Owner {
 }
 
 /// Where the world takes routed effects. Every method has a no-op default, so a world implements
-/// only the owners it has.
+/// only the owners it has; one that gives the router a port must take 'port_reply', the only place
+/// a served call arrives at.
 pub trait ResidueSink {
-    fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, _effect: &MatEffect) {}
-    /// The reply of a port call (after the port ran); its effects are (who, what, key, delta).
+    /// One effect of act '_seq' of class '_class', at once or when its process came due. A
+    /// 'MatEffect::Port' comes here only when no port served it.
+    fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, _class: &ClassId, _effect: &MatEffect) {}
+    /// The reply of a served port call (after the port ran, also when it failed); its effects are
+    /// (who, what, key, delta). The call does not come to 'apply' as well.
     fn port_reply(&mut self, _seq: u64, _call: &PortCall, _reply: &PortReply) {}
 }
 
-/// A sink that just collects (owner, seq, effect) in order; useful for tests and logs.
+/// A sink that just collects: the applied effects as (owner, seq, effect), unserved port calls among
+/// them, and the replies of the served ones as (seq, reply), each in order; useful for tests and logs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Collect {
     pub effects: Vec<(Owner, u64, MatEffect)>,
@@ -84,7 +93,7 @@ pub struct Collect {
 }
 
 impl ResidueSink for Collect {
-    fn apply(&mut self, owner: Owner, seq: u64, _actor: ActorId, effect: &MatEffect) {
+    fn apply(&mut self, owner: Owner, seq: u64, _actor: ActorId, _class: &ClassId, effect: &MatEffect) {
         self.effects.push((owner, seq, effect.clone()));
     }
     fn port_reply(&mut self, seq: u64, _call: &PortCall, reply: &PortReply) {
@@ -101,6 +110,8 @@ pub struct Deferred {
     /// Position in the act's residue (keeps the order stable).
     pub k: u32,
     pub actor: ActorId,
+    /// The class of the act (the kind of the memories it leaves, s07 3.3).
+    pub class: ClassId,
     /// The actor must stay at the work; 'cancel' drops it.
     pub attend: bool,
     pub effects: Vec<MatEffect>,
@@ -111,6 +122,7 @@ pub struct Deferred {
 pub struct RouteReport {
     pub routed: BTreeMap<Owner, u32>,
     pub queued: u32,
+    /// The replies of the given port, and a "no_port" failure for each call it does not serve.
     pub port_replies: Vec<PortReply>,
 }
 
@@ -135,36 +147,42 @@ impl ResidueRouter {
         self.queue.insert(i, d);
     }
 
-    fn send(&mut self, effects: &[MatEffect], seq: u64, actor: ActorId, now_s: f64, k0: &mut u32, ports: &mut Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink, rep: &mut RouteReport) {
+    #[allow(clippy::too_many_arguments)]
+    fn send(&mut self, effects: &[MatEffect], seq: u64, actor: ActorId, class: &ClassId, now_s: f64, k0: &mut u32, ports: &mut Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink, rep: &mut RouteReport) {
         for e in effects {
             let owner = owner_of(e);
             match e {
                 MatEffect::Process { left_s, attend, then } => {
                     let left = if left_s.is_finite() { left_s.max(0.0) } else { 0.0 };
-                    self.push(Deferred { due_s: now_s + left, seq, k: *k0, actor, attend: *attend, effects: then.clone() });
+                    self.push(Deferred { due_s: now_s + left, seq, k: *k0, actor, class: class.clone(), attend: *attend, effects: then.clone() });
                     *k0 += 1;
                     rep.queued += 1;
                 }
-                MatEffect::Port(call) => {
-                    if let Some(p) = ports.as_deref_mut() {
-                        let reply = if p.serves(&call.port) { p.call(call) } else { PortReply { ok: false, reason: Some("no_port".into()), ..PortReply::default() } };
+                MatEffect::Port(call) => match ports.as_deref_mut() {
+                    Some(p) if p.serves(&call.port) => {
+                        let reply = p.call(call);
                         sink.port_reply(seq, call, &reply);
                         rep.port_replies.push(reply);
                     }
-                    sink.apply(owner, seq, actor, e);
-                }
-                _ => sink.apply(owner, seq, actor, e),
+                    given => {
+                        if given.is_some() {
+                            rep.port_replies.push(PortReply { ok: false, reason: Some("no_port".into()), ..PortReply::default() });
+                        }
+                        sink.apply(owner, seq, actor, class, e);
+                    }
+                },
+                _ => sink.apply(owner, seq, actor, class, e),
             }
             *rep.routed.entry(owner).or_insert(0) += 1;
         }
     }
 
     /// Route one residue at world second 'now_s'. Process effects are queued; everything else goes
-    /// to 'sink' at once, port calls through 'ports' first (when given).
+    /// to 'sink' at once: a port call 'ports' serves as its reply, any other effect as itself.
     pub fn route(&mut self, r: &Residue, now_s: f64, mut ports: Option<&mut dyn ElementPort>, sink: &mut dyn ResidueSink) -> RouteReport {
         let mut rep = RouteReport::default();
         let mut k = 0;
-        self.send(&r.effects, r.seq, r.actor, now_s, &mut k, &mut ports, sink, &mut rep);
+        self.send(&r.effects, r.seq, r.actor, &r.class, now_s, &mut k, &mut ports, sink, &mut rep);
         rep
     }
 
@@ -175,7 +193,7 @@ impl ResidueRouter {
         while self.queue.first().is_some_and(|d| d.due_s <= now_s) {
             let d = self.queue.remove(0);
             let mut k = d.k.saturating_mul(1000).saturating_add(1);
-            self.send(&d.effects, d.seq, d.actor, d.due_s, &mut k, &mut ports, sink, &mut rep);
+            self.send(&d.effects, d.seq, d.actor, &d.class, d.due_s, &mut k, &mut ports, sink, &mut rep);
         }
         rep
     }
@@ -198,9 +216,9 @@ impl ResidueRouter {
     }
 }
 
-/// [NEW] Local workaround for request 8: the act number the pipeline will give the next committed
-/// attempt ('ActsStore.n' is incremented just before the roll). Stage with this seq right before
-/// 'ActsStore::attempt' so MadeKey.n, wound n and the dice key match 'ActLogEntry.n'.
+/// [NEW] The act number the pipeline will give the next committed attempt ('ActsStore.n' is incremented
+/// just before the roll). For facts built before the attempt that carry the number themselves (the
+/// roll context of the social families); the hooks are told theirs.
 pub fn next_act_n(store: &we_acts::ActsStore) -> u64 {
     store.n + 1
 }
@@ -208,7 +226,6 @@ pub fn next_act_n(store: &we_acts::ActsStore) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_contracts::keys::ClassId;
     use we_core::id::{CreatureId, ItemId, PersonId};
 
     fn me() -> ActorId {
@@ -250,6 +267,30 @@ mod tests {
         assert_eq!(r.pending(), 0);
     }
 
+    /// The sink learns the class of the act for every effect: one at once, one of a process that came
+    /// due and one of a process inside it (the queue is a save's, so the class is kept with it).
+    #[test]
+    fn every_effect_reaches_the_sink_with_the_class_of_its_act() {
+        #[derive(Default)]
+        struct Classes(Vec<(ClassId, f64)>);
+        impl ResidueSink for Classes {
+            fn apply(&mut self, _owner: Owner, _seq: u64, _actor: ActorId, class: &ClassId, effect: &MatEffect) {
+                if let MatEffect::Need { delta, .. } = effect {
+                    self.0.push((class.clone(), *delta));
+                }
+            }
+        }
+        let need = |d: f64| MatEffect::Need { who: TargetRef::Actor(me()), need: NeedKind::Kcal, delta: d };
+        let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process { left_s, attend: false, then };
+        let mut r = ResidueRouter::new();
+        let mut sink = Classes::default();
+        r.route(&residue(vec![need(1.0), after(600.0, vec![need(2.0), after(60.0, vec![need(3.0)])])], 7), 0.0, None, &mut sink);
+        let mut r: ResidueRouter = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        r.due(1000.0, None, &mut sink);
+        let eat = ClassId::new("food.eat").unwrap();
+        assert_eq!(sink.0, [(eat.clone(), 1.0), (eat.clone(), 2.0), (eat, 3.0)]);
+    }
+
     #[test]
     fn cancel_drops_only_attended_work_of_that_actor() {
         let mut r = ResidueRouter::new();
@@ -280,6 +321,119 @@ mod tests {
         assert!(!rep.port_replies.is_empty() && rep.port_replies.iter().all(|r| r.ok));
         assert!(ports.fires.get("t1").is_some_and(|x| x.lit), "{ports:?}");
         assert_eq!(sink.replies.len(), rep.port_replies.len());
+        assert!(sink.effects.iter().all(|(o, _, _)| *o != Owner::Port), "a served call is no unrouted effect: {:?}", sink.effects);
+    }
+
+    /// A port that serves one port name, refuses the class "el.refused" and logs what it was called with.
+    struct OnePort {
+        name: &'static str,
+        calls: Vec<PortCall>,
+    }
+
+    impl ElementPort for OnePort {
+        fn serves(&self, port: &str) -> bool {
+            port == self.name
+        }
+        fn call(&mut self, call: &PortCall) -> PortReply {
+            self.calls.push(call.clone());
+            let ok = call.cls != "el.refused";
+            PortReply { ok, reason: (!ok).then(|| "fire_out".to_string()), ..PortReply::default() }
+        }
+    }
+
+    fn one_port(name: &'static str) -> OnePort {
+        OnePort { name, calls: Vec::new() }
+    }
+
+    fn port_call(port: &str, cls: &str) -> PortCall {
+        PortCall {
+            actor: me(),
+            place: None,
+            family: ELEMENTS.into(),
+            port: port.into(),
+            cls: cls.into(),
+            n: 0,
+            primitive: "ignite".into(),
+            roles: BTreeMap::new(),
+            manner: None,
+            amount: None,
+            topic: None,
+            check: None,
+            degree: None,
+            grade: None,
+            seconds: None,
+            open: false,
+            method: None,
+            tool: None,
+            met: "light".into(),
+            met_detail: None,
+            physics: crate::elements::data().world.physics.clone(),
+        }
+    }
+
+    fn port_row(c: &PortCall) -> MatEffect {
+        MatEffect::Port(Box::new(c.clone()))
+    }
+
+    /// A served call reaches the sink as its reply only, also when the port ran and failed: the
+    /// failure is the port's answer, not a missing owner.
+    #[test]
+    fn a_served_port_call_reaches_only_port_reply() {
+        let (good, bad) = (port_call("fire.kindle", "el.kindle"), port_call("fire.kindle", "el.refused"));
+        let mut port = one_port("fire.kindle");
+        let mut sink = Collect::default();
+        let rep = ResidueRouter::new().route(&residue(vec![port_row(&good), port_row(&bad)], 5), 0.0, Some(&mut port), &mut sink);
+        assert_eq!(port.calls, [good, bad]);
+        assert!(sink.effects.is_empty());
+        let failed = PortReply { ok: false, reason: Some("fire_out".into()), ..PortReply::default() };
+        let done = PortReply { ok: true, ..PortReply::default() };
+        assert_eq!(sink.replies, [(5, done.clone()), (5, failed.clone())]);
+        assert_eq!(rep.port_replies, [done, failed]);
+        assert_eq!(rep.routed, BTreeMap::from([(Owner::Port, 2)]));
+    }
+
+    /// A call no port serves reaches the sink as an unrouted effect only; the report says "no_port"
+    /// when there was a port to ask.
+    #[test]
+    fn an_unserved_port_call_reaches_only_apply() {
+        let c = port_call("water.draw", "el.draw_water");
+        let row = (Owner::Port, 6, port_row(&c));
+
+        let mut port = one_port("fire.kindle");
+        let mut sink = Collect::default();
+        let rep = ResidueRouter::new().route(&residue(vec![port_row(&c)], 6), 0.0, Some(&mut port), &mut sink);
+        assert!(port.calls.is_empty());
+        assert_eq!(sink, Collect { effects: vec![row.clone()], replies: vec![] });
+        assert_eq!(rep.port_replies, [PortReply { ok: false, reason: Some("no_port".into()), ..PortReply::default() }]);
+        assert_eq!(rep.routed, BTreeMap::from([(Owner::Port, 1)]));
+
+        let mut sink = Collect::default();
+        let rep = ResidueRouter::new().route(&residue(vec![port_row(&c)], 6), 0.0, None, &mut sink);
+        assert_eq!(sink, Collect { effects: vec![row], replies: vec![] });
+        assert!(rep.port_replies.is_empty());
+        assert_eq!(rep.routed, BTreeMap::from([(Owner::Port, 1)]));
+    }
+
+    /// The port of 'due' runs the calls of a deferred process, by the same rule and only once due.
+    #[test]
+    fn a_deferred_port_call_runs_when_its_process_is_due() {
+        let (served, unserved) = (port_call("fire.kindle", "el.kindle"), port_call("water.draw", "el.draw_water"));
+        let mut port = one_port("fire.kindle");
+        let mut sink = Collect::default();
+        let mut r = ResidueRouter::new();
+        let later = MatEffect::Process { left_s: 60.0, attend: false, then: vec![port_row(&served), port_row(&unserved)] };
+        let rep = r.route(&residue(vec![later], 9), 100.0, Some(&mut port), &mut sink);
+        assert_eq!((rep.queued, rep.port_replies.len()), (1, 0));
+        r.due(159.0, Some(&mut port), &mut sink);
+        assert!(port.calls.is_empty());
+        assert_eq!(sink, Collect::default());
+
+        let rep = r.due(160.0, Some(&mut port), &mut sink);
+        assert_eq!(port.calls, [served]);
+        assert_eq!(sink.replies, [(9, PortReply { ok: true, ..PortReply::default() })]);
+        assert_eq!(sink.effects, [(Owner::Port, 9, port_row(&unserved))]);
+        assert_eq!((rep.port_replies.len(), r.pending()), (2, 0));
+        assert_eq!(rep.routed, BTreeMap::from([(Owner::Port, 2)]));
     }
 
     #[test]

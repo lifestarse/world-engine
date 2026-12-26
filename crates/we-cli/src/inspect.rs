@@ -111,22 +111,6 @@ pub fn age_years(born: Instant, now: Instant) -> f64 {
     now.since(born).as_minutes_floor().max(0) as f64 / MINUTES_PER_YEAR as f64
 }
 
-/// \[NEW\] Coarse age band of the envelope [unverified]: child under 12, teen 12 to 17, adult 18
-/// to 54, elder from 55 standard years: the s03 `stage(sp, age)` values of the template human.
-/// Other species time their stages differently; the band is human-only until the facade exposes
-/// the life stage (requests/we-cli.md).
-pub fn age_band(years: f64) -> &'static str {
-    if years < 12.0 {
-        "child"
-    } else if years < 18.0 {
-        "teen"
-    } else if years < 55.0 {
-        "adult"
-    } else {
-        "elder"
-    }
-}
-
 /// Answers one selector about the engine's whole record.
 pub fn inspect<S: EventStore>(e: &Engine<S>, sel: &Selector) -> Result<Value, InspectError> {
     inspect_upto(e, sel, e.head())
@@ -237,8 +221,8 @@ fn planet<S: EventStore>(e: &Engine<S>) -> Value {
 
 /// The sky at a point now: season and calendar (`we_world::stage::calendar_view` with a kept
 /// calendar) and the facade's sky query `GodView::sky_at` (the sun from the planet's ephemeris,
-/// moons and eclipses, the weather oracle's cloud, the engine's outdoor light `lux`: the full
-/// sky under cloud and fog). A bare world has no sun; it reports its constant light.
+/// moons and eclipses, the weather oracle's cloud, and the engine's outdoor light `lux` from sun,
+/// moons and stars under cloud and fog). A bare world has no sun; it reports its constant light.
 fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
     let now = e.now();
     let (season, doy, year) = we_world::stage::calendar_view(now, Some(lat), true);
@@ -349,6 +333,9 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
     let p = g
         .person(id)
         .ok_or_else(|| not_found("person", person_text(id)))?;
+    let stage = g
+        .life_stage(id)
+        .ok_or_else(|| not_found("person", person_text(id)))?;
     let age = age_years(p.core.born, e.now());
     let place = g
         .state()
@@ -360,7 +347,7 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
         "name": p.core.name,
         "alive": p.core.alive,
         "age_years": age,
-        "age_band": g.life_stage(id).unwrap_or_else(|| age_band(age)),
+        "age_band": stage,
         "site": site_text(p.core.site),
         "place": place,
         "state": val(p),
@@ -376,7 +363,7 @@ pub fn person_row<S: EventStore>(e: &Engine<S>, id: PersonId) -> Option<Value> {
         "name": p.core.name,
         "alive": p.core.alive,
         "age_years": age,
-        "age_band": e.god().life_stage(id).unwrap_or_else(|| age_band(age)),
+        "age_band": e.god().life_stage(id)?,
         "sex": val(&p.core.sex),
         "site": site_text(p.core.site),
         "occupation": p.core.occupation,
@@ -545,14 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn age_bands_cover_the_line() {
-        assert_eq!(age_band(0.0), "child");
-        assert_eq!(age_band(15.0), "teen");
-        assert_eq!(age_band(12.0), "teen");
-        assert_eq!(age_band(54.9), "adult");
-        assert_eq!(age_band(55.0), "elder");
-        assert_eq!(age_band(30.0), "adult");
-        assert_eq!(age_band(75.0), "elder");
+    fn age_is_counted_in_standard_years() {
         assert_eq!(
             age_years(
                 Instant::at_minute(0),

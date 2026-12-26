@@ -82,14 +82,12 @@ fn storm_names_are_seeded_and_stable() {
     assert!(seen.len() * 10 >= total * 9, "{} distinct of {total}", seen.len());
     // A different seed renames storms; the same seed in a fresh engine keeps them.
     let (c, p) = fixtures::earth_like(1200);
-    let same = WeatherEngine::new(c.clone(), p.clone(), seed(7)).unwrap();
-    let other = WeatherEngine::new(c, p, seed(8)).unwrap();
+    let same = WeatherEngine::new(c, p, seed(7)).unwrap();
     let a: Vec<u32> = earth().storms_born_on(10).iter().map(|s| s.name_index).collect();
     let b: Vec<u32> = same.storms_born_on(10).iter().map(|s| s.name_index).collect();
     assert_eq!(a, b);
     let id = earth().storms_born_on(10)[0].id;
     assert_ne!(storm_name_index(seed(7), id), storm_name_index(seed(8), id));
-    let _ = other;
 }
 
 #[test]
@@ -119,9 +117,8 @@ fn performance_targets() {
     let fresh = t.elapsed();
     assert_eq!(rows.len(), 24);
     let t = std::time::Instant::now();
-    let pm = e.planet_month(17.0, 1).unwrap();
+    e.planet_month(17.0, 1).unwrap();
     let month = t.elapsed();
-    let _ = pm;
     eprintln!("24 fresh hours: {fresh:?}; planet_month: {month:?}");
     assert!(fresh.as_secs_f64() < 0.03, "24 fresh hours took {fresh:?}");
     assert!(month.as_secs_f64() < 0.05, "planet_month took {month:?}");

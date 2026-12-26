@@ -5,13 +5,14 @@ use crate::codes::{Code, Sound};
 use crate::ctx::Cx;
 use crate::defense::gap_ev;
 use crate::ops::{cond, ck, Ev, Op};
+use crate::options::water_here;
 use crate::predicates::*;
 use crate::turns::{budget, Budgets};
 use serde_json::json;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::DurationKey;
-use we_contracts::scales::{Difficulty, FightPlaceKind, FightStatus, Posture, SkillId, Surface};
+use we_contracts::scales::{Difficulty, FightPlaceKind, FightStatus, SkillId, Surface};
 use we_contracts::simple::SimpleValue;
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
@@ -100,10 +101,15 @@ fn centroid(st: &FightState, ids: &[ActorId]) -> Option<Xy> {
     Some(Xy::new(ps.iter().map(|p| p.x).sum::<f64>() / n, ps.iter().map(|p| p.y).sum::<f64>() / n))
 }
 
-/// What happens where a pushed body lands (edge, water, footing).
+/// What happens where a pushed body lands (s10 5.7): over an edge, or into water, or on its feet. Water is
+/// `water_here`, with or without a water place around the point (a scene in water has no places); a water
+/// place only names the zone and says that an unknown depth there is a gap, not land. A body whose head the
+/// water does not cover has ground under it and must keep its feet as on land.
 pub fn landing(cx: &Cx, st: &FightState, who: ActorId, at: Xy) -> Vec<Ev> {
     let m = cx.m;
     let Some(s) = st.bodies.get(&who) else { return vec![] };
+    let water = water_here(cx, st, at);
+    let mut zone = None;
     for (z, pl) in &st.arena.places {
         if at.dist(pl.pos) > pl.r_m {
             continue;
@@ -126,33 +132,39 @@ pub fn landing(cx: &Cx, st: &FightState, who: ActorId, at: Xy) -> Vec<Ev> {
             return vec![e];
         }
         if pl.kind == FightPlaceKind::Water {
-            let w = cx.p.water_at(&st.env, at).unwrap_or(FightWater { depth_m: 0.0, flow_m_s: Xy::new(0.0, 0.0) });
-            let mut e = Ev::new(Code::IntoWater, m).actor(who).target(Some(TargetRef::Zone(*z))).forced().sound(Some(Sound::Splash)).data(json!({"depth_m": w.depth_m, "flow": [w.flow_m_s.x, w.flow_m_s.y]}));
-            let posture = if has_cond(s, cond::PRONE) { Posture::LieDown } else { Posture::Stand };
-            let mut out = Vec::new();
-            match cx.p.head_under(s, &w, posture) {
-                Known::Value(true) => {
-                    e = e.op(Op::Status(who, FightStatus::Under, true));
-                    out.push(e);
-                    out.push(Ev::new(Code::Under, m).actor(who).forced());
-                }
-                Known::Value(false) => out.push(e),
-                Known::Gap(g) => {
-                    out.push(e);
-                    out.push(gap_ev(cx, &g, Some(who)));
-                }
+            if water.is_some() {
+                zone = Some(TargetRef::Zone(*z));
+                break;
             }
-            return out;
+            // No water here: either the depth is known to be 0 (a drained ditch, a dry ford), and the place is
+            // ground, or nothing says how deep it is: the body is in it, and whether its head is under is unknown.
+            if cx.p.water_at(&st.env, at).is_none() && st.env.body.depth_m.is_none() {
+                let e = Ev::new(Code::IntoWater, m).actor(who).target(Some(TargetRef::Zone(*z))).forced().sound(Some(Sound::Splash));
+                return vec![e, gap_ev(cx, &Gap::new("fight.water.depth_m").about(z), Some(who))];
+            }
         }
     }
-    // plain ground: keep the feet
+    let mut out = Vec::new();
+    if let Some(w) = water {
+        // a current that nobody knows the direction of has a speed and no vector (the forced phase tells the gap)
+        let flow = w.undirected_ms.is_none().then_some([w.flow_m_s.x, w.flow_m_s.y]);
+        let flow_ms = w.undirected_ms.unwrap_or_else(|| math::hypot(w.flow_m_s.x, w.flow_m_s.y));
+        let e = Ev::new(Code::IntoWater, m).actor(who).target(zone).forced().sound(Some(Sound::Splash)).data(json!({"depth_m": w.depth_m, "flow": flow, "flow_ms": flow_ms}));
+        match cx.p.head_under(s, &w, posture_of(cx, st, who)) {
+            Known::Value(true) => return vec![e.op(Op::Status(who, FightStatus::Under, true)), Ev::new(Code::Under, m).actor(who).forced()],
+            Known::Value(false) => out.push(e),
+            Known::Gap(g) => return vec![e, gap_ev(cx, &g, Some(who))],
+        }
+    }
+    // ground under the feet: keep them
     match cx.p.check(s, SkillId::ATHLETICS, cx.key(("footing", m, who)), Difficulty::Average, &SimpleValue::NULL, &st.env, 0, 0, 0) {
         Known::Value(c) if !c.degree.is_success() => {
-            vec![Ev::new(Code::Fell, m).actor(who).forced().sound(Some(Sound::Fall)).op(Op::Cond(who, ck(cond::PRONE), true, None))]
+            out.push(Ev::new(Code::Fell, m).actor(who).forced().sound(Some(Sound::Fall)).op(Op::Cond(who, ck(cond::PRONE), true, None)));
         }
-        Known::Value(_) => vec![],
-        Known::Gap(g) => vec![gap_ev(cx, &g, Some(who))],
+        Known::Value(_) => {}
+        Known::Gap(g) => out.push(gap_ev(cx, &g, Some(who))),
     }
+    out
 }
 
 /// Resolve one shove group (pushers on one target, plain or press) against the snapshot.
@@ -245,10 +257,148 @@ pub fn shove(cx: &Cx, st: &FightState, pushers: &[ActorId], target: ActorId, pre
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ctx::FightCtx;
+    use crate::kernel::{KernelPorts, WaterZone};
+    use crate::stub::{fight_state, StubPorts};
+    use we_contracts::body::BodyEnv;
+    use we_contracts::keys::{SideId, ZoneId};
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
 
     #[test]
     fn displacement_formula() {
         assert!((displacement(140.0, 70.0, 1.0) - 1.0).abs() < 1e-12);
         assert_eq!(displacement(-5.0, 70.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_water_place_of_unknown_depth_is_a_gap_not_zero_metres() {
+        let who = ActorId::Person(PersonId(1));
+        let zone = ZoneId(7);
+        let at = Xy::new(0.0, 0.0);
+        let place = FightPlace { pos: at, r_m: 1.0, kind: FightPlaceKind::Water, beyond: None, drop_m: None, line: None, line_side: None, surface: None };
+        let mut st = fight_state(&[(who, at, SideId(1))]);
+        st.arena.places.insert(zone, place);
+        // a port that puts every head under: it must not be asked about a depth nobody knows
+        let ports = StubPorts { head_under: true, ..StubPorts::default() };
+        let ctx = FightCtx::new(Stream::root(WorldSeed(1)), 3.0);
+        let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+        let codes = |evs: &[Ev]| evs.iter().filter_map(Ev::code).collect::<Vec<_>>();
+
+        let out = landing(&cx, &st, who, at);
+        assert_eq!(codes(&out), vec![Code::IntoWater, Code::Gap]);
+        assert_eq!(out[0].event.target, Some(TargetRef::Zone(zone)));
+        assert!(out[0].ops.is_empty() && out[0].event.data.get().get("depth_m").is_none(), "{:?}", out[0]);
+        assert_eq!(out[1].event.actor, Some(who));
+        assert_eq!(out[1].event.data.get()["what"], json!("fight.water.depth_m"));
+        assert_eq!(out[1].event.data.get()["about"], json!(zone.to_string()));
+
+        // with a depth the same landing has its numbers and no gap
+        st.env.body.depth_m = Some(2.5);
+        let out = landing(&cx, &st, who, at);
+        assert_eq!(codes(&out), vec![Code::IntoWater, Code::Under]);
+        assert_eq!(out[0].event.data.get()["depth_m"], json!(2.5));
+    }
+
+    #[test]
+    fn a_water_place_known_to_be_dry_is_ground() {
+        let who = ActorId::Person(PersonId(1));
+        let at = Xy::new(0.0, 0.0);
+        let place = |kind| FightPlace { pos: at, r_m: 1.0, kind, beyond: None, drop_m: None, line: None, line_side: None, surface: None };
+        let mut st = fight_state(&[(who, at, SideId(1))]);
+        st.arena.places.insert(ZoneId(7), place(FightPlaceKind::Water));
+        st.env.body.depth_m = Some(0.0);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(1)), 3.0);
+        let codes = |st: &FightState, roll| {
+            let ports = StubPorts { fixed_roll: Some(roll), ..StubPorts::default() };
+            landing(&Cx { p: &ports, ctx: &ctx, m: 0 }, st, who, at).iter().filter_map(Ev::code).collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&st, 1), Vec::<Code>::new(), "no splash and no gap about a depth that was given");
+        assert_eq!(codes(&st, 100), vec![Code::Fell]);
+        // the dry place hides no edge that holds the same point
+        st.arena.places.insert(ZoneId(8), FightPlace { drop_m: Some(4.0), ..place(FightPlaceKind::Edge) });
+        assert_eq!(codes(&st, 1), vec![Code::OffEdge]);
+    }
+
+    #[test]
+    fn water_without_a_water_place_takes_a_shoved_body_in() {
+        let (who, by) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
+        let at = Xy::new(0.0, 0.0);
+        let mut st = fight_state(&[(who, at, SideId(1)), (by, Xy::new(-0.5, 0.0), SideId(2))]);
+        // a body that is down gives way without dice
+        st.bodies.get_mut(&who).unwrap().conditions.insert(ck(cond::PRONE), SheetCondition { level: 1, until_s: None });
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        // a scene in water: the port's map covers the arena and there are no places
+        let ports = KernelPorts::new().with_water(WaterZone { center: at, r_m: 20.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
+        let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+        let out = shove(&cx, &st, &[by], who, false, &mut Budgets::new());
+        assert_eq!(out.iter().filter(|e| e.event.actor == Some(who)).filter_map(Ev::code).collect::<Vec<_>>(), vec![Code::Pushed, Code::IntoWater, Code::Under]);
+        let into = out.iter().find(|e| e.code() == Some(Code::IntoWater)).unwrap();
+        assert_eq!(into.event.target, None, "no place, so no zone to name");
+        assert_eq!(into.event.data.get()["depth_m"], json!(2.5));
+        assert!(into.ops.contains(&Op::Status(who, FightStatus::Under, true)));
+        // awake and on its feet it goes under there too
+        st.bodies.get_mut(&who).unwrap().conditions.clear();
+        assert_eq!(landing(&cx, &st, who, at).iter().filter_map(Ev::code).collect::<Vec<_>>(), vec![Code::IntoWater, Code::Under]);
+    }
+
+    #[test]
+    fn a_body_in_water_it_stands_in_must_keep_its_feet() {
+        let who = ActorId::Person(PersonId(1));
+        let at = Xy::new(0.0, 0.0);
+        let mut st = fight_state(&[(who, at, SideId(1))]);
+        st.env.body.depth_m = Some(0.3);
+        let ctx = FightCtx::new(Stream::root(WorldSeed(1)), 3.0);
+        for (roll, codes) in [(1, vec![Code::IntoWater]), (100, vec![Code::IntoWater, Code::Fell])] {
+            let ports = StubPorts { head_under: false, fixed_roll: Some(roll), ..StubPorts::default() };
+            let out = landing(&Cx { p: &ports, ctx: &ctx, m: 0 }, &st, who, at);
+            assert_eq!(out.iter().filter_map(Ev::code).collect::<Vec<_>>(), codes, "roll {roll}");
+        }
+    }
+
+    #[test]
+    fn a_landing_in_a_current_without_a_direction_tells_no_vector() {
+        let who = ActorId::Person(PersonId(1));
+        let at = Xy::new(0.0, 0.0);
+        let mut st = fight_state(&[(who, at, SideId(1))]);
+        st.arena.places.insert(ZoneId(7), FightPlace { pos: at, r_m: 1.0, kind: FightPlaceKind::Water, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
+        let ports = StubPorts::default();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(1)), 3.0);
+        for (flow_ms, told, speed) in [(Some(2.0), json!(null), 2.0), (None, json!([0.0, 0.0]), 0.0)] {
+            st.env.body = BodyEnv { depth_m: Some(1.5), flow_ms, ..BodyEnv::default() };
+            let out = landing(&Cx { p: &ports, ctx: &ctx, m: 0 }, &st, who, at);
+            assert_eq!(out[0].code(), Some(Code::IntoWater));
+            let data = out[0].event.data.get();
+            assert_eq!((&data["depth_m"], &data["flow"], &data["flow_ms"]), (&json!(1.5), &told, &json!(speed)));
+        }
+    }
+
+    #[test]
+    fn an_unconscious_body_shoved_into_shallows_goes_under_at_once() {
+        let who = ActorId::Person(PersonId(1));
+        let at = Xy::new(0.0, 0.0);
+        let water = FightPlace { pos: at, r_m: 1.0, kind: FightPlaceKind::Water, beyond: None, drop_m: None, line: None, line_side: None, surface: None };
+        let mut st = fight_state(&[(who, at, SideId(1))]);
+        st.arena.places.insert(ZoneId(1), water);
+        st.env.body.depth_m = Some(0.5);
+        let ports = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+        // into the water; under as an event and as a status
+        let lands = |st: &FightState| {
+            let evs = landing(&cx, st, who, at);
+            let told = |c: Code| evs.iter().any(|e| e.code() == Some(c));
+            (told(Code::IntoWater), told(Code::Under), evs.iter().any(|e| e.ops.contains(&Op::Status(who, FightStatus::Under, true))))
+        };
+        assert_eq!(lands(&st), (true, false, false), "awake, it stands in 0.5 m");
+        // a faint that is only a status, as from the world body
+        let mut by_status = st.clone();
+        by_status.status.entry(who).or_default().insert(FightStatus::Fainted);
+        assert_eq!(lands(&by_status), (true, true, true));
+        for c in [cond::FAINTED, cond::UNCONSCIOUS, cond::PRONE] {
+            let mut lying = st.clone();
+            lying.bodies.get_mut(&who).unwrap().conditions.insert(ck(c), SheetCondition { level: 1, until_s: None });
+            assert_eq!(lands(&lying), (true, true, true), "{c}");
+        }
     }
 }

@@ -13,7 +13,7 @@ use we_core::geo::Xy;
 use we_core::time::Instant;
 
 /// Address of a dwelling or a building: typed data, rendered by clients. The only address type of the
-/// engine (DECISIONS 32).
+/// engine (DECISIONS 61).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Address {
@@ -62,7 +62,7 @@ impl Address {
     }
 }
 
-/// A node of a settlement place graph (DECISIONS 32).
+/// A node of a settlement place graph (DECISIONS 61).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
@@ -84,7 +84,7 @@ pub struct Place {
     pub cover: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area_m2: Option<f64>,
-    /// The place this one belongs to (DECISIONS 32). A room's parent is the entry place of its dwelling;
+    /// The place this one belongs to (DECISIONS 61). A room's parent is the entry place of its dwelling;
     /// the entry of a flat has the stairs place of its building as parent. 'PlaceGraph' checks that the
     /// parent is in the graph, that the chain of parents ends, and that a place and its parent, when both
     /// have an address, are in the same building.

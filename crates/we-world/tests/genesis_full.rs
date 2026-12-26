@@ -50,7 +50,7 @@ fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
         .knowledge
         .memory(we_core::id::ActorId::Person(head))
         .expect("memory");
-    assert!(mem.records.keys().any(|k| k.as_str() == "home.settlement"));
+    assert!(mem.records.keys().any(|k| k.as_str() == "home.city"));
     let fp0 = fingerprint_of(&e);
 
     // Same inputs, same world; and it lives on the same way.
@@ -100,6 +100,7 @@ fn polity_facts_come_from_the_polity_simulator() {
     assert_eq!(f0.polity, home);
     assert!(f0.population > 0);
     assert!(f0.law.is_some(), "law code of the state");
+    assert!(f0.land.is_some(), "land law of the state");
     assert!(f0.food_months.is_some_and(|m| m.is_finite() && m > 0.0), "food stock: {:?}", f0.food_months);
     let later = polity.facts(home, y0 + 5).expect("facts five years on");
     assert!(later.army > 0, "the state keeps an army: {later:?}");
@@ -108,16 +109,59 @@ fn polity_facts_come_from_the_polity_simulator() {
         assert!(!f.wars.contains(&home) && !f.allies.contains(&home));
         assert!(f.wars.is_disjoint(&f.allies));
     }
-    // Wars and allies name map countries: the enemy of a war reports the war back.
-    let (year, war) = (y0..y0 + 60)
-        .find_map(|y| polity.facts(home, y).filter(|f| !f.wars.is_empty()).map(|f| (y, f)))
-        .expect("the home country fights a war within 60 years (seed 1)");
+    // Wars name map countries: the enemy of a war reports the war back. Which country fights, and
+    // when, is a matter of the map (one without a neighbour never does), so every country of the
+    // genesis map is asked, year by year: going back would rebuild the simulator. A country whose
+    // capital no living state holds in a year has no facts then.
+    const WAR_YEARS: i64 = 300;
+    let d = we_world::genesis::derive(WorldSeed(1), &spec(3), &full_cfg()).expect("derive");
+    let map = d.map.expect("a genesis map");
+    let countries: Vec<_> = map.countries.iter().map(|c| c.country_id).collect();
+    assert!(countries.contains(&home), "{home:?} is not a country of the genesis map: {countries:?}");
+    let (year, country, war) = (y0..y0 + WAR_YEARS)
+        .find_map(|y| {
+            countries.iter().find_map(|c| {
+                let f = polity.facts(*c, y)?;
+                (!f.wars.is_empty()).then_some((y, *c, f))
+            })
+        })
+        .unwrap_or_else(|| panic!("no war between map countries within {WAR_YEARS} years (seed 1, countries {countries:?})"));
+    assert_eq!(war.polity, country);
+    assert!(!war.wars.contains(&country) && war.wars.is_disjoint(&war.allies), "{country:?} in {year}: {war:?}");
     for enemy in &war.wars {
         let theirs = polity.facts(*enemy, year).expect("the enemy is a map country");
-        assert!(theirs.wars.contains(&home), "{enemy:?} in {year}: {theirs:?}");
+        assert!(theirs.wars.contains(&country), "{enemy:?} against {country:?} in {year}: {theirs:?}");
     }
     // Asking for an earlier year again rebuilds the simulator: same answer as the first time.
     assert_eq!(polity.facts(home, y0), Some(f0));
+}
+
+/// truth:T3: the known people of the genesis home carry the society's occupation into the world
+/// (the head has the home's occupation; working relatives, friend, neighbour and landlord their own;
+/// colleague and boss one of the head's workplace; children and grandparents none).
+#[test]
+fn known_people_of_the_home_keep_their_occupations() {
+    use we_society::household::known_person_works;
+    // Every home has a friend and a neighbour, who work.
+    let d = we_world::genesis::derive(WorldSeed(1), &spec(3), &full_cfg()).expect("derive");
+    let home = d.home.expect("a planet world has a home");
+    let e = full(1, 3);
+    let st = e.god().state();
+    let mut working = 0;
+    for k in &home.people {
+        let natural = format!("genesis.kin.{}", k.person_id.0);
+        let (_, p) = st.people.iter().find(|(_, p)| p.core.natural == natural).expect("every known person is in the world");
+        assert_eq!(p.core.occupation.as_deref(), k.occupation.as_ref().map(|o| o.as_str()), "{natural} ({})", k.relation.as_str());
+        working += usize::from(k.occupation.is_some());
+    }
+    assert!(working > 0, "no known person of the home has an occupation");
+    assert_eq!(working, home.people.iter().filter(|k| known_person_works(k.relation.as_str())).count());
+    for r in ["colleague", "boss"] {
+        let k = home.people.iter().find(|k| k.relation.as_str() == r).expect("every home has a colleague and a boss");
+        assert!(k.occupation.is_some(), "the {r} works with the head");
+    }
+    let head = st.people.iter().find(|(_, p)| p.core.natural == "genesis.head").expect("head").1;
+    assert_eq!(head.core.occupation.as_deref(), Some(home.occupation.as_str()));
 }
 
 /// REQ-COSMOS-10 and stubs:S16: the cataclysm schedule of a planet world has its regions peopled

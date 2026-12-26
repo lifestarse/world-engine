@@ -7,7 +7,7 @@ use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::PolityId;
 use we_contracts::scales::{LinkKind, PlaceMedium};
-use we_contracts::space::{Place, PlaceGraph};
+use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
@@ -26,6 +26,9 @@ pub struct PolityFacts {
     /// Law code of the country (sentences of its courts); None = unknown, the customary default applies.
     #[serde(default)]
     pub law: Option<we_society::culture::LawCode>,
+    /// Land law of the country (estates exist only under a feudal one, s04b D.1); None = unknown.
+    #[serde(default)]
+    pub land: Option<we_society::culture::LandLaw>,
     /// Food stock of the country in months (we-society `StateCard.food`); None = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub food_months: Option<f64>,
@@ -35,6 +38,13 @@ pub struct PolityFacts {
 pub trait PolityOracle {
     /// State of a country in a timeline year; None = unavailable (a gap is recorded by the caller).
     fn facts(&self, polity: PolityId, year: i64) -> Option<PolityFacts>;
+    /// \[NEW\] (goldens:G6) The country that owns a site in a timeline year. `polity::refresh` reads it on the
+    /// first refresh of a site in each timeline year, at every level of detail: in the daily pipeline, on
+    /// missed days and in the yearly step of a long skip. None = this oracle does not know the owners by
+    /// year; the site then keeps the polity it has.
+    fn site_polity(&self, _site: we_core::id::SiteId, _year: i64) -> Option<PolityId> {
+        None
+    }
 }
 
 /// One weather sample at a point (w1 3.27).
@@ -52,6 +62,10 @@ pub struct WeatherSample {
     /// at or below 0 C and rain above (`sky::rain_and_snow`).
     #[serde(default)]
     pub snow_mm_h: f64,
+    /// Fog in this hour: counts as full cloud cover for the light (p6 3.17). Written only when true, so
+    /// a saved configuration without fog keeps its bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fog: bool,
 }
 
 /// Bridge to the weather engine (the adapter lives in we-cosmos / we-world).
@@ -67,11 +81,6 @@ pub trait WeatherOracle {
     /// None = unknown (the hazards day is a gap).
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_hazards::local::MonthClimate> {
         None
-    }
-    /// Whether the hour of `at` is foggy (w1 3.27: light under cloud and fog). An oracle of plain samples
-    /// has no fog; None = unknown.
-    fn fog(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<bool> {
-        Some(false)
     }
 }
 
@@ -115,13 +124,24 @@ impl WalkPace {
 /// `WorldOracles::road_minutes`, which knows the pace of the person.
 pub trait RoadOracle {
     /// Minutes from `from` to `to` inside a site at `pace`; None = unknown, no route, or a pace that
-    /// does not get there (the lead is then 0, w1 3.14).
+    /// does not get there (the lead is then 0, w1 3.14). An oracle that knows there is no way may
+    /// answer infinity: "go to place" is then refused (`place.no_road`) instead of walked in 0 minutes.
     fn road_minutes(&self, site: SiteId, from: PlaceId, to: PlaceId, pace: &WalkPace) -> Option<f64>;
-
     /// \[NEW\] The place graph of a site that these roads run over. None = no graph of that site is known;
     /// the default is for roads whose minutes come from no graph.
     fn place_graph(&self, _site: SiteId) -> Option<&PlaceGraph> {
         None
+    }
+    /// \[NEW\] (spec-mind-perc:F4) The place in the open on dry land with the shortest way for `who`
+    /// from `from`: where a person runs whose home is lost. None = `from` is in the open already, nothing
+    /// outside can be reached, or this oracle does not know which places are outdoors.
+    fn nearest_outdoor(&self, _who: PersonId, _site: SiteId, _from: PlaceId) -> Option<PlaceId> {
+        None
+    }
+    /// \[NEW\] The address of a dwelling of the graph in use. None = no such place, a place without an
+    /// address, or these roads know no graph.
+    fn address_of(&self, site: SiteId, place: PlaceId) -> Option<Address> {
+        self.place_graph(site)?.place(place).ok()?.address
     }
 }
 
@@ -188,6 +208,18 @@ impl RoadOracle for GraphRoads {
     fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
         self.graphs.get(&site)
     }
+
+    /// By the length of the way (`we_space::graph::nearest_where`: unknown lengths estimated by `opts`,
+    /// of places equally far the lowest id). Not by `road_minutes`: travel time has a floor of one
+    /// minute, so the street at the door would tie with the market behind it.
+    fn nearest_outdoor(&self, _who: PersonId, site: SiteId, from: PlaceId) -> Option<PlaceId> {
+        use we_contracts::scales::Light;
+        let g = self.graphs.get(&site)?;
+        if g.place(from).ok()?.light == Light::Outdoor {
+            return None;
+        }
+        we_space::graph::nearest_where(g, from, &self.opts, |p| p.light == Light::Outdoor && p.medium == PlaceMedium::Land)
+    }
 }
 
 /// Tunables of the world layer (w1 5.2 "owner decisions").
@@ -215,11 +247,17 @@ pub struct SimConfig {
     /// `env.mud_rain_mm` (s01 3.9): rain over the last `MOIST_H` hours that makes earth mud, mm.
     /// None = no owner value (DECISIONS.md 22): rain never makes mud, and the gap `sky::MUD_GAP` says so.
     pub mud_rain_mm: Option<f64>,
+    /// Local hazards: the grain demand elasticity (negative) that turns a lost harvest into a price;
+    /// None = the default of s10 3.10, -0.3. The price is stored in the hazard ledger of the site and
+    /// logged; no purchase reads it yet (requests/we-sim.md 39). A value that is not finite and negative
+    /// is refused by the engine configuration (we-world). Without that check no local hazard of any site
+    /// is stepped, with the gap `sim.hazards.config`, reported once for the world.
+    pub hazards: we_contracts::config::HazardsConfig,
 }
 
 impl Default for SimConfig {
     fn default() -> Self {
-        SimConfig { offscreen_fed: true, fine_permille: None, death_penalty: None, prison_days: 30, max_catchup_days: 400, step_limit: 100_000, offscreen_kcal_per_kg: 32.0, offscreen_ml_per_kg: 35.0, war_loss_per_day: 0.0005, mud_rain_mm: None }
+        SimConfig { offscreen_fed: true, fine_permille: None, death_penalty: None, prison_days: 30, max_catchup_days: 400, step_limit: 100_000, offscreen_kcal_per_kg: 32.0, offscreen_ml_per_kg: 35.0, war_loss_per_day: 0.0005, mud_rain_mm: None, hazards: Default::default() }
     }
 }
 
@@ -279,8 +317,9 @@ impl WorldOracles {
     /// \[NEW\] The place graph of a site (requests/we-world.md 5): the graph is owned by we-world, which
     /// derives it and hands it over with the roads. It is the graph of the last hand-over (at a standard
     /// midnight, a change of the watch, an attach, the end of a long skip): a dwelling assigned since may be
-    /// missing in it, and the house of somebody who died since is still there. we-world saves this graph in
-    /// its snapshot, so a reopened or rolled-back world reads the same one as the world that ran on.
+    /// missing in it, and the house of somebody who died since is still there. we-world saves the
+    /// graphs in use in its snapshot when the state would give other ones, so a reopened or rolled-back
+    /// world reads the same graph as the world that ran on.
     /// None = nobody gave one for that site.
     pub fn place_graph(&self, site: SiteId) -> Option<&PlaceGraph> {
         self.roads.as_ref()?.place_graph(site)
@@ -373,7 +412,7 @@ mod tests {
     }
 
     fn weather(air_c: f64, snow_mm_h: f64) -> Option<Arc<dyn WeatherOracle>> {
-        Some(Arc::new(Still(WeatherSample { air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow_mm_h, snow_mm_h })))
+        Some(Arc::new(Still(WeatherSample { air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow_mm_h, snow_mm_h, fog: false })))
     }
 
     fn close(got: Option<f64>, want: f64) {
@@ -536,7 +575,7 @@ mod tests {
         or.weather = weather(10.0, 0.0);
         assert!(or.road_ground_gaps(&st, me, now).is_empty(), "no rain, nothing undecided");
         let dry = minutes(&or);
-        or.weather = Some(Arc::new(Still(WeatherSample { air_c: 10.0, rh: 0.9, wind_m_s: 1.0, cloud: 1.0, precip_mm_h: 4.0, snow_mm_h: 0.0 })));
+        or.weather = Some(Arc::new(Still(WeatherSample { air_c: 10.0, rh: 0.9, wind_m_s: 1.0, cloud: 1.0, precip_mm_h: 4.0, snow_mm_h: 0.0, fog: false })));
         assert_eq!(or.road_ground_gaps(&st, me, now), [(crate::sky::MUD_GAP, ROAD_MUD_ABOUT)]);
         close(Some(minutes(&or)), dry);
         or.cfg.mud_rain_mm = Some(5.0);
@@ -549,7 +588,7 @@ mod tests {
     impl WeatherOracle for ThawFrom {
         fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
             let (air_c, precip_mm_h) = if at >= self.0 { (10.0, 4.0) } else { (-10.0, 0.0) };
-            Some(WeatherSample { air_c, rh: 0.9, wind_m_s: 1.0, cloud: 1.0, precip_mm_h, snow_mm_h: 0.0 })
+            Some(WeatherSample { air_c, rh: 0.9, wind_m_s: 1.0, cloud: 1.0, precip_mm_h, snow_mm_h: 0.0, fog: false })
         }
     }
 
@@ -584,7 +623,7 @@ mod tests {
     impl WeatherOracle for SnowFrom {
         fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
             let snow = if at >= self.0 { 2.0 } else { 0.0 };
-            Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow, snow_mm_h: snow })
+            Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow, snow_mm_h: snow, fog: false })
         }
     }
 
@@ -674,5 +713,91 @@ mod tests {
         assert!(dry > 0 && snow > dry, "snow {snow} vs dry {dry}");
         st.now = later(600);
         assert_eq!((lead(&st, now), lead(&st, later(600))), (dry, snow), "the world clock changes nothing");
+    }
+}
+
+#[cfg(test)]
+mod graph_tests {
+    use super::*;
+    use we_contracts::scales::{Light, LinkKind, PlaceKind, PlaceMedium};
+    use we_contracts::space::{Link, Place, PlaceGraph};
+    use we_core::id::{CellId, PersonId, PlaceId, SiteId, WorldSeed};
+
+    /// Every key of the written config is there, the undecided ones as null: `we config` prints this form
+    /// (ARCHITECTURE 10.3), and a key left out of it is one the owner cannot find.
+    #[test]
+    fn the_written_config_names_the_undecided_keys() {
+        let v = serde_json::to_value(SimConfig::default()).unwrap();
+        assert_eq!(v["hazards"], serde_json::json!({ "grain_demand_elasticity": null }));
+        for key in ["fine_permille", "death_penalty", "mud_rain_mm"] {
+            assert_eq!(v.get(key), Some(&serde_json::Value::Null), "{key}");
+        }
+        assert_eq!(serde_json::from_value::<SimConfig>(v).unwrap(), SimConfig::default());
+        // A config written before the key existed still loads.
+        assert_eq!(serde_json::from_str::<SimConfig>("{}").unwrap(), SimConfig::default());
+    }
+
+    const SITE: SiteId = SiteId { cell: CellId(1), nth: 0 };
+    const WHO: PersonId = PersonId(1);
+
+    fn place(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
+        Place { id, key: format!("p{}", id.0), kind, name: None, capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: vec![], sky_light: None, biome: None, sight_path_m: None }
+    }
+
+    fn link(a: PlaceId, b: PlaceId, kind: LinkKind, length_m: Option<f64>) -> Link {
+        Link { a, b, kind, length_m, door_id: None }
+    }
+
+    fn roads(places: Vec<Place>, links: Vec<Link>) -> GraphRoads {
+        let g = PlaceGraph { seed: WorldSeed(1), settlement: SITE, places, links, doors: vec![], home: None, work: None };
+        GraphRoads { graphs: [(SITE, g)].into(), opts: we_space::graph::PathOpts::default() }
+    }
+
+    /// The address of a dwelling comes from the graph of its own site; what has none gives None.
+    #[test]
+    fn a_dwelling_gives_its_address() {
+        let (home, street) = (PlaceId(3), PlaceId(1));
+        let mut dwelling = place(home, PlaceKind::Room, Light::Indoor);
+        let address = Address { street: 1, house: 2, flat: Some(3) };
+        dwelling.address = Some(address);
+        let r = roads(vec![dwelling, place(street, PlaceKind::Street, Light::Outdoor)], vec![]);
+        assert_eq!(r.address_of(SITE, home), Some(address));
+        assert_eq!(r.address_of(SITE, street), None, "a place without an address");
+        assert_eq!(r.address_of(SITE, PlaceId(77)), None, "an unknown place");
+        assert_eq!(r.address_of(SiteId { cell: CellId(2), nth: 0 }, home), None, "an unknown site");
+    }
+
+    /// spec-mind-perc:F4: on the layout of we-world `site_graph` (street 10 m from the home, market 60 m
+    /// down the street) both walks take the least travel time of one minute. The street is the nearer
+    /// one, also when the market has the lower id.
+    #[test]
+    fn f4_the_street_at_the_door_is_nearer_than_the_market() {
+        for (market, street) in [(PlaceId(1), PlaceId(2)), (PlaceId(2), PlaceId(1))] {
+            let home = PlaceId(3);
+            let r = roads(
+                vec![place(street, PlaceKind::Street, Light::Outdoor), place(market, PlaceKind::Market, Light::Outdoor), place(home, PlaceKind::Room, Light::Indoor)],
+                vec![link(street, market, LinkKind::Street, Some(60.0)), link(street, home, LinkKind::Door, Some(10.0))],
+            );
+            let pace = WalkPace { outdoors_ms: 1.4, indoors_ms: 1.4 };
+            assert_eq!(r.road_minutes(SITE, home, street, &pace), r.road_minutes(SITE, home, market, &pace), "the travel times tie");
+            assert_eq!(r.nearest_outdoor(WHO, SITE, home), Some(street));
+        }
+    }
+
+    /// The whole way counts, not the first link; an unknown length is estimated, not free; of places
+    /// equally far the lowest id is taken, also behind a link of 0 m.
+    #[test]
+    fn f4_the_nearest_outdoor_place_is_by_the_whole_way() {
+        let (home, hall) = (PlaceId(9), PlaceId(8));
+        let (a, b, c) = (PlaceId(3), PlaceId(2), PlaceId(1));
+        let rooms = || vec![place(home, PlaceKind::Room, Light::Indoor), place(hall, PlaceKind::Room, Light::Indoor), place(a, PlaceKind::Street, Light::Outdoor), place(b, PlaceKind::Street, Light::Outdoor), place(c, PlaceKind::Street, Light::Outdoor)];
+        let near = |links: Vec<Link>| roads(rooms(), links).nearest_outdoor(WHO, SITE, home);
+        let door = |x: PlaceId, y: PlaceId, m: f64| link(x, y, LinkKind::Door, Some(m));
+        assert_eq!(near(vec![door(home, hall, 5.0), door(hall, a, 5.0), door(home, b, 12.0)]), Some(a), "10 m through the hall, 12 m straight");
+        assert_eq!(near(vec![door(home, hall, 5.0), door(hall, a, 9.0), door(home, b, 12.0)]), Some(b), "14 m through the hall, 12 m straight");
+        assert_eq!(near(vec![door(home, a, 20.0), link(home, b, LinkKind::Street, None)]), Some(a), "an unknown length is not 0 m");
+        assert_eq!(near(vec![door(home, a, 10.0), door(home, b, 10.0)]), Some(b), "equally far");
+        assert_eq!(near(vec![door(home, a, 10.0), door(home, b, 10.0), door(a, c, 0.0)]), Some(c), "equally far behind a link of 0 m");
+        assert_eq!(near(vec![door(home, hall, 5.0)]), None, "no way out");
     }
 }

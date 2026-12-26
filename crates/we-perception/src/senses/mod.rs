@@ -14,6 +14,7 @@ pub mod plain;
 pub mod recognize;
 pub mod rooms;
 pub mod sound;
+pub mod traces;
 pub mod understand;
 
 pub use self::core::{heard_ids, perceive_all, perceive_one, who_hears, NoWake, SenseCtx, WakeOracle};
@@ -23,6 +24,7 @@ pub use handles::{HandleBook, RefKind};
 pub use labels::{Label, LabelRegistry};
 pub use observer::{senses_of, DepthWake, SenseTraits, SpeciesSenses, WakeRule};
 pub use recognize::{recognize, Acquaintance, Familiarity, Recognition};
+pub use traces::{perceive_traces, TraceAt};
 pub use understand::{heard_text, FamilyDistance, HeardText, LangDistance};
 
 #[cfg(test)]

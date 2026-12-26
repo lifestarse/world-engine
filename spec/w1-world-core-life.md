@@ -93,7 +93,7 @@ Years are `f64` only at subsystem boundaries (cosmos/society APIs); the clock it
 pub type Minute = i64;                 // absolute world minute; year = minute / 525_600
 pub const MINUTES_PER_YEAR: i64 = 525_600;          // sim/core/timebase.MINUTES (365 d * 1440)
 pub const UNIVERSE_AGE_Y: f64 = 1e13;               // end of the time scale (only used by the dropped journey)
-pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT; Rust restarts at 1 [NEW]
+pub const SAVE_FORMAT: u32 = 9;                     // Python memory.SAVE_FORMAT. [NEW] (DECISIONS.md 41) Rust: we_world::engine::SNAPSHOT_FORMAT, on the enclosing snapshot; WorldState has none
 
 pub struct PersonId(pub SmolStr);      // Python: "hero", first-home kin ids ("mother","father","son",...,"neighbor",
                                        // "landlord"), met creatures "c"+16hex, guests "g"+16hex, residents
@@ -120,9 +120,11 @@ pub struct World {
     pub knowledge: KnowledgeLedger,        // per-person facts (sim/knowledge), dumped inside the snapshot
     pub gifts: BTreeMap<PlanetKey, Vec<TechGift>>,   // knowledge injected into this planet's history (3.5, body.teach)
     pub ended: bool,
+    pub attacks: AttackLedger,             // [NEW] every blow of the scene fights (p6 8.1), never pruned (DECISIONS 42)
     // caches (never serialised, always re-derivable from seed + state):
     // day length, place graph + whereabouts registry [PY-BUG: registry events are state, see 7.14], homes plan,
     // buildings, slope, daylight, provinces/origin, polity model, sky system, weather history rows, map overlays
+    // [NEW] (DECISIONS 29) Rust saves the place graphs in use while the state has moved on from them (3.21.1)
 }
 
 pub struct Focus {                         // where the fine-grained scene is, Python ScenePoint + scene glue
@@ -458,7 +460,7 @@ Only with a route. Speed and share of the day spent walking:
 * golden (reference): `speed = 70 m/min` (scene `SPEED.land`) x 0.5 if the body is an infant in its first year after
   capture (`phase == 0 and age < start_age + 1`) [CANON]; `share = 1/3` ("eight hours a day").
 [Rust: the verb `travel` takes the walking speed of the person's own body on level ground (`action::level_ms`) and share 1/3;
-who cannot walk is refused with `body.impossible` (DECISIONS.md 26).]
+who cannot walk is refused with `body.impossible` (DECISIONS.md 54).]
 
 `distance = min(route.left, speed * minutes * share)`; `parts = clamp(ceil(distance / 500), 1, 64)`
 (`SKIP_WALK_STEPS = 64`); march `parts` equal sub-steps of `(cos a, sin a) * distance / parts` via `step_place`; stop at
@@ -789,6 +791,10 @@ All prices are fractions of the *reference monthly income* `base_income` = the h
   `appraisal.apply_perceived` to its ties (only what was perceived shifts a tie). Returns who moved.
 * **decay**: once per world day (3.15) `ties.decay(book, now, day_min)` with half-lives in world days
   (fear 7, respect 90, grudge 30; close/trust/debt do not decay).
+* [NEW] (DECISIONS 60) **off-screen talks**: on a local day nobody acted on (8.4) the talks come right before the decay.
+  When a person talks and to whom are the choices the NPC queue (3.14) would make over that day, with every need met
+  off screen; each talk applies the talk rule above to both sides, with the same time gap. Soldiers in a squad,
+  prisoners, controlled persons and the cast of a scene take no part.
 
 ### 3.14 NPC scheduler (life_agents)
 
@@ -812,7 +818,7 @@ guests without a core record never act.
 verbs)` (None -> stop); if the role's place label differs from `plan.where`, first **walk there**: run the verb
 "go to place" for the person at minute `pm` with target = `place graph id of the label` (3.21.2); if it succeeded
 with `road > 0` minutes set `plan.where = label` (failure or missing verb = instantaneous relocation, the legacy
-behaviour) [Rust, DECISIONS.md 26: a person whose body cannot walk is not relocated; `flee`, `go_to_place` and a shift that
+behaviour) [Rust, DECISIONS.md 54: a person whose body cannot walk is not relocated; `flee`, `go_to_place` and a shift that
 needs a commute are refused with `body.impossible`, any other verb is done where he stands]; then run the chosen request at `pm + road` with `commit = false`. Success (`out.n > 0`, i.e. it passed
 the judge) -> return `(role, road + out.cost.minutes)`; a judge refusal adds the verb to `refused` and retries.
 After 3 refusals the person just waits `MIN_MINUTES` without a log row.
@@ -852,10 +858,10 @@ each actor's consecutive `pm` satisfy `pm_next = pm + max(cost.minutes, 30)`; `(
      continue;
    * else if `clock > daily_m`: `deaths += body_tick(pid, daily_m, clock, dice, weather)`; `daily_m = clock`.
    So the body integrates **continuously on every clock move**, not once a day.
-   [Rust, DECISIONS.md 25: after its step each living person's body, adults included, is aged to the absolute identity
+   [Rust, DECISIONS.md 53: after its step each living person's body, adults included, is aged to the absolute identity
    age, `Body::grow_to` (s06 8.10), every day and not at birthdays or monthly, so children grow and the age-bound
-   norms of adults follow; also at the end of a folded stretch (the skipped days of a catch-up, the rollup), where no
-   body steps. A body held by a scene is left alone and catches up at the next
+   norms of adults follow; also at each folded day and at the end of a fold, where no healthy
+   body steps, and at every local midnight of a Statistical site (DECISIONS.md 60). A body held by a scene is left alone and catches up at the next
    daily tick. A body that refuses the age is the gap `sim.body.age`. Wild creatures have no identity age and are
    not aged.]
 4. Knowledge upkeep (only if the head has a body): `got = upkeep.tick(ledger, clock, state, minutes_per_year, day_min)`;
@@ -967,7 +973,7 @@ Nothing is stored; everything derives from seed + persons + political map.
 
 #### 3.18.1 `plan() -> {pid: HomeRec}` (recomputed from seed + persons; never stored)
 Inputs: genesis home record (address "ул. <street>, д. <house>[, кв. <flat>]", housing string), focus settlement.
-[Rust, DECISIONS.md 32: an address is `we_contracts::space::Address { street, house, flat }`, the only address type; every
+[Rust, DECISIONS.md 61: an address is `we_contracts::space::Address { street, house, flat }`, the only address type; every
 address, the head's too, is made by `we_sim::homes`; no home is made from the free text `HomeSetup.address` of genesis.]
 `in_town` = the head's address has a flat number. `HOUSE_MAX = 120`, `FLAT_MAX = 80`.
 
@@ -990,6 +996,11 @@ address, the head's too, is made by `we_sim::homes`; no home is made from the fr
   settlement whose home is not among the lost addresses, inheriting address/housing and becoming a key holder; else a
   rented dwelling on the same street with house/flat hashed from `(seed,"home",pid,"moved",day)` /
   `"moved_flat"`; record `moved = {day, cause, from}`.
+  [NEW] (DECISIONS 29) Nobody is hosted or rehoused at a lost address: the last home a displaced person lost, or any
+  address with damage level >= 3. When the hashed dwelling is lost, the search takes the next houses of the street, then
+  the following streets, then (for a flat) the next flat numbers, so a household can end up on another street. When
+  every address of the settlement is lost, the person has none (`ext.address` = None), and the gap
+  `sim.homes.no_address` is reported once per site.
 
 Derived helpers: `residence() = {pid: address}` (same address = one household), `household_of`, `address_of`,
 `is_urban` (multi-flat building by housing kind), `residents_of(address)`, `status_ctx = {laws, urban}`.
@@ -1077,8 +1088,17 @@ with a workplace, build = building of the head's dwelling)`; then dwellings of e
 household stock (3.18.3); then **wild places** by the biome of the settlement cell
 (`wild.wild_places(seed, sid, biome, biome word, canopy cover, front = "street.home" or home, tech)`; only places with
 new ids and links touching them are added).
+[NEW] (DECISIONS 29) Rust: one graph per site with living materialised people, and neither "dropped" nor "never
+serialised" holds. The graphs in use are rebuilt from the state only by `Engine::refresh_places`: at genesis, at every
+standard midnight, when a controller is attached or the watch of a site changes, and in a long skip (at its start,
+right after its fold, at each standard midnight that is not folded, and at its end; a far skip only at its end).
+Nothing in between (a home lost, a birth, a death) changes them, and a load does not refresh them (it moves nobody).
+A snapshot therefore saves them in `Snapshot.places` when they differ from the graphs the state would give now;
+absent = they are equal, and the load derives them from the state. This is state, not a cache: who flees, and where
+to, is read from the graphs in use, so without it a reopened world would run on differently from one that was never
+closed.
 [Rust: we-world derives a smaller graph per site (`places::site_graph`: street, market, water, one dwelling per address, one
-workplace per occupation) and hands it to we-sim with the roads: `WorldOracles::place_graph(site)`. DECISIONS.md 32.]
+workplace per occupation) and hands it to we-sim with the roads: `WorldOracles::place_graph(site)`. DECISIONS.md 61.]
 
 #### 3.21.2 Labels and the registry
 `label_place(pid, label)`: Home -> the person's dwelling entry (head: `graph.home`); Work -> head: `graph.work`;
@@ -1104,7 +1124,7 @@ Rain on the ground outside while `env.mud_rain_mm` has no value is walked as an 
 the gap `env.mud_rain_mm` once (s01 3.9); older snow that neither the snowpack of the site nor the weather window decides
 is walked the same way and is the gap `env.snow_cover`. Stairs links carry vertical metres and take 0.2 of the level pace
 (`STAIR_RISE_PER_PACE`, [unverified]). A water link with one end in a water place is the dry way to the shore and is
-walked; a link that crosses water has no walking speed (DECISIONS.md 27). No bicycle yet.]
+walked; a link that crosses water has no walking speed (DECISIONS.md 55). No bicycle yet.]
 `speed_fn(kind, medium, env)`: only on land; walking = `locomotion.speed_ms({age}, "walk", env)`; on links of kind
 street or road the maximum of walking and **bicycle** speed if the person owns a bicycle (thing "велосипед") and it is
 parked at the departure place: `transport.bike_speed_ms(power = exertion.critical_power_w(effort_of_view(view)),
@@ -1119,7 +1139,7 @@ H2O 0.018015, CH4 0.016043; if gases without a molar mass exceed 1 % of the tota
 `whereabouts.start_move` port: unknown label -> "no such place"; already there -> "already here"; starts the transit
 and returns effect `{what: "transit", key: to, delta: transit}` and `minutes = road`. Price = `Cost(road)`.
 [Rust: `go_to_place` takes its minutes from `WorldOracles::road_minutes` at the person's own pace, never from the caller; an
-unknown road costs 0 minutes and is recorded once as the gap `sim.action.road`; who cannot walk is refused with `body.impossible` (DECISIONS.md 26); no commute home comes
+unknown road costs 0 minutes and is recorded once as the gap `sim.action.road`; who cannot walk is refused with `body.impossible` (DECISIONS.md 54); no commute home comes
 first. The person is moved at once, no transit is started yet.]
 
 #### 3.21.6 Opening hours, weekday, ecology
@@ -1323,18 +1343,30 @@ else the neutral-word hash rule. No names service or no language -> None.
   collapse/level from the hazards model); wounds and death for residents at home (not for house fires
   [PY-BUG 7.16]); damage level >= 3 -> `displaced[pid] = {day, cause, home}` and the place graph is dropped; deaths
   via `apply_deaths`.
+  [NEW] (DECISIONS 29) Rust does not drop the place graph at a loss: it and `ext.home` are brought up to date by the next
+  `Engine::refresh_places` (3.21.1). `ext.address` changes when the person is rehoused, but until that refresh
+  `ext.home` still names the lost place, and `Displaced.home` (the same place id) marks it as lost: it is no shelter
+  to flee to, and a child born in between inherits both from the mother.
+  [NEW] (DECISIONS 29) Rust has no separate rules for these settlements: every simulated site takes the daily step of
+  s10 3.10, which replaces the hit chance and the collapse above. Lightning fire follows its roof-strike rule: a given
+  modelled building is hit with `min(ROOF_COLLECT_KM2 / disc, 1 / buildings)` (disc = that of the simulated residents),
+  not `1 / n`; the rest of the strikes fall on roofs that are not modelled. Collapse and ember ignition follow the
+  building class of the home (collapse under ash: its roof class). Slides (landslide, mudflow, avalanche) keep the
+  uniform draw of the places they hit.
+  [NEW] (DECISIONS 60) A folded day of a long skip runs the same daily step, with its rows, harm and fear. The years of a
+  Statistical site have no local hazards; their cataclysms are settled once per timeline year, without fear (8.4).
 * `gear(day)`: once per (place, day) of damage: items lying in a damaged place are **gone** (burning place, or house
   fire of level >= 4; also decrement the owner's counter [PY-BUG 7.15]), **broken** (level >= 4), or **wet** (flood,
   tsunami).
-* [Rust, DECISIONS.md 34: `we_sim::hazards::local_day` steps every site alike over all places of its graph, indoor and
+* [Rust, DECISIONS.md 63: `we_sim::hazards::local_day` steps every site alike over all places of its graph, indoor and
   outdoor, plus the homes the graph lacks. On a day an Active or Scene site was stepped through, and when a scene holds
   him, a resident is where the whereabouts registry has him at the day boundary, not always at home; on the road he is under
-  the open sky. On any other day (a Background site, a day caught up after the clock passed it) he is at his home. No row, a
+  the open sky. On any other day (a Background site, a folded or a missed day) he is at his home of that day. No row, a
   place the site does not have, or no home on a day that was not stepped = in no place,
   gap `sim.hazards.no_place`; no graph = only the homes are places, gap `sim.hazards.no_place_graph`. A home is lost by its
   own damage or fire, wherever its owner is; a flight from another place is the event `fled` and costs no home.
   `cataclysm_day` gives `HOME_SHELTER` to who stands in an indoor place of the site at that moment, by the same
-  rule. A house fire (`we_sim::wide::house_fires`) may kill only residents who are in an indoor place of their burning
+  rule. A house fire (`we_sim::wide::house_fires`) kills and frightens only residents who are in an indoor place of their burning
   home and not held by a scene; everybody who lives at the address loses the home and the goods in it.]
 * `rumor(event)`: eyewitness knowledge for everybody in the settlement: fact `hazard.<kind>.d<day>` (volcano signs:
   day + days_left), source seen, confidence 0.9, importance 0.9 for quake, tsunami, eruption, flood, wildfire reach,
@@ -1397,11 +1429,12 @@ deaths, lived, hero_alive, ended, first_life, track, pass_t, visited, ref, point
 body_started, profile, profiles (species profiles of the roster, persons and focus), spot, route, contacts, journeys,
 erasures, gifts, links, ledger (knowledge dump), scene ({request, dump} or null)` and **sparse** keys present only
 when non-default: `changes` (digest of the edit ledger), `act` (after the first action), `people` (after `live()`),
-`world_data`, `society_link`, `names`, `home_culture`. Tests: the key set is frozen; `changes` is absent without
-edits; a world that never acted has no `act` key.
+`world_data`, `society_link`, `names`, `home_culture`, [NEW] `attacks` (after the first blow of a
+fight). Tests: the key set is frozen; `changes` is absent without edits; a world that never acted has no `act` key.
 `fingerprint() = blake2b-16(canonical JSON: sorted keys, separators (",",":"), UTF-8)` hex.
 
-`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused); with a record: must be writable,
+`restore(state, record?)`: format must equal SAVE_FORMAT (old formats refused; [NEW] (DECISIONS.md 41) in Rust the number is
+`we_world::engine::SNAPSHOT_FORMAT` of the enclosing snapshot, checked by `Snapshot::decode`, and `WorldState` has none); with a record: must be writable,
 versions must match (below), the hash chain must verify (unless empty); services must match the saved planet grid
 (`subdiv`), placement id, names id and home culture; rebuild the death heap from alive persons; load act/people/
 world-data stores; sanity check of the loaded body [CANON]; re-register species profiles; load the knowledge ledger;
@@ -1776,7 +1809,21 @@ blake2b / repr mixes. Bit-compatibility with Python is *not* a goal.
 * **Scene** (metres, seconds) - scene subsystem.
 * **Active settlement(s)**: full scheduler for all materialised persons, place graph, whereabouts.
 * **Background**: persons elsewhere advance by closed-form daily summaries (fed, paid, aged; hazards catch-up as in
-  3.28) - the principled version of `offscreen_fed`.
+  3.28) - the principled version of `offscreen_fed`. They also talk (3.13).
+* **Folded days** (DECISIONS 60): the days of a long skip beyond the catch-up horizon. Each of the first
+  `ROLLUP_EXACT_DAYS` = 3660 runs, in the order of 8.6, bodies (only of people with an open wound or an illness), talks
+  and ties decay, hazards, economy and weather. Weather and hazard rows are logged on their own day; background days,
+  skill gains and tie changes are not. For the days beyond that wages, other incomes and rents are paid exactly
+  by whole periods (what cannot be paid stays owed) and only the living costs are sampled (7 days, scaled); only the
+  cataclysms are settled, and people with an open wound or an illness live their days in their bodies until they are well.
+* **Statistical** (DECISIONS 60): every site in a skip over `far_threshold_years`. Besides the days of the hurt and the
+  ill (below), one step per timeline year, at the last local midnight of the year, so it does not depend on how a skip is
+  split: natural deaths, cataclysms, owner and wars of the year (8.10), population growth, one `Rollup` and one
+  `RolledUp` row. Nobody works, buys or talks. No cash moves: paydays, other incomes and rents that fall due in these years lapse, and their dates move on by whole periods.
+  As long as somebody there has an open wound or an illness, the site also steps at each local midnight: the natural
+  deaths up to it, then the day in the bodies of the hurt and the ill (nobody infects anybody), at the same midnights in
+  a fold and in slices. This includes the days of the last, unfinished year. When the site is in focus again, its local
+  hazards are caught up to the last yearly step (3.28) and the days since it are settled as off-screen days.
 A person keeps one state struct across tiers; tier changes are explicit events.
 
 ### 8.5 Persons as first-class, born and stored [NEW]
@@ -1785,6 +1832,10 @@ Add the obviously missing demographic mechanics: births in households (fertility
 marriage/household formation, moving out, natural death already exists, inheritance of the dwelling and cash.
 Residents of a building are materialised lazily with stable ids (3.16) and may be evicted from memory when
 unobserved and unchanged (re-derivable).
+[NEW] (DECISIONS 60) At the end of every far skip a new generation of the resident roster fills the home settlement up to
+the number of persons of the genesis spec, around the survivors: natural keys `gen.<g>.hh.<k>.*` (genesis:
+`genesis.hh.<k>.*`), ages drawn for the instant of the return. The snapshot keeps generation, instant and the number of
+residents already there (`Snapshot.roster`, `SNAPSHOT_FORMAT` 15), because the seed alone does not give them.
 
 ### 8.6 Daily pipeline as an explicit ordered system list
 `DailySystem` trait with `fn day(&mut World, LocalDay)`; fixed order: arrivals, bodies, knowledge upkeep, ties decay,
@@ -1812,10 +1863,14 @@ shops have stock (ties into trades/crafts specs).
 Demobilisation when a war leaves `state.wars` (squad dissolved, kit kept or returned by law), casualties from
 `war.army` losses applied to drafted persons proportionally (keyed roll), desertion as an action; sentences with
 durations; guard pursuit as a process; bail/fines from the law table.
+[NEW] (DECISIONS 60) A Statistical year rolls the casualties once per soldier, with p = 1 - (1 - `war_loss_per_day`)^days.
+The owner of a settlement is read on its first refresh of each year, on simulated, off-screen and missed days as in a
+Statistical year. When it changes, the wars of the old country end for the settlement and its soldiers come home.
 
 ### 8.11 Persistence
 `serde` snapshot with a canonical encoding (sorted maps), blake2b-128 fingerprint kept as the regression primitive;
-caches never serialised; `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
+caches never serialised (the place graphs in use are state while they differ from those of the state: 3.21.1, [NEW]
+DECISIONS 29); `World: Clone` replaces scene copies; save points are snapshot ids in the event log;
 version stamp `{format, engine semver, data hash}`.
 
 ### 8.12 Diagnostics

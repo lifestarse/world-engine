@@ -16,9 +16,6 @@ use we_sim::{WorldOracles, WorldState};
 use we_space::graph::PathOpts;
 use we_space::public::DayAt;
 
-/// Hands of a human (w2 10 `needs_check`: species hands >= needed).
-pub const HUMAN_HANDS: u8 = 2;
-
 /// Why a world hook refuses.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HookRefusal {
@@ -130,11 +127,17 @@ impl<'a> WorldActionContext<'a> {
         Ok(())
     }
 
-    /// Hands of the actor's species \[NEW\]: every person of the world is of the world's sapient
-    /// (human-built) species and has two hands; None = no such person. Creatures are not persons
-    /// and never reach the world-scale hooks.
+    /// Hands of the actor's species \[NEW\], by the rule of the free acts and the scenes
+    /// (`population::hands_of`); None = no such person. A species the biosphere does not list has
+    /// human hands. This context is read-only and cannot record that gap (`world.dispatch.species`):
+    /// `population::actor_of` and the act facts of the host do. Creatures are not persons and never
+    /// reach the world-scale hooks.
     pub fn species_hands(&self, actor: PersonId) -> Option<u8> {
-        self.st.people.get(actor).map(|_| HUMAN_HANDS)
+        self.st.people.get(actor)?;
+        Some(match crate::population::native_profile(self.st, self.or, actor) {
+            Ok(Some(p)) => crate::population::hands_of(p),
+            Ok(None) | Err(_) => we_acts::human_caps().hands,
+        })
     }
 
     /// `needs_check(actor, {item, hands})` (w2 10): the item counter > 0 and the species hands >= needed.
@@ -263,7 +266,7 @@ mod tests {
 
     impl WeatherOracle for Still {
         fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
-            Some(WeatherSample { air_c: self.air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: self.snow_mm_h, snow_mm_h: self.snow_mm_h })
+            Some(WeatherSample { air_c: self.air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: self.snow_mm_h, snow_mm_h: self.snow_mm_h, fog: false })
         }
     }
 
@@ -306,7 +309,7 @@ mod tests {
         }
     }
 
-    /// DECISIONS 32: every room of a dwelling has its address, and the address leads to the entry even when
+    /// DECISIONS 61: every room of a dwelling has its address, and the address leads to the entry even when
     /// a room has a lower id; the address of the building leads to its stairs.
     #[test]
     fn an_address_leads_to_the_entry_of_the_dwelling() {

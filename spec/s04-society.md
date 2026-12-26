@@ -723,6 +723,8 @@ Kill: alive = false, died, cause, P = army = a = 0; vassals freed; wars and trea
   place's province in that year; place-scope events for that settlement/province), half-open [t0, t1), never beyond "now";
   blocks older than two blocks back are summarised by one era_turnover row. Sort key (t, kind, state, place).
   Events of the current unfinished year are produced by stepping a *clone* (a peek) - the world itself is not advanced.
+  [NEW] (DECISIONS.md 52) An unknown state, province or settlement is an error whatever the window, never an empty list; a state
+  founded in the running year is known once its first event has passed.
 * ledger(state, year): the yearly row. monthly(state, year): 12 rows; tax weights 1 + 2.2*exp(-(circular month distance to the
   peak/1.3)^2), peak month index 8 (north) or 2 (south) - taxes after harvest; the last month takes the remainder so the sum is
   exact; population interpolates linearly; food + 0.5*cos((m - peak)*pi/6).
@@ -853,7 +855,7 @@ trait PoliticalSim {
     fn state_of_cell(&self, cell) -> Option<StateId>;
     fn wars(&self) -> &[War];  fn treaties(&self) -> &[Treaty];
     fn ledger(&self, id: StateId, year: Year) -> Option<LedgerRow>;
-    fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Vec<SocietyEvent>;  // never beyond now
+    fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Result<Vec<SocietyEvent>, PolityError>;  // never beyond now; unknown place = error
     fn daily(&self, s: SettlementId, year: Year, start_day: u16, days: u16) -> Vec<DayRow>;
     fn monthly(&self, id: StateId, year: Year) -> [MonthRow; 12];
     fn figures(&self, id: StateId) -> Vec<FigureCard>;  fn pin_figure(&mut self, id: FigureId);

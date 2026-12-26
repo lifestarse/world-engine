@@ -176,11 +176,23 @@ pub fn scene_code(e: &SceneError) -> &'static str {
     match e {
         SceneError::StartBeforeClock => "scene_before_clock",
         SceneError::Spec(_) => "scene_spec",
+        SceneError::Actor(_) => "scene_actor",
         SceneError::Held(_) => "scene_held",
         SceneError::NoPlace(_) => "scene_no_place",
         SceneError::Link(_) => "scene_link",
         SceneError::Unknown => "unknown_scene",
         SceneError::Commit(_) => "commit_failed",
+    }
+}
+
+/// Protocol error code of a failed rollback. Every variant is named, so a new one needs its own decision.
+pub fn rollback_code(e: &RollbackError) -> &'static str {
+    match e {
+        RollbackError::NotKept(_) => "not_kept",
+        RollbackError::Commit(_) => "commit_failed",
+        RollbackError::VersionMismatch { .. } => "version_mismatch",
+        RollbackError::NamesGenerator { .. } => "names_generator",
+        RollbackError::Store(_) | RollbackError::Snapshot(_) => "rollback",
     }
 }
 
@@ -290,6 +302,14 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_person_is_not_a_bad_scene_spec() {
+        let broken = we_links::population::ActorError::NoBody(we_core::id::PersonId(1));
+        let code = engine_code(&EngineError::Scene(SceneError::Actor(broken)));
+        assert_eq!(code, "scene_actor");
+        assert_ne!(code, scene_code(&SceneError::Spec("x".into())));
+    }
+
+    #[test]
     fn load_errors_keep_version_and_verification_apart() {
         let vm = LoadError::VersionMismatch {
             save: "a".into(),
@@ -336,10 +356,9 @@ mod tests {
         assert_eq!((damaged.exit, damaged.code), (EXIT_VERIFY, "snapshot"));
     }
 
-    /// Every refusal of a rollback has a code of its own (`we rollback` and the serve protocol print
-    /// the same one), so a save point of another build is told from a damaged one.
+    /// The serve protocol tells a save point of another build from a damaged one too.
     #[test]
-    fn rollback_codes_name_a_save_point_of_another_build() {
+    fn rollback_protocol_codes_name_a_save_point_of_another_build() {
         let zero = we_core::canon::Hash128::ZERO;
         let codes = [
             (RollbackError::NotKept(we_core::id::EventSeq(3)), "not_kept"),
@@ -349,12 +368,53 @@ mod tests {
                 "version_mismatch",
             ),
             (RollbackError::NamesGenerator { save: zero, engine: zero }, "names_generator"),
-            (RollbackError::Store(StoreError::Locked), "locked"),
-            (RollbackError::Snapshot("x".into()), "snapshot"),
+            (RollbackError::Store(StoreError::Locked), "rollback"),
+            (RollbackError::Snapshot("x".into()), "rollback"),
         ];
         for (e, code) in codes {
-            assert_eq!(CliError::from(e).code, code);
+            assert_eq!(rollback_code(&e), code, "{e}");
         }
+    }
+
+    /// Only the cosmos knows the fan-out of the address tree, so a planet path outside it passes the
+    /// check of the spec file. It is still a bad input file, not a failed genesis (DECISIONS.md 41).
+    #[test]
+    fn a_planet_path_outside_the_tree_is_a_bad_genesis_spec() {
+        let spec: we_contracts::genesis::GenesisSpec =
+            serde_json::from_value(json!({"planet_preset": {"path": [0, 0, 0, 0, 12]}})).unwrap();
+        let cfg = we_world::EngineConfig {
+            cosmos_subdiv: 2,
+            ..we_world::EngineConfig::default()
+        };
+        let Err(e) = we_world::genesis::derive(we_core::id::WorldSeed(1), &spec, &cfg) else {
+            panic!("a world on a planet that does not exist");
+        };
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
+        assert!(cli.detail.contains("component 4 = 12"), "{cli}");
+        // A failure of the model is not blamed on the input file.
+        let model = CliError::from(GenesisError::Cosmos("no sky".into()));
+        assert_eq!((model.exit, model.code), (EXIT_RUNTIME, "genesis"));
+    }
+
+    /// Nor can the check of the spec file know which species a planet has.
+    #[test]
+    fn a_species_the_planet_does_not_have_is_a_bad_genesis_spec() {
+        let species = we_contracts::keys::SpeciesId(12345);
+        let spec = we_contracts::genesis::GenesisSpec {
+            species: Some(species),
+            ..Default::default()
+        };
+        let cfg = we_world::EngineConfig {
+            cosmos_subdiv: 2,
+            ..we_world::EngineConfig::default()
+        };
+        let Err(e) = we_world::genesis::derive(we_core::id::WorldSeed(1), &spec, &cfg) else {
+            panic!("a world of a species that does not exist");
+        };
+        let cli = CliError::from(e);
+        assert_eq!((cli.exit, cli.code), (EXIT_USAGE, "genesis_spec"), "{cli}");
+        assert!(cli.detail.contains(&species.to_string()), "{cli}");
     }
 
     /// A world without a fingerprint (its snapshot does not serialize) is a runtime failure with
