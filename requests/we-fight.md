@@ -265,7 +265,9 @@ What is marked OPEN below stays open.
 
 ## r1-body-wiring status (2026-12-25)
 
-- FIXED, not yet built: a tourniquet ties the one limb that bleeds most (`rescue::aid_target`, s06 3.13) and leaves
+Merged into main in 8161df5 (2026-12-26). The test result is in requests/we-body.md, same chunk.
+
+- FIXED: a tourniquet ties the one limb that bleeds most (`rescue::aid_target`, s06 3.13) and leaves
   the other wounds as they are; without an untied bleeding limb it is refused with `aid.no_wound`. Its `Effect::Aid` rows
   name only the bleeding wounds of that limb, and the default controller picks it only where a limb bleeds (tests
   `kernel::tests::a_tourniquet_ties_only_the_limb_that_bleeds_most`, `kernel::tests::a_tourniquet_needs_a_limb_that_bleeds`,

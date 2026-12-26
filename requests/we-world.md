@@ -96,7 +96,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 ## Pass 4 (we-world)
 
 - we-sim: a sky for bare worlds is still absent by design (`sun_elevation` is None without a planet model). we-world now uses `EngineConfig.bare_lux` (constant overcast daylight, 10 000 lx in `EngineConfig::bare()`) for the scene environment and light. A `WorldOracles` light oracle (lux and sun elevation per site) would let bare worlds have a day and night.
-- RESOLVED (code written, not yet built): we-body has `Body::timing_view(load_kg, env, reaction_ms, ctx, params)` and we-world `pending_seconds` uses it on the ground and light of the scene; the hand-built `TimingView` on flat dry ground is gone. See the r1-body-wiring section at the end of this file.
+- RESOLVED (merge 8161df5): we-body has `Body::timing_view(load_kg, env, reaction_ms, ctx, params)` and we-world `pending_seconds` uses it on the ground and light of the scene; the hand-built `TimingView` on flat dry ground is gone. See the r1-body-wiring section at the end of this file.
 - we-body / we-perception: a `Body -> SensesBodyView` builder. we-world fills age, alcohol, pain, fatigue, sleep and the wound functions of eyes, ears and head, for the seating acuity only, and leaves the rest as gaps.
 - we-links: `SceneItem::from_item(&we_contracts::items::Item, holder)` and a scene-end fold-back of scene items into the world item registry. we-world now loads the cast's gear (hands, worn, carried) into `Scene.items` and `SceneActor.hands` at scene start and admit; hand transfers (draw/stow ready_s) are still not modelled.
 - we-contracts: `Speech.to` for a visitor behind a closed door. we-world uses a Stranger handle of the visitor in `Observation.pending` (kind Request, what "open_door") so that a controller can address him.
@@ -505,9 +505,12 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
 
 ## r1-body-wiring status (2026-12-25)
 
-- DONE, not yet built: `pending_seconds` uses `Body::timing_view` on the scene's ground and light instead of its own
+Merged into main in 8161df5 (2026-12-26). The test result is in requests/we-body.md, same chunk. What is marked OPEN below
+stays open.
+
+- DONE: `pending_seconds` uses `Body::timing_view` on the scene's ground and light instead of its own
   `TimingView` on flat dry ground (Pass 4 item); `outside_point` takes the site's slope.
-- FIXED, not yet built: `surround::outside_point` wrote `EnvPoint.humidity` in percent (0..100), but the contract field
+- FIXED: `surround::outside_point` wrote `EnvPoint.humidity` in percent (0..100), but the contract field
   is a share 0..1 (`EnvPoint::errors` checks `opt_share`) and every reader takes a share: `EnvPoint::body_env`
   (`BodyEnv.rh`; every scene body stood in saturated air), we-links fire/acts.rs (`fine_moisture_pct`) and water.rs
   (drying). Test `surround::tests::the_humidity_of_a_point_is_a_share`. Goldens moved (requests/we-sim.md, "Goldens this branch moved").
@@ -515,10 +518,10 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   DECISIONS.md deviation. `SNAPSHOT_FORMAT` is 14: saves of format 13 and older
   hold percent (test `a_save_with_humidity_in_percent_is_refused`). If main has taken 14 by the next merge, take the next
   free number.
-- FIXED, not yet built: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
+- FIXED: `outside_point` takes the footing of `we_sim::sky::OutsideGround` (the s09 3.16 `ground_at`
   verdict, so any lying snow is Poor; the 1 mm threshold `SNOW_POOR_MM` is gone) and makes it poor on a slope a walker
   slips on (test `the_footing_of_a_point_is_the_one_of_ground_at`). Scene goldens may move.
-- DONE, not yet built: `outside_point` takes `we_sim::sky::OutsideGround` (s09 3.16 `ground_at` over `MOIST_H` hours; no
+- DONE: `outside_point` takes `we_sim::sky::OutsideGround` (s09 3.16 `ground_at` over `MOIST_H` hours; no
   mud while `sim.mud_rain_mm` is unset, s01 3.9, and then the gap `env.mud_rain_mm`), and `inside_point` gives a water
   place the surface ShallowWater, with Poor footing when deeper than the ankle (tests
   `the_rain_of_the_hour_makes_no_mud_of_its_own`, `the_ground_of_a_water_place_is_the_water`,
@@ -529,15 +532,15 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   (`Light::Outdoor`), at the environment refresh and in the body tick alike; the floor of a room is dry whatever lies
   outside. Without weather an outdoor scene keeps the slope of its site
   (test `a_street_on_a_hill_without_weather_keeps_its_slope`).
-- DONE, not yet built: the open and `admit` build every scene person with `we_links::population::actor_of`; a newcomer
+- DONE: the open and `admit` build every scene person with `we_links::population::actor_of`; a newcomer
   now also brings his sleep, pain, needs and occupation. Scene goldens with an admission may move.
-- DONE at the merge of main (not yet built): the land and elements acts read the same ground (`Engine::act_outside`), with
+- DONE at the merge of main: the land and elements acts read the same ground (`Engine::act_outside`), with
   mud only from `sim.mud_rain_mm` on; an act on open earth in undecided rain or snow records the gap (test
   `an_act_on_open_earth_records_the_undecided_mud`). A `go` is logged with the effort of the walker's own pace
   (`Engine::go_pace`), no longer at a fixed one.
-- FIXED, not yet built: food counts as sunlit only without any precipitation (test
+- FIXED: food counts as sunlit only without any precipitation (test
   `a_place_under_falling_snow_is_not_sunlit`); `place.rain` is the rain part alone.
-- DONE, not yet built: `Engine::load_speeds` sets `SceneActor.walk_ms`, `run_ms` and `swim_ms` of every person from the
+- DONE: `Engine::load_speeds` sets `SceneActor.walk_ms`, `run_ms` and `swim_ms` of every person from the
   body, carried gear, ground and light of the scene and the scene posture, at the open, at admit and before the inputs
   of every moment; the constants 1.4 / 4.0 / 0.8 m/s of `SceneActor::person` no longer reach a world scene.
   `pending_seconds` counts the carried gear (`gear_kg`). An indoor scene without an env point has a level dry floor and
@@ -546,7 +549,7 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   `carried_gear_slows_a_timed_step_but_not_hand_work`, `a_room_without_a_point_keeps_its_own_floor_and_light`.
 - Goldens of this branch: requests/we-sim.md, "Goldens this branch moved" (blessed 2026-12-26, a reason per key in BLESS_LOG.md).
 - OPEN: an indoor scene without an env point still gets the outdoor wind in the body tick.
-- FIXED, not yet built: `MenuKind::Go` / `Leave` in the daily mode refuse a person whose body does not carry him
+- FIXED: `MenuKind::Go` / `Leave` in the daily mode refuse a person whose body does not carry him
   (`Engine::go_road`: `Feel::Refused`, `body.posture`, 1 minute, not moved; test
   `control::walk_tests::who_cannot_walk_does_not_go`). An offered exit without a known road is refused without a body reason,
   costs the minute and is the gap `world.go.road` (test `a_road_nobody_knows_is_refused_and_told`); the way starts at the
@@ -565,27 +568,27 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   `who_cannot_walk_does_not_leave_the_scene`, `who_cannot_swim_leaves_deep_water_and_who_cannot_walk_does_not`,
   `who_cannot_walk_does_not_hold_the_door_against_a_healthy_leaver`). Who is held at the exit is told so (test
   `who_is_held_at_the_exit_stays_and_is_told`). DECISIONS.md 54.
-- DONE, not yet built: a scene without an env point reads the ground outside once per step of a moment for its whole
+- DONE: a scene without an env point reads the ground outside once per step of a moment for its whole
   cast: once for the speeds (`load_speeds`), once for the resolve order (`moment_order`, only when a decided act is timed or
   something is said) and once for the body tick; a scene with its own point does not read it in these steps (test
   `a_moment_reads_the_ground_outside_once_for_the_cast`).
-- FIXED, not yet built: the trace of rain in a snowfall is not heard as rain (`ambient` uses `wetting_rain`; test
+- FIXED: the trace of rain in a snowfall is not heard as rain (`ambient` uses `wetting_rain`; test
   `rain_starts_with_a_sound_and_snow_does_not`).
-- DONE, not yet built: `load_speeds` also stores the mover of the body (`SceneActor.mover`), and the fight moves by it, so
+- DONE: `load_speeds` also stores the mover of the body (`SceneActor.mover`), and the fight moves by it, so
   spent effort, old wounds and a tourniquet count there too (test `the_fight_moves_at_the_speeds_of_the_body`).
 - OPEN: a done free act reaches the links under its full class id (`violence.flee`, `motion.run`,
   `violence.surrender`), but we-links space.rs and society.rs read the bare verbs `flee` / `run` / `surrender`. So a
   valid free flight moves nobody and a valid free surrender makes no Captive event. Wanted: translate the class where
   scene.rs records the free act (violence.flee -> flee, not the delegate verb run), with a test in a Chase scene. Check
   first that the attempt comes back done in a scene.
-- FIXED, not yet built: a refused free act no longer reaches the links as a verb, so a refused `flee` moves nobody (test
+- FIXED: a refused free act no longer reaches the links as a verb, so a refused `flee` moves nobody (test
   `a_refused_free_flight_moves_nobody`). Scene goldens with a refused free act may move.
-- DONE, not yet built: a rollback to a save point of another snapshot format is `RollbackError::VersionMismatch`, in the CLI
+- DONE: a rollback to a save point of another snapshot format is `RollbackError::VersionMismatch`, in the CLI
   exit 3 and code `version_mismatch` (tests `a_save_with_humidity_in_percent_is_refused`,
   `rollback_errors_keep_version_and_verification_apart`).
 - OPEN: `surround::under_water` keeps its own copy of the deeper-than-the-ankle rule of `ground_at`; sharing it needs the
   body height in `inside_point`.
-- FIXED, not yet built: the gap `world.observe.lux` (a decision in a light nobody knows) belongs to the applied decision
+- FIXED: the gap `world.observe.lux` (a decision in a light nobody knows) belongs to the applied decision
   (`Engine::note_unknown_light` from `apply_intent`, `wait_inner` and `defer_inner`), no longer to the look, which is not in
   the log. A wait or a deferral after a look replays to the same gaps (tests in `observe::view_tests`:
   `an_intent_in_unknown_light_records_the_gap_and_replays_it`, `a_wait_in_unknown_light_records_the_gap_and_replays_it`,

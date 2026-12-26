@@ -98,6 +98,7 @@ we-space place graphs); daily illness exposure from people in the same place.
     (`GraphRoads { graphs, opts }`); until then the commute lead is 0 (w1 3.14 "unknown").
 29. we-body: w1 3.15 b (poison rows of the last scene) and c (wounds outside the wound schema are a gap) live inside
     `Body::step`; a `BodyEvent` for an invalid wound row would let we-sim record the gap the spec asks for.
+    - RESOLVED (merge 8161df5): c, as the world gap `sim.body.wound_row` (r1-body-wiring section below). OPEN: b.
 30. we-hazards / scene layer: s10 3.10 scene-time hazards (harm to scene actors at the start minute, cues) need the
     scene window; we-sim only skips scene-held persons in `local_day`. Open wild patches are not treated as scenes.
     - OPEN: `DailySystem::Hazards` steps the local day that has just ended, so the events of the current day are
@@ -386,19 +387,22 @@ Read from the code only; nothing was built, run or blessed. For the build step:
 
 ## r1-body-wiring status (2026-12-25)
 
-- Item 29 c (wounds outside the schema) DONE, not yet built: gap `sim.body.wound_row`, see requests/we-body.md.
-  The gap comes from `DataGap::WoundRow` (`daily::wound_row_gap`), not from a new `BodyEvent`. Tests, not yet run:
+Merged into main in 8161df5 (2026-12-26): item 29 c (REQ-SIM-29-30, the wound gap only), life:WB-07 and the we-sim part of
+REQ-BODY-2 are RESOLVED. Items 29 b and 30 stay OPEN. The test result is in requests/we-body.md, same chunk.
+
+- RESOLVED: item 29 c (wounds outside the schema): gap `sim.body.wound_row`, see requests/we-body.md.
+  The gap comes from `DataGap::WoundRow` (`daily::wound_row_gap`), not from a new `BodyEvent`. Tests:
   `req_sim_29_an_unfit_wound_is_one_gap_of_the_world`, `req_sim_29_an_unfit_wound_of_a_creature_is_one_gap`
   (`src/tests_body_wiring.rs`) and we-world `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`.
-- life:WB-07 DONE, not yet built: `daily::age_body` ages each living person's body after its daily step and at the end
-  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`, not yet run; DECISIONS.md 53).
+- RESOLVED: life:WB-07: `daily::age_body` ages each living person's body after its daily step and at the end
+  of a fold (tests `wb07_*` in the same file and `body_age_tests` in `src/daily.rs`; DECISIONS.md 53).
   `daily::statistical_bodies` ages the people of Statistical sites at every local-day start inside `advance_timed` (a fixed
   boundary of `next_boundary`), one step per day whatever the cut of the advance (tests
   `the_statistical_tier_does_not_depend_on_how_an_advance_is_cut`,
   `a_far_skip_ages_the_statistical_sites_to_its_last_day`,
   `the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusal`,
-  `a_day_caught_up_later_makes_nobody_younger`, not yet run). Goldens moved, see the list below.
-- DONE, not yet built (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
+  `a_day_caught_up_later_makes_nobody_younger`). Goldens moved, see the list below.
+- RESOLVED (REQ-BODY-2): roads are walked at the pace of the person (`oracles::WalkPace`,
   `WorldOracles::road_minutes`), no longer at `WALK_KMH`. `road_lead`, `role_road_minutes` and we-mind
   `DailyWorld::road_minutes` take the minute the person sets out: the road depends on the weather, and the world clock
   depends on how an advance is cut (tests `a_commute_reads_the_weather_of_its_own_minute`,
@@ -417,22 +421,22 @@ Read from the code only; nothing was built, run or blessed. For the build step:
   minutes and records the gap `sim.action.road` once (test `a_walk_over_an_unknown_road_is_told_once`); `travel` is refused
   with `body.impossible` for who cannot walk and takes the walker's own pace (test
   `whoever_cannot_walk_does_not_travel`).
-- DONE, not yet built: `oracles::walk_minutes` climbs stairs links at `STAIR_RISE_PER_PACE` (0.2) of the level pace and
+- DONE: `oracles::walk_minutes` climbs stairs links at `STAIR_RISE_PER_PACE` (0.2) of the level pace and
   gives no walking speed to a link that crosses water; the dry way to the shore is walked (tests
   `stairs_are_climbed_slower_than_a_floor_is_walked`, `the_way_to_the_shore_is_walked_and_water_is_not`; DECISIONS.md 55).
   OPEN, owner: the value 0.2 is unverified and the same up and down (`SpeedFn` does not know the direction). OPEN: wading
   or swimming across a water link at the body's own speed needs the depth and the crossing length on the link; until then
   the road is `RoadTime::Unknown`.
-- DONE, not yet built: `WorldOracles::bare_lux` carries the constant light of a bare world (`EngineConfig::bare_lux`), so
+- DONE: `WorldOracles::bare_lux` carries the constant light of a bare world (`EngineConfig::bare_lux`), so
   scenes and roads lie in the same light (`sky::lux_at`; we-world test
   `the_light_of_a_bare_world_is_the_light_of_its_roads`). On a planet `sky::lux_under` is the full sky of w1 3.27 (sun,
   moons, stars, eclipses, flux, under cloud and fog) for scenes (`Engine::refresh_env`), roads, wild patches and
   `GodView::sky_at` (tests `the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour`, we-world
   `the_light_of_a_planet_scene_is_the_light_of_its_roads`). `SkySample.lux_sky` is gone: `lux` is that light.
-- DONE, not yet built: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
+- DONE: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
   OPEN: `WorldConfig.env.mud_rain_mm` of we-contracts is a second home of the value; nothing maps a `WorldConfig` to
   `EngineConfig` yet.
-- DONE, not yet built (cost): the commute lead is computed once per person and minute, and only when there is a shift
+- DONE (cost): the commute lead is computed once per person and minute, and only when there is a shift
   (`Daily::lead`, test `a_decision_reads_its_commute_once`). Within one `run_npcs` call the slope of a site is read once
   and its outside environment once a minute for everybody, with the undecided ground from the same reading
   (`Daily::outside_at`, gaps by `oracles::road_gaps`, test `the_outside_of_a_site_is_read_once_a_minute`); a gap already
@@ -473,7 +477,7 @@ Causes:
    body to the scheduled death before it settles the deaths, so the dead keep the body of their age at death; someone who
    dies in the tail after the fold keeps the body of the last local day before the death (tests
    `nobody_ages_past_the_death_inside_skipped_days`,
-   `a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split` in `src/daily.rs`, not yet run).
+   `a_child_who_dies_inside_a_rollup_leaves_the_body_of_its_death_whatever_the_split` in `src/daily.rs`).
    The commute minutes of NPCs change too (`WalkPace`), and a world where an NPC walks a road in the rain or in frost holds
    the extra gap `env.mud_rain_mm` or `env.snow_cover` in its snapshot; walks over unknown roads add one gap
    `sim.action.road`. Planet worlds see the snowpack of the site: the

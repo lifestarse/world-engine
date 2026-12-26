@@ -75,9 +75,12 @@ Pass 4 update: RON is now covered locally as well, by crates/we-body/src/ron_lit
 
 ## r1-body-wiring status (2026-12-25)
 
-Code and tests are written; the branch had not been compiled or run when this was written.
+Merged into main in 8161df5 (2026-12-26): item 2 (REQ-BODY-2), item 5 (REQ-BODY-5), life:WB-07 and the world gap of we-sim 29 c
+(wound rows) are RESOLVED; `wecargo test --workspace --no-fail-fast` on the merged tree: 3874 passed, 0 failed, 3 ignored,
+goldens included. The goldens this chunk moved were re-derived in 63e3d21 (reasons in BLESS_LOG.md). What is marked OPEN
+below stays open.
 
-- DONE: item 2 - `MoveEnv::from_body_env(&BodyEnv)` and `From<Surface> for Ground` (tests
+- RESOLVED: item 2 - `MoveEnv::from_body_env(&BodyEnv)` and `From<Surface> for Ground` (tests
   `body_env_sets_the_move_cost`, `body_env_cliff_has_no_speed_and_no_nan`, `body_env_unknowns_and_every_surface`).
   `Body::timing_view` takes the `MoveEnv`; we-world `pending_seconds` passes the ground and
   light of the scene (test `the_ground_and_light_of_the_scene_set_the_seconds_of_a_step`) and the carried gear as
@@ -101,23 +104,23 @@ Code and tests are written; the branch had not been compiled or run when this wa
   `a_world_move_takes_the_road_minutes_of_the_settlement`). `WorldActionContext`, which holds these two hooks, has no
   production caller yet: only tests build it. Live moves go through `WorldOracles::road_minutes` (`GraphRoads`, set in
   we-world `engine.rs`), which uses the same `walk_minutes`.
-- DONE: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
+- RESOLVED: item 5 - `types` has the total `From<&BodyEvent> for we_contracts::body::BodyEvent` and
   `From<&BodyEventKind> for we_contracts::scales::BodyEventKind`, without a catch-all arm (tests
   `every_body_event_becomes_a_valid_contract_event`, `mapped_and_contract_only_kinds_cover_the_scale`). we-world's
   body cues convert the event with it (`scene::body_event_codes`; the cause comes from the we-body event). `cause`,
   `at_s` and the IllnessId of FellIll/Recovered are not in the contract record. 34 of the 40 contract kinds come from
   a we-body event; Unconscious, IllDeath, PoisonDeath, Panic, Shaken and Hangover have no we-body kind.
-- DONE: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
+- RESOLVED: WB-07 - we-sim `daily::age_body` calls `grow_to` in the daily tick, the skipped days of a catch-up and the
   rollup (tests `wb07_*` in crates/we-sim/src/tests_body_wiring.rs). A refusal is the gap `sim.body.age`. `grow_to` is
   now all or nothing (test `a_refused_grow_to_changes_nothing`), stops the growth at `GROWTH_END_Y` also inside one call,
   and splits growth tissue by the change of the reference body's Deurenberg fat, so the result does not depend on how
   the years are split, except for a body that runs out of fat (tests `growth_ends_at_20_also_inside_one_call`,
   `growth_tissue_follows_the_curve_whatever_the_step`, `growth_takes_no_more_fat_than_the_body_has`). Daily ageing is
   DECISIONS.md 53.
-- DONE: we-sim 29 (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
+- RESOLVED: we-sim 29 c (wound rows) - `DataGap::WoundRow` is the world gap `sim.body.wound_row`, from the daily tick for
   persons and creatures and from the scene body tick for held persons (tests `req_sim_29_*`,
   `an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world`).
-- DONE, not yet built: snow older than the `MOIST_H` window. `sky::outside_ground` starts from the snowpack of the site
+- DONE: snow older than the `MOIST_H` window. `sky::outside_ground` starts from the snowpack of the site
   (`SiteState.hazards.state.swe_mm`) and carries it over today's hours (we-sim tests
   `the_snowpack_of_the_site_decides_what_the_window_leaves_open`,
   `old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside`,
@@ -131,7 +134,7 @@ Code and tests are written; the branch had not been compiled or run when this wa
   `snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw`; DECISIONS.md 56). Scenes on open ground report
   it (we-world tests `frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided`,
   `a_body_tick_in_frost_leaves_the_snow_outside_undecided`) and so do roads (`WorldOracles::road_ground_gaps`).
-- DONE, not yet built: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
+- DONE: in deep water a fighter swims at `SceneActor.swim_ms` (unknown = the gap `fight.swim_speed`), also
   for the `swim` move and against a current (tests `standing_water_is_waded_and_deep_water_is_swum`,
   `a_current_sweeps_who_swims_slower_than_it`). One rule tells where the water is, `SceneWater`, by the exact outline of the
   zone (test `a_ford_slows_only_who_stands_in_it`).
@@ -141,15 +144,15 @@ Code and tests are written; the branch had not been compiled or run when this wa
 - OPEN, fight: it uses `BodyParams::default()`, because `Scene` does not carry the world's body constants; beasts move by
   the human locomotion model, not by `BeastInfo.speed_m_min`; the metres budget of `start_turn`, which shove and rescue
   read directly, ignores the ground.
-- DONE, not yet built: spent effort slows a mover once. `Body::mover_view` gives `speed_cap` without `effort_mods`, and s06
+- DONE: spent effort slows a mover once. `Body::mover_view` gives `speed_cap` without `effort_mods`, and s06
   3.6/3.7 apply `effort_speed` once (walk, run, sprint, swim, wade, crawl, drag power); `caps().speed` =
   `speed_cap * effort_speed` (test `spent_effort_slows_a_mover_once`; DECISIONS.md 59).
 - RESOLVED by main (item 10): a tourniquet of the fight is no check any more (we-fight `KernelPorts::aid` rolls only for a
   bandage), so it cannot fail and still tie the limb in the world body; `Effect::Aid` carries the rolled degree.
-- DONE, not yet built: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
+- DONE: a wound outside the schema does not bleed (`bleeding::rate_now`, w1 3.15 c), so it no longer hides or
   makes the bleeding signs of the others (tests `a_wound_outside_the_schema_does_not_bleed`,
   `an_unfit_wound_does_not_hide_the_bleeding`, we-world `an_unfit_wound_opens_no_death_risk_scene`).
-- DONE, not yet built: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
+- DONE: the fight kernel reads the healing and the tourniquet of a wound (`actor_of` fills
   `Actor::wound_care`; test `a_tied_leg_carries_nobody_and_a_healed_one_runs`).
 - OPEN: items 4, 7, 9 (ron/toml is an owner decision).
 
