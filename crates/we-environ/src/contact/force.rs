@@ -8,7 +8,9 @@
 //! Limits of this law:
 //! - the struck thing is taken as held fast; a loose one moves away and takes less;
 //! - the radius of a contact is half the least extent of a thing \[NEW\], and one Poisson ratio (stone) serves all;
-//! - a press that splits neither side leaves a dent at any force: the elastic part that springs back is not subtracted;
+//! - a press leaves a dent at any force: the elastic part that springs back is not subtracted;
+//! - where a split or a flake gives, the softer side keeps the dent of that force, unless it is the side that came apart:
+//!   the pressed spot of that one goes with the break, and no dent is told for it;
 //! - a blow or press with the edge first only cuts; whether it also splits the target or breaks the blade is not judged;
 //! - an edge shorter than the target is wide does not part it: the slit is told by its depth, its length is a gap;
 //! - the angle of a rim after a flake is not known: the core keeps the old one, and the gap is named;
@@ -147,8 +149,8 @@ fn splits(a: &Thing, b: &Thing, laws: &Laws, gaps: &mut Vec<String>) -> Vec<(f64
     limits
 }
 
-/// A press without the edge: the side with the lowest split limit that the force reaches comes apart; if it reaches
-/// none, the softer side is dented.
+/// A press without the edge: the side with the lowest split limit that the force reaches comes apart. The force rose up
+/// to that limit, or to its full size if it reaches none, and the softer side is dented by it.
 fn press(out: &mut ContactOut, a: &Thing, b: &Thing, force_n: f64, laws: &Laws) {
     let mut gaps = Vec::new();
     let soft = softer(a, b, laws, &mut gaps);
@@ -157,9 +159,15 @@ fn press(out: &mut ContactOut, a: &Thing, b: &Thing, force_n: f64, laws: &Laws) 
         out.not_known = gaps;
         return;
     };
-    match limits.into_iter().filter(|(n, _)| *n <= force_n).min_by(|x, y| x.0.total_cmp(&y.0)) {
-        Some((_, side)) => split(out, side, laws),
-        None => dent(out, soft_side, a, b, force_n, hard_pa),
+    let (reached_n, apart) = match limits.into_iter().filter(|(n, _)| *n <= force_n).min_by(|x, y| x.0.total_cmp(&y.0)) {
+        Some((n, side)) => {
+            split(out, side, laws);
+            (n, Some(side))
+        }
+        None => (force_n, None),
+    };
+    if apart != Some(soft_side) {
+        dent(out, soft_side, a, b, reached_n, hard_pa);
     }
 }
 
@@ -167,10 +175,9 @@ fn press(out: &mut ContactOut, a: &Thing, b: &Thing, force_n: f64, laws: &Laws) 
 fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option<f64>, laws: &Laws) {
     let mut gaps = Vec::new();
     let r_m = contact_radius_m(a, b);
-    let elastic = pair_elastic_pa(a, b, laws, &mut gaps).map(|pair_pa| elastic_n(energy_j, r_m, pair_pa));
+    let pair = pair_elastic_pa(a, b, laws, &mut gaps);
     let soft = softer(a, b, laws, &mut gaps);
-    let crushing = soft.map(|(_, hard_pa)| crushing_n(energy_j, r_m, hard_pa));
-    out.peak_n = elastic.zip(crushing).map(|(e, c)| e.min(c));
+    out.peak_n = pair.zip(soft).map(|(pair_pa, (_, hard_pa))| elastic_n(energy_j, r_m, pair_pa).min(crushing_n(energy_j, r_m, hard_pa)));
 
     // Every limit that applies, with its force. On a tie the flake comes first, then the struck thing.
     let mut limits: Vec<(f64, Gives)> = Vec::new();
@@ -189,19 +196,34 @@ fn blow(out: &mut ContactOut, a: &Thing, b: &Thing, energy_j: f64, rim_m: Option
     for gap in &gaps {
         name(&mut out.not_known, gap);
     }
-    let (Some(elastic), Some(crushing), Some((side, hard_pa)), true) = (elastic, crushing, soft, gaps.is_empty()) else {
+    let (Some(peak), Some(pair_pa), Some((soft_side, hard_pa)), true) = (out.peak_n, pair, soft, gaps.is_empty()) else {
         return;
     };
 
-    let peak = elastic.min(crushing);
-    match limits.into_iter().filter(|(n, _)| *n <= peak).min_by(|x, y| x.0.total_cmp(&y.0)) {
-        Some((_, Gives::Flake(need, edge))) if energy_j >= need.need_j => detach(out, b, &need, edge, energy_j, laws),
-        Some((_, Gives::Split(side))) => split(out, side, laws),
-        // Nothing comes off: no limit is reached, or the energy for the flake is short. The blow is spent on the
-        // dent if the softer side was crushed, else it springs back.
-        _ if crushing < elastic => dent(out, side, a, b, peak, hard_pa),
-        _ => {}
+    let (reached_n, apart) = match limits.into_iter().filter(|(n, _)| *n <= peak).min_by(|x, y| x.0.total_cmp(&y.0)) {
+        Some((n, Gives::Flake(need, edge))) if energy_j >= need.need_j => {
+            detach(out, b, &need, edge, energy_j, laws);
+            (n, Some(Side::B))
+        }
+        Some((n, Gives::Split(side))) => {
+            split(out, side, laws);
+            (n, Some(side))
+        }
+        // Nothing comes off: no limit is reached, or the energy for the flake is short.
+        _ => (peak, None),
+    };
+    // Up to the force that was reached the softer side was crushed and keeps a dent, or the contact was elastic and
+    // springs back.
+    if apart != Some(soft_side) && is_crushed(reached_n, r_m, hard_pa, pair_pa) {
+        dent(out, soft_side, a, b, reached_n, hard_pa);
     }
+}
+
+/// Whether the softer side is crushed when a blow reaches this force: the work of the dent up to it (half of force
+/// times depth) would bring a higher force to an elastic contact.
+fn is_crushed(force_n: f64, r_m: f64, hard_pa: f64, pair_pa: f64) -> bool {
+    let work_j = force_n * dent_m(force_n, r_m, hard_pa) / 2.0;
+    elastic_n(work_j, r_m, pair_pa) > force_n
 }
 
 /// The piece leaves the rim of `b`: whole, or as grains when the stone is coarse or the blow too hard. More energy
@@ -263,15 +285,15 @@ fn part(out: &mut ContactOut, side: Side, share: f64, limit: Limit, laws: &Laws)
     }
 }
 
-/// The softer side takes a dent. Beyond half of the thinner thing the round tip is sunk or the dented thing gone
-/// through: the depth stops there and the gap is named.
+/// The softer side takes a dent; it is what gave first only if nothing came apart. Beyond half of the thinner thing the
+/// round tip is sunk or the dented thing gone through: the depth stops there and the gap is named.
 fn dent(out: &mut ContactOut, side: Side, a: &Thing, b: &Thing, force_n: f64, hard_pa: f64) {
     let half_m = radius_m(a).min(radius_m(b));
     let depth_m = dent_m(force_n, contact_radius_m(a, b), hard_pa);
     if depth_m > half_m {
         name(&mut out.not_known, "dent.deeper_than_half");
     }
-    out.first = Some(Limit::Dent);
+    out.first = out.first.or(Some(Limit::Dent));
     let slot = match side {
         Side::A => &mut out.a,
         Side::B => &mut out.b,
@@ -505,6 +527,8 @@ mod tests {
         assert!(is.l_m < was.l_m && is.w_m < was.w_m && is.t_m < was.t_m);
         near(is.l_m * is.w_m * is.t_m / (was.l_m * was.w_m * was.t_m), out.b.thing.kg / core().kg, 1e-12);
         assert_eq!(out.not_known, ["flake.rim_deg"]);
+        // Up to the force of the flake the contact of the two stones is elastic: no dent.
+        assert_eq!((out.a.dent_m, out.b.dent_m), (0.0, 0.0));
 
         for speed in [6.0, 9.0] {
             let hard = meet(&a, &core(), &strike(speed, rim));
@@ -556,7 +580,30 @@ mod tests {
         assert_eq!((weak.first, short.first), (Some(Limit::Dent), Some(Limit::Dent)));
         assert!(short.a.dent_m > weak.a.dent_m && weak.a.dent_m > 0.0 && short.b.dent_m == 0.0);
         assert_eq!((&short.b.thing, short.pieces.len()), (&core(), 0));
-        assert_eq!(at(2.5).first, Some(Limit::Flake));
+        // The force rises to that of the flake and no higher, so from there on every blow leaves the same dent:
+        // 2933 N / (2 pi * 19.49 mm * 26.5 MPa).
+        for (speed, first) in [(2.5, Limit::Flake), (3.0, Limit::Flake), (6.0, Limit::Crush)] {
+            let out = at(speed);
+            assert_eq!((out.first, &out.a.thing, out.b.dent_m), (Some(first), &a, 0.0), "{speed} m/s");
+            near(out.a.dent_m, 9.04e-4, 0.01);
+        }
+    }
+
+    /// 1 GPa hard and 50 GPa stiff at 2 cm: the two forces are equal at 0.52 J and 11.4 kN. Below it is elastic, above crushed.
+    #[test]
+    fn a_dent_begins_where_crushing_needs_less_force_than_the_elastic_contact() {
+        let (r, hard, pair) = (0.02, 1e9, 50e9);
+        let mut seen = Vec::new();
+        for step in 1..=60_u32 {
+            let energy = f64::from(step) / 10.0;
+            let (elastic, crushing) = (elastic_n(energy, r, pair), crushing_n(energy, r, hard));
+            let crushed = is_crushed(elastic.min(crushing), r, hard, pair);
+            assert_eq!(crushed, crushing < elastic, "{energy} J: {crushing} N against {elastic} N");
+            if seen.last() != Some(&crushed) {
+                seen.push(crushed);
+            }
+        }
+        assert_eq!(seen, [false, true]);
     }
 
     #[test]
@@ -653,8 +700,31 @@ mod tests {
         let deep = meet(&hammer(), &beam(), &press(2e5));
         assert_eq!((deep.first, deep.b.dent_m, deep.not_known), (Some(Limit::Dent), 0.038, vec!["dent.deeper_than_half".to_owned()]));
         let split = meet(&hammer(), &beam(), &press(1e6));
-        assert_eq!((split.first, split.b.dent_m, &split.b.thing), (Some(Limit::Split), 0.0, &beam()));
-        assert_eq!(split.a.thing.kg, hammer().kg / 2.0);
+        assert_eq!((split.first, split.b.dent_m, &split.b.thing), (Some(Limit::Split), 0.038, &beam()));
+        assert_eq!((split.a.thing.kg, split.a.dent_m), (hammer().kg / 2.0, 0.0));
+        assert_eq!(split.not_known, ["split.rim_deg", "dent.deeper_than_half"]);
+    }
+
+    /// The cobble of 5 cm splits at 16.39 kN: by then it is 16.39 kN / (2 pi * 16.67 mm * 26.5 MPa) = 5.9 mm deep in
+    /// the wood, and more force does not take that dent away.
+    #[test]
+    fn a_stone_that_splits_leaves_its_dent_in_the_wood() {
+        let press = |force_n| Drive::Press { force_n, with_edge: false };
+        let a = cobble("limestone", 2250.0, 0.05);
+        let below = meet(&a, &beam(), &press(16.3e3));
+        assert_eq!((below.first, below.a.dent_m), (Some(Limit::Dent), 0.0));
+        for force_n in [16.5e3, 1e5] {
+            let out = meet(&a, &beam(), &press(force_n));
+            assert_eq!((out.first, out.a.thing.kg, &out.b.thing), (Some(Limit::Split), a.kg / 2.0, &beam()), "{force_n} N");
+            assert!(out.b.dent_m > below.b.dent_m, "{force_n} N: {} m after {} m", out.b.dent_m, below.b.dent_m);
+            near(out.b.dent_m, 5.906e-3, 0.002);
+            assert_eq!((out.a.dent_m, out.not_known), (0.0, vec!["split.rim_deg".to_owned()]), "{force_n} N");
+        }
+
+        // The wood is on top: it still takes the dent.
+        let turned = meet(&beam(), &a, &press(1e5));
+        assert_eq!((turned.first, &turned.a.thing, turned.b.dent_m), (Some(Limit::Split), &beam(), 0.0));
+        near(turned.a.dent_m, 5.906e-3, 0.002);
     }
 
     /// Limestone of 5 cm: 5.9e6 Pa * 0.05^2 / 0.9 = 16.4 kN; the flint hammer holds 280 kN.

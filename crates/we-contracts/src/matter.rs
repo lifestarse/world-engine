@@ -219,7 +219,7 @@ scale!(
 pub struct After {
     /// What is left of it; always more than nothing.
     pub thing: Thing,
-    /// Depth of the dent in it, m.
+    /// Depth of the dent in it, m. A side that came apart has 0: no dent is told for it.
     pub dent_m: f64,
     /// Depth of the cut in it, m.
     pub cut_m: f64,
