@@ -1733,7 +1733,8 @@ mod view_tests {
     }
 
     /// REQ-SIM-29: a wound outside the wound schema does not bleed, so its bearer is not told
-    /// that it does, and it does not hide the bleeding of a valid wound.
+    /// that it does, and it does not hide the bleeding of a valid wound. The wounds of the
+    /// view leave it out (w3 3.6.3).
     #[test]
     fn a_wound_outside_the_schema_is_not_shown_as_bleeding() {
         let mut e = bare(43, 4, |_| {});
@@ -1749,18 +1750,18 @@ mod view_tests {
         let mut rate = cut(3, BodyPart::LeftArm);
         rate.bleed_ml_min = f64::NAN;
         assert!(valid.fits_schema() && !severity.fits_schema() && !rate.fits_schema());
-        let body = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
-        body.unwrap().wounds = vec![valid, severity, rate];
-        let me = e.observe(c).unwrap().me;
-        let shown: Vec<(BodyPart, bool)> = me.wounds.iter().map(|w| (w.part, w.bleeding)).collect();
-        assert_eq!(
-            shown,
-            vec![
-                (BodyPart::LeftLeg, true),
-                (BodyPart::RightLeg, false),
-                (BodyPart::LeftArm, false),
-            ]
-        );
-        assert!(me.signs.contains(&OwnSign::Bleeding), "{:?}", me.signs);
+        for (wounds, want) in [
+            (vec![severity.clone(), rate.clone()], vec![]),
+            (vec![valid, severity, rate], vec![(BodyPart::LeftLeg, true)]),
+        ] {
+            let body = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
+            body.unwrap().wounds = wounds;
+            let me = e.observe(c).unwrap().me;
+            let shown: Vec<(BodyPart, bool)> =
+                me.wounds.iter().map(|w| (w.part, w.bleeding)).collect();
+            assert_eq!(shown, want);
+            let told = me.signs.contains(&OwnSign::Bleeding);
+            assert_eq!(told, !want.is_empty(), "{:?}", me.signs);
+        }
     }
 }

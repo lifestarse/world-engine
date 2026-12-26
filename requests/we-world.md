@@ -356,8 +356,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   `a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bearer`,
   `a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes`.
 - DONE: `fetch` (move_self > grasp) takes a thing at another place: its reach is taken from the place an earlier `move_self` of the
-  same plan leads to (`Engine::reach_along`), at the start of the act and in its re-checks. Tests:
-  `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_is_re_checked_at_the_place_it_goes_to`.
+  same plan leads to (`Engine::reach_along`), for acts outside scenes. In a running scene a `fetch` from another place is refused
+  (`exit.by_leave`, DECISIONS 54), so the re-checks of a long act look from the place of the scene. Tests:
+  `fetch_takes_the_thing_at_the_place_it_goes_to`, `a_long_fetch_stops_once_the_thing_is_carried_off`,
+  `the_way_out_of_a_scene_starts_at_the_place_of_the_scene`.
 - DONE: while a scene is open, acts and the gear of a cast member follow the scene's copy of a thing its links moved
   (`Engine::moved_copy`, `Engine::own_facts`, `Engine::load_gear`; DECISIONS 28): the one the record still names cannot use it or lay
   it down, and does not bring it into a second scene or back into the first. Tests:
@@ -555,7 +557,8 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   A refused free act tells why (`FreeRun.refusal`, passed into `OutcomeView.refusal`): `body.posture` for a way his body
   cannot walk, otherwise the reason of the act pipeline (test `who_cannot_walk_is_told_so_by_a_free_act`). In a running
   scene a free act that leads out is refused with the cause `exit.by_leave` (tests
-  `a_free_act_does_not_carry_an_actor_out_of_his_scene`, `a_refused_free_act_tells_its_cause_and_its_reason`). A free act
+  `a_free_act_does_not_carry_an_actor_out_of_his_scene`, `the_way_out_of_a_scene_starts_at_the_place_of_the_scene`,
+  `a_refused_free_act_tells_its_cause_and_its_reason`). A free act
   that moved him records undecided mud and snow (test `a_free_act_to_another_place_records_the_undecided_mud_and_snow`).
   Goldens with a refused free act may move; none was blessed.
   In a scene he stays too, with the failed move `exit.cannot_walk`: `Engine::cannot_walk` reads the body and not
