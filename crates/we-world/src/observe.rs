@@ -6,6 +6,7 @@
 use crate::control::{HKey, MenuEntry, MenuKind, Session};
 use crate::engine::Engine;
 use crate::error::ControlError;
+use crate::places::SiteGraph;
 use crate::stage;
 use std::collections::BTreeMap;
 use we_contracts::control::{
@@ -22,11 +23,16 @@ use we_contracts::scales::{
 use we_contracts::scene::{move_class, move_rank};
 use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId};
 use we_core::record::EventStore;
+use we_core::time::Span;
 use we_links::Target;
 use we_perception::senses::{perceive_traces, TraceAt};
+use we_space::whereabouts::Spot;
 
 /// Most people shown at a place in the daily mode (\[NEW\]: the nearest by id; a crowd is not a list).
 pub const SEEN_MAX: usize = 12;
+
+/// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
+const WAYS_KEPT: usize = 3;
 
 /// Gap: the light of the site is unknown, and the observation shows it as dark.
 const LUX_GAP: &str = "world.observe.lux";
@@ -406,13 +412,36 @@ impl<S: EventStore> Engine<S> {
         Ok(view)
     }
 
+    /// \[NEW\] The place the person was at before `here`, by his trail of the last two days.
+    fn came_from(&self, pid: PersonId, here: PlaceId) -> Option<PlaceId> {
+        let (me, now, seen) = (ActorId::Person(pid), self.st.now, &self.st.whereabouts);
+        seen.moves_between(me, now.saturating_add(Span::std_days(-2)), now.saturating_add(Span(1)))
+            .into_iter()
+            .rev()
+            .find_map(|t| match seen.spot_at(me, t.saturating_add(Span(-1))) {
+                Some(Spot::At(p)) if p != here => Some(p),
+                _ => None,
+            })
+    }
+
+    /// \[NEW\] The places next to `here` in the order the menu offers them: his home, his workplace, the
+    /// place he came from, then the others as the graph has them.
+    fn ways_out(&self, pid: PersonId, g: &SiteGraph, here: PlaceId) -> Vec<PlaceId> {
+        let first = [g.home_of.get(&pid).copied(), g.work_of.get(&pid).copied(), self.came_from(pid, here)];
+        let mut out: Vec<PlaceId> = g.neighbours(here).into_iter().map(|(to, _)| to).collect();
+        out.sort_by_key(|to| first.iter().position(|p| *p == Some(*to)).unwrap_or(first.len()));
+        out
+    }
+
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
-    /// keeps the best rows, always keeps one retreat row and (\[NEW\]) one leave row, and always ends with Wait.
+    /// keeps the best rows, always keeps one retreat row and (\[NEW\]) the first `ways` leave rows, and
+    /// always ends with Wait.
     fn finish_menu(
         &self,
         s: &mut Session,
         kind: SceneKind,
         fight: bool,
+        ways: usize,
         mut drafts: Vec<Draft>,
     ) -> Vec<MenuItem> {
         if fight {
@@ -446,20 +475,23 @@ impl<S: EventStore> Engine<S> {
         drafts.sort_by_key(|d| move_rank(kind, d.class));
         let cap = self.cfg.scene.can_max.max(self.cfg.scene.can_min).max(2) - 1;
         if drafts.len() > cap {
-            // A way out is never cut: one retreat row and one leave row survive the cap.
-            let mut kept: Vec<Draft> = Vec::new();
-            for class in [MoveClass::Retreat, MoveClass::Leave] {
-                let limit = cap.saturating_sub(kept.len() + 1);
-                if let Some(i) = drafts
-                    .iter()
-                    .position(|d| d.class == class)
-                    .filter(|i| *i >= limit)
-                {
-                    kept.push(drafts.remove(i));
-                }
-            }
-            drafts.truncate(cap.saturating_sub(kept.len()));
-            drafts.extend(kept);
+            // A way out is never cut: one retreat row and the first leave rows survive the cap.
+            let mut retreats = 1;
+            let mut leaves = ways.min(cap.saturating_sub(1).max(1));
+            let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) = drafts.into_iter().partition(|d| {
+                let left = match d.class {
+                    MoveClass::Retreat => &mut retreats,
+                    MoveClass::Leave => &mut leaves,
+                    _ => return false,
+                };
+                let keep = *left > 0;
+                *left -= usize::from(keep);
+                keep
+            });
+            rest.truncate(cap.saturating_sub(kept.len()));
+            kept.extend(rest);
+            drafts = kept;
+            drafts.sort_by_key(|d| move_rank(kind, d.class));
         }
         // Pad short menus (w3 3.10 `CAN_MIN`): LookAround, Listen, BeSilent before Wait.
         let min_rows = self.cfg.scene.can_min.saturating_sub(1);
@@ -764,7 +796,7 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 if let Some((g, _)) = self.place_of(pid) {
-                    for (to, _) in g.neighbours(run.spec.place) {
+                    for to in self.ways_out(pid, g, run.spec.place) {
                         drafts.push(Draft {
                             verb: "leave".into(),
                             class: MoveClass::Leave,
@@ -835,7 +867,7 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 if let Some((g, _)) = self.place_of(pid) {
-                    for (to, _) in g.neighbours(here) {
+                    for to in self.ways_out(pid, g, here) {
                         drafts.push(Draft {
                             verb: "go".into(),
                             class: MoveClass::Leave,
@@ -872,7 +904,8 @@ impl<S: EventStore> Engine<S> {
             });
             heard.push(item);
         }
-        let menu = self.finish_menu(s, kind, fight, drafts);
+        let ways = if tick_mode == TickMode::Daily { WAYS_KEPT } else { 1 };
+        let menu = self.finish_menu(s, kind, fight, ways, drafts);
         // Near and far (w3 3.4, s09 3.15 place_view split): within a few steps is near, the rest
         // far; in the daily mode everybody seen shares the room. One entry per entity.
         let mut place = place;
@@ -1730,6 +1763,40 @@ mod view_tests {
         assert_ne!(e.observe(c).unwrap().place.light, LightView::Dark);
         e.wait(c, Span::hours(1)).unwrap();
         assert!(light_gaps(&e).is_empty());
+    }
+
+    /// P3, P34: a street has more exits than a menu has rows. Home, work and the place he came from are the
+    /// first ones, and all three are offered.
+    #[test]
+    fn the_street_menu_leads_home_to_work_and_back() {
+        let mut e = bare(43, 12, |_| {});
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let site = e.st.people.get(who).unwrap().core.site;
+        let g = &e.graphs[&site];
+        let (street, home, work) = (g.street, g.home_of[&who], g.work_of.get(&who).copied());
+        let exits: Vec<PlaceId> = g.neighbours(street).into_iter().map(|(to, _)| to).collect();
+        // The last exit of the graph, which its order would offer last.
+        let from = *exits.last().unwrap();
+        assert!(from != home && Some(from) != work && exits.len() > WAYS_KEPT, "the set-up");
+        let (me, now) = (ActorId::Person(who), e.st.now);
+        e.st.whereabouts.relocate(me, from, None, now.saturating_add(Span::minutes(-10)));
+        e.st.whereabouts.relocate(me, street, None, now);
+
+        let obs = e.observe(c).unwrap();
+        let go: Vec<PlaceId> = e.sessions[&c]
+            .menu
+            .iter()
+            .filter_map(|m| match m.kind {
+                MenuKind::Go { to } => Some(to),
+                _ => None,
+            })
+            .collect();
+        let want: Vec<PlaceId> = [Some(home), work, Some(from)].into_iter().flatten().collect();
+        assert!(go.starts_with(&want), "{go:?}, want {want:?}");
+        assert!(go.len() >= WAYS_KEPT, "{:?}", obs.menu);
+        assert!(obs.menu.len() <= e.cfg.scene.can_max, "{:?}", obs.menu);
+        assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
     }
 
     /// REQ-SIM-29: a wound outside the wound schema does not bleed, so its bearer is not told

@@ -257,6 +257,13 @@ impl<S: EventStore> Server<S> {
         Ok(r)
     }
 
+    /// `c` has answered the last report. His decision can settle the world at once (the last one
+    /// resolves the scene moment) and bring him to a new decision point at the same instant: that one
+    /// is reported before a `step` can defer it.
+    fn decided(&mut self, c: ControllerId) {
+        self.pending.retain(|p| *p != c);
+    }
+
     /// `advance`: runs to the end of `span`; the engine defers every decision met on the way to
     /// the NPC policy itself (ARCHITECTURE.md 9.3), as `we run` does. Stops early only when a
     /// controlled person died or the world ended.
@@ -494,6 +501,7 @@ impl<S: EventStore> Server<S> {
                     .engine
                     .submit(c, intent)
                     .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
+                self.decided(c);
                 Ok(reply(json!({"issues": val(&issues)})))
             }
             "wait" => {
@@ -503,11 +511,15 @@ impl<S: EventStore> Server<S> {
                     Some(_) => return Err(ProtoError::new("bad_request", "span_ms < 0")),
                     None => i64::from(self.engine.config().scene.wait_min) * 60_000,
                 };
-                control(self.engine.wait(c, Span::ms(ms)))
+                control(self.engine.wait(c, Span::ms(ms)))?;
+                self.decided(c);
+                Ok(Reply::new())
             }
             "defer" => {
                 let c = self.controller(&req)?;
-                control(self.engine.defer(c))
+                control(self.engine.defer(c))?;
+                self.decided(c);
+                Ok(Reply::new())
             }
             "autopilot" => {
                 let c = self.controller(&req)?;
@@ -682,6 +694,7 @@ mod tests {
     use crate::unreadable::Unreadable;
     use std::cell::Cell;
     use we_core::canon::{self, Versions};
+    use we_core::id::ActorId;
     use we_core::record::{Head, MemStore, Record, Row, SnapshotWrite, StoreError};
     use we_world::engine::SNAPSHOT_FORMAT;
     use we_world::{EngineConfig, WorldEvent};
@@ -1175,6 +1188,67 @@ mod tests {
         assert_eq!(out[0]["error"]["code"], "not_kept", "{out:?}");
         ask(&mut s, json!({"op": "step"}));
         assert_eq!(deferrals(&s), 1);
+    }
+
+    /// The last decision of a scene resolves its moment inside the request, so who leaves the scene
+    /// with it stands at a new decision point at the same instant. He is asked there: the next step
+    /// takes his answered decision for no missed one and leaves him where he went.
+    #[test]
+    fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
+        // The decision of the one who stays, who is asked after it, and the deferrals he chose.
+        for (last, asked, deferred) in [
+            (json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}), json!([1, 2]), 0),
+            (json!({"op": "wait", "controller": 2, "span_ms": 60_000}), json!([1, 2]), 0),
+            (json!({"op": "defer", "controller": 2}), json!([1]), 1),
+        ] {
+            let mut s = server(6, true);
+            let cast: Vec<ActorId> = s
+                .engine()
+                .candidates(&BodyFilter { limit: 2, ..BodyFilter::default() })
+                .into_iter()
+                .map(|c| ActorId::Person(c.person))
+                .collect();
+            let place_of = |s: &Server<MemStore>, a| s.engine().god().state().whereabouts.place_of(a);
+            let place = place_of(&s, cast[0]).expect("a placed person");
+            for (i, a) in cast.iter().enumerate() {
+                let who = person_text(a.person().expect("a person"));
+                let c = ask(&mut s, json!({"op": "attach", "person": who}));
+                assert_eq!(c["controller"], i + 1, "{c}");
+            }
+            let roles: Vec<Value> =
+                cast.iter().map(|a| json!({"actor": val(a), "tier": "lead"})).collect();
+            let spec = json!({
+                "key": "t.pair",
+                "kind": "daily",
+                "place": val(&place),
+                "start": val(&s.engine().now()),
+                "step": 30_000,
+                "cast": roles,
+                "ends": [],
+                "max_moments": 20,
+            });
+            ask(&mut s, json!({"op": "open_scene", "spec": spec}));
+            let r = ask(&mut s, json!({"op": "step", "budget_ms": 0}));
+            assert_eq!(r["waiting"], json!([1, 2]), "{r}");
+
+            let obs = ask(&mut s, json!({"op": "observe", "controller": 1}));
+            let menu = obs["observation"]["menu"].as_array().expect("a menu");
+            let exit = menu.iter().find(|m| m["verb"] == "leave" && !m["target"].is_null());
+            let exit = exit.expect("an exit")["id"].clone();
+            ask(&mut s, json!({"op": "submit", "controller": 1, "intent": {"choice": {"move": exit}}}));
+            ask(&mut s, last.clone());
+            let outside = place_of(&s, cast[0]);
+            assert!(outside.is_some_and(|p| p != place), "{last}: he left");
+
+            let r = ask(&mut s, json!({"op": "step", "budget_ms": 0}));
+            assert_eq!(r["stopped"], "need_decision", "{last}: {r}");
+            assert_eq!(r["waiting"], asked, "{last}: {r}");
+            assert_eq!(deferrals(&s), deferred, "{last}");
+            assert_eq!(place_of(&s, cast[0]), outside, "{last}");
+            // Who does not answer the new report is deferred by the next step, as always.
+            ask(&mut s, json!({"op": "step", "budget_ms": 0}));
+            assert!(deferrals(&s) > deferred, "{last}");
+        }
     }
 
     #[test]

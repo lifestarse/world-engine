@@ -333,7 +333,10 @@ impl<S: EventStore> Engine<S> {
             // arousal, alcohol, tremor, wounds and age, so no second factor is applied. The
             // walking speed is the body's own on level ground with what it carries.
             let p = &self.or.body;
-            act.body.manual = 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor);
+            let caps = b.caps(&ctx, p);
+            act.body.manual = 1.0 / caps.fine.max(p.cfg.manual_floor);
+            // What he can lift (s12 craft): that of an able human by his strength. A heavier thing is refused.
+            act.body.lift_kg = Some(we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0));
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -554,12 +557,11 @@ impl<S: EventStore> Engine<S> {
                 }
                 continue;
             }
-            let state = self.open_state(&id).cloned();
-            facts
-                .entities
-                .insert(id.clone(), role_entity(cat, actor, kind, &id, state, scene));
+            let seen = self.role_facts(cat, actor, kind, &id, scene);
+            facts.entities.insert(id.clone(), seen);
             roles.insert(*role, RoleFill::Entity(id));
         }
+        name_destination(cat, &frame.class, &mut roles, &unbound);
         let mut af = ActFrame {
             cls: frame.class.clone(),
             lemma: None,
@@ -583,6 +585,18 @@ impl<S: EventStore> Engine<S> {
         // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
         // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 54).
         let mut walk = None;
+        // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere: it is
+        // refused, not done where he stands. A name nobody could resolve keeps its own refusal.
+        let to_somewhere = af.roles.contains_key(&we_contracts::scales::Role::Destination)
+            || af.roles.values().any(|f| match f {
+                RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
+                RoleFill::Entity(TargetRef::Item(_)) => true,
+                _ => false,
+            });
+        if NEEDS_A_WAY.contains(&verb.as_str()) && af.unbound.is_empty() && !to_somewhere {
+            self.emit(WorldEvent::FamilyAct { actor, family, class: verb.clone(), done: false, seconds: 0.0 });
+            return FreeRun { refusal: Some(RefuseReason::ThingNone), ..fail(verb) };
+        }
         if let Some(to) = way_of(cat, &af, self.act_place(actor, scene)) {
             let road = scene.is_none().then(|| self.go_road(person, to, now));
             if road == Some(RoadTime::Unknown) {
@@ -707,6 +721,57 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
+/// The acts that are nothing but a way to another place.
+const NEEDS_A_WAY: [&str; 2] = ["motion.walk", "motion.travel"];
+
+impl<S: EventStore> Engine<S> {
+    /// Whom a free act of plain going leads `actor` up to: the other person its frame names.
+    pub(crate) fn walks_up_to(&self, c: ControllerId, actor: ActorId, frame: &Frame) -> Option<ActorId> {
+        let class = frame.class.as_str();
+        if class != "motion.approach" && !NEEDS_A_WAY.contains(&class) {
+            return None;
+        }
+        let s = self.sessions.get(&c)?;
+        frame.roles.values().find_map(|r| match r {
+            EntityRef::Known(h) | EntityRef::Stranger(h) => match s.resolve(h.0)? {
+                HKey::Actor(a) if a != actor => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+}
+
+/// Gives an act of moving the destination its `move_self` step reads when the frame names the place it
+/// leads to in the role `place` or `patient` only. An act of another family can be about a place without
+/// going there.
+fn name_destination(
+    cat: &ActsCatalog,
+    class: &ClassId,
+    roles: &mut BTreeMap<we_contracts::scales::Role, RoleFill>,
+    unbound: &[Unbound],
+) {
+    use we_contracts::scales::Role;
+    let Some(def) = cat.class(class) else { return };
+    let moving = family_key(&def.family) == "motion"
+        || ["move_self", "climb", "crawl", "violence.flee"].contains(&class.as_str());
+    if !moving
+        || !def.plan.iter().any(|s| s.prim == we_acts::Prim::MoveSelf)
+        || roles.contains_key(&Role::Destination)
+        || unbound.iter().any(|u| u.for_role(Role::Destination))
+    {
+        return;
+    }
+    let named = [Role::Place, Role::Patient]
+        .iter()
+        .filter_map(|r| roles.get(r))
+        .find(|f| matches!(f, RoleFill::Entity(TargetRef::Place(_))))
+        .cloned();
+    if let Some(to) = named {
+        roles.insert(Role::Destination, to);
+    }
+}
+
 /// The place other than `here` where the plan of a frame leaves its actor: the destination of the last
 /// `move_self` step that leads away. None = the act keeps him where he is.
 fn way_of(cat: &ActsCatalog, af: &ActFrame, here: Option<PlaceId>) -> Option<PlaceId> {
@@ -796,6 +861,39 @@ impl<S: EventStore> Engine<S> {
             TargetRef::Place(p) => self.st.place_states.get(p),
             _ => self.st.entity_states.get(id),
         }
+    }
+
+    /// The facts of an actor or a place a role names (`role_entity`) with its open state, and for a living
+    /// person or beast the props the catalogue gives the living (s11 3.8 `person:*`: alive). A dead one has
+    /// none of these.
+    fn role_facts(
+        &self,
+        cat: &ActsCatalog,
+        actor: ActorId,
+        kind: EntityKind,
+        id: &TargetRef,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> EntityFacts {
+        let mut e = role_entity(cat, actor, kind, id, self.open_state(id).cloned(), scene);
+        if let TargetRef::Actor(a) = id {
+            if self.living(*a, scene) {
+                for p in cat.living_props(a.person().is_some(), false) {
+                    if !e.props.contains(&p) {
+                        e.props.push(p);
+                    }
+                }
+            }
+        }
+        e
+    }
+
+    /// Whether an actor lives: by the scene he is in, his record and his body. A beast without any is taken
+    /// to live.
+    fn living(&self, a: ActorId, scene: Option<&crate::scene::SceneRun>) -> bool {
+        scene.and_then(|run| run.scene.actors.get(&a)).is_none_or(|x| x.alive)
+            && a.person().is_none_or(|p| {
+                self.st.people.get(p).is_some_and(|q| q.core.alive && q.body.as_ref().is_none_or(|b| b.vit.alive))
+            })
     }
 
     /// The place an act of the actor starts at: that of his scene, else where he is.
@@ -1054,10 +1152,8 @@ impl<S: EventStore> Engine<S> {
                 TargetRef::Place(_) => EntityKind::Place,
                 _ => continue,
             };
-            let state = self.open_state(id).cloned();
-            facts
-                .entities
-                .insert(id.clone(), role_entity(cat, actor, kind, id, state, scene));
+            let seen = self.role_facts(cat, actor, kind, id, scene);
+            facts.entities.insert(id.clone(), seen);
         }
         Some(facts)
     }
@@ -1407,8 +1503,8 @@ fn contract_batch(
 
 /// The facts of an actor or a place a role of an act names (a thing has `thing_facts`): its
 /// kind, the state acts left on it (`Engine::open_state`) with the props the catalogue gives that
-/// state (a wet person can be dried), and whether it is in reach (in a scene an actor beyond arm's
-/// reach is not).
+/// state (a wet person can be dried), and whether it is in reach (`role_reach`). What it has as a living
+/// being is added by `Engine::role_facts`.
 fn role_entity(
     cat: &ActsCatalog,
     actor: ActorId,
@@ -1445,13 +1541,15 @@ fn ref_name(target: &EntityRef) -> String {
 }
 
 /// Whether an actor or a place a role names is in the actor's reach (`role_entity`): in a scene
-/// another actor beyond arm's reach is not; everything else is. A thing has `Engine::item_reach`.
+/// another actor is when an arm bridges the gap between the two bodies, as for the touch of the menu
+/// (we-links `touch`); everything else is. A thing has `Engine::item_reach`.
 fn role_reach(actor: ActorId, id: &TargetRef, scene: Option<&crate::scene::SceneRun>) -> bool {
     match (id, scene) {
-        (TargetRef::Actor(a), Some(run)) if *a != actor => run
-            .scene
-            .dist(actor, *a)
-            .is_none_or(|d| d <= crate::stage::ARM_REACH_M),
+        (TargetRef::Actor(a), Some(run)) if *a != actor => {
+            let radius = |x: ActorId| run.scene.actors.get(&x).map_or(0.0, |s| s.r_body());
+            let reach = crate::stage::ARM_REACH_M + radius(actor) + radius(*a);
+            run.scene.dist(actor, *a).is_none_or(|d| d <= reach)
+        }
         _ => true,
     }
 }
@@ -2111,6 +2209,81 @@ pub(crate) mod tests {
         }
     }
 
+    /// P3: a walk leads to the place it names, also in the role `place` or `patient`; it is never done
+    /// while he stands where he was. One that names nothing is refused.
+    #[test]
+    fn a_walk_goes_to_the_place_it_names_in_any_role() {
+        use we_contracts::scales::Role;
+        for (class, role) in [
+            ("motion.walk", Role::Destination),
+            ("motion.walk", Role::Place),
+            ("motion.walk", Role::Patient),
+            ("motion.travel", Role::Place),
+            ("move_self", Role::Place),
+        ] {
+            let what = format!("{class} {role:?}");
+            let (mut e, c, who, to, act) = way_out(class, 0);
+            let me = ActorId::Person(who);
+            let here = e.st.whereabouts.place_of(me);
+            let act = frame(class, &[(role, act.roles[&Role::Destination])]);
+            let mut tries = 0;
+            loop {
+                let r = e.dispatch_free(c, who, &act);
+                if e.st.whereabouts.place_of(me) == Some(to) {
+                    assert!(r.done, "{what}: {r:?}");
+                    break;
+                }
+                assert_eq!(e.st.whereabouts.place_of(me), here, "{what}");
+                assert!(!r.done, "{what}: done, but he did not move: {r:?}");
+                tries += 1;
+                assert!(tries < 20, "{what}: log {:?}", e.st.acts.log.last());
+            }
+        }
+        for class in NEEDS_A_WAY {
+            let (mut e, c, who, _, _) = way_out(class, 0);
+            let want = refused(class, Some(RefuseReason::ThingNone));
+            assert_eq!(e.dispatch_free(c, who, &frame(class, &[])), want);
+            // The place he sets out from is no place to go to.
+            let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+            let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(here));
+            let from = EntityRef::Place(we_contracts::control::Handle(h));
+            assert_eq!(e.dispatch_free(c, who, &frame(class, &[(Role::Source, from)])), want);
+            for role in [Role::Destination, Role::Place] {
+                let unknown = EntityRef::Place(we_contracts::control::Handle(9999));
+                let r = e.dispatch_free(c, who, &frame(class, &[(role, unknown)]));
+                assert_eq!((r.done, r.refusal), (false, Some(RefuseReason::ThingNotSeen)), "{class} {role:?}");
+            }
+        }
+    }
+
+    /// P13: a living person can be touched, embraced and examined; a dead one is not alive for the judge.
+    #[test]
+    fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
+        use we_contracts::control::Handle;
+        use we_contracts::scales::Role;
+        let (mut e, c, who, _, _, _) = bread_and_knife(74);
+        empty_hands(&mut e, who);
+        let other = e.st.people.keys().find(|p| *p != who).unwrap();
+        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
+        let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(ActorId::Person(other)));
+        let touch = |class: &str| frame(class, &[(Role::Patient, EntityRef::Stranger(Handle(h)))]);
+        let to = |class: &str| frame(class, &[(Role::Recipient, EntityRef::Stranger(Handle(h)))]);
+        let mut acts = ["body_contact", "body_care.touch_other", "body_care.embrace", "body_care.examine"].map(touch).to_vec();
+        for class in ["talk_society.hug", "talk_society.kiss", "talk_society.comfort"] {
+            acts.extend([touch(class), to(class)]);
+        }
+        for act in &acts {
+            let class = act.class.as_str();
+            let r = e.dispatch_free(c, who, act);
+            assert_eq!(r.refusal, None, "{class}: {r:?}");
+            assert_ne!(r.feel, Feel::Refused, "{class}: {r:?}");
+        }
+        e.st.people.get_mut(other).unwrap().core.alive = false;
+        let r = e.dispatch_free(c, who, &touch("body_contact"));
+        assert_eq!(r.refusal, Some(RefuseReason::ThingUnfit), "{r:?}");
+    }
+
     /// A free act refused because of the way there: nothing done, the minute of the attempt.
     fn refused(class: &str, refusal: Option<RefuseReason>) -> FreeRun {
         FreeRun {
@@ -2686,18 +2859,41 @@ pub(crate) mod tests {
             assert_eq!(e.st.items.get(loaf).unwrap().at, there);
             assert_eq!(e.st.whereabouts.place_of(me), Some(here));
         }
-        // The going is rolled (athletics, routine): a failed try changes nothing and is made again.
-        let fetch = frame("fetch", &[patient, from_there]);
-        for _ in 0..40 {
-            let done = e.dispatch_free(c, who, &fetch).done;
-            let refusal = &e.st.acts.log.last().unwrap().refusal;
-            assert!(refusal.is_none(), "{refusal:?}");
-            if done {
-                break;
-            }
-        }
+        // Neither the going nor the taking is rolled.
+        let r = e.dispatch_free(c, who, &frame("fetch", &[patient, from_there]));
+        assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
         assert_eq!(e.st.whereabouts.place_of(me), Some(away), "gaps {:?}", e.st.gaps);
         assert_eq!(e.st.items.get(loaf).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    }
+
+    /// P2: a load he can lift is carried without a roll, a heavier one is refused with that reason and stays.
+    #[test]
+    fn a_load_beyond_his_strength_is_refused_and_a_lighter_one_carried() {
+        use we_contracts::control::Handle;
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemKind, PlaceSlot, RefuseReason, Role};
+        for (class, share, done) in [("bring", 0.9, true), ("bring", 1.1, false), ("fetch", 0.9, true), ("fetch", 1.1, false)] {
+            let (mut e, c, who, _, _, _) = bread_and_knife(80);
+            empty_hands(&mut e, who);
+            let me = ActorId::Person(who);
+            let acts = Arc::clone(&e.acts);
+            let kg = share * e.act_facts(who, &acts.catalog).body.lift_kg.unwrap();
+            let (g, here) = e.place_of(who).unwrap();
+            let away = g.neighbours(here)[0].0;
+            let (lies, role) = if class == "bring" { (here, Role::Destination) } else { (away, Role::Source) };
+            let at = ItemAt::Place { slot: PlaceSlot::Place, holder: lies, pos: None };
+            let sack = put(&mut e, ItemKind::Food, "bread", kg, at.clone(), None);
+            let s = e.sessions.get_mut(&c).unwrap();
+            let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(sack)))));
+            let place = (role, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
+            let r = e.dispatch_free(c, who, &frame(class, &[patient, place]));
+            let why = (!done).then_some(RefuseReason::BodyWeak);
+            assert_eq!((r.done, r.refusal), (done, why), "{class} {kg} kg: {r:?} gaps {:?}", e.st.gaps);
+            assert_eq!(e.st.items.get(sack).unwrap().at == at, !done, "{class} {kg} kg");
+            if !done {
+                assert_eq!(e.st.whereabouts.place_of(me), Some(here), "{class} {kg} kg");
+            }
+        }
     }
 
     /// An item the gear sync drops leaves the registry without an act; its food state goes at the next
@@ -3469,6 +3665,33 @@ mod long_act_tests {
     fn go_on(e: &mut Engine<MemStore>, c: [ControllerId; 2]) {
         e.submit(c[0], Intent::wait()).unwrap();
         e.submit(c[1], Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+    }
+
+    /// P13: in a scene another person is in reach of a free act as far as of the menu touch: an arm between
+    /// the two bodies, which takes in everybody shown as close. One who died in the scene is not alive.
+    #[test]
+    fn a_free_act_reaches_who_is_close_in_a_scene() {
+        let (mut e, _, p, id) = scene(63);
+        let (me, other) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
+        let acts = Arc::clone(&e.acts);
+        let patient = TargetRef::Actor(other);
+        let roles = BTreeMap::from([(Role::Patient, RoleFill::Entity(patient.clone()))]);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let bodies = run.scene.actors[&me].r_body() + run.scene.actors[&other].r_body();
+        let arm = crate::stage::ARM_REACH_M;
+        for (d, near) in [(arm - 0.1, true), (arm + bodies - 0.01, true), (arm + bodies + 0.01, false)] {
+            run.scene.actors.get_mut(&me).unwrap().pos = Some(we_core::geo::Xy::new(0.0, 0.0));
+            run.scene.actors.get_mut(&other).unwrap().pos = Some(we_core::geo::Xy::new(d, 0.0));
+            let facts = e.process_facts(&acts.catalog, me, &roles, Some(&run)).unwrap();
+            assert_eq!(facts.entities[&patient].reach, near, "at {d} m");
+        }
+        let alive = |e: &mut Engine<MemStore>, run: &crate::scene::SceneRun| {
+            let facts = e.process_facts(&acts.catalog, me, &roles, Some(run)).unwrap();
+            facts.entities[&patient].props.iter().any(|p| p.as_str() == "alive")
+        };
+        assert!(alive(&mut e, &run));
+        run.scene.actors.get_mut(&other).unwrap().alive = false;
+        assert!(!alive(&mut e, &run));
     }
 
     /// A free act does not carry an actor out of a running scene within one of its moments, at once

@@ -1023,6 +1023,22 @@ mod tests {
         assert!(e.st.items.get(wood).is_none());
     }
 
+    /// A chosen night is slept through: the body sleeps as long as the act takes, not the 10 min of its core step.
+    #[test]
+    fn a_chosen_sleep_lasts_as_long_as_the_act() {
+        let (mut e, who) = bare(105);
+        let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+        let now = e.st.now.minute().0;
+        let sleep = we_contracts::control::Frame { class: ClassId::new("body_care.sleep").unwrap(), roles: Default::default(), amount: None };
+        let r = e.dispatch_free_in(c, who, &sleep, None);
+        assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
+        assert!(r.minutes >= 240, "{r:?}");
+        let p = e.st.people.get(who).unwrap();
+        assert!(p.body.as_ref().unwrap().asleep());
+        // Lying down takes a second or two of the act.
+        assert!((r.minutes - (p.ext.woke - now)).abs() <= 1, "{} of {} min, gaps {:?}", p.ext.woke - now, r.minutes, e.st.gaps);
+    }
+
     /// Hours ago he ate and drank; the minutes of both, as the body view reads them.
     fn fasting(e: &mut Engine<MemStore>, who: PersonId) -> (i64, i64) {
         let then = e.st.now.minute().0 - 480;

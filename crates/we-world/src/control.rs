@@ -115,15 +115,40 @@ pub struct Session {
     pub handles: BTreeMap<HKey, u32>,
     pub next_handle: u32,
     pub pending: Option<Pending>,
-    /// The menu of the current observation.
+    /// The menu of the current observation; empty once it is answered (`decided`).
     pub menu: Vec<MenuEntry>,
     pub inbox: Inbox,
+    /// How much of `inbox` (heard, felt, results) an observation at this decision point has shown.
+    #[serde(default, skip_serializing_if = "nothing_shown")]
+    pub shown: [usize; 3],
     pub died: bool,
     /// People introduced by name in scenes.
     pub known: Vec<PersonId>,
 }
 
+fn nothing_shown(shown: &[usize; 3]) -> bool {
+    *shown == [0; 3]
+}
+
 impl Session {
+    /// The controller has decided: what he was shown at this decision point is not shown again. What he was
+    /// not shown yet (words that came after his look, the result of an act before a deferral by `advance`)
+    /// stays for his next look.
+    pub(crate) fn decided(&mut self) {
+        self.menu.clear();
+        self.inbox.met.clear();
+        let [heard, felt, results] = std::mem::take(&mut self.shown);
+        self.inbox.heard.drain(..heard);
+        self.inbox.felt.drain(..felt);
+        self.inbox.results.drain(..results);
+    }
+
+    /// What a moment brought him takes the place of what the moment before it did.
+    pub(crate) fn deliver(&mut self, inbox: Inbox) {
+        self.inbox = inbox;
+        self.shown = [0; 3];
+    }
+
     /// The handle of an entity, assigned on first perception and stable for the session.
     pub fn handle(&mut self, k: HKey) -> u32 {
         if let Some(h) = self.handles.get(&k) {
@@ -268,6 +293,7 @@ impl<S: EventStore> Engine<S> {
                 pending: None,
                 menu: Vec::new(),
                 inbox: Inbox::default(),
+                shown: [0; 3],
                 died: false,
                 known: Vec::new(),
             },
@@ -493,7 +519,7 @@ impl<S: EventStore> Engine<S> {
             if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
                 continue;
             }
-            let Ok((obs, changed)) = self.observe_session(c) else {
+            let Ok((obs, changed)) = self.observe_session(c, true) else {
                 continue;
             };
             let Some(mut ctl) = self.scripted.remove(&c) else {
@@ -501,8 +527,10 @@ impl<S: EventStore> Engine<S> {
             };
             let decision = ctl.decide(&obs);
             self.scripted.insert(c, ctl);
-            // The `IntentSubmitted` row replays the observation by itself; the others do not.
-            if changed && !matches!(decision, Decision::Act(_)) {
+            // The `IntentSubmitted` row replays the observation by itself, but not that it was shown to
+            // the controller; the others replay neither.
+            let shown = self.sessions.get(&c).is_some_and(|s| !nothing_shown(&s.shown));
+            if changed && (shown || !matches!(decision, Decision::Act(_))) {
                 self.emit(WorldEvent::Observed { controller: c });
             }
             match decision {
@@ -523,7 +551,7 @@ impl<S: EventStore> Engine<S> {
     /// changes the world's fingerprint; at a decision point a change of the session (new handles,
     /// a new menu) is logged as `Observed`.
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError> {
-        let (obs, changed) = self.observe_session(c)?;
+        let (obs, changed) = self.observe_session(c, true)?;
         if changed {
             self.emit(WorldEvent::Observed { controller: c });
         }
@@ -531,10 +559,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Builds the observation; at a decision point the session keeps its handles and menu. The
-    /// flag says whether that changed the session: the caller logs it.
-    fn observe_session(
+    /// flag says whether that changed the session: the caller logs it. `shown`: the controller gets to
+    /// see it; the observation his answer is checked against is not shown to him.
+    pub(crate) fn observe_session(
         &mut self,
         c: ControllerId,
+        shown: bool,
     ) -> Result<(Observation, bool), ControlError> {
         let mut s = self
             .sessions
@@ -546,6 +576,9 @@ impl<S: EventStore> Engine<S> {
         }
         let at_point = self.needs_decision(&s);
         let obs = self.build_observation(&mut s)?;
+        if shown {
+            s.shown = [s.inbox.heard.len(), s.inbox.felt.len(), s.inbox.results.len()];
+        }
         let changed = at_point && self.sessions.get(&c) != Some(&s);
         if changed {
             self.sessions.insert(c, s);
@@ -571,7 +604,7 @@ impl<S: EventStore> Engine<S> {
             return Ok(vec![IntentIssue::Stale]);
         }
         // The `IntentSubmitted` row replays this observation.
-        let (obs, _) = self.observe_session(c)?;
+        let (obs, _) = self.observe_session(c, false)?;
         let issues = self.submit_with(c, intent, &obs)?;
         self.settle().map_err(ControlError::Engine)?;
         self.commit_input().map_err(ControlError::Commit)?;
@@ -628,6 +661,7 @@ impl<S: EventStore> Engine<S> {
         };
         let person = s.person;
         s.tick += 1;
+        s.decided();
         s.autopilot = true;
         let in_scene = self
             .st
@@ -661,6 +695,7 @@ impl<S: EventStore> Engine<S> {
         };
         let person = s.person;
         s.tick += 1;
+        s.decided();
         let minutes = span.as_minutes_ceil().max(1);
         self.emit(WorldEvent::Waited {
             controller: c,
@@ -693,6 +728,7 @@ impl<S: EventStore> Engine<S> {
             .get_mut(&c)
             .ok_or(ControlError::NotAttached(c))?;
         let person = s.person;
+        s.decided();
         s.autopilot = on;
         s.defer_until = None;
         let _ = self.st.set_control(
@@ -779,11 +815,15 @@ impl<S: EventStore> Engine<S> {
             .people
             .get(person)
             .is_some_and(|p| p.scene_held.is_some());
+        s.decided();
         if in_scene {
             s.pending = Some(Pending { kind, say, to });
             return;
         }
-        s.inbox = Inbox::default();
+        // The words are said where he stands now, before the act takes him anywhere.
+        if let Some((text, volume, act)) = say {
+            self.say_daily(person, &text, volume, act);
+        }
         let now = self.st.now;
         let actor = ActorId::Person(person);
         let mut minutes: i64 = 1;
@@ -877,9 +917,6 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::Link { .. } | MenuKind::Fight { .. } | MenuKind::Free { .. } => {}
             }
-        }
-        if let Some((text, volume, act)) = say {
-            self.say_daily(person, &text, volume, act);
         }
         if let (Some(r), Some(s)) = (result, self.sessions.get_mut(&c)) {
             s.inbox.results.push(r);
@@ -1639,6 +1676,198 @@ mod tests {
                 assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
             }
         }
+    }
+
+    /// Words said with a move are heard where the speaker sets out, not where the move takes him.
+    #[test]
+    fn who_speaks_and_goes_is_heard_where_he_sets_out() {
+        use we_contracts::control::Speech;
+        use we_contracts::scales::SpeechAct;
+        let (mut e, head) = world();
+        let from = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+        let other = e
+            .candidates(&BodyFilter::default())
+            .into_iter()
+            .map(|x| x.person)
+            .find(|p| *p != head)
+            .expect("a second person");
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let listener = e.attach(other, ControlMode::External).expect("attach");
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(other), from));
+
+        let obs = e.observe(c).expect("observation");
+        let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+        let speech = Speech {
+            act: SpeechAct::Farewell,
+            text: Some(SpeechText("good day".into())),
+            volume: Volume::Normal,
+            to: None,
+            lang: None,
+            about: None,
+        };
+        let intent = Intent { speech: Some(speech), ..Intent::pick(go.expect("an exit").id) };
+        e.submit(c, intent).expect("submit");
+
+        assert_ne!(e.st.whereabouts.place_of(ActorId::Person(head)), Some(from), "he went");
+        let heard = &e.sessions[&listener].inbox.heard;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].from, Some(ActorId::Person(head)));
+        assert_eq!(heard[0].item.text, Some(SpeechText("good day".into())));
+        let log = e.god().events_of::<WorldEvent>().expect("log");
+        let said: Vec<PlaceId> = log
+            .iter()
+            .filter_map(|w| match w {
+                WorldEvent::Said { speaker, place, .. } if *speaker == head => Some(*place),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, vec![from]);
+    }
+
+    /// Words that came after his last look are not lost by the answer he gives without looking again: he
+    /// hears them at his next look, once. Live and on replay.
+    #[test]
+    fn words_said_after_the_look_of_a_listener_reach_him() {
+        use we_contracts::control::Speech;
+        use we_contracts::scales::SpeechAct;
+        type Answer = fn(&mut Engine<MemStore>, ControllerId);
+        let answers: [(&str, Answer); 3] = [
+            ("submit", |e, c| drop(e.submit(c, Intent::wait()).expect("submit"))),
+            ("wait", |e, c| e.wait(c, Span::minutes(10)).expect("wait")),
+            ("defer", |e, c| e.defer(c).expect("defer")),
+        ];
+        for (how, answer) in answers {
+            let (mut e, head) = world();
+            let from = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+            let other = e
+                .candidates(&BodyFilter::default())
+                .into_iter()
+                .map(|x| x.person)
+                .find(|p| *p != head)
+                .expect("a second person");
+            let c = e.attach(head, ControlMode::External).expect("attach");
+            let listener = e.attach(other, ControlMode::External).expect("attach");
+            // The second stands beside the first, asked at the same instant; the save starts from there.
+            assert!(crate::engine::put(&mut e.st, ActorId::Person(other), from));
+            e.st.people.get_mut(other).expect("the second").plan.busy_until = e.now().minute().0;
+            e.save_point().expect("a save point");
+            assert_eq!(e.waiting(), vec![c, listener], "{how}: both are asked at one instant");
+
+            assert!(e.observe(listener).expect("observation").heard.is_empty(), "{how}");
+            let speech = Speech {
+                act: SpeechAct::Farewell,
+                text: Some(SpeechText("good day".into())),
+                volume: Volume::Normal,
+                to: None,
+                lang: None,
+                about: None,
+            };
+            e.submit(c, Intent { speech: Some(speech), ..Intent::wait() }).expect("submit");
+            answer(&mut e, listener);
+
+            let mut heard = Vec::new();
+            for _ in 0..2 {
+                for _ in 0..50 {
+                    let r = e.run_until_decision(Span::std_days(1)).expect("run");
+                    if r.waiting.contains(&listener) {
+                        break;
+                    }
+                    e.wait(c, Span::hours(1)).expect("wait");
+                }
+                heard.push(e.observe(listener).expect("observation").heard.len());
+                e.wait(listener, Span::minutes(10)).expect("wait");
+            }
+            assert_eq!(heard, [1, 0], "{how}: heard once");
+            e.run_until_decision(Span::ZERO).expect("run");
+            let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+            let again = Engine::open(e.into_store(), None).expect("the save opens");
+            assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
+        }
+    }
+
+    /// The result of an act is shown at the next decision and not again after a wait, a deferral or a
+    /// time on the autopilot. Live and on replay.
+    #[test]
+    fn a_result_is_not_shown_again_after_a_wait_or_habit() {
+        type Hand = fn(&mut Engine<MemStore>, ControllerId);
+        let hands: [(&str, Hand); 3] = [
+            ("wait", |e, c| e.wait(c, Span::minutes(10)).expect("wait")),
+            ("defer", |e, c| e.defer(c).expect("defer")),
+            ("autopilot", |e, c| {
+                e.set_autopilot(c, true).expect("on");
+                e.run_until_decision(Span::hours(1)).expect("run");
+                e.set_autopilot(c, false).expect("off");
+            }),
+        ];
+        for (how, hand) in hands {
+            let (mut e, head) = world();
+            let c = e.attach(head, ControlMode::External).expect("attach");
+            let obs = e.observe(c).expect("observation");
+            let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+            e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
+            e.run_until_decision(Span::std_days(1)).expect("run");
+            assert_eq!(e.waiting(), vec![c], "{how}");
+            assert_eq!(e.observe(c).expect("observation").results.len(), 1, "{how}: told once");
+
+            hand(&mut e, c);
+            e.run_until_decision(Span::std_days(2)).expect("run");
+            assert_eq!(e.waiting(), vec![c], "{how}");
+            let results = e.observe(c).expect("observation").results;
+            assert!(results.is_empty(), "{how}: {results:?}");
+
+            e.run_until_decision(Span::ZERO).expect("run");
+            let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+            let again = Engine::open(e.into_store(), None).expect("the save opens");
+            assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
+        }
+    }
+
+    /// What the controller was not shown yet outlives the deferrals of `advance`: the refused walk is told at
+    /// his next look, once.
+    #[test]
+    fn a_result_nobody_saw_outlives_an_advance() {
+        use we_contracts::control::Frame;
+        let (mut e, head) = world();
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        let walk = Frame { class: we_contracts::keys::ClassId::new("motion.walk").unwrap(), roles: Default::default(), amount: None };
+        e.submit(c, Intent { choice: Choice::Free(walk), ..Intent::wait() }).expect("submit");
+        let deferred = e.advance(Span::minutes(90)).expect("advance").deferred;
+        assert!(deferred > 0, "the set-up: a deferral on the way");
+        e.run_until_decision(Span::std_days(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        let results = e.observe(c).expect("observation").results;
+        assert!(matches!(&results[..], [r] if r.verb.as_str() == "motion.walk"), "{results:?}");
+
+        e.advance(Span::minutes(90)).expect("advance");
+        e.run_until_decision(Span::std_days(1)).expect("run");
+        let results = e.observe(c).expect("observation").results;
+        assert!(results.is_empty(), "{results:?}");
+        e.run_until_decision(Span::ZERO).expect("run");
+        let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
+        let again = Engine::open(e.into_store(), None).expect("the save opens");
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
+    }
+
+    /// A moment that brings the person nothing new does not repeat what the moment before it brought.
+    #[test]
+    fn a_quiet_moment_does_not_repeat_the_last_result() {
+        let (mut e, head) = world();
+        let c = e.attach(head, ControlMode::External).expect("attach");
+        open_alone(&mut e, head);
+        e.run_until_decision(Span::ZERO).expect("run");
+        let obs = e.observe(c).expect("observation");
+        let palm = obs.menu.iter().find(|m| m.verb.as_str() == "show_palm").expect("a link action");
+        e.submit(c, Intent::pick(palm.id)).expect("submit");
+        e.run_until_decision(Span::minutes(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        assert_eq!(e.observe(c).expect("observation").results.len(), 1, "told once");
+
+        e.submit(c, Intent::wait()).expect("submit");
+        e.run_until_decision(Span::minutes(1)).expect("run");
+        assert_eq!(e.waiting(), vec![c]);
+        assert_eq!(e.scenes.len(), 1, "still in the scene");
+        let results = e.observe(c).expect("observation").results;
+        assert!(results.is_empty(), "{results:?}");
     }
 
     /// Two scripted controllers due at one instant: the first leaves his scene to the place where

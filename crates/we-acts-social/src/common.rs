@@ -471,18 +471,26 @@ pub struct RollCtx {
     pub actor: ActorId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<Ent>,
-    pub ms: i64,
+    /// World time in ms; that of an old world is past the range of an i64.
+    #[serde(with = "we_core::canon::i128_str")]
+    pub ms: i128,
     pub n: u64,
 }
 
 impl RollCtx {
-    pub fn new(family: &str, cls: &str, actor: ActorId, other: Option<Ent>, ms: i64, n: u64) -> RollCtx {
+    pub fn new(family: &str, cls: &str, actor: ActorId, other: Option<Ent>, ms: i128, n: u64) -> RollCtx {
         RollCtx { family: family.to_string(), cls: cls.to_string(), actor, other, ms, n }
     }
     /// The roll key of a tag.
     pub fn key(&self, tag: &str) -> RollKey {
         let other = self.other.as_ref().map(ent_key).unwrap_or_default();
-        RollKey::new(("acts", self.family.as_str(), self.cls.as_str(), self.actor, (other.as_str(), self.ms, self.n))).sub(tag)
+        let (family, cls) = (self.family.as_str(), self.cls.as_str());
+        // A key part is typed: a time that fits an i64 stays one, so its dice are those of before.
+        let key = match i64::try_from(self.ms) {
+            Ok(ms) => RollKey::new(("acts", family, cls, self.actor, (other.as_str(), ms, self.n))),
+            Err(_) => RollKey::new(("acts", family, cls, self.actor, (other.as_str(), self.ms, self.n))),
+        };
+        key.sub(tag)
     }
 }
 
@@ -767,6 +775,20 @@ pub struct Outcome {
 mod tests {
     use super::*;
     use we_core::id::PersonId;
+
+    /// The clock of an old world does not fit an i64 of milliseconds: its rolls differ by the moment, and are
+    /// kept in a record. The dice of a small clock stay what they were.
+    #[test]
+    fn the_rolls_of_an_old_world_have_their_keys() {
+        let me = ActorId::Person(PersonId(1));
+        let at = |ms: i128| RollCtx::new("paf", "pray", me, None, ms, 7);
+        assert_eq!(at(1000).key("t"), RollKey::new(("acts", "paf", "pray", me, ("", 1000_i64, 7_u64))).sub("t"));
+        let old = we_core::time::Instant::at_minute(7_250_000_000_000_000).total_ms();
+        assert!(i64::try_from(old).is_err());
+        assert_ne!(at(old).key("t"), at(old + 1).key("t"));
+        let kept = serde_json::to_string(&at(old)).unwrap();
+        assert_eq!(serde_json::from_str::<RollCtx>(&kept).unwrap(), at(old));
+    }
 
     /// w1 7.10 / 8.7: the difficulty and the modifier of the act's spec reach the hide roll of a watched
     /// contest, whether the observer searches or not.
