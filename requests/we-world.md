@@ -51,9 +51,12 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
    (strike or approach the nearest enemy, withdraw, flee, surrender, stand). Wanted:
    `we_links::fight::options_of(&Scene, ActorId) -> Vec<MoveOption>`.
 
-7. **we-acts: no `Facts` builder from the world or a scene.** The dispatcher starts from `Facts::human()`,
-   adjusts pain and sleep from the body and adds the entities the frame names. Wanted: `Facts` from
-   `(WorldState, PersonId)` and from `(Scene, ActorId)`.
+7. **we-acts: no `Facts` builder from the world or a scene.** RESOLVED for a person (r1-act-facts-fields,
+   requests/we-acts.md; act-facts-fields#43): `Engine::act_facts_without` (dispatch.rs) builds the facts from `(WorldState, PersonId)`:
+   species, body, hands, load, things, place. `Engine::own_facts` does the same for a person in a scene, without
+   the things that were dropped or wrested from him there. The species card starts from `we_acts::human_facts()`;
+   `Facts::human()` is gone. OPEN: facts for an actor of a scene who is no person (a beast); no act of his goes
+   through the acts pipeline today.
    PARTLY RESOLVED: the first is `Engine::own_facts` over `act_facts_without` (crates/we-world/src/dispatch.rs; it starts from
    `we_acts::human_facts()`). OPEN: one from `(Scene, ActorId)`; an open scene reaches the facts only by the things its links moved.
 
@@ -668,3 +671,18 @@ stays open.
   `genesis::tests::a_fault_of_the_society_is_named_by_the_polity_gap`.
 - Goldens that move: all of matrix.json, genesis.json and the snapshot keys of scenes.json (`SNAPSHOT_FORMAT` 17); the planet worlds also by the
   guards, the reference incomes away from home and the workplaces of the colleague and the boss.
+
+## Integration v3 round 2, acts (2026-12-26; not built yet; DECISIONS.md 68)
+
+- RESOLVED (act-facts-fields#57): a free act is felt by the degree of its roll (`FreeRun.feel`). A failed try was shown as `refused` and logged as
+  a failed move `act.refused`; now only an act that was not tried is. The scene log counts a try that came to nothing as not done. Tests:
+  `a_free_act_is_felt_by_its_degree`, `the_view_tells_a_failed_free_act_from_a_refused_one`, `a_failed_free_act_in_a_scene_is_not_refused`.
+- RESOLVED (hazards-places#4): who dies, faints or falls asleep in the moment he chose to leave stays in the scene, a living one with the failed
+  move `exit.senseless`. Tests: `who_faints_in_the_moment_of_leaving_stays`, we-links `who_faints_before_he_gets_away_stays`,
+  `who_did_not_get_out_after_all_is_back_on_the_arena`. The result `stopped` of who was killed while leaving is told too (hazards-places#11 of
+  _r2_left_for_later.json).
+- RESOLVED (family-state-world#88): the row `ActsDay` after a long skip names the day the acts were done on, the one the skip began on, and
+  not the last day of the skip. Test: `a_long_skip_closes_the_acts_of_the_day_it_began_on`.
+- RESOLVED (far-skip-rollup#36): `attach` settles the missed days of a dormant site before the person is the controller's, so he talks and is
+  talked to in them. Test: tests/skip_live.rs `who_is_taken_after_a_far_skip_has_lived_the_missed_days`.
+- No golden key is expected to move by these.

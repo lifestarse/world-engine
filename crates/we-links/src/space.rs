@@ -215,6 +215,19 @@ pub fn exit_held(s: &mut Scene, leaving: &[ActorId]) -> BTreeSet<ActorId> {
     held.into_iter().collect()
 }
 
+/// Brings back who went out in this moment and turned out not to have got away: the world bodies are
+/// stepped after the links, and he fainted or fell asleep on the way. He is on the arena again, where he
+/// set out. No effect on who did not go out.
+pub fn exit_undo(s: &mut Scene, a: ActorId) {
+    if !s.space.exited.remove(&a) {
+        return;
+    }
+    s.space.exited_to.remove(&a);
+    if let Some((x, y)) = s.space.scene_xy.remove(&a) {
+        s.set_pos(a, Xy::new(x, y));
+    }
+}
+
 /// Commits the door plan of the moment (resolve): those let through leave the arena, the held get
 /// DoorJam events; the carry for the next moment is settled.
 pub fn exit_commit(s: &mut Scene, leaving: &[ActorId]) -> Vec<SceneEvent> {
@@ -293,10 +306,11 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
 }
 
 /// Run speed of an actor who can run, m/s. None = he does not run a step: the speed is unknown (no
-/// body) or 0 (a leg that carries nobody, DECISIONS.md 54). Wherever he stands, at the edge of the
-/// arena or in the doorway too, his flight takes him nowhere.
+/// body) or 0 (a leg that carries nobody, DECISIONS.md 54), or the fight of this moment left him
+/// senseless before he got away. Wherever he stands, at the edge of the arena or in the doorway too, his
+/// flight takes him nowhere.
 fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
-    s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0)
+    s.actor(a)?.run_ms.filter(|v| v.is_finite() && *v > 0.0 && !crate::fight::senseless(s, a))
 }
 
 /// The gap of who has to run now while nobody knows how fast: he stays, and the missing figure is
@@ -645,9 +659,13 @@ impl Link for SpaceLink {
             return Err("space.resolve needs step_s > 0".to_string());
         }
         // the planned leavers first, then the fight's fleers near the door (late leavers: they use
-        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed in
-        // this moment does neither
-        let mut leavers: Vec<ActorId> = moves.iter().filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some())).map(|(a, _)| *a).collect();
+        // what capacity is left of the moment's plan, w2 3.7.4); who a link before this one killed or
+        // knocked senseless in this moment does neither
+        let mut leavers: Vec<ActorId> = moves
+            .iter()
+            .filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some()) && !crate::fight::senseless(s, **a))
+            .map(|(a, _)| *a)
+            .collect();
         let mut late: Vec<ActorId> = Vec::new();
         for (a, m) in moves {
             if m.fight.as_deref() != Some("flee") || !s.actor(*a).is_some_and(|x| x.alive) || leavers.contains(a) || crate::society::holds_ground(s, *a) {
@@ -734,6 +752,45 @@ mod tests {
             assert_eq!(s.pos(me), (!gone).then_some(beside), "run {run_ms:?}");
             assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
         }
+    }
+
+    /// Links are resolved in order, the fight before the space: whom the fight of this moment left fainted
+    /// goes nowhere, neither by the door he had chosen nor by flight through it.
+    #[test]
+    fn who_faints_before_he_gets_away_stays() {
+        let beside = Xy::new(19.8, 10.0);
+        let leave = MoveRec { verb: Some("leave".into()), ..Default::default() };
+        let run = MoveRec { verb: Some("flee".into()), ..Default::default() };
+        let flee = MoveRec { fight: Some("flee".into()), ..Default::default() };
+        for mv in [leave, run, flee] {
+            for fainted in [false, true] {
+                let (mut s, _, me) = at_the_wall(beside, Some(3.0));
+                if fainted {
+                    let key = we_contracts::keys::ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
+                    let on = we_contracts::fight::SheetCondition { level: 1, until_s: None };
+                    s.actors.get_mut(&me).unwrap().sheet.conditions.insert(key, on);
+                }
+                let ev = SpaceLink.resolve(&mut s, &Moves::from([(me, mv.clone())])).unwrap();
+                assert_eq!(s.pos(me), fainted.then_some(beside), "{mv:?}, fainted {fainted}: {ev:?}");
+                assert!(!fainted || (!s.space.exited.contains(&me) && !got_away(&ev, me)), "{mv:?}: {ev:?}");
+            }
+        }
+    }
+
+    /// Who was let through the door and did not get away after all is back where he set out; nobody else is
+    /// moved.
+    #[test]
+    fn who_did_not_get_out_after_all_is_back_on_the_arena() {
+        let beside = Xy::new(19.8, 10.0);
+        let (mut s, foe, me) = at_the_wall(beside, Some(3.0));
+        exit_commit(&mut s, &[me]);
+        assert!(s.space.exited.contains(&me) && s.pos(me).is_none(), "the set-up");
+        let there = s.pos(foe);
+        for a in [me, foe] {
+            exit_undo(&mut s, a);
+        }
+        assert_eq!((s.pos(me), s.pos(foe)), (Some(beside), there));
+        assert!(s.space.exited.is_empty() && s.space.scene_xy.is_empty());
     }
 
     /// In a chase the pursuer runs, and the quarry only when he flees: whose speed is unknown then is

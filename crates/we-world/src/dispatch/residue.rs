@@ -446,7 +446,8 @@ impl<S: EventStore> Engine<S> {
 
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
     /// else where the maker stands, with the food state the family gave it. An item record has no
-    /// field for the numeric notes of a made thing (`lot`, `grain_kg`): each is a gap.
+    /// field for the numeric notes (`lot`, `grain_kg`) and the marks (`mark:raw`, `quality:fine`) of a
+    /// made thing: each is a gap.
     fn make_thing(&mut self, actor: ActorId, m: &MadeThing, at: Instant) {
         let Ok(spec) = SpecKey::new(m.spec.as_str()) else {
             self.gap("world.acts.residue", format!("made: bad spec {}", m.spec));
@@ -473,6 +474,9 @@ impl<S: EventStore> Engine<S> {
         };
         for key in m.notes.keys() {
             self.gap("world.acts.residue", format!("made: {} keeps no {key}", m.spec));
+        }
+        for mark in &m.tags {
+            self.gap("world.acts.residue", format!("made: {} keeps no {mark}", m.spec));
         }
         let by = m.owner.unwrap_or(actor);
         for _ in 0..m.count.max(1) {
@@ -974,7 +978,8 @@ mod tests {
         let mut e = Engine::open(e.into_store(), None).unwrap();
         assert_eq!(e.acts_ext.elements, kept, "the fire is in the save");
         let minute = e.now().minute().0 + 3 * we_core::time::STD_DAY_MINUTES;
-        e.acts_day(Instant::at_minute(minute), minute.div_euclid(we_core::time::STD_DAY_MINUTES));
+        let day = minute.div_euclid(we_core::time::STD_DAY_MINUTES);
+        e.acts_day(Instant::at_minute(minute), day, day - 1);
         assert!(e.acts_ext.elements.is_empty(), "burnt out: {:?}", e.acts_ext.elements);
         // An idle store leaves no trace in the save.
         assert_eq!(serde_json::to_string(&ActsExt::default()).unwrap(), "{}");
@@ -1093,6 +1098,20 @@ mod tests {
         assert_eq!(kg, [3.0], "{:?}", e.st.gaps);
         let got: BTreeSet<String> = gaps(&e).into_iter().collect();
         assert_eq!(got, BTreeSet::from(["made: sheaves keeps no grain_kg".to_string(), "made: sheaves keeps no lot".to_string()]));
+    }
+
+    /// The marks of a made thing (a raw pot, fine work) have no field in its record either: each is a gap,
+    /// so nobody takes the plain bowl of the world for the one the potter made.
+    #[test]
+    fn the_marks_of_a_made_thing_are_gaps() {
+        let (mut e, who) = bare(104);
+        let mut m = MadeThing::new("raw_bowl", 0.6);
+        m.tags = vec!["quality:fine".to_string(), "mark:raw".to_string()];
+        apply(&mut e, who, "craft.mould", vec![MatEffect::Made(m)]);
+        let kg: Vec<f64> = e.st.items.iter().filter(|i| i.spec.as_str() == "raw_bowl").map(|i| i.mass_kg).collect();
+        assert_eq!(kg, [0.6], "{:?}", e.st.gaps);
+        let got: BTreeSet<String> = gaps(&e).into_iter().collect();
+        assert_eq!(got, BTreeSet::from(["made: raw_bowl keeps no mark:raw".to_string(), "made: raw_bowl keeps no quality:fine".to_string()]));
     }
 
     /// What the ports change of things and bodies lands on the records of the world.

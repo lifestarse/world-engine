@@ -1245,6 +1245,51 @@ fn a_family_hook_is_told_the_actor_and_the_act_number() {
     assert_eq!(rep.events.iter().filter(|e| matches!(e, ActEvent::WoundInflicted { actor, victim, .. } if *actor == person(5) && *victim == person(5))).count(), 2, "{:?}", rep.events);
 }
 
+/// A family whose act wounds this body when it goes badly wrong.
+struct Reckless(Vec<ClassDef>, ActorId);
+impl ActFamily for Reckless {
+    fn id(&self) -> FamilyId {
+        FamilyId::new("reckless").unwrap()
+    }
+    fn classes(&self) -> &[ClassDef] {
+        &self.0
+    }
+    fn outcome_extra(&self, _: &Plan, _: Degree, _: &Facts, actor: ActorId, n: u64, out: &mut Vec<ActEffect>) {
+        out.push(ActEffect::Wound { who: self.1, by: actor, n, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor });
+    }
+}
+
+#[test]
+fn a_wound_by_the_family_hook_is_felt_as_hurt() {
+    // s11 3.9: the actor's own wound is felt as hurt. The last step of the plan (a release) has no risk, so
+    // the wound comes from the family alone, after the core has judged the feeling.
+    let me = person(1);
+    for (victim, degree, want) in [(me, Degree::Fumble, Feel::Hurt), (me, Degree::Failure, Feel::Partial), (person(2), Degree::Fumble, Feel::Partial)] {
+        let plan = "cut(patient,instrument) > release(patient=instrument)";
+        let reckless = Reckless(vec![ClassDef::new("hack", &FamilyId::new("reckless").unwrap(), plan, 1.0).unwrap()], victim);
+        let mut fams = Families::new();
+        fams.register(&reckless).unwrap();
+        let c = fams.catalog().unwrap();
+        let f = kitchen();
+        let roller = FixedRoller(Rolled::Degree(degree));
+        let hack = frame("hack", &[(Role::Patient, item(1)), (Role::Instrument, item(2))]);
+        let wounded = |es: &[ActEffect]| es.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == victim));
+        // At once.
+        let rep = ActsStore::new().attempt(&ctx(&c, &fams, &roller, None, &[]), &mut IdAlloc::default(), me, &f, &hack);
+        assert!(wounded(&rep.effects), "{:?}", rep.effects);
+        assert_eq!((rep.observation.feel, rep.observation.done), (want, false), "{victim:?} {degree:?}");
+        // As a long act he feels it when it ends.
+        let mut store = ActsStore::new();
+        let a = ctx(&c, &fams, &roller, Some(1.0), &[]);
+        let rep = store.attempt(&a, &mut IdAlloc::default(), me, &f, &hack);
+        assert_eq!(rep.observation.feel, Feel::Going);
+        let world = World { facts: f, tempo: 1.0, obs: vec![] };
+        let reps = store.advance_processes(&c, &JudgeRules::default(), &world, a.now + Span::seconds(60), 60.0);
+        assert!(wounded(&reps[0].effects), "{:?}", reps[0].effects);
+        assert_eq!((reps[0].state, reps[0].feel), (ProcState::Done, want), "{victim:?} {degree:?}");
+    }
+}
+
 #[test]
 fn an_attempt_that_burns_a_living_patient_wounds_the_patient() {
     // spec-acts ACTS-2 through the whole pipeline: effects, event and contract name the patient's body.

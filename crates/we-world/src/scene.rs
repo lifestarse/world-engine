@@ -4248,6 +4248,44 @@ mod body_wiring_tests {
         assert_eq!((held(me.0), held(other.0)), (Some(id), None));
     }
 
+    /// Who faints in the moment he chose to leave does not walk out (DECISIONS.md 68): he lies where he
+    /// stood, in the scene and in the world, and is told that he got nowhere. The faint comes from the
+    /// body, after the links had let him through the door. With a little more blood in him he is gone.
+    #[test]
+    fn who_faints_in_the_moment_of_leaving_stays() {
+        use we_body::bleeding::FAINT_SHARE;
+        use we_body::types::{LocCause, Wound};
+        use we_contracts::scales::WoundKind;
+        use we_core::scale::BodyPart;
+        // The wound takes 60 ml in the moment of 6 s.
+        for (short_l, faints) in [(0.03, true), (0.3, false)] {
+            let (mut e, id, [me, other]) = driven_scene();
+            // Nobody presses on his wound.
+            e.sessions.get_mut(&other.1).unwrap().pending = Some(Pending { kind: MenuKind::Wait, say: None, to: None });
+            let who = me.0.person().unwrap();
+            let here = e.st.whereabouts.place_of(me.0).unwrap();
+            let now = e.st.now;
+            let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
+            b.blood.lost_l = FAINT_SHARE * b.blood_volume_l() - short_l;
+            b.wounds.push(Wound::new(we_core::id::WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 5, 600.0, now));
+            assert!(!e.cannot_walk(me.0, now), "his legs carry him");
+            let failed = leave_together(&mut e, id, &[me]);
+            let body = e.st.people.get(who).unwrap().body.as_ref().unwrap();
+            assert_eq!(body.vit.loc_cause, faints.then_some(LocCause::BloodLoss), "the set-up");
+            assert_eq!(e.st.people.get(who).unwrap().scene_held, faints.then_some(id));
+            assert_eq!(e.st.whereabouts.place_of(me.0) == Some(here), faints);
+            assert_eq!(failed.get(&me.0).map(String::as_str), faints.then_some("exit.senseless"));
+            let left = e.god().events_of::<WorldEvent>().unwrap().into_iter().any(|w| matches!(w, WorldEvent::ActorLeft { actor, .. } if actor == me.0));
+            assert_eq!(left, !faints);
+            if faints {
+                let s = &e.scenes[&id].scene;
+                assert!(s.pos(me.0).is_some() && !s.space.exited.contains(&me.0), "he lies on the arena");
+                let view = e.sessions[&me.1].inbox.results.last().expect("a view");
+                assert_eq!((view.verb.as_str(), view.feel, view.refusal), ("leave", Feel::Stopped, None));
+            }
+        }
+    }
+
     /// Two at once are more than the door of a home lets through in a moment: they stay and are told.
     #[test]
     fn who_is_held_at_the_exit_stays_and_is_told() {

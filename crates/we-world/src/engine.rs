@@ -94,7 +94,8 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// a job at the workplace of another occupation works there, so the log after an older snapshot would be
 /// replayed under other rules. DECISIONS.md 69: an open scene keeps who left it in flight
 /// (`SocietyScene.left_fled`) and no draw times of its own (`LinkConfig.draw_s` is gone), and a hazard
-/// wound has one id in the scene and in the body.
+/// wound has one id in the scene and in the body. DECISIONS.md 66: a person keeps since when it decides for
+/// itself (`PlanExt.acts_from`), and the population anchor of a site is the count of its year.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -105,6 +106,11 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
 pub const SNAPSHOT_FORMAT: u32 = 17;
+
+/// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
+/// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
+/// longer time takes several runs, each committed.
+pub const MAX_RUN_YEARS: i64 = 10_000;
 
 /// Why `advance` / `step` returned (ARCHITECTURE.md 9.3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -821,7 +827,7 @@ impl<S: EventStore> Engine<S> {
     /// the focus (ARCHITECTURE.md 7.3). What such a site missed, the local hazards of its yearly steps
     /// (`hazards_to_cursor`) and the days since the last of them, is settled at once, by the people who
     /// lived it: whoever is materialised after this did not.
-    fn retier(&mut self) {
+    pub(crate) fn retier(&mut self) {
         let focus = self.focus();
         let plan: Vec<(SiteId, Lod)> = self
             .st
@@ -1025,7 +1031,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The loop behind `advance`, `run_until_decision` and `step`. Refused while the engine is
-    /// degraded; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
+    /// degraded, and with `EngineError::SpanTooLong` for more than `MAX_RUN_YEARS` at once, before anything
+    /// is changed; a failed commit at its end is `EngineError::Commit` (the world moved in memory,
     /// its rows stay pending and the engine is degraded). Any other engine error inside the loop
     /// stops it where it happened and is returned as is: nothing more is emitted or committed, so
     /// the journal ends at the last good commit and the world in memory is part-way through the
@@ -1039,6 +1046,10 @@ impl<S: EventStore> Engine<S> {
         self.refuse_if_degraded().map_err(EngineError::Commit)?;
         let ev0 = self.events;
         let start = self.st.now;
+        let minutes = target.since(start).as_minutes_floor();
+        if many && !self.replaying && minutes > MAX_RUN_YEARS * MINUTES_PER_YEAR {
+            return Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS });
+        }
         let mut deferred = 0u64;
         // Whether the run changed the world without moving the clock (see `Advanced` below).
         let mut changed = false;
@@ -1046,7 +1057,6 @@ impl<S: EventStore> Engine<S> {
             changed |= self.settle()?;
             deferred += self.defer_waiting()?;
         }
-        let minutes = target.since(start).as_minutes_floor();
         if many
             && !self.replaying
             && minutes > self.cfg.skip_threshold_days * STD_DAY_MINUTES
@@ -2062,6 +2072,27 @@ mod tests {
         }
     }
 
+    /// far-skip-rollup#1, DECISIONS 66: a run over more than `MAX_RUN_YEARS` is refused before anything
+    /// happens; the limit itself is not.
+    #[test]
+    fn a_run_longer_than_the_limit_is_refused_and_changes_nothing() {
+        let mut e = bare(74, 4);
+        let state = |e: &Engine<MemStore>| (e.st.now, e.events, e.fingerprint().expect("fingerprint"));
+        let before = state(&e);
+        let limit = MAX_RUN_YEARS * MINUTES_PER_YEAR;
+        for defers in [true, false] {
+            let span = Span::minutes(limit + 1);
+            let r = if defers { e.advance(span) } else { e.run_until_decision(span) };
+            assert!(matches!(r, Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS })), "{r:?}");
+            assert_eq!(state(&e), before);
+        }
+        // A world that has ended stops at once, so the limit is asked without living it.
+        e.cfg.skip_threshold_days = limit;
+        e.ended = true;
+        let r = e.advance(Span::minutes(limit)).expect("the limit is allowed");
+        assert_eq!((r.stopped, r.now), (StopReason::WorldEnded, before.0));
+    }
+
     /// The households of a new generation that nobody has observed yet are the same people in the saved
     /// world and in the one opened from the save: only the epoch in the snapshot tells who they are.
     #[test]
@@ -2345,6 +2376,35 @@ mod tests {
             other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
         }
         assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(15)));
+    }
+
+    /// A person of format 16 does not say since when it decides for itself (`PlanExt.acts_from`, DECISIONS.md
+    /// 66). The number refuses the save; under this build's number the missing field makes the snapshot
+    /// unreadable, not a person who has decided since minute 0.
+    #[test]
+    fn a_snapshot_from_before_the_own_decisions_is_a_version_mismatch() {
+        fn strip(v: &mut serde_json::Value) -> usize {
+            match v {
+                serde_json::Value::Object(m) => usize::from(m.remove("acts_from").is_some()) + m.values_mut().map(strip).sum::<usize>(),
+                serde_json::Value::Array(a) => a.iter_mut().map(strip).sum(),
+                _ => 0,
+            }
+        }
+        let (store, bytes) = save_of_format(16);
+        match Engine::open(store, None) {
+            Err(LoadError::VersionMismatch { save, engine }) => {
+                assert_eq!(save, "snapshot format 16");
+                assert_eq!(engine, format!("snapshot format {SNAPSHOT_FORMAT}"));
+            }
+            other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
+        }
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(strip(&mut old) > 0, "every person has the field");
+        let bytes = |v: &serde_json::Value| serde_json::to_vec(v).expect("bytes");
+        assert_eq!(Snapshot::decode(&bytes(&old)).err(), Some(SnapshotError::Format(16)));
+        old["format"] = serde_json::json!(SNAPSHOT_FORMAT);
+        let err = Snapshot::decode(&bytes(&old)).err();
+        assert!(matches!(&err, Some(SnapshotError::Decode(m)) if m.contains("acts_from")), "{err:?}");
     }
 
     /// Format 9 has other refusal keys and other species ceilings behind its society (DECISIONS.md 41).

@@ -8,7 +8,7 @@ use crate::error::CatalogError;
 use crate::events::ActEvent;
 use crate::judge::{judge_family_plan, judge_with, ActRuling, JudgeRules, Offence};
 use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView};
-use crate::outcome::{lower, outcome, ActEffect, MadeKey, OutcomeCtx};
+use crate::outcome::{lower, outcome, wounds_self, ActEffect, MadeKey, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
 use crate::process::{ProcState, Process};
 use crate::timeuse::{time_use, TimeUse};
@@ -616,6 +616,11 @@ impl ActsStore {
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
             f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
+            // The family may be the one that wounds him: by the last step of the core plan alone he would
+            // feel an act gone wrong while his hand bleeds (s11 3.9: a wound of the actor is `hurt`).
+            if result.degree.value() <= -3 && wounds_self(&result.effects, actor) {
+                result.feel = Feel::Hurt;
+            }
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
             result.effects.push(ActEffect::SkillUsed { who: actor, skill });

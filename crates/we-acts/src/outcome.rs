@@ -129,6 +129,11 @@ pub fn feel_of(degree: Degree) -> Feel {
     }
 }
 
+/// Is there a wound of the actor's own body among the effects? Only that is felt as `Hurt` (s11 3.9).
+pub(crate) fn wounds_self(effects: &[ActEffect], actor: ActorId) -> bool {
+    effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == actor))
+}
+
 /// What 'outcome' needs besides the plan.
 #[derive(Copy, Clone, Debug)]
 pub struct OutcomeCtx<'a> {
@@ -345,7 +350,7 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
     let mut feel = feel_of(degree);
     let has_state = effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. }));
     // `Hurt` is the actor's own body. A slip that wounded the patient is an act gone wrong: `Spoiled`.
-    let is_hurt = effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == ctx.actor));
+    let is_hurt = wounds_self(&effects, ctx.actor);
     if d == -2 && !has_state {
         feel = Feel::Partial;
     }
