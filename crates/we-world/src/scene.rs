@@ -1240,6 +1240,9 @@ impl<S: EventStore> Engine<S> {
         // Whose act was refused before anything of it was tried: the verb stays what he meant to do,
         // but his body does no work for it.
         let mut refused: BTreeSet<ActorId> = BTreeSet::new();
+        // Whose free act came to nothing, refused or tried in vain: the scene log counts it as not done.
+        // His view does not tell: `Partial` is also how a deed of a link that was done can feel.
+        let mut undone: BTreeSet<ActorId> = BTreeSet::new();
         let mut intents: Vec<MomentIntent> = Vec::new();
         let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
@@ -1412,7 +1415,7 @@ impl<S: EventStore> Engine<S> {
                                 if going {
                                     run.busy.insert(a, r.verb.clone());
                                 }
-                                if !r.done && !going {
+                                if r.feel == Feel::Refused {
                                     // Out of the scene only the Leave move takes him.
                                     let cause = if r.by_leave { "exit.by_leave" } else { "act.refused" };
                                     self.emit(WorldEvent::MoveFailed {
@@ -1425,19 +1428,16 @@ impl<S: EventStore> Engine<S> {
                                 // nowhere, a refused surrender makes no captive.
                                 if r.done || going {
                                     rec.verb = Some(r.verb.clone());
-                                } else if r.seconds <= 0.0 {
-                                    // An attempt that failed took its seconds and its effort.
-                                    refused.insert(a);
+                                } else {
+                                    undone.insert(a);
+                                    if r.seconds <= 0.0 {
+                                        // An attempt that failed took its seconds and its effort.
+                                        refused.insert(a);
+                                    }
                                 }
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
-                                    feel: if going {
-                                        Feel::Going
-                                    } else if !r.done {
-                                        Feel::Refused
-                                    } else {
-                                        Feel::Done
-                                    },
+                                    feel: r.feel,
                                     degree: None,
                                     refusal: r.refusal,
                                     issues: Vec::new(),
@@ -1616,6 +1616,9 @@ impl<S: EventStore> Engine<S> {
                 we_acts::ProcState::Going => Feel::Going,
                 we_acts::ProcState::Done => {
                     run.busy.remove(&rep.actor);
+                    if !matches!(rep.feel, Feel::Done | Feel::DoneSlow) {
+                        undone.insert(rep.actor);
+                    }
                     rep.feel
                 }
                 we_acts::ProcState::Stopped => {
@@ -1956,7 +1959,7 @@ impl<S: EventStore> Engine<S> {
                             before.perceives(viewer, **actor)
                         }
                     })
-                    .map(|(_, v)| log_outcome(v))
+                    .map(|(actor, v)| log_outcome(v, undone.contains(actor)))
                     .collect();
                 if !rows.is_empty() {
                     m.insert(viewer, rows);
@@ -1966,7 +1969,7 @@ impl<S: EventStore> Engine<S> {
         };
         // The moment for the scene log (w3 2, SceneLog).
         if run.log.len() < run.spec.max_moments as usize {
-            let outs: Vec<Outcome> = views.values().map(log_outcome).collect();
+            let outs: Vec<Outcome> = views.iter().map(|(a, v)| log_outcome(v, undone.contains(a))).collect();
             if let Ok(key) = SceneKey::new(run.spec.key.as_str()) {
                 run.log.push(Moment {
                     scene: key,
@@ -2767,9 +2770,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// People awake at `at` in the places linked to the scene place, not in the scene. Their bodies
-    /// stand at their last daily step, so their sleep is asked of the instant, not of the body's clock.
+    /// stand at their last daily step, so their sleep is asked of the instant, read on the clock of each
+    /// body (`Person::body_min`), not of the minute the body stands at.
     fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
-        let at_min = at.total_ms() as f64 / 60_000.0;
         self.graphs.get(&run.site).map_or(0, |g| {
             g.neighbours(run.spec.place)
                 .into_iter()
@@ -2785,7 +2788,8 @@ impl<S: EventStore> Engine<S> {
                                 x.core.alive
                                     && x.body
                                         .as_ref()
-                                        .is_some_and(|b| !b.needs.sleep.asleep_at(at_min))
+                                        .zip(x.body_min(at))
+                                        .is_some_and(|(b, t)| !b.needs.sleep.asleep_at(t))
                             })
                         })
                         .count() as u32
@@ -3454,12 +3458,13 @@ fn body_cue_row(
 }
 
 
-/// The outcome row of a controller's move for the scene log.
-fn log_outcome(v: &OutcomeView) -> Outcome {
-    let done = matches!(
-        v.feel,
-        Feel::Done | Feel::DoneSlow | Feel::Partial | Feel::Going
-    );
+/// The outcome row of a controller's move for the scene log. `undone`: his free act came to nothing.
+fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
+    let done = !undone
+        && matches!(
+            v.feel,
+            Feel::Done | Feel::DoneSlow | Feel::Partial | Feel::Going
+        );
     let code = v.verb.as_str().to_string();
     let verdict = if done {
         Verdict::accept(None, None)
@@ -5882,6 +5887,89 @@ mod outcome_tests {
         assert_eq!(unexplained(&e), Vec::<String>::new());
     }
 
+    /// w2 3.6: a wound a hazard gives in a scene has one id, on the scene's sheet and in the world's
+    /// body, so whoever presses it in the scene presses it in the body too.
+    #[test]
+    fn a_press_reaches_the_wound_a_hazard_gave_in_the_scene() {
+        use we_contracts::effect::Effect;
+        use we_contracts::scales::AidKind;
+        use we_hazards::local::{HazardEvent, HazardKind, Site};
+        let mut pressed = 0;
+        for k in 0..60 {
+            if pressed == 3 {
+                break;
+            }
+            let mut e = bare(62, 4);
+            let p = people(&e);
+            let site = e.st.people.get(p[0]).unwrap().core.site;
+            let place = e.graphs[&site].home_of[&p[0]];
+            e.st.sites.get_mut(site).unwrap().hazard_site =
+                Some(Site::flat(we_planet::Biome::Grassland));
+            let ctrl = [p[0], p[1]].map(|x| e.attach(x, ControlMode::External).unwrap());
+            let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
+            let spec = daily(&mut e, place, &cast, 60);
+            let id = e.open_scene(spec).unwrap();
+            let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+            let start = we_links::hazards::window(s).0;
+            s.hazards.ledger.as_mut().unwrap().events.push(HazardEvent {
+                id: format!("quake.test.{k}"),
+                day: start.div_euclid(1440),
+                minute: start.rem_euclid(1440),
+                dur_min: 1,
+                near: true,
+                start,
+                data: HazardKind::Quake {
+                    mw: 7.0,
+                    dist_km: 10.0,
+                    mmi: 9.0,
+                    collapse: 0.5,
+                    main: true,
+                    level: 3,
+                },
+            });
+            let decide = |e: &mut Engine<MemStore>, kind: MenuKind| {
+                for c in ctrl {
+                    e.sessions.get_mut(&c).unwrap().pending =
+                        Some(crate::control::Pending { kind: kind.clone(), say: None, to: None });
+                }
+            };
+            decide(&mut e, MenuKind::Wait);
+            e.resolve_moment(id).unwrap();
+            let Some(run) = e.scenes.get(&id) else {
+                continue;
+            };
+            for (a, x) in &run.scene.actors {
+                let body = e.st.people.get(a.person().unwrap()).unwrap().body.as_ref().unwrap();
+                for w in x.sheet.wounds.iter().filter(|w| w.extra.contains_key("hazard")) {
+                    assert!(body.wounds.iter().any(|o| o.id == w.id), "quake {k}: {a:?}, {w:?}");
+                }
+            }
+            let press = MenuKind::Link { action: ActionId::PressWound, target: Target::Myself };
+            decide(&mut e, press);
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            // Whether the body took each press.
+            let taken: Vec<bool> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| {
+                    let (taken, effect) = match ev {
+                        SimEvent::Applied { effect, .. } => (true, effect),
+                        SimEvent::Routed { effect, .. } => (false, effect),
+                        _ => return None,
+                    };
+                    matches!(*effect, Effect::Aid { kind: AidKind::Press, .. }).then_some(taken)
+                })
+                .collect();
+            assert!(taken.iter().all(|x| *x), "quake {k}: {taken:?}");
+            assert!(e.st.gaps.seen().all(|(c, _)| c.as_str() != "sim.effects.aid"), "quake {k}");
+            pressed += usize::from(!taken.is_empty());
+        }
+        assert!(pressed > 0, "nobody could press a wound of the quake");
+    }
+
     /// w3 3.14: who is killed in the moment they chose to leave does not walk out: they left the
     /// scene once, by dying, and the body is where they were killed.
     #[test]
@@ -6390,7 +6478,8 @@ mod entry_tests {
     }
 
     /// The body of a neighbour stands at its last daily step, inside his sleep: whether he is up is
-    /// asked of the instant of the moment.
+    /// asked of the instant of the moment, also when a fold has left the clock of his body more than a year
+    /// behind the world's.
     #[test]
     fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
         let (mut e, p) = world();
@@ -6401,11 +6490,12 @@ mod entry_tests {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(p[2]), next));
         let at = e.st.now;
         let from = at - Span::hours(6);
-        for (left_min, up) in [(-30.0, true), (30.0, false)] {
+        let folded = from - Span::std_days(400);
+        for (epoch, left_min, up) in [(from, -30.0, true), (from, 30.0, false), (folded, -30.0, true), (folded, 30.0, false)] {
             let x = e.st.people.get_mut(p[2]).unwrap();
             x.cursor = from;
             let b = x.body.as_mut().unwrap();
-            (b.epoch, b.t_s) = (from, 0.0);
+            (b.epoch, b.t_s) = (epoch, 0.0);
             b.needs.sleep = we_body::needs::SleepAnchor {
                 asleep: true,
                 since: b.now_min() - 60.0,
@@ -6414,7 +6504,7 @@ mod entry_tests {
                 q: None,
             };
             assert!(b.asleep());
-            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left");
+            assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left, body clock from {epoch:?}");
         }
     }
 

@@ -199,7 +199,12 @@ fn scene_harm_is_the_daily_harm_of_the_same_event() {
         let reg = begin(&mut s, &mut st, &mut data);
         let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
         let dead = evs.iter().any(|e| matches!(e.kind, SceneEventKind::Death { .. }) && e.actor == Some(a));
-        let wounds = s.effects.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { (*who == a).then(|| wound.clone()) } else { None }).collect();
+        // the scene names its wounds by the ids of its sheet; the day's effects leave the id to the body
+        let sent: Vec<we_contracts::effect::WoundSpec> = s.effects.iter().filter_map(|e| if let Effect::Wound { who, wound } = e { (*who == a).then(|| wound.clone()) } else { None }).collect();
+        for w in &sent {
+            assert!(w.id.is_some() && s.actors[&a].sheet.wounds.iter().any(|o| Some(o.id) == w.id), "event {id}: {w:?}");
+        }
+        let wounds = sent.into_iter().map(|w| we_contracts::effect::WoundSpec { id: None, ..w }).collect();
         let in_scene = outcome(dead, wounds);
         // the same event resolved by the daily step as we-sim hazards::local_day builds it
         let (st2, _) = world_with(vec![ev]);

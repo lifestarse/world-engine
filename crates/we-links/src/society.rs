@@ -144,9 +144,8 @@ pub struct SocietyScene {
     /// the tally counts only wounds gained since).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub start_wounds: BTreeMap<ActorId, std::collections::BTreeSet<we_contracts::keys::WoundId>>,
-    /// Who left the scene with a wound gained in it (see `leave`). Kept as a fact, not as wound ids: the
-    /// body numbers a hazard wound anew (a fight wound keeps its id, `WoundSpec.id`), so he may come back
-    /// with other ids.
+    /// Who left the scene with a wound gained in it (see `leave`). Kept as a fact, not as wound ids: he
+    /// may come back with the wound healed, or not at all, and it stays a wound of this scene.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub left_wounded: std::collections::BTreeSet<ActorId>,
 }
@@ -988,7 +987,7 @@ mod tests {
         let here = add_side(&mut s, 3, 5.6, 5.0, 2);
         let there = add_side(&mut s, 4, 6.0, 5.0, 3);
         begin(&mut s, &mut st, &mut data);
-        // wounded in the scene; the body gives a wound of a hazard another id
+        // wounded in the scene, and back without that wound
         hurt(&mut s, here, 9_001);
         walk_out(&mut s, &mut data, here);
         come_back(&mut s, &data, 3, &[1]);

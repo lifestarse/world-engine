@@ -14,7 +14,7 @@ use crate::registry::{Link, LinkWorld, PortCall, PortFn, PortReply};
 use crate::scene::{DeathCause, Moves, Percepts, Scene, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::effect::Effect;
+use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::perception::{Percept, PerceptSource, WhatKey};
 use we_contracts::scales::{BearingKey, Channel, FearState, HearLevel, Light, PerceptFlag, PerceptLevel, SightLevel, SmellLevel, VibrationLevel};
 use we_core::id::{ActorId, PersonId};
@@ -481,7 +481,9 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
                     if put_wound(s, who, f.event.as_str(), k as u64, &wound) {
                         *felt = felt.max(wound_fear(s, who, &wound));
                     }
-                    s.effects.push(Effect::Wound { who, wound });
+                    // the body takes the id of the sheet's row, so an aid of the wound reaches it there
+                    let id = Some(hazard_wound_id(who, f.event.as_str(), k as u64));
+                    s.effects.push(Effect::Wound { who, wound: WoundSpec { id, ..wound } });
                 }
             }
             // A flight costs nothing here and is left to the daily step (see above), which decides from the
@@ -572,7 +574,8 @@ fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
 }
 
 /// Deterministic id of the k-th hazard wound of an actor from one event (the same harm gives the
-/// same id, so a repeated resolve never doubles it).
+/// same id, so a repeated resolve never doubles it). The scene's sheet and the wound effect for the
+/// world's body both use it.
 pub fn hazard_wound_id(a: ActorId, event: &str, k: u64) -> we_contracts::keys::WoundId {
     we_contracts::keys::WoundId(we_core::rng::Stream::root(we_core::id::WorldSeed(0)).sub(("hazard_wound", a, event, k)).u64("id") >> 1)
 }
@@ -1164,6 +1167,9 @@ mod tests {
                 assert!(s.hazards.frights.is_empty(), "{k}: neither threatened nor hurt");
                 continue;
             }
+            // the body gets the wound under the id it has on the scene's sheet
+            let sent: Vec<_> = s.effects.iter().filter_map(|e| if let Effect::Wound { wound, .. } = e { Some(wound.id) } else { None }).collect();
+            assert_eq!(sent, s.actors[&a].sheet.wounds.iter().map(|w| Some(w.id)).collect::<Vec<_>>(), "{k}");
             let level = wound_level(&s, a);
             assert_eq!(s.hazards.frights, vec![HazardFright { person: who, minute: s.minute, fear: level, panic: false }], "{k}");
             let panics = k % 2 == 0;
