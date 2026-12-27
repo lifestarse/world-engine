@@ -70,6 +70,8 @@ struct Deed<'a> {
 ///   turn: each kind rounded, and the mass that is over or lacking (in grains of 2^-100 kg) goes to the largest part counted in kg. So the kg
 ///   of all kinds never change by a grain. A turn without a part counted in kg has nowhere to put such a rest: its numbers are made whole by a
 ///   factor, and if its masses do not balance even so, it is refused.
+/// * **The last heat.** If the last stuff that holds heat leaves a node, the heat that is still over or lacking goes the same way
+///   (`last_heat`), so that something empty owes nothing.
 /// * Fixed stores take and give without end; their value stays.
 /// * A state changes by its amount and keeps within its limits.
 pub fn post(
@@ -102,7 +104,7 @@ pub fn post(
     if let (Some(need), false) = (&shrunk.settled, instant) {
         crumbs(ctx, start, need, &mut deeds);
     }
-    let moved = trimmed(ctx, &mut deeds, &mut short)?;
+    let mut moved = trimmed(ctx, &mut deeds, &mut short)?;
 
     let mut short: Vec<SlotId> = short.into_iter().collect();
     short.sort_by_key(|s| ctx.stores.row(*s).map(|r| r.name.as_str()));
@@ -115,14 +117,13 @@ pub fn post(
         });
     }
 
-    let mut values = start.to_vec();
-    for (s, x) in &moved {
-        let row = row(ctx, *s)?;
-        let grain = grain(row)?;
-        let after = held(ctx, row, *s).add_to(&row.name, *x, grain)?;
-        if !row.fixed {
-            *place(ctx, island, &mut values, *s)? = after.amount(grain);
+    let mut values = after(ctx, island, start, &moved)?;
+    // The taker of the heat may run empty in the same step, so once for each node at most.
+    for _ in &isl.warmth {
+        if !last_heat(ctx, isl, start, &values, &deeds, &mut moved)? {
+            break;
         }
+        values = after(ctx, island, start, &moved)?;
     }
     let mut touched = BTreeSet::new();
     for d in &deeds {
@@ -158,6 +159,25 @@ pub fn post(
         short,
         ran_dry: shrunk.early,
     })
+}
+
+/// The values of the island when the grains have moved; states are as at the start.
+fn after(
+    ctx: &Ctx<'_>,
+    island: usize,
+    start: &[f64],
+    moved: &BTreeMap<SlotId, Grains>,
+) -> Result<Vec<f64>> {
+    let mut values = start.to_vec();
+    for (s, x) in moved {
+        let row = row(ctx, *s)?;
+        let grain = grain(row)?;
+        let after = held(ctx, row, *s).add_to(&row.name, *x, grain)?;
+        if !row.fixed {
+            *place(ctx, island, &mut values, *s)? = after.amount(grain);
+        }
+    }
+    Ok(values)
 }
 
 fn row<'a>(ctx: &Ctx<'a>, s: SlotId) -> Result<&'a StoreRow> {
@@ -459,6 +479,87 @@ fn sweep(ctx: &Ctx<'_>, deeds: &[Deed<'_>], sum: &mut BTreeMap<SlotId, Grains>) 
     }
     sum.retain(|_, x| !x.is_zero());
     Ok(())
+}
+
+/// The amounts of heat and of stuff are worked out apart, so a node that gives away the last of its stuff may keep a little heat or
+/// owe some; what comes into it later would then have a wrong temperature. This rest goes along with the stuff: to where the law
+/// that took the most of it brings the heat of what it moves. Only a node whose stuff turned into something that holds no heat has no
+/// such law; it keeps its heat. `values` is what `moved` leaves. Tells whether anything went.
+fn last_heat(
+    ctx: &Ctx<'_>,
+    isl: &Island,
+    start: &[f64],
+    values: &[f64],
+    deeds: &[Deed<'_>],
+    moved: &mut BTreeMap<SlotId, Grains>,
+) -> Result<bool> {
+    let mut went = false;
+    for w in &isl.warmth {
+        let runs_empty =
+            temperature(ctx, values, w).is_none() && temperature(ctx, start, w).is_some();
+        if !runs_empty {
+            continue;
+        }
+        let formed = w.kinds.iter();
+        let formed = formed.fold(0.0, |sum, (s, h, _)| sum + level(ctx, values, *s) * h);
+        let giver = row(ctx, w.heat)?;
+        let gone = moved.get(&w.heat).copied().unwrap_or_default();
+        let rest = held(ctx, giver, w.heat)
+            .add_to(&giver.name, gone, Grain::Fine)?
+            .add_to(
+                &giver.name,
+                Grains::of(&giver.name, formed, Grain::Fine)?.negated(),
+                Grain::Fine,
+            )?;
+        if rest.is_zero() {
+            continue;
+        }
+        let mut most = 0.0;
+        let mut taker = None;
+        for d in deeds {
+            let size = takes(d, w);
+            if size > most {
+                if let Some(other) = along(d.law, w.heat) {
+                    (most, taker) = (size, Some(other));
+                }
+            }
+        }
+        let Some(taker) = taker else {
+            continue;
+        };
+        let name = &row(ctx, taker)?.name;
+        let all = moved.entry(taker).or_default();
+        *all = all.add_to(name, rest, Grain::Fine)?;
+        let left = gone.add_to(&giver.name, rest.negated(), Grain::Fine)?;
+        moved.insert(w.heat, left);
+        went = true;
+    }
+    moved.retain(|_, x| !x.is_zero());
+    Ok(went)
+}
+
+/// How much of what holds heat in a node a law takes away, J/K.
+fn takes(d: &Deed<'_>, w: &Warmth) -> f64 {
+    let mut sum = 0.0;
+    for (f, a) in d.law.flows.iter().zip(d.amounts) {
+        reach(&f.what, |s, n| {
+            let kind = w.kinds.iter().find(|(of, _, _)| *of == s);
+            sum -= kind.map_or(0.0, |(_, _, c)| n * a * d.share * c);
+        });
+    }
+    sum
+}
+
+/// The store to which a law brings the heat of the stuff that it takes from the node with this heat. Heat that passes by itself is
+/// noted in [`Bound::heat`]; what goes with stuff is not.
+fn along(law: &Bound, heat: SlotId) -> Option<SlotId> {
+    let flows = law.flows.iter().enumerate();
+    let mut with_stuff = flows.filter(|(i, _)| law.heat.iter().all(|h| h.flow != *i));
+    with_stuff.find_map(|(_, f)| match f.what {
+        What::Pair { from, to, .. } if from == heat && to != heat => Some(to),
+        What::Pair { from, to, .. } if to == heat && from != heat => Some(from),
+        _ => None,
+    })
 }
 
 /// What one law moves, in grains.

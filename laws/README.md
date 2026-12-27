@@ -1,6 +1,6 @@
 # Laws, kinds and things as data
 
-These files are read by the crate `we-laws` (DECISIONS.md 72). The code is only a general kernel: what burns, falls or
+These files are read by the crate `we-laws` (DECISIONS.md 72, 73). The code is only a general kernel: what burns, falls or
 flows stands here, not in Rust.
 
 | File | What it holds |
@@ -39,8 +39,32 @@ Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the sa
 
 `we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
 `we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
-`we laws run --help` and `we laws why --help` each show an example that works. None of the five things here can be
-placed yet: their laws send or push something, and that comes with a later part. They are refused by the name of the law.
+
+None of the five things here can be placed yet. They send, push or lift something, or have a speed, and that comes with
+later parts; the answer names what is missing. So try a thing that only holds and passes on heat. Save this as `pan.json`:
+
+    {
+      "hot_pan": {
+        "nodes": {
+          "pan": {"stuff": {"iron": "1 kg"}, "T": "450 K", "par": {"lid": "0.1 m^2"}},
+          "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+        },
+        "links": [{"a": "pan", "b": "kitchen", "par": {"draught": "2 W K^-1"}}]
+      }
+    }
+
+Then ask what happens, and why the pan sends no heat rays:
+
+    we laws run pan.json --for 10m --at 1m
+    we laws why hot_pan radiate --file pan.json
+
+The first answer says that the pan wakes the law `carried.by.air`, and that it has about 412 K after 1 minute and 299 K
+after 10. `books` must say `"close": true`: not a grain was lost or made. `gaps` lists what the laws could not tell.
+The second answer lists `l.view`, the share of the view, as the only word that is lacking. Put `"view": "1"` into the
+`par` of the link, and the law acts.
+
+A time is a number and `ms`, `s`, `m` or `min` (minutes), `h`, `d` or `y` (365 days). `--at` may be given several times.
+`we laws run --help` shows an example with a law of its own and an event.
 
 ## Something new
 

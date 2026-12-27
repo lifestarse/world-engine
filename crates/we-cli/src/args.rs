@@ -291,7 +291,8 @@ pub enum LawsWhat {
     /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
     /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
     /// books close to the last grain. A gap is something that the laws cannot tell; it is never replaced by a
-    /// guess.    #[command(after_long_help = RUN_HELP)]
+    /// guess.
+    #[command(after_long_help = RUN_HELP)]
     Run {
         /// JSON file with things, or with a book and things (as `we laws check` takes it).
         file: PathBuf,
@@ -427,8 +428,8 @@ The pan has 450 K at the start, about 407 K after 1 minute, and may be touched a
 about 5 minutes. A time is a number and a unit: ms, s, m (or min), h, d (86400 s)
 or y (365 days). m is always minutes. All things of the file are placed at time 0,
 in the order of their names; a link to a node of another thing ("other.node")
-needs that thing to come first. A law that would push or send something is
-refused by its name: it is not in this build yet."#;
+needs that thing to come first. A law that would push, send or lift something,
+and a thing that has a speed, are refused by name: that is not in this build yet."#;
 
 /// The long help of `we laws why`; its example is a file that the command accepts.
 const WHY_HELP: &str = r#"Example: why does this pan send no heat rays? Save it as pan.json and run:

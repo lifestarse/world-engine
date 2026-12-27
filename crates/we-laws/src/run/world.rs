@@ -143,6 +143,7 @@ impl World {
 
     /// Runs to the instant `until` (never backwards; at most [`super::MAX_MS`]). Steps are taken in the order of their ends, at equal ends in the order of
     /// islands. A step that would pass `until` waits, so slicing changes no bit (`run`). On an error the world stands where the last good step left it.
+    /// The next step is always worked out ahead, so an error may be that of the step after `until`; then nothing at all can follow.
     pub fn run_to(&mut self, until: Ms) -> Result<()> {
         if until < self.now_ms {
             return Err(LawsError::why(format!(

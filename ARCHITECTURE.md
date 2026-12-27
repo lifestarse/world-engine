@@ -154,7 +154,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
-| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal | DECISIONS.md 72 | core | 8 400 |
+| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains (3.2) | DECISIONS.md 72, 73 | core | 17 400 |
 
 Total about 150 000 lines. The count is four above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
@@ -177,6 +177,24 @@ Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land
 `flow_km3y`, `plate`, `continental`, `boundary`, `boundary_dist`, `volcano`, `t_mean_c`, `t_north_summer_c`,
 `t_south_summer_c`, `t_month_c`, `precip_share`, `precip_mm`, `pet_mm`, `runoff_mm`, `wind_u`, `wind_v`, `biome`,
 `res` (nine columns indexed by `Resource`), `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`.
+
+### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
+
+`World` holds placed things under one book (DECISIONS.md 72, 73). It is no part of `WorldState`: no system and no save of the
+engine uses it yet. Time is whole ms since its start (`Ms`).
+
+| Module of `run/` | Job |
+|---|---|
+| `grains` | whole numbers of 192 bits, 2^-64 J and 2^-100 kg; what does not fit is an error with the name of the store |
+| `store` | the table of stores, states and accounts, and what is in them |
+| `place` | nodes, links and references; a described thing becomes part of the world |
+| `gauge` | what an expression reads at a place, on plain numbers and on lines with an error band |
+| `bind` | which law acts where: `build` one law at one place, `scope` its names, `acts` its actions, `conditions` its comparisons, `islands` what is stepped together and in which order it is solved |
+| `step` | one step of one island: `eval` conditions and rates, `solve` ROS2 with an error estimate, `post` amounts into grains, `stretch` and `locate` the first ms at which a condition changes; its `mod.rs` length, dates, events and the budget of steps |
+| `world` | the front door: place, run, look, give, set |
+| `ask` | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
+| `save` | the world as text and back; everything but the look-ahead and the list of events |
+| `books` | what is there in all, and what the outside gave and took |
 
 
 ---
@@ -1972,9 +1990,14 @@ no answer (code `gap`, exit 1); an unknown id, a missing input or a wrong unit i
 
 `laws run` and `laws why` read the same files in the same way and open no save (DECISIONS.md 72). `run` places the things of the
 file at instant 0 and prints `wakes`, the `states` of nodes and links at each `--at` and at the end, `events`, `gaps`, what went to
-and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. `why` prints the `places` where the letters
-of the law fit, each with what it `lacks`. A file with any fault, a time that cannot be kept, or a thing that needs something not in
-this build is a usage error (code `laws`).
+and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. A time is a number and a unit: `ms`, `s`, `m` or `min` (both
+minutes), `h`, `d` (86 400 s) or `y` (365 days), such as `90s` or `1.5h`, rounded to whole ms. `--at` may be given several times;
+the instants are sorted, one given twice is told once, and one after `--for` is refused. An `--at` changes no bit of what comes
+after it. `why` places the thing alone, one of the shipped files or of `--file`, and prints the `places` where the letters of the
+law fit: whether it `acts` there, whether its condition holds `now`, and else each word that it `lacks` with unit and meaning, or
+another reason under `because`. If the letters fit nowhere, `hint` says what the law needs. A file with any fault, a time that
+cannot be kept, or a thing that needs something not in this build is a usage error (code `laws`). A law that would push, send or
+lift something is such a case where it lacks no word, so none of the five shipped things can be placed yet.
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
