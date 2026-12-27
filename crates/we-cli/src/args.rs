@@ -319,8 +319,9 @@ pub enum LawsWhat {
     /// The thing is placed alone. "places" lists each node or link where the letters of the law fit. A place
     /// where it does not act names every lacking word with its unit and meaning, and another reason, if there is
     /// one, under "because". Where it acts, "because" tells why its condition cannot be worked out now, or why it
-    /// does nothing or only a part of what it says, if that is so. The place that lacks least comes first. If the
-    /// letters fit nowhere, "hint" says what the law needs.
+    /// does nothing or only a part of what it says, if that is so, and "unbooked" tells which energy the mass that
+    /// it moves should take along but does not, because one of two nodes lacks a word such as its height. The place
+    /// that lacks least comes first. If the letters fit nowhere, "hint" says what the law needs.
     #[command(after_long_help = WHY_HELP)]
     Why {
         /// The name of a thing of the shipped files or of `--file`.
@@ -457,7 +458,8 @@ as light. Of each law at each place only the last pulse is told, and it may stil
 its way: compare "arrives_at_ms" with "at_ms". "faint": too weak for anybody to feel it.
 A carrier that reads a direction or a word of the hearer, such as the wind there, needs
 a node that hears it; without one "gaps" says so. "gaps" also names what was sent
-outside the range in which its carrier is true. Units are told in kg, m, s, K, cd and
+outside the range in which its carrier is true. "unbooked" is no gap: it lists where
+mass moves without its height, because only one of the two nodes has one. Units are told in kg, m, s, K, cd and
 so on: W/m^2 is "kg s^-3", lux is "m^-2 cd".
 
 How to write such files, and what this build does not do yet: laws/GUIDE.md."#;

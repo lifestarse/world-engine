@@ -80,11 +80,13 @@ pub enum Why {
     /// It has every word. `now`: its condition holds at this instant. `text` is the condition as it is written, empty without one.
     /// `because`: the gap that keeps the condition from being worked out now; or why a running row does nothing, or less than 0.9 of what it says,
     /// although its condition holds (a gap, an empty store, a strict threshold, 0 K). None: it acts, or its condition is simply not true.
+    /// `unbooked`: as in [`World::unbooked`].
     Acts {
         key: String,
         now: bool,
         text: String,
         because: Option<String>,
+        unbooked: Vec<String>,
     },
     Sleeps {
         key: String,
@@ -254,6 +256,15 @@ impl World {
     /// All gaps so far, by key and sort.
     pub fn gaps(&self) -> impl Iterator<Item = &GapRow> + '_ {
         self.gaps.values()
+    }
+    /// What the mass that a law moves would take along, such as its height, but does not, because only one of the two nodes has a word that is
+    /// needed for it: the key of the law and a text, in the order of the keys. The law acts all the same, so this is no gap.
+    pub fn unbooked(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        let laws = self.binding.laws.iter();
+        laws.flat_map(|l| {
+            let texts = l.unbooked.iter();
+            texts.map(move |text| (l.key.as_str(), text.as_str()))
+        })
     }
     /// It was opened with another book than it was saved with.
     pub fn book_changed(&self) -> bool {

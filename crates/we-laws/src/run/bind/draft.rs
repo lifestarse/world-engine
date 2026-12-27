@@ -121,6 +121,8 @@ pub(super) struct Draft {
     pub ways: Vec<Way>,
     /// As [`super::Bound::lifts`].
     pub lifts: Vec<Code>,
+    /// As [`super::Bound::unbooked`]. A set, so that a move by tag says it once.
+    pub unbooked: BTreeSet<String>,
     pub loads: Vec<LoadTask>,
     /// As [`super::Bound::sends`].
     pub sends: Vec<Send>,

@@ -263,6 +263,9 @@ pub struct Bound {
     pub heat: Vec<HeatPass>,
     /// What is lifted here and paid by nobody (`lift`): if one of these is above 0, the law does nothing and says so.
     pub lifts: Vec<Code>,
+    /// What mass that moves here would take along by a row of `with_mass`, but does not, because only one of the two nodes has a word of it. It
+    /// stops nothing and is no gap: whoever writes a thing may leave the word out on purpose.
+    pub unbooked: Vec<String>,
     pub loads: Vec<Load>,
     /// In the order of `do`.
     pub sends: Vec<Send>,

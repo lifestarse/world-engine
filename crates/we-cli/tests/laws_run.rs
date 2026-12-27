@@ -362,6 +362,16 @@ fn the_shipped_dam_breaks_and_the_water_goes_down_the_river() {
     assert!((all - 1.001e9).abs() < 1e-3, "{all}");
     assert_eq!(v["gaps"], json!([]));
     assert_eq!(v["books"]["close"], true);
+
+    // The dam itself has no height, so the fall of its soil is not counted, and that is told.
+    let text = "height of what goes between dam.dam and dam.r1 is not counted: dam.dam has no z";
+    let unbooked = v["unbooked"].as_array().unwrap();
+    assert_eq!(unbooked.len(), 1, "{unbooked:?}");
+    assert_eq!(unbooked[0]["text"], text);
+    let asked = good(&["why", "dam", "breach.wear"]);
+    let place = &asked["places"][0];
+    assert_eq!(place["at"], unbooked[0]["at"]);
+    assert_eq!(place["unbooked"], json!([text]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

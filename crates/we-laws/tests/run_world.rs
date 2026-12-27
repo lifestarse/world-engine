@@ -329,6 +329,7 @@ fn a_law_says_why_it_rests() {
             now: false,
             text: when.into(),
             because: None,
+            unbooked: Vec::new(),
         }
     );
     let Why::Sleeps {

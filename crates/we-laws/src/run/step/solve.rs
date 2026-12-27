@@ -30,6 +30,8 @@ const THROW: f64 = 1.5;
 /// With one stage, a store whose pivot is above this is damped by at least a third in the step. Only what is damped can have an aim that is
 /// passed, and a throw of a single store past its aim needs a pivot of about 2.8.
 const STIFF_PIVOT: f64 = 1.5;
+/// The share of a step over which the slope along it is taken ([`cut`]).
+const NUDGE: f64 = 1e-6;
 
 /// A step before it is posted.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +45,8 @@ pub struct Trial {
     pub first: Vec<f64>,
     /// Of a `rough` step: the places in the island of the stores that are stiff in it (`stiff`). Else empty.
     pub stiff: BTreeSet<usize>,
+    /// Of a `rough` step: the places in the island of the stores that the flows reaching them damp fast by themselves (`damped`). Else empty.
+    pub damped: BTreeSet<usize>,
     pub gaps: Vec<GapNote>,
 }
 
@@ -168,7 +172,7 @@ pub fn solve(
 /// A store lies past its aim if all that acts, each row whole and on the side on which it began, would bring it back from where the two stages
 /// leave it, by more than the error allows. What only comes to a threshold, or hovers there, is not brought back: beyond the threshold the
 /// whole row would drive it on. No store counts as beyond its limits ([`ended`]): one that is used up is at its end and not past it.
-/// This matters in three cases:
+/// This matters in the first three of these cases. In the fourth nothing brings the store back, though it should:
 ///
 /// * A condition that reads the store has changed ([`turned`]): a row may sleep now that should bring it back, or something may begin that was
 ///   never due.
@@ -178,9 +182,11 @@ pub fn solve(
 ///   flows added: the second stage has read the row where it sleeps, and its damping is missing. If nothing damps the store in so short a
 ///   time, it has no aim that could be passed. Then a row that sleeps in the second stage has just ended on the way. Two stages take half of
 ///   it, which is off by no more than half of the step, and one stage would take all of it.
+/// * The rates are cut off beyond the aim, as `max(0, ...)` does it: by their slopes at the start they would bring the store back, but they do
+///   not ([`cut`]). The store must be `damped`, and change by more than [`THROW`] times what one stage lets it change.
 ///
 /// If a law has no value where the two stages end, nobody knows what it would do there. Then only an error above 1 counts as past the aim. If
-/// one stage has no answer, the two stay, and are rough if a condition has changed or their error is above 1.
+/// one stage has no answer, the two stay, and are rough if a condition has changed, a rate is cut off or their error is above 1.
 fn instead(
     ctx: &Ctx<'_>,
     island: usize,
@@ -214,10 +220,14 @@ fn instead(
     let mut unknown = BTreeSet::new();
     // The whole rows that had a value at the start and have none there.
     let mut lost = Vec::new();
+    // By law: does it rest there because something is empty?
+    let mut empty = Vec::with_capacity(laws.len());
     for (law, flags) in &laws {
         *calls += 1;
         let row = without_ramps(law);
-        whole.push(match rates(&point, &row, flags, &mut stack) {
+        let there = rates(&point, &row, flags, &mut stack);
+        empty.push(matches!(there, Err(Rest::Empty)));
+        whole.push(match there {
             Ok(v) => v.iter().map(|r| dt * r).collect(),
             Err(rest) => {
                 if matches!(rest, Rest::Gap(_)) && two.error > 1.0 {
@@ -238,16 +248,32 @@ fn instead(
     let back = net(ctx, island, places, &laws, &whole);
     // The places of the stores past their aim, with what the error allows.
     let mut past = BTreeMap::new();
+    // The same for all stores that change by more than that.
+    let mut changed = BTreeMap::new();
     for place in &isl.moving {
         let row = ctx.stores.row(*isl.slots.get(*place)?)?;
         let most = allowed(row, *span.start.get(*place)?, ctx.tol);
         let (d, b) = (*change.get(*place)?, *back.get(*place)?);
+        if d.abs() > most {
+            changed.insert(*place, most);
+        }
         let comes_back = b.abs() > most && (b > 0.0) != (d > 0.0) && d != 0.0;
         if comes_back || (unknown.contains(place) && d.abs() > most) {
             past.insert(*place, most);
         }
     }
-    if past.is_empty() {
+    let cut = if changed.is_empty() {
+        BTreeMap::new()
+    } else {
+        let there = There {
+            end: &point,
+            whole: &whole,
+            empty: &empty,
+            back: &back,
+        };
+        cut(island, &laws, span, &there, &changed, calls)
+    };
+    if past.is_empty() && cut.is_empty() {
         return None;
     }
     let turned = turned(isl, &start, &point, &mut stack);
@@ -261,7 +287,7 @@ fn instead(
         }
         reaches
     });
-    if !turned && lost.is_empty() && !laws.iter().any(|(law, _)| has_ramp(law)) {
+    if !turned && lost.is_empty() && cut.is_empty() && !laws.iter().any(|(law, _)| has_ramp(law)) {
         return None;
     }
     let rough = Span {
@@ -269,10 +295,14 @@ fn instead(
         ..span
     };
     let Some((one, _)) = work_out(ctx, island, acting, rough, Ramps::Followed, calls) else {
-        return (turned || two.error > 1.0).then(|| (two.clone(), true));
+        return (turned || !cut.is_empty() || two.error > 1.0).then(|| (two.clone(), true));
     };
     let less = net(ctx, island, places, &laws, &one.amounts);
+    let far = |place: usize, most: f64| change[place].abs() - THROW * less[place].abs() > most;
     let mut thrown = turned;
+    for (place, most) in &cut {
+        thrown |= one.damped.contains(place) && far(*place, *most);
+    }
     let end = ended(ctx, isl, span.start, &less);
     let point = Point {
         values: &end,
@@ -286,12 +316,91 @@ fn instead(
         for f in &law.flows {
             into(ctx, island, &f.what, |place, _| {
                 if let Some(most) = past.get(&place).filter(|_| one.stiff.contains(&place)) {
-                    thrown |= change[place].abs() - THROW * less[place].abs() > *most;
+                    thrown |= far(place, *most);
                 }
             });
         }
     }
     thrown.then_some((one, true))
+}
+
+/// Where a step ends, and what the whole rows would do in one more step from there.
+struct There<'a> {
+    end: &'a Point<'a>,
+    /// By law and flow.
+    whole: &'a [Vec<f64>],
+    /// By law: it rests there because something is empty.
+    empty: &'a [bool],
+    /// By place: what `whole` brings to each store.
+    back: &'a [f64],
+}
+
+/// Which of the stores that have `changed` lie past their aim without being brought back, because a rate is cut off there by a function such as
+/// `max`. Both maps hold what the error allows, by place.
+///
+/// The aim is where all that reaches the store would come to 0 if each rate went on straight as it does at the start, along the way from the start
+/// to the end of the step. The store must lie beyond it by more than the error allows, and less than half of the pull that the straight rates
+/// would have there may be left. So a rate that is only bent a little is no such case, and one that is straight never is.
+///
+/// Both rates are taken at the last ms, so that nothing the clock does counts as a cut. A row without a value at one of the places, or that rests
+/// because something is empty, counts as it is at the end. Ramps are left out, as in [`There::whole`].
+fn cut(
+    island: usize,
+    laws: &[(&Bound, &Flags)],
+    span: Span<'_>,
+    there: &There<'_>,
+    changed: &BTreeMap<usize, f64>,
+    calls: &mut u64,
+) -> BTreeMap<usize, f64> {
+    let ctx = there.end.ctx;
+    let dt = seconds(span.length_ms);
+    let ends = span.start.iter().zip(there.end.values);
+    let moved: Vec<f64> = ends.map(|(x, end)| end - x).collect();
+    let near: Vec<f64> = span
+        .start
+        .iter()
+        .zip(&moved)
+        .map(|(x, d)| x + NUDGE * d)
+        .collect();
+    let start = Point {
+        values: span.start,
+        ..*there.end
+    };
+    let beside = Point {
+        values: &near,
+        ..*there.end
+    };
+    let mut stack = Vec::new();
+    // What the rows would do in one step from the start, and from the end if they went on straight.
+    let (mut first, mut straight) = (Vec::new(), Vec::new());
+    for (((law, flags), whole), empty) in laws.iter().zip(there.whole).zip(there.empty) {
+        *calls += 2;
+        let row = without_ramps(law);
+        let now = rates(&start, &row, flags, &mut stack);
+        let then = rates(&beside, &row, flags, &mut stack);
+        if let (Ok(now), Ok(then), false) = (now, then, *empty) {
+            let along = now.iter().zip(&then);
+            straight.push(along.map(|(r, s)| dt * (r + (s - r) / NUDGE)).collect());
+            first.push(now.iter().map(|r| dt * r).collect());
+        } else {
+            straight.push(whole.clone());
+            first.push(whole.clone());
+        }
+    }
+    let first = net(ctx, island, moved.len(), laws, &first);
+    let straight = net(ctx, island, moved.len(), laws, &straight);
+    let mut found = BTreeMap::new();
+    for (place, most) in changed {
+        let d = moved[*place];
+        let (goes, pull) = (first[*place] * d.signum(), -straight[*place] * d.signum());
+        if goes > 0.0 && pull > 0.0 {
+            let beyond = d.abs() * (pull / (goes + pull));
+            if beyond > *most && 2.0 * there.back[*place].abs() < pull {
+                found.insert(*place, *most);
+            }
+        }
+    }
+    found
 }
 
 /// What the stores of the island hold after this change. None passes its limits, for no more is posted than there is and than fits.
@@ -392,6 +501,27 @@ fn stiff(
             return found;
         }
     }
+}
+
+/// The columns that are damped fast by the flows that reach them. A flow damps itself if what it brings to its stores makes it smaller; each of its
+/// stores counts with all of that, however many share it. Else a flow over many stores would damp none of them much. What
+/// only follows something stiff is not among them. The bound is [`STIFF_PIVOT`], for that is the pivot of a store that stands alone.
+fn damped(
+    dt: f64,
+    n: usize,
+    targets: &[Vec<(usize, f64)>],
+    slopes: &[BTreeMap<usize, f64>],
+) -> BTreeSet<usize> {
+    let mut pivots = vec![1.0; n];
+    for (to, slope) in targets.iter().zip(slopes) {
+        let own = to.iter().filter_map(|(c, x)| Some(x * slope.get(c)?));
+        let own = own.fold(0.0, |sum, d| sum + dt * d);
+        if own < 0.0 {
+            to.iter().for_each(|(c, _)| pivots[*c] -= own);
+        }
+    }
+    let fast = pivots.iter().enumerate().filter(|(_, p)| **p > STIFF_PIVOT);
+    fast.map(|(c, _)| c).collect()
 }
 
 /// What the slopes know of the ramps of strict conditions. The rates themselves always have them.
@@ -597,11 +727,13 @@ fn work_out(
         let mut all = first.iter().chain(amounts.iter().flatten());
         let sound = all.all(|x| x.is_finite());
         let stiff = stiff(&factors.pivots, &targets, &slopes);
+        let damped = damped(dt, n, &targets, &slopes);
         let trial = Trial {
             amounts,
             error: 1.0,
             first,
             stiff: stiff.iter().map(|c| isl.moving[*c]).collect(),
+            damped: damped.iter().map(|c| isl.moving[*c]).collect(),
             gaps,
         };
         return sound.then_some((trial, lasts));
@@ -742,6 +874,7 @@ fn work_out(
         error,
         first,
         stiff: BTreeSet::new(),
+        damped: BTreeSet::new(),
         gaps,
     };
     all_sound.then_some((trial, lasts && error > 1.0))
@@ -1441,6 +1574,83 @@ mod tests {
         let (w, gaps) = after_from("10", 1000, json!([chooses]));
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "x", 1.0, 1e-3);
+    }
+
+    /// Beyond the aim the rate is 0 or nearly so, and nothing would bring back what is thrown there. The two stages leave the first one at -1217.8.
+    #[test]
+    fn a_stiff_rate_that_a_function_cuts_off_stops_at_its_aim_and_is_told() {
+        for (x, by) in [
+            ("1000", "0 s^-1-max(0 s^-1, 5000 s^-1*(a.x-1))"),
+            ("1000", "-max(0 s^-1, 2000 s^-1*(a.x-1))"),
+            // Here the two stages see no error at all.
+            ("1000", "-max(0 s^-1, 3414 s^-1*(a.x-1))"),
+            ("2", "-max(0 s^-1, 30000 s^-1*(a.x-1))"),
+            ("1.05", "-max(0 s^-1, 1e6 s^-1*(a.x-1))"),
+            ("-1000", "max(0 s^-1, 5000 s^-1*(1-a.x))"),
+            ("1000", "min(0 s^-1, 5000 s^-1*(1-a.x))"),
+            // It is cut off at a little more than 0.
+            ("1000", "-max(1e-6 s^-1, 5000 s^-1*(a.x-1))"),
+        ] {
+            let row = json!([{"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": by}]}]);
+            for until in [100, 2000] {
+                let (w, gaps) = after_from(x, until, row.clone());
+                assert_eq!(gaps, [TOO_FAST], "{x} {by}");
+                near(&w, "x", 1.0, 1e-3);
+            }
+        }
+        // A condition that holds all the while changes nothing.
+        let row = adds("l1", "a.x>-1e6", "a.x", "-max(0 s^-1, 5000 s^-1*(a.x-1))");
+        let (w, gaps) = after_from("1000", 1000, json!([row]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", 1.0, 1e-3);
+    }
+
+    #[test]
+    fn a_rate_that_is_cut_off_but_not_thrown_is_no_gap() {
+        for by in [
+            "-max(0 s^-1, 1 s^-1*(a.x-1))",
+            "-max(0 s^-1, 1000 s^-1*(a.x-1))",
+            "-5000 s^-1*(a.x-1)",
+        ] {
+            let row = json!([{"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": by}]}]);
+            let (w, gaps) = after_from("10", 20_000, row);
+            assert!(gaps.is_empty(), "{by}: {gaps:?}");
+            near(&w, "x", 1.0, 1e-3);
+        }
+    }
+
+    #[test]
+    fn heat_and_stuff_stop_at_the_aim_of_a_rate_that_is_cut_off() {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "l1", "on": ["a"], "outside": "for the test", "do": [
+                {"energy": "max(0 W, 1e8 W K^-1*(a.T-350 K))", "from": "a", "to": "w"}
+            ]}]
+        });
+        let node = json!({"stuff": {"k1": "10 kg"}, "T": "500 K"});
+        let (w, gaps) = ran(book, node, 1000);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "T", 350.0, 0.3);
+
+        let rate = "max(0 kg s^-1, 5000 s^-1*(a.kg.k1-1 kg))";
+        let (w, gaps) = turned_over(&[("l1", rate, false)]);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "kg.k1", 1.0, 5e-3);
+        near(&w, "kg.k2", 10.0, 5e-3);
+    }
+
+    #[test]
+    fn a_flow_over_many_stores_damps_each_of_them() {
+        // One flow out of three stores that slow it down by a third each; a second one only follows store 0.
+        let targets = [vec![(0, -1.0), (1, -1.0), (2, -1.0)], vec![(3, 1.0)]];
+        let slopes = [
+            BTreeMap::from([(0, 300.0), (1, 300.0), (2, 300.0)]),
+            BTreeMap::from([(0, 5000.0)]),
+        ];
+        let found = damped(1e-3, 4, &targets, &slopes);
+        assert_eq!(found, BTreeSet::from([0, 1, 2]));
+        assert!(damped(1e-4, 4, &targets, &slopes).is_empty());
     }
 
     /// 10 kg of k1 and 1 kg of k2 after a second. Each law turns k1 into k2 by its rate; `reverse` says if it can turn it back.

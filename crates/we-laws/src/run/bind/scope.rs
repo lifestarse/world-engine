@@ -254,14 +254,14 @@ impl<'a> PlaceScope<'a> {
         std::mem::replace(&mut self.carried, to)
     }
 
-    /// What a kg takes along from `giver` to `taker`, by an energy of `with_mass`. None: one of the two lacks a word of it, and so it does not
-    /// count; the word is not lacking.
+    /// What a kg takes along from `giver` to `taker`, by an energy of `with_mass`. Else the words of it that the two do not have, each with the
+    /// letter of the law. Then it does not count, and the law does not lack these words.
     pub(super) fn with_mass(
         &mut self,
         energy: &Expr,
         giver: &str,
         taker: &str,
-    ) -> Result<Option<Vec<Op>>> {
+    ) -> Result<std::result::Result<Vec<Op>, Vec<String>>> {
         let before = self.carry(Some([giver.to_string(), taker.to_string()]));
         let (lacks, wants) = (self.lacks.len(), self.wants.len());
         // Every name is asked for, so that it does not matter which one is lacking. Only what this notes is of interest.
@@ -269,11 +269,10 @@ impl<'a> PlaceScope<'a> {
             drop(self.name(name));
         }
         let made = if self.lacks.len() > lacks {
-            self.lacks.truncate(lacks);
             self.wants.truncate(wants);
-            Ok(None)
+            Ok(Err(self.lacks.split_off(lacks)))
         } else {
-            compile(&energy.node, self).map(|(code, _)| Some(code.ops().to_vec()))
+            compile(&energy.node, self).map(|(code, _)| Ok(code.ops().to_vec()))
         };
         self.carry(before);
         made

@@ -39,10 +39,11 @@ const SUGGESTIONS: usize = 5;
 /// The answer:
 /// `{"ok": true, "wakes": {<thing>: {"laws": [..], "at_once": [..]}}, "nearly": [{"thing", "law", "at", "word", "unit", "meaning"}], "states": [{"at_ms": .., "nodes": {<node>: {<word>: {"value": .., "unit": ..}}},
 /// "links": {<link>: the same}}],
-/// "events": [{"at_ms", "law", "node", "done"}], "gaps": [{"at_ms", "at", "sort", "text"}], "outside": [{"name", "value", "unit"}],
-/// "books": {"close": true, "off": {"J": "0", "kg": "0"}}}` (`off` in grains; `"parts"` in it holds the parts of kinds not counted in kg that are
+/// "events": [{"at_ms", "law", "node", "done"}], "gaps": [{"at_ms", "at", "sort", "text"}], "unbooked": [{"at", "text"}],
+/// "outside": [{"name", "value", "unit"}], "books": {"close": true, "off": {"J": "0", "kg": "0"}}}` (`off` in grains; `"parts"` in it holds the parts of kinds not counted in kg that are
 /// not 0, if there are any). Places and speeds stand among the words of a node, like all its states. `wakes` names laws of the book only; that a
-/// speed changes a place is none. `nearly` lists the laws that lack exactly one word at a place where they find others ([`World::nearly`]). The value of a word that has none now is null. What a node hears stands among its words as
+/// speed changes a place is none. `nearly` lists the laws that lack exactly one word at a place where they find others ([`World::nearly`]). `unbooked`: what moved mass would take along but does not, because one of
+/// two nodes lacks a word ([`World::unbooked`]). The value of a word that has none now is null. What a node hears stands among its words as
 /// `gets.<carrier>.<felt>`. Books that do not close give `"ok": false` and the exit code of a fault.
 ///
 /// With `seen_from` there is also `seen`: what of all that is sent is felt so far from its sender ([`World::seen`]), at each instant of
@@ -138,6 +139,10 @@ pub fn run(
             })
         })
         .collect();
+    let unbooked: Vec<Value> = last
+        .unbooked()
+        .map(|(at, text)| json!({"at": at, "text": text}))
+        .collect();
     let outside: Vec<Value> = last
         .account()
         .into_iter()
@@ -152,6 +157,7 @@ pub fn run(
         "states": states,
         "events": events,
         "gaps": gaps,
+        "unbooked": unbooked,
         "outside": outside,
         "books": {"close": close, "off": off_json(&off)},
     });
@@ -166,8 +172,10 @@ pub fn run(
 
 /// `we laws why THING LAW`: places the thing alone and tells for each place where the letters of the law fit whether it acts, whether its
 /// condition holds now, and else every word that it lacks, with the unit and meaning of the word as the book has them:
-/// `{"ok": true, "thing", "law", "places": [{"at": <key>, "acts": bool, "now": bool, "when": text, "lacks": [{"word", "unit", "meaning"}], "because": text or null}]}`.
-/// Where it acts, `because` tells the gap if its condition cannot be worked out now, or why the law does nothing or only a part of what it says.
+/// `{"ok": true, "thing", "law", "places": [{"at": <key>, "acts": bool, "now": bool, "when": text, "lacks": [{"word", "unit", "meaning"}], "because": text or null,
+/// "unbooked": [text]}]}`.
+/// Where it acts, `because` tells the gap if its condition cannot be worked out now, or why the law does nothing or only a part of what it says,
+/// and `unbooked` what the mass that it moves would take along but does not ([`World::unbooked`]).
 /// Where it acts comes first, then where it lacks the fewest words.
 /// If the letters fit nowhere, `places` is empty and `"hint"` says what the law needs (a link, a third end, a reaction).
 pub fn why(
@@ -356,7 +364,11 @@ fn off_json(off: &Totals) -> Value {
 fn place_json(book: &Book, when: &str, place: Why) -> Value {
     match place {
         Why::Acts {
-            key, now, because, ..
+            key,
+            now,
+            because,
+            unbooked,
+            ..
         } => json!({
             "at": key,
             "acts": true,
@@ -364,6 +376,7 @@ fn place_json(book: &Book, when: &str, place: Why) -> Value {
             "when": when,
             "lacks": [],
             "because": because,
+            "unbooked": unbooked,
         }),
         Why::Sleeps {
             key,
@@ -378,6 +391,7 @@ fn place_json(book: &Book, when: &str, place: Why) -> Value {
                 "when": when,
                 "lacks": lacks,
                 "because": because,
+                "unbooked": [],
             })
         }
     }

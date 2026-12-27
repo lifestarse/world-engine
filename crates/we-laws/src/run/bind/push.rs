@@ -57,6 +57,7 @@ pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<
                 }],
                 heat: Vec::new(),
                 lifts: Vec::new(),
+                unbooked: Vec::new(),
                 loads: Vec::new(),
                 sends: Vec::new(),
                 eats: Vec::new(),
@@ -228,7 +229,7 @@ fn going(amount: &[Op], kg: f64) -> Vec<Op> {
 /// one that gives. `amount` is the code of the rate of the kind, `kg` the mass of one unit, `by` who pays.
 ///
 /// A row counts only where both nodes have every word of its energy; else it is left out (the words are not lacking:
-/// [`PlaceScope::with_mass`]). `a` in the energy is the letter that gives and `b` the one that takes, whatever they are called in the law. For
+/// [`PlaceScope::with_mass`]), and [`super::Bound::unbooked`] says so if only one of the two is without a word. `a` in the energy is the letter that gives and `b` the one that takes, whatever they are called in the law. For
 /// x = amount x kg and e the energy per kg:
 /// * the giver stands higher (e > 0): x e goes from the field of the giver into the heat of the taker;
 /// * the taker stands higher (e < 0): -x e goes from the payer `by` into the field of the giver. (A field is counted for the place where the mass was;
@@ -259,8 +260,13 @@ pub(super) fn heights(
     for (row, one) in book.settings.with_mass.iter().enumerate() {
         let on = s.with_mass(&one.energy, giver, taker)?;
         let back = s.with_mass(&one.energy, taker, giver)?;
-        let (Some(on), Some(back)) = (on, back) else {
-            continue;
+        let (on, back) = match (on, back) {
+            (Ok(on), Ok(back)) => (on, back),
+            (on, back) => {
+                let without = [on.err(), back.err()].into_iter().flatten().flatten();
+                left_out(s, d, &one.store, (giver, taker), &without.collect())?;
+                continue;
+            }
         };
         for (first, last, energy, kg) in [(giver, taker, on, kg), (taker, giver, back, -kg)] {
             d.masses.insert((row, first.to_string(), last.to_string()));
@@ -270,6 +276,29 @@ pub(super) fn heights(
         }
     }
     fault.map_or(Ok(()), Err)
+}
+
+/// Notes that a row of `with_mass` does not count between two nodes, for each word that one of them has and the other is `without`. A word that
+/// neither has is not known there, and nothing is told of it.
+fn left_out(
+    s: &mut PlaceScope<'_>,
+    d: &mut Draft,
+    field: &str,
+    (giver, taker): (&str, &str),
+    without: &BTreeSet<String>,
+) -> Result<()> {
+    let (from, to) = (&s.spot(giver)?.name, &s.spot(taker)?.name);
+    for (letter, name, other) in [(giver, from, taker), (taker, to, giver)] {
+        let start = format!("{letter}.");
+        for word in without.iter().filter_map(|w| w.strip_prefix(&start)) {
+            if !without.contains(&format!("{other}.{word}")) {
+                d.unbooked.insert(format!(
+                    "{field} of what goes between {from} and {to} is not counted: {name} has no {word}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One row of `with_mass` for one way of the mass: `going` kg, never below 0, with `energy` J each.

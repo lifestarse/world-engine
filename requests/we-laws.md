@@ -17,21 +17,36 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 * All 87 cases of the prototype are in `crates/we-laws/tests/data/run`; four of them are refused by name (branch 2).
 * It touches no world, no save and no golden of the engine. `we_core::math::gamma` is new.
 
-## 2. OPEN: to do before the merge
+## 2. State of the tests, and what is OPEN before the merge
 
-1. **The repair of the four failures at 12fec34 has not been built or run.** 12fec34 builds, clippy has no warning in we-laws
-   and we-cli, and of their tests 927 passed and 4 failed: `a_balloon` and `a_rocket` (tight), `no_names`, and
-   `a_run_that_stops_says_when_and_why` in we-cli. The commit after it answers all four.
-2. Look first at `a.balloon` (tight): 52 shortest steps were replaced there with the gap `too fast`, and the new rule "stiff"
-   (entry 76) was worked out by hand for one of them only. Then `a.rocket` at 90 s and 100 s, and the unit tests of
-   `run/step/solve.rs`. Find the cause before an expected value is changed.
-3. The tests of the whole workspace have not been run on this branch, only those of we-laws, we-cli and the crate plan.
-4. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
+Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
+
+* Clippy and build of we-laws and we-cli: no warning in either. Two old warnings stand in we-contracts and we-perception.
+* All tests of we-laws and we-cli: 933 passed, 0 failed, 0 ignored. The four failures of 12fec34 are gone (`a_balloon` and
+  `a_rocket` tight, `no_names`, `a_run_that_stops_says_when_and_why`). For `a_rocket` two expected values were changed,
+  with the reason in `accounts.json` and entry 76.
+* The tests of we-core and the crate plan (`workspace` in we-world) pass.
+* A check with faults put in on purpose, and with the program itself, found each part proved but two: a stiff rate that a
+  function cuts off, and mass lifted when only one node has its height.
+
+**Changed after 9388c90, neither built nor run yet:**
+
+* The rule `cut` in `run/step/solve.rs` answers the first (entry 76). Only a small model of one store has been run. If a
+  test fails, look first at `a.balloon` (tight), `a.rocket` and the cases with friction or impacts: a strongly bent, damped
+  rate can now get `too fast` where it had no gap. Find the cause before an expected value is changed.
+* The second is now told: `run` and `why` have a new key `unbooked` (entry 74). It changes no number and is no gap.
+
+OPEN:
+
+1. Build, clippy and all tests of we-laws and we-cli for the two changes above. Then replace the counts here and the speeds in
+   section 5; the law calls can change.
+2. Run the tests of the whole workspace once, at the commit that is to be merged. This has not been done on this branch.
+3. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
    been repeated.
 
 ## 3. OPEN: for the owner
 
-1. Confirm DECISIONS.md 72 to 76.
+1. Confirm DECISIONS.md 72 to 76. Only the wider `bands` of point 2 are accepted so far.
 2. DONE, accepted by the owner on 2026-12-27: the wider `bands` in `accounts.json`: `a.balloon`, `a.skater`,
    `time.skater`, `life.runner_food_ends`, `life.runner_stops_by_rule` (entry 74); `attack.warming`, `attack.walk_to_fire`, `people.relay_mirror`, `five.camp_fire`,
    `regress.closed_pot` (entry 75; the last was not measured at neighbouring tolerances).
@@ -39,6 +54,10 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 4. The shipped law `boil` keeps its strict `>`, as in design.md, though the guide advises `>=` for such a rate. It also boils
    about 7 % too little, because it divides by `q`, the heat at 298.15 K.
 5. A law that only sends from an outside node over a link sleeps, with a true reason, as in the prototype. Shall it act?
+6. Accept or reject each of the points 1 to 8 of section 5, "Can still be wrong without a gap". None is accepted yet.
+7. Point 9 of section 5: is it enough that `unbooked` tells it? The other way is that the law sleeps or stops with a gap.
+   That would reverse point 2 of "Binding" in entry 74, and the shipped dam and perhaps some recorded cases would need a `z`:
+   without one the breach would stop growing (`breach.wear`, soil from `dam` without `z` to `r1` with it).
 
 ## 4. Left for branch 2 (laws-living)
 
@@ -57,9 +76,10 @@ Each is refused by name with "not in this build yet", except `pass`.
 
 **Can still be wrong without a gap** (against the rule of the kernel; mend it or let the owner accept it):
 
-1. A stiff rate that a function cuts off, such as `max(0 kg s^-1, ...)`, can be thrown past its aim in a shortest step and stay
-   there (entry 73).
-2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold.
+1. A rate that is flat at the start of a shortest step and cut off within it, such as `-5000 s^-1*min(1, max(0, a.x-1))`, can
+   pass its aim by a part of what it does in that ms and stay there (entry 73).
+2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold, also
+   that of a rate that a function cuts off.
 3. A shortest step that is worked out again with held ramps and then found good is not looked at by `instead` in
    `solve.rs`. This is not in DECISIONS.md yet. A small throw of a store that is not stiff (pivot up to 1.5) is not told
    either (entry 76).
@@ -68,11 +88,11 @@ Each is refused by name with "not in this build yet", except `pass`.
 6. A node that nearly empties in a shortest step can have a wrong temperature for that step. The books still close.
 7. An `if` inside a formula of the library is not looked for. Its jump is told at the end of the step.
 8. A reaction that uses heat in a node without a temperature can leave its heat below 0.
-9. If only one of two nodes has the word of its height, the work of lifting moved mass is not counted, and nothing says so
-   (entry 74).
 
 **Told too late or too roughly:**
 
+9. If only one of two nodes has the word of its height, the work of lifting moved mass is not counted. The law acts, and only
+   `unbooked` says so (entry 74).
 10. `check` places nothing. The same flow in two laws, a circle of `instead_of` and a `state` on a stored word are told only
     by `run` and `why`. A reaction whose masses do not balance once its numbers are whole stops the run with an error.
 11. Two things that link to each other can never both be placed, and `check` does not say so.
@@ -80,8 +100,18 @@ Each is refused by name with "not in this build yet", except `pass`.
 13. What is felt of a lasting signal can be a tenth and one step old. Sums and energy taken from it inherit that.
 14. The order of `members` in a group of the library changes the hash of the book.
 
-**Speed:** law calls were 8 to 33 % more than in the prototype at 03af33f, at about the same number of steps. The second look
-at a shortest step (`instead`) and the copy at each arrival have not been measured.
+**Speed**, measured at 9388c90 with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether
+the machine was idle was not noted, a run shortly before under some load gave the same within 3 %):
+
+| Thing | Run | Steps | Law calls | Calls in the prototype | Per call | Per step |
+|---|---|---|---|---|---|---|
+| dam, 24 hours | 130.4 ms | 1549 | 60743 | 46636 (+30 %) | 2146 ns | 84.2 us |
+| stone, 60 seconds | 4.67 ms | 238 | 4558 | 4195 (+9 %) | 1024 ns | 19.6 us |
+| long river, 163 nodes, 2 hours | 113.5 ms | 757 | 24882 | 18765 (+33 %) | 4561 ns | 149.9 us |
+
+The time per call holds everything: solving, posting and the search for conditions too. design.md, section 12, estimated about
+25 ms for the dam and 2 ms for the stone, so the kernel is about 5 and 2 times slower than that. What the second look at a
+shortest step (`instead`) and the copy at each arrival cost by themselves has not been measured.
 
 What the kernel leaves out by design stands in design.md, section 16, and in `laws/GUIDE.md`, section 13.
 

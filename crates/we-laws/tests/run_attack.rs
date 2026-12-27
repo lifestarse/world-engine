@@ -866,6 +866,50 @@ fn what_moves_up_needs_a_payer_and_what_moves_down_does_not() {
     assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
 }
 
+#[test]
+fn mass_whose_height_is_not_counted_moves_and_is_told() {
+    let mut book = book_with(
+        json!([{"id": "slides", "on": ["a", "b"], "do": [
+            {"move": "l.gate*1 kg s^-1", "of": "grit", "from": "a", "to": "b"}
+        ]}]),
+        json!([]),
+    );
+    for kind in ["ore", "sand"] {
+        book["kinds"][kind]["tags"] = json!(["grit"]);
+    }
+    let told = "height of what goes between t.n and t.o is not counted: ";
+    for (n, o, without) in [
+        (None, Some("100 m"), Some("t.n has no z")),
+        (Some("100 m"), None, Some("t.o has no z")),
+        (Some("3 m"), Some("1 m"), None),
+        // Neither node knows of heights.
+        (None, None, None),
+    ] {
+        let mut thing = joined(json!({}));
+        thing["nodes"]["n"]["stuff"]["sand"] = json!("2 kg");
+        for (node, z) in [("n", n), ("o", o)] {
+            thing["nodes"][node]["par"] = z.map_or(json!({}), |z| json!({ "z": z }));
+        }
+        let mut w = world_of(&book, &thing);
+        w.run_to(1000).unwrap();
+        let moved = value(&w, "t.o", "kg.ore") - 2.0 + value(&w, "t.o", "kg.sand");
+        near(moved, 1.0, 1e-4);
+        assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+        closes(&w);
+
+        // Two kinds move, and it is told once.
+        let want: Vec<String> = without.map(|x| format!("{told}{x}")).into_iter().collect();
+        let all = w.why("t", "slides").unwrap();
+        let [Why::Acts { key, unbooked, .. }] = all.as_slice() else {
+            panic!("{all:?}");
+        };
+        assert_eq!(unbooked, &want);
+        let listed: Vec<(&str, &str)> = w.unbooked().collect();
+        let same: Vec<(&str, &str)> = want.iter().map(|x| (key.as_str(), x.as_str())).collect();
+        assert_eq!(listed, same);
+    }
+}
+
 // ---- motion ----
 
 fn moving(ore: &str, vx: &str) -> Value {

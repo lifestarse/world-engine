@@ -307,7 +307,7 @@ An event whose condition holds from the start happens at once. `every` is at lea
 **Near a strict threshold a running row acts only in part.** With `<` or `>` over something that changes, it rises from nothing at the threshold to its whole rate over a thousandth of the size of both sides
 together. For `a.T>373.15 K` that is 0.75 K, for `a.T<273.15 K` 0.55 K, for `a.z<50 m` 0.1 m. Beside 0 the band would shrink to nothing, so it has a least width: 1e-4 of the scale of each store that is read and that a running row changes (the scale of a state is its `scale`, 1e-3 if none is given; that of a store of energy is a thousandth of what it holds at first, at least 1 J). If one side is a fixed number other than 0, the least width is no more than a tenth of that number, so the row is whole at 1.1 times a small threshold. If both sides can change, nothing bounds it: give the states a fitting `scale`. Temperatures, clocks and what arrives (`gets`) add nothing to the least width. So a law that holds something at its threshold, as boiling and freezing do, works inside this band all the
 time, and there is no gap for it unless it sends something (`unpaid`). `<=` and `>=` switch at once, without a band. If the rate itself goes to 0 at the threshold, as `film*(a.T-r.T_b)` does, write `>=`, or
-leave the condition out and write `max(0 K, a.T-r.T_b)`. For the end of a way use an event.
+leave the condition out and write `max(0 K, a.T-r.T_b)`. If such a rate is so fast that it would reach its aim within about a ms, the step is worked out roughly and the gap `too fast` says so; the store still comes to its aim. For the end of a way use an event.
 
 **Near the end of a store** a running row fades too: with x left of a store with the scale s it does x/(x+0.01*s) of its rate. What the same row brings to the store counts against what it takes. `why`
 tells it when a row does less than 0.9 of what it says.
@@ -606,7 +606,7 @@ So mass that falls warms the place where it lands. Mass that rises needs somebod
   `a.height>0*a.height` if you gave the start value. Or let a store of your own pay, a word in J: that one runs out.
 * The shipped law `fall` pulls everything that has `z` and the state `vz`, while `z` is above 0. Do not write the weight along `z` a second time.
 * When a law moves mass between two nodes that both have `z`, the kernel books the fall: it goes out of `height` of the node that gives, into heat of the node that takes. If falling water shall
-  do work, leave `z` out of at least one of the two nodes and let the law share out the energy itself, as below. With both, the fall would be paid twice.
+  do work, leave `z` out of at least one of the two nodes and let the law share out the energy itself, as below. With both, the fall would be paid twice. If only one of the two has `z`, the mass moves and the kernel counts no fall and no lift; `run` and `why` say so under `unbooked`.
 
 A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel, which stores 0.8 of the work; the rest is heat:
 
@@ -838,7 +838,7 @@ The click is heard exactly 100 ms after it was sent. There are no gaps and the b
 
 ## 10. How to read the answer
 
-`run` gives `wakes` (which laws act on each thing, and which events happen at once), `nearly` (below), `states`, `events`, `gaps`, `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
+`run` gives `wakes` (which laws act on each thing, and which events happen at once), `nearly` (below), `states`, `events`, `gaps`, `unbooked` (below), `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
 `wakes`, ask `why`: it lists for each place where the letters fit every word that is lacking, with unit and meaning, or another reason under `because`.
 If the law acts there, `because` says why its condition cannot be worked out now, or why it does nothing or only a part of what it says, if that is so. If the letters fit nowhere,
 `hint` says what the law needs, such as a link.
@@ -848,6 +848,9 @@ water does not boil. Section 14 lists the shipped laws with all their words. `ne
 law is not meant. `why` gives the places with the fewest lacking words first.
 
 Units are told in base units: `kg m^2 s^-2` is J, `kg s^-3` is W m^-2, `m^-2 cd` is lx.
+
+`unbooked` is no gap. It names each law (`at`) that moves mass between two nodes of which only one has a word that is needed to count what goes along, such as `z`: the mass moves, its height is not counted.
+If you left the word out on purpose, all is well; else give it to both nodes. `why` tells the same under `unbooked` for each place where the law acts.
 
 An event with `"done": false` was due and could not happen; a gap says why.
 
@@ -865,7 +868,7 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `inertia` | an inertia would not stay above 0, or something without mass is pushed | a condition |
 | `not done` | an event wanted more than there is, would bring a state above its `max` or below its `min`, or read what has no value | ask in `when` whether there is enough; for a limit write the difference to it |
 | `stuck` | even the shortest step gives no result, for example because something grows more than about thirtyfold in 1 ms (its rate rises by more than about 3400 s^-1 times what it gains); everything that is stepped together with it stands still for that step. A slow row that lifts itself over its own strict threshold is no such case: it goes on | look for a rate that is far too large |
-| `too fast` | something grows by more than about 40 % in the shortest step (1 ms; 1 s after `budget`), or a row that has just passed its own strict threshold changes a store by more in that step than the error allows, or a store is brought to its aim so fast (a rate of more than about 1700 s^-1 times what is left) that the shortest step would throw it past the aim and over a threshold (strict or not, also that of an event or of an `if`), to the end of something that a reaction eats, or to where a reaction would have to run backwards; the law goes on, but the amount is rough | look for a rate that is far too large, or write what limits the growth; if only the first ms after a threshold is meant, nothing need be done |
+| `too fast` | something grows by more than about 40 % in the shortest step (1 ms; 1 s after `budget`), or a row that has just passed its own strict threshold changes a store by more in that step than the error allows, or a store is brought to its aim so fast (a rate of more than about 1700 s^-1 times what is left) that the shortest step would throw it past the aim and over a threshold (strict or not, also that of an event or of an `if`), to the end of something that a reaction eats, to where a reaction would have to run backwards, or to where a function such as `max` cuts the rate off; the law goes on, but the amount is rough | look for a rate that is far too large, or write what limits the growth; if only the first ms after a threshold is meant, nothing need be done |
 | `budget` | too many steps in one day; what follows is rougher | look for a law that switches on and off, or a rate far too large |
 | `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`); or a condition could not be proved over a whole step (`gamma`, `tan`, or a very fast to and fro), and the rest of the step was only looked at in 16 places, so a short change may have been missed. The law goes on working | write it otherwise, with fewer fast changes |
 | `no place <node>`, `no word <node> <word>` | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |
