@@ -12,7 +12,7 @@
 //!   stays under way;
 //! * the dam with 160 parts of a river below it, 2 hours: 163 nodes in one island.
 //!
-//! Printed for each: the time to place it (all laws are bound then), the time of the run, the finished steps and the laws worked out in
+//! Printed for each: the time to place it (its laws are bound then, twice: see [`World::place`]), the time of the run, the finished steps and the laws worked out in
 //! them ([`World::work`]), and the time of the run for each of both. This time holds everything: solving, posting and the search for conditions too.
 //! The steps and calls of the prototype stand beside them. Each thing is run several times, and the shortest times count.
 use serde_json::{json, Map, Value};

@@ -1,7 +1,7 @@
 //! What there is in all, in grains (`total`, `off_by` of kernel.py), and the account of the outside.
 use super::grains::Grains;
 use super::motion;
-use super::place::Places;
+use super::place::{Node, Places};
 use super::store::{Owner, SlotId, Sort, Stores};
 use crate::book::{Book, Grain, Kind};
 use crate::error::{LawsError, Result};
@@ -39,15 +39,7 @@ impl Totals {
         let kept = kept(book);
         let mut out = Totals::default();
         for node in places.nodes.values() {
-            for (id, slot) in &node.stuff {
-                let kind = book.kinds.get(id).ok_or_else(|| {
-                    LawsError::why(format!("holds {id}, which is not in the book")).at(&node.name)
-                })?;
-                out.add_kind(&kept, kind, held(stores, *slot)?)?;
-            }
-            for slot in std::iter::once(&node.heat).chain(node.energy.values()) {
-                out.add_joules(held(stores, *slot)?)?;
-            }
+            out.add_node(&kept, book, stores, node)?;
         }
         out.add_joules(motion::total(book, places, stores)?)?;
         for (slot, row) in stores.by_name() {
@@ -70,6 +62,42 @@ impl Totals {
         }
         out.parts.retain(|_, g| !g.is_zero());
         Ok(out)
+    }
+
+    /// The same for these nodes alone, without any account: what they hold, and the energy of their motion. Links hold nothing that is kept.
+    pub fn of_nodes<'a>(
+        book: &Book,
+        stores: &Stores,
+        nodes: impl IntoIterator<Item = &'a Node>,
+    ) -> Result<Totals> {
+        let kept = kept(book);
+        let mut out = Totals::default();
+        for node in nodes {
+            out.add_node(&kept, book, stores, node)?;
+            out.add_joules(motion::of_node(book, stores, node)?)?;
+        }
+        out.parts.retain(|_, g| !g.is_zero());
+        Ok(out)
+    }
+
+    /// Adds what a node holds. The energy of its motion is not in it.
+    fn add_node(
+        &mut self,
+        kept: &BTreeSet<&str>,
+        book: &Book,
+        stores: &Stores,
+        node: &Node,
+    ) -> Result<()> {
+        for (id, slot) in &node.stuff {
+            let kind = book.kinds.get(id).ok_or_else(|| {
+                LawsError::why(format!("holds {id}, which is not in the book")).at(&node.name)
+            })?;
+            self.add_kind(kept, kind, held(stores, *slot)?)?;
+        }
+        for slot in std::iter::once(&node.heat).chain(node.energy.values()) {
+            self.add_joules(held(stores, *slot)?)?;
+        }
+        Ok(())
     }
 
     fn add_joules(&mut self, x: Grains) -> Result<()> {

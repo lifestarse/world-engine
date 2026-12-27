@@ -388,6 +388,7 @@ fn a_tank_that_ran_dry_owes_no_heat() {
     // So what comes into it later has its own temperature, that of the air.
     let more = Quantity::parse(&w.book().units, "1e-3 kg").unwrap();
     w.give("t.a", "ore", &more).unwrap();
+    w.check_kept().unwrap();
     near(value(&w, "t.a", "T"), 300.0, 1e-6);
     w.run_to(2 * MINUTE).unwrap();
     assert_eq!(value(&w, "t.a", "heat"), 0.0);
@@ -708,6 +709,7 @@ fn two_laws_on_one_path_are_refused_and_the_world_stays_as_it_was() {
         w.run_to(1500).unwrap();
         let text = w.save().unwrap();
         let placed = w.place("u", &pair).map_err(|e| e.to_string());
+        w.check_kept().unwrap();
         (placed, w.save().unwrap() == text)
     };
     let (placed, unchanged) = both("touch");
@@ -739,6 +741,7 @@ fn acts_only_where_it_lacks_nothing(
     near(value(&w, "t.n", "mark"), 2.0, 1e-9);
 
     w.place("u", &with).unwrap();
+    w.check_kept().unwrap();
     assert!(w.wakes("u").laws.contains(&id), "{id}");
     let key = format!("{id}@u.n");
     let why = w.why("u", &id).unwrap();

@@ -1,4 +1,7 @@
 //! What comes from outside into a running world: a hand gives, takes and sets (`give` of kernel.py). As in [`super::world`] it is done wholly or not at all.
+//!
+//! An input ends the step of the island that it changes, and of no other. Only a new sort of store can touch more, because laws may wake by it:
+//! then those are brought to now that are bound in another way afterwards.
 use super::grains::Grains;
 use super::motion;
 use super::place::{Node, HEAT};
@@ -10,7 +13,7 @@ use crate::book::{Grain, Kind};
 use crate::error::{LawsError, Result};
 use crate::quantity::Quantity;
 use crate::text::g;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The account of the energy that a hand gives or takes.
@@ -21,8 +24,9 @@ impl World {
     /// its heat at the temperature of the node, else of `T_air`. Booked on `~out.E.given/hand` and `~out.M.given/hand/<kind>` (`give`). The island is
     /// first brought exactly to now and its look-ahead dropped. Afterwards it is asked what it sends now. More than is there is refused.
     ///
-    /// A kind or a field that the node did not have gets a store. Then all islands are brought to now and all laws are bound anew,
-    /// because some may wake. Heat may be taken down to 0 K, that not included.
+    /// A kind or a field that the node did not have gets a store. Some laws may wake by that, here or where somebody looks at this node. So all islands
+    /// that are bound in another way afterwards are brought to now too, by the laws of before, and then the laws that this touches are bound anew
+    /// ([`World::place`] does the same). Every other island keeps its step. Heat may be taken down to 0 K, that not included.
     ///
     /// Mass comes with the speed of the node and is taken with it, so no speed changes; the energy of that motion is booked on `~out.E.given/hand`
     /// too. Taking the last mass of a node that moves is refused, because there would be a speed of nothing: set the speed to 0 before. A field
@@ -68,11 +72,8 @@ impl World {
 
 /// Inputs. All of these are parts of a deed, which is taken back on an error.
 impl World {
-    /// Ready for an input at a node: its island stands at now, or all do if a store is to be made.
-    fn ready(&mut self, node: &str, new_store: bool) -> Result<()> {
-        if new_store {
-            return self.bring_all();
-        }
+    /// Ready for an input at a node: its island stands at now.
+    fn ready(&mut self, node: &str) -> Result<()> {
         match self.island_of(node) {
             Some(island) => self.bring(island),
             // An outside node is in no island; it never changes.
@@ -95,7 +96,14 @@ impl World {
         if new && x < 0.0 {
             return Err(LawsError::why(format!("has no {}", kind.id)));
         }
-        self.ready(node, new)?;
+        if new {
+            self.bring_touched(&only(node), |w| {
+                let made = w.places.stuff(&w.book, &mut w.stores, node, &kind.id);
+                made.map(|_| ())
+            })?;
+        } else {
+            self.ready(node)?;
+        }
         let warmth = if kind.c_p == 0.0 {
             T0
         } else {
@@ -123,8 +131,8 @@ impl World {
         }
         self.pay_motion(node, before)?;
         if new {
-            // This tells everybody.
-            return self.rebind(BTreeMap::new());
+            // This also asks what is sent now.
+            return self.bind_touched(&only(node));
         }
         self.tell_from(node)
     }
@@ -153,12 +161,17 @@ impl World {
         let joule = self.book.units.parse("J")?;
         let x = finite(amount.in_unit(&self.book.units, &joule)?)?;
         let new = slot.is_none();
-        self.ready(node, new)?;
         if new {
+            self.bring_touched(&only(node), |w| {
+                let made = w.places.field(&w.book, &mut w.stores, node, store);
+                made.map(|_| ())
+            })?;
             slot = Some(
                 self.places
                     .field(&self.book, &mut self.stores, node, store)?,
             );
+        } else {
+            self.ready(node)?;
         }
         let Some(slot) = slot else {
             return Err(LawsError::why(format!("has no store \"{store}\"")));
@@ -169,8 +182,8 @@ impl World {
             self.still_warm(node)?;
         }
         if new {
-            // This tells everybody.
-            return self.rebind(BTreeMap::new());
+            // This also asks what is sent now.
+            return self.bind_touched(&only(node));
         }
         self.tell_from(node)
     }
@@ -272,7 +285,7 @@ impl World {
         let Owner::Node(node) = &row.owner else {
             return Err(LawsError::why("is an account; nobody sets it").at(&row.name));
         };
-        self.ready(node, false)?;
+        self.ready(node)?;
         let before = self.motion_of(node)?;
         self.stores.set_state(slot, x)?;
         let n = self.node(node)?;
@@ -324,6 +337,10 @@ fn even_pace(word: &str, x: f64) -> Result<()> {
         return Err(LawsError::not_yet(format!("{PACE} other than 1")));
     }
     Ok(())
+}
+
+fn only(node: &str) -> BTreeSet<String> {
+    BTreeSet::from([node.to_string()])
 }
 
 fn finite(x: f64) -> Result<f64> {

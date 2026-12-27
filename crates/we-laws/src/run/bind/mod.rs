@@ -3,7 +3,8 @@
 //! A binding is kept, and it hangs on the rows, the places and which stores there are, on no amount. If a node comes or gets a new sort of store, only
 //! the laws are bound anew that stand there or looked there ([`Binding::change`]); all others stay as they are, and so do the islands that
 //! none of this touches. What is kept is what [`Binding::make`] would bind from nothing ([`Binding::differs`]). Every change is noted
-//! ([`super::kept`]), so it can be taken back.
+//! ([`super::kept`]), so it can be taken back. The world does this: it binds a change once to learn whom it touches, takes it back, brings
+//! these to now by the laws of before, and binds it again (`World::bring_touched`, `World::bind_touched`).
 //!
 //! What is kept of a place: what came of each law there by itself, also of those that sleep or are refused, because another law decides whether they
 //! count, and that one may come or go later ([`Lists`]).
@@ -595,11 +596,21 @@ impl Binding {
     /// Binds every law at every place where its letters fit, from nothing: a [`Binding::change`] of a binding without laws that touches every node. The
     /// numbers of laws and islands are 0, 1, 2 in the order of keys and of first nodes.
     pub fn make(book: &Book, places: &mut Places, stores: &mut Stores) -> Result<Binding> {
+        let (made, _) = Binding::make_all(book, places, stores)?;
+        Ok(made)
+    }
+
+    /// [`Binding::make`], and what it did: every law and every island is new.
+    pub(super) fn make_all(
+        book: &Book,
+        places: &mut Places,
+        stores: &mut Stores,
+    ) -> Result<(Binding, Change)> {
         let all = places.nodes.keys().cloned().collect();
         let mut made = Binding::default();
-        made.change(book, places, stores, &all)?;
+        let change = made.change(book, places, stores, &all)?;
         made.settle();
-        Ok(made)
+        Ok((made, change))
     }
 
     /// Binds the laws anew that a change of the world can have touched. `touched`: every node that is new and every node that got a new sort of store.

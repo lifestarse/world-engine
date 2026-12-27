@@ -419,6 +419,45 @@ fn who_comes_later_hears_what_lasts() {
 }
 
 #[test]
+fn who_comes_later_is_told_how_things_are_now_and_not_at_the_last_step() {
+    // What p holds goes down by 1 J in a second, and the carrier reads it. Another one has heard p all the time, 100 km away.
+    let carriers = json!({"hum": {
+        "sends": {"v": "1"}, "reads": {"a.held": "J"}, "num": {"j1": "1 J"}, "speed": "10 m s^-1",
+        "feel": {"v": "v", "left": "v*a.held/j1"}
+    }});
+    let loses = json!({"id": "loses", "on": ["a"], "do": [{"energy": "1 W", "from": "a.held", "to": "a.load"}]});
+    let mut p = sounder(0.0, "1");
+    p["energy"] = json!({"held": "1e6 J", "load": "0 J"});
+    let things = json!({
+        "s": {"nodes": {"p": p, "r": hearer(100_000.0)}},
+        "t": {"nodes": {"q": hearer(100.0)}}
+    });
+    let c = checked(&carriers, &json!([sounds(), hears(), loses]), &things);
+    let run = |opens: bool| {
+        let mut w = empty(&c);
+        w.place("s", &c.things["s"]).unwrap();
+        w.run_to(500_500).unwrap();
+        if opens {
+            w.look(600_000).unwrap();
+            w = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+        }
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(510_499).unwrap();
+        assert_eq!(get(&w, "t.q", "gets.hum.left"), 0.0);
+        w.run_to(510_500).unwrap();
+        w
+    };
+    let w = run(false);
+    let left = get(&w, "t.q", "gets.hum.left");
+    // A store fades by its law: with 1e6 J, of which 0.01 of the scale is 10 J, a share of 1e-5 of the 500.5 J stays.
+    let held = 1e6 - 500.5 * (1.0 - 1e-5);
+    assert!((left - held).abs() < 1e-5, "{left}");
+    assert_eq!(run(true).save().unwrap(), w.save().unwrap());
+    no_gaps(&w);
+    closes(&w);
+}
+
+#[test]
 fn several_add_up_or_the_strongest_counts() {
     let carriers = json!({
         "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"},

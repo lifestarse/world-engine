@@ -45,7 +45,7 @@ impl World {
         // comes before the ms after now: so it cannot overtake this arrival, which stays on its way until all else is done.
         self.deed(|w| {
             w.happen(island, &due, arrival)?;
-            w.signals.way.remove(&due);
+            w.signals.drop_way(&due);
             Ok(())
         })?;
         Ok(Some(island))

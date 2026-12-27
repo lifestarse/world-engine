@@ -12,7 +12,8 @@
 //! | [`bind`] | which law acts where, what the others lack, pushes and what mass takes along, and which nodes are stepped together |
 //! | [`signal`] | what is sent, how it travels, what is felt where it arrives |
 //! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
-//! | [`world`] | the front door: place, run, look |
+//! | [`world`] | the front door: place, run, look; what a change touches is brought to now and bound anew |
+//! | `waiting` | finished steps that wait for their end, by island |
 //! | `hand` | what comes from outside: give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text |
@@ -47,6 +48,7 @@ pub mod signal;
 pub mod step;
 pub mod store;
 pub mod table;
+mod waiting;
 pub mod world;
 
 pub use books::{AccountRow, Totals};

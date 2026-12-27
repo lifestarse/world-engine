@@ -223,6 +223,7 @@ impl Case {
         let mut world = World::new(Arc::clone(&self.book), tol).map_err(told(0))?;
         for (id, thing) in &self.things {
             world.place(id, thing).map_err(told(0))?;
+            world.check_kept().map_err(told(0))?;
         }
         let mut values = BTreeMap::new();
         let mut events: Vec<Event> = Vec::new();
@@ -280,6 +281,7 @@ impl Case {
                         None => world.give(node, store, &amount(&x["add"])),
                     }
                     .map_err(told(t))?;
+                    world.check_kept().map_err(told(t))?;
                 }
                 Act::Open(row) => {
                     events.extend_from_slice(world.events());
@@ -287,6 +289,7 @@ impl Case {
                     let book = book.unwrap_or_else(|| Arc::new(world.book().clone()));
                     let saved = save::save(&world).map_err(told(t))?;
                     world = save::load(book, &saved).map_err(told(t))?;
+                    world.check_kept().map_err(told(t))?;
                 }
             }
         }

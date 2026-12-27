@@ -109,7 +109,7 @@ Each is refused by name with "not in this build yet", except `pass`.
   in a note.
 * Sends to one receiver: `to`, `far`, `of`, `amount`, `says`, and `gets.<carrier>.says`, `.from`, `.back`.
 * Groups (`count`), `near`, and a `time_rate` other than 1.
-* Bind only what a change touched. Now all laws are bound anew; the result is the same, it only costs time.
+* DONE in part 1 of laws-all (DECISIONS.md 77): bind only what a change touched.
 
 ## 5. Known to be weak
 

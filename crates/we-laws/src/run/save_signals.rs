@@ -9,7 +9,7 @@ use super::bind::{Binding, Bound, Pulse};
 use super::open::{bits, exact, instant, wrong};
 use super::place::Places;
 use super::save::hex;
-use super::signal::{Air, Arrival, Due, Heard, Path, Signals};
+use super::signal::{Air, Arrival, Due, Heard, Lists, Path, Signals};
 use super::world::World;
 use super::Ms;
 use crate::book::scope::AXES;
@@ -205,9 +205,11 @@ pub(super) fn read(
     };
     let air = r.air(&top)?;
     let next = whole(&top, "next")?;
+    let way = r.way(&top, next)?;
     let out = Signals {
         next,
-        way: r.way(&top, next)?.into(),
+        lists: Lists::of(places, &air, &way),
+        way: way.into(),
         heard: r.heard(&top, &air)?.into(),
         got: r.got(&top)?.into(),
         strides: r.strides(&top)?.into(),
@@ -639,6 +641,11 @@ mod tests {
         (due, arrival)
     }
 
+    /// After the signals were written past their methods.
+    fn list_again(w: &mut World) {
+        w.signals.lists = Lists::of(&w.places, &w.signals.air, &w.signals.way);
+    }
+
     /// Something in every part: what lasts, a pulse, one whose law is gone and whose end is on its way.
     fn loud() -> World {
         let mut w = quiet();
@@ -687,7 +694,9 @@ mod tests {
             )])
             .into(),
             strides: BTreeMap::from([("x.o".to_string(), 0.25)]).into(),
+            lists: Lists::default(),
         };
+        list_again(&mut w);
         set_words(&mut w).unwrap();
         w
     }
@@ -706,6 +715,7 @@ mod tests {
             BTreeMap::from([(GONE.to_string(), vec![0.5, -1.0])]),
         )])
         .into();
+        list_again(&mut w);
         set_words(&mut w).unwrap();
         w
     }

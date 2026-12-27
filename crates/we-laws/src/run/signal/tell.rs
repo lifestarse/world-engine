@@ -1,6 +1,6 @@
 //! Who sends is asked what it sends, and who hears is told (`resend`, `hush`, `again`, lines 1436-1466, `shout`, `tell`, lines 1739-1763, and the
 //! end of `bind`, lines 714-717 of kernel.py).
-use super::super::bind::{Binding, Island, Pulse};
+use super::super::bind::{Binding, Change, Island, Pulse};
 use super::super::kept::Undo;
 use super::super::save_signals::still_sends;
 use super::super::step::eval::{flags, rates, Point, Rest};
@@ -88,7 +88,7 @@ impl World {
                 pulse_ms: None,
                 peak,
             };
-            self.signals.air.insert(now.emitter.clone(), air);
+            self.signals.put_air(&self.places, now.emitter.clone(), air);
             for hearer in hearers {
                 self.tell(&now.emitter, &hearer, &mut then)?;
             }
@@ -182,7 +182,7 @@ impl World {
                 sent,
                 pulse_ms: Some(at_ms),
             };
-            self.signals.air.insert(emitter.clone(), air);
+            self.signals.put_air(&self.places, emitter.clone(), air);
             for hearer in self.hearers(&row.carrier, &law.site.a) {
                 self.tell(&emitter, &hearer, &mut then)?;
             }
@@ -190,62 +190,80 @@ impl World {
         Ok(())
     }
 
-    /// After all laws were bound anew, when all islands stand at now. `before` holds the pairs of node and carrier that heard until then, taken
-    /// from `gets` of the nodes before [`World::bind`] was called, which makes new hearers. `bind` itself tells nobody anything.
+    /// After laws were bound anew. The islands of `change.new` stand at now; all others keep their steps and their strides, are not asked, and may stand
+    /// before now: where somebody of them is then, [`Then`] works out. Binding itself tells nobody anything.
     ///
     /// 1. A lasting emitter that no law in the binding sends any more is heard to stop, and is forgotten together with its rows in `heard`; a pulse of
     ///    such a law is forgotten (`hush`). A law that is still there but sends another carrier, from another node, or a pulse instead of what
-    ///    lasts, does not send it any more ([`super::super::save_signals::still_sends`]).
-    /// 2. Whoever hears a carrier now and did not before is told every lasting signal of it that is not silent (lines 714-717).
-    /// 3. [`World::ask_senders`] for every island, which also works out all strides anew. So a signal starts at the instant at which its sender is placed. (In the
-    ///    prototype it starts at the end of the first step of the sender.)
-    pub(in crate::run) fn bound_anew(&mut self, before: &BTreeSet<(String, String)>) -> Result<()> {
+    ///    lasts, does not send it any more ([`super::super::save_signals::still_sends`]). Only what is sent from the islands that changed, or from
+    ///    outside, is looked at ([`World::gone`]).
+    /// 2. Whoever hears a carrier only since now (`change.ears`) is told every lasting signal of it that is not silent (lines 714-717).
+    /// 3. The strides of the islands in `change.new` are forgotten, also those of nodes that go by nobody any more. Then [`World::ask_senders`] for each of
+    ///    these islands, in the order of their names, which works the strides out anew. So a signal starts at the instant at which its sender is
+    ///    placed. (In the prototype it starts at the end of the first step of the sender.)
+    pub(in crate::run) fn bound_anew(&mut self, change: &Change) -> Result<()> {
         let binding = Arc::clone(&self.binding);
-        let air = self.signals.air.iter();
-        let gone = air.filter(|(emitter, air)| !still_sends(&binding, emitter, air));
-        let gone: Vec<String> = gone.map(|(emitter, _)| emitter.clone()).collect();
-        for emitter in gone {
-            self.hush(&emitter)?;
+        let mut then = Then::at(self.now_ms);
+        for emitter in self.gone(&binding, change) {
+            self.hush(&emitter, &mut then)?;
         }
 
         let mut new = Vec::new();
-        for (node, carrier) in self.ears().difference(before) {
-            let air = self.signals.air.iter();
-            let lasting = air.filter(|(_, a)| a.pulse_ms.is_none() && !a.is_silent());
-            let there = lasting.filter(|(_, a)| a.carrier == *carrier && a.from != *node);
-            new.extend(there.map(|(emitter, _)| (emitter.clone(), node.clone())));
+        for (node, carrier) in &change.ears {
+            let sounds = |emitter: &&String| {
+                let air = self.signals.air.get(*emitter);
+                air.is_some_and(|a| !a.is_silent() && a.from != *node)
+            };
+            let there = self.signals.lasting(carrier).filter(sounds);
+            new.extend(there.map(|emitter| (emitter.clone(), node.clone())));
         }
-        let mut then = Then::at(self.now_ms);
         for (emitter, node) in new {
             self.tell(&emitter, &node, &mut then)?;
         }
 
-        self.signals.strides.clear();
-        let all = self.all_islands();
-        all.into_iter().try_for_each(|i| self.ask_senders(i))
+        let mut asked = Vec::new();
+        for name in &change.new {
+            let number = binding.islands.number(name);
+            let island = number.and_then(|n| Some((n, binding.islands.get(n)?)));
+            let Some((number, island)) = island else {
+                return Err(LawsError::why("is the first node of no island").at(name));
+            };
+            for node in &island.nodes {
+                self.signals.strides.remove(node);
+            }
+            asked.push(number);
+        }
+        asked.into_iter().try_for_each(|i| self.ask_senders(i))
     }
 
-    /// Every node with every carrier that it hears.
-    pub(in crate::run) fn ears(&self) -> BTreeSet<(String, String)> {
-        let nodes = self.places.nodes.values();
-        nodes
-            .flat_map(|n| n.gets.keys().map(move |id| (n.name.clone(), id.clone())))
-            .collect()
+    /// The emitters in the air that no law sends any more after this change. A law that went, or does something else now, had its nodes in islands that
+    /// are gone or changed, and all nodes of these are in the islands of `change.new` now. One that sends from outside is found under no island, so
+    /// all of those are asked.
+    fn gone(&self, binding: &Binding, change: &Change) -> BTreeSet<String> {
+        let islands = change.new.iter();
+        let islands = islands.filter_map(|name| binding.islands.named(name));
+        let nodes = islands.flat_map(|i| &i.nodes).map(|n| Some(n.as_str()));
+        let emitters = nodes
+            .chain([None])
+            .flat_map(|node| self.signals.sent_from(node));
+        let gone = emitters.filter(|emitter| {
+            let air = self.signals.air.get(*emitter);
+            air.is_some_and(|air| !still_sends(binding, emitter, air))
+        });
+        gone.cloned().collect()
     }
 
     /// Who has gone or no longer sends is heard to stop.
-    fn hush(&mut self, emitter: &str) -> Result<()> {
-        let heard = self.signals.heard.keys();
-        let hearers = heard.filter(|(of, _)| of == emitter);
+    fn hush(&mut self, emitter: &str, then: &mut Then) -> Result<()> {
+        let hearers = self.signals.told(emitter);
         let hearers: Vec<String> = hearers.map(|(_, node)| node.clone()).collect();
         let key = emitter.to_string();
         let silenced = self.signals.air.change(&key, |air| air.sent.fill(0.0));
         silenced.ok_or_else(|| LawsError::why("sends nothing that could end").at(emitter))?;
-        let mut then = Then::at(self.now_ms);
         for hearer in hearers {
-            self.tell(emitter, &hearer, &mut then)?;
+            self.tell(emitter, &hearer, then)?;
         }
-        self.signals.air.remove(&key);
+        self.signals.drop_air(&self.places, &key);
         Ok(())
     }
 
@@ -409,6 +427,23 @@ impl World {
         Ok(slots.map(|s| (*s, self.stores.value(*s))).collect())
     }
 
+    /// Every emitter and hearer in [`super::Signals::heard`] of which one end is a node of this island.
+    fn told_here(&self, island: &Island) -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        for name in &island.nodes {
+            for emitter in self.signals.sent_from(Some(name)) {
+                out.extend(self.signals.told(emitter).cloned());
+            }
+            let node = self.places.nodes.get(name);
+            for carrier in node.into_iter().flat_map(|n| n.gets.keys()) {
+                let pairs = self.signals.lasting(carrier);
+                let pairs = pairs.map(|emitter| (emitter.clone(), name.clone()));
+                out.extend(pairs.filter(|pair| self.signals.heard.contains_key(pair)));
+            }
+        }
+        out
+    }
+
     /// The emitters and hearers between which the path has changed because of what happened in this island.
     fn moved(
         &mut self,
@@ -420,14 +455,15 @@ impl World {
         let Some(isl) = binding.islands.get(island) else {
             return Ok(out);
         };
-        let here = |node: &str| isl.nodes.binary_search_by(|n| n.as_str().cmp(node)).is_ok();
         // To work a path out steps islands to and fro in the world itself, so what is heard here is taken aside.
         let mut all = Vec::new();
-        for ((emitter, hearer), heard) in &self.signals.heard {
-            let air = self.signals.air.get(emitter);
-            if let Some(air) = air.filter(|a| here(&a.from) || here(hearer)) {
-                let ends = (air.carrier.clone(), air.from.clone());
-                all.push((emitter.clone(), hearer.clone(), ends, heard.path.clone()));
+        for (emitter, hearer) in self.told_here(isl) {
+            let air = self.signals.air.get(&emitter);
+            let ends = air.map(|a| (a.carrier.clone(), a.from.clone()));
+            let pair = (emitter, hearer);
+            let old = self.signals.heard.get(&pair).map(|h| h.path.clone());
+            if let Some((ends, old)) = ends.zip(old) {
+                all.push((pair.0, pair.1, ends, old));
             }
         }
         for (emitter, hearer, (carrier, from), old) in all {
@@ -542,25 +578,20 @@ impl World {
             pulse,
             felt,
         };
-        self.signals.way.insert(due, arrival);
+        self.signals.put_way(due, arrival);
         Ok(())
     }
 
     /// Takes older news of a lasting signal off the way, if it would not come before `from_ms`.
     fn overtake(&mut self, emitter: &str, hearer: &str, carrier: &str, from_ms: Ms) {
-        let first = Due {
-            at_ms: from_ms,
-            node: String::new(),
-            carrier: String::new(),
-            number: 0,
-        };
-        let later = self.signals.way.range(first..);
-        let older = later.filter(|(due, a)| {
-            !a.pulse && a.emitter == emitter && due.node == hearer && due.carrier == carrier
-        });
-        let older: Vec<Due> = older.map(|(due, _)| due.clone()).collect();
-        for due in older {
-            self.signals.way.remove(&due);
+        for (at_ms, number) in self.signals.news(emitter, hearer, from_ms) {
+            // What this name sent by another carrier, before the book was another one, is not found by this key and stays.
+            self.signals.drop_way(&Due {
+                at_ms,
+                node: hearer.to_string(),
+                carrier: carrier.to_string(),
+                number,
+            });
         }
     }
 }
@@ -603,9 +634,10 @@ fn wave<'a>(binding: &'a Binding, carrier: &str) -> Result<&'a Wave> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Lists;
     use super::*;
     use crate::quantity::Quantity;
-    use crate::{check, Sources};
+    use crate::{check, Checked, Sources};
     use serde_json::{json, Value};
 
     /// A world with the nodes p and q of one thing t. The hum goes at 10 m/s.
@@ -788,5 +820,222 @@ mod tests {
         w.set("t.p", "loud", &Quantity::plain(2.0)).unwrap();
         w.run_to(551_000).unwrap();
         heard_at_500_m(&w);
+    }
+
+    /// A node that stands still so many m to the east.
+    fn at(x: f64, mut node: Value) -> Value {
+        for (axis, far) in [("x", x), ("y", 0.0), ("z", 0.0)] {
+            node["par"][axis] = json!(format!("{far} m"));
+        }
+        node
+    }
+
+    /// A node that goes east from there at 1 m/s.
+    fn goes(x: f64, mut node: Value) -> Value {
+        node["state"]["x"] = json!(format!("{x} m"));
+        node["par"] = json!({"y": "0 m", "z": "0 m", "vx": "1 m s^-1"});
+        node
+    }
+
+    /// An empty world under this book, and the things.
+    fn empty(book: &Value, things: &Value) -> (World, Checked) {
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = Arc::new(c.book.clone().unwrap());
+        (World::new(book, World::TOLERANCE).unwrap(), c)
+    }
+
+    /// The nodes of these names in the thing t: p sounds and hears, q hears, r sounds and goes, s hears and goes, u sounds. From o, which is outside, a
+    /// law sends over a link to u. As soon as u can hold k1, both laws that sound there give way to others. The thing v, which is not placed,
+    /// sounds.
+    fn crowd(names: &[&str]) -> (World, Checked) {
+        let book = json!({
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "vx": ["m s^-1", "how fast it goes east"],
+                "loud": ["1", "how loud it is"], "tone": ["1", "how loud it is outside"],
+                "hits": ["1", "how often it was heard"], "leak": ["s^-1", "share that goes in a second"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}}},
+            "carriers": {"hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"}},
+            "laws": [
+                {"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+                {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+                {"id": "m3", "on": ["a"], "event": true, "when": "a.gets.hum.v>1000", "do": [{"state": "a.hits", "by": "1"}]},
+                {"id": "m5", "on": ["a", "b"], "do": [{"send": "hum", "with": {"v": "a.tone*b.loud"}}]},
+                {"id": "m6", "on": ["a", "b"], "instead_of": ["m5"], "outside": "for the test", "do": [
+                    {"move": "l.leak*b.kg.k1", "of": "k1", "from": "b", "to": "w"}
+                ]},
+                {"id": "m9", "on": ["a"], "instead_of": ["m1"], "outside": "for the test", "do": [
+                    {"move": "0.001 s^-1*a.kg.k1", "of": "k1", "from": "a", "to": "w"}
+                ]}
+            ]
+        });
+        let all = json!({
+            "p": at(0.0, json!({"state": {"loud": "1", "hits": "0"}})),
+            "q": at(50.0, json!({"state": {"hits": "0"}})),
+            "r": goes(1_000.0, json!({"state": {"loud": "1"}})),
+            "s": goes(-5_000.0, json!({"state": {"hits": "0"}})),
+            "u": at(200.0, json!({"state": {"loud": "1"}})),
+            "o": at(300.0, json!({"outside": true, "par": {"tone": "2"}}))
+        });
+        let mut nodes = json!({});
+        for name in names {
+            nodes[*name] = all[*name].clone();
+        }
+        let v = at(-100.0, json!({"state": {"loud": "1"}}));
+        let things = json!({
+            "t": {"nodes": nodes, "links": [{"a": "o", "b": "u", "par": {"leak": "0.001 s^-1"}}]},
+            "v": {"nodes": {"n": v}}
+        });
+        let (mut w, c) = empty(&book, &things);
+        w.place("t", &c.things["t"]).unwrap();
+        (w, c)
+    }
+
+    /// The lists beside the signals are those that would be made from nothing.
+    fn check_lists(w: &World) {
+        let s = &w.signals;
+        assert_eq!(s.lists, Lists::of(&w.places, &s.air, &s.way));
+    }
+
+    /// Exactly those who go by somebody have a stride.
+    fn check_strides(w: &World) {
+        let goers = w.binding.islands.iter().flat_map(|i| &i.ways.goers);
+        let goers: BTreeSet<&String> = goers.map(|g| &g.node).collect();
+        assert_eq!(w.signals.strides.keys().collect::<BTreeSet<_>>(), goers);
+    }
+
+    #[test]
+    fn only_those_are_looked_at_whom_a_pass_over_all_would_find() {
+        let (mut w, _) = crowd(&["p", "q", "r", "s", "u", "o"]);
+        // Four who sound, and three who hear; p does not hear himself.
+        assert_eq!(w.signals.heard.len(), 11);
+        for t in [0, 10_000, 100_000, 300_000] {
+            w.run_to(t).unwrap();
+            check_lists(&w);
+            for island in w.all_islands() {
+                let island = w.binding.islands.get(island).unwrap();
+                let all = w.signals.heard.keys().filter(|(emitter, hearer)| {
+                    let from = &w.signals.air[emitter].from;
+                    island.nodes.contains(from) || island.nodes.contains(hearer)
+                });
+                let all: BTreeSet<(String, String)> = all.cloned().collect();
+                assert_eq!(w.told_here(island), all, "{:?} at {t} ms", island.nodes);
+            }
+        }
+
+        // u can hold k1 now.
+        w.bring_all().unwrap();
+        let book = Arc::clone(&w.book);
+        w.places.stuff(&book, &mut w.stores, "t.u", "k1").unwrap();
+        let touched = BTreeSet::from(["t.u".to_string()]);
+        let binding = Arc::make_mut(&mut w.binding);
+        let change = binding
+            .change(&book, &mut w.places, &mut w.stores, &touched)
+            .unwrap();
+        let air = w.signals.air.iter();
+        let gone = air.filter(|(emitter, air)| !still_sends(&w.binding, emitter, air));
+        let gone: BTreeSet<String> = gone.map(|(emitter, _)| emitter.clone()).collect();
+        let want = ["m1@t.u!0", "m5@t.o>t.u/t#0!0"].map(str::to_string);
+        assert_eq!(gone, BTreeSet::from(want));
+        assert_eq!(w.gone(&w.binding, &change), gone);
+
+        w.bound_anew(&change).unwrap();
+        check_lists(&w);
+        check_strides(&w);
+        assert_eq!(w.signals.heard.len(), 5);
+        for emitter in &gone {
+            assert!(!w.signals.air.contains_key(emitter));
+            let ends = w.signals.way.iter();
+            let ends = ends.filter(|(_, a)| a.emitter == *emitter && silent(&a.felt));
+            let ends: BTreeSet<&str> = ends.map(|(due, _)| due.node.as_str()).collect();
+            assert_eq!(ends, BTreeSet::from(["t.p", "t.q", "t.s"]));
+        }
+        // All of it is noted.
+        let (before, mark) = (w.signals.clone(), w.signals.mark());
+        w.hush("m1@t.p!0", &mut Then::at(w.now_ms)).unwrap();
+        assert_ne!(w.signals, before);
+        w.signals.back(mark);
+        assert_eq!(w.signals, before);
+    }
+
+    #[test]
+    fn a_new_hearer_is_told_where_a_sender_in_a_long_step_is_now() {
+        // What p holds goes down by 1 J in a second, and m goes 1 m. r, far away, has heard both all the time.
+        let book = json!({
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "vx": ["m s^-1", "how fast it goes east"],
+                "loud": ["1", "how loud it is"], "hits": ["1", "how often it was heard"],
+                "held": ["J", "what is stored"], "spent": ["J", "what is stored elsewhere"]
+            },
+            "carriers": {"hum": {
+                "sends": {"v": "1"}, "reads": {"a.held": "J"}, "num": {"j1": "1 J"}, "speed": "10 m s^-1",
+                "feel": {"near": "v", "left": "v*a.held/j1"}
+            }},
+            "laws": [
+                {"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+                {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+                {"id": "m3", "on": ["a"], "do": [{"energy": "1 W", "from": "a.held", "to": "a.spent"}]},
+                {"id": "m4", "on": ["a"], "event": true, "when": "a.gets.hum.near>1000", "do": [{"state": "a.hits", "by": "1"}]}
+            ]
+        });
+        let p = json!({"state": {"loud": "1"}, "energy": {"held": "1e6 J", "spent": "0 J"}});
+        let m = json!({"state": {"loud": "1"}, "energy": {"held": "5 J"}});
+        let hears = || json!({"state": {"hits": "0"}});
+        let things = json!({
+            "t": {"nodes": {"p": at(0.0, p), "m": goes(0.0, m), "r": at(100_000.0, hears())}},
+            "u": {"nodes": {"q": at(100.0, hears())}}
+        });
+        let (mut w, c) = empty(&book, &things);
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(500_500).unwrap();
+        for node in ["t.p", "t.m"] {
+            let island = w.island_of(node).unwrap();
+            assert!(w.pace(island).unwrap().at_ms < 500_000, "{node}");
+        }
+        w.place("u", &c.things["u"]).unwrap();
+        check_lists(&w);
+        check_strides(&w);
+        let path = |from: &str| {
+            let pair = (format!("m1@{from}!0"), "u.q".to_string());
+            w.signals.heard[&pair].path.clone().unwrap()
+        };
+        let (p, m) = (path("t.p"), path("t.m"));
+        assert_eq!(p.to_m, [100.0, 0.0, 0.0]);
+        // A store fades by its law: with 1e6 J, of which 0.01 of the scale is 10 J, a share of 1e-5 of the 500.5 J stays.
+        let held = 1e6 - 500.5 * (1.0 - 1e-5);
+        assert!((p.words[0] - held).abs() < 1e-5, "{p:?}");
+        assert!((m.to_m[0] + 400.5).abs() < 1e-6, "{m:?}");
+        assert_eq!(m.words, [5.0]);
+    }
+
+    #[test]
+    fn strides_after_a_change_are_those_of_an_opened_world() {
+        let (mut w, c) = crowd(&["s", "u", "o"]);
+        let check_opened = |w: &mut World, goers: &[&str]| {
+            check_lists(w);
+            check_strides(w);
+            let strides = w.signals.strides.keys().map(String::as_str);
+            assert_eq!(strides.collect::<Vec<_>>(), goers);
+            let mut opened = World::load(Arc::clone(&w.book), &w.save().unwrap()).unwrap();
+            assert_eq!(opened.signals, w.signals);
+            let later = w.now_ms + 50_000;
+            for w in [&mut opened, &mut *w] {
+                w.run_to(later).unwrap();
+            }
+            assert_eq!(opened.save().unwrap(), w.save().unwrap());
+        };
+        check_opened(&mut w, &["t.s"]);
+        // Nobody sounds any more, so s goes by nobody.
+        let some = Quantity::parse(&w.book.units, "1 kg").unwrap();
+        w.give("t.u", "k1", &some).unwrap();
+        check_opened(&mut w, &[]);
+        w.place("v", &c.things["v"]).unwrap();
+        check_opened(&mut w, &["t.s"]);
     }
 }

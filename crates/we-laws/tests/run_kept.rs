@@ -225,6 +225,189 @@ fn what_is_refused_leaves_no_trace() {
     assert_eq!(w.work(), other.work());
 }
 
+/// The instant at which a node stands: the end of the last step that was taken.
+fn stands(w: &World, node: &str) -> Ms {
+    let saved: Value = serde_json::from_str(&w.save().unwrap()).unwrap();
+    saved["nodes"][node]["pace"]["at_ms"].as_i64().unwrap()
+}
+
+/// Something hot that sounds, with a link to the cold node of the pair.
+fn horn() -> Value {
+    let node = json!({"stuff": {"ore": "1 kg"}, "T": "400 K", "state": {"loud": "1"}});
+    let mut horn = at(0.0, node);
+    horn["links"] = json!([{"a": "n", "b": "pair.cold", "par": {"wire": "1 W K^-1"}}]);
+    horn
+}
+
+#[test]
+fn what_is_refused_after_others_were_brought_leaves_no_trace() {
+    let c = checked(&json!({
+        "pair": pair("500 K"),
+        "ear": at(50.0, json!({"state": {"hits": "0"}})),
+        "horn": horn()
+    }));
+    let mut fine = empty(&c);
+    for id in ["pair", "ear"] {
+        fine.place(id, &c.things[id]).unwrap();
+    }
+    fine.run_to(333_333).unwrap();
+    // No signal can have a number any more. That the ear cannot be told is found last of all.
+    let mut saved: Value = serde_json::from_str(&fine.save().unwrap()).unwrap();
+    saved["signals"]["next"] = json!(u64::MAX);
+    let mut w = World::load(Arc::new(fine.book().clone()), &saved.to_string()).unwrap();
+    w.run_to(333_334).unwrap();
+    let mut other = w.clone();
+
+    let before = w.save().unwrap();
+    for _ in 0..2 {
+        let e = w.place("horn", &c.things["horn"]).unwrap_err().to_string();
+        assert!(e.contains("too many signals"), "{e}");
+        assert_eq!(w.save().unwrap(), before);
+        assert_eq!(w.work(), other.work());
+        w.check_kept().unwrap();
+    }
+    for w in [&mut w, &mut other] {
+        w.run_to(HOUR).unwrap();
+        w.check_kept().unwrap();
+    }
+    assert_eq!(w.save().unwrap(), other.save().unwrap());
+    assert_eq!(w.work(), other.work());
+
+    // With numbers left it can be placed. The pair was in a step and is brought to now; the ear only hears of it later and keeps its step.
+    let (hot, ear) = (stands(&fine, "pair.hot"), stands(&fine, "ear.n"));
+    assert!(hot < 333_333 && ear < 333_333, "{hot} {ear}");
+    fine.place("horn", &c.things["horn"]).unwrap();
+    fine.check_kept().unwrap();
+    assert_eq!(stands(&fine, "pair.hot"), 333_333);
+    assert_eq!(stands(&fine, "ear.n"), ear);
+    fine.run_to(333_333 + 6_000).unwrap();
+    assert_eq!(get(&fine, "ear.n", "hits"), 1.0);
+    assert!(fine.books().unwrap().is_zero());
+}
+
+/// Things that come while a world runs, and a new sort of store; before each run on to an instant `between` may do something else.
+fn arrivals(c: &Checked, mut between: impl FnMut(&mut World, Ms)) -> World {
+    let mut w = empty(c);
+    for id in ["pair", "one"] {
+        w.place(id, &c.things[id]).unwrap();
+    }
+    let mut until = 0;
+    for id in ["ear", "lid", "king", "horn", "two", "bell"] {
+        until += 123_457;
+        between(&mut w, until);
+        w.run_to(until).unwrap();
+        w.place(id, &c.things[id]).unwrap();
+        w.check_kept().unwrap();
+        // While what was just sent is on its way, and those who were there are in their steps.
+        until += 1_501;
+        between(&mut w, until);
+        w.run_to(until).unwrap();
+        if id == "king" {
+            let some = Quantity::parse(&w.book().units, "1 kg").unwrap();
+            w.give("lid.n", "mud", &some).unwrap();
+            w.check_kept().unwrap();
+        }
+    }
+    between(&mut w, HOUR);
+    w.run_to(HOUR).unwrap();
+    w.check_kept().unwrap();
+    w
+}
+
+/// Everything that the tests with arrivals place.
+fn guests() -> Checked {
+    let follower = |weight: &str| {
+        json!({"nodes": {"n": {
+            "ref": {"lord": "king.n"}, "par": {"weight": weight}, "state": {"steps": "0"}
+        }}})
+    };
+    checked(&json!({
+        "pair": pair("500 K"),
+        "one": follower("2 s^-1"),
+        "two": follower("5 s^-1"),
+        "king": {"nodes": {"n": {"par": {"order": "3 s^-1"}, "state": {"served": "0"}}}},
+        "lid": {
+            "nodes": {"n": {"stuff": {"ore": "1 kg"}, "T": "400 K", "par": {"soak": "0.001 s^-1"}}},
+            "links": [{"a": "n", "b": "pair.cold", "par": {"wire": "1 W K^-1"}}]
+        },
+        "horn": horn(),
+        "bell": at(120.0, json!({"state": {"loud": "2"}})),
+        "ear": at(50.0, json!({"state": {"hits": "0"}}))
+    }))
+}
+
+#[test]
+fn slices_looks_and_openings_change_no_bit_of_a_world_to_which_things_come() {
+    let c = guests();
+    let once = arrivals(&c, |_, _| {});
+    let want = once.save().unwrap();
+    let cuts = |w: &World, until: Ms| -> Vec<Ms> {
+        let from = w.now_ms();
+        (1..8).map(|i| from + (until - from) * i / 8).collect()
+    };
+    let sliced = arrivals(&c, |w, until| {
+        for cut in cuts(w, until) {
+            w.run_to(cut).unwrap();
+        }
+    });
+    assert_eq!(sliced.save().unwrap(), want);
+    assert_eq!(sliced.events(), once.events());
+    let looked = arrivals(&c, |w, until| {
+        w.look(until + 777).unwrap();
+        for cut in cuts(w, until) {
+            w.run_to(cut).unwrap();
+            w.look(cut).unwrap();
+        }
+    });
+    assert_eq!(looked.save().unwrap(), want);
+    let opened = arrivals(&c, |w, until| {
+        for cut in cuts(w, until) {
+            w.run_to(cut).unwrap();
+            *w = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+            w.check_kept().unwrap();
+        }
+    });
+    assert_eq!(opened.save().unwrap(), want);
+    assert!(once.books().unwrap().is_zero());
+}
+
+#[test]
+fn two_things_that_come_at_one_instant_may_come_in_either_order() {
+    let c = guests();
+    for pair in [
+        ["one", "king"],
+        ["one", "two"],
+        ["bell", "ear"],
+        ["lid", "horn"],
+        ["horn", "ear"],
+    ] {
+        let [mut w, mut other] = [pair, [pair[1], pair[0]]].map(|ids| {
+            let mut w = empty(&c);
+            w.place("pair", &c.things["pair"]).unwrap();
+            w.run_to(333_333).unwrap();
+            for id in ids {
+                w.place(id, &c.things[id]).unwrap();
+                w.check_kept().unwrap();
+            }
+            w
+        });
+        for until in [333_333, 400_000, HOUR] {
+            for w in [&mut w, &mut other] {
+                w.run_to(until).unwrap();
+            }
+            // The save has every value, and with the paces also the islands.
+            assert_eq!(w.save().unwrap(), other.save().unwrap(), "{pair:?} {until}");
+            for id in pair {
+                assert_eq!(w.wakes(id), other.wakes(id), "{pair:?} {id}");
+                for law in w.book().laws.keys() {
+                    let (one, two) = (w.why(id, law).unwrap(), other.why(id, law).unwrap());
+                    assert_eq!(one, two, "{pair:?} {id} {law}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_step_whose_news_cannot_be_told_has_not_happened() {
     let c = checked(&json!({
