@@ -471,6 +471,107 @@ fn heat_never_drives_but_where_the_law_says_by_what() {
     }
 }
 
+#[test]
+fn the_heat_of_the_outside_drives_no_more_than_that_of_a_node() {
+    let cart = || json!({"stuff": {"ore": "1 kg"}, "state": {"vx": "0 m s^-1"}});
+    let air = json!({"outside": true, "stuff": {"ore": "1 kg"}});
+    let law = |force: &str, end: &str| {
+        let mut push = json!({"push": force, "along": "x"});
+        push[end] = json!("b");
+        json!({"id": "drives", "on": ["a", "b"], "do": [push]})
+    };
+    let pull = json!({"pull": "10 N"});
+    let told = ["drives@t.p>t.q/t#0 motion: would make motion out of heat"];
+    // With and without a temperature; as the one that pays and as the one that only takes the heat.
+    for sky in [air.clone(), json!({"outside": true})] {
+        for end in ["by", "to"] {
+            let thing = pair(cart(), sky.clone(), pull.clone());
+            let laws = json!([law("l.pull", end)]);
+            let still = go(&mut world(laws, &thing, World::TOLERANCE), 5000, 5);
+            assert_eq!((get(&still, "p", "vx"), get(&still, "p", "x")), (0.0, 0.0));
+            assert_eq!(gaps(&still), told);
+
+            // The same at once.
+            let mut kick = law("l.pull*(1 s)", end);
+            kick["event"] = json!(true);
+            let mut w = world(json!([kick]), &thing, World::TOLERANCE);
+            let still = go(&mut w, 1000, 2);
+            assert_eq!(get(&still, "p", "vx"), 0.0);
+            assert!(done(&still).is_empty(), "{:?}", done(&still));
+            assert_eq!(gaps(&still), told);
+        }
+    }
+
+    // Where the law says by what, it drives, and the outside pays for all of the motion.
+    let mut engine = law("l.pull", "by");
+    engine["makes_work"] = json!("an engine");
+    let thing = pair(cart(), air, pull);
+    let end = go(
+        &mut world(json!([engine]), &thing, World::TOLERANCE),
+        5000,
+        5,
+    );
+    near(get(&end, "p", "vx"), 50.0, 1e-3);
+    let account = end.account();
+    let paid = account.iter().find(|row| row.name == "t.q.H").unwrap();
+    near(-paid.amount, motion(&end, "p"), 1e-3);
+    no_gaps(&end);
+}
+
+#[test]
+fn a_push_on_nothing_does_nothing_and_says_so() {
+    let thing = json!({"nodes": {"p": {
+        "stuff": {"ore": "0 kg"}, "par": {"pull": "10 N"}, "state": {"vx": "0 m s^-1"}
+    }}});
+    let told = ["pulls@t.p inertia: an inertia must stay above zero"];
+    let pulls = |force: &str, event: bool| {
+        json!([{"id": "pulls", "on": ["a"], "event": event, "outside": "for the test", "do": [
+            {"push": force, "along": "x", "by": "w"}
+        ]}])
+    };
+    for laws in [pulls("a.pull", false), pulls("a.pull*(1 s)", true)] {
+        let mut w = world(laws, &thing, World::TOLERANCE);
+        for ms in [1, 10_000] {
+            let end = go(&mut w, ms, 1);
+            assert_eq!((get(&end, "p", "vx"), get(&end, "p", "x")), (0.0, 0.0));
+            assert!(done(&end).is_empty(), "{:?}", done(&end));
+            assert_eq!(gaps(&end), told);
+        }
+    }
+}
+
+#[test]
+fn a_cart_that_runs_empty_while_it_is_pulled_gets_no_absurd_speed() {
+    let laws = json!([
+        {"id": "pulls", "on": ["a"], "outside": "for the test", "do": [
+            {"push": "a.pull", "along": "x", "by": "w"}
+        ]},
+        {"id": "pours", "on": ["a", "b"], "when": "l.tied>0", "do": [
+            {"move": "a.flows", "of": "ore", "from": "a", "to": "b"}
+        ]}
+    ]);
+    let thing = pair(
+        json!({"stuff": {"ore": "10 kg"}, "par": {"pull": "10 N", "flows": "1 kg s^-1"}, "state": {"vx": "0 m s^-1"}}),
+        json!({"stuff": {"ore": "1 kg"}}),
+        json!({"tied": "1"}),
+    );
+    for tol in BOTH {
+        let mut w = world(laws.clone(), &thing, tol);
+        // The rest keeps its speed when some of it leaves: 10 m/s x ln(10 kg / 5 kg).
+        let half = go(&mut w, 5000, 5);
+        close(get(&half, "p", "vx"), 10.0 * math::ln(2.0), 2e-2);
+        no_gaps(&half);
+        let end = go(&mut w, 60_000, 11);
+        assert_eq!(get(&end, "p", "kg.ore"), 0.0);
+        near(get(&end, "q", "kg.ore"), 11.0, 1e-12);
+        // The last crumbs get fast, but nothing like 10 N on 1e-30 kg.
+        let v = get(&end, "p", "vx");
+        assert!((10.0..1e4).contains(&v), "{v} m/s");
+        let told = ["pulls@t.p inertia: an inertia must stay above zero"];
+        assert_eq!(gaps(&end), told);
+    }
+}
+
 // ---- meeting and handing over ----
 
 #[test]

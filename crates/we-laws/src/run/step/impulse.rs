@@ -4,7 +4,7 @@
 //! The energy of motion has no store, so every joule that a speed gains or loses is booked here on a store: what goes out of the stores is exactly, to the
 //! grain, what [`super::super::motion::Mover::energy`] finds more afterwards.
 use super::super::bind::{Island, What};
-use super::super::gauge::Gauge;
+use super::super::gauge::{Gauge, NO_MASS};
 use super::super::grains::Grains;
 use super::super::motion::{Inertia, Mover};
 use super::super::store::SlotId;
@@ -44,7 +44,8 @@ pub(super) enum Cut {
     /// A push that heat pays would drive. The deed with this number does only this share of what it does now: that at which it brings the two to
     /// rest against each other. (At the share at which its work is 0 they would fly apart as fast as they met, which no friction does.)
     Drives { deed: usize, share: f64 },
-    /// The inertia of a node would not stay above 0. These deeds change it, or if none does, push it.
+    /// The inertia of a node would not stay above 0, or a node is pushed that held no mass when the push began. These deeds change the inertia, or
+    /// if none does, push it.
     Inertia { deeds: Vec<usize> },
 }
 
@@ -71,7 +72,8 @@ pub(super) enum Cut {
 /// * **Rest**: for each mover, energy before + work + 0.5 |x| v^2 of what came - that of what went - energy after. The packets of moved mass that reach a side that
 ///   stands still go into its heat. The rest goes, in grains, to the heat of the node if mass was moved; to `pays` if the inertia is a state that changed; else it is
 ///   rounding, or what a limit of the speed has stopped, and goes to the store of the push with the largest |W| on this mover (the first by key if equal).
-/// * **Place**: + (v0 + v1)/2 x length, in a running step only.
+/// * **Place**: + (v0 + v1)/2 x length, in a running step only. It is never cut: a place cut to a limit while the speed goes on would no longer fit
+///   the work of the pushes. So a place that moves has no limits ([`super::super::motion::check`] refuses them); a push stops it.
 ///
 /// [`super::super::bind::What::Follow`] and [`super::super::bind::What::Work`] are never booked.
 pub(super) fn settle(
@@ -152,6 +154,11 @@ impl Moving<'_> {
     /// Is the inertia a state that has changed?
     fn spun(&self) -> bool {
         matches!(self.mover.inertia, Inertia::Read(Gauge::Level(_))) && !self.same_inertia()
+    }
+
+    /// Is its inertia the mass, and was there none at the start? What a push does to it has no value: [`NO_MASS`] only keeps the division finite.
+    fn began_empty(&self) -> bool {
+        matches!(self.mover.inertia, Inertia::Read(Gauge::Mass(_))) && self.m0 <= NO_MASS
     }
 
     /// What the pushes have done to the speed when mass leaves: b - v0.
@@ -487,10 +494,11 @@ impl<'a> Motion<'a> {
         Ok(())
     }
 
-    /// The first mover whose inertia does not stay above 0, if a deed has to do with that.
+    /// The first mover whose inertia does not stay above 0, or that had no mass at the start, if a deed has to do with that. Moved mass may fill
+    /// an empty node and may empty one, also while it is pushed: the push then acts on what was there.
     fn without_inertia(&self, deeds: &[Deed<'_>]) -> Option<Cut> {
         for (i, m) in self.movers.iter().enumerate() {
-            if m.m1 > 0.0 {
+            if m.m1 > 0.0 && !m.began_empty() {
                 continue;
             }
             let changes = |d: &Deed<'_>| {
@@ -698,7 +706,14 @@ impl<'a> Motion<'a> {
                 let m = &self.movers[self.with_speed(speed)?];
                 let way = (m.v0 / 2.0 + m.v1 / 2.0) * length_s;
                 let x = level(self.ctx, self.start, place) + way;
-                out.push((place, within(row(self.ctx, place)?, x)?));
+                if !x.is_finite() {
+                    return Err(LawsError::Ledger {
+                        store: row(self.ctx, place)?.name.clone(),
+                        amount: x,
+                        most: f64::MAX,
+                    });
+                }
+                out.push((place, x));
             }
         }
         Ok(out)
@@ -718,6 +733,11 @@ mod tests {
 
     /// Two nodes in one island. `a` (2 kg) runs at 3 m/s and turns at 5 / s with the inertia 4; `b` (6 kg) stands. No law of the book pushes.
     fn scene() -> World {
+        with_a("2 kg", "3 m s^-1")
+    }
+
+    /// The same, with so much in `a` and this speed of it.
+    fn with_a(kg: &str, u: &str) -> World {
         let book = json!({
             "world": {"T_air": "300 K"},
             "words": {
@@ -732,8 +752,8 @@ mod tests {
             "laws": [{"id": "joins", "on": ["a", "b"], "do": [{"state": "a.x", "by": "a.k*b.x"}]}]
         });
         let a = json!({
-            "stuff": {"k1": "2 kg"}, "energy": {"held": "100 J"}, "par": {"k": "1 s^-1"},
-            "state": {"u": "3 m s^-1", "om": "5 s^-1", "moi": "4 kg m^2", "x": "0"}
+            "stuff": {"k1": kg}, "energy": {"held": "100 J"}, "par": {"k": "1 s^-1"},
+            "state": {"u": u, "om": "5 s^-1", "moi": "4 kg m^2", "x": "0"}
         });
         let b = json!({"stuff": {"k1": "6 kg"}, "state": {"u": "0 m s^-1", "x": "0"}});
         let things = json!({"t": {"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b"}]}});
@@ -1024,6 +1044,36 @@ mod tests {
             // It left with 3.5 m/s on the mean; in an event after the push.
             let left = if manner == SECOND { 3.5 } else { 4.0 };
             near(o.of(&w, "t.b.u"), 2.0 * left / 8.0);
+        }
+    }
+
+    #[test]
+    fn nothing_cannot_be_pushed_but_it_can_be_filled() {
+        let w = with_a("0 kg", "0 m s^-1");
+        let from_b = What::Push {
+            speed: slot(&w, "t.b.u"),
+            other: Some(slot(&w, "t.a.u")),
+            by: slot(&w, "t.a.E.held"),
+            to: slot(&w, "t.b.H"),
+            from_heat: false,
+        };
+        let still: [(&str, f64); 0] = [];
+        let filled = [("t.a.kg.k1", 1.0), ("t.b.kg.k1", 5.0)];
+        for manner in [SECOND, Manner::Event] {
+            for what in [push(&w, "t.a.E.held", false), from_b.clone()] {
+                let pushes = law(&w, vec![what], Vec::new());
+                for after in [&still[..], &filled[..]] {
+                    // 10 N for 1 ms on 1e-30 kg, and hardly anything.
+                    for a in [1e28, 1e-3] {
+                        let cut = run(&w, &[(pushes.clone(), vec![a])], after, manner);
+                        assert_eq!(cut.err(), Some(Cut::Inertia { deeds: vec![0] }));
+                    }
+                }
+            }
+            let (what, load) = load(&w);
+            let pours = law(&w, vec![what], vec![load]);
+            let o = run(&w, &[(pours, vec![-1.0])], &filled, manner).unwrap();
+            assert_eq!((o.of(&w, "t.a.u"), o.of(&w, "t.b.u")), (0.0, 0.0));
         }
     }
 

@@ -12,6 +12,7 @@ use crate::book::{Book, End, Grain, Motion};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{Expr, Stop};
+use crate::text::g;
 use std::collections::BTreeSet;
 
 /// The beginning of the key of a row that no law of the book says: what has a speed changes its place.
@@ -73,12 +74,12 @@ pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<
 ///
 /// Lacking: the speed at `of`, if that is no state there. (An outside node has none, so a law that pushes one sleeps.) The payer is `by`, else
 /// `to`; the taker is `to`, else `by` (the checker saw that one of them is there). `against`: only if that node is not outside and its
-/// speed is a state does it get the push the other way; else it counts as standing still.
+/// speed is a state does it get the push the other way; else it stands still. A speed that is only a number is refused ([`speed_at`]).
 ///
 /// Flows, in this order, v the speed at `of` and vo that at `against` (0 without one):
 /// 1. [`What::Push`], rate F / I, not fading.
 /// 2. With a moving `against`: [`What::Follow`], rate -F / its own inertia.
-/// 3. [`What::Work`] that the payer gives: max(F (v - vo), 0). Not for a payer that is heat of a node inside without `makes_work`
+/// 3. [`What::Work`] that the payer gives: max(F (v - vo), 0). Not for a payer that is heat of a node, inside or outside, without `makes_work`
 ///    (`from_heat`): such a push never gets work ([`super::super::step::eval::rates`]).
 /// 4. [`What::Work`] that the taker gets: max(-F (v - vo), 0).
 ///
@@ -115,10 +116,7 @@ pub(super) fn push(
     let (force, gives, takes, hot, cold) = (force?, gives?, takes?, hot?, cold?);
     let ((speed, v), other) = (speed?, other?);
 
-    let from_heat = match payer {
-        End::Node(letter) => !s.spot(letter)?.outside && law.makes_work.is_none(),
-        _ => false,
-    };
+    let from_heat = matches!(payer, End::Node(_)) && law.makes_work.is_none();
     let mut drives = force.clone();
     drives.extend(s.of_node(of, &m.inertia)?);
     drives.push(Op::Div);
@@ -161,12 +159,22 @@ pub(super) fn push(
 /// A state of motion as a slot and as the code that reads it.
 type Speed = (SlotId, Vec<Op>);
 
-/// The speed of a node on one way. None: it does not move on it, or is outside, or there is no letter (the outside itself).
+/// The speed of a node on one way. None: it does not move on it, or is outside, or there is no letter (the outside itself); it stands still.
+///
+/// Refused: a node whose speed is a plain number other than 0. A law reads that number, but nothing here can count with it: no push slows the node
+/// down, and its motion is in no book. As standing still it would give a wrong work, a wrong heat and a wrong motion of mass that comes from it.
 fn speed_at(s: &mut PlaceScope<'_>, letter: Option<&str>, word: &str) -> Result<Option<Speed>> {
     let Some(letter) = letter else {
         return Ok(None);
     };
     let spot = s.spot(letter)?;
+    if let Some(v) = spot.par.get(word).filter(|v| **v != 0.0) {
+        return Err(LawsError::why(format!(
+            "{} has the speed {word} = {} only as a number; a push and mass that moves count only a speed that is a state",
+            spot.name,
+            g(*v, 6)
+        )));
+    }
     match spot.state.get(word).filter(|_| !spot.outside) {
         Some(slot) => Ok(Some((*slot, s.of_node(letter, word)?))),
         None => Ok(None),
@@ -232,6 +240,8 @@ fn going(amount: &[Op], kg: f64) -> Vec<Op> {
 ///
 /// Order for each row: down and up while the mass goes on, then down and up while it goes back. Two letters that are the same node: nothing. A
 /// field that is not there is wanted; that of an outside node is the account `~out.E.<field>`.
+///
+/// The gas that a turn sends to another node comes through here too, always without `by`: if it rises, that goes into `lifts`.
 pub(super) fn heights(
     s: &mut PlaceScope<'_>,
     d: &mut Draft,
@@ -405,14 +415,17 @@ pub(super) fn spins(
     }
     let of_it = |m: &&Motion| m.inertia == word;
     for m in book.settings.motions.values().filter(of_it) {
-        let Some((speed, v)) = speed_at(s, Some(letter), &m.speed)? else {
-            continue;
+        let moving = match speed_at(s, Some(letter), &m.speed) {
+            Ok(None) => continue,
+            Ok(Some(moving)) => Ok(moving),
+            Err(e) => Err(e),
         };
         let Some(pays) = pays else {
             return Err(LawsError::why(format!("{letter}.{word} is the inertia of a motion; say with \"pays\" which store gives or takes the work of changing it")));
         };
         let (store, hot) = (end(s, pays), heat_at(s, pays));
-        let (store, hot) = (store?, hot?);
+        // The speed comes last, so that a payer that is lacking is told first.
+        let (store, hot, (speed, v)) = (store?, hot?, moving?);
 
         let mut ops = v.clone();
         ops.extend_from_slice(rate);
@@ -435,4 +448,100 @@ pub(super) fn spins(
         out.push((speed, store));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::place::Places;
+    use super::super::super::store::Stores;
+    use super::super::{Binding, What};
+    use crate::{check, Sources};
+    use serde_json::{json, Value};
+
+    /// One law bound in a world with the thing `t`: `a` and `b` with one link.
+    fn bind(on: &[&str], act: &Value, a: &Value, b: &Value) -> Result<Binding, String> {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {
+                "p": {"speed": "u", "inertia": "m"},
+                "ang": {"speed": "om", "inertia": "moi"}
+            },
+            "words": {
+                "p": ["m", "place"], "u": ["m s^-1", "speed"],
+                "ang": ["1", "how far it has turned"], "om": ["s^-1", "how fast it turns"],
+                "moi": ["kg m^2", "what resists turning"], "held": ["J", "what is stored"],
+                "rub": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is pumped"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "l1", "on": on, "do": [act]}]
+        });
+        let par = json!({"rub": "3 kg s^-1", "pump": "0.01 kg s^-1"});
+        let link = json!({"a": "a", "b": "b", "par": par});
+        let thing = json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &thing.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = c.book.unwrap();
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        places
+            .add(&book, &mut stores, "t", &c.things["t"], 0)
+            .unwrap();
+        Binding::make(&book, &mut places, &mut stores).map_err(|e| e.to_string())
+    }
+
+    fn holds(more: &Value) -> Value {
+        let mut node = json!({"stuff": {"k1": "2 kg"}});
+        for (key, x) in more.as_object().unwrap() {
+            node[key] = x.clone();
+        }
+        node
+    }
+
+    fn told(node: &str, word: &str, v: &str) -> String {
+        format!(
+            "l1: t.{node} has the speed {word} = {v} only as a number; a push and mass that moves count only a speed that is a state"
+        )
+    }
+
+    #[test]
+    fn a_speed_that_is_only_a_number_is_never_taken_for_standing_still() {
+        let moves = holds(&json!({"state": {"u": "-1 m s^-1"}}));
+        let rubs =
+            json!({"push": "l.rub*(b.u-a.u)", "along": "p", "of": "a", "against": "b", "to": "b"});
+        let turned =
+            json!({"push": "l.rub*(b.u-a.u)", "along": "p", "of": "b", "against": "a", "to": "a"});
+        let gives = json!({"move": "l.pump", "of": "k1", "from": "b", "to": "a"});
+        let takes = json!({"move": "l.pump", "of": "k1", "from": "a", "to": "b"});
+        for outside in [true, false] {
+            let with = |v: &str| holds(&json!({"outside": outside, "par": {"u": v}}));
+            for act in [&rubs, &turned, &gives, &takes] {
+                let e = bind(&["a", "b"], act, &moves, &with("5 m s^-1")).unwrap_err();
+                assert_eq!(e, told("b", "u", "5"), "{act}");
+            }
+            // 0 is what is counted, so nothing is wrong.
+            for act in [&rubs, &gives, &takes] {
+                let made = bind(&["a", "b"], act, &moves, &with("0 m s^-1")).unwrap();
+                let law = made.laws.iter().find(|l| l.law == "l1").unwrap();
+                let follows = |w: &What| matches!(w, What::Follow { .. });
+                let pushed_back = law.flows.iter().filter(|f| follows(&f.what)).count();
+                // Only a can follow, and only what goes along with mass is there.
+                assert_eq!(pushed_back, usize::from(act.get("move").is_some()), "{act}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_inertia_does_not_change_under_a_speed_that_is_only_a_number() {
+        let act = json!({"state": "a.moi", "by": "4 kg m^2 s^-1", "pays": "a.held"});
+        let mut a = holds(&json!({"state": {"moi": "2 kg m^2"}, "par": {"om": "3 s^-1"}}));
+        // Without the one who pays the law sleeps; that is told first.
+        let made = bind(&["a"], &act, &a, &holds(&json!({}))).unwrap();
+        let lacks = made.asleep.iter().find(|s| s.site.a == "t.a").unwrap();
+        assert_eq!(lacks.lacks, ["a.held"]);
+        a["energy"] = json!({"held": "1000 J"});
+        let e = bind(&["a"], &act, &a, &holds(&json!({}))).unwrap_err();
+        assert_eq!(e, told("a", "om", "3"));
+    }
 }

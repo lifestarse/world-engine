@@ -33,7 +33,8 @@ pub enum Act {
         to: End,
         by: Option<End>,
     },
-    /// The reaction of the row. Gases are taken from and given to the letter `gas`, else `a`.
+    /// The reaction of the row. Gases are taken from and given to the letter `gas`, else `a`. Nobody pays for gas that goes to a higher
+    /// node, so the law then stands still with a gap; leave out `gas` and let a move with `by` take it up.
     Turn { amount: Expr, gas: String },
     /// A force on the letter `of`, else `a`. At least one of `by` (pays the work) and `to` (takes the heat) is there.
     Push {

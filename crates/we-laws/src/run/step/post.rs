@@ -4,7 +4,7 @@ use super::super::gauge::Warmth;
 use super::super::grains::Grains;
 use super::super::store::{SlotId, StoreRow};
 use super::super::world::GapNote;
-use super::eval::{level, refused, seat, MOTION_OUT_OF_HEAT};
+use super::eval::{level, refused, seat, MOTION_OUT_OF_HEAT, NO_INERTIA};
 use super::heat::{last_heat, owing};
 use super::impulse::{settle, Cut, Settled};
 use super::shares::{crumbs, for_what_stays, pulls, ran_dry, rough_pulls, shrink};
@@ -16,8 +16,6 @@ use we_core::math;
 
 /// Rounds in which a law is cut by grains, and rounds in which one is cut because of motion; after them it does nothing in this step.
 const TRIMS: usize = 64;
-/// Why a law does nothing that would leave something without inertia.
-const NO_INERTIA: &str = "an inertia must stay above zero";
 /// A share below this one is less than what was asked for, and not only its rounding.
 pub(super) const WHOLE: f64 = 1.0 - 1e-9;
 /// What is left of a store after so much of it went is only the rounding of f64, 2^-40.

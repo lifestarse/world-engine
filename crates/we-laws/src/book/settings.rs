@@ -68,7 +68,8 @@ impl Settings {
     /// empty meaning; a world constant or a cycle with a dot in its name; one name as constant and cycle; a
     /// cycle that is no whole number of ms above 0; a motion whose speed or place has no word, whose speed is not its place per second, or
     /// whose inertia is neither `m` nor a word (keys: speed inertia), or for which inertia x speed^2 is no energy, or that
-    /// shares its speed with another motion; a `with_mass` row whose store is no
+    /// shares its speed with another motion; a motion whose inertia is the place or the speed of a motion, or whose speed
+    /// is the place of one (the kernel itself changes such words, and nobody would pay for it); a `with_mass` row whose store is no
     /// field (keys: store energy). The unit of its energy is checked in [`super::verify::with_mass`].
     /// A non-empty `shapes` is `not_yet("shapes (things made during play)")`, a motion whose place or speed is [`PACE`]
     /// is `not_yet("time_rate other than 1")`.
@@ -135,6 +136,10 @@ impl Settings {
                 }
                 Err(e) => note(format!("motion {place}"), e),
             }
+        }
+        for (place, e) in out.chained() {
+            out.motions.remove(&place);
+            note(format!("motion {place}"), e);
         }
 
         let carried: Vec<&Value> = match book.get("with_mass") {
@@ -253,6 +258,28 @@ impl Settings {
         })
     }
 
+    /// The motions that hang on what another motion changes, and why each is refused. A motion moves its place, and
+    /// pushes change its speed. If one of these is the inertia of a motion, the energy of that motion changes and no
+    /// row says who pays; if a speed is a place too, two changes meet in one number.
+    fn chained(&self) -> Vec<(String, LawsError)> {
+        let mut out = Vec::new();
+        for (place, m) in &self.motions {
+            let (speed, inertia) = (&m.speed, &m.inertia);
+            let why = if self.motions.contains_key(inertia) {
+                format!("its inertia {inertia} is the place of a motion; nobody would pay for its change")
+            } else if let Some((other, _)) = self.motions.iter().find(|(_, o)| o.speed == *inertia)
+            {
+                format!("its inertia {inertia} is the speed of {other}; nobody would pay for its change")
+            } else if self.motions.contains_key(speed) {
+                format!("its speed {speed} is also the place of a motion; only a push may change a speed")
+            } else {
+                continue;
+            };
+            out.push((place.clone(), LawsError::why(why)));
+        }
+        out
+    }
+
     fn carried(&self, v: &Value) -> Result<WithMass> {
         let row = Row::new("", v, &["store", "energy"])?;
         let store = row.str("store")?;
@@ -350,4 +377,71 @@ fn names(
         note(key.to_string(), LawsError::why("must be a list of texts"));
     }
     texts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The places of the motions that are kept, and the faults.
+    fn read(motions: Value) -> (Vec<String>, Vec<String>) {
+        let book = json!({
+            "words": {
+                "p": ["m", "a place"], "u": ["m s^-1", "its speed"],
+                "acc": ["m s^-2", "how fast the speed changes"],
+                "ang": ["1", "how far it has turned"], "om": ["s^-1", "how fast it turns"],
+                "moi": ["kg m^2", "what resists turning"],
+                "dmoi": ["kg m^2 s^-1", "how fast that changes"],
+                "wt": ["kg", "what resists a push"], "wts": ["kg s", "the sum of it over time"],
+                "k1": ["kg^-1 m^-2", "for the tests"], "k2": ["kg^-1 m^2 s^-2", "for the tests"],
+                "k3": ["kg s^2", "for the tests"]
+            },
+            "motions": motions,
+        });
+        let mut faults = Vec::new();
+        let book = book.as_object().unwrap();
+        let s = Settings::read(&Units::default(), book, &mut faults);
+        let faults = faults.iter().map(|(_, e)| e.to_string()).collect();
+        (s.motions.into_keys().collect(), faults)
+    }
+
+    #[test]
+    fn a_motion_must_not_hang_on_what_another_motion_changes() {
+        for (motions, kept, want) in [
+            (
+                json!({"ang": {"speed": "om", "inertia": "moi"},
+                       "moi": {"speed": "dmoi", "inertia": "k1"}}),
+                "moi",
+                "motion ang: its inertia moi is the place of a motion",
+            ),
+            (
+                json!({"p": {"speed": "u", "inertia": "wt"},
+                       "wts": {"speed": "wt", "inertia": "k2"}}),
+                "wts",
+                "motion p: its inertia wt is the speed of wts",
+            ),
+            (
+                json!({"p": {"speed": "u", "inertia": "m"},
+                       "u": {"speed": "acc", "inertia": "k3"}}),
+                "u",
+                "motion p: its speed u is also the place of a motion",
+            ),
+        ] {
+            let (places, faults) = read(motions);
+            assert_eq!(places, [kept], "{faults:?}");
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert!(faults[0].starts_with(want), "{faults:?}");
+        }
+    }
+
+    #[test]
+    fn motions_with_an_inertia_that_no_motion_changes_are_kept() {
+        let (places, faults) = read(json!({
+            "ang": {"speed": "om", "inertia": "moi"},
+            "p": {"speed": "u", "inertia": "wt"},
+        }));
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(places, ["ang", "p"]);
+    }
 }

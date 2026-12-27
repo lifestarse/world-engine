@@ -391,6 +391,9 @@ fn carry(
     Ok(())
 }
 
+/// A turnover of the reaction. Gases of another node take their heat, motion and height along as in [`carry`].
+///
+/// A turn has no `by`, so nobody pays when they rise: then the law does nothing and says so ([`super::Bound::lifts`]).
 fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Result<()> {
     let book = s.book;
     let Some(r) = s.reaction else {
@@ -424,8 +427,7 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
 
     // Gases that belong to another node take their heat out of `a`, or bring it.
     let apart = s.spot("a")?.name != s.spot(gas)?.name;
-    let gases = kinds.iter().filter(|(k, _)| apart && k.gas);
-    let kg_over: f64 = gases.map(|(k, n)| k.kg * n).sum();
+    let kg_over = if apart { mass_over(&kinds) } else { 0.0 };
     kinds.retain(|(k, _)| apart && k.gas && has_content(k));
     let brings = gases_bring(s, &kinds, gas, Course::On);
     let rate = rate(s, amount)?;
@@ -455,8 +457,29 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
     }
     if kg_over != 0.0 {
         push::loads(s, d, flow, &rate, kg_over, (Some("a"), Some(gas)))?;
+        push::heights(s, d, &rate, kg_over, ("a", gas), None)?;
     }
     Ok(())
+}
+
+/// The kg that go from `a` to the node of the gases for one unit of turnover: what the gases gain. If only gases have a mass, nothing
+/// goes over; what their sum is off then, and a rest of rounding, is no mass on its way.
+fn mass_over(kinds: &[(&Kind, f64)]) -> f64 {
+    let (mut over, mut stays, mut size) = (0.0f64, false, 0.0f64);
+    for (kind, n) in kinds {
+        let kg = kind.kg * n;
+        size += kg.abs();
+        if kind.gas {
+            over += kg;
+        } else {
+            stays |= kg != 0.0;
+        }
+    }
+    if stays && over.abs() > 1e-12 * size {
+        over
+    } else {
+        0.0
+    }
 }
 
 /// Makes of a turnover the heat that goes from `a` to the node of the gases: the sum of n (h + c_p (T - T0)). What is made has the
@@ -532,6 +555,13 @@ mod tests {
 
     /// The world after so many seconds, with the thing `t` in it: `a` and `b` with one link.
     fn after(seconds: i64, act: Value, a: Value, b: Value) -> World {
+        let w = ran(seconds, act, json!({"k1": -1, "g1": 1}), a, b);
+        assert_eq!(w.gaps().count(), 0);
+        w
+    }
+
+    /// The same with this reaction, and there may be gaps.
+    fn ran(seconds: i64, act: Value, turn: Value, a: Value, b: Value) -> World {
         let turns = act.get("turn").is_some();
         let on = if turns {
             vec!["a", "b", "r"]
@@ -539,19 +569,21 @@ mod tests {
             vec!["a", "b"]
         };
         let mut book = json!({
-            "world": {"T_air": "300 K"},
+            "world": {"T_air": "300 K", "g": "10 m s^-2"},
             "cycles": {"round": "1000 s"},
-            "words": {"pump": ["kg s^-1", "what is pumped"]},
+            "fields": ["height"],
+            "with_mass": [{"store": "height", "energy": "w.g*(a.z-b.z)"}],
+            "words": {"pump": ["kg s^-1", "what is pumped"], "z": ["m", "height"]},
             "kinds": {
                 "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "tags": ["loose"]},
                 "k2": {"of": {"e": 1}, "c_p": "500 J kg^-1 K^-1", "tags": ["loose"]},
-                "g1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "gas": true, "M": "0.05 kg mol^-1"}
+                "g1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "gas": true, "M": "0.05 kg mol^-1"},
+                "g2": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "gas": true, "M": "0.05 kg mol^-1"}
             },
             "laws": [{"id": "l1", "on": on, "do": [act]}]
         });
         if turns {
-            book["reactions"] =
-                json!([{"id": "r1", "by": ["l1"], "turn": {"k1": -1, "g1": 1}, "reverse": true}]);
+            book["reactions"] = json!([{"id": "r1", "by": ["l1"], "turn": turn, "reverse": true}]);
         }
         let link = json!({"a": "a", "b": "b", "par": {"pump": "0.01 kg s^-1"}});
         let thing = json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}});
@@ -563,7 +595,6 @@ mod tests {
         let mut w = World::new(Arc::new(c.book.unwrap()), 0.001).unwrap();
         w.place("t", &c.things["t"]).unwrap();
         w.run_to(seconds * 1000).unwrap();
-        assert_eq!(w.gaps().count(), 0);
         assert!(w.books().unwrap().is_zero());
         w
     }
@@ -656,5 +687,76 @@ mod tests {
         near(&w, "a", "T", (10.0 * 400.0 + 300.0) / 11.0);
         near(&w, "b", "kg.g1", 1.0);
         near(&w, "b", "T", 300.0);
+    }
+
+    /// The node with a height, m.
+    fn high(mut node: Value, z: &str) -> Value {
+        node["par"] = json!({"z": z});
+        node
+    }
+
+    fn solid() -> Value {
+        holds(json!({"k1": "10 kg"}), "400 K")
+    }
+
+    fn gas() -> Value {
+        holds(json!({"g1": "2 kg"}), "300 K")
+    }
+
+    #[test]
+    fn the_gas_of_a_turn_that_falls_warms_where_it_lands() {
+        let kg = |w: &World, node: &str, kind: &str| {
+            let got = w.get(&format!("t.{node}"), &format!("kg.{kind}"));
+            got.unwrap().unwrap().value
+        };
+        // 1 kg falls by 1000 m: 10 kJ.
+        let on = json!({"turn": "l.pump", "gas": "b"});
+        let w = after(100, on, high(solid(), "1000 m"), high(gas(), "0 m"));
+        let fell = kg(&w, "b", "g1") - 2.0;
+        near(&w, "a", "kg.k1", 9.0);
+        near(&w, "a", "height", -fell * 1e4);
+        near(&w, "a", "T", 400.0);
+        near(&w, "b", "T", (2.0 * 300.0 + fell * 410.0) / (2.0 + fell));
+
+        // It runs back: the gas comes down to a.
+        let back = json!({"turn": "-l.pump", "gas": "b"});
+        let w = after(100, back, high(solid(), "0 m"), high(gas(), "1000 m"));
+        let fell = kg(&w, "a", "k1") - 10.0;
+        near(&w, "b", "kg.g1", 1.0);
+        near(&w, "b", "height", -fell * 1e4);
+        near(&w, "b", "T", 300.0);
+        near(&w, "a", "T", (10.0 * 400.0 + fell * 310.0) / (10.0 + fell));
+    }
+
+    #[test]
+    fn a_turn_whose_gas_rises_does_nothing_and_says_so() {
+        for (rate, a, b) in [("l.pump", "0 m", "1000 m"), ("-l.pump", "1000 m", "0 m")] {
+            let act = json!({"turn": rate, "gas": "b"});
+            let turn = json!({"k1": -1, "g1": 1});
+            let w = ran(100, act, turn, high(solid(), a), high(gas(), b));
+            let sorts: Vec<&str> = w.gaps().map(|g| g.note.sort.as_str()).collect();
+            assert_eq!(sorts, ["lift"], "{rate}");
+            let told = w
+                .gaps()
+                .all(|g| g.note.text.ends_with("until a move takes it up"));
+            assert!(told, "{rate}");
+            near(&w, "a", "kg.k1", 10.0);
+            near(&w, "b", "kg.g1", 2.0);
+            near(&w, "a", "height", 0.0);
+        }
+    }
+
+    #[test]
+    fn a_turn_among_gases_alone_lifts_nothing() {
+        // The amounts are balanced only nearly, and that is no mass on its way, up or down.
+        for (a, b) in [("0 m", "1000 m"), ("1000 m", "0 m")] {
+            let act = json!({"turn": "l.pump", "gas": "b"});
+            let turn = json!({"g1": -3, "g2": 2.999});
+            let w = ran(10, act, turn, high(solid(), a), high(gas(), b));
+            assert_eq!(w.gaps().count(), 0);
+            near(&w, "b", "kg.g1", 1.7);
+            near(&w, "b", "kg.g2", 0.3);
+            near(&w, "a", "kg.k1", 10.0);
+        }
     }
 }

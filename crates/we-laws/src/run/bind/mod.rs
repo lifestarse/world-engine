@@ -102,7 +102,7 @@ pub enum What {
         by: SlotId,
         /// Takes the heat while the push brakes.
         to: SlotId,
-        /// `by` is the heat of a node that is not outside, and the row does not say `makes_work`: such a push can only brake.
+        /// `by` is the heat of a node, inside or outside, and the row does not say `makes_work`: such a push can only brake.
         from_heat: bool,
     },
     /// The change of a speed that follows from another flow of the law. For the solver alone.

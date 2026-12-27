@@ -1,6 +1,7 @@
 //! Conditions and rates at one instant (`flags`, `rates` of kernel.py), and small readings that all of a step needs.
 use super::super::bind::{Bound, Gate, Leaf, Pulse, Seat, What};
-use super::super::gauge::{Gauge, Reader, Warmth, EMPTY};
+use super::super::gauge::{Gauge, Reader, Warmth, EMPTY, NO_MASS};
+use super::super::motion::Inertia;
 use super::super::store::{SlotId, Sort};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
@@ -17,6 +18,12 @@ const RAMP: f64 = 1e-3;
 const FADE: f64 = 0.01;
 /// A push out of heat may not drive (`would make motion out of heat`).
 pub(super) const MOTION_OUT_OF_HEAT: &str = "would make motion out of heat";
+/// Why a law does nothing that would leave something without inertia, or that pushes something without mass.
+pub(super) const NO_INERTIA: &str = "an inertia must stay above zero";
+/// Why a law without a turn does nothing that lifts mass.
+const UNPAID_MOVE: &str = "lifts mass and nobody pays for it; say \"by\" in the move";
+/// The same for a law with a turn, which has no `by`.
+const UNPAID_TURN: &str = "lifts mass and nobody pays for it; say \"by\" in the move, and let the gas of a turn stay in \"a\" until a move takes it up";
 /// Below this temperature a giver of heat gives less and less, K.
 const COLD: f64 = 1.001;
 
@@ -268,7 +275,8 @@ fn sides(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Option<Vec<bool>>
 pub enum Rest {
     /// It reads the temperature of something empty. No gap.
     Empty,
-    /// A gap: outside a range, no finite value, a reaction backwards, motion out of heat, a lift without pay, heat uphill.
+    /// A gap: outside a range, no finite value, a reaction backwards, motion out of heat, a push on something without mass, a lift without
+    /// pay, heat uphill.
     Gap(GapNote),
 }
 
@@ -318,7 +326,11 @@ fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
 /// * A turn without `reverse` below 0 (more than 1e-30): `would run its reaction backwards`.
 /// * A push whose payer is heat may only brake, whatever the book says of the second law: with r its rate and dv the speed against the other (against 0
 ///   without one), r dv above 1e-12 |r|, or any r at dv = 0, is `would make motion out of heat`.
-/// * Mass that goes up while nobody pays ([`Bound::lifts`] above 0): `lifts mass and nobody pays for it; say "by" in the move`.
+/// * A push on or against a node whose inertia is its mass and that holds none here: `an inertia must stay above zero`. [`NO_MASS`] only keeps the
+///   division finite, so its rate means nothing. This holds at every instant, not only at the start of a step: a node that runs empty inside
+///   a step makes the solver try a shorter one. Moved mass alone may fill an empty node.
+/// * Mass that goes up while nobody pays ([`Bound::lifts`] above 0): `lifts mass and nobody pays for it; say "by" in the move`; for a law with a
+///   turn there follows `, and let the gas of a turn stay in "a" until a move takes it up`.
 /// * The second law (lines 975-978), unless the book switches it off: the sum over the heat passes that are not `free` of amount / T of the taker minus amount /
 ///   T of the giver must not be below 0 (slack as in the prototype): `would make heat run uphill without enough work to pay for it`. The
 ///   temperature of an empty taker is not known; the law acts only if it is right whatever that temperature is, else it rests. The work
@@ -364,12 +376,16 @@ pub fn rates(
     for code in &law.lifts {
         let x = run(lib, code, &env, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;
         if x > 0.0 {
-            return Err(refusal(
-                law,
-                "lift",
-                "lifts mass and nobody pays for it; say \"by\" in the move",
-            ));
+            let turns = law
+                .flows
+                .iter()
+                .any(|f| matches!(f.what, What::Turn { .. }));
+            let why = if turns { UNPAID_TURN } else { UNPAID_MOVE };
+            return Err(refusal(law, "lift", why));
         }
+    }
+    if pushes_nothing(at, law, &out).map_err(|stop| rest(at.ctx, &law.key, stop))? {
+        return Err(refusal(law, "inertia", NO_INERTIA));
     }
     if makes_motion_of_heat(at, law, &out) {
         return Err(refusal(law, "motion", MOTION_OUT_OF_HEAT));
@@ -410,6 +426,30 @@ fn share(g: &Gate, parts: &[f64]) -> f64 {
         Gate::And(v) => v.iter().map(|g| share(g, parts)).fold(1.0, f64::min),
         Gate::Or(v) => v.iter().map(|g| share(g, parts)).fold(0.0, f64::max),
     }
+}
+
+/// Is there a push on or against a node that moves by its mass and has none?
+fn pushes_nothing(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Result<bool, Stop> {
+    for (f, r) in law.flows.iter().zip(amounts) {
+        let What::Push { speed, other, .. } = &f.what else {
+            continue;
+        };
+        if *r == 0.0 {
+            continue;
+        }
+        for s in std::iter::once(*speed).chain(*other) {
+            let island = seat(at.ctx, s).and_then(|seat| at.ctx.binding.islands.get(seat.island));
+            let mover = island.and_then(|isl| isl.movers.iter().find(|m| m.speed == s));
+            let Some(inertia) = mover.map(|m| &m.inertia) else {
+                continue;
+            };
+            let by_mass = matches!(inertia, Inertia::Read(Gauge::Mass(_)));
+            if by_mass && inertia.read(at)? <= NO_MASS {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Would a push drive that is paid by heat?

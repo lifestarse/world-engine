@@ -606,6 +606,27 @@ fn nothing_cannot_have_a_speed() {
 }
 
 #[test]
+fn a_place_that_moves_has_no_limits() {
+    for (key, limit) in [("min", "0 m"), ("max", "9 m")] {
+        let mut place = json!({"value": "5 m"});
+        place[key] = json!(limit);
+        let thing =
+            |state: Value| json!({"nodes": {"n": {"stuff": {"ore": "1 kg"}, "state": state}}});
+        let moves = thing(json!({"x": place.clone(), "vx": "0 m s^-1"}));
+        let (book, moves) = checked(&moving_book(), &moves);
+        let mut w = World::new(book, World::TOLERANCE).unwrap();
+        let before = w.save().unwrap();
+        let e = w.place("x", &moves).unwrap_err().to_string();
+        let says = "its place x moves with the speed vx, so it can have no min or max";
+        assert!(e.contains(says), "{e}");
+        assert_eq!(w.save().unwrap(), before);
+        // Without a speed it is a state like any other and may have limits.
+        let (_, stands) = checked(&moving_book(), &thing(json!({"x": place})));
+        w.place("x", &stands).unwrap();
+    }
+}
+
+#[test]
 fn slices_and_looks_change_no_bit_of_a_motion() {
     let story = |cuts: &[i64]| {
         let mut w = moving();

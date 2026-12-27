@@ -96,7 +96,8 @@ impl Places {
     ///
     /// A node with the speed of a motion as a state can move: its place is a state too (`movable`, lines 369-373), taken from the numbers of
     /// the node or else 0. Refused: such a node without its inertia or with one that is not above 0; a node without mass that has a speed
-    /// other than 0 where the mass is the inertia (at speed 0 it may stand there empty); an outside node with a speed other than 0.
+    /// other than 0 where the mass is the inertia (at speed 0 it may stand there empty); an outside node with a speed other than 0; such a node
+    /// whose place has a min or max.
     pub fn add(
         &mut self,
         book: &Book,

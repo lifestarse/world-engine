@@ -93,7 +93,8 @@ fn mover(book: &Book, node: &Node, place: &str, m: &Motion) -> Result<Option<Mov
 }
 
 /// What must hold for every node at every instant. Refused: what [`movers`] refuses; an inertia by a word that is not above 0; an outside
-/// node with another speed than 0, because nothing would move it.
+/// node with another speed than 0, because nothing would move it; a place that moves and has limits, because a place cut to a limit while
+/// its speed goes on would no longer fit the work of the pushes.
 pub fn check(book: &Book, stores: &Stores, node: &Node) -> Result<()> {
     for (place, m) in &book.settings.motions {
         let speed = node.state.get(&m.speed).map_or(0.0, |s| stores.value(*s));
@@ -104,6 +105,14 @@ pub fn check(book: &Book, stores: &Stores, node: &Node) -> Result<()> {
         let Some(mover) = mover(book, node, place, m)? else {
             continue;
         };
+        let limited = stores.row(mover.place);
+        if limited.is_some_and(|r| r.lo.is_some() || r.hi.is_some()) {
+            let why = format!(
+                "its place {place} moves with the speed {}, so it can have no min or max; stop it with a push",
+                m.speed
+            );
+            return Err(LawsError::why(why).at(&node.name));
+        }
         let inertia = mover.much(book, stores)?;
         if m.inertia != MASS && inertia <= 0.0 {
             let much = g(inertia, 6);

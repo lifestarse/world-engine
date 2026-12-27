@@ -486,6 +486,12 @@ fn a_changed_motion_in_the_text_is_found() {
     broken("its inertia I is 0", &|v| {
         v["stores"]["x.wheel.I"]["value"] = json!("0000000000000000");
     });
+    // It stands above 2 m, so these limits themselves would hold.
+    for (key, limit) in [("lo", "0000000000000000"), ("hi", "7fe0000000000000")] {
+        broken("its place x moves with the speed vx", &|v| {
+            v["stores"]["x.sled.x"][key] = json!(limit);
+        });
+    }
     broken("by the book with the speed vx", &|v| {
         v["motions"].as_object_mut().unwrap().remove("x");
     });
