@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The account of the energy that signals of a carrier have with them: this, and the name of the carrier.
-const UNDER_WAY: &str = "~out.E.under way/";
+pub(super) const UNDER_WAY: &str = "~out.E.under way/";
+/// With more signals than this on their way a world does not go on. Three who answer each other's pulses double them at every hop.
+const MOST_ON_THE_WAY: usize = 100_000;
 
 /// Something the kernel cannot do right, told by a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +30,8 @@ pub struct GapNote {
     pub at: String,
     /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Of a
     /// carrier also `range <what is sent>`, `math speed`, `math <what is felt>`, `no place`, `no word`, `distance`, `inputs`.
-    /// Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events). Without
+    /// Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events),
+    /// of a law `unpaid` (it says more than the energy that it sends). Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,
@@ -151,6 +154,7 @@ impl World {
     /// Runs to the instant `until` (never backwards; at most [`super::MAX_MS`]). Steps are taken in the order of their ends, at equal ends in the order of
     /// islands. A signal arrives at its ms, `until` included, after all steps that end there. A step that would pass `until` waits, so slicing changes no bit (`run`). On an error the world stands where the last good step left it.
     /// The next step is always worked out ahead, so an error may be that of the step after `until`; then nothing at all can follow.
+    /// More than 100000 signals on their way are an error too, and it comes again at every further call.
     pub fn run_to(&mut self, until: Ms) -> Result<()> {
         if until < self.now_ms {
             return Err(LawsError::why(format!(
@@ -170,6 +174,12 @@ impl World {
             }
         }
         loop {
+            if self.signals.way.len() > MOST_ON_THE_WAY {
+                return Err(LawsError::why(format!(
+                    "more than {MOST_ON_THE_WAY} signals are on their way at {} ms; too many send at once, or pulses set off more and more pulses",
+                    self.now_ms
+                )));
+            }
             let end = self.ahead.first_key_value().map(|((end, _), _)| *end);
             let comes = self.signals.way.first_key_value().map(|(due, _)| due.at_ms);
             let next = end.into_iter().chain(comes).min();
@@ -320,10 +330,15 @@ impl World {
         };
 
         let before = self.stores.levels.clone();
-        if let Err(e) = self.fill(island, &step) {
-            self.stores.levels = before;
-            return Err(e);
-        }
+        let filled = self.fill(island, &step);
+        let owing = filled.and_then(|()| self.overdrawn(&step));
+        let owing = match owing {
+            Ok(owing) => owing,
+            Err(e) => {
+                self.stores.levels = before;
+                return Err(e);
+            }
+        };
         self.set_pace(&island.nodes, step.pace);
         for law in step.armed {
             if let Some(m) = self.memory.get_mut(law) {
@@ -348,7 +363,7 @@ impl World {
         }
         self.steps += step.steps;
         self.calls += step.calls;
-        for account in self.overdrawn(&step.moved) {
+        for account in owing {
             let note = GapNote {
                 at: account,
                 sort: "overdrawn".to_string(),
@@ -362,17 +377,37 @@ impl World {
         self.ask_senders(step.island)
     }
 
-    /// The accounts of what is under way that owe something after these grains were moved.
-    fn overdrawn(&self, moved: &[(SlotId, Grains)]) -> Vec<String> {
-        let booked = &self.stores.levels.booked;
-        let below = moved
-            .iter()
-            .filter(|(slot, _)| booked.get(slot).is_some_and(|x| x.is_negative()));
-        let names = below.filter_map(|(slot, _)| Some(&self.stores.row(*slot)?.name));
-        names
-            .filter(|name| name.starts_with(UNDER_WAY))
-            .cloned()
-            .collect()
+    /// The accounts of what is under way that this step has moved and that owe something at its end. The other islands may stand earlier:
+    /// a sender with long steps is booked after a taker with short ones. So what they move until that instant is counted too. It is worked
+    /// out from where they stand and not from the steps that wait, so it is the same in a world that was just opened.
+    fn overdrawn(&self, step: &Ahead) -> Result<Vec<String>> {
+        let mut owing: BTreeMap<SlotId, (&str, Grains)> = BTreeMap::new();
+        for (slot, _) in &step.moved {
+            let row = self.stores.row(*slot);
+            let row = row.filter(|r| r.name.starts_with(UNDER_WAY));
+            let booked = self.stores.levels.booked.get(slot);
+            if let (Some(row), Some(x)) = (row, booked.filter(|x| x.is_negative())) {
+                owing.insert(*slot, (row.name.as_str(), *x));
+            }
+        }
+        if owing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at_ms = step.pace.at_ms;
+        for other in (0..self.binding.islands.len()).filter(|i| *i != step.island) {
+            if self.pace(other)?.at_ms >= at_ms {
+                continue;
+            }
+            for (slot, x) in self.next_step(other, Some(at_ms))?.moved {
+                if let Some((name, sum)) = owing.get_mut(&slot) {
+                    let more = sum.plus(x);
+                    *sum =
+                        more.ok_or_else(|| LawsError::why("is too full for the ledger").at(name))?;
+                }
+            }
+        }
+        let below = owing.into_values().filter(|(_, x)| x.is_negative());
+        Ok(below.map(|(name, _)| name.to_string()).collect())
     }
 
     /// Moves the grains of a step and sets its states. The values that the step told must be those of the grains.

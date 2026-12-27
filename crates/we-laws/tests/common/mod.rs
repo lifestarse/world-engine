@@ -135,6 +135,44 @@ fn a_wrong_number_is_told_with_its_place_and_the_distance() {
 }
 
 #[test]
+fn a_wrong_signal_is_told_with_its_place() {
+    let told = |change: fn(&mut Value)| {
+        let mut row = case::data("derived.bell");
+        change(&mut row["expected"]["signals"][0]);
+        let case = Case::of(row, None).unwrap();
+        case.compare(&case.run(&Plan::default()), false)
+    };
+    assert_eq!(told(|_| {}), Vec::<String>::new());
+    let twice: fn(&mut Value) = |s| {
+        s["sent"]["E"] = Value::from(2.0);
+        s["tight"]["sent"]["E"] = Value::from(2.0);
+    };
+    let changes: [(fn(&mut Value), &str); 4] = [
+        (twice, "sent ring.E is 1e0; the prototype has 2e0"),
+        (
+            |s| s["delay_exact_ms"] = Value::from(60.0),
+            "on its way for Some(50) ms; it must be Some(60.0) ms",
+        ),
+        (
+            |s| s["sent_at_ms"] = Value::from(900),
+            "sent at 1000 ms by event Some(0) of rings; in the prototype at 900 ms",
+        ),
+        (
+            |s| s["sent_at_ms"] = Value::Null,
+            "sent at Some(1000) ms; in the prototype at None ms",
+        ),
+    ];
+    for (change, want) in changes {
+        let faults = told(change);
+        let [fault] = faults.as_slice() else {
+            panic!("{want}: {faults:#?}");
+        };
+        let start = format!("derived.bell (normal): at 1500 ms ring of x.bell at 17 m: {want}");
+        assert!(fault.starts_with(&start), "{fault}");
+    }
+}
+
+#[test]
 fn slices_looks_openings_and_another_order_of_rows_change_no_bit() {
     let case = Case::load(SHORT).unwrap();
     let once = case.run(&Plan::default());

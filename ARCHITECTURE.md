@@ -154,7 +154,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
-| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains (3.2) | DECISIONS.md 72 to 74 | core | 21 500 |
+| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
 
 Total about 150 000 lines. The count is four above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
@@ -180,7 +180,7 @@ Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land
 
 ### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
 
-`World` holds placed things under one book (DECISIONS.md 72 to 74). It is no part of `WorldState`: no system and no save of the
+`World` holds placed things under one book (DECISIONS.md 72 to 75; how to write a book: `laws/GUIDE.md`). It is no part of `WorldState`: no system and no save of the
 engine uses it yet. Time is whole ms since its start (`Ms`).
 
 | Module of `run/` | Job |
@@ -191,10 +191,14 @@ engine uses it yet. Time is whole ms since its start (`Ms`).
 | `motion` | what moves, what resists a push, and the energy of motion, which has no store and is counted in the sums |
 | `gauge` | what an expression reads at a place, on plain numbers and on lines with an error band |
 | `bind` | which law acts where: `build` one law at one place, `scope` its names, `acts` its actions, `push` its pushes and what mass takes along (height, motion), `draft` all of it before its accounts are opened, `conditions` its comparisons, `islands` what is stepped together and in which order it is solved |
-| `step` | one step of one island: `eval` conditions and rates, `solve` ROS2 with an error estimate, `shares` how much of each law is done if a store runs out, `impulse` pushes and moved mass into speeds and work, `heat` the last heat of an empty node, `post` amounts into grains, `stretch` and `locate` the first ms at which a condition changes; its `mod.rs` length, dates, events and the budget of steps |
-| `world` | the front door: place, run, look, give, set |
+| `step` | one step of one island: `eval` conditions and rates, `solve` ROS2 with an error estimate, `shares` how much of each law is done if a store runs out, `impulse` pushes and moved mass into speeds and work, `heat` the last heat of an empty node, `post` amounts into grains, `stretch` and `locate` the first ms at which a condition changes; `sends` what a row sends and whether it changed enough to be told; its `mod.rs` length, dates, events and the budget of steps |
+| `signal` | what is sent and arrives later: `wave` a carrier made ready (time on the way, what is felt), `path` from sender to hearer, `tell` who hears of it, `arrive` what it does there, `seen` what is felt at a distance; its `mod.rs` what is in the air, on its way and heard |
+| `world` | the front door: place, run, look; it takes steps and arrivals in the order of time |
+| `hand` | what comes from outside: give, set |
 | `ask` | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
-| `save` | the world as text and back; everything but the look-ahead and the list of events |
+| `save` | the world as text (format 3); everything but the look-ahead and the list of events |
+| `open` | a world from its text, or why it cannot be one |
+| `save_signals` | the signals in that text, and whether they fit the book and the laws |
 | `books` | what is there in all, and what the outside gave and took |
 
 
@@ -1965,7 +1969,7 @@ we config   [--pending] [--defaults]                           # undecided keys;
 we laws try <file>                                             # what happens when two described things meet; no save
 we laws check <file>... [--alone] [--laws-dir <dir>]           # a verdict for each row of files with formulas, laws or things
 we laws calc <id> [name=value]... [--laws-dir <dir>]           # the value of one formula; values carry units: "T=300 K"
-we laws run <file> --for <time> [--at <time>]... [--laws-dir <dir>]  # the things of a file in a world of their own, by the laws of the book
+we laws run <file> --for <time> [--at <time>]... [--seen-from <distance>]... [--laws-dir <dir>]  # the things of a file in a world of their own, by the laws of the book
 we laws why <thing> <law> [--file <file>] [--laws-dir <dir>]   # why a law does or does not act on a thing
 ~~~
 
@@ -1994,7 +1998,9 @@ file at instant 0 and prints `wakes`, the `states` of nodes and links at each `-
 and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. A time is a number and a unit: `ms`, `s`, `m` or `min` (both
 minutes), `h`, `d` (86 400 s) or `y` (365 days), such as `90s` or `1.5h`, rounded to whole ms. `--at` may be given several times;
 the instants are sorted, one given twice is told once, and one after `--for` is refused. An `--at` changes no bit of what comes
-after it. `why` places the thing alone, one of the shipped files or of `--file`, and prints the `places` where the letters of the
+after it. `--seen-from` (a number and `mm`, `cm`, `m` or `km`, several times if wished) adds `seen`: for each instant of `states` and each
+distance everything that is sent, its `delay_ms` and what is `felt` of it there, or under `gaps` why that cannot be told.
+`why` places the thing alone, one of the shipped files or of `--file`, and prints the `places` where the letters of the
 law fit: whether it `acts` there, whether its condition holds `now`, and else each word that it `lacks` with unit and meaning, or
 another reason under `because`. If the letters fit nowhere, `hint` says what the law needs. A file with any fault, a time that
 cannot be kept, or a thing that needs something not in this build is a usage error (code `laws`).

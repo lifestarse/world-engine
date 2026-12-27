@@ -3,6 +3,7 @@
 use crate::commands::Outcome;
 use crate::error::{CliError, EXIT_OK, EXIT_USAGE};
 use crate::laws::{refuse, shipped, BOOK, LIBRARY, THINGS};
+use crate::laws_seen::{distance_m, seen_at};
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +29,7 @@ const TIME_UNITS: [(&str, f64); 7] = [
 /// Most names that are suggested for an unknown one.
 const SUGGESTIONS: usize = 5;
 
-/// `we laws run FILE --for TIME [--at TIME]...`.
+/// `we laws run FILE --for TIME [--at TIME]... [--seen-from DISTANCE]...`.
 ///
 /// Reads the shipped library, book and things and `file` ([`crate::laws`]); any fault in them is a refusal with the first fault. Places
 /// all things that `file` holds, in the order of their names, at instant 0; a file without things is refused. Runs with the
@@ -41,11 +42,19 @@ const SUGGESTIONS: usize = 5;
 /// "events": [{"at_ms", "law", "node", "done"}], "gaps": [{"at_ms", "at", "sort", "text"}], "outside": [{"name", "value", "unit"}],
 /// "books": {"close": true, "off": {"J": "0", "kg": "0"}}}` (`off` in grains; `"parts"` in it holds the parts of kinds not counted in kg that are
 /// not 0, if there are any). Places and speeds stand among the words of a node, like all its states. `wakes` names laws of the book only; that a
-/// speed changes a place is none. The value of a word that has none now is null. Books that do not close give `"ok": false` and the exit code of a fault.
+/// speed changes a place is none. The value of a word that has none now is null. What a node hears stands among its words as
+/// `gets.<carrier>.<felt>`. Books that do not close give `"ok": false` and the exit code of a fault.
+///
+/// With `seen_from` there is also `seen`: what of all that is sent is felt so far from its sender ([`World::seen`]), at each instant of
+/// `states`, by instant, distance (sorted, doubles once) and emitter:
+/// `[{"at_ms", "from_m", "carrier", "sender", "law", "sent_at_ms", "sent": {<name>: {"value", "unit"}}, "delay_ms", "arrives_at_ms", "felt": {the same},
+/// "faint", "gaps": [text]}]`. `sent_at_ms` and `arrives_at_ms` are null for what lasts, `delay_ms` if it does not come or that cannot be told. A
+/// pulse stays in the list until the same law sends the next one there, also while it is still on its way.
 pub fn run(
     file: &Path,
     span: &str,
     at: &[String],
+    seen_from: &[String],
     laws_dir: Option<&Path>,
 ) -> Result<Outcome, CliError> {
     let end = time_ms(span)?;
@@ -59,6 +68,12 @@ pub fn run(
         }
         stops.insert(ms);
     }
+    let mut far = Vec::with_capacity(seen_from.len());
+    for text in seen_from {
+        far.push(distance_m(text)?);
+    }
+    far.sort_by(f64::total_cmp);
+    far.dedup();
 
     let loaded = load(Some(file), laws_dir)?;
     if loaded.given.is_empty() {
@@ -85,13 +100,17 @@ pub fn run(
     // The end is told once, also if `at` names it.
     stops.remove(&end);
     let mut states = Vec::with_capacity(stops.len() + 1);
+    let mut seen = Vec::new();
     for ms in stops {
-        states.push(state(&stand(&mut world, ms)?)?);
+        let there = stand(&mut world, ms)?;
+        states.push(state(&there)?);
+        seen.extend(seen_at(&there, &far)?);
     }
     // All that follows is told from where the last state is told: in `world` a step that passes the end still waits, with its gaps
     // and with what it moves.
     let last = stand(&mut world, end)?;
     states.push(state(&last)?);
+    seen.extend(seen_at(&last, &far)?);
     let events: Vec<Value> = last
         .events()
         .iter()
@@ -115,16 +134,20 @@ pub fn run(
         .collect();
     let off = last.books().map_err(|e| refuse(e.to_string()))?;
     let close = off.is_zero();
+    let mut v = json!({
+        "ok": close,
+        "wakes": wakes,
+        "states": states,
+        "events": events,
+        "gaps": gaps,
+        "outside": outside,
+        "books": {"close": close, "off": off_json(&off)},
+    });
+    if !far.is_empty() {
+        v["seen"] = Value::Array(seen);
+    }
     Ok(Outcome {
-        value: Some(json!({
-            "ok": close,
-            "wakes": wakes,
-            "states": states,
-            "events": events,
-            "gaps": gaps,
-            "outside": outside,
-            "books": {"close": close, "off": off_json(&off)},
-        })),
+        value: Some(v),
         exit: if close { EXIT_OK } else { EXIT_USAGE },
     })
 }
@@ -168,11 +191,8 @@ pub fn why(
 /// "2h", "30m", "1.5 h", "250ms" as whole ms, rounded half to even. Units: ms, s, m, min, h, d (86400 s), y (365 days). Refused: no
 /// unit, below 0, not finite, beyond [`we_laws::run::MAX_MS`].
 pub fn time_ms(text: &str) -> Result<i64, CliError> {
-    let t = text.trim();
-    let number = t.trim_end_matches(char::is_alphabetic);
-    let unit = t.strip_prefix(number).unwrap_or("");
+    let (value, unit) = number_and_unit(text);
     let length = TIME_UNITS.iter().find(|(name, _)| *name == unit);
-    let value = number.trim().parse::<f64>().ok().filter(|x| x.is_finite());
     let (Some((_, length)), Some(value)) = (length, value) else {
         return Err(refuse(format!(
             "\"{text}\" is not a time; write a number and ms, s, m (or min), h, d or y, such as 90s or 1.5h"
@@ -189,6 +209,15 @@ pub fn time_ms(text: &str) -> Result<i64, CliError> {
         )));
     }
     Ok(ms as i64)
+}
+
+/// The number, if it is one and finite, and the letters after it.
+pub(crate) fn number_and_unit(text: &str) -> (Option<f64>, &str) {
+    let t = text.trim();
+    let number = t.trim_end_matches(char::is_alphabetic);
+    let unit = t.strip_prefix(number).unwrap_or("");
+    let value = number.trim().parse::<f64>().ok();
+    (value.filter(|x| x.is_finite()), unit)
 }
 
 /// The accepted book and all things, shipped and given.
@@ -364,6 +393,15 @@ fn about(book: &Book, name: &str) -> About {
     if let Some(k) = book.kinds.get(kind) {
         return all(book.units.show(&k.dim), format!("how much {kind} is there"));
     }
+    let arrived = name.strip_prefix("gets.").and_then(|x| x.split_once('.'));
+    let arrived =
+        arrived.and_then(|(id, felt)| Some((id, felt, book.carriers.get(id)?.felt(felt)?)));
+    if let Some((id, felt, dim)) = arrived {
+        return all(
+            book.units.show(dim),
+            format!("{felt} of what arrives of {id}"),
+        );
+    }
     match name {
         "T" => all(
             "K".into(),
@@ -486,6 +524,12 @@ mod tests {
                 json!("K"),
                 json!("temperature; only what holds heat has one"),
             ),
+            (
+                "a.gets.radiant_heat.flux",
+                json!("kg s^-3"),
+                json!("flux of what arrives of radiant_heat"),
+            ),
+            ("a.gets.radiant_heat.smell", Value::Null, Value::Null),
             ("a.owner", Value::Null, Value::Null),
         ] {
             let want = json!({"word": word, "unit": unit, "meaning": meaning});
@@ -514,7 +558,7 @@ mod tests {
         let file =
             std::env::temp_dir().join(format!("we-laws-run-end-{}.json", std::process::id()));
         std::fs::write(&file, given.to_string()).unwrap();
-        let told = |at: &[String]| run(&file, "1h", at, None).unwrap();
+        let told = |at: &[String]| run(&file, "1h", at, &[], None).unwrap();
         let plain = told(&[]);
         let looked = told(&["1h".to_string(), "10m".to_string(), "1m".to_string()]);
         std::fs::remove_file(&file).unwrap();

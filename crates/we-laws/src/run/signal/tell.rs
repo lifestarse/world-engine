@@ -3,7 +3,7 @@
 use super::super::bind::{Binding, Pulse};
 use super::super::save_signals::still_sends;
 use super::super::step::eval::{flags, Point, Rest};
-use super::super::step::sends::{differs, sent};
+use super::super::step::sends::{differs, sent, unpaid};
 use super::super::step::Pulsed;
 use super::super::world::World;
 use super::super::Ms;
@@ -25,6 +25,7 @@ impl World {
     /// at the instant at which the island stands (`resend`), then what moved is told anew (`again`).
     ///
     /// * A row that is not on sends zeros. So does one whose value cannot be worked out; the gap of the step evaluation is kept, once.
+    /// * A row whose energy comes out of a store that is nearly empty still sends what the book says, with the gap `unpaid`.
     /// * v is told if nothing was told yet and one value is not 0, or if for one value |v - L| > step x max(|v|, |L|, 0.1 x peak) with L what was
     ///   told last, or if v became 0 or stopped being 0. Then [`super::Air`] holds it, the peak grows to it, or is 0 again if all values are 0.
     /// * `again`: for each lasting signal that is not silent and each hearer of it, if the sender or the hearer is a node of this island: the
@@ -191,6 +192,7 @@ impl World {
                     }
                     vec![0.0; send.with.len()]
                 });
+                gaps.extend(unpaid(&point, law, send, &sent, &mut stack));
                 out.push(Now {
                     emitter: law.emitter(i),
                     carrier: send.carrier.clone(),

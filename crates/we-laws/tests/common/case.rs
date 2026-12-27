@@ -5,13 +5,25 @@
 //! ([`limits_with_units`]).
 //!
 //! One file there is ours: `accounts.json`. It has the accounts of the outside at the end of each run and says itself how they were made. For
-//! some cases it has more: `by_hand` as in the files of the cases, `instead` with numbers in place of those that the prototype gets wrong, and
-//! `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each says why.
+//! some cases it has more: `by_hand` as in the files of the cases, `instead` with what takes the place of numbers and lines that the prototype
+//! gets wrong, and `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each
+//! says why.
+//!
+//! Three keys in the files of the cases say what is not compared:
+//!
+//! * `prototype_is_wrong` at a line of `by_hand` with an `event`: the instants of the events of that law, which are compared with the line
+//!   alone. Their number still counts, and all else;
+//! * `only`: all but the gaps;
+//! * `unsteady`: see [`Case::may_be_switched`].
 use super::Plan;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use we_core::math;
+use we_laws::expr::{run as worked_out, NoEnv};
+use we_laws::run::signal::wave::NEAREST_M;
+use we_laws::run::signal::Wave;
 use we_laws::run::{save, Event, Ms, Seen, Why};
 use we_laws::thing::Thing;
 use we_laws::{check, Book, LawsError, Quantity, Sources, World};
@@ -51,8 +63,8 @@ pub struct Run {
     pub end_ms: Ms,
     /// By instant, node and word; None: no value, such as the temperature of something empty.
     pub values: BTreeMap<(Ms, String, String), Option<f64>>,
-    /// What is felt of all that is sent, where a line of `by_hand` with a `carrier` asks for it: instant, distance in m, signals.
-    seen: Vec<(Ms, f64, Vec<Seen>)>,
+    /// What is felt of all that is sent, as the case asks for it under `signals`: instant, distance in m, signals.
+    pub seen: Vec<(Ms, f64, Vec<Seen>)>,
     /// All events, also those before the world was saved and opened.
     pub events: Vec<Event>,
     /// The world as it is at `end_ms`, with all its nodes at that instant.
@@ -74,12 +86,15 @@ impl Run {
     }
 }
 
-/// What a run does at an instant, in the order in which it is done (run.py of the prototype: read, give or set, open).
+/// What a run does at an instant, in the order in which it is done (run.py of the prototype: read, look at signals, give or
+/// set, open).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Act {
     Slice,
     Look,
     Read,
+    /// What is felt at a distance. The place in `signals` of `read`.
+    Far(usize),
     /// The place in `inputs`.
     Input(usize),
     /// Save and open again. The place in `reopen`; None: only the plan wants it.
@@ -89,7 +104,13 @@ enum Act {
 impl Case {
     /// Reads a case. An error is the refusal of this build, not a fault of the file.
     pub fn load(id: &str) -> Result<Case, LawsError> {
-        Case::of(data(id), None)
+        let mut row = data(id);
+        // What is looked for may come at another instant here; accounts.json says why.
+        let at = data("accounts")[id]["instead"]["read_at_ms"].take();
+        if !at.is_null() {
+            row["read"]["at_ms"] = at;
+        }
+        Case::of(row, None)
     }
 
     /// The same from its JSON. With a number the rows and keys of the books are given in another order ([`super::shuffled`]).
@@ -145,6 +166,9 @@ impl Case {
         let mut acts: Vec<(Ms, Act)> = Vec::new();
         let reads = list(&self.row["read"], "at_ms").iter().map(ms);
         acts.extend(reads.map(|t| (t, Act::Read)));
+        let looks = list(&self.row["read"], "signals");
+        let far = looks.iter().enumerate();
+        acts.extend(far.map(|(i, x)| (ms(&x["at_ms"]), Act::Far(i))));
         let given = inputs.iter().enumerate();
         acts.extend(given.map(|(i, x)| (ms(&x["at_ms"]), Act::Input(i))));
         let opened = opened.iter().enumerate();
@@ -170,7 +194,7 @@ impl Case {
         let mut values = BTreeMap::new();
         let mut events: Vec<Event> = Vec::new();
         let mut faults = Vec::new();
-        let mut far = Vec::new();
+        let mut felt = Vec::new();
         for (t, act) in acts {
             world.run_to(t).map_err(told(t))?;
             match act {
@@ -188,6 +212,11 @@ impl Case {
                     }
                     for v in words.get(&t).into_iter().flatten() {
                         let (node, word) = (text(&v["node"]), text(&v["word"]));
+                        let key = (t, node.to_string(), word.to_string());
+                        if hears_not(&seen, node, word) {
+                            values.insert(key, Some(0.0));
+                            continue;
+                        }
                         let got = seen.get(node, word).map_err(told(t))?;
                         let unit = seen.book().units.parse(text(&v["unit"]));
                         let unit = unit.map_err(told(t))?;
@@ -196,16 +225,13 @@ impl Case {
                             let (is, want) = (units.show(&q.dim), units.show(&unit));
                             faults.push(format!("{node} {word} is in {is}, not in {want}"));
                         }
-                        let key = (t, node.to_string(), word.to_string());
                         values.insert(key, got.map(|q| q.value));
                     }
-                    let by_hand = list(&self.row, "by_hand").iter();
-                    for h in by_hand.filter(|h| h.get("carrier").is_some()) {
-                        if ms(&h["at_ms"]) == t {
-                            let r_m = number(&h["r_m"]);
-                            far.push((t, r_m, seen.seen(r_m).map_err(told(t))?));
-                        }
-                    }
+                }
+                Act::Far(i) => {
+                    let r_m = number(&looks[i]["r_m"]);
+                    let there = world.look(t).and_then(|w| w.seen(r_m));
+                    felt.push((t, r_m, there.map_err(told(t))?));
                 }
                 Act::Input(i) => {
                     let x = &inputs[i];
@@ -235,7 +261,7 @@ impl Case {
         Ok(Run {
             end_ms,
             values,
-            seen: far,
+            seen: felt,
             events,
             last: world.look(end_ms).map_err(told(end_ms))?,
             bits: save::save(&world).map_err(told(end_ms))?,
@@ -248,15 +274,27 @@ impl Case {
     pub fn compare(&self, run: &Run, tight: bool) -> Vec<String> {
         let mut out = run.faults.clone();
         let own = data("accounts")[self.id.as_str()].take();
-        let by_hand = list(&self.row, "by_hand");
-        for h in by_hand.iter().chain(list(&own, "by_hand")) {
+        // A line of `instead` takes the place of that about the same thing.
+        let instead = list(&own["instead"], "by_hand");
+        let of_the_case = list(&self.row, "by_hand").iter();
+        let by_hand: Vec<&Value> = of_the_case
+            .filter(|h| !instead.iter().any(|i| same_thing(h, i)))
+            .chain(instead)
+            .chain(list(&own, "by_hand"))
+            .collect();
+        for h in &by_hand {
             out.extend(self.off_by_hand(h, run, tight));
         }
-        // Where the prototype is wrong its numbers say nothing.
-        let wrong = |v: &Value| v.get("prototype_is_wrong").is_some();
-        if !wrong(&self.row) && !by_hand.iter().any(wrong) {
+        self.compare_gaps(run, tight, &mut out);
+        if self.row.get("only").is_none() {
+            // Where the prototype is wrong its instants say nothing.
+            let wrong = by_hand
+                .iter()
+                .filter(|h| h.get("prototype_is_wrong").is_some());
+            let wrong: BTreeSet<&str> = wrong.map(|h| text(&h["event"])).collect();
             self.compare_values(run, tight, &own, &mut out);
-            self.compare_events(run, tight, &mut out);
+            self.compare_events(run, tight, &wrong, &mut out);
+            self.compare_signals(run, tight, &own, &mut out);
             self.compare_laws(run, &mut out);
             self.compare_rest(run, tight, &own, &mut out);
         }
@@ -369,7 +407,8 @@ impl Case {
             let share = share.get(&(at, word)).copied().unwrap_or(0.0);
             let unit = text(&v["unit"]);
             let (aim, allowed) = told.allowed(tight, share, most, unit);
-            let mut allowed = allowed.max(band(own, at, &format!("{node}.{word}")));
+            let name = format!("{node}.{word}");
+            let mut allowed = allowed.max(band(own, at, &name, None, aim));
             if is_energy(unit) {
                 allowed += rounding;
             }
@@ -394,7 +433,14 @@ impl Case {
                 .any(|e| (ms(&e["at_ms"]) - at).abs() <= drift(at))
     }
 
-    fn compare_events(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+    /// `wrong`: the laws whose instants the prototype gets wrong.
+    fn compare_events(
+        &self,
+        run: &Run,
+        tight: bool,
+        wrong: &BTreeSet<&str>,
+        out: &mut Vec<String>,
+    ) {
         let told = |tight: bool| &self.row["expected"]["events"][side(tight)];
         let count = ms(&told(tight)["count"]);
         let got = done(run).count();
@@ -424,6 +470,9 @@ impl Case {
                     w.len()
                 ));
             }
+            if wrong.contains(law) {
+                continue;
+            }
             for (n, (w, g)) in w.iter().zip(g).enumerate() {
                 let other = other.get(place).and_then(|l| l.get(n));
                 let aim = if tight { w } else { other.unwrap_or(w) };
@@ -440,6 +489,106 @@ impl Case {
                 }
             }
         }
+    }
+
+    /// What is felt at a distance of everybody who sends, by carrier and sender. A row of the prototype in which nothing was sent (all values
+    /// are 0, in both runs) is no signal here and is left out.
+    fn compare_signals(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
+        let rows = list(&self.row["expected"], "signals").iter();
+        let rows: Vec<&Value> = rows.filter(|row| !is_silent(row)).collect();
+        for (at, r_m, seen) in &run.seen {
+            let mut want: BTreeMap<(&str, &str), Vec<&Value>> = BTreeMap::new();
+            for row in &rows {
+                if ms(&row["at_ms"]) == *at && number(&row["r_m"]) == *r_m {
+                    let key = (text(&row["carrier"]), text(&row["from"]));
+                    want.entry(key).or_default().push(row);
+                }
+            }
+            let mut got: BTreeMap<(&str, &str), Vec<&Seen>> = BTreeMap::new();
+            for s in seen {
+                let key = (s.carrier.as_str(), s.from.as_str());
+                got.entry(key).or_default().push(s);
+            }
+            for key in want.keys().chain(got.keys()).collect::<BTreeSet<_>>() {
+                let of_it = want.get(key).map_or(&[][..], Vec::as_slice);
+                let ours = got.get(key).map_or(&[][..], Vec::as_slice);
+                let place = format!("at {at} ms {} of {} at {r_m} m", key.0, key.1);
+                for n in 0..of_it.len().max(ours.len()) {
+                    let pair = (of_it.get(n).copied(), ours.get(n).copied());
+                    let off = match pair {
+                        (Some(row), Some(s)) => {
+                            let mut off = self.off_signal(row, s, run, tight);
+                            off.extend(off_numbers(own, tight, row, Some(s)));
+                            off
+                        }
+                        // What lasts and is silent is not told here: all of it is 0.
+                        (Some(row), None) if row["sent_at_ms"].is_null() => {
+                            off_numbers(own, tight, row, None)
+                        }
+                        (Some(_), None) => vec!["is not there".to_string()],
+                        (None, _) => vec!["is not there in the prototype".to_string()],
+                    };
+                    out.extend(off.iter().map(|e| format!("{place}: {e}")));
+                }
+            }
+        }
+    }
+
+    /// When it was sent, the gaps, and the time on the way.
+    ///
+    /// * A pulse is that of the same event of its law, counted from the start; how far the event may be off is compared with the events.
+    /// * The time on the way must be `delay_exact_ms`, rounded up, within 1 ms (the short `delay_ms` is a fault of the prototype). Where that is
+    ///   not given, the speed hangs on the distance: then it must be [`finer_delay_ms`].
+    fn off_signal(&self, row: &Value, s: &Seen, run: &Run, tight: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        match (row["sent_at_ms"].as_i64(), s.sent_at_ms) {
+            (None, None) => {}
+            (Some(theirs), Some(ours)) => {
+                let events = done(run).filter(|e| e.law == s.law && e.node == s.from);
+                let nth = events.map(|e| e.at_ms).position(|t| t == ours);
+                let told = list(&self.row["expected"]["events"]["normal"], "first").iter();
+                let mut told =
+                    told.filter(|e| text(&e["law"]) == s.law && text(&e["node"]) == s.from);
+                let want = told.position(|e| ms(&e["at_ms"]) == theirs);
+                if nth.is_none() || nth != want {
+                    out.push(format!(
+                        "sent at {ours} ms by event {nth:?} of {}; in the prototype at {theirs} ms by event {want:?}",
+                        s.law
+                    ));
+                }
+            }
+            (theirs, ours) => out.push(format!(
+                "sent at {ours:?} ms; in the prototype at {theirs:?} ms (None: it lasts)"
+            )),
+        }
+
+        let side = match &row["tight"] {
+            own if tight && !own.is_null() => own,
+            _ => row,
+        };
+        let gap: Vec<&str> = side.get("gap").map(text).into_iter().collect();
+        if s.gaps != gap {
+            out.push(format!(
+                "the gaps are {:?}; in the prototype {gap:?}",
+                s.gaps
+            ));
+        }
+        let want = match side["delay_exact_ms"].as_f64() {
+            _ if !gap.is_empty() => None,
+            Some(exact) => Some(exact),
+            None => finer_delay_ms(run.last.book(), s, number(&row["r_m"])),
+        };
+        let near = match (s.delay_ms, want) {
+            (Some(ours), Some(want)) => (ours - want.ceil() as Ms).abs() <= 1,
+            (ours, want) => ours.is_none() && want.is_none(),
+        };
+        if !near {
+            out.push(format!(
+                "on its way for {:?} ms; it must be {want:?} ms",
+                s.delay_ms
+            ));
+        }
+        out
     }
 
     /// Which laws act, and what the others lack. Both do not hang on the tolerance.
@@ -511,25 +660,31 @@ impl Case {
         }
     }
 
-    /// Gaps, states of links and the account of the outside.
-    fn compare_rest(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
-        let expected = &self.row["expected"];
+    /// The gaps by their place and text. The prototype writes that of a budget with its sort: `~budget@<island>`.
+    fn compare_gaps(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
         let gaps: BTreeMap<&str, &str> = run
             .last
             .gaps()
             .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
             .collect();
-        let want = expected["gaps"][side(tight)].as_object();
+        let want = self.row["expected"]["gaps"][side(tight)].as_object();
+        let place = |at: &str| match (at.starts_with('~'), at.find('@')) {
+            (true, Some(sort)) => sort + 1,
+            _ => 0,
+        };
         let want: BTreeMap<&str, &str> = want
             .into_iter()
             .flatten()
-            .map(|(at, t)| (at.as_str(), text(t)))
+            .map(|(at, t)| (&at[place(at)..], text(t)))
             .collect();
         if gaps != want {
             out.push(format!("the gaps are {gaps:?}; in the prototype {want:?}"));
         }
+    }
 
-        let links = expected["link_states_at_end"][side(tight)].as_object();
+    /// States of links and the account of the outside.
+    fn compare_rest(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
+        let links = self.row["expected"]["link_states_at_end"][side(tight)].as_object();
         for (name, want) in links.into_iter().flatten() {
             let (link, state) = name.rsplit_once('.').unwrap();
             let got = run.last.get(link, state).map(|q| q.map(|q| q.value));
@@ -574,7 +729,7 @@ impl Case {
             // An account is the sum of all that went by, over every step; so ten floors: 3e-3 + 36 * 1e-3 is about ten times 4e-3.
             let most = 36.0 * number(&want[&r.name]).abs();
             let (aim, allowed) = told(&r.name).allowed(tight, share, most, &r.unit);
-            let allowed = allowed.max(band(accounts, run.end_ms, &r.name));
+            let allowed = allowed.max(band(accounts, run.end_ms, &r.name, None, aim));
             if beyond(r.amount, aim, allowed) {
                 out.push(format!(
                     "at the end the outside account {} is {:e} {}; the prototype has {aim:e}, allowed is {allowed:e}",
@@ -636,13 +791,118 @@ fn rounding(rows: &[Value], own: &Value) -> f64 {
     4.0 * f64::EPSILON * most.fold(0.0, f64::max)
 }
 
-/// The largest distance that `bands` of accounts.json gives for `node.word` at this instant; 0 if it says nothing.
-fn band(own: &Value, at: Ms, name: &str) -> f64 {
+/// The largest distance from `aim` that `bands` of accounts.json gives at this instant; 0 if it says nothing. Without `r_m` it is that of
+/// `<node>.<word>`, with it that of `<carrier>.<word>` so far from the sender.
+fn band(own: &Value, at: Ms, name: &str, r_m: Option<f64>, aim: f64) -> f64 {
     let bands = list(own, "bands").iter().filter(|b| {
+        let whose = if r_m.is_some() { "carrier" } else { "node" };
+        let whose = b.get(whose).map(text);
         (ms(&b["from_ms"])..=ms(&b["to_ms"])).contains(&at)
-            && name == format!("{}.{}", text(&b["node"]), text(&b["word"]))
+            && whose.is_some_and(|w| name == format!("{w}.{}", text(&b["word"])))
+            && b.get("r_m").is_none_or(|r| r_m == Some(number(r)))
     });
-    bands.map(|b| number(&b["abs"])).fold(0.0, f64::max)
+    let far = bands.map(|b| match b.get("rel") {
+        Some(share) => number(share) * aim.abs(),
+        None => number(&b["abs"]),
+    });
+    far.fold(0.0, f64::max)
+}
+
+/// Are two lines of `by_hand` about the same thing?
+fn same_thing(a: &Value, b: &Value) -> bool {
+    let keys = [
+        "event", "nth", "events", "at_ms", "node", "carrier", "r_m", "word",
+    ];
+    keys.iter().all(|k| a[*k] == b[*k])
+}
+
+/// A word `gets.<carrier>.<felt>` of a node where no law reads that carrier. The prototype keeps such a word, and it stays 0; here there
+/// is none.
+fn hears_not(world: &World, node: &str, word: &str) -> bool {
+    let carrier = word.strip_prefix("gets.").and_then(|w| w.split_once('.'));
+    let heard = world.places().nodes.get(node).map(|n| &n.gets);
+    match (carrier, heard) {
+        (Some((carrier, _)), Some(gets)) => !gets.contains_key(carrier),
+        _ => false,
+    }
+}
+
+/// Was nothing sent in either run?
+fn is_silent(row: &Value) -> bool {
+    let sent = [&row["sent"], &row["tight"]["sent"]].into_iter();
+    let mut sent = sent.filter_map(Value::as_object).flatten();
+    sent.all(|(_, x)| number(x) == 0.0)
+}
+
+/// What is sent and felt, by the rule of [`Told::near`] with a [`band`]. None: nothing is, all of it is 0.
+fn off_numbers(own: &Value, tight: bool, row: &Value, seen: Option<&Seen>) -> Vec<String> {
+    let mut out = Vec::new();
+    let (at, r_m, carrier) = (
+        ms(&row["at_ms"]),
+        number(&row["r_m"]),
+        text(&row["carrier"]),
+    );
+    for part in ["sent", "felt"] {
+        let want = row[part].as_object();
+        let want: Vec<&str> = want
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        let mut ours: BTreeMap<&str, f64> = want.iter().map(|k| (*k, 0.0)).collect();
+        if let Some(s) = seen {
+            let of_it = if part == "sent" { &s.sent } else { &s.felt };
+            ours = of_it.iter().map(|(k, q)| (k.as_str(), q.value)).collect();
+        }
+        if !ours.keys().all(|k| want.contains(k)) || ours.len() != want.len() {
+            out.push(format!("{part} is {ours:?}; in the prototype {want:?}"));
+            continue;
+        }
+        for (name, x) in ours {
+            let told = Told::of(&row[part][name], &row["tight"][part][name]);
+            let both = [told.normal, told.tight].into_iter().flatten();
+            let most = both.map(f64::abs).fold(0.0, f64::max);
+            let (aim, allowed) = told.near(tight, told.share(), most);
+            let name = format!("{carrier}.{name}");
+            let allowed = allowed.max(band(own, at, &name, Some(r_m), aim));
+            if beyond(x, aim, allowed) {
+                out.push(format!(
+                    "{part} {name} is {x:e}; the prototype has {aim:e}, allowed is {allowed:e}"
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// How long a signal is on its way to a distance in m, worked out apart from the kernel: the integral of dr / speed by the rule of Simpson over
+/// 4000 equal parts of ln r. On the first mm the speed is that at its end. None: somewhere it does not go on.
+fn finer_delay_ms(book: &Book, seen: &Seen, r_m: f64) -> Option<f64> {
+    const PARTS: u32 = 4000;
+    let wave = Wave::of(book, book.carriers.get(&seen.carrier)?).unwrap()?;
+    // What is sent, r, and no direction: whoever hangs on one is told by a gap.
+    let mut inputs: Vec<f64> = seen.sent.iter().map(|(_, q)| q.value).collect();
+    let place = inputs.len();
+    inputs.extend([0.0; 4]);
+    let mut stack = Vec::new();
+    let mut slowness = |r: f64| -> Option<f64> {
+        inputs[place] = r;
+        let v = worked_out(&book.library, &wave.speed, &NoEnv, &inputs, &mut stack).unwrap();
+        (v > 0.0).then_some(1.0 / v)
+    };
+    let from = math::ln(NEAREST_M);
+    let part = (math::ln(r_m) - from) / f64::from(PARTS);
+    let mut sum = 0.0;
+    for i in 0..=PARTS {
+        let weight = match i {
+            0 | PARTS => 1.0,
+            _ if i % 2 == 1 => 4.0,
+            _ => 2.0,
+        };
+        let r = math::exp(from + part * f64::from(i));
+        sum += weight * r * slowness(r)?;
+    }
+    Some(1000.0 * (NEAREST_M * slowness(NEAREST_M)? + sum * part / 3.0))
 }
 
 impl Told {
@@ -686,7 +946,16 @@ impl Told {
     /// 0.00001). With the bands all are within what is allowed but these, which got no band, because neither the case nor a sum by hand gives one:
     /// * life.runner_food_ends: the speed at 30 s, normal, is off in two runs of nine (0.247 and 0.324 m/s; by hand 0.183);
     /// * time.ball_comes_to_rest, normal: 19, 19 and 18 bounces in three runs of nine, else 21, and with them the height at rest.
+    ///
+    /// The cases of commit 4 were measured at eight tolerances around each of the two too, with a copy of the prototype that sends from 0 ms on
+    /// and has the exact time on the way. What lasts is told anew only when it is off by a tenth, so most of what is felt of it has a band.
     fn allowed(&self, tight: bool, share: f64, most: f64, unit: &str) -> (f64, f64) {
+        let (aim, off) = self.near(tight, share, most);
+        (aim, off + least(unit))
+    }
+
+    /// The same without [`least`]: what is sent and felt can be very small.
+    fn near(&self, tight: bool, share: f64, most: f64) -> (f64, f64) {
         let aim = self.tight.or(self.normal).unwrap();
         let tol = if tight { TIGHT } else { World::TOLERANCE };
         let floor = tol * (3e-3 * aim.abs() + 1e-3 * most);
@@ -694,7 +963,7 @@ impl Told {
             (Some(n), Some(t)) => times(tight) * (n - t).abs().max(share * t.abs()),
             _ => 19.0 * floor,
         };
-        (aim, off + floor + least(unit))
+        (aim, off + floor)
     }
 
     /// How far the normal run was from the tight one, as a share.

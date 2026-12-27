@@ -1,4 +1,4 @@
-//! The running world against the prototype kernel.py: the cases of commits 2 and 3 (`tests/data/run`), each at the tolerances 0.1 and 0.001.
+//! The running world against the prototype kernel.py: the cases of commits 2 to 4 (`tests/data/run`), each at the tolerances 0.1 and 0.001.
 //! What is compared, and how near it must be, stands in `common/case.rs`.
 #![allow(clippy::unwrap_used)]
 
@@ -6,7 +6,7 @@ mod common;
 
 use common::case::{data, dir, Case, Run};
 use common::Plan;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use we_laws::run::Ms;
 
@@ -62,9 +62,11 @@ macro_rules! refused {
 
 cases! {
     a_balloon = "a.balloon",
+    a_lamp_as_signal = "a.lamp_as_signal",
     a_rocket = "a.rocket",
     a_skater = "a.skater",
     attack_cart = "attack.cart",
+    attack_clock = "attack.clock",
     attack_cold_box = "attack.cold_box",
     attack_cold_box_unpaid = "attack.cold_box_unpaid",
     attack_cold_warms_hot = "attack.cold_warms_hot",
@@ -79,16 +81,21 @@ cases! {
     attack_other_heat_law = "attack.other_heat_law",
     attack_own_unit = "attack.own_unit",
     attack_pump_that_never_stops = "attack.pump_that_never_stops",
+    attack_quake_jar = "attack.quake_jar",
     attack_river_160 = "attack.river_160",
     attack_river_20 = "attack.river_20",
     attack_river_80 = "attack.river_80",
     attack_ship = "attack.ship",
     attack_two_bodies_meet = "attack.two_bodies_meet",
+    attack_walk_to_fire = "attack.walk_to_fire",
+    attack_warming = "attack.warming",
     b_cable_net = "b.cable_net",
     b_pile = "b.pile",
+    derived_bell = "derived.bell",
     derived_jump_in_a_rate = "derived.jump_in_a_rate",
     derived_limits_of_a_state = "derived.limits_of_a_state",
     derived_tithe = "derived.tithe",
+    derived_wind = "derived.wind",
     derived_words = "derived.words",
     five_breaker_1e30 = "five.breaker_1e30",
     five_breaker_6e32 = "five.breaker_6e32",
@@ -113,6 +120,7 @@ cases! {
     life_runner_food_ends = "life.runner_food_ends",
     life_runner_net_push = "life.runner_net_push",
     life_runner_stops_by_rule = "life.runner_stops_by_rule",
+    life_scent_still = "life.scent_still",
     life_short_illness = "life.short_illness",
     life_walker_one_row = "life.walker_one_row",
     life_walker_two_rows = "life.walker_two_rows",
@@ -120,6 +128,7 @@ cases! {
     new_instead_of_lacks_a_word = "new.instead_of_lacks_a_word",
     new_row_in_play = "new.row_in_play",
     people_hill_by_hand = "people.hill_by_hand",
+    people_relay_mirror = "people.relay_mirror",
     regress_closed_pot = "regress.closed_pot",
     regress_leaky_room = "regress.leaky_room",
     regress_shut_room = "regress.shut_room",
@@ -177,25 +186,31 @@ fn every_file_is_a_case_that_runs_or_is_refused_by_name() {
     assert!(files.remove("accounts"));
     let named = || RUN.iter().chain(REFUSED).map(|id| (*id).to_string());
     assert_eq!(files, named().collect::<BTreeSet<_>>());
-    // No case twice, and all of commits 2 and 3: the prototype has 53 and 25.
-    assert_eq!(named().count(), 78);
-    assert_eq!(files.len(), 78);
+    // No case twice, and all of commits 2, 3 and 4: the prototype has 53, 25 and 9.
+    assert_eq!(named().count(), 87);
+    assert_eq!(files.len(), 87);
     let accounts = data("accounts");
-    let mut of_commit = [0, 0];
+    let mut of_commit = [0, 0, 0];
     for id in &files {
         let row = data(id);
         assert_eq!(row["id"], id.as_str());
         match row["needs_commit"]["values"].as_u64() {
             Some(2) => of_commit[0] += 1,
             Some(3) => of_commit[1] += 1,
+            Some(4) => of_commit[2] += 1,
             other => panic!("{id} needs commit {other:?}"),
         }
         assert!(accounts[id].is_object(), "{id}");
     }
-    assert_eq!(of_commit, [53, 25]);
+    assert_eq!(of_commit, [53, 25, 9]);
     let about = accounts.as_object().unwrap().keys();
     let about: BTreeSet<String> = about.filter(|k| *k != "about").cloned().collect();
     assert_eq!(about, files);
+}
+
+/// The rows of a list; none if there is no list.
+fn rows(v: &Value) -> impl Iterator<Item = &Value> + '_ {
+    v.as_array().into_iter().flatten()
 }
 
 /// A number `instead` and a band of accounts.json that belong to no reading would do nothing, and nobody would see it.
@@ -203,11 +218,11 @@ fn every_file_is_a_case_that_runs_or_is_refused_by_name() {
 fn all_that_accounts_json_says_of_a_reading_belongs_to_one() {
     let accounts = data("accounts");
     let mut found = 0;
+    let mut of_signals = 0;
     for (id, own) in accounts.as_object().unwrap() {
-        let bands = own["bands"].as_array().into_iter().flatten();
-        let instead = own["instead"]["values"].as_array().into_iter().flatten();
-        let by_hand = own["by_hand"].as_array().into_iter().flatten();
-        for x in bands.chain(instead).chain(by_hand) {
+        let instead = rows(&own["instead"]["values"]);
+        let of_nodes = rows(&own["bands"]).filter(|b| b.get("carrier").is_none());
+        for x in of_nodes.chain(instead).chain(rows(&own["by_hand"])) {
             let row = data(id);
             let from = x.get("from_ms").unwrap_or(&x["at_ms"]).as_i64().unwrap();
             let to = x.get("to_ms").unwrap_or(&x["at_ms"]).as_i64().unwrap();
@@ -226,8 +241,47 @@ fn all_that_accounts_json_says_of_a_reading_belongs_to_one() {
             );
             found += 1;
         }
+        for x in rows(&own["bands"]).filter(|b| b.get("carrier").is_some()) {
+            let row = data(id);
+            let ends = [&x["from_ms"], &x["to_ms"]].map(|t| t.as_i64().unwrap());
+            let word = x["word"].as_str().unwrap();
+            let mut signals = rows(&row["expected"]["signals"]);
+            assert!(
+                signals.any(|s| {
+                    let at = s["at_ms"].as_i64().unwrap();
+                    let there = x.get("r_m").is_none_or(|r| r.as_f64() == s["r_m"].as_f64());
+                    let has = |part: &str| s[part].get(word).is_some();
+                    (ends[0]..=ends[1]).contains(&at)
+                        && s["carrier"] == x["carrier"]
+                        && there
+                        && (has("sent") || has("felt"))
+                }),
+                "{id}: {x}"
+            );
+            of_signals += 1;
+        }
     }
-    assert!(found > 0);
+    assert!(found > 0 && of_signals > 0);
+}
+
+/// A line `instead` of one by hand must be about the same event as one of the case, and another instant is read only where the case is about one thing.
+#[test]
+fn what_accounts_json_puts_in_place_of_a_line_is_about_the_same_event() {
+    let mut found = [0, 0];
+    for (id, own) in data("accounts").as_object().unwrap() {
+        for x in rows(&own["instead"]["by_hand"]) {
+            let row = data(id);
+            let same = |h: &&Value| h["event"] == x["event"] && h["nth"] == x["nth"];
+            assert!(x["event"].is_string(), "{id}: {x}");
+            assert_eq!(rows(&row["by_hand"]).filter(same).count(), 1, "{id}: {x}");
+            found[0] += 1;
+        }
+        if own["instead"].get("read_at_ms").is_some() {
+            assert!(data(id)["only"].is_string(), "{id}");
+            found[1] += 1;
+        }
+    }
+    assert_eq!(found, [1, 1]);
 }
 
 /// The book it opens with has seven counted kinds that nothing in the case uses. Without them the rest of the case runs.
@@ -364,6 +418,36 @@ fn a_runner_who_stops_by_a_rule_keeps_some_of_the_last_hundred_joules() {
         let food = all(&case.run(&plan), "x.hare", "food");
         let last = food.last().copied().flatten().unwrap();
         assert!((0.0..=100.0).contains(&last), "{last}");
+    }
+}
+
+/// What the case says under `holds`: the far ring sends on what falls on one m2 of the near one, so a man one m from it gets that over 4 pi. What
+/// lasts is told anew when it is off by a tenth of itself, but not when it is less than a tenth of a tenth of its most; the time steps add
+/// a little to both.
+#[test]
+fn a_man_at_a_far_ring_sees_the_light_that_falls_on_the_near_one() {
+    let case = Case::load("people.relay_mirror").unwrap();
+    for plan in both() {
+        let run = case.run(&plan);
+        let lux = |node: &str| -> Vec<f64> {
+            let all = all(&run, node, "gets.light.lux").into_iter();
+            all.map(Option::unwrap).collect()
+        };
+        let (ring, man) = (lux("x.ring1"), lux("x.man"));
+        assert_eq!((ring.len(), man.len()), (8, 8));
+        let want: Vec<f64> = ring
+            .iter()
+            .map(|x| x / (4.0 * std::f64::consts::PI))
+            .collect();
+        let most = want.iter().copied().fold(0.0, f64::max);
+        assert!(most > 15.0, "{want:?}");
+        for (got, want) in man.iter().zip(&want) {
+            let allowed = 0.12 * got.max(*want) + 0.012 * most;
+            assert!(
+                (got - want).abs() <= allowed,
+                "{got} lx and not {want} lx, allowed is {allowed} lx"
+            );
+        }
     }
 }
 

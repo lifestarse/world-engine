@@ -6,6 +6,7 @@
 //!   `laws`.
 //! * [`laws`]: `we laws check` and `we laws calc` (files of laws, kinds and things).
 //! * [`laws_run`]: `we laws run` and `we laws why` (things in a world of their own, with the laws of the book).
+//! * [`laws_seen`]: `we laws run --seen-from` (what arrives at a distance, and when).
 //! * [`observe`]: `we observe` (embodiment from the command line).
 //! * [`serve`]: the protocol envelope over `we_world::Engine` (no sockets, no async).
 //! * [`inspect`]: the god view selectors shared by `we inspect` and the `inspect` op.
@@ -25,6 +26,7 @@ pub mod inspect;
 pub mod json;
 pub mod laws;
 pub mod laws_run;
+pub mod laws_seen;
 pub mod observe;
 pub mod serve;
 pub mod store;

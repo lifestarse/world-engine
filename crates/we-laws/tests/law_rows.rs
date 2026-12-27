@@ -859,6 +859,20 @@ fn what_the_next_branch_brings_is_refused_by_name() {
         ("says", "send a message (says)"),
     ] {
         not_yet(does(json!({"send": "hum_", key: "a"})), what);
+        // The same in an event between two, on a date, with energy, and before anything else that is wrong with it.
+        not_yet(
+            does_two(json!({"send": "hum_", "with": {"v": "w.c"}, key: "b"})),
+            what,
+        );
+        let dated = json!([{"send": "hum_", "with": {"v": "w.c"}, key: "a"}]);
+        not_yet(one(json!({"every": "1 s", "do": dated})), what);
+        not_yet(
+            does(
+                json!({"send": "radiant_heat", "with": {"P": "5 W"}, "energy": "5 W", "from": "a", key: "a"}),
+            ),
+            what,
+        );
+        not_yet(does(json!({"send": "odd", key: "a", "odd": 1})), what);
     }
     for (when, what) in [
         ("a.count>1", "count (groups)"),
@@ -870,9 +884,30 @@ fn what_the_next_branch_brings_is_refused_by_name() {
         ("a.gets.hum_.back>1", "gets.hum_.back"),
         ("same(a.room, a.home)", "room (rooms)"),
         ("sum(b.mark, b.room)>1", "sum with a second input"),
+        ("known(a.room)", "room (rooms)"),
+        ("most(b.T, b.room)>5 K", "room (rooms)"),
+        (
+            "same(a.gets.hum_.from, a.home)",
+            "the reference gets.hum_.from",
+        ),
     ] {
         not_yet(one(json!({"when": when})), what);
     }
+    // Not only in a condition.
+    for word in ["says", "from", "back"] {
+        let (read, what) = (format!("a.gets.hum_.{word}"), format!("gets.hum_.{word}"));
+        not_yet(does(json!({"send": "hum_", "with": {"v": read}})), &what);
+        not_yet(
+            does(json!({"state": "a.mark", "by": format!("{read}*a.per_s")})),
+            &what,
+        );
+        not_yet(one(json!({"let": {"d": read}, "when": "d>1"})), &what);
+    }
+    not_yet(
+        one(json!({"on": {"a": null, "k": "a.gets.hum_.from"}})),
+        "the reference gets.hum_.from",
+    );
+    not_yet(one(json!({"near": "2 m", "odd": 1})), "near");
 }
 
 #[test]

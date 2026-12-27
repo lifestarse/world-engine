@@ -139,7 +139,7 @@ mod tests {
     fn placed(reads: Value, things: &Value) -> (Wave, Places, Stores) {
         let book = json!({
             "world": {"T_air": "300 K"},
-            "words": {"x": ["m", "east"], "y": ["m", "north"], "z": ["m", "up"], "ux": ["m s^-1", "speed of the air"],
+            "words": {"x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"], "ux": ["m s^-1", "speed of the air"],
                       "held": ["J", "what is stored"]},
             "carriers": {"hum": {"sends": {"v": "1"}, "reads": reads, "speed": "1 m s^-1"}}
         });

@@ -2,7 +2,8 @@
 //! things in the same world. One run of each case is compared with all of these, one by one and together.
 //!
 //! What is compared: the world as text (every store with its bits and its grains, the accounts, what each event remembers, the
-//! gaps), the same once more with all nodes brought to the end, all events, and every value that the case reads.
+//! gaps, what is under way), the same once more with all nodes brought to the end, all events, every value that the case reads, and what is
+//! felt at a distance where the case asks for it.
 //!
 //! The bucket that tips every hundred seconds runs one day here, not its five; all other cases run their whole time.
 #![allow(clippy::unwrap_used)]
@@ -56,6 +57,9 @@ fn row_of(id: &str, until: Option<Ms>) -> Value {
         let at = row["read"]["at_ms"].as_array_mut().unwrap();
         at.retain(|t| t.as_f64().unwrap() < until as f64);
         at.push(json!(until));
+        if let Some(looks) = row["read"]["signals"].as_array_mut() {
+            looks.retain(|s| s["at_ms"].as_f64().unwrap() < until as f64);
+        }
     }
     row
 }
@@ -76,6 +80,7 @@ fn same(what: &str, once: &Run, other: &Run) {
     assert!(once.last.gaps().eq(other.last.gaps()), "{what}: the gaps");
     assert_eq!(once.last.account(), other.last.account(), "{what}");
     assert!(once.values == other.values, "{what}: the values");
+    assert!(once.seen == other.seen, "{what}: what is felt far away");
     let mut pairs = once.events.iter().zip(&other.events);
     let first = pairs.find(|(a, b)| a != b);
     assert_eq!(first, None, "{what}: an event");
@@ -174,6 +179,16 @@ same_bits! {
     a_dam_breaks = "five.dam", None;
     a_cart = "attack.cart", None;
     a_balloon = "a.balloon", None;
+    a_camp_fire = "five.camp_fire", None;
+    a_charge = "five.charge", None;
+    a_clock_that_strikes = "attack.clock", None;
+    a_jar_that_feels_a_quake = "attack.quake_jar", None;
+    who_walks_to_a_fire = "attack.walk_to_fire", None;
+    two_who_are_warmed_by_a_fire = "attack.warming", None;
+    a_bell = "derived.bell", None;
+    a_scent_in_the_wind = "derived.wind", None;
+    a_scent_without_wind = "life.scent_still", None;
+    a_ring_that_sends_on = "people.relay_mirror", None;
 }
 
 /// Everything that moves at once: three carts in a row; the first is pulled, grips the second, pours sand into it and draws its arms in until its store
@@ -330,6 +345,40 @@ fn who_sounds_calls_and_sends_on_what_he_hears() {
     assert_eq!(times("hears").first(), Some(&6400));
     assert!(!times("answers").is_empty());
     same_bits_of(row, Dice(9));
+}
+
+/// It is saved and opened while a signal is on its way, 1 ms before that comes, and at the very ms. It comes once, and not a ms later.
+#[test]
+fn what_is_under_way_when_it_is_opened_comes_at_its_ms() {
+    for (id, on_the_way, law, comes) in [
+        ("attack.clock", 500, "hears", 1000),
+        ("derived.bell", 1020, "hears", 1050),
+        ("attack.quake_jar", 20_000, "ball.drops", 34_334),
+        ("derived.wind", 40_000, "takes.fright", 66_667),
+        ("life.scent_still", 20_000, "smells", 33_334),
+    ] {
+        for at in [on_the_way, comes - 1] {
+            let there = case_of(&row_of(id, Some(at)), None).run(&Plan::default());
+            assert_eq!(there.end_ms, at, "{id}");
+            let saved: Value = serde_json::from_str(&there.bits).unwrap();
+            let way = saved["signals"]["way"].as_array().unwrap();
+            assert!(!way.is_empty(), "{id}: nothing is on its way at {at} ms");
+        }
+        let case = case_of(&row_of(id, None), None);
+        let once = case.run(&Plan::default());
+        let first = once.events.iter().find(|e| e.law == law && e.done);
+        assert_eq!(first.map(|e| e.at_ms), Some(comes), "{id}");
+        let one = |opens: Vec<Ms>| Plan {
+            opens,
+            ..Plan::default()
+        };
+        for at in [on_the_way, comes - 1, comes] {
+            let opened = case.run(&one(vec![at]));
+            same(&format!("{id} opened at {at} ms"), &once, &opened);
+        }
+        let often = case.run(&one(vec![on_the_way, on_the_way + 1, comes - 1, comes]));
+        same(&format!("{id} opened four times"), &once, &often);
+    }
 }
 
 // ---- several things in one world ----

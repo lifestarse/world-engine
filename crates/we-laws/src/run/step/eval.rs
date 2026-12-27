@@ -16,7 +16,7 @@ use we_core::math;
 /// A running row rises over this share of the size of its threshold.
 const RAMP: f64 = 1e-3;
 /// A row fades when less than about this share of the scale of a store is left.
-const FADE: f64 = 0.01;
+pub(super) const FADE: f64 = 0.01;
 /// A push out of heat may not drive (`would make motion out of heat`).
 pub(super) const MOTION_OUT_OF_HEAT: &str = "would make motion out of heat";
 /// Why a law does nothing that would leave something without inertia, or that pushes something without mass.

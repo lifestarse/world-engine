@@ -114,7 +114,7 @@ fn block(par: Value, joint: Value) -> Value {
 fn the_example_in_the_help_of_run_works() {
     let dir = tmp("run-help");
     let (_, _, calls) = example("run", &dir);
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     let v = good(&refs(&calls[0]));
 
     let wakes = json!({"hot_pan": {"laws": ["handle.carries", "safe.to.touch"], "at_once": []}});
@@ -156,6 +156,29 @@ fn the_example_in_the_help_of_run_works() {
     assert!((came / lost - 1.0).abs() < 1e-9, "{came} {lost}");
     let books = json!({"close": true, "off": {"J": "0", "kg": "0"}});
     assert_eq!(v["books"], books);
+    assert!(v.get("seen").is_none(), "{v}");
+
+    // The second line tells the same, and the call in which the event happens: 34 m and 1 km at 340 m/s.
+    let far = good(&refs(&calls[1]));
+    assert_eq!(far["states"], json!([states[2]]));
+    for part in ["wakes", "events", "gaps", "outside", "books"] {
+        assert_eq!(far[part], v[part], "{part}");
+    }
+    let sent_at = e["at_ms"].as_i64().unwrap();
+    let seen = far["seen"].as_array().unwrap();
+    assert_eq!(seen.len(), 2, "{far}");
+    for (row, r, delay) in [(&seen[0], 34.0_f64, 100), (&seen[1], 1000.0, 2942)] {
+        let loud = num(&row["felt"]["loud"]["value"]);
+        let want = 0.01 / (4.0 * std::f64::consts::PI * r * r);
+        assert!((loud / want - 1.0).abs() < 1e-12, "{row}");
+        let want = json!({
+            "at_ms": 600_000, "from_m": r, "carrier": "call", "sender": "hot_pan.pan", "law": "safe.to.touch",
+            "sent_at_ms": sent_at, "sent": {"P": {"value": 0.01, "unit": "kg m^2 s^-3"}},
+            "delay_ms": delay, "arrives_at_ms": sent_at + delay,
+            "felt": {"loud": {"value": loud, "unit": "kg s^-3"}}, "faint": false, "gaps": []
+        });
+        assert_eq!(row, &want);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -395,6 +418,302 @@ fn a_thing_whose_laws_send_can_be_placed_and_they_act() {
     assert_eq!((&p["acts"], &p["now"]), (&json!(true), &json!(true)), "{p}");
     assert_eq!(p["lacks"], json!([]));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file of one shipped thing, after `change`.
+fn one_thing(dir: &Path, name: &str, change: impl FnOnce(&mut Value)) -> String {
+    let text = std::fs::read_to_string(shipped().join("things.json")).unwrap();
+    let mut all: Value = serde_json::from_str(&text).unwrap();
+    let mut thing = all[name].take();
+    assert!(thing.is_object(), "no {name}");
+    change(&mut thing);
+    put(dir, "thing.json", &json!({ name: thing }).to_string())
+}
+
+/// What the prototype felt in a case at this instant and distance.
+fn prototype(case: &str, at_ms: i64, r_m: f64) -> Vec<Value> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../we-laws/tests/data/run");
+    let text = std::fs::read_to_string(dir.join(format!("{case}.json"))).unwrap();
+    let case: Value = serde_json::from_str(&text).unwrap();
+    let all = case["expected"]["signals"].as_array().unwrap().iter();
+    let here = all.filter(|s| s["at_ms"] == at_ms && num(&s["r_m"]) == r_m);
+    here.cloned().collect()
+}
+
+/// Asserts that a row of `seen` has the values of the prototype, each within this share of it.
+fn feels(row: &Value, want: &Value, share: f64) {
+    assert_eq!(row["carrier"], want["carrier"]);
+    for part in ["sent", "felt"] {
+        let (got, want) = (&row[part], want[part].as_object().unwrap());
+        assert_eq!(got.as_object().unwrap().len(), want.len(), "{row}");
+        for (name, x) in want {
+            let (got, x) = (num(&got[name]["value"]), num(x));
+            assert!((got - x).abs() <= share * x.abs(), "{name}: {got}, not {x}");
+        }
+    }
+}
+
+/// A lasting signal is told anew only when it has changed by a tenth, so two kernels may differ by that much.
+#[test]
+fn the_shipped_camp_fire_is_felt_three_metres_away() {
+    let dir = tmp("seen-fire");
+    let file = one_thing(&dir, "camp_fire", |_| {});
+    let v = good(&[
+        "run",
+        &file,
+        "--for",
+        "20m",
+        "--at",
+        "10m",
+        "--seen-from",
+        "3m",
+    ]);
+    let seen = v["seen"].as_array().unwrap();
+    assert_eq!(seen.len(), 4, "{v}");
+    for (rows, at_ms) in seen.chunks(2).zip([600_000, 1_200_000]) {
+        let want = prototype("five.camp_fire", at_ms, 3.0);
+        assert_eq!(want.len(), 2);
+        for (row, want) in rows.iter().zip(&want) {
+            feels(row, want, 0.1);
+            assert_eq!(
+                (&row["at_ms"], &row["from_m"]),
+                (&json!(at_ms), &json!(3.0))
+            );
+            assert_eq!(
+                (&row["sender"], &row["law"]),
+                (&json!("camp_fire.bed"), &json!("burn"))
+            );
+            // Both last.
+            assert_eq!(
+                (&row["sent_at_ms"], &row["arrives_at_ms"]),
+                (&Value::Null, &Value::Null)
+            );
+            assert_eq!(
+                (&row["delay_ms"], &row["faint"], &row["gaps"]),
+                (&json!(1), &json!(false), &json!([]))
+            );
+        }
+        // The heat is spread over a ball of 3 m.
+        let heat = &rows[0];
+        let even = num(&heat["sent"]["P"]["value"]) / (4.0 * std::f64::consts::PI * 9.0);
+        assert!(
+            (num(&heat["felt"]["flux"]["value"]) / even - 1.0).abs() < 1e-9,
+            "{heat}"
+        );
+    }
+    // About 224 W/m^2 and 112 lux after 20 minutes.
+    let (flux, lux) = (&seen[2]["felt"]["flux"], &seen[3]["felt"]["lux"]);
+    assert!((num(&flux["value"]) - 224.4).abs() < 22.4, "{flux}");
+    assert!((num(&lux["value"]) - 112.1).abs() < 11.2, "{lux}");
+    assert_eq!(
+        (&flux["unit"], &lux["unit"]),
+        (&json!("kg s^-3"), &json!("m^-2 cd"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The store of 3e7 J opens at once, because the case is warm. The distances are sorted and each is told once.
+#[test]
+fn the_shipped_charge_is_felt_at_several_distances_each_in_its_time() {
+    let dir = tmp("seen-charge");
+    let file = one_thing(&dir, "charge", |x| x["nodes"]["keg"]["T"] = json!("700 K"));
+    let v = good(&[
+        "run",
+        &file,
+        "--for",
+        "500ms",
+        "--at",
+        "100ms",
+        "--seen-from",
+        "300m",
+        "--seen-from",
+        "30m",
+        "--seen-from",
+        "0.3 km",
+    ]);
+    let events = v["events"].as_array().unwrap();
+    let sent_at = events.iter().find(|e| e["law"] == "release").unwrap()["at_ms"]
+        .as_i64()
+        .unwrap();
+    let seen = v["seen"].as_array().unwrap();
+    assert_eq!(seen.len(), 12, "{v}");
+    let places = [(100, 30.0), (100, 300.0), (500, 30.0), (500, 300.0)];
+    for (rows, (at_ms, r_m)) in seen.chunks(3).zip(places) {
+        // The way of the blast is the integral of dr / speed, worked out apart from both kernels: 74.67 ms and 863.61 ms.
+        let delays = if r_m == 30.0 {
+            [75, 1, 5]
+        } else {
+            [864, 1, 50]
+        };
+        let want = prototype("five.charge", 1000, r_m);
+        assert_eq!(want.len(), 3);
+        for ((row, want), delay) in rows.iter().zip(&want).zip(delays) {
+            feels(row, want, 1e-6);
+            assert_eq!(
+                (&row["at_ms"], &row["from_m"]),
+                (&json!(at_ms), &json!(r_m))
+            );
+            assert_eq!(
+                (&row["sender"], &row["law"]),
+                (&json!("charge.keg"), &json!("release"))
+            );
+            assert_eq!(
+                (&row["sent_at_ms"], &row["delay_ms"]),
+                (&json!(sent_at), &json!(delay)),
+                "{row}"
+            );
+            // At 300 m the blast is still on its way when the run ends, and is told all the same.
+            assert_eq!(row["arrives_at_ms"], json!(sent_at + delay));
+            assert_eq!(row["gaps"], json!([]));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// So much energy is beyond what two of the carriers know. That the parts of the planet leave is told.
+#[test]
+fn the_planet_breaking_device_tells_what_its_carriers_do_not_know() {
+    let dir = tmp("seen-breaker");
+    for (held, sent, case, laws) in [
+        ("1e30 J", "1e+30", "five.breaker_1e30", 2),
+        ("6e32 J", "6e+32", "five.breaker_6e32", 3),
+    ] {
+        let file = one_thing(&dir, "breaker", |x| {
+            x["nodes"]["device"]["energy"]["held"] = json!(held);
+            x["nodes"]["device"]["state"]["open"] = json!("1");
+        });
+        let v = good(&["run", &file, "--for", "10s", "--seen-from", "12740km"]);
+        let seen = v["seen"].as_array().unwrap();
+        assert_eq!(seen.len(), laws, "{v}");
+        for (row, carrier, most) in [
+            (&seen[0], "flash", "1e+25"),
+            (&seen[1], "ground_wave", "1.6e+18"),
+        ] {
+            assert_eq!(row["carrier"], carrier);
+            let gap = format!("{carrier}: E = {sent} is outside 1..{most}");
+            assert_eq!(row["gaps"], json!([gap]));
+            assert_eq!((&row["felt"], &row["delay_ms"]), (&json!({}), &Value::Null));
+            assert_eq!(row["arrives_at_ms"], Value::Null);
+            assert!(row["sent_at_ms"].is_i64(), "{row}");
+        }
+        if let Some(row) = seen.get(2) {
+            // The prototype did not send the blast of 0 J, but it tells it; it is the first of its rows.
+            let want = prototype(case, 10_000, 1.274e7);
+            feels(row, want.last().unwrap(), 1e-6);
+            // 1.274e7 m at 8000 m/s.
+            assert_eq!(row["delay_ms"], 1_592_500);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 34 m at 10 m/s: a sound that lasts, a node that hears it, and an event that it sets off.
+#[test]
+fn what_a_node_hears_stands_among_its_words() {
+    let dir = tmp("hears");
+    let spot =
+        |x: &str, state: Value| json!({"par": {"x": x, "y": "0 m", "z": "0 m"}, "state": state});
+    let mut given = json!({
+        "book": {
+            "words": {"loud": ["1", "how loud it is"], "hits": ["1", "how often it was heard"]},
+            "carriers": {"hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"}},
+            "laws": [
+                {"id": "sounds", "on": ["a"], "status": "decided", "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+                {"id": "hears", "on": ["a"], "event": true, "status": "decided", "when": "a.gets.hum.v>0.5",
+                 "do": [{"state": "a.hits", "by": "1"}]}
+            ]
+        },
+        "things": {"t": {"nodes": {
+            "p": spot("0 m", json!({"loud": "1"})), "q": spot("34 m", json!({"hits": "0"}))
+        }}}
+    });
+    let file = put(&dir, "hum.json", &given.to_string());
+    let args = [
+        "run",
+        &file,
+        "--for",
+        "5s",
+        "--at",
+        "1s",
+        "--seen-from",
+        "34m",
+    ];
+    let v = good(&args);
+    for (state, heard) in [(0, 0.0), (1, 1.0)] {
+        let q = &v["states"][state]["nodes"]["t.q"];
+        assert_eq!(q["gets.hum.v"], json!({"value": heard, "unit": "1"}), "{v}");
+        assert_eq!(q["hits"]["value"], heard);
+        let row = &v["seen"][state];
+        assert_eq!(
+            (&row["carrier"], &row["delay_ms"]),
+            (&json!("hum"), &json!(3400))
+        );
+        assert_eq!(
+            (&row["sent_at_ms"], &row["arrives_at_ms"]),
+            (&Value::Null, &Value::Null)
+        );
+    }
+    assert_eq!(v["events"][0]["at_ms"], 3400);
+    assert_eq!(v["gaps"], json!([]));
+
+    // A distance alone has no wind and no direction.
+    given["book"]["carriers"]["hum"] = json!({
+        "sends": {"v": "1"}, "reads": {"b.vx": "m s^-1"}, "speed": "10 m s^-1+b.vx*dx/r"
+    });
+    put(&dir, "hum.json", &given.to_string());
+    let v = good(&args);
+    let row = &v["seen"][0];
+    let gap = "hangs on the direction, b.vx; put a node there that hears it";
+    assert_eq!((&row["gaps"], &row["felt"]), (&json!([gap]), &json!({})));
+    assert_eq!(row["delay_ms"], Value::Null);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_refuses_distances_that_are_none() {
+    let dir = tmp("distances");
+    let (_, file, _) = example("run", &dir);
+    for (flag, reason) in [
+        (
+            "--seen-from=30",
+            "\"30\" is not a distance; write a number and mm, cm, m or km, such as 30m or 12.7km",
+        ),
+        ("--seen-from=30 miles", "\"30 miles\" is not a distance"),
+        ("--seen-from=3m,30m", "\"3m,30m\" is not a distance"),
+        ("--seen-from=inf m", "\"inf m\" is not a distance"),
+        ("--seen-from=0m", "the distance \"0m\" is not above 0"),
+        ("--seen-from=-3m", "the distance \"-3m\" is not above 0"),
+        (
+            "--seen-from=1e308km",
+            "the distance \"1e308km\" is too long",
+        ),
+    ] {
+        // One good distance does not hide the bad one.
+        let why = refused(&["run", &file, "--for", "1s", "--seen-from", "3m", flag]);
+        assert!(why.contains(reason), "{reason}: {why}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_flag_alone_makes_the_list() {
+    let dir = tmp("silent");
+    let (_, file, _) = example("run", &dir);
+    let v = good(&["run", &file, "--for", "1s"]);
+    assert!(v.get("seen").is_none(), "{v}");
+    // The pan has not called yet.
+    let v = good(&["run", &file, "--for", "1s", "--seen-from", "34m"]);
+    assert_eq!(v["seen"], json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_help_names_the_guide() {
+    assert!(shipped().join("GUIDE.md").is_file());
+    for args in [["--help"].as_slice(), &["run", "--help"]] {
+        let v = good(args);
+        assert!(v["help"].as_str().unwrap().contains("laws/GUIDE.md"), "{v}");
+    }
 }
 
 #[test]

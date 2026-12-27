@@ -1,5 +1,5 @@
 {
- "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). They were made with energy that is sent written as a move to the carrier, not watched for the end of the heat of its giver; kernel.py with the sends as they stand gives the same amounts, checked to 1e-9 of each for every case that runs here and in which something is sent. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 5.7480e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. Three more keys stand beside the accounts of some cases, read by tests/common/case.rs. instead: numbers that take the place of those in the file of the case, because kernel.py is wrong there. by_hand: as in the files of the cases. bands: abs is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why).",
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). They were made with energy that is sent written as a move to the carrier, not watched for the end of the heat of its giver; kernel.py with the sends as they stand gives the same amounts, checked to 1e-9 of each for every case that runs here and in which something is sent. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 5.7480e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. The nine cases of commit 4 are from kernel.py as it is, with its sends; it is short in the time on the way, but no account changes by that. Three more keys stand beside the accounts of some cases, read by tests/common/case.rs. instead: numbers (values) and lines (by_hand) that take the place of those in the file of the case, because kernel.py is wrong there, or the instants that are read (read_at_ms), because the same thing happens at another one here; why tells it. by_hand: as in the files of the cases. bands: abs, or rel as a share of the number, is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why). A band with carrier in place of node is for what is sent and felt of it, with r_m only at that distance.",
  "a.balloon": {
   "normal": {
    "at_ms": 3600000,
@@ -157,6 +157,18 @@
     "why": "what the bag has drunk by then, as in the bag at 600 s"
    }
   ]
+ },
+ "a.lamp_as_signal": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "After a step that was cut because of what is sent, the next one is at most twice as long here, not eight times, so this lamp needs fewer tries than kernel.py. Worked out by that rule alone: about 73000 in 120 s, not 213148, and the 200000 tries of a day are used up at about 330 s. So the gap is looked for at 400 s.",
+   "read_at_ms": [
+    400000
+   ]
+  }
  },
  "a.rocket": {
   "normal": {
@@ -319,6 +331,20 @@
   "tight": {
    "at_ms": 3600000,
    "amounts": {}
+  }
+ },
+ "attack.clock": {
+  "normal": {
+   "at_ms": 86402000,
+   "amounts": {
+    "~out.E.under way/ring": 25.0
+   }
+  },
+  "tight": {
+   "at_ms": 86402000,
+   "amounts": {
+    "~out.E.under way/ring": 25.0
+   }
   }
  },
  "attack.cold_box": {
@@ -487,6 +513,20 @@
    "amounts": {}
   }
  },
+ "attack.quake_jar": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.rock.H": 100000000000000.0
+   }
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.rock.H": 100000000000000.0
+   }
+  }
+ },
  "attack.river_160": {
   "normal": {
    "at_ms": 7200000,
@@ -543,6 +583,182 @@
    "amounts": {}
   }
  },
+ "attack.walk_to_fire": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -43161137.698934644,
+    "~out.E.under way/radiant_heat": 19837733.342665285,
+    "x.here.kg.carbon_dioxide": 6.29040078775895,
+    "x.here.kg.oxygen": -4.575890075809918,
+    "x.here.kg.steam": 2.1469999005487885
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -43160812.687917925,
+    "~out.E.under way/radiant_heat": 19846203.76691793,
+    "x.here.kg.carbon_dioxide": 6.290353990772843,
+    "x.here.kg.oxygen": -4.57585603380345,
+    "x.here.kg.steam": 2.1469839280968084
+   }
+  },
+  "bands": [
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 720000,
+    "rel": 1,
+    "why": "unsteady: what a moving man feels is told in steps of 10 %, at the ends of time steps; gets.* counts only at 13 and 20 min, when he stands"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.2,
+    "why": "he has just come to rest, and where he stands was told within a tenth of the distance, the fire within a tenth of its rays; kernel.py at eight more tolerances around each of the two: up to 0.12"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.045"
+   },
+   {
+    "node": "x.man",
+    "word": "T",
+    "from_ms": 720000,
+    "to_ms": 780000,
+    "abs": 0.03,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.021 K"
+   },
+   {
+    "node": "x.man",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.08,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.060 K of the 1.6 K by which he has become warmer"
+   },
+   {
+    "node": "~out",
+    "word": "E.under way/radiant_heat",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 20000,
+    "why": "what the bodies take of the rays goes out of it; the same share of that heat"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   }
+  ]
+ },
+ "attack.warming": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -53525695.58005844,
+    "~out.E.under way/radiant_heat": 18895236.410653003,
+    "x.here.kg.carbon_dioxide": 6.026960474083042,
+    "x.here.kg.oxygen": -4.384253015216946,
+    "x.here.kg.steam": 2.807084115156643
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -53523646.78339295,
+    "~out.E.under way/radiant_heat": 18891810.626531683,
+    "x.here.kg.carbon_dioxide": 6.026625062933003,
+    "x.here.kg.oxygen": -4.384009023680545,
+    "x.here.kg.steam": 2.806969634739564
+   }
+  },
+  "bands": [
+   {
+    "node": "x.man0",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.099"
+   },
+   {
+    "node": "x.man1",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.099"
+   },
+   {
+    "node": "x.man0",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.45,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.40 K of the 23 K by which he has become warmer"
+   },
+   {
+    "node": "x.man1",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.12,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.10 K of the 5.7 K by which he has become warmer"
+   },
+   {
+    "node": "~out",
+    "word": "E.under way/radiant_heat",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 10000,
+    "why": "what the bodies take of the rays goes out of it; the same share of that heat"
+   }
+  ]
+ },
  "b.cable_net": {
   "normal": {
    "at_ms": 10000,
@@ -573,6 +789,20 @@
    }
   }
  },
+ "derived.bell": {
+  "normal": {
+   "at_ms": 20000,
+   "amounts": {
+    "~out.E.under way/ring": 1.0
+   }
+  },
+  "tight": {
+   "at_ms": 20000,
+   "amounts": {
+    "~out.E.under way/ring": 1.0
+   }
+  }
+ },
  "derived.jump_in_a_rate": {
   "normal": {
    "at_ms": 10000,
@@ -600,6 +830,16 @@
   },
   "tight": {
    "at_ms": 3155695200000,
+   "amounts": {}
+  }
+ },
+ "derived.wind": {
+  "normal": {
+   "at_ms": 500000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 500000,
    "amounts": {}
   }
  },
@@ -653,7 +893,135 @@
     "x.here.kg.oxygen": -5.925,
     "x.here.kg.steam": 3.5300000000000002
    }
-  }
+  },
+  "bands": [
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 300,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 300,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 940,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "eta",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.16,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been; or it is told, and then with its lumens"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 1,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 24.0,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 1,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 12.0,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 3,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 2.7,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 3,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 1.3,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 10,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.24,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 10,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.12,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   }
+  ]
  },
  "five.charge": {
   "normal": {
@@ -992,6 +1360,28 @@
    }
   ]
  },
+ "life.scent_still": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "A lasting signal starts at the instant at which its sender is placed. The line in the file of the case counts the 1024 ms of the first step of the sender, after which kernel.py tells it for the first time.",
+   "by_hand": [
+    {
+     "event": "smells",
+     "value": 33333.333333333336,
+     "abs_tol_ms": 1,
+     "how": "100 m at 3 m/s from 0 ms on",
+     "prototype_is_wrong": true
+    }
+   ]
+  }
+ },
  "life.scent_unread": {
   "normal": {
    "at_ms": 600000,
@@ -1148,6 +1538,70 @@
    }
   }
  },
+ "people.relay_mirror": {
+  "normal": {
+   "at_ms": 2400000,
+   "amounts": {
+    "x.here.H": -66463390.066502325,
+    "~out.E.under way/radiant_heat": 26207529.599999994,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "tight": {
+   "at_ms": 2400000,
+   "amounts": {
+    "x.here.H": -66463393.0073085,
+    "~out.E.under way/radiant_heat": 26207529.6,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "bands": [
+   {
+    "node": "x.ring1",
+    "word": "gets.light.lux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.103"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.light.lux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.103"
+   },
+   {
+    "node": "x.ring1",
+    "word": "gets.light.lux",
+    "from_ms": 1800000,
+    "to_ms": 2400000,
+    "abs": 2.9,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.light.lux",
+    "from_ms": 1800000,
+    "to_ms": 2400000,
+    "abs": 0.24,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "node": "x.man",
+    "word": "seen",
+    "from_ms": 300000,
+    "to_ms": 2400000,
+    "rel": 0.02,
+    "why": "he adds up what he is told of the light, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.017"
+   }
+  ]
+ },
  "regress.closed_pot": {
   "normal": {
    "at_ms": 3600000,
@@ -1172,7 +1626,49 @@
     "x.here.kg.steam": 11.872,
     "x.here.kg.nitrogen": 0.003
    }
-  }
+  },
+  "bands": [
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   }
+  ]
  },
  "regress.leaky_room": {
   "normal": {

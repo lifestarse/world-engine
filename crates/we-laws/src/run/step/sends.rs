@@ -1,6 +1,7 @@
 //! What a law sends, worked out at an instant, and whether a step is too long for it (`louder`, lines 1354-1363 of kernel.py).
-use super::super::bind::{Bound, Pulse, Send};
-use super::eval::{on_one_side, rest, Flags, Point, Rest};
+use super::super::bind::{Bound, Pulse, Send, What};
+use super::super::world::{GapNote, UNDER_WAY};
+use super::eval::{level, on_one_side, refused, rest, Flags, Point, Rest, FADE};
 use super::stretch::Course;
 use super::Ctx;
 use crate::expr::code::Code;
@@ -28,6 +29,37 @@ pub(in crate::run) fn sent(
     let values = send.with.iter().map(|code| run(lib, code, at, &[], stack));
     let values: Result<Vec<f64>, _> = values.collect();
     values.map_err(|stop| rest(at.ctx, &law.key, stop))
+}
+
+/// The gap of a running row that says more than it sends: the energy that goes with this signal comes out of a store that is nearly empty, so at most half of
+/// it is given ([`super::eval::rates`]), but what is `sent` stands as the book says it.
+pub(in crate::run) fn unpaid(
+    at: &Point<'_>,
+    law: &Bound,
+    send: &Send,
+    sent: &[f64],
+    stack: &mut Vec<f64>,
+) -> Option<GapNote> {
+    if sent.iter().all(|x| *x == 0.0) {
+        return None;
+    }
+    let account = format!("{UNDER_WAY}{}", send.carrier);
+    let lib = &at.ctx.book.library;
+    let short = law.flows.iter().any(|f| {
+        let What::Pair { from, to, .. } = &f.what else {
+            return false;
+        };
+        let (giver, taker) = (at.ctx.stores.row(*from), at.ctx.stores.row(*to));
+        let near_its_end = |scale: f64| level(at.ctx, at.values, *from) < FADE * scale;
+        taker.is_some_and(|r| r.name == account)
+            && law.stock.contains(from)
+            && giver.is_some_and(|r| near_its_end(r.scale))
+            && run(lib, &f.rate, at, &[], stack).is_ok_and(|x| x > 0.0)
+    });
+    short.then(|| {
+        let text = "says more than it sends: the store that gives the energy is nearly empty";
+        refused(law, "unpaid", text)
+    })
 }
 
 /// Do two values differ by more than `share` of the larger of them, or of a tenth of the most that it has been?

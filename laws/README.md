@@ -1,6 +1,8 @@
 # Laws, kinds and things as data
 
-These files are read by the crate `we-laws` (DECISIONS.md 72 to 74). The code is only a general kernel: what burns, falls or
+**To write something new, read [GUIDE.md](GUIDE.md).** It tells every key, what a law can read and do, and what each refusal means.
+
+These files are read by the crate `we-laws` (DECISIONS.md 72 to 75). The code is only a general kernel: what burns, falls or
 flows stands here, not in Rust.
 
 | File | What it holds |
@@ -40,8 +42,9 @@ Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the sa
 `we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
 `we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
 
-The five things here are examples: `we laws why dam river` tells where the water of the dam flows. The other four also send
-something, such as light or heat rays. A small thing to begin with is one that only holds and passes on heat. Save this as `pan.json`:
+The five things here are examples, and all of them can be placed: `we laws why dam river` tells where the water of the dam flows.
+The other four also send something, such as light or heat rays. A small thing to begin with is one that only holds and passes on
+heat. Save this as `pan.json`:
 
     {
       "hot_pan": {
@@ -65,6 +68,13 @@ The second answer lists `l.view`, the share of the view, as the only word that i
 
 A time is a number and `ms`, `s`, `m` or `min` (minutes), `h`, `d` or `y` (365 days). `--at` may be given several times.
 `we laws run --help` shows an example with a law of its own and an event.
+
+What is sent can be watched from any distance, without a node that hears it. Put the shipped camp fire into a file of its own and ask:
+
+    we laws run fire.json --for 20m --seen-from 3m --seen-from 1km
+
+`seen` lists what of the light and the heat rays is felt 3 m and 1 km away, after how many ms it gets there, and whether it is too
+faint to be felt. A distance is a number and `mm`, `cm`, `m` or `km`.
 
 ## What travels
 
@@ -94,6 +104,6 @@ To try something new, leave these files alone and write a file of your own:
 
     we laws check my_thing.json
 
-`we laws check --help` shows one that works. A row may repeat a shipped one word for word. A different row with the
+`we laws check --help` shows one that works, and [GUIDE.md](GUIDE.md) tells the rest. A row may repeat a shipped one word for word. A different row with the
 same id is refused, so choose another id. Only `world`, `cycles` and `law_of_heat` may be changed by a later file, and
 the answer says so.

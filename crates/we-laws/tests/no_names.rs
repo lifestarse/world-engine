@@ -1,5 +1,8 @@
 //! The kernel knows no row of the shipped files: none of their names stands in its source, neither in the code
 //! nor in a comment or a unit test. There is no list of exceptions (`from_design.py` of the prototype).
+//!
+//! The same holds for what the shipped carriers send and let feel, and for the rows that the cases of the prototype bring along
+//! (`tests/data/run`). There, names of up to four letters are left out, and the everyday words of [`EVERYDAY`].
 #![allow(clippy::unwrap_used)]
 
 use serde_json::Value;
@@ -7,12 +10,23 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn shipped(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../laws")
-        .join(name);
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+/// Names of rows that are words of plain English, or words with which the kernel speaks of itself (a grain is the smallest amount of the
+/// ledger, the speed is a key of a motion and of a carrier, outside is a key of a node, a clock is what runs with time alone, a node hears a
+/// carrier, a law turns stuff, a row has a fault). In the source they mean that and no row. They are let through in every file alike.
+const EVERYDAY: [&str; 21] = [
+    "arrives", "brake", "clock", "closes", "counts", "drain", "fault", "field", "floats", "grain",
+    "hears", "joins", "lasts", "opens", "outside", "pulls", "rises", "speed", "spring", "stops",
+    "turns",
+];
+
+fn read(path: &Path) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
+}
+
+fn shipped(name: &str) -> Value {
+    let laws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../laws");
+    read(&laws.join(name))
 }
 
 /// The names of the rows under `key`: the keys of an object, or the text under `id` of each row of a list.
@@ -50,7 +64,54 @@ fn all_names() -> BTreeSet<String> {
         all.insert(thing.clone());
         // Shorter names of nodes are everyday words or letters with a number.
         let nodes = names(row, "nodes", "id");
-        all.extend(nodes.into_iter().filter(|n| n.chars().count() > 4));
+        all.extend(nodes.into_iter().filter(|n| is_long(n)));
+    }
+    all
+}
+
+fn is_long(name: &str) -> bool {
+    name.chars().count() > 4
+}
+
+/// The names under `key`, or none if the key is not there.
+fn names_if_any(v: &Value, key: &str) -> Vec<String> {
+    match &v[key] {
+        Value::Null => Vec::new(),
+        Value::Object(rows) if rows.is_empty() => Vec::new(),
+        Value::Array(rows) if rows.is_empty() => Vec::new(),
+        _ => names(v, key, "id"),
+    }
+}
+
+/// What the carriers of a book send, and what is felt of them.
+fn sent_and_felt(book: &Value) -> BTreeSet<String> {
+    let carriers = book["carriers"].as_object();
+    let carriers = carriers.into_iter().flat_map(|all| all.values());
+    carriers
+        .flat_map(|c| ["sends", "feel"].map(|key| names_if_any(c, key)))
+        .flatten()
+        .collect()
+}
+
+/// The names of the rows that the cases bring along: their books, and the things that they place.
+fn names_of_the_cases() -> BTreeSet<String> {
+    let mut paths = Vec::new();
+    files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/run"),
+        &mut paths,
+    );
+    assert!(paths.len() > 70, "{paths:?}");
+    let mut all = BTreeSet::new();
+    for path in &paths {
+        let case = read(path);
+        let book = &case["book"];
+        for key in ["kinds", "carriers", "laws", "reactions", "checks"] {
+            all.extend(names_if_any(book, key));
+        }
+        all.extend(sent_and_felt(book));
+        for placed in case["place"].as_array().into_iter().flatten() {
+            all.extend(names_if_any(&placed["thing"], "nodes"));
+        }
     }
     all
 }
@@ -82,10 +143,8 @@ fn lines(text: &str, name: &str) -> Vec<usize> {
         .collect()
 }
 
-#[test]
-fn no_name_of_the_shipped_files_stands_in_the_source_of_the_kernel() {
-    let all = all_names();
-    assert!(all.len() > 650, "only {} names", all.len());
+/// Every place in the source of the kernel at which one of these names stands.
+fn found_in_the_source(all: &BTreeSet<String>) -> Vec<String> {
     let mut sources = Vec::new();
     files(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -102,6 +161,32 @@ fn no_name_of_the_shipped_files_stands_in_the_source_of_the_kernel() {
             }
         }
     }
+    found
+}
+
+#[test]
+fn no_name_of_the_shipped_files_stands_in_the_source_of_the_kernel() {
+    let all = all_names();
+    assert!(all.len() > 650, "only {} names", all.len());
+    let found = found_in_the_source(&all);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn nothing_that_is_sent_or_felt_and_no_row_of_a_case_stands_there_either() {
+    let mut all = sent_and_felt(&shipped("book.json"));
+    assert!(
+        all.contains("exposure") && all.contains("strength"),
+        "{all:?}"
+    );
+    all.extend(names_of_the_cases());
+    all.retain(|n| is_long(n));
+    assert!(all.len() > 120, "only {} names", all.len());
+    // Each word that is let through is one of these names: the list holds nothing that is not needed.
+    for word in EVERYDAY {
+        assert!(all.remove(word), "{word} is no name of a row any more");
+    }
+    let found = found_in_the_source(&all);
     assert!(found.is_empty(), "{found:#?}");
 }
 

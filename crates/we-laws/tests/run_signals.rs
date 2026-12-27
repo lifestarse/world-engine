@@ -694,6 +694,64 @@ fn to_take_more_than_was_sent_is_a_gap() {
     closes(&w);
 }
 
+/// 1 W for as long as it runs, and one 10 m away who takes this share of what arrives. The two are stepped apart.
+fn beam(share: &str, tol: f64) -> World {
+    let carriers =
+        json!({"rays": {"sends": {"P": "W"}, "speed": "10 m s^-1", "carries": "energy"}});
+    let laws = json!([
+        {"id": "shines", "on": ["a"], "do": [
+            {"send": "rays", "with": {"P": "a.loud*1 W"}, "energy": "a.loud*1 W", "from": "a.held"}
+        ]},
+        {"id": "warms", "on": ["a"], "do": [{"energy": "a.gain*a.gets.rays.P", "from": "rays", "to": "a.held"}]}
+    ]);
+    let nodes = json!({
+        "p": at(0.0, json!({"par": {"loud": "1"}, "energy": {"held": "1e6 J"}})),
+        "q": at(10.0, json!({"par": {"gain": share}, "energy": {"held": "0 J"}}))
+    });
+    let c = checked(&carriers, &laws, &json!({"t": {"nodes": nodes}}));
+    let mut w = World::new(Arc::new(c.book.clone().unwrap()), tol).unwrap();
+    w.place("t", &c.things["t"]).unwrap();
+    w
+}
+
+#[test]
+fn who_takes_less_than_a_beam_brings_is_no_gap_however_the_steps_lie() {
+    for tol in [World::TOLERANCE, 0.001] {
+        let mut once = beam("0.9", tol);
+        once.run_to(100_000).unwrap();
+        let end = once.look(100_000).unwrap();
+        no_gaps(&once);
+        no_gaps(&end);
+        // 99 s of it have arrived.
+        let taken = get(&end, "t.q", "held");
+        assert!((taken - 89.1).abs() < 0.01, "{taken}");
+        closes(&end);
+        for at_ms in [999, 1_000, 1_001, 1_500, 5_000, 40_000] {
+            let mut w = beam("0.9", tol);
+            w.run_to(at_ms).unwrap();
+            no_gaps(&w.look(at_ms).unwrap());
+            let mut again = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+            no_gaps(&again.look(at_ms + 1).unwrap());
+            again.run_to(100_000).unwrap();
+            assert_eq!(again.save().unwrap(), once.save().unwrap(), "{at_ms} ms");
+        }
+    }
+}
+
+#[test]
+fn who_takes_more_than_a_beam_brings_is_told_of_when_it_is_too_much() {
+    // 1.1 W from 1 s on against 1 W from the start: too much from 11 s on.
+    for tol in [World::TOLERANCE, 0.001] {
+        let w = beam("1.1", tol);
+        no_gaps(&w.look(10_900).unwrap());
+        let end = w.look(100_000).unwrap();
+        let gap = format!("{UNDER_WAY} overdrawn: more was taken from it than was sent");
+        assert_eq!(gaps(&end), [gap]);
+        assert!(end.gaps().all(|g| g.first_ms >= 11_000));
+        closes(&end);
+    }
+}
+
 // ---- the same bits ----
 
 /// A sound that fades and stops, calls into it, a node that sends on what it hears, a walker, and flashes with energy.

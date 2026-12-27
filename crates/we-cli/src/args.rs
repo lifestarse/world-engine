@@ -36,7 +36,8 @@ pub enum Cmd {
     Rollback(RollbackArgs),
     /// Undecided configuration keys and the default configuration.
     Config(ConfigArgs),
-    /// \[NEW\] Physical laws without a world: try a contact, check files, work out a formula.
+    /// \[NEW\] Physical laws without a world: try a contact, check files, work out a formula, run described things.
+    #[command(after_help = LAWS_HELP)]
     Laws(LawsArgs),
 }
 
@@ -290,8 +291,9 @@ pub enum LawsWhat {
     ///
     /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
     /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
-    /// books close to the last grain. Places, speeds and heights are told like all other states. A gap is something that
-    /// the laws cannot tell; it is never replaced by a guess.
+    /// books close to the last grain. Places, speeds and heights are told like all other states, and so is what a node hears
+    /// (`gets.<carrier>.<felt>`). A gap is something that the laws cannot tell; it is never replaced by a guess. With
+    /// `--seen-from` the answer also tells what of all that is sent is felt at that distance, and when it gets there.
     #[command(after_long_help = RUN_HELP)]
     Run {
         /// JSON file with things, or with a book and things (as `we laws check` takes it).
@@ -302,6 +304,10 @@ pub enum LawsWhat {
         /// Tell the state at this time after the start too, not later than --for; may be given several times.
         #[arg(long, value_name = "TIME")]
         at: Vec<String>,
+        /// Tell under "seen" what arrives at this distance from each sender: a number and mm, cm, m or km, such as 30m or
+        /// 12.7km; m is metres here. May be given several times.
+        #[arg(long = "seen-from", value_name = "DISTANCE")]
+        seen_from: Vec<String>,
         /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
         #[arg(long = "laws-dir", value_name = "DIR")]
         laws_dir: Option<PathBuf>,
@@ -325,6 +331,10 @@ pub enum LawsWhat {
         laws_dir: Option<PathBuf>,
     },
 }
+
+/// Stands at the end of the help of `we laws`.
+const LAWS_HELP: &str =
+    "How to describe things, kinds, laws and carriers in a file: laws/GUIDE.md.";
 
 /// The long help of `we laws try`; its example is a file that the command accepts.
 const TRY_HELP: &str = r#"Example: a flint hammerstone strikes a flint core 6 mm behind its rim.
@@ -388,10 +398,11 @@ unit is taken only where the unit is 1. Call a formula without inputs to see
 which ones it needs."#;
 
 /// The long help of `we laws run`; its example is a file that the command accepts.
-const RUN_HELP: &str = r#"Example: a hot pan that cools through its handle, by a law of its own, and an event.
-Save it as pan.json and run:
+const RUN_HELP: &str = r#"Example: a hot pan that cools through its handle, by a law of its own, and an event
+in which it calls. Save it as pan.json and run:
 
   we laws run pan.json --for 10m --at 1m --at 3m
+  we laws run pan.json --for 10m --seen-from 34m --seen-from 1km
 
 {
   "book": {
@@ -403,13 +414,17 @@ Save it as pan.json and run:
       "safe": ["K", "temperature below which a hand may touch it"],
       "ready": ["1", "1: it may be touched"]
     },
+    "carriers": {
+      "call": {"sends": {"P": "W"}, "speed": "340 m s^-1", "feel": {"loud": "P/(4*pi*r^2)"}}
+    },
     "laws": [
       {"id": "handle.carries", "on": ["a", "b"],
        "do": [{"energy": "l.handle*(a.T-b.T)", "from": "a", "to": "b"}],
        "path": "touch", "status": "estimate"},
       {"id": "safe.to.touch", "on": ["a"], "event": true,
        "when": "a.T<a.safe and a.ready<0.5",
-       "do": [{"state": "a.ready", "by": "1"}], "status": "decided"}
+       "do": [{"state": "a.ready", "by": "1"}, {"send": "call", "with": {"P": "0.01 W"}}],
+       "status": "decided"}
     ]
   },
   "things": {
@@ -429,7 +444,19 @@ about 5 minutes. A time is a number and a unit: ms, s, m (or min), h, d (86400 s
 or y (365 days). m is always minutes. All things of the file are placed at time 0,
 in the order of their names; a link to a node of another thing ("other.node")
 needs that thing to come first. What a law sends (heat rays, light, a sound) is told
-to every node that hears it, after the time it needs for the way."#;
+to every node that hears it, after the time it needs for the way.
+
+--seen-from needs no such node. "seen" lists, for each instant of "states" and each
+distance, everything that is sent and what is felt of it there. The call of the pan
+needs 100 ms for 34 m. "sent_at_ms" and "arrives_at_ms" are null for what lasts, such
+as light. Of each law at each place only the last pulse is told, and it may still be on
+its way: compare "arrives_at_ms" with "at_ms". "faint": too weak for anybody to feel it.
+A carrier that reads a direction or a word of the hearer, such as the wind there, needs
+a node that hears it; without one "gaps" says so. "gaps" also names what was sent
+outside the range in which its carrier is true. Units are told in kg, m, s, K, cd and
+so on: W/m^2 is "kg s^-3", lux is "m^-2 cd".
+
+How to write such files, and what this build does not do yet: laws/GUIDE.md."#;
 
 /// The long help of `we laws why`; its example is a file that the command accepts.
 const WHY_HELP: &str = r#"Example: why does this pan send no heat rays? Save it as pan.json and run:
@@ -556,30 +583,33 @@ mod tests {
     }
 
     #[test]
-    fn laws_run_takes_one_span_and_several_instants() {
+    fn laws_run_takes_one_span_several_instants_and_several_distances() {
         let argv = [
-            "we", "laws", "run", "a.json", "--for", "2h", "--at", "30m", "--at", "1.5 h", "--laws-dir", "d",
+            "we", "laws", "run", "a.json", "--for", "2h", "--at", "30m", "--at", "1.5 h", "--seen-from", "30m",
+            "--seen-from", "12.7 km", "--laws-dir", "d",
         ];
         match Cli::try_parse_from(argv).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Run { file, span, at, laws_dir },
+                what: LawsWhat::Run { file, span, at, seen_from, laws_dir },
             }) => {
                 assert_eq!((file, span.as_str()), (PathBuf::from("a.json"), "2h"));
                 assert_eq!(at, ["30m", "1.5 h"]);
+                assert_eq!(seen_from, ["30m", "12.7 km"]);
                 assert_eq!(laws_dir, Some(PathBuf::from("d")));
             }
             other => panic!("{other:?}"),
         }
         match Cli::try_parse_from(["we", "laws", "run", "a.json", "--for", "2h"]).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Run { at, laws_dir, .. },
-            }) => assert_eq!((at.len(), laws_dir), (0, None)),
+                what: LawsWhat::Run { at, seen_from, laws_dir, .. },
+            }) => assert_eq!((at.len(), seen_from.len(), laws_dir), (0, 0, None)),
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["we", "laws", "run", "a.json"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "run", "--for", "2h"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "run", "a", "b", "--for", "2h"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--for", "3h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--seen-from"]).is_err());
     }
 
     #[test]
