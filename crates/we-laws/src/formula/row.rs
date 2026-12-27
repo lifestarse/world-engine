@@ -1,6 +1,8 @@
 //! One formula as it is written in a file.
-use crate::error::Result;
+use crate::error::{LawsError, Result};
+use crate::expr::code::Fn1;
 use crate::expr::Expr;
+use crate::json::Row;
 use crate::quantity::Quantity;
 use crate::unit::{Dim, Units};
 use serde_json::Value;
@@ -118,6 +120,115 @@ pub const KEYS: [&str; 29] = [
     "period_values",
 ];
 
+/// How many of [`KEYS`] must be there.
+const NEEDED: usize = 12;
+/// The words of the language besides [`Fn1`].
+const RESERVED: [&str; 7] = ["if", "and", "or", "pi", "min", "max", "atan2"];
+
+/// Why an input or constant cannot have this name.
+fn name_fault(name: &str) -> Option<String> {
+    if name.contains('.') {
+        return Some(format!("the name \"{name}\" has a dot"));
+    }
+    if RESERVED.contains(&name) || Fn1::named(name).is_some() {
+        return Some(format!(
+            "\"{name}\" is a word of the language; choose another name"
+        ));
+    }
+    None
+}
+
+/// A number that must be there.
+fn number(r: &Row<'_>, key: &str) -> Result<f64> {
+    r.opt_num(key)?
+        .ok_or_else(|| r.fault(format!("missing {key}")))
+}
+
+fn read_input(units: &Units, id: &str, name: &str, v: &Value) -> Result<Input> {
+    let at = format!("{id}: in {name}");
+    let r = Row::new(&at, v, &["unit", "desc", "min", "max"])?;
+    let unit = r.str("unit")?;
+    Ok(Input {
+        name: name.to_string(),
+        unit: unit.to_string(),
+        dim: units.parse(unit).map_err(|e| e.at(&at))?,
+        min: r.opt_num("min")?.unwrap_or(f64::NEG_INFINITY),
+        max: r.opt_num("max")?.unwrap_or(f64::INFINITY),
+        desc: r.opt_str("desc")?.unwrap_or("").to_string(),
+    })
+}
+
+fn read_constant(units: &Units, id: &str, name: &str, v: &Value) -> Result<Constant> {
+    let at = format!("{id}: const {name}");
+    let r = Row::new(&at, v, &["value", "unit", "source", "note"])?;
+    let dim = units.parse(r.str("unit")?).map_err(|e| e.at(&at))?;
+    Ok(Constant {
+        name: name.to_string(),
+        value: Quantity {
+            value: number(&r, "value")?,
+            dim,
+        },
+    })
+}
+
+/// Title and year; None if there is no year.
+fn read_source(id: &str, v: &Value) -> Result<Option<String>> {
+    const KNOWN: [&str; 8] = [
+        "title",
+        "year",
+        "url",
+        "doi",
+        "where",
+        "note",
+        "as_of",
+        "year_note",
+    ];
+    let at = format!("{id}: source");
+    let r = Row::new(&at, v, &KNOWN)?;
+    let title = r.str("title")?;
+    let year = r.get("year").and_then(Value::as_i64);
+    Ok(year.map(|y| format!("{title} ({y})")))
+}
+
+/// One worked example, `i` from 1; None if a fault was put into `bad`.
+fn read_example(
+    id: &str,
+    i: usize,
+    v: &Value,
+    inputs: &[Input],
+    bad: &mut Vec<String>,
+) -> Result<Option<Example>> {
+    let at = format!("{id}: example {i}");
+    let r = Row::new(&at, v, &["in", "out", "source", "rel_tol"])?;
+    r.need("in")?;
+    let given = r.pairs("in")?;
+    // Both are sorted by name.
+    if !given
+        .iter()
+        .map(|(k, _)| *k)
+        .eq(inputs.iter().map(|x| x.name.as_str()))
+    {
+        bad.push(format!("example {i}: inputs differ from in"));
+        return Ok(None);
+    }
+    let mut values = Vec::with_capacity(inputs.len());
+    for ((name, v), input) in given.into_iter().zip(inputs) {
+        let x = v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| r.fault(format!("{name} must be a number")))?;
+        if x < input.min || x > input.max {
+            bad.push(format!("example {i}: {name} outside its own range"));
+        }
+        values.push(x);
+    }
+    Ok(Some(Example {
+        inputs: values,
+        out: number(&r, "out")?,
+        rel_tol: r.opt_num("rel_tol")?.unwrap_or(0.02),
+    }))
+}
+
 impl FormulaRow {
     /// Reads one row and refuses what check.py `check` refuses without computing: `missing <key>`,
     /// `kind must be value or rate`, `status must be law, fit, model or estimate`, `no source`,
@@ -128,9 +239,117 @@ impl FormulaRow {
     /// in out source rel_tol), a range whose min is above its max, one name as input and constant, a name
     /// with a dot, and an input or constant named like a function of the language.
     ///
-    /// All errors carry the id of the row.
+    /// Examples are counted from 1. Faults of the row as a whole are told together, joined by `; `. All errors
+    /// carry the id of the row.
     pub fn read(units: &Units, v: &Value) -> Result<FormulaRow> {
-        todo!("task formula: {units:?} {v}")
+        let id = Row::free("formula", v)?.str("id")?;
+        let row = Row::new(id, v, &KEYS)?;
+        let mut bad: Vec<String> = KEYS
+            .iter()
+            .take(NEEDED)
+            .filter(|k| !row.has(k))
+            .map(|k| format!("missing {k}"))
+            .collect();
+        if !bad.is_empty() {
+            return Err(row.fault(bad.join("; ")));
+        }
+        if id.trim().is_empty() {
+            return Err(LawsError::why("the id is empty").at("formula"));
+        }
+        if !["value", "rate"].contains(&row.str("kind")?) {
+            bad.push("kind must be value or rate".into());
+        }
+        // `decided` is a word for laws only.
+        let status = Status::named(row.str("status")?).filter(|s| *s != Status::Decided);
+        if status.is_none() {
+            bad.push("status must be law, fit, model or estimate".into());
+        }
+
+        let mut sources = Vec::new();
+        for s in row.list("source")? {
+            match read_source(id, s)? {
+                Some(text) => sources.push(text),
+                None => bad.push("source without year".into()),
+            }
+        }
+        if row.list("source")?.is_empty() {
+            bad.push("no source".into());
+        }
+
+        let mut inputs = Vec::new();
+        for (name, v) in row.pairs("in")? {
+            let x = read_input(units, id, name, v)?;
+            if x.min > x.max {
+                bad.push(format!("{name}: min {} is above max {}", x.min, x.max));
+            }
+            inputs.push(x);
+        }
+        let mut consts = Vec::new();
+        for (name, v) in row.pairs("const")? {
+            if inputs.iter().any(|x| x.name == name) {
+                bad.push(format!("{name} is an input and a constant"));
+            }
+            consts.push(read_constant(units, id, name, v)?);
+        }
+        let expr = match Expr::parse(row.str("expr")?) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                bad.push(e.to_string());
+                None
+            }
+        };
+        let read = expr.as_ref().map(|e| e.node.names());
+        for name in inputs
+            .iter()
+            .map(|x| &x.name)
+            .chain(consts.iter().map(|c| &c.name))
+        {
+            if let Some(fault) = name_fault(name) {
+                bad.push(fault);
+            } else if read.as_ref().is_some_and(|r| !r.contains(name.as_str())) {
+                bad.push(format!("never used: {name}"));
+            }
+        }
+
+        let out_at = format!("{id}: out");
+        let out = Row::new(&out_at, row.need("out")?, &["name", "unit"])?;
+        let out_unit = out.str("unit")?;
+        let out_dim = units.parse(out_unit).map_err(|e| e.at(&out_at))?;
+
+        let mut examples = Vec::new();
+        for (i, v) in row.list("examples")?.iter().enumerate() {
+            examples.extend(read_example(id, i + 1, v, &inputs, &mut bad)?);
+        }
+        if row.list("examples")?.is_empty() {
+            bad.push("no worked example".into());
+        }
+
+        match (expr, status) {
+            (Some(expr), Some(status)) if bad.is_empty() => Ok(FormulaRow {
+                id: id.to_string(),
+                title: row.str("title")?.to_string(),
+                status,
+                expr,
+                inputs,
+                consts,
+                out_name: out.str("name")?.to_string(),
+                out_unit: out_unit.to_string(),
+                out: out_dim,
+                valid: row.str("valid")?.to_string(),
+                sources,
+                examples,
+                same_as: row.opt_str("same_as")?.map(str::to_string),
+            }),
+            _ => {
+                let mut once: Vec<String> = Vec::new();
+                for b in bad {
+                    if !once.contains(&b) {
+                        once.push(b);
+                    }
+                }
+                Err(row.fault(once.join("; ")))
+            }
+        }
     }
 }
 
@@ -146,6 +365,29 @@ pub struct Group {
 impl Group {
     /// Keys: quantity members prefer why. `prefer` must be one of the members.
     pub fn read(v: &Value) -> Result<Group> {
-        todo!("task formula: {v}")
+        let quantity = Row::free("group", v)?.str("quantity")?;
+        let at = format!("group {quantity}");
+        let r = Row::new(&at, v, &["quantity", "members", "prefer", "why"])?;
+        let members = r.texts("members")?;
+        let prefer = r.str("prefer")?;
+        if members.is_empty() {
+            return Err(r.fault("has no members"));
+        }
+        if let Some(m) = members
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| members.iter().take(i).any(|x| x == m).then_some(m))
+        {
+            return Err(r.fault(format!("names {m} twice")));
+        }
+        if !members.iter().any(|m| m == prefer) {
+            return Err(r.fault(format!("prefer {prefer} is not one of the members")));
+        }
+        Ok(Group {
+            quantity: quantity.to_string(),
+            prefer: prefer.to_string(),
+            why: r.str("why")?.to_string(),
+            members,
+        })
     }
 }

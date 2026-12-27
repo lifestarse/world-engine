@@ -1,4 +1,4 @@
-//! we-laws: laws, kinds and things are data; this crate is only a general kernel (DECISIONS.md, laws-run).
+//! we-laws: laws, kinds and things are data; this crate is only a general kernel (DECISIONS.md 72).
 //!
 //! No name of a kind, law, carrier, thing or formula of the shipped book stands in this source: a test
 //! searches for them. The crate opens no file; its callers hand it the texts.

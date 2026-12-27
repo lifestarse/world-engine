@@ -1,6 +1,8 @@
 //! What holds for the whole world: constants, cycles, words, motions, paths.
-use crate::error::Result;
+use super::{expression, under};
+use crate::error::{LawsError, Result};
 use crate::expr::Expr;
+use crate::json::Row;
 use crate::quantity::Quantity;
 use crate::unit::{Dim, Units};
 use serde_json::{Map, Value};
@@ -62,19 +64,282 @@ impl Settings {
     /// Refused: a word that is [`FIXED_NODE`] or [`FIXED_LINK`], has a dot, or has another form than `[unit, meaning]`; an
     /// empty meaning; a world constant or a cycle with a dot in its name; one name as constant and cycle; a
     /// cycle that is no whole number of ms above 0; a motion whose speed or place has no word, whose speed is not its place per second, or
-    /// whose inertia is neither `m` nor a word (keys: speed inertia); a `with_mass` row whose store is no
+    /// whose inertia is neither `m` nor a word (keys: speed inertia), or for which inertia x speed^2 is no energy, or that
+    /// shares its speed with another motion; a `with_mass` row whose store is no
     /// field (keys: store energy). The unit of its energy is checked in [`super::verify::with_mass`].
     /// A non-empty `shapes` is `not_yet("shapes (things made during play)")`.
+    ///
+    /// `with_mass` may be a list or an object of rows. A key that has a wrong form as a whole is a fault under its
+    /// own name (`fields`, `paths`, `law_of_heat`, `words`, ...), a row of `with_mass` under `with_mass <store>`.
     pub fn read(
         units: &Units,
         book: &Map<String, Value>,
-        faults: &mut Vec<(String, crate::LawsError)>,
+        faults: &mut Vec<(String, LawsError)>,
     ) -> Settings {
-        todo!("task book: {units:?} {book:?} {}", faults.len())
+        let mut out = Settings {
+            world: BTreeMap::new(),
+            cycles: BTreeMap::new(),
+            fields: BTreeSet::new(),
+            motions: BTreeMap::new(),
+            with_mass: Vec::new(),
+            paths: None,
+            words: BTreeMap::new(),
+            law_of_heat: true,
+        };
+        let mut note = |row: String, e: LawsError| {
+            let e = e.at(&row);
+            faults.push((row, e));
+        };
+
+        for (name, v) in rows(book, "world", &mut note) {
+            match dotless(name).and_then(|()| Quantity::from_json(units, v)) {
+                Ok(q) => {
+                    out.world.insert(name.to_string(), q);
+                }
+                Err(e) => note(format!("world {name}"), e),
+            }
+        }
+        for (name, v) in rows(book, "cycles", &mut note) {
+            match out.cycle(units, name, v) {
+                Ok(ms) => {
+                    out.cycles.insert(name.to_string(), ms);
+                }
+                Err(e) => note(format!("cycle {name}"), e),
+            }
+        }
+        for (name, v) in rows(book, "words", &mut note) {
+            match word(units, name, v) {
+                Ok(w) => {
+                    out.words.insert(name.to_string(), w);
+                }
+                Err(e) => note(format!("word {name}"), e),
+            }
+        }
+        for name in names(book, "fields", &mut note).unwrap_or_default() {
+            match dotless(&name).and_then(|()| not_fixed(&name)) {
+                Ok(()) => {
+                    out.fields.insert(name);
+                }
+                Err(e) => note("fields".into(), e),
+            }
+        }
+        out.paths = names(book, "paths", &mut note).map(|p| p.into_iter().collect());
+        for (place, v) in rows(book, "motions", &mut note) {
+            match out.motion(units, place, v) {
+                Ok(m) => {
+                    out.motions.insert(place.to_string(), m);
+                }
+                Err(e) => note(format!("motion {place}"), e),
+            }
+        }
+
+        let carried: Vec<&Value> = match book.get("with_mass") {
+            None => Vec::new(),
+            Some(Value::Array(a)) => a.iter().collect(),
+            Some(_) => rows(book, "with_mass", &mut note)
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect(),
+        };
+        for v in carried {
+            match out.carried(v) {
+                Ok(w) => out.with_mass.push(w),
+                Err(e) => {
+                    let store = v.get("store").and_then(Value::as_str).unwrap_or("?");
+                    note(format!("with_mass {store}"), e);
+                }
+            }
+        }
+        out.with_mass.sort_by(|a, b| a.store.cmp(&b.store));
+
+        match book.get("law_of_heat") {
+            None => {}
+            Some(Value::Bool(b)) => out.law_of_heat = *b,
+            Some(_) => note(
+                "law_of_heat".into(),
+                LawsError::why("must be true or false"),
+            ),
+        }
+        let shapes = match book.get("shapes") {
+            None => false,
+            Some(Value::Object(m)) => !m.is_empty(),
+            Some(_) => true,
+        };
+        if shapes {
+            note(
+                "shapes".into(),
+                LawsError::not_yet("shapes (things made during play)"),
+            );
+        }
+        out
     }
 
     /// The word `name`, or `no word "x" in the book; add it to "words" with its unit and meaning`.
     pub fn word(&self, name: &str) -> Result<&Word> {
-        todo!("task book: {name}")
+        find_word(&self.words, name)
     }
+
+    /// \[NEW\] The words, and the constants and cycles of the world under `w.<name>`: what [`super::Carrier::read`] must know,
+    /// since the speed of a carrier may be a constant of the world. No word has a dot, so nothing is hidden.
+    pub fn names(&self) -> BTreeMap<String, Word> {
+        let mut out = self.words.clone();
+        let constants = self.world.iter().map(|(n, q)| (n, q.dim.clone()));
+        let cycles = self.cycles.keys().map(|n| (n, Dim::none()));
+        for (name, dim) in constants.chain(cycles) {
+            let meaning = "of the world".to_string();
+            out.insert(format!("w.{name}"), Word { dim, meaning });
+        }
+        out
+    }
+
+    fn cycle(&self, units: &Units, name: &str, v: &Value) -> Result<i64> {
+        dotless(name)?;
+        if self.world.contains_key(name) {
+            return Err(LawsError::why("is also a constant of the world"));
+        }
+        let ms = Quantity::from_json(units, v)?.in_unit(units, &units.parse("s")?)? * 1000.0;
+        let whole = ms.round();
+        // 1.001 s times 1000 is a hair off a whole number; more than that is a part of a ms.
+        let hair = (ms.abs() * 1e-15).max(1e-9);
+        if !(whole >= 1.0 && whole <= MAX_CYCLE_MS && (ms - whole).abs() <= hair) {
+            return Err(LawsError::why(
+                "must be a whole number of ms above 0 (and below 9e12 s)",
+            ));
+        }
+        Ok(whole as i64)
+    }
+
+    fn motion(&self, units: &Units, place: &str, v: &Value) -> Result<Motion> {
+        let row = Row::new("", v, &["speed", "inertia"])?;
+        let (speed, inertia) = (row.str("speed")?, row.str("inertia")?);
+        let way = &self.word(place)?.dim;
+        let fast = &self.word(speed)?.dim;
+        let want = way.over(&units.parse("s")?)?;
+        if *fast != want {
+            return Err(LawsError::why(format!(
+                "its speed {speed} has unit {}, needs {}",
+                units.show(fast),
+                units.show(&want)
+            )));
+        }
+        let much = if inertia == "m" {
+            units.parse("kg")?
+        } else {
+            self.word(inertia)?.dim.clone()
+        };
+        let energy = much.times(fast)?.times(fast)?;
+        if energy != units.parse("J")? {
+            return Err(LawsError::why(format!(
+                "inertia {inertia} times {speed}^2 must be an energy, but has unit {}",
+                units.show(&energy)
+            )));
+        }
+        if let Some((other, _)) = self.motions.iter().find(|(_, m)| m.speed == speed) {
+            return Err(LawsError::why(format!(
+                "{speed} is already the speed of {other}"
+            )));
+        }
+        Ok(Motion {
+            speed: speed.to_string(),
+            inertia: inertia.to_string(),
+        })
+    }
+
+    fn carried(&self, v: &Value) -> Result<WithMass> {
+        let row = Row::new("", v, &["store", "energy"])?;
+        let store = row.str("store")?;
+        if !self.fields.contains(store) {
+            return Err(LawsError::why(format!(
+                "\"{store}\" is not among the \"fields\" of the book"
+            )));
+        }
+        if self.with_mass.iter().any(|w| w.store == store) {
+            return Err(LawsError::why("is given twice"));
+        }
+        Ok(WithMass {
+            store: store.to_string(),
+            energy: expression(row.need("energy")?).map_err(|e| under("energy", e))?,
+        })
+    }
+}
+
+/// Whole numbers up to here are exact in f64.
+const MAX_CYCLE_MS: f64 = 9e15;
+
+/// The word `name` among `words`, or the refusal of [`Settings::word`].
+pub(super) fn find_word<'a>(words: &'a BTreeMap<String, Word>, name: &str) -> Result<&'a Word> {
+    words.get(name).ok_or_else(|| {
+        LawsError::why(format!(
+            "no word \"{name}\" in the book; add it to \"words\" with its unit and meaning"
+        ))
+    })
+}
+
+/// A dot parts names in expressions, so no name may have one.
+pub(super) fn dotless(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains('.') {
+        return Err(LawsError::why("a name must not be empty or have a dot"));
+    }
+    Ok(())
+}
+
+fn not_fixed(name: &str) -> Result<()> {
+    if FIXED_NODE.contains(&name) || FIXED_LINK.contains(&name) {
+        return Err(LawsError::why(format!(
+            "\"{name}\" is worked out by the kernel; choose another word"
+        )));
+    }
+    Ok(())
+}
+
+fn word(units: &Units, name: &str, v: &Value) -> Result<Word> {
+    dotless(name)?;
+    not_fixed(name)?;
+    let pair = v.as_array().map(Vec::as_slice);
+    let Some([Value::String(unit), Value::String(meaning)]) = pair else {
+        return Err(LawsError::why("must be [unit, meaning], two texts"));
+    };
+    if meaning.trim().is_empty() {
+        return Err(LawsError::why("say what it means"));
+    }
+    Ok(Word {
+        dim: units.parse(unit)?,
+        meaning: meaning.clone(),
+    })
+}
+
+/// The rows of one key of the book, sorted by name.
+fn rows<'a>(
+    book: &'a Map<String, Value>,
+    key: &str,
+    note: &mut impl FnMut(String, LawsError),
+) -> Vec<(&'a str, &'a Value)> {
+    let Some(v) = book.get(key) else {
+        return Vec::new();
+    };
+    match Row::free("", v) {
+        Ok(r) => r.entries(),
+        Err(e) => {
+            note(key.to_string(), e);
+            Vec::new()
+        }
+    }
+}
+
+/// A list of names; None if the key is not there or has another form.
+fn names(
+    book: &Map<String, Value>,
+    key: &str,
+    note: &mut impl FnMut(String, LawsError),
+) -> Option<Vec<String>> {
+    let v = book.get(key)?;
+    let texts = v.as_array().and_then(|a| {
+        a.iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect::<Option<Vec<String>>>()
+    });
+    if texts.is_none() {
+        note(key.to_string(), LawsError::why("must be a list of texts"));
+    }
+    texts
 }

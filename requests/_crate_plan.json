@@ -378,7 +378,7 @@
    "we-core"
   ],
   "wave": 1,
-  "brief": "General kernel for laws, kinds and things that are data: formula language with units, library of formulas, books and described things with every refusal; later the stores, the stepper and the signals. No name of the shipped book in the source, no file I/O. The shipped data stand in laws/ at the root of the repository. No spec file: the contract is DECISIONS.md, laws-run."
+  "brief": "General kernel for laws, kinds and things that are data: formula language with units, library of formulas, books and described things with every refusal; later the stores, the stepper and the signals. No name of the shipped book in the source, no file I/O. The shipped data stand in laws/ at the root of the repository. No spec file: the contract is DECISIONS.md 72."
  },
  {
   "name": "we-cli",

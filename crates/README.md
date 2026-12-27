@@ -14,6 +14,7 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
 | 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
+| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal. The shipped data stand in `laws/` | DECISIONS.md 72 | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
 | 2 | `we-perception` | Senses and the sealed per-agent knowledge ledger | s08-knowledge-perception | core, contracts, checks |
@@ -29,14 +30,14 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 4 | `we-acts-social` | Action families B: violence, motion, knowledge, exchange, talk, play/art/faith | s13-acts-families-b | core, contracts, checks, names, body, perception, fight, acts, society, mind, space |
 | 5 | `we-links` | Scene context and ordered cross-subsystem scene systems | w2-world-links | core, contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim |
 | 6 | `we-world` | Engine facade: scheduler and LOD, scene loop, controller API, persistence | w3-world-stage-scene, w1-world-core-life, w2-world-links | core, contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links |
-| 7 | `we-cli` | Binary `we`: CLI and headless JSON-lines server | ARCHITECTURE.md 10 | core, contracts, world |
+| 7 | `we-cli` | Binary `we`: CLI and headless JSON-lines server | ARCHITECTURE.md 10 | core, contracts, laws, world |
 
 ## Waves
 
 | Wave | Crates |
 |---|---|
 | 0 | `we-core` |
-| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet` |
+| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet`, `we-laws` |
 | 2 | `we-cosmos`, `we-body`, `we-perception`, `we-environ`, `we-fight`, `we-acts` |
 | 3 | `we-society`, `we-mind`, `we-space`, `we-hazards` |
 | 4 | `we-sim`, `we-acts-material`, `we-acts-social` |

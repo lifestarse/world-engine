@@ -1,8 +1,9 @@
 //! Files put together: what each file holds, and one set of rows out of several files (`merged` of five.py).
-use crate::error::Result;
+use crate::error::{LawsError, Result};
+use crate::json::{parse, Row};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
-use we_core::canon::Hash128;
+use std::collections::{BTreeMap, BTreeSet};
+use we_core::canon::{hash128, to_canon_bytes, Hash128};
 
 /// What a file turned out to be, by its form.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -39,6 +40,63 @@ pub const BOOK_KEYS: [&str; 15] = [
     "law_of_heat",
 ];
 
+const LIBRARY_KEYS: [&str; 4] = ["formulas", "aliases", "groups", "about"];
+const BUNDLE_KEYS: [&str; 5] = ["book", "things", "law", "carrier", "thing"];
+/// What [`crate::book::Settings::read`] reads.
+const SETTING_KEYS: [&str; 9] = [
+    "world",
+    "cycles",
+    "fields",
+    "motions",
+    "with_mass",
+    "paths",
+    "words",
+    "law_of_heat",
+    "shapes",
+];
+
+/// How the rows of one key of a book are written.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Form {
+    /// An object: the name is the key.
+    Named,
+    /// A list of objects: the name stands under this key.
+    Listed(&'static str),
+    /// A set of texts without names of their own.
+    Texts,
+    /// One value.
+    One,
+}
+
+fn form(key: &str) -> Form {
+    match key {
+        "reactions" | "laws" | "checks" => Form::Listed("id"),
+        "with_mass" => Form::Listed("store"),
+        "fields" | "paths" => Form::Texts,
+        "law_of_heat" => Form::One,
+        _ => Form::Named,
+    }
+}
+
+/// What a row under this key of a book is called in messages and reports.
+pub(crate) fn sort(key: &str) -> &'static str {
+    match key {
+        "units" => "unit",
+        "kinds" => "kind",
+        "motions" => "motion",
+        "with_mass" => "with_mass",
+        "reactions" => "reaction",
+        "laws" => "law",
+        "carriers" => "carrier",
+        "checks" => "check",
+        "cycles" => "cycle",
+        "shapes" => "shape",
+        "words" => "word",
+        "world" => "world",
+        _ => "setting",
+    }
+}
+
 /// One row with the file it came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sourced {
@@ -73,7 +131,127 @@ impl Sources {
     ///
     /// On an error nothing of the file is taken.
     pub fn add(&mut self, file: &str, text: &str) -> Result<FileKind> {
-        todo!("task thing: {file} {text}")
+        let v = parse(file, text)?;
+        let mut next = self.clone();
+        let kind = kind_of(file, &v)?;
+        match kind {
+            FileKind::Formulas => next.formula_list(file, "the list", &v)?,
+            FileKind::Library => next.library(file, &v)?,
+            FileKind::Book => next.book(file, &v)?,
+            FileKind::Things => next.thing_rows(file, "the file", &v)?,
+            FileKind::Bundle => next.bundle(file, &v)?,
+        }
+        *self = next;
+        Ok(kind)
+    }
+
+    fn formula_list(&mut self, file: &str, list: &str, v: &Value) -> Result<()> {
+        for (id, row) in listed(file, list, "id", v)? {
+            put(&mut self.formulas, "formula", id, file, row)?;
+        }
+        Ok(())
+    }
+
+    fn library(&mut self, file: &str, v: &Value) -> Result<()> {
+        let row = Row::new(file, v, &LIBRARY_KEYS)?;
+        for key in ["formulas", "aliases"] {
+            if let Some(list) = row.get(key) {
+                self.formula_list(file, key, list)?;
+            }
+        }
+        if let Some(list) = row.get("groups") {
+            for (id, group) in listed(file, "groups", "quantity", list)? {
+                put(&mut self.groups, "group", id, file, group)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn book(&mut self, file: &str, v: &Value) -> Result<()> {
+        for (key, value) in Row::new(file, v, &BOOK_KEYS)?.entries() {
+            self.book_key(file, key, value)?;
+        }
+        Ok(())
+    }
+
+    fn book_key(&mut self, file: &str, key: &str, value: &Value) -> Result<()> {
+        let rows = match form(key) {
+            Form::Named => named(file, key, value)?,
+            Form::Listed(id) => listed(file, key, id, value)?,
+            Form::Texts => return self.unite(file, key, value),
+            Form::One => {
+                self.change(key, "", key, file, value);
+                return Ok(());
+            }
+        };
+        for (id, row) in rows {
+            if matches!(key, "world" | "cycles") {
+                self.change(key, id, &format!("{} {id}", sort(key)), file, row);
+            } else {
+                let place = self.book.entry(key.to_string()).or_default();
+                put(place, sort(key), id, file, row)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A setting: the later file wins, and it is said.
+    fn change(&mut self, key: &str, id: &str, what: &str, file: &str, value: &Value) {
+        let new = Sourced {
+            file: file.to_string(),
+            value: value.clone(),
+        };
+        let place = self.book.entry(key.to_string()).or_default();
+        if let Some(old) = place.insert(id.to_string(), new) {
+            if old.value != *value {
+                self.changed.push(format!(
+                    "{what}: {} instead of {}",
+                    plain(value),
+                    plain(&old.value)
+                ));
+            }
+        }
+    }
+
+    /// A set of texts: what any file names is in it.
+    fn unite(&mut self, file: &str, key: &str, value: &Value) -> Result<()> {
+        let bad = || LawsError::why(format!("{key} must be a list of texts")).at(file);
+        let place = self.book.entry(key.to_string()).or_default();
+        let mut all: BTreeSet<&str> = BTreeSet::new();
+        for list in place.get("").map(|r| &r.value).into_iter().chain([value]) {
+            for x in list.as_array().ok_or_else(bad)? {
+                all.insert(x.as_str().filter(|x| !x.is_empty()).ok_or_else(bad)?);
+            }
+        }
+        let new = Sourced {
+            file: file.to_string(),
+            value: all.into_iter().map(Value::from).collect(),
+        };
+        place.insert(String::new(), new);
+        Ok(())
+    }
+
+    /// `list` says in messages where the things stand.
+    fn thing_rows(&mut self, file: &str, list: &str, v: &Value) -> Result<()> {
+        for (id, thing) in named(file, list, v)? {
+            put(&mut self.things, "thing", id, file, thing)?;
+        }
+        Ok(())
+    }
+
+    fn bundle(&mut self, file: &str, v: &Value) -> Result<()> {
+        for (key, value) in Row::new(file, v, &BUNDLE_KEYS)?.entries() {
+            match key {
+                "book" => self.book(file, value)?,
+                "law" => {
+                    let one = Value::Array(vec![value.clone()]);
+                    self.book_key(file, "laws", &one)?;
+                }
+                "carrier" => self.book_key(file, "carriers", value)?,
+                _ => self.thing_rows(file, key, value)?,
+            }
+        }
+        Ok(())
     }
 
     pub fn changed(&self) -> &[String] {
@@ -83,11 +261,156 @@ impl Sources {
     /// Hash of all rows but the things, over canonical JSON (`we_core::canon`). The order of files, rows and keys does not
     /// matter, nor in which file a row stood; `by` of a reaction, `fields`, `paths` and `tags` count as sets.
     pub fn hash(&self) -> Result<Hash128> {
-        todo!("task thing")
+        let mut book = Map::new();
+        for (key, rows) in &self.book {
+            if !rows.is_empty() {
+                book.insert(key.clone(), object(rows));
+            }
+        }
+        let mut all = Map::new();
+        all.insert("formulas".into(), object(&self.formulas));
+        all.insert("groups".into(), object(&self.groups));
+        all.insert("book".into(), Value::Object(book));
+        match to_canon_bytes(&Value::Object(all)) {
+            Ok(bytes) => Ok(hash128(&bytes)),
+            Err(e) => Err(LawsError::why(format!("the book has no hash: {e}"))),
+        }
     }
 
-    /// One key of the book as an object of its rows, for [`crate::book::Settings::read`]: `fields` and `paths` as lists, `law_of_heat` as it is.
+    /// The settings in the form of a book, for [`crate::book::Settings::read`]: `with_mass`, `fields` and `paths` as lists, `law_of_heat` as it
+    /// is, the others as objects.
     pub(crate) fn settings(&self) -> Map<String, Value> {
-        todo!("task thing")
+        let mut out = Map::new();
+        for key in SETTING_KEYS {
+            let Some(rows) = self.book.get(key) else {
+                continue;
+            };
+            let value = match form(key) {
+                Form::Named => object(rows),
+                Form::Listed(_) => rows.values().map(|r| r.value.clone()).collect(),
+                Form::Texts | Form::One => match rows.get("") {
+                    Some(r) => r.value.clone(),
+                    None => continue,
+                },
+            };
+            out.insert(key.to_string(), value);
+        }
+        out
     }
+}
+
+fn kind_of(file: &str, v: &Value) -> Result<FileKind> {
+    if v.is_array() {
+        return Ok(FileKind::Formulas);
+    }
+    let entries = Row::free(file, v)?.entries();
+    let fault = |why: &str| LawsError::why(why).at(file);
+    if entries.is_empty() {
+        return Err(fault("is empty"));
+    }
+    let any = |known: &[&str]| entries.iter().any(|(k, _)| known.contains(k));
+    let all = |known: &[&str]| entries.iter().all(|(k, _)| known.contains(k));
+    if any(&["formulas"]) {
+        return Ok(FileKind::Library);
+    }
+    let bare = entries.iter().find(|(_, x)| x.get("nodes").is_none());
+    let book = all(&BOOK_KEYS);
+    let bundle = all(&BUNDLE_KEYS);
+    match bare {
+        None if book || bundle => Err(fault(
+            "can be read as things and as a book; a thing must not be called like a key of a book",
+        )),
+        None => Ok(FileKind::Things),
+        Some(_) if book => Ok(FileKind::Book),
+        Some(_) if bundle => Ok(FileKind::Bundle),
+        Some(_) if any(&BOOK_KEYS) => refuse_unknown(file, v, &BOOK_KEYS),
+        Some(_) if any(&BUNDLE_KEYS) => refuse_unknown(file, v, &BUNDLE_KEYS),
+        Some((name, _)) => Err(fault(&format!(
+            "is no list of formulas, no library and no book, and no file of things either, because \"{name}\" has no nodes"
+        ))),
+    }
+}
+
+/// For a file with some known keys and some unknown ones: names an unknown one.
+fn refuse_unknown(file: &str, v: &Value, known: &[&str]) -> Result<FileKind> {
+    Row::new(file, v, known)?;
+    Err(LawsError::why("is no file of a known form").at(file))
+}
+
+/// The rows of an object, by name.
+fn named<'a>(file: &str, key: &str, v: &'a Value) -> Result<Vec<(&'a str, &'a Value)>> {
+    match v {
+        Value::Object(map) => Ok(map.iter().map(|(k, x)| (k.as_str(), x)).collect()),
+        _ => Err(LawsError::why(format!("{key} must be an object with names")).at(file)),
+    }
+}
+
+/// The rows of a list, by the text under `id`.
+fn listed<'a>(file: &str, list: &str, id: &str, v: &'a Value) -> Result<Vec<(&'a str, &'a Value)>> {
+    let Some(items) = v.as_array() else {
+        return Err(LawsError::why(format!("{list} must be a list")).at(file));
+    };
+    let one = |(i, x): (usize, &'a Value)| match x.get(id).and_then(Value::as_str) {
+        Some(name) => Ok((name, x)),
+        None => Err(LawsError::why(format!(
+            "row {} of {list} has no text under \"{id}\"",
+            i + 1
+        ))
+        .at(file)),
+    };
+    items.iter().enumerate().map(one).collect()
+}
+
+/// Adds one row; the same row again only changes the file that is named.
+fn put(
+    rows: &mut BTreeMap<String, Sourced>,
+    sort: &str,
+    id: &str,
+    file: &str,
+    value: &Value,
+) -> Result<()> {
+    if id.is_empty() {
+        return Err(LawsError::why(format!("a {sort} without a name")).at(file));
+    }
+    let value = with_sets_sorted(sort, value);
+    if let Some(old) = rows.get(id).filter(|old| old.value != value) {
+        return Err(LawsError::why(format!(
+            "is also in {}, with other content; choose another id",
+            old.file
+        ))
+        .at(&format!("{sort} {id}")));
+    }
+    let row = Sourced {
+        file: file.to_string(),
+        value,
+    };
+    rows.insert(id.to_string(), row);
+    Ok(())
+}
+
+/// The lists in a row that mean a set (`tags` of a kind, `by` of a reaction) in one order, each text once.
+fn with_sets_sorted(sort: &str, value: &Value) -> Value {
+    let mut out = value.clone();
+    let key = match sort {
+        "kind" => "tags",
+        "reaction" => "by",
+        _ => return out,
+    };
+    if let Some(Value::Array(list)) = out.get_mut(key) {
+        if list.iter().all(Value::is_string) {
+            list.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            list.dedup();
+        }
+    }
+    out
+}
+
+fn object(rows: &BTreeMap<String, Sourced>) -> Value {
+    let one = |(k, r): (&String, &Sourced)| (k.clone(), r.value.clone());
+    Value::Object(rows.iter().map(one).collect())
+}
+
+/// A value in a message: a text without its quotes.
+fn plain(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }

@@ -104,6 +104,7 @@ world-engine/
     we-checks/            wave 1   dice, capacities, checks, contests, combat kernel, saves, persuasion
     we-names/             wave 1   languages and names
     we-planet/            wave 1   planet generation and surface queries
+    we-laws/              wave 1   laws, kinds and things as data: the general kernel
     we-cosmos/            wave 2   address tree, planet service, life and species, system assembly
     we-body/              wave 2   physiology
     we-perception/        wave 2   senses and the knowledge ledger
@@ -120,6 +121,7 @@ world-engine/
     we-links/             wave 5   scene context and cross-subsystem scene systems
     we-world/             wave 6   scene loop, scheduler, controller API, persistence: the facade
     we-cli/               wave 7   `we` binary: CLI and headless JSON-lines server
+  laws/                   the shipped formulas, book of laws and things (JSON), read by `we-laws`
   data/                   optional runtime data packs (large tables, name bank); small tables live in each crate
 ~~~
 
@@ -150,7 +152,8 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
-| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, world | 1 500 |
+| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
+| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal | DECISIONS.md 72 | core | 5 900 |
 
 Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
@@ -187,7 +190,7 @@ layer 4  integration       we-sim            we-acts-material     we-acts-social
 layer 3  society / people  we-society   we-mind   we-space   we-hazards
 layer 2  planet / life /   we-cosmos   we-body   we-perception   we-environ   we-fight   we-acts
          body / actions
-layer 1  physics / vocab   we-contracts   we-astro   we-sky   we-checks   we-names   we-planet
+layer 1  physics / vocab   we-contracts   we-astro   we-sky   we-checks   we-names   we-planet   we-laws
 layer 0  foundation        we-core
 ~~~
 
@@ -200,6 +203,7 @@ we-sky           ->
 we-checks        ->
 we-names         ->
 we-planet        ->
+we-laws          ->
 we-cosmos        -> contracts, astro, sky, planet
 we-body          -> contracts, checks
 we-perception    -> contracts, checks
@@ -218,7 +222,7 @@ we-links         -> contracts, checks, sky, planet, cosmos, body, perception, en
                     society, mind, space, hazards, sim
 we-world         -> contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts,
                     society, mind, space, hazards, sim, acts-material, acts-social, links
-we-cli           -> contracts, world
+we-cli           -> contracts, laws, world
 ~~~
 
 Rules:
@@ -233,8 +237,8 @@ Rules:
    contracts, used by `we-fight`, implemented in `we-links`), `ActFamily` (declared in `we-acts`,
    implemented in the family crates, registered in `we-world`), `ActExecutor` (declared in `we-sim`,
    used by scenes for daily verbs).
-4. **Layer 1 physics crates take plain numbers.** `we-astro`, `we-sky`, `we-checks`, `we-names` and
-   `we-planet` do not know `we-contracts`; adapters live in `we-cosmos` and above.
+4. **Layer 1 physics crates take plain numbers.** `we-astro`, `we-sky`, `we-checks`, `we-names`,
+   `we-planet` and `we-laws` do not know `we-contracts`; adapters live in `we-cosmos` and above.
 5. **Mechanics live in the lowest crate that has the data.** A formula used by two crates of the same layer
    is duplicated only if both are in wave 1 (for example the saturation vapour pressure in planet and
    weather); from layer 2 up, reuse the lower crate. Example: the approximate-quantity bands of s05 3.12
