@@ -30,7 +30,17 @@ Tested at e722293: all tests of we-laws and we-cli, 954 passed, 0 failed, 0 igno
   `run/step/solve.rs` counts stuff. For that `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too; whether
   it fails if stuff is left out has not been tried.
 
-**Changed after e722293, neither built nor run yet:**
+**Built and run at 7df1b73** (we-laws and we-cli, all targets): no new warning in clippy or build; 955 tests passed, 3 failed. All three get a
+`too fast` that is not due, from `turned_back` in `run/step/solve.rs`:
+
+* `an_empty_node_with_a_drag_is_filled_from_a_moving_one_without_a_gap` (`run/step/impulse.rs`): the mass of the node grows from 0 in the
+  same ms, so the drag, 0 at the start, seems to turn the speed back.
+* `a_tank_that_empties_in_a_few_ms_does_not_get_stuck` (`run/step/post.rs`, 100 K, 1 W K^-1): heat and mass go together, but the look back
+  changes the heat alone, over a mass of nearly 0, and to a heat below 0.
+* `life_runner_stops_by_rule` (`tests/run_cases.rs`, tight): the push fades on its ramp near the threshold of `food`. The look back
+  leaves the ramp out, so the push is whole again and seems to turn the speed round.
+
+**Changed after e722293:**
 
 * A rate that is flat on both sides of its aim stood still far from it without a gap. Running the program showed it, also for a sledge that dry
   friction should hold. `turned_back` in `run/step/solve.rs` answers it (entry 76), with four new tests. Only a model of one store has
@@ -110,6 +120,10 @@ Each is refused by name with "not in this build yet", except `pass`.
 6. A node that nearly empties in a shortest step can have a wrong temperature for that step. The books still close.
 7. An `if` inside a formula of the library is not looked for. Its jump is told at the end of the step.
 8. A reaction that uses heat in a node without a temperature can leave its heat below 0.
+
+Found at 7df1b73, OPEN for parts 2 to 6 of plan-laws-all.md: `guide_stays` of the guide with a `guide_creep` of 0.0001 m/s moves at 2.8e-4
+to 2.9e-4 m/s from 10 ms to 1024 ms, not at 6.7e-5, and nothing is told until 1024 ms. Then comes `too fast`, and the speed is right from
+1025 ms on. The guide says that the speed is right all the same; that is not so in this first second. With 0.01 and 0.001 it is right at 1 s.
 
 **Told too late or too roughly:**
 
