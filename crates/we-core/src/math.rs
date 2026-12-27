@@ -52,6 +52,8 @@ pub const RAD_TO_DEG: f64 = 180.0 / PI;
 #[inline] pub fn erfc(x: f64) -> f64 { libm::erfc(x) }
 /// ln |Gamma(x)|.
 #[inline] pub fn ln_gamma(x: f64) -> f64 { libm::lgamma(x) }
+/// Gamma(x). A pole (0, -1, -2, ...) gives an infinite value or NaN.
+#[inline] pub fn gamma(x: f64) -> f64 { libm::tgamma(x) }
 /// Degrees to radians (one multiplication).
 #[inline] pub fn to_rad(deg: f64) -> f64 { deg * DEG_TO_RAD }
 /// Radians to degrees (one multiplication).
@@ -544,6 +546,14 @@ mod tests {
         assert_eq!(exp(1.0).to_bits(), core::f64::consts::E.to_bits() + 1);
         assert_eq!(powf(2.0, 0.5), SQRT_2);
         assert_eq!(asin(1.0), PI / 2.0);
+    }
+
+    #[test]
+    fn gamma_is_the_factorial() {
+        assert!((gamma(5.0) - 24.0).abs() < 1e-12);
+        assert!((gamma(0.5) - sqrt(PI)).abs() < 1e-14);
+        assert!((gamma(-0.5) + 2.0 * sqrt(PI)).abs() < 1e-13);
+        assert!(!gamma(0.0).is_finite() && !gamma(-2.0).is_finite());
     }
 
     #[test]
