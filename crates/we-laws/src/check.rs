@@ -48,6 +48,9 @@ impl Checked {
 /// All faults are found, not only the first. A row that stands on a refused row is told its own fault only: while a kind is
 /// refused, a law that names it is reported as `cannot be checked: kind x is refused`, not as reading an unknown kind; the same for formulas, reactions
 /// and carriers. Things are read only if the book is accepted; else each says `cannot be checked: the book has faults`.
+///
+/// A link to a node that another thing of these files lacks is a fault; one to a thing in none of the files is a note. Nothing is placed here. What only a
+/// place can tell, such as two laws that move the same thing by the same path between the same nodes, is refused by [`crate::World::place`].
 pub fn check(sources: &Sources, examples: bool) -> Checked {
     let mut desk = Desk::new(sources);
     let units = desk.units();
@@ -86,6 +89,34 @@ pub fn check(sources: &Sources, examples: bool) -> Checked {
                 things.insert(id.clone(), thing);
             }
             Err(e) => desk.fault("thing", id, e),
+        }
+    }
+    // Whether an end in another thing is there can be told only when all things are read.
+    let mut far = Vec::new();
+    for (id, thing) in &things {
+        for (link, other, node) in thing.far_ends() {
+            let verdict = match things.get(other) {
+                Some(t) if t.nodes.contains_key(node) => continue,
+                Some(_) => {
+                    Err(LawsError::why(format!("link to unknown node {other}.{node}")).at(&link))
+                }
+                None if sources.things.contains_key(other) => {
+                    Err(cannot(&format!("thing {other}")).at(&link))
+                }
+                None => Ok(format!(
+                    "{link}: no thing {other} in these files, so nobody has looked for its node {node}"
+                )),
+            };
+            far.push((id.clone(), verdict));
+        }
+    }
+    for (id, verdict) in far {
+        match verdict {
+            Ok(note) => desk.report("thing", &id).notes.push(note),
+            Err(e) => {
+                desk.fault("thing", &id, e);
+                things.remove(&id);
+            }
         }
     }
     let mut rows: Vec<RowReport> = desk.rows.into_values().collect();
@@ -379,8 +410,19 @@ impl<'a> Desk<'a> {
     ) -> BTreeMap<String, Kind> {
         let light_speed = settings.world.get("c");
         let mut kinds = BTreeMap::new();
+        // Refused kinds count too, so that the order of the rows means nothing.
+        let ids: BTreeSet<&str> = self.part("kinds").into_iter().map(|(id, _)| id).collect();
         for (id, v) in self.part("kinds") {
             match Kind::read(units, &settings.words, light_speed, id, v) {
+                Ok(kind) if kind.tags.iter().any(|t| ids.contains(t.as_str())) => {
+                    let both = kind.tags.iter().filter(|t| ids.contains(t.as_str()));
+                    let both: Vec<&str> = both.map(String::as_str).collect();
+                    let why = format!(
+                        "the tag {} is also a kind; choose another name",
+                        both.join(", ")
+                    );
+                    self.fault("kind", id, LawsError::why(why));
+                }
                 Ok(kind) => {
                     kinds.insert(id.to_string(), kind);
                 }

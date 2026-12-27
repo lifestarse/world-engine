@@ -734,4 +734,7 @@ impl Scope for PlaceScope<'_> {
     fn may_jump(&self) -> bool {
         self.law.timing != crate::book::Timing::Running
     }
+    fn jumps(&self, id: FormulaId) -> bool {
+        self.book.library.at(id).is_some_and(|f| f.jumps)
+    }
 }

@@ -383,7 +383,7 @@ fn flares() -> Value {
 #[test]
 fn what_a_reaction_sets_free_can_be_sent_away_until_it_is_used_up() {
     let laws = json!([{"id": "turns", "on": ["a", "r"], "do": [
-        {"turn": "a.k*left"}, {"energy": "0.3*a.k*left*q", "from": "a", "to": "rays"}
+        {"turn": "a.k*left"}, {"send": "rays", "with": {"P": "0 W"}, "energy": "0.3*a.k*left*q", "from": "a"}
     ]}]);
     let thing = one(json!({"stuff": {"k1": "1 kg"}, "par": {"k": "0.01 s^-1"}}));
     for tol in [World::TOLERANCE, TIGHT] {
@@ -405,7 +405,7 @@ fn an_event_may_send_what_it_sets_free_and_not_more() {
     let thing = one(json!({"stuff": {"k1": "1 kg"}, "T": "50 K"}));
     let run = |lot: &str| {
         let laws = json!([{"id": "turns", "on": ["a", "r"], "event": true, "num": {"lot": lot}, "do": [
-            {"turn": "left"}, {"energy": "lot", "from": "a", "to": "rays"}
+            {"turn": "left"}, {"send": "rays", "with": {"P": "0 W"}, "energy": "lot", "from": "a"}
         ]}]);
         let mut w = reacting(laws, flares(), &thing, World::TOLERANCE);
         w.run_to(10_000).unwrap();

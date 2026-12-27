@@ -270,7 +270,8 @@ impl Sources {
     }
 
     /// Hash of all rows but the things, over canonical JSON (`we_core::canon`). The order of files, rows and keys does not
-    /// matter, nor in which file a row stood; `by` of a reaction, `fields`, `paths` and `tags` count as sets.
+    /// matter, nor in which file a row stood. These lists count as sets: `fields`, `paths`, `tags` of a kind, `by` and `keeps` of a
+    /// reaction, `on` and `instead_of` of a law, `adds` of a carrier, `shares` of a check.
     pub fn hash(&self) -> Result<Hash128> {
         let mut book = Map::new();
         for (key, rows) in &self.book {
@@ -399,18 +400,39 @@ fn put(
     Ok(())
 }
 
-/// The lists in a row that mean a set (`tags` of a kind, `by` of a reaction) in one order, each text once.
+/// What the reader of a row makes of a text that stands twice in a list that means a set.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Twice {
+    /// It counts once.
+    Once,
+    /// It refuses the row, so both must stay for it to see.
+    Refused,
+}
+
+/// The keys of a row whose lists mean a set for the reader of the row.
+fn sets(sort: &str) -> &'static [(&'static str, Twice)] {
+    match sort {
+        "kind" => &[("tags", Twice::Once)],
+        "reaction" => &[("by", Twice::Once), ("keeps", Twice::Once)],
+        "law" => &[("instead_of", Twice::Once), ("on", Twice::Refused)],
+        "carrier" => &[("adds", Twice::Once)],
+        "check" => &[("shares", Twice::Refused)],
+        _ => &[],
+    }
+}
+
+/// The lists in a row that mean a set ([`sets`]) in one order.
 fn with_sets_sorted(sort: &str, value: &Value) -> Value {
     let mut out = value.clone();
-    let key = match sort {
-        "kind" => "tags",
-        "reaction" => "by",
-        _ => return out,
-    };
-    if let Some(Value::Array(list)) = out.get_mut(key) {
+    for (key, twice) in sets(sort) {
+        let Some(Value::Array(list)) = out.get_mut(*key) else {
+            continue;
+        };
         if list.iter().all(Value::is_string) {
             list.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-            list.dedup();
+            if *twice == Twice::Once {
+                list.dedup();
+            }
         }
     }
     out
@@ -453,6 +475,52 @@ mod tests {
         assert_eq!(of(&[off, off]).changed(), [said]);
         assert!(of(&[on]).changed().is_empty());
         assert_eq!(of(&[on, off]).changed(), [said]);
+    }
+
+    #[test]
+    fn the_order_in_a_list_that_means_a_set_does_not_matter() {
+        // Each row has one such list of three texts; %s is that list.
+        for row in [
+            r#"{"kinds": {"k": {"tags": %s}}}"#,
+            r#"{"reactions": [{"id": "r", "by": %s}]}"#,
+            r#"{"reactions": [{"id": "r", "keeps": %s}]}"#,
+            r#"{"laws": [{"id": "l", "on": %s}]}"#,
+            r#"{"laws": [{"id": "l", "instead_of": %s}]}"#,
+            r#"{"carriers": {"c": {"adds": %s}}}"#,
+            r#"{"checks": [{"id": "p", "shares": %s}]}"#,
+        ] {
+            let with = |list: &str| row.replace("%s", list);
+            let (one, two) = (with(r#"["a", "b", "c"]"#), with(r#"["c", "a", "b"]"#));
+            let hash = |files: &[&str]| of(files).hash().unwrap();
+            assert_eq!(hash(&[&one]), hash(&[&two]), "{row}");
+            // It is the same row, so it may come again.
+            assert_eq!(hash(&[&one, &two]), hash(&[&one]), "{row}");
+            assert_ne!(hash(&[&one]), hash(&[&with(r#"["a", "b"]"#)]), "{row}");
+        }
+        // The order of actions means something.
+        let acts = |list: &str| format!(r#"{{"laws": [{{"id": "l", "do": {list}}}]}}"#);
+        let (one, two) = (acts(r#"["a", "b"]"#), acts(r#"["b", "a"]"#));
+        assert_ne!(of(&[&one]).hash().unwrap(), of(&[&two]).hash().unwrap());
+    }
+
+    #[test]
+    fn a_text_given_twice_stays_where_the_reader_refuses_it() {
+        let row = |v: &str| parse("f", v).unwrap();
+        let sorted = |sort: &str, v: &str| with_sets_sorted(sort, &row(v));
+        assert_eq!(
+            sorted(
+                "law",
+                r#"{"on": ["b", "a", "b"], "instead_of": ["y", "x", "y"]}"#
+            ),
+            row(r#"{"on": ["a", "b", "b"], "instead_of": ["x", "y"]}"#)
+        );
+        assert_eq!(
+            sorted("check", r#"{"on": "kind", "shares": ["b", "a", "b"]}"#),
+            row(r#"{"on": "kind", "shares": ["a", "b", "b"]}"#)
+        );
+        // References by letter and one id as a text stay as they are.
+        let free = r#"{"on": {"b": null, "a": null}, "instead_of": "x"}"#;
+        assert_eq!(sorted("law", free), row(free));
     }
 
     #[test]

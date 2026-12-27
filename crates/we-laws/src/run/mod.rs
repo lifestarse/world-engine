@@ -47,7 +47,7 @@ pub mod world;
 
 pub use books::{AccountRow, Totals};
 pub use signal::Seen;
-pub use world::{Event, GapNote, GapRow, Wakes, Why, World};
+pub use world::{Event, GapNote, GapRow, Nearly, Wakes, Why, World};
 
 /// Whole milliseconds since the start of the world.
 pub type Ms = i64;

@@ -4,7 +4,7 @@ use super::super::gauge::{Reader, EMPTY};
 use super::super::store::SlotId;
 use super::super::world::GapNote;
 use super::super::Ms;
-use super::eval::{capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
+use super::eval::{asks, capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
 use super::sends;
 use super::solve::allowed;
 use super::stretch::{Course, Stretch};
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// Halvings before the rest is only looked at in places.
 const HALVINGS_EVENT: u32 = 160;
 const HALVINGS_ROW: u32 = 120;
-/// Those places.
+/// Those places. So many ms or fewer are all looked at.
 const PLACES: Ms = 16;
 /// Changes of a running row that may be passed over in one step.
 const CHANGES: usize = 40;
@@ -26,13 +26,26 @@ pub struct Found {
     pub end_ms: Ms,
     /// Events whose condition ended up to there (places in the binding).
     pub armed: Vec<usize>,
+    /// The laws for which the search ran out of halvings and saw no change in its places. To be told only if the step is taken.
+    pub gaps: Vec<GapNote>,
+}
+
+/// The gap of a law whose condition was not proved over a whole step.
+fn unproved(law: &Bound) -> GapNote {
+    GapNote {
+        at: law.key.clone(),
+        sort: "unbounded".to_string(),
+        text: "its condition could not be proved over a whole step; the rest of the step was only looked at in places"
+            .to_string(),
+    }
 }
 
 /// Looks through all laws of the island. `before` holds the conditions at the start, by place in [`super::super::bind::Island::laws`].
 ///
 /// * It is **proved** on lines that nothing changes over a stretch ([`Course::stretch`]); if it cannot be, the stretch is halved, the earlier half
 ///   first, down to 1 ms. A condition that has no value anywhere in a stretch (outside the range of a formula, say) is false there. After 160
-///   halvings for an event and 120 for a running row the rest is looked at in 16 places instead.
+///   halvings for an event and 120 for a running row the rest is looked at in 16 places instead. If they show no change, that is a gap
+///   ([`Found::gaps`]), for a short one may lie between them. If they show one, the step ends there, and a shorter one before it can be missed.
 /// * An event whose condition holds at the start must first cease to hold (then it is armed), and is looked for from there on. An event
 ///   ends the step at the ms at which it becomes true. Dated rows are not looked for: the step ends at their dates anyway.
 /// * A running row ends the step only if to ignore the change would matter: the amount that would be wrong, over all its changes in the step, is more
@@ -44,6 +57,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
     let mut found = Found {
         end_ms: course.length_ms,
         armed: Vec::new(),
+        gaps: Vec::new(),
     };
     let binding = course.ctx.binding;
     let Some(island) = binding.islands.get(course.island) else {
@@ -85,6 +99,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
     }
     ended.retain(|(_, m)| *m <= found.end_ms);
     found.armed = ended.into_iter().map(|(l, _)| l).collect();
+    found.gaps = look.gaps;
     found
 }
 
@@ -93,8 +108,8 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
 /// * The rule is that of [`Flags::gap`] at each ms: the first leaf that cannot be worked out, told if the law is not on. The gaps at the
 ///   start itself are in the flags with which the step began.
 /// * It is proved on lines that there is no such ms in a stretch, or that all of them have the same gap; else the stretch is halved as in
-///   [`locate`], with the same limits. So a value that is lost and comes back is told too. Each sort is told once for each law, in the
-///   order of time.
+///   [`locate`], with the same limits; if they are reached, that is a gap of its own. So a value that is lost and comes back is told too.
+///   Each sort is told once for each law, in the order of time.
 /// * Dated rows are left out: their condition is asked only at their dates, and a step starts at each.
 pub fn lost(course: &Course<'_>) -> Vec<GapNote> {
     let binding = course.ctx.binding;
@@ -226,6 +241,8 @@ struct Look<'a> {
     places: BTreeMap<Ms, Vec<f64>>,
     numbers: Vec<f64>,
     lines: Vec<Val>,
+    /// See [`Found::gaps`].
+    gaps: Vec<GapNote>,
 }
 
 /// The leaves of a law over a stretch.
@@ -256,6 +273,7 @@ impl<'a> Look<'a> {
             places: BTreeMap::new(),
             numbers: Vec::new(),
             lines: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 }
@@ -292,11 +310,11 @@ impl Look<'_> {
     fn judge(&mut self, law: &Bound, stretch: &Stretch<'_>) -> Judged {
         let mut gap = Sure::No;
         let mut leaves = Vec::with_capacity(law.leaves.len());
-        for leaf in &law.leaves {
+        for (i, leaf) in law.leaves.iter().enumerate() {
             let lib = &self.course.ctx.book.library;
             let margin = run(lib, &leaf.margin, stretch, &[], &mut self.lines);
-            // The first leaf that has a gap, or may have one, decides.
-            if gap == Sure::No {
+            // The first leaf of `when` that has a gap, or may have one, decides. An `if` counts as little here as in [`flags`].
+            if gap == Sure::No && asks(&law.when, i) {
                 gap = match margin {
                     Ok(_) => Sure::No,
                     Err(Stop::Math(what)) if what == EMPTY => Sure::No,
@@ -342,7 +360,14 @@ impl Look<'_> {
             looked += 1;
             if looked > most {
                 let end = todo.first().map_or(b, |(_, end)| *end);
-                return self.by_places(law, base, a, end);
+                let change = self.by_places(law, base, a, end);
+                if change.is_none() && end - a > PLACES {
+                    let gap = unproved(law);
+                    if !self.gaps.contains(&gap) {
+                        self.gaps.push(gap);
+                    }
+                }
+                return change;
             }
             if let Some(told) = self.prove(law, a, b) {
                 if told == *base {
@@ -402,6 +427,9 @@ impl Look<'_> {
                 let end = todo.first().map_or(b, |(_, end)| *end);
                 for m in places(a, end) {
                     self.note(law, m, &mut notes);
+                }
+                if end - a > PLACES {
+                    notes.push(unproved(law));
                 }
                 break;
             }
@@ -572,6 +600,11 @@ mod tests {
         json!({"id": "e", "on": ["a"], "event": true, "when": when, "do": [{"state": "a.y", "by": "1"}]})
     }
 
+    /// The same as a running row.
+    fn running(when: &str) -> Value {
+        json!({"id": "e", "on": ["a"], "when": when, "do": [{"state": "a.y", "by": "1 s^-1"}]})
+    }
+
     /// A book with these laws, and the thing `t` with the one node `a`, which is empty. `t.sq` is the square of a number from 0 to 1.
     fn checked(laws: Value, x: f64) -> (Book, Thing) {
         let formula = json!([{
@@ -605,14 +638,20 @@ mod tests {
         /// Where the step must end.
         end_ms: Ms,
         first_on: Option<Ms>,
-        /// The sorts of the gaps.
+        /// The sorts of the gaps: of the search for changes, of the one for lost values, and at every ms.
+        open: Vec<String>,
         lost: Vec<String>,
         seen: Vec<String>,
     }
 
     /// x runs evenly from `from` to `to` in one step of 10 s, beside an event with the condition `when`.
     fn even_run(when: &str, from: f64, to: f64) -> Run {
-        let (book, thing) = checked(json!([event(when)]), from);
+        run_beside(event(when), from, to)
+    }
+
+    /// The same beside this law.
+    fn run_beside(law: Value, from: f64, to: f64) -> Run {
+        let (book, thing) = checked(json!([law]), from);
         let (mut places, mut stores) = (Places::default(), Stores::default());
         places.add(&book, &mut stores, "t", &thing, 0).unwrap();
         let binding = Binding::make(&book, &mut places, &mut stores).unwrap();
@@ -661,6 +700,7 @@ mod tests {
         Run {
             end_ms: found.end_ms,
             first_on,
+            open: found.gaps.into_iter().map(|n| n.sort).collect(),
             lost: lost(&course).into_iter().map(|n| n.sort).collect(),
             seen,
         }
@@ -707,28 +747,85 @@ mod tests {
             let ran = even_run(when, -1.0, 1.0);
             assert_eq!(ran.seen, want, "{when}");
             assert_eq!(ran.lost, want, "{when}");
+            assert!(ran.open.is_empty(), "{when}: {:?}", ran.open);
+        }
+    }
+
+    #[test]
+    fn a_dated_row_is_not_asked_between_its_dates() {
+        // The step runs from one date to the next. In the middle of it the condition has no value.
+        let law = json!({
+            "id": "e", "on": ["a"], "every": "10 s", "when": "sqrt(abs(a.x)-0.5)>9",
+            "do": [{"state": "a.y", "by": "1"}]
+        });
+        let ran = run_beside(law, -1.0, 1.0);
+        assert_eq!(ran.seen, ["math"]);
+        assert!(ran.lost.is_empty() && ran.open.is_empty());
+        assert_eq!(ran.end_ms, 10_000);
+    }
+
+    #[test]
+    fn a_condition_that_was_only_looked_at_in_places_is_told() {
+        let told = ["unbounded"];
+        // The lines have no answer for a gamma. It rises from 1 to 2 here.
+        for law in [event("gamma(a.x)>9"), running("gamma(a.x)>9")] {
+            let ran = run_beside(law, 2.0, 3.0);
+            assert_eq!((ran.end_ms, ran.first_on), (10_000, None));
+            assert!(ran.seen.is_empty());
+            assert_eq!(ran.open, told);
+            assert_eq!(ran.lost, told);
+        }
+        // A change that the places show ends the step.
+        let ran = even_run("gamma(a.x)>1.5", 2.0, 3.0);
+        assert!(ran.end_ms < 10_000);
+        assert_eq!(Some(ran.end_ms), ran.first_on);
+        assert!(ran.open.is_empty());
+        // 30 rad in each ms: it always has a value, but how large it gets is not proved. (It is never above 0.5.)
+        let ran = even_run("sin(300000*a.x)*cos(300000*a.x)>0.9", 0.0, 1.0);
+        assert_eq!((ran.end_ms, ran.first_on), (10_000, None));
+        assert_eq!(ran.open, told);
+        assert!(ran.lost.is_empty());
+    }
+
+    /// x is 0.3 at first and falls by 0.001 in each second.
+    fn falling(law: Value) -> World {
+        let falls =
+            json!({"id": "falls", "on": ["a"], "do": [{"state": "a.x", "by": "-0.001 s^-1"}]});
+        let (book, thing) = checked(json!([falls, law]), 0.3);
+        let mut w = World::new(Arc::new(book), World::TOLERANCE).unwrap();
+        w.place("t", &thing).unwrap();
+        w
+    }
+
+    /// All gaps up to an instant. No event may happen.
+    fn told(w: &World, until: Ms) -> Vec<String> {
+        let w = w.look(until).unwrap();
+        assert!(w.events().is_empty());
+        let all = w.gaps().map(|g| &g.note);
+        all.map(|n| format!("{} {}: {}", n.at, n.sort, n.text))
+            .collect()
+    }
+
+    #[test]
+    fn a_world_tells_a_condition_that_was_only_looked_at_in_places() {
+        // 30 rad in each ms.
+        let when = "sin(30000000*a.x)*cos(30000000*a.x)>0.9";
+        let gap = "e@t.a unbounded: its condition could not be proved over a whole step; the rest of the step was only looked at in places";
+        for law in [event(when), running(when)] {
+            assert_eq!(told(&falling(law), 500_000), [gap]);
         }
     }
 
     #[test]
     fn a_world_tells_a_value_that_was_lost_between_the_starts_of_two_steps() {
         // x is 0.3 at first and -0.2 at the end. The first condition has no value after 300 s, the second none from 200 s to 400 s.
-        let falls =
-            json!({"id": "falls", "on": ["a"], "do": [{"state": "a.x", "by": "-0.001 s^-1"}]});
         for when in ["sqrt(a.x)>2", "sqrt(abs(a.x)-0.1)>2"] {
-            let (book, thing) = checked(json!([falls, event(when)]), 0.3);
-            let mut w = World::new(Arc::new(book), World::TOLERANCE).unwrap();
-            w.place("t", &thing).unwrap();
-            let told = |until: Ms| -> Vec<String> {
-                let w = w.look(until).unwrap();
-                assert!(w.events().is_empty(), "{when}");
-                let all = w.gaps().map(|g| &g.note);
-                all.map(|n| format!("{} {}: {}", n.at, n.sort, n.text))
-                    .collect()
-            };
-            assert_eq!(told(199_000), Vec::<String>::new(), "{when}");
-            let gap = "e@t.a math: cannot be computed: sqrt";
-            assert_eq!(told(500_000), [gap], "{when}");
+            for law in [event(when), running(when)] {
+                let w = falling(law);
+                assert_eq!(told(&w, 199_000), Vec::<String>::new(), "{when}");
+                let gap = "e@t.a math: cannot be computed: sqrt";
+                assert_eq!(told(&w, 500_000), [gap], "{when}");
+            }
         }
     }
 }

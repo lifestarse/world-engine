@@ -7,7 +7,7 @@ use super::super::world::GapNote;
 use super::super::{Ms, T0};
 use super::Ctx;
 use crate::error::LawsError;
-use crate::expr::code::Code;
+use crate::expr::code::{Code, Op};
 use crate::expr::run::{run, Arith, Env, Stop};
 use crate::thing::LEAST_CAPACITY;
 use std::cell::Cell;
@@ -15,8 +15,13 @@ use we_core::math;
 
 /// A running row rises over this share of the size of its threshold.
 const RAMP: f64 = 1e-3;
+/// But over no less than what this share of the scales of the stores makes of the margin. It must be much more than the 1e-6 of a scale
+/// over which the solver takes its slopes.
+const LEAST_RAMP: f64 = 1e-4;
 /// A row fades when less than about this share of the scale of a store is left.
 const FADE: f64 = 0.01;
+/// A row that takes no more from a store than it brings, but for this share of what it takes, takes nothing: the rest is rounding.
+const EVEN: f64 = 1e-12;
 /// A push out of heat may not drive (`would make motion out of heat`).
 pub(super) const MOTION_OUT_OF_HEAT: &str = "would make motion out of heat";
 /// Why a law does nothing that would leave something without inertia, or that pushes something without mass.
@@ -224,8 +229,9 @@ pub struct Flags {
     /// [`rates`] is asked; so it is if the law has none, is no running row, does not act, or has no rate here. Those of
     /// what is sent are not among them.
     pub sides: Option<Vec<bool>>,
-    /// The first leaf that cannot be worked out, by the rule of [`Rest`]: only the temperature of something empty is no gap. Told only
-    /// if the law is not on.
+    /// The first leaf of `when` that cannot be worked out, by the rule of [`Rest`]: only the temperature of something empty is no gap.
+    /// Told only if the law is not on. An `if` without a value is no gap here: nobody asks for it while the law rests, and while it
+    /// acts [`rates`] tells it.
     pub gap: Option<GapNote>,
 }
 
@@ -235,6 +241,15 @@ pub fn gate(g: &Gate, leaves: &[bool]) -> bool {
         Gate::Leaf(i) => leaves.get(*i).copied().unwrap_or(false),
         Gate::And(v) => v.iter().all(|g| gate(g, leaves)),
         Gate::Or(v) => v.iter().any(|g| gate(g, leaves)),
+    }
+}
+
+/// Does the gate look at this leaf?
+pub(super) fn asks(g: &Gate, leaf: usize) -> bool {
+    match g {
+        Gate::Fixed(_) => false,
+        Gate::Leaf(i) => *i == leaf,
+        Gate::And(v) | Gate::Or(v) => v.iter().any(|g| asks(g, leaf)),
     }
 }
 
@@ -250,12 +265,12 @@ fn holds(leaf: &Leaf, margin: f64) -> bool {
 pub fn flags(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Flags {
     let mut gap = None;
     let mut leaves = Vec::with_capacity(law.leaves.len());
-    for leaf in &law.leaves {
+    for (i, leaf) in law.leaves.iter().enumerate() {
         let margin = run(&at.ctx.book.library, &leaf.margin, at, &[], stack);
         leaves.push(match margin {
             Ok(m) => holds(leaf, m),
             Err(stop) => {
-                if gap.is_none() {
+                if gap.is_none() && asks(&law.when, i) {
                     gap = match rest(at.ctx, &law.key, stop) {
                         Rest::Gap(note) => Some(note),
                         Rest::Empty => None,
@@ -339,9 +354,10 @@ fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
 /// they are given and not as they are at this instant: a step that ends at the very ms at which a condition changes is worked out wholly on
 /// the side on which it began, and a slope is never taken across a jump. An `if` inside a formula of the library is not among them.
 ///
-/// * For a running row all are multiplied by one factor: the least of the ramp (the leaves with a ramp count margin / (1e-3 size) cut to 0..1, the
-///   others 0 or 1, and `and` / `or` take the least / the most; a leaf that cannot be worked out counts 0), of x / (x + 0.01 scale) for each store in
-///   `stock` that gives in a flow that fades or carries energy, and of T - 0.001 for a giver of heat below 1.001 K.
+/// * For a running row all are multiplied by one factor: the least of the ramp (the leaves with a ramp count margin / (1e-3 size) cut to 0..1
+///   ([`ramp`]), the others 0 or 1, and `and` / `or` take the least / the most; a leaf that cannot be worked out counts 0), of
+///   x / (x + 0.01 scale) for each store in `stock` that gives in a flow that fades or carries energy, and of T - 0.001 for a giver of heat
+///   below 1.001 K. What the row itself brings to such a store counts against what it takes ([`left_of`]).
 ///   So a push fades near the end of its payer only while it drives: only then its [`What::Work`] gives. One that starts from rest drives too
 ///   ([`drawn`]). A fixed payer has no end.
 /// * A turn without `reverse` below 0 (more than 1e-30): `would run its reaction backwards`.
@@ -431,6 +447,10 @@ pub fn rates(
 }
 
 /// How far a leaf has risen above its threshold, 0 to 1.
+///
+/// The ramp is [`RAMP`] of the size of the two sides wide. Beside 0 that size goes to 0 together with the margin, and the ramp alone would be a
+/// jump: 0 at 0, and 1 at the first grain. A slope taken across it says nothing, and a step built on that slope does nothing and shows no
+/// error. So the ramp is never narrower than [`least_width`].
 fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
     let lib = &at.ctx.book.library;
     let margin = run(lib, &leaf.margin, at, &[], stack);
@@ -440,9 +460,66 @@ fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
     };
     let above = if leaf.below { -margin } else { margin };
     if above > 0.0 {
-        (above / (RAMP * size)).min(1.0)
+        let wide = (RAMP * size).max(least_width(at, leaf, margin, stack));
+        (above / wide).min(1.0)
     } else {
         0.0
+    }
+}
+
+/// How much the margin of a leaf changes if [`LEAST_RAMP`] of its scale comes into every store that it reads: gauge by gauge, all changes
+/// added, so that two that are compared do not cancel. A gauge beside which the margin has no value adds nothing.
+///
+/// A temperature is left out. It does not go to 0 with what is in the stores, and some more stuff at the same heat would be another
+/// temperature.
+fn least_width(at: &Point<'_>, leaf: &Leaf, margin: f64, stack: &mut Vec<f64>) -> f64 {
+    let ops = leaf.margin.ops();
+    let mut sum = 0.0;
+    for (i, op) in ops.iter().enumerate() {
+        let Op::Slot(n) = op else { continue };
+        if ops[..i].contains(op) {
+            continue;
+        }
+        let Ok(gauge) = gauge(at.ctx, *n) else {
+            continue;
+        };
+        if gauge.is_clock() || matches!(gauge, Gauge::Temperature(_)) {
+            continue;
+        }
+        let more = More { at, gauge: *n };
+        if let Ok(x) = run(&at.ctx.book.library, &leaf.margin, &more, &[], stack) {
+            sum += (x - margin).abs();
+        }
+    }
+    sum
+}
+
+/// The same point, but one gauge finds [`LEAST_RAMP`] of its scale more in every store.
+struct More<'a> {
+    at: &'a Point<'a>,
+    gauge: u32,
+}
+
+impl Env<f64> for More<'_> {
+    fn slot(&self, n: u32) -> Result<f64, Stop> {
+        if n == self.gauge {
+            gauge(self.at.ctx, n)?.read::<f64, _>(self)
+        } else {
+            self.at.slot(n)
+        }
+    }
+}
+
+impl Reader<f64> for More<'_> {
+    fn level(&self, s: SlotId) -> Result<f64, Stop> {
+        let scale = self.at.ctx.stores.row(s).map_or(0.0, |r| r.scale);
+        Ok(self.at.level(s)? + LEAST_RAMP * scale)
+    }
+    fn since(&self, born_ms: Ms) -> Result<f64, Stop> {
+        self.at.since(born_ms)
+    }
+    fn phase(&self, length_ms: Ms) -> Result<f64, Stop> {
+        self.at.phase(length_ms)
     }
 }
 
@@ -546,6 +623,35 @@ fn second_law(
     }
 }
 
+/// How much of a running row that does `amounts` is left near the end of the store `s`.
+///
+/// With f = x / (x + [`FADE`] scale), where x is what is there, a row that only takes does the share f of what it says. What it brings to the same store in the
+/// same instant pays for a part of what it takes, so it needs less of the store: f x taken / (taken - brought), at most 1. So never more than f x
+/// taken leaves the store, and that goes to 0 with it. A row that brings as much as it takes does not need the store at all. Else a
+/// store that starts empty would hold back the very push that fills it, for ever.
+fn left_of(at: &Point<'_>, law: &Bound, amounts: &[f64], s: SlotId, scale: f64) -> f64 {
+    let x = level(at.ctx, at.values, s).max(0.0);
+    let f = x / (x + FADE * scale);
+    let (mut taken, mut brought) = (0.0, 0.0);
+    for (flow, r) in law.flows.iter().zip(amounts) {
+        reach(&flow.what, |store, n| {
+            if store == s {
+                taken += (-n * r).max(0.0);
+                brought += (n * r).max(0.0);
+            }
+        });
+    }
+    if brought == 0.0 {
+        return f;
+    }
+    let lacks = taken - brought;
+    if lacks <= EVEN * taken {
+        1.0
+    } else {
+        (f * taken / lacks).min(1.0)
+    }
+}
+
 /// The amounts by which [`fading`] sees who gives. They are those of the law but for a push at the relative speed 0. Its work is 0
 /// there, but whichever way it pushes, it drives as soon as anything moves that way. So its payer counts as giving at rest too. Else the
 /// push would be whole at rest and faded right beside it, and the slope between the two would be a jump over nearly nothing.
@@ -578,9 +684,9 @@ fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
 
 /// How much of a running row is left near an empty store and near 0 K.
 fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) -> Result<f64, Rest> {
-    let amounts = drawn(at, law, amounts);
+    let drawn = drawn(at, law, amounts);
     let mut z: f64 = 1.0;
-    for (f, r) in law.flows.iter().zip(&amounts) {
+    for (f, r) in law.flows.iter().zip(&drawn) {
         if !(f.fade || is_energy(at.ctx, &f.what)) {
             continue;
         }
@@ -589,13 +695,12 @@ fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) ->
                 return;
             }
             if let Some(row) = at.ctx.stores.row(s).filter(|row| !row.fixed) {
-                let x = level(at.ctx, at.values, s).max(0.0);
-                z = z.min(x / (x + FADE * row.scale));
+                z = z.min(left_of(at, law, amounts, s, row.scale));
             }
         });
     }
     for h in &law.heat {
-        let r = amounts.get(h.flow).copied().unwrap_or(0.0);
+        let r = drawn.get(h.flow).copied().unwrap_or(0.0);
         let giver = if r > 0.0 { &h.from } else { &h.to };
         let Some(code) = giver.as_ref().filter(|_| r != 0.0) else {
             continue;
@@ -607,6 +712,34 @@ fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) ->
         }
     }
     Ok(z)
+}
+
+/// The store whose end holds a running row at 0 although it says more than 0. None: no empty store does.
+pub(in crate::run) fn empty_payer(
+    at: &Point<'_>,
+    law: &Bound,
+    stack: &mut Vec<f64>,
+) -> Option<SlotId> {
+    let lib = &at.ctx.book.library;
+    let amounts = law.flows.iter().map(|f| run(lib, &f.rate, at, &[], stack));
+    let amounts: Vec<f64> = amounts.collect::<Result<_, _>>().ok()?;
+    let drawn = drawn(at, law, &amounts);
+    let mut found = None;
+    for (f, r) in law.flows.iter().zip(&drawn) {
+        if !(f.fade || is_energy(at.ctx, &f.what)) {
+            continue;
+        }
+        reach(&f.what, |s, n| {
+            let row = at.ctx.stores.row(s).filter(|row| !row.fixed);
+            let gives = n * r < 0.0 && law.stock.contains(&s);
+            if let (None, true, Some(row)) = (found, gives, row) {
+                if left_of(at, law, &amounts, s, row.scale) == 0.0 {
+                    found = Some(s);
+                }
+            }
+        });
+    }
+    found
 }
 
 #[cfg(test)]
@@ -730,23 +863,8 @@ mod tests {
         assert_eq!(fresh, Ok(vec![-7.0, 5.5]));
     }
 
-    /// The rate of a push of 5 N on 1 kg at this speed. `by` pays: a store that is nearly empty, or the heat of a node at 0.5 K.
-    fn pushed_at(force: &str, by: &str, speed: f64) -> f64 {
-        let book = json!({
-            "world": {"T_air": "300 K"},
-            "motions": {"x": {"speed": "vx", "inertia": "m"}},
-            "words": {
-                "x": ["m", "place"], "vx": ["m s^-1", "speed"], "held": ["J", "what is stored"]
-            },
-            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
-            "laws": [{"id": "pushes", "on": ["a"], "makes_work": "for the test", "do": [
-                {"push": force, "along": "x", "by": by, "to": "a"}
-            ]}]
-        });
-        let node = json!({
-            "T": "0.5 K", "stuff": {"k1": "1 kg"}, "energy": {"held": "1e-6 J"},
-            "state": {"x": "0 m", "vx": "0 m s^-1"}
-        });
+    /// The rates of a law of this book at the thing `t` of the one node `a`, if these words of it have these values.
+    fn rates_of(book: &Value, node: &Value, law: &str, words: &[(&str, f64)]) -> Vec<f64> {
         let mut s = Sources::default();
         s.add("book", &book.to_string()).unwrap();
         let things = json!({"t": {"nodes": {"a": node}}});
@@ -764,15 +882,37 @@ mod tests {
             signals: &Signals::default(),
             tol: World::TOLERANCE,
         };
-        let law = binding.laws.iter().find(|l| l.law == "pushes").unwrap();
-        let slot = stores.find("t.a.vx").unwrap();
-        let place = seat(&ctx, slot).unwrap();
-        let slots = &binding.islands[place.island].slots;
-        let mut values: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
-        values[place.place] = speed;
-        let mut stack = Vec::new();
+        let place = binding.laws.iter().position(|l| l.law == law).unwrap();
+        let island = binding.islands.iter().find(|i| i.laws.contains(&place));
+        let slots = island.unwrap().slots.iter();
+        let mut values: Vec<f64> = slots.map(|s| stores.value(*s)).collect();
+        for (word, x) in words {
+            let slot = stores.find(&format!("t.a.{word}")).unwrap();
+            values[seat(&ctx, slot).unwrap().place] = *x;
+        }
+        let (law, mut stack) = (&binding.laws[place], Vec::new());
         let start = flags(&at(&ctx, &values), law, &mut stack);
-        rates(&at(&ctx, &values), law, &start, &mut stack).unwrap()[0]
+        rates(&at(&ctx, &values), law, &start, &mut stack).unwrap()
+    }
+
+    /// The rate of a push of 5 N on 1 kg at this speed. `by` pays: a store that is nearly empty, or the heat of a node at 0.5 K.
+    fn pushed_at(force: &str, by: &str, speed: f64) -> f64 {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"x": {"speed": "vx", "inertia": "m"}},
+            "words": {
+                "x": ["m", "place"], "vx": ["m s^-1", "speed"], "held": ["J", "what is stored"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "pushes", "on": ["a"], "makes_work": "for the test", "do": [
+                {"push": force, "along": "x", "by": by, "to": "a"}
+            ]}]
+        });
+        let node = json!({
+            "T": "0.5 K", "stuff": {"k1": "1 kg"}, "energy": {"held": "1e-6 J"},
+            "state": {"x": "0 m", "vx": "0 m s^-1"}
+        });
+        rates_of(&book, &node, "pushes", &[("vx", speed)])[0]
     }
 
     #[test]
@@ -799,6 +939,173 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_a_row_brings_to_a_store_pays_for_what_it_takes() {
+        // f is 1/2 where 0.01 J are left, because the scale of the store is 1 J.
+        let at = |takes: &str, brings: &str, held: f64| {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "words": {"held": ["J", "what is stored"], "deep": ["J", "what is stored elsewhere"]},
+                "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+                "laws": [{"id": "turns_over", "on": ["a"], "do": [
+                    {"energy": takes, "from": "a.held", "to": "a.deep"},
+                    {"energy": brings, "from": "a.deep", "to": "a.held"}
+                ]}]
+            });
+            let node = json!({"stuff": {"k1": "1 kg"}, "energy": {"held": "1 J", "deep": "1e6 J"}});
+            rates_of(&book, &node, "turns_over", &[("E.held", held)])
+        };
+        let near = |got: Vec<f64>, want: [f64; 2]| {
+            assert_eq!(got.len(), 2);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-6, "{got:?} is not {want:?}");
+            }
+        };
+        near(at("3 W", "0 W", 0.01), [1.5, 0.0]);
+        // It needs only 2 of its 3 W from the store: 1/2 x 3 / 2.
+        near(at("3 W", "1 W", 0.01), [2.25, 0.75]);
+        near(at("3 W", "2.9 W", 0.01), [3.0, 2.9]);
+        near(at("3 W", "3 W", 0.0), [3.0, 3.0]);
+        near(at("3 W", "4 W", 0.0), [3.0, 4.0]);
+        // One that needs something gets nothing from an empty store.
+        near(at("3 W", "1 W", 0.0), [0.0, 0.0]);
+    }
+
+    /// Two bodies of 1 kg with a spring of 2 N/m that starts slack, with nothing in its store. One moves with 1 m/s.
+    #[test]
+    fn a_spring_that_starts_slack_is_filled_by_the_push_that_brakes() {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"x": {"speed": "vx", "inertia": "m"}},
+            "words": {
+                "x": ["m", "place"], "vx": ["m s^-1", "speed"], "wound": ["J", "energy in the spring"],
+                "stiff": ["kg s^-2", "force for each metre"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "springs", "on": ["a", "b"], "let": {"S": "l.stiff*(b.x-a.x)"}, "do": [
+                {"push": "S", "along": "x", "of": "a", "by": "a.wound"},
+                {"push": "-S", "along": "x", "of": "b", "by": "a.wound"}
+            ]}]
+        });
+        let body = |v: &str| json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0 m", "vx": v}});
+        let mut a = body("0 m s^-1");
+        a["energy"] = json!({"wound": "0 J"});
+        let link = json!({"a": "a", "b": "b", "par": {"stiff": "2 kg s^-2"}});
+        let thing = json!({"nodes": {"a": a, "b": body("1 m s^-1")}, "links": [link]});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &json!({"t": thing}).to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = Arc::new(c.book.unwrap());
+        for (tol, off) in [(World::TOLERANCE, 5e-3), (0.001, 5e-4)] {
+            let mut w = World::new(book.clone(), tol).unwrap();
+            w.place("t", &c.things["t"]).unwrap();
+            for ms in [500, 1000] {
+                w.run_to(ms).unwrap();
+                // Beside their common 0.5 m/s they swing with sqrt(2 x 2 N/m / 1 kg) = 2 in a second.
+                let turned = 2.0 * seconds(ms);
+                let v = 0.5 * (1.0 - math::cos(turned));
+                let wound = 0.25 * math::powi(math::sin(turned), 2);
+                let of = |node: &str, word: &str| w.get(node, word).unwrap().unwrap().value;
+                for (got, want) in [
+                    (of("t.a", "vx"), v),
+                    (of("t.b", "vx"), 1.0 - v),
+                    (of("t.a", "wound"), wound),
+                ] {
+                    assert!(
+                        (got - want).abs() < off,
+                        "{ms} ms at {tol}: {got} not {want}"
+                    );
+                }
+            }
+            assert!(w.books().unwrap().is_zero());
+            assert_eq!(told(&w), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_ramp_does_not_become_a_jump_beside_0() {
+        // The scale of both states is 1e-3, so the ramp is at least 1e-7 wide for each.
+        let part = |when: &str, x: f64, y: f64| {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "words": {"x": ["1", "a number"], "y": ["1", "another number"], "rose": ["1", "what is changed"]},
+                "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+                "laws": [{"id": "adds", "on": ["a"], "when": when, "do": [{"state": "a.rose", "by": "1 s^-1"}]}]
+            });
+            let node = json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0", "y": "0", "rose": "0"}});
+            rates_of(&book, &node, "adds", &[("x", x), ("y", y)])[0]
+        };
+        for (when, x, y, want) in [
+            ("a.x>0", 0.0, 0.0, 0.0),
+            ("a.x>0", 2.5e-8, 0.0, 0.25),
+            ("a.x>0", 1e-6, 0.0, 1.0),
+            ("a.x<0", -2.5e-8, 0.0, 0.25),
+            ("a.x>a.y", 5e-8, 0.0, 0.25),
+            // The half that holds more counts.
+            ("a.x>0 or a.y>0", 2.5e-8, 7.5e-8, 0.75),
+            ("a.x>0 and a.y>0", 2.5e-8, 7.5e-8, 0.25),
+            // Far from 0 it is a thousandth of the size of both sides, as ever.
+            ("a.x>1", 1.001, 0.0, 0.001 / 0.002001),
+            // This one switches.
+            ("a.x>=0", 0.0, 0.0, 1.0),
+        ] {
+            let got = part(when, x, y);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{when} at {x}, {y}: {got} not {want}"
+            );
+        }
+    }
+
+    /// 100 t lose 20 kW and freeze a little below 273.15 K. The first grain of ice makes the other half of the condition true.
+    #[test]
+    fn a_row_with_two_ways_to_hold_freezes_at_once_whichever_stands_first() {
+        for when in ["a.T<r.T_f or a.kg.k2>0 kg", "a.kg.k2>0 kg or a.T<r.T_f"] {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "kinds": {
+                    "k1": {"of": {"e": 1}, "c_p": "4000 J kg^-1 K^-1"},
+                    "k2": {"of": {"e": 1}, "h": "-3.34e5 J kg^-1", "c_p": "4000 J kg^-1 K^-1"}
+                },
+                "reactions": [{
+                    "id": "r1", "by": ["freezes"], "turn": {"k1": -1, "k2": 1}, "reverse": true,
+                    "num": {"T_f": "273.15 K", "film": "5e5 W K^-1"}
+                }],
+                "laws": [
+                    {"id": "freezes", "on": ["a", "r"], "when": when, "do": [{"turn": "r.film*(r.T_f-a.T)/q"}]},
+                    {"id": "cools", "on": ["a"], "outside": "for the test", "makes_work": "for the test", "do": [
+                        {"energy": "20000 W", "from": "a", "to": "w"}
+                    ]}
+                ]
+            });
+            for start in ["273.2 K", "273.149 K", "273.1 K"] {
+                let mut s = Sources::default();
+                s.add("book", &book.to_string()).unwrap();
+                let node = json!({"T": start, "stuff": {"k1": "100000 kg"}});
+                let things = json!({"t": {"nodes": {"a": node}}});
+                s.add("things", &things.to_string()).unwrap();
+                let c = check(&s, false);
+                assert!(c.ok(), "{:?}", c.first_fault());
+                let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+                w.place("t", &c.things["t"]).unwrap();
+                let first = get(&w, "T");
+                w.run_to(10_000_000).unwrap();
+                // 20 kW go through the film at 0.04 K. What was lost comes out of the ice but for what cooled the whole.
+                let last = 273.15 - 0.04;
+                let ice = (2e8 - 4e8 * (first - last)) / 3.34e5;
+                let (t, got) = (get(&w, "T"), get(&w, "kg.k2"));
+                assert!((t - last).abs() < 0.02, "{when} from {start}: {t} K");
+                assert!(
+                    (got - ice).abs() < 25.0,
+                    "{when} from {start}: {got} kg not {ice}"
+                );
+                assert_eq!(told(&w), Vec::<String>::new());
+            }
+        }
+    }
+
     /// If the sides were asked for again beside the threshold, the slope there would be a jump over nearly nothing, and x would stand still.
     #[test]
     fn a_store_that_falls_slowly_through_the_threshold_of_an_if_goes_on() {
@@ -813,11 +1120,10 @@ mod tests {
                 // 0.001 in a second down to 1, then a tenth of that.
                 let slow = seconds(until) - (x - 1.0) / 0.001;
                 let (got, want) = (get(&w, "x"), 1.0 - 0.0001 * slow);
-                // A change so near the end of a step that it costs less than the tolerance may be passed over.
-                assert!(
-                    (got - want).abs() < 1.01 * tol,
-                    "{x} at {tol}: {got} not {want}"
-                );
+                // A change so near the end of a step that it costs less than a state may be off (its scale is 1e-3) may be passed over;
+                // one that is not is placed to the ms.
+                let off = tol * (1e-3 + 1e-3 * x) + 0.001 * 0.001;
+                assert!((got - want).abs() <= off, "{x} at {tol}: {got} not {want}");
                 assert!(w.work().0 < 60, "{x} at {tol}: {} steps", w.work().0);
                 assert_eq!(told(&w), Vec::<String>::new());
             }
@@ -847,7 +1153,7 @@ mod tests {
         let w = jumps("3");
         assert_eq!(
             told(&w),
-            ["jumps@t.a not done: not done: too little of t.a.x"]
+            ["jumps@t.a not done: not done: t.a.x would be 3, above its max 2"]
         );
         assert_eq!((get(&w, "x"), get(&w, "y")), (0.0, 0.0));
         assert_eq!(done(&w), [false]);
@@ -900,6 +1206,23 @@ mod tests {
         assert_eq!(after("1/a.x>0.5", "1"), (vec![], 1.0));
         // The other side decides, so the law acts and nothing is missing.
         assert_eq!(after("1/a.x>0.5 or a.x<1", "0"), (vec![], 1.0));
+    }
+
+    #[test]
+    fn an_if_without_a_value_is_a_gap_only_while_the_law_acts() {
+        let after = |when: &str| {
+            let law = json!({"id": "adds", "on": ["a"], "when": when, "do": [
+                {"state": "a.y", "by": "if(1/a.x>0.5, 1 s^-1, 2 s^-1)"}
+            ]});
+            let node = json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0", "y": "0"}});
+            let w = world(law, node, World::TOLERANCE, 10_000);
+            (told(&w), get(&w, "y"))
+        };
+        let gap = "adds@t.a math: cannot be computed: a division by zero".to_string();
+        assert_eq!(after("a.x>1"), (vec![], 0.0));
+        assert_eq!(after("a.x<1"), (vec![gap.clone()], 0.0));
+        // The condition itself has none.
+        assert_eq!(after("1/a.x>1"), (vec![gap], 0.0));
     }
 
     #[test]

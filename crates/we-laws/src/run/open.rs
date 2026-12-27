@@ -36,13 +36,17 @@ use std::sync::Arc;
 /// bound. A row that was edited so that it joins nodes which were stepped apart acts from now on as well. So does one that now sends something
 /// else: what it sent before is heard to stop. A share that only one of
 /// the two books keeps to the grain ([`Totals`]) is counted anew from now on.
+///
+/// Another pace of time than 1 in it is refused as in [`World::set`].
 pub fn load(book: Arc<Book>, text: &str) -> Result<World> {
     let saved = Saved::read(&book, text).map_err(bad)?;
-    if saved.same_book {
-        saved.open(book)
+    let world = if saved.same_book {
+        saved.open(book)?
     } else {
-        saved.open_with_other(book)
-    }
+        saved.open_with_other(book)?
+    };
+    world.all_even()?;
+    Ok(world)
 }
 
 /// Every fault of the text itself is a fault of the save.

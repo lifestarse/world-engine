@@ -64,7 +64,8 @@ impl Settings {
     /// are read one by one; each fault is put into `faults` with its row (`word x`, `world x`, `motion x`, `cycle x`)
     /// and the row is left out.
     ///
-    /// Refused: a word that is [`FIXED_NODE`] or [`FIXED_LINK`], has a dot, or has another form than `[unit, meaning]`; an
+    /// Refused: a word that is also a field (one name, two meanings: only one would be read; told under the word); [`PACE`] as a field, or as a
+    /// word in another unit than 1 (it would pass as a store of energy); a word that is [`FIXED_NODE`] or [`FIXED_LINK`], has a dot, or has another form than `[unit, meaning]`; an
     /// empty meaning; a world constant or a cycle with a dot in its name; one name as constant and cycle; a
     /// cycle that is no whole number of ms above 0; a motion whose speed or place has no word, whose speed is not its place per second, or
     /// whose inertia is neither `m` nor a word (keys: speed inertia), or for which inertia x speed^2 is no energy, or that
@@ -121,8 +122,12 @@ impl Settings {
             }
         }
         for name in names(book, "fields", &mut note).unwrap_or_default() {
-            match dotless(&name).and_then(|()| not_fixed(&name)) {
+            match field(&name) {
                 Ok(()) => {
+                    if out.words.remove(&name).is_some() {
+                        let why = "is also among the \"fields\" of the book; choose another name";
+                        note(format!("word {name}"), LawsError::why(why));
+                    }
                     out.fields.insert(name);
                 }
                 Err(e) => note("fields".into(), e),
@@ -183,7 +188,8 @@ impl Settings {
         out
     }
 
-    /// The word `name`, or `no word "x" in the book; add it to "words" with its unit and meaning`.
+    /// The word `name`, or `no word "x" in the book; add it to "words" with its unit and meaning`. A name of [`FIXED_NODE`] or
+    /// [`FIXED_LINK`] can never be added, so there the refusal says that the kernel works it out.
     pub fn word(&self, name: &str) -> Result<&Word> {
         find_word(&self.words, name)
     }
@@ -304,9 +310,11 @@ const MAX_CYCLE_MS: f64 = 9e15;
 /// The word `name` among `words`, or the refusal of [`Settings::word`].
 pub(super) fn find_word<'a>(words: &'a BTreeMap<String, Word>, name: &str) -> Result<&'a Word> {
     words.get(name).ok_or_else(|| {
-        LawsError::why(format!(
-            "no word \"{name}\" in the book; add it to \"words\" with its unit and meaning"
-        ))
+        LawsError::why(if is_fixed(name) {
+            format!("\"{name}\" is worked out by the kernel and cannot be used here; give a word of your own for it")
+        } else {
+            format!("no word \"{name}\" in the book; add it to \"words\" with its unit and meaning")
+        })
     })
 }
 
@@ -318,10 +326,26 @@ pub(super) fn dotless(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_fixed(name: &str) -> bool {
+    FIXED_NODE.contains(&name) || FIXED_LINK.contains(&name)
+}
+
 fn not_fixed(name: &str) -> Result<()> {
-    if FIXED_NODE.contains(&name) || FIXED_LINK.contains(&name) {
+    if is_fixed(name) {
         return Err(LawsError::why(format!(
             "\"{name}\" is worked out by the kernel; choose another word"
+        )));
+    }
+    Ok(())
+}
+
+/// May a store of energy have this name?
+fn field(name: &str) -> Result<()> {
+    dotless(name)?;
+    not_fixed(name)?;
+    if name == PACE {
+        return Err(LawsError::why(format!(
+            "\"{name}\" is how fast time runs, not a store of energy; choose another name"
         )));
     }
     Ok(())
@@ -337,8 +361,14 @@ fn word(units: &Units, name: &str, v: &Value) -> Result<Word> {
     if meaning.trim().is_empty() {
         return Err(LawsError::why("say what it means"));
     }
+    let dim = units.parse(unit)?;
+    if name == PACE && !dim.is_none() {
+        return Err(LawsError::why(
+            "is how fast time runs, a plain number; its unit must be 1",
+        ));
+    }
     Ok(Word {
-        dim: units.parse(unit)?,
+        dim,
         meaning: meaning.clone(),
     })
 }
@@ -404,6 +434,67 @@ mod tests {
         let s = Settings::read(&Units::default(), book, &mut faults);
         let faults = faults.iter().map(|(_, e)| e.to_string()).collect();
         (s.motions.into_keys().collect(), faults)
+    }
+
+    /// The settings of a book, and its faults.
+    fn settings(book: Value) -> (Settings, Vec<String>) {
+        let mut faults = Vec::new();
+        let s = Settings::read(&Units::default(), book.as_object().unwrap(), &mut faults);
+        (s, faults.iter().map(|(_, e)| e.to_string()).collect())
+    }
+
+    #[test]
+    fn one_name_is_not_both_a_field_and_a_word() {
+        let (s, faults) = settings(json!({
+            "fields": ["up", "down"],
+            "words": {"up": ["m", "a height"], "wide": ["m", "a width"]},
+        }));
+        let want = "word up: is also among the \"fields\" of the book; choose another name";
+        assert_eq!(faults, [want]);
+        assert!(s.words.keys().eq(["wide"]) && s.fields.contains("up"));
+    }
+
+    #[test]
+    fn the_pace_of_time_is_no_store_of_energy() {
+        let (s, faults) = settings(json!({"fields": [PACE]}));
+        let want = "fields: \"time_rate\" is how fast time runs, not a store of energy; choose another name";
+        assert_eq!(faults, [want]);
+        assert!(s.fields.is_empty());
+
+        let (s, faults) = settings(json!({"words": {PACE: ["J", "for the tests"]}}));
+        let want = "word time_rate: is how fast time runs, a plain number; its unit must be 1";
+        assert_eq!(faults, [want]);
+        assert!(s.words.is_empty());
+
+        let (s, faults) = settings(json!({"words": {PACE: ["1", "for the tests"]}}));
+        assert_eq!((faults.len(), s.words.len()), (0, 1));
+    }
+
+    #[test]
+    fn nobody_is_told_to_add_a_word_that_would_be_refused() {
+        let (s, _) = settings(json!({}));
+        for name in FIXED_NODE.into_iter().chain(FIXED_LINK) {
+            let e = s.word(name).unwrap_err().to_string();
+            let want = format!("\"{name}\" is worked out by the kernel and cannot be used here");
+            assert!(e.starts_with(&want), "{e}");
+        }
+        let e = s.word("odd").unwrap_err().to_string();
+        assert!(e.starts_with("no word \"odd\" in the book"), "{e}");
+    }
+
+    #[test]
+    fn a_carrier_that_reads_what_the_kernel_works_out_is_told_so() {
+        let hum = json!({"sends": {"v": "1"}, "speed": "300 m s^-1", "reads": {"m.T": "K"}});
+        let mut sources = crate::Sources::default();
+        let book = json!({"carriers": {"hum": hum}}).to_string();
+        sources.add("book", &book).unwrap();
+        let rows = crate::check(&sources, false).rows;
+        let faults: Vec<String> = rows
+            .iter()
+            .flat_map(|r| r.faults.iter().map(ToString::to_string))
+            .collect();
+        let want = "carrier hum: \"T\" is worked out by the kernel and cannot be used here; give a word of your own for it";
+        assert_eq!(faults, [want]);
     }
 
     #[test]

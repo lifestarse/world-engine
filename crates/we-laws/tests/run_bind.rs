@@ -350,7 +350,7 @@ fn two_laws_with_one_way_are_refused() {
     refused(
         &[warms("touch"), other.clone()],
         &thing,
-        "again and warms both move heat between x.n and x.o by the path \"touch\"; one of them must go",
+        "again and warms both move heat between x.n and x.o by the path \"touch\"; one of them must go, or, if both flows are real, one needs another path, a new name under \"paths\" (they are again@x.n>x.o/x#0 and warms@x.n>x.o/x#0)",
     );
     other["path"] = json!("rays");
     assert_eq!(bind(&[warms("touch"), other], &thing).keys().len(), 2);
@@ -358,6 +358,41 @@ fn two_laws_with_one_way_are_refused() {
     let mut twice = thing;
     twice["links"] = json!([link("n", "o"), link("n", "o")]);
     assert_eq!(bind(&[warms("touch")], &twice).keys().len(), 2);
+}
+
+#[test]
+fn two_laws_over_two_links_between_the_same_nodes_are_refused_too() {
+    let mut leaks = json!({
+        "id": "leaks", "on": ["a", "b"], "path": "touch",
+        "do": [{"energy": "l.open*5 W", "from": "a", "to": "b"}]
+    });
+    let mut thing = two(hot(), hot());
+    thing["links"] = json!([
+        {"a": "n", "b": "o", "par": {"k": "2 W K^-1"}}, {"a": "n", "b": "o", "par": {"open": "1"}}
+    ]);
+    let want = "leaks and warms both move heat between x.n and x.o by the path \"touch\"; one of them must go, or, if both flows are real, one needs another path, a new name under \"paths\" (they are leaks@x.n>x.o/x#1 and warms@x.n>x.o/x#0)";
+    refused(&[warms("touch"), leaks.clone()], &thing, want);
+    // It takes the place of the other only at the same link.
+    leaks["instead_of"] = json!("warms");
+    refused(&[warms("touch"), leaks.clone()], &thing, want);
+    leaks["path"] = json!("rays");
+    let s = bind(&[warms("touch"), leaks], &thing);
+    assert_eq!(s.keys(), ["leaks@x.n>x.o/x#1", "warms@x.n>x.o/x#0"]);
+}
+
+#[test]
+fn a_store_of_energy_is_no_state_that_a_law_may_raise() {
+    let fills = json!({"id": "fills", "on": ["a"], "do": [{"state": "a.held", "by": "1 W"}]});
+    let thing = |node: Value| json!({"nodes": {"n": node}});
+    refused(
+        std::slice::from_ref(&fills),
+        &thing(json!({"energy": {"held": "100 J"}})),
+        "fills: a.held is conserved or follows from what is conserved; use energy, move or turn with a giver and a taker",
+    );
+    let s = bind(std::slice::from_ref(&fills), &thing(json!({})));
+    assert_eq!(s.lacks("fills", "x.n"), ["a.held"]);
+    let s = bind(&[fills], &thing(json!({"state": {"held": "5 J"}})));
+    assert_eq!(s.keys(), ["fills@x.n"]);
 }
 
 #[test]

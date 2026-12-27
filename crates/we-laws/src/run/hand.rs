@@ -404,6 +404,13 @@ mod tests {
             *x = json!("3fe0000000000000");
             let e = World::load(Arc::clone(&w.book), &saved.to_string()).unwrap_err();
             assert_eq!(e.to_string(), refusal(place));
+            // The other door, also with another book.
+            let same = saved.to_string();
+            saved["book"] = json!("0123456789abcdef0123456789abcdef");
+            for text in [same, saved.to_string()] {
+                let e = crate::run::save::load(Arc::clone(&w.book), &text).unwrap_err();
+                assert_eq!(e.to_string(), refusal(place));
+            }
         }
     }
 }

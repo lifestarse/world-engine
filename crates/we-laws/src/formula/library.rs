@@ -1,7 +1,7 @@
 //! All formulas of a book, compiled.
 use super::row::{Constant, FormulaRow, Group, Input, Status};
 use crate::error::{Gap, LawsError, Result};
-use crate::expr::code::{Op, MAX_COST};
+use crate::expr::code::{Fn1, Op, MAX_COST};
 use crate::expr::run::run_formula;
 use crate::expr::{compile, Code, Named, Node, Scope, Stop, Ty};
 use crate::quantity::Quantity;
@@ -45,6 +45,8 @@ pub struct Formula {
     pub code: Code,
     /// Operations with those of all called formulas counted in.
     pub cost: usize,
+    /// It, or a formula that it calls, uses `floor`.
+    pub jumps: bool,
 }
 
 /// The answer of [`Library::calc`].
@@ -132,6 +134,7 @@ struct Built {
     signature: Signature,
     code: Code,
     cost: usize,
+    jumps: bool,
     /// 1 for a formula that calls none.
     nested: usize,
     replaced: Vec<(String, f64)>,
@@ -274,6 +277,7 @@ fn build_row(
         Ty::Truth => return Err(LawsError::why("gives a condition, not a number")),
     }
     let mut cost = code.ops().len();
+    let mut jumps = code.ops().contains(&Op::Fn1(Fn1::Floor));
     for op in code.ops() {
         if let Op::Call(FormulaId(n)) = op {
             let inner = usize::try_from(*n)
@@ -281,6 +285,7 @@ fn build_row(
                 .and_then(|i| built.get(i)?.as_ref())
                 .ok_or_else(|| LawsError::why("calls a formula that is not compiled"))?;
             cost = cost.saturating_add(inner.cost);
+            jumps |= inner.jumps;
         }
     }
     if cost > MAX_COST {
@@ -311,6 +316,7 @@ fn build_row(
         },
         code,
         cost,
+        jumps,
         nested,
         replaced,
     })
@@ -441,6 +447,7 @@ impl Library {
                 signature: b.signature,
                 code,
                 cost: b.cost,
+                jumps: b.jumps,
                 row,
             });
         }
@@ -779,6 +786,21 @@ mod tests {
         });
         let answer = lib.calc(&Units::default(), id, &given.collect());
         answer.unwrap().ranges
+    }
+
+    #[test]
+    fn a_formula_jumps_if_one_that_it_calls_uses_floor() {
+        let u = [("u", json!(0), json!(9))];
+        let rows = vec![
+            row("t.x1", "floor(u)", &u),
+            row("t.x2", "1+t.x1(u=u)", &u),
+            row("t.x3", "2*t.x2(u=u)", &u),
+            row("t.x4", "2*u", &u),
+        ];
+        let (lib, bad) = Library::build(&Units::default(), rows, Vec::new(), &BTreeMap::new());
+        assert!(bad.is_empty(), "{bad:?}");
+        let jumps: Vec<bool> = lib.formulas().iter().map(|f| f.jumps).collect();
+        assert_eq!(jumps, [true, true, true, false]);
     }
 
     #[test]

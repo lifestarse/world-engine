@@ -1,5 +1,5 @@
 //! What is felt at a distance from everybody who sends (`seen`, lines 1911-1916 of kernel.py).
-use super::super::world::World;
+use super::super::world::{GapNote, World};
 use super::super::Ms;
 use super::{Air, Felt, Path, Wave};
 use crate::book::Carrier;
@@ -33,8 +33,9 @@ impl World {
     /// What everybody who sends now, and the last pulse of every law at every place, is `r_m` metres away, in the order of the emitters. Asked of a world at
     /// rest at now ([`World::look`]).
     ///
-    /// There is no hearer, so a carrier that reads a direction or a word cannot be told: `hangs on the direction` or `hangs on <words>`, `; put a
-    /// node there that hears it`. (The prototype takes 0 for them and says nothing.) Refused: a distance that is not above 0 and finite.
+    /// There is no hearer, so a carrier that reads a direction or a word `b.` cannot be told: `hangs on the direction` or `hangs on <words>`, `; put a
+    /// node there that hears it`. (The prototype takes 0 for them and says nothing.) A word `a.` is that of the sender. A word `m.` is that of the first
+    /// outside node that a link joins to the sender, as for a hearer who has no such link; if there is none, it is told as a word `b.`. Refused: a distance that is not above 0 and finite.
     pub fn seen(&self, r_m: f64) -> Result<Vec<Seen>> {
         if !(r_m > 0.0 && r_m.is_finite()) {
             let why = format!("a distance must be above 0 m, not {}", g(r_m, 6));
@@ -73,14 +74,21 @@ impl World {
             faint: false,
             gaps: Vec::new(),
         };
-        if let Some(gap) = hangs(wave) {
+        if let Some(gap) = hangs(wave, self.is_by_the_outside(&air.from)) {
             seen.gaps.push(gap);
             return seen;
         }
+        let words = match self.words_of_sender(wave, &air.from) {
+            Ok(words) => words,
+            Err(lacking) => {
+                seen.gaps.extend(lacking.into_iter().map(|n| n.text));
+                return seen;
+            }
+        };
         let path = Path {
             r_m,
             to_m: [0.0; 3],
-            words: Vec::new(),
+            words,
         };
         match wave.feel(&self.book, &air.sent, &path) {
             Felt::Comes {
@@ -102,6 +110,29 @@ impl World {
         }
         seen
     }
+
+    /// Does a link join the node to something outside?
+    fn is_by_the_outside(&self, node: &str) -> bool {
+        let outside = |end: &str| self.places.nodes.get(end).is_some_and(|n| n.outside);
+        let mut links = self.places.links_of(node);
+        links.any(|l| {
+            ["a", "b", "c"]
+                .iter()
+                .any(|e| l.end(e).is_some_and(outside))
+        })
+    }
+
+    /// What a carrier without a word `b.` reads, as on the way from the sender to himself.
+    fn words_of_sender(
+        &self,
+        wave: &Wave,
+        from: &str,
+    ) -> std::result::Result<Vec<f64>, Vec<GapNote>> {
+        if wave.reads.is_empty() {
+            return Ok(Vec::new());
+        }
+        Path::between(&self.places, &self.stores, wave, from, from).map(|path| path.words)
+    }
 }
 
 fn quantity(value: f64, dim: &Dim) -> Quantity {
@@ -111,13 +142,12 @@ fn quantity(value: f64, dim: &Dim) -> Quantity {
     }
 }
 
-/// What a carrier must know of who hears it.
-fn hangs(wave: &Wave) -> Option<String> {
+/// What a carrier must know of who hears it. `outside`: the sender is linked to something outside, so the words `m.` are known.
+fn hangs(wave: &Wave, outside: bool) -> Option<String> {
     let direction = wave.directed.then_some("the direction");
-    let all: Vec<&str> = direction
-        .into_iter()
-        .chain(wave.reads.iter().map(String::as_str))
-        .collect();
+    let words = wave.reads.iter().map(String::as_str);
+    let unknown = words.filter(|w| !w.starts_with("a.") && !(outside && w.starts_with("m.")));
+    let all: Vec<&str> = direction.into_iter().chain(unknown).collect();
     if all.is_empty() {
         return None;
     }
@@ -219,7 +249,7 @@ mod tests {
                 vec!["hum: P = 1e+04 is outside 1..1000"],
                 vec!["odd: cannot be computed: a division by zero"],
                 vec!["hangs on the direction, b.ux; put a node there that hears it"],
-                vec!["hangs on a.ux, b.ux; put a node there that hears it"],
+                vec!["hangs on b.ux; put a node there that hears it"],
                 vec![],
             ]
         );
@@ -229,6 +259,53 @@ mod tests {
             .iter()
             .all(|s| s.felt.is_empty() == s.delay_ms.is_none()));
         assert_eq!(values(&seen[1].felt)[1], ("odd", 0.0));
+    }
+
+    #[test]
+    fn the_words_of_the_sender_and_of_the_air_around_him_are_known() {
+        let seen = |air: serde_json::Value, links: serde_json::Value| {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "words": {
+                    "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                    "ux": ["m s^-1", "how fast it goes"], "loud": ["1", "how loud it is"]
+                },
+                "carriers": {"hum": {
+                    "sends": {"v": "1"}, "reads": {"a.ux": "m s^-1", "m.ux": "m s^-1"},
+                    "speed": "a.ux+m.ux", "feel": {"near": "v*m.ux/a.ux"}
+                }},
+                "laws": [{"id": "sounds", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]}]
+            });
+            let p =
+                json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m", "loud": "4", "ux": "2 m s^-1"}});
+            let thing = json!({"nodes": {"p": p, "air": air}, "links": links});
+            let mut s = Sources::default();
+            s.add("book", &book.to_string()).unwrap();
+            s.add("things", &json!({ "t": thing }).to_string()).unwrap();
+            let c = check(&s, false);
+            assert!(c.ok(), "{:?}", c.first_fault());
+            let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+            w.place("t", &c.things["t"]).unwrap();
+            let mut seen = w.look(1000).unwrap().seen(20.0).unwrap();
+            assert_eq!(seen.len(), 1);
+            seen.remove(0)
+        };
+        let windy = json!({"outside": true, "par": {"ux": "3 m s^-1"}});
+        let linked = json!([{"a": "p", "b": "air"}]);
+
+        let there = seen(windy.clone(), linked.clone());
+        assert_eq!(there.gaps, Vec::<String>::new());
+        assert_eq!(there.delay_ms, Some(4000));
+        assert_eq!(values(&there.felt), [("near", 6.0)]);
+
+        let alone = seen(windy, json!([]));
+        assert_eq!(
+            alone.gaps,
+            ["hangs on m.ux; put a node there that hears it"]
+        );
+        let still = seen(json!({"outside": true}), linked);
+        assert_eq!(still.gaps, ["reads m.ux, which t.air has not"]);
+        assert!(alone.felt.is_empty() && still.felt.is_empty());
     }
 
     #[test]

@@ -327,7 +327,8 @@ fn a_law_says_why_it_rests() {
         Why::Acts {
             key: "goes@x.bed".into(),
             now: false,
-            text: when.into()
+            text: when.into(),
+            because: None,
         }
     );
     let Why::Sleeps {

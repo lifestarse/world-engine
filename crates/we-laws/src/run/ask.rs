@@ -1,15 +1,21 @@
 //! Questions to a world that change nothing (`get`, `wakes`, `whynot` of kernel.py).
-use super::bind::Pulse;
+use super::bind::{Bound, Pulse, Site};
 use super::gauge::{Gauge, Reader, Warmth, EMPTY};
 use super::place::{Link, Node};
-use super::step::eval::{flags, Point};
+use super::step::eval::{empty_payer, flags, rates, Flags, Point, Rest};
+use super::step::sends::part_done;
 use super::store::{SlotId, Stores};
-use super::world::{listed, Wakes, Why, World};
+use super::world::{listed, Nearly, Wakes, Why, World};
 use super::Ms;
+use crate::book::{Book, Law};
 use crate::error::{LawsError, Result};
 use crate::expr::run::Stop;
 use crate::quantity::Quantity;
+use crate::text::g;
 use crate::unit::Dim;
+
+/// A running row that does less than this share of what it says is told by [`World::why`].
+const NEARLY_ALL: f64 = 0.9;
 
 /// The stores as they are, at one instant.
 struct Now<'a> {
@@ -241,42 +247,65 @@ impl World {
             }
             out.laws.insert(law.law.clone());
             let spent = self.memory.get(place).is_some_and(|m| m.spent);
-            if law.pulse == Pulse::Event && !spent && self.holds(place) {
+            if law.pulse == Pulse::Event && !spent && self.condition(place).on {
                 out.at_once.insert(law.law.clone());
             }
         }
         out
     }
 
-    /// Does the condition of a law hold where its island stands? A law in no island does nothing, so it does not.
-    fn holds(&self, place: usize) -> bool {
-        let number = self
-            .binding
-            .islands
-            .iter()
-            .position(|i| i.laws.contains(&place));
-        let Some(number) = number else {
-            return false;
-        };
-        let (Some(island), Some(law), Ok(pace)) = (
-            self.binding.islands.get(number),
-            self.binding.laws.get(place),
-            self.pace(number),
-        ) else {
-            return false;
-        };
+    /// Asks something of a law at the instant at which its island stands. None: it is in no island, so it does nothing.
+    fn at_law<T>(&self, place: usize, ask: impl FnOnce(&Point<'_>, &Bound) -> T) -> Option<T> {
+        let mut islands = self.binding.islands.iter();
+        let number = islands.position(|i| i.laws.contains(&place))?;
+        let island = self.binding.islands.get(number)?;
+        let law = self.binding.laws.get(place)?;
+        let at_ms = self.pace(number).ok()?.at_ms;
         let values: Vec<f64> = island.slots.iter().map(|s| self.stores.value(*s)).collect();
         let ctx = self.ctx();
         let point = Point {
             ctx: &ctx,
             values: &values,
-            at_ms: pace.at_ms,
+            at_ms,
         };
-        flags(&point, law, &mut Vec::new()).on
+        Some(ask(&point, law))
+    }
+
+    /// How the condition of a law stands. A law in no island does nothing, so it does not hold.
+    fn condition(&self, place: usize) -> Flags {
+        self.at_law(place, |at, law| flags(at, law, &mut Vec::new()))
+            .unwrap_or_default()
+    }
+
+    /// The laws that lack a single word at the thing `id` and find another one that they read: perhaps somebody forgot it. Sorted by law and
+    /// place.
+    ///
+    /// A law of which nothing is there is left out, and so is one that only finds what the kernel works out for every node, such as its mass.
+    pub fn nearly(&self, id: &str) -> Vec<Nearly> {
+        let mut out = Vec::new();
+        for s in &self.binding.asleep {
+            let ([word], None) = (s.lacks.as_slice(), &s.because) else {
+                continue;
+            };
+            let Some(row) = self.book.laws.get(&s.law) else {
+                continue;
+            };
+            if stands_at(&s.site, id) && finds_another(&self.book, row, word) {
+                out.push(Nearly {
+                    law: s.law.clone(),
+                    key: s.site.key(row),
+                    word: word.clone(),
+                });
+            }
+        }
+        out.sort();
+        out
     }
 
     /// Why a law does or does not act, for each place at the thing `id` where its letters fit. Empty: they fit nowhere there. An unknown
     /// thing or law is an error (`whynot`).
+    ///
+    /// Where it acts comes first, then where it lacks the fewest words; among equals the order is that of the keys.
     pub fn why(&self, id: &str, law: &str) -> Result<Vec<Why>> {
         if !self.places.nodes.keys().any(|n| belongs(n, id)) {
             let mut there: Vec<&str> = self
@@ -298,35 +327,80 @@ impl World {
             return self.look(self.now_ms)?.why(id, law);
         }
         let text = row.when.as_ref().map_or("", |e| e.text.as_str());
-        let here = |site: &super::bind::Site| {
-            let ends = [Some(&site.a), site.b.as_ref(), site.c.as_ref()];
-            ends.into_iter().flatten().any(|n| belongs(n, id))
-        };
-        let mut out: Vec<(String, Why)> = Vec::new();
+        // How many words it lacks, one more than that where it sleeps.
+        let mut out: Vec<(usize, String, Why)> = Vec::new();
         for (place, l) in self.binding.laws.iter().enumerate() {
-            if l.law == law && here(&l.site) {
+            if l.law == law && stands_at(&l.site, id) {
+                let Flags { on, gap, .. } = self.condition(place);
+                let because = if on {
+                    self.at_law(place, held_back).flatten()
+                } else {
+                    gap.map(|g| g.text)
+                };
                 let acts = Why::Acts {
                     key: l.key.clone(),
-                    now: self.holds(place),
+                    now: on,
                     text: text.to_string(),
+                    because,
                 };
-                out.push((l.key.clone(), acts));
+                out.push((0, l.key.clone(), acts));
             }
         }
         for s in &self.binding.asleep {
-            if s.law == law && here(&s.site) {
+            if s.law == law && stands_at(&s.site, id) {
                 let key = s.site.key(row);
                 let sleeps = Why::Sleeps {
                     key: key.clone(),
                     lacks: s.lacks.clone(),
                     because: s.because.clone(),
                 };
-                out.push((key, sleeps));
+                out.push((1 + s.lacks.len(), key, sleeps));
             }
         }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out.into_iter().map(|(_, w)| w).collect())
+        out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        Ok(out.into_iter().map(|(_, _, w)| w).collect())
     }
+}
+
+/// Why a running row whose condition holds does nothing, or less than [`NEARLY_ALL`] of what it says. None: it does what it says, or is no
+/// running row.
+fn held_back(at: &Point<'_>, law: &Bound) -> Option<String> {
+    if law.pulse != Pulse::Running {
+        return None;
+    }
+    let mut stack = Vec::new();
+    let here = flags(at, law, &mut stack);
+    match rates(at, law, &here, &mut stack) {
+        Err(Rest::Gap(note)) => return Some(note.text),
+        Err(Rest::Empty) => return Some(format!("does nothing: it needs {EMPTY}")),
+        Ok(_) => {}
+    }
+    if let Some(row) = empty_payer(at, law, &mut stack).and_then(|s| at.ctx.stores.row(s)) {
+        return Some(format!("does nothing: {} is empty", row.name));
+    }
+    let part = part_done(at, law, &mut stack).filter(|part| *part < NEARLY_ALL)?;
+    Some(format!(
+        "does only {} of what it says: it stands near a strict threshold, the end of a store or 0 K",
+        g(part, 2)
+    ))
+}
+
+/// Is one of the ends at a node of the thing `id`?
+fn stands_at(site: &Site, id: &str) -> bool {
+    let ends = [Some(&site.a), site.b.as_ref(), site.c.as_ref()];
+    ends.into_iter().flatten().any(|n| belongs(n, id))
+}
+
+/// Does the law read a word of its nodes or its link that the book explains, other than the one that is lacking?
+fn finds_another(book: &Book, law: &Law, lacking: &str) -> bool {
+    let names = law.exprs().into_iter().flat_map(|e| e.node.names());
+    names.filter(|name| *name != lacking).any(|name| {
+        let Some((letter, word)) = name.split_once('.') else {
+            return false;
+        };
+        let own = law.on.contains_key(letter) || (letter == "l" && law.on.contains_key("b"));
+        own && book.settings.words.contains_key(word)
+    })
 }
 
 /// Is `thing.node` a node of the thing `id`?
@@ -355,6 +429,144 @@ fn heard(n: &Node) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{check, Sources};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_condition_without_a_value_says_why_it_does_not_hold() {
+        let law = |id: &str, when: &str| json!({"id": id, "on": ["a"], "when": when, "do": [{"state": "a.mark", "by": "1 s^-1"}]});
+        let book = json!({
+            "words": {"low": ["1", "a number"], "mark": ["1", "how long it ran"]},
+            "laws": [
+                law("lost", "sqrt(a.low)>2"),
+                law("rests", "a.low>2"),
+                law("saved", "sqrt(a.low)>2 or a.low<0")
+            ]
+        });
+        let node = json!({"state": {"low": "-1", "mark": "0"}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &json!({"x": {"nodes": {"n": node}}}).to_string())
+            .unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("x", &c.things["x"]).unwrap();
+        for (law, holds, reason) in [
+            ("lost", false, Some("cannot be computed: sqrt")),
+            ("rests", false, None),
+            ("saved", true, None),
+        ] {
+            let all = w.why("x", law).unwrap();
+            let [Why::Acts { now, because, .. }] = all.as_slice() else {
+                panic!("{all:?}");
+            };
+            assert_eq!((*now, because.as_deref()), (holds, reason), "{law}");
+        }
+    }
+
+    /// The world of one thing `x` with these nodes, and a book with these laws.
+    fn placed(laws: serde_json::Value, nodes: serde_json::Value) -> World {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"way": {"speed": "pace", "inertia": "m"}},
+            "words": {
+                "low": ["1", "a number"], "mark": ["1", "how long it ran"], "high": ["1", "another number"],
+                "way": ["m", "where it is"], "pace": ["m s^-1", "how fast it goes"], "held": ["J", "what is stored"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": laws
+        });
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &json!({"x": {"nodes": nodes}}).to_string())
+            .unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("x", &c.things["x"]).unwrap();
+        w
+    }
+
+    #[test]
+    fn a_row_that_is_held_back_says_by_what() {
+        let marks = |id: &str, when: &str, by: &str| json!({"id": id, "on": ["a"], "when": when, "do": [{"state": "a.mark", "by": by}]});
+        let laws = json!([
+            {"id": "pushes", "on": ["a"], "do": [{"push": "5 N", "along": "way", "by": "a.held"}]},
+            marks("strict", "a.low>1", "1 s^-1"),
+            marks("switches", "a.low>=1", "1 s^-1"),
+            marks("asks", "a.low>=1", "sqrt(-a.low)*(1 s^-1)"),
+            marks("feels", "a.low>=1", "a.T/(1 K s)")
+        ]);
+        let state = json!({"way": "0 m", "pace": "0 m s^-1", "low": "1.001", "mark": "0"});
+        let node = json!({"stuff": {"k1": "1 kg"}, "energy": {"held": "0 J"}, "state": state});
+        let bare = json!({"state": {"low": "1.001", "mark": "0"}});
+        let w = placed(laws, json!({"n": node, "bare": bare}));
+        let part = "does only 0.5 of what it says: it stands near a strict threshold, the end of a store or 0 K";
+        for (law, key, reason) in [
+            (
+                "pushes",
+                "pushes@x.n",
+                Some("does nothing: x.n.E.held is empty"),
+            ),
+            ("strict", "strict@x.n", Some(part)),
+            ("switches", "switches@x.n", None),
+            ("asks", "asks@x.n", Some("cannot be computed: sqrt")),
+            ("feels", "feels@x.n", None),
+            (
+                "feels",
+                "feels@x.bare",
+                Some("does nothing: it needs the temperature of something empty"),
+            ),
+        ] {
+            let all = w.why("x", law).unwrap();
+            let told = all.iter().find_map(|w| match w {
+                Why::Acts {
+                    key: k,
+                    now,
+                    because,
+                    ..
+                } if k == key => Some((*now, because.as_deref())),
+                _ => None,
+            });
+            assert_eq!(told, Some((true, reason)), "{key}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn a_law_that_lacks_one_word_and_finds_another_is_named() {
+        let marks = |id: &str, by: &str| json!({"id": id, "on": ["a"], "do": [{"state": "a.mark", "by": by}]});
+        let laws = json!([
+            marks("three", "a.low*a.high*(1 s^-1)"),
+            marks("one", "a.high*(1 s^-1)"),
+            marks("heavy", "a.high*a.m/(1 kg s)")
+        ]);
+        let nodes = json!({
+            "none": {"state": {"mark": "0"}},
+            "some": {"state": {"mark": "0"}, "par": {"low": "1"}},
+            "all": {"state": {"mark": "0"}, "par": {"low": "1", "high": "1"}}
+        });
+        let w = placed(laws, nodes);
+        let missing = Nearly {
+            law: "three".to_string(),
+            key: "three@x.some".to_string(),
+            word: "a.high".to_string(),
+        };
+        assert_eq!(w.nearly("x"), [missing]);
+        assert!(w.nearly("y").is_empty());
+
+        // Where it acts comes first, then where it lacks least.
+        let keys: Vec<String> = w
+            .why("x", "three")
+            .unwrap()
+            .into_iter()
+            .map(|w| match w {
+                Why::Acts { key, .. } | Why::Sleeps { key, .. } => key,
+            })
+            .collect();
+        assert_eq!(keys, ["three@x.all", "three@x.some", "three@x.none"]);
+    }
 
     #[test]
     fn a_node_belongs_to_the_thing_before_the_dot() {

@@ -370,8 +370,8 @@ impl Case {
         let rounding = rounding(rows, own);
         // The largest amount of each word at its node, over the whole case.
         let mut most: BTreeMap<(&str, &str), f64> = BTreeMap::new();
-        // How far the normal run was from the tight one, as a share: the worst of all nodes that have the word at that instant.
-        let mut share: BTreeMap<(Ms, &str), f64> = BTreeMap::new();
+        // The largest amount of each word at an instant, over all nodes.
+        let mut largest: BTreeMap<(Ms, &str), f64> = BTreeMap::new();
         for v in rows {
             let (node, word) = (text(&v["node"]), text(&v["word"]));
             let told = Told::of_row(v, own);
@@ -380,8 +380,20 @@ impl Case {
                 .iter()
                 .flatten()
                 .fold(*m, |m, x| m.max(x.abs()));
-            let s = share.entry((ms(&v["at_ms"]), word)).or_default();
-            *s = s.max(told.share());
+            let l = largest.entry((ms(&v["at_ms"]), word)).or_default();
+            *l = l.max(told.tight.map_or(0.0, f64::abs));
+        }
+        // How far the normal run was from the tight one, as a share: the worst of all nodes that have the word at that instant, without
+        // those that are nearly empty beside the others.
+        let mut share: BTreeMap<(Ms, &str), f64> = BTreeMap::new();
+        for v in rows {
+            let key = (ms(&v["at_ms"]), text(&v["word"]));
+            let told = Told::of_row(v, own);
+            let least = NEARLY_EMPTY * largest.get(&key).copied().unwrap_or(0.0);
+            if told.tight.is_some_and(|t| t.abs() >= least) {
+                let s = share.entry(key).or_default();
+                *s = s.max(told.share());
+            }
         }
         for v in rows {
             let (at, node, word) = (ms(&v["at_ms"]), text(&v["node"]), text(&v["word"]));
@@ -661,7 +673,9 @@ impl Case {
     }
 
     /// The gaps by their place and text. The prototype writes that of a budget with its sort: `~budget@<island>`.
-    /// The prototype knows no gap `unpaid`. Those are compared with the laws that accounts.json names, one gap for each; all others with the prototype.
+    /// The prototype knows no gap `unpaid`. Those are compared with the laws that accounts.json names, one gap for each. Nor does it know those that
+    /// begin with [`ONLY_LOOKED_AT`]; whether one comes hangs on how the steps lie, so they are left out. All others are compared with the
+    /// prototype.
     fn compare_gaps(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let unpaid = run.last.gaps().filter(|g| g.note.sort == "unpaid");
         let unpaid: Vec<&str> = unpaid
@@ -676,7 +690,7 @@ impl Case {
         let gaps: BTreeMap<&str, &str> = run
             .last
             .gaps()
-            .filter(|g| g.note.sort != "unpaid")
+            .filter(|g| g.note.sort != "unpaid" && !g.note.text.starts_with(ONLY_LOOKED_AT))
             .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
             .collect();
         let want = self.row["expected"]["gaps"][side(tight)].as_object();
@@ -760,6 +774,13 @@ struct Told {
 
 /// An event may be so many ms from that of the prototype, whatever else: the search for its instant ends at one ms, and it may begin at another one.
 const EVENT_MS: Ms = 2;
+
+/// A node that has less than this part of the largest amount of a word says nothing about how far its neighbours may be off: two runs can
+/// stand many times its own amount apart. Its own distance counts for itself all the same.
+const NEARLY_EMPTY: f64 = 1e-3;
+
+/// The gap of a condition that was only looked at in places begins so. The prototype searches in the same way, but says nothing.
+const ONLY_LOOKED_AT: &str = "its condition could not be proved";
 
 /// How many times the distance between the two runs of the prototype a run may be off the tight one: a normal run may
 /// be somewhat worse than that of the prototype, a tight one must be nearer to it than that by far.
@@ -944,7 +965,8 @@ impl Told {
     /// What to compare with (the tight run if there is one) and the distance that is allowed. One rule for all cases:
     ///
     /// * [`times`] the distance between the two runs of the prototype. It is taken as the larger of its own one and `share`, the worst
-    ///   share among the nodes with the same word at the same instant: the two runs may meet at one node by chance;
+    ///   share among the nodes with the same word at the same instant that are not [`NEARLY_EMPTY`]: the two runs may meet at one node by
+    ///   chance;
     /// * and a floor: the tolerance of the run (0.1 or 0.001) times three thousandths of the number and one thousandth of `most`, the
     ///   largest that this word was; the steps are chosen by such a sum. And [`least`];
     /// * where there is no second run, nothing tells how far off the first one is: 20 floors.
@@ -961,6 +983,9 @@ impl Told {
     ///
     /// The cases of commit 4 were measured at eight tolerances around each of the two too, with a copy of the prototype that sends from 0 ms on
     /// and has the exact time on the way. What lasts is told anew only when it is off by a tenth, so most of what is felt of it has a band.
+    ///
+    /// [`NEARLY_EMPTY`] came later. The runs of 78 cases that were kept, and six new ones of people.relay_mirror, were compared again with it: no
+    /// reading is outside that was inside before, and the readings with a smaller distance than before use at most 0.57 of it.
     fn allowed(&self, tight: bool, share: f64, most: f64, unit: &str) -> (f64, f64) {
         let (aim, off) = self.near(tight, share, most);
         (aim, off + least(unit))

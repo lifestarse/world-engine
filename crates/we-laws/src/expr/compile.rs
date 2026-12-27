@@ -39,6 +39,12 @@ pub trait Scope {
     fn may_jump(&self) -> bool {
         true
     }
+    /// Does this formula, or one that it calls, use `floor`? Asked only where [`Scope::may_jump`] is false, so a scope that says so must
+    /// answer this too.
+    fn jumps(&self, id: FormulaId) -> bool {
+        let _ = id;
+        false
+    }
 }
 
 /// Checks the units of `node` and makes its code (`Comp.go` of lang.py, `World.tr` of kernel.py).
@@ -60,7 +66,8 @@ pub trait Scope {
 /// `a quantity with a unit (m) has a variable exponent: divide by a reference first`,
 /// `branches of if have units m and s`, `min of different units`, `atan2 of different units`,
 /// `exp of a quantity with unit m`, `<id> needs <inputs>`, `<id>: <input> is m, needs s`,
-/// `unknown function or formula <name>`, `floor() jumps; count with a state and an event row`.
+/// `unknown function or formula <name>`, `floor() jumps; count with a state and an event row`; for a formula that uses it,
+/// `<id> uses floor(), which jumps; count with a state and an event row`.
 /// `draw(...)` is `LawsError::not_yet("draw()")`.
 pub fn compile(node: &Node, scope: &mut dyn Scope) -> Result<(Code, Ty)> {
     let mut c = Compiler {
@@ -408,6 +415,11 @@ impl Compiler<'_> {
         plain: &[Node],
         named: &[(String, Node)],
     ) -> Result<Part> {
+        if !self.scope.may_jump() && self.scope.jumps(id) {
+            return Err(LawsError::why(format!(
+                "{name} uses floor(), which jumps; count with a state and an event row"
+            )));
+        }
         let needs = || {
             let inputs: Vec<&str> = signature.inputs.iter().map(|(n, _)| n.as_str()).collect();
             LawsError::why(format!("{name} needs {}", inputs.join(", ")))
@@ -455,4 +467,56 @@ fn small_whole(x: f64) -> Option<i8> {
 fn jump(over: usize) -> Result<u16> {
     u16::try_from(over)
         .map_err(|_| LawsError::why(format!("is too long: {over} operations, at most {MAX_OPS}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parse::parse;
+    use super::*;
+
+    /// Knows the formula `steps`, which uses `floor`, and `even`, which does not.
+    struct Two {
+        units: Units,
+        signature: Signature,
+        may_jump: bool,
+    }
+
+    impl Scope for Two {
+        fn name(&mut self, name: &str) -> Result<Named> {
+            Err(LawsError::why(format!("no word {name}")))
+        }
+        fn formula(&self, id: &str) -> Option<(FormulaId, &Signature)> {
+            let place = ["steps", "even"].iter().position(|known| *known == id)?;
+            Some((FormulaId(u32::try_from(place).ok()?), &self.signature))
+        }
+        fn units(&self) -> &Units {
+            &self.units
+        }
+        fn may_jump(&self) -> bool {
+            self.may_jump
+        }
+        fn jumps(&self, id: FormulaId) -> bool {
+            id == FormulaId(0)
+        }
+    }
+
+    #[test]
+    fn a_formula_that_jumps_is_refused_where_floor_is() {
+        let told = |text: &str, may_jump: bool| {
+            let mut scope = Two {
+                units: Units::default(),
+                signature: Signature {
+                    inputs: Vec::new(),
+                    out: Dim::none(),
+                },
+                may_jump,
+            };
+            let made = compile(&parse(text).unwrap(), &mut scope);
+            made.map(|_| ()).map_err(|e| e.to_string())
+        };
+        let why = "steps uses floor(), which jumps; count with a state and an event row";
+        assert_eq!(told("1+steps()", false), Err(why.to_string()));
+        assert_eq!(told("1+steps()", true), Ok(()));
+        assert_eq!(told("1+even()", false), Ok(()));
+    }
 }

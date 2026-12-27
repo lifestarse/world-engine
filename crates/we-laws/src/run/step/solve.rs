@@ -82,8 +82,8 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// and the drift.
 ///
 /// A law that cannot be worked out at the start rests for the step, with its gap. If it could act at the end of the step, what it leaves undone
-/// counts as an error, so that a long step does not sleep through the ms from which it can act. None: a pivot is too small, a number is not
-/// finite, or a law that acts at the start cannot be worked out at the second stage and the step is not the `last` one to be tried.
+/// counts as an error, so that a long step does not sleep through the ms from which it can act. None: a pivot is too small or (unless the step is
+/// the `last` one) below 0, a number is not finite, or a law that acts at the start cannot be worked out at the second stage and the step is not the `last` one to be tried.
 /// `calls` counts the laws worked out.
 ///
 /// The method sees a rate only at the first and at the last ms. What a rate that reads a clock does in between is bounded on lines
@@ -212,7 +212,7 @@ pub fn solve(
             }
         }
     }
-    let factors = Factors::of(rows)?;
+    let factors = Factors::of(rows, span.last)?;
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
         let sum = slopes[i].iter().fold(0.0, |sum, (c, d)| sum + d * k[*c]);
@@ -601,8 +601,11 @@ struct Factors {
 }
 
 impl Factors {
-    /// None: a pivot is too small.
-    fn of(mut rows: Vec<BTreeMap<usize, f64>>) -> Option<Factors> {
+    /// None: a pivot is too small, or it is below 0 and `grows_allowed` does not let that pass.
+    ///
+    /// For a step of no length every pivot is 1. One below 0 means that something grows faster than the step can follow, and the flow
+    /// would be divided by a negative number: it would go the wrong way.
+    fn of(mut rows: Vec<BTreeMap<usize, f64>>, grows_allowed: bool) -> Option<Factors> {
         let n = rows.len();
         let mut holders = vec![BTreeSet::new(); n];
         for (r, row) in rows.iter().enumerate() {
@@ -617,7 +620,7 @@ impl Factors {
         };
         for c in 0..n {
             let pivot = rows[c].get(&c).copied().unwrap_or(0.0);
-            if !(pivot.abs() >= LEAST_PIVOT) {
+            if !(pivot.abs() >= LEAST_PIVOT) || (pivot < 0.0 && !grows_allowed) {
                 return None;
             }
             let up: Vec<(usize, f64)> = rows[c].range(c + 1..).map(|(x, v)| (*x, *v)).collect();
@@ -820,7 +823,7 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|(c, v)| v * x[*c]).sum())
             .collect();
-        Factors::of(rows).unwrap().solve(&mut b);
+        Factors::of(rows, false).unwrap().solve(&mut b);
         for (got, want) in b.iter().zip(x) {
             assert!((got - want).abs() < 1e-14, "{got} {want}");
         }
@@ -828,6 +831,10 @@ mod tests {
             BTreeMap::from([(0, 1.0), (1, 1.0)]),
             BTreeMap::from([(0, 1.0), (1, 1.0)]),
         ];
-        assert!(Factors::of(flat).is_none());
+        assert!(Factors::of(flat, true).is_none());
+        // Something that grows faster than the step can follow.
+        let grows = || vec![BTreeMap::from([(0, -1.0)])];
+        assert!(Factors::of(grows(), false).is_none());
+        assert!(Factors::of(grows(), true).is_some());
     }
 }

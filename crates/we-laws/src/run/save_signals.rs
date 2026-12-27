@@ -266,7 +266,8 @@ impl Reader<'_> {
             let c = self.carrier(id)?;
             let node = self.hearer(row.str("node")?, id)?;
             let at_ms = instant(&row, "at_ms", Ms::MAX)?;
-            if at_ms <= self.now_ms {
+            // One of this very ms is there if an error stopped the world among the arrivals; it comes first.
+            if at_ms < self.now_ms {
                 return wrong(format!(
                     "a signal comes to {node} at {at_ms} ms, but it is {} ms already",
                     self.now_ms
@@ -790,8 +791,11 @@ mod tests {
             });
         }
         broken("it is 1000 ms already", &|v| {
-            v["way"][0]["at_ms"] = json!(1000);
+            v["way"][0]["at_ms"] = json!(999);
         });
+        let mut now = good.clone();
+        now["way"][0]["at_ms"] = json!(1000);
+        assert_eq!(read_again(&w, &now).unwrap().way.len(), 4);
         broken("pulse_ms must be a whole number", &|v| {
             v["air"][1]["pulse_ms"] = json!(1001);
         });

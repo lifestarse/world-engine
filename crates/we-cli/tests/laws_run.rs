@@ -420,6 +420,36 @@ fn a_thing_whose_laws_send_can_be_placed_and_they_act() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_law_that_lacks_a_single_word_is_named_beside_what_acts() {
+    let dir = tmp("nearly");
+    let file = one_thing(&dir, "camp_fire", |x| {
+        let par = x["nodes"]["bed"]["par"].as_object_mut().unwrap();
+        par.remove("cg1").unwrap();
+    });
+    let v = good(&["run", &file, "--for", "1s"]);
+    let laws = v["wakes"]["my_camp_fire"]["laws"].as_array().unwrap();
+    assert!(!laws.contains(&json!("burn")), "{}", v["wakes"]);
+    let nearly = v["nearly"].as_array().unwrap();
+    let row = nearly.iter().find(|n| n["law"] == "burn");
+    let row = row.unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(
+        (&row["thing"], &row["word"]),
+        (&json!("my_camp_fire"), &json!("a.cg1"))
+    );
+    assert!(row["at"]
+        .as_str()
+        .unwrap()
+        .starts_with("burn@my_camp_fire.bed>"));
+    assert!(
+        row["unit"].is_string() && row["meaning"].is_string(),
+        "{row}"
+    );
+    // Nothing else of it is there, so nobody has forgotten a word.
+    assert!(nearly.iter().all(|n| n["law"] != "river"), "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The file of one shipped thing, after `change`. The shipped files are loaded with it, and two different things
 /// with one id are refused, so a changed thing gets the id `my_<name>`; an unchanged one keeps its own.
 fn one_thing(dir: &Path, name: &str, change: impl FnOnce(&mut Value)) -> String {
@@ -459,7 +489,10 @@ fn feels(row: &Value, want: &Value, share: f64) {
     }
 }
 
-/// A lasting signal is told anew only when it has changed by a tenth, so two kernels may differ by that much.
+/// How far two kernels may stand apart in what the fire sends: the band of `five.camp_fire` in `accounts.json` of we-laws. What lasts is told anew
+/// only when it is off by more than a tenth, and at the end of a step.
+const FIRE_BAND: f64 = 0.12;
+
 #[test]
 fn the_shipped_camp_fire_is_felt_three_metres_away() {
     let dir = tmp("seen-fire");
@@ -480,7 +513,7 @@ fn the_shipped_camp_fire_is_felt_three_metres_away() {
         let want = prototype("five.camp_fire", at_ms, 3.0);
         assert_eq!(want.len(), 2);
         for (row, want) in rows.iter().zip(&want) {
-            feels(row, want, 0.1);
+            feels(row, want, FIRE_BAND);
             assert_eq!(
                 (&row["at_ms"], &row["from_m"]),
                 (&json!(at_ms), &json!(3.0))
@@ -509,8 +542,14 @@ fn the_shipped_camp_fire_is_felt_three_metres_away() {
     }
     // About 224 W/m^2 and 112 lux after 20 minutes.
     let (flux, lux) = (&seen[2]["felt"]["flux"], &seen[3]["felt"]["lux"]);
-    assert!((num(&flux["value"]) - 224.4).abs() < 22.4, "{flux}");
-    assert!((num(&lux["value"]) - 112.1).abs() < 11.2, "{lux}");
+    assert!(
+        (num(&flux["value"]) / 224.4 - 1.0).abs() < FIRE_BAND,
+        "{flux}"
+    );
+    assert!(
+        (num(&lux["value"]) / 112.1 - 1.0).abs() < FIRE_BAND,
+        "{lux}"
+    );
     assert_eq!(
         (&flux["unit"], &lux["unit"]),
         (&json!("kg s^-3"), &json!("m^-2 cd"))

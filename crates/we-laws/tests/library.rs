@@ -336,6 +336,28 @@ fn the_world_replaces_a_constant_of_the_same_name_and_unit() {
         assert!(same(&a, &b), "{id}");
         assert_eq!(b.world, Vec::<String>::new());
     }
+
+    // Also inside a called formula, and then it says in which.
+    let mut inner = row("t.inner", "g*t");
+    inner["const"] = json!({"g": {"value": 10, "unit": "m s^-2", "source": "made up"}});
+    inner["out"] = json!({"name": "speed", "unit": "m s^-1"});
+    inner["examples"] = json!([{"in": {"t": 3}, "out": 30}]);
+    let mut outer = inner.clone();
+    outer["id"] = json!("t.outer");
+    outer["expr"] = json!("t.inner(t=t)");
+    outer["const"] = json!({});
+    let given = BTreeMap::from([("t".to_string(), Quantity::parse(&u, "3 s").unwrap())]);
+    let fall = |world: &World| {
+        let rows = read_all(&u, &[inner.clone(), outer.clone()]);
+        let (lib, bad) = Library::build(&u, rows, Vec::new(), world);
+        assert_eq!(bad, vec![]);
+        lib.calc(&u, "t.outer", &given).unwrap()
+    };
+    let (a, b) = (fall(&World::new()), fall(&world));
+    assert_eq!((a.value, a.world), (30.0, vec![]));
+    // 3.71 m s^-2 for 3 s.
+    assert!((b.value - 11.13).abs() < 1e-12, "{}", b.value);
+    assert_eq!(b.world, ["g = 3.71 in t.inner"]);
 }
 
 /// A small sound row; the tests change one thing in it.

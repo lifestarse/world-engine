@@ -64,14 +64,27 @@ pub struct Wakes {
     pub at_once: BTreeSet<String>,
 }
 
+/// A law that would act if it had one word more ([`World::nearly`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Nearly {
+    pub law: String,
+    /// The law at its place.
+    pub key: String,
+    /// The word as it stands in the law.
+    pub word: String,
+}
+
 /// The answer to: why does this law do nothing here?
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
     /// It has every word. `now`: its condition holds at this instant. `text` is the condition as it is written, empty without one.
+    /// `because`: the gap that keeps the condition from being worked out now; or why a running row does nothing, or less than 0.9 of what it says,
+    /// although its condition holds (a gap, an empty store, a strict threshold, 0 K). None: it acts, or its condition is simply not true.
     Acts {
         key: String,
         now: bool,
         text: String,
+        because: Option<String>,
     },
     Sleeps {
         key: String,
@@ -212,11 +225,9 @@ impl World {
     pub fn save(&self) -> Result<String> {
         super::save::save(self)
     }
-    /// Opens what [`World::save`] wrote. Another pace of time than 1 in it is refused as in [`World::set`].
+    /// Opens what [`World::save`] wrote ([`super::save::load`]). Another pace of time than 1 in it is refused as in [`World::set`].
     pub fn load(book: Arc<Book>, text: &str) -> Result<World> {
-        let world = super::save::load(book, text)?;
-        world.all_even()?;
-        Ok(world)
+        super::save::load(book, text)
     }
 
     /// What there is now minus what was placed: zero in every number, always.

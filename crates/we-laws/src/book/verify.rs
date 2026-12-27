@@ -22,7 +22,8 @@ use crate::unit::{Dim, Units};
 ///   `makes or ends <kind>; say why under "outside"`;
 /// * heat of a node into a named store without `makes_work`: `turns heat of a into b.spring; say under "makes_work" by what (an expanding gas, a cell)`;
 /// * energy from a carrier when no expression of the row reads `<letter>.gets.<carrier>.`: `takes energy from x without reading how much of it arrived
-///   (a.gets.x...)`; a carrier that carries no energy as a giver;
+///   (a.gets.x...)`; energy into a carrier by a law without a send of it: `gives energy to x, but no send of this law takes it along`; a
+///   carrier that carries no energy as a giver or a taker;
 /// * a store or letter that is not on the row; a store whose word is not in J and is no field; a kind or tag that nobody has;
 /// * a state that the kernel works out or keeps (`T m C heat gas`, `kg.x`, `n.x`, a field, a kind): `a.x is conserved or follows from what is conserved;
 ///   use energy, move or turn with a giver and a taker`; a place or a speed of a motion: `a.x is motion; only a push changes it`; the inertia of a motion
@@ -34,6 +35,9 @@ use crate::unit::{Dim, Units};
 /// * an `every` that reads nothing of the world and is below 1 ms, or has no value (`every: cannot be computed: a division by zero`),
 ///   and an `at` of that sort without a value;
 /// * a tag as what comes from the outside; `left` of a reaction that uses up only gases.
+///
+/// Not told here: a `state` on a word in J. Such a word may be a plain number of one node and a store of energy of another, so
+/// only the binding to a node can refuse the change of a store.
 pub fn law(book: &Book, law: &Law) -> Result<()> {
     check_law(book, law).map_err(|e| e.at(&law.id))
 }
@@ -267,6 +271,11 @@ impl<'a> Check<'a> {
                         "takes energy from {id} without reading how much of it arrived (a.gets.{id}...)"
                     )));
                 }
+                if !gives && !self.sends(id) {
+                    return Err(LawsError::why(format!(
+                        "gives energy to {id}, but no send of this law takes it along"
+                    )));
+                }
                 Ok(())
             }
             End::World if self.law.outside.is_none() => Err(LawsError::why(
@@ -274,6 +283,12 @@ impl<'a> Check<'a> {
             )),
             End::World => Ok(()),
         }
+    }
+
+    /// Does the row send this carrier? Else energy given to it would wait under way and nobody would ever hear of it.
+    fn sends(&self, id: &str) -> bool {
+        let mut acts = self.law.acts.iter();
+        acts.any(|a| matches!(a, Act::Send { carrier, .. } if carrier == id))
     }
 
     /// Does any expression of the row read `<letter>.gets.<carrier>.`?
@@ -383,7 +398,7 @@ mod tests {
     use crate::{check, LawsError, Sources};
     use serde_json::{json, Value};
 
-    /// The faults of one law in a book of three words.
+    /// The faults of one law in a book of a few words and two carriers.
     fn faults(law: Value) -> Vec<LawsError> {
         let mut row = law;
         row["id"] = json!("t");
@@ -392,6 +407,11 @@ mod tests {
                 "time_rate": ["1", "how fast time runs"],
                 "mark": ["1", "for the tests"],
                 "wait": ["s", "for the tests"],
+                "held": ["J", "for the tests"],
+            },
+            "carriers": {
+                "rays": {"sends": {"v": "1"}, "speed": "10 m s^-1", "carries": "energy"},
+                "beams": {"sends": {"v": "1"}, "speed": "10 m s^-1", "carries": "energy"}
             },
             "laws": [row],
         });
@@ -432,6 +452,22 @@ mod tests {
         let act = json!({"state": "a.mark", "by": "a.time_rate"});
         let reads = json!({"on": ["a"], "event": true, "do": [act]});
         assert_eq!(texts(reads), [""; 0]);
+    }
+
+    #[test]
+    fn energy_goes_into_a_carrier_only_with_a_send() {
+        let gives = |more: Option<&str>| {
+            let mut acts = vec![json!({"energy": "1 J", "from": "a.held", "to": "rays"})];
+            acts.extend(more.map(|carrier| {
+                json!({"send": carrier, "with": {"v": "1"}, "energy": "2 J", "from": "a"})
+            }));
+            json!({"on": ["a"], "event": true, "do": acts})
+        };
+        let want = "t: gives energy to rays, but no send of this law takes it along";
+        assert_eq!(texts(gives(None)), [want]);
+        assert_eq!(texts(gives(Some("beams"))), [want]);
+        // A second store may give to what is sent.
+        assert_eq!(texts(gives(Some("rays"))), [""; 0]);
     }
 
     #[test]

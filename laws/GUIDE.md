@@ -69,7 +69,7 @@ The keys of a book. All may be left out:
 | `world` | `{"g": "9.80665 m s^-2"}` | constants, read as `w.g`. `T_air` is the temperature of every node that gives none. A constant takes the place of a constant with the same name and unit inside formulas |
 | `cycles` | `{"day": "86400 s"}` | lengths of things that come round; `w.day` is a plain number that goes from 0 to 1 in each round and starts at 0 with the world |
 | `words` | `{"lid": ["m^2", "surface that sends heat rays"]}` | every word that a node or link has, with unit and meaning |
-| `fields` | `["height"]` | names of energies that hang on a place, such as height; in J |
+| `fields` | `["height"]` | names of energies that hang on a place, such as height; in J. No name may be both a field and a word |
 | `paths` | `["air", "rays"]` | the ways by which something goes between two things |
 | `motions` | `{"x": {...}}` | which word is the speed of which place (7) |
 | `with_mass` | `[{...}]` | which field goes along with moved mass (7) |
@@ -119,8 +119,8 @@ An **expression** is a text too:
 | a formula of the library | `mechanics.drag_force(rho=..., Cd=..., A=..., v=...)`: every input by name, none left out |
 
 Units are checked before anything runs: only equal units can be added and compared, and only a plain number goes into `exp`. Divide by a
-reference first: `exp(-a.z/w.H_air)`. An exponent of something with a unit must be a constant. `floor` is refused in a running row, because it jumps.
-A comparison is told as a condition; for 1 or 0 write `if(a.T>300 K, 1, 0)`. Limits: 20 000 characters in one text, 100 brackets inside each other, 1000 operations (20 000 with those of the formulas it calls).
+reference first: `exp(-a.z/w.H_air)`. An exponent of something with a unit must be a constant. `floor` is refused in a running row, because it jumps; so is a formula that uses it.
+A comparison is told as a condition; for 1 or 0 write `if(a.T>300 K, 1, 0)`. Limits: 20 000 characters in one text, 100 brackets inside each other, 1000 operations (a let counts in full each time it is used; 20 000 with those of the formulas it calls).
 
 A formula of your own is a row with a source and a worked example. `min` and `max` of an input give the range in which it is true; outside it the answer is a gap.
 
@@ -185,11 +185,18 @@ A kind is stuff that is kept. It never vanishes; a law moves it or a reaction tu
 | `unit` | what it is counted in; kg if left out |
 | `kg` | only if it is not counted in kg: what one unit weighs |
 | `notice` | how much of it counts as little |
-| `tags` | names for a group of kinds, such as `["loose"]`; a law can move all of a tag. `gas` is the tag of all gases |
+| `tags` | names for a group of kinds, such as `["loose"]`; a law can move all of a tag. `gas` is the tag of all gases. A tag must not have the name of a kind |
 | `src`, `source` | where the numbers come from |
 | `whole` | not in this build yet |
 
 A kind needs a name without a dot and without a slash that is no word of the book.
+
+**A second phase.** Tables give the heat of melting or boiling `L` at the temperature `T` of the change, but `h` is meant at 298.15 K. If kind 2 gives off `L` when it forms out of kind 1, then
+
+    h2 = h1 - L + (c1 - c2)*(T - 298.15 K)
+
+Ice out of water, with `L` = 333500 J/kg at 273.15 K and `c_p` = 2100 J/(kg K) for ice: -15.866e6 - 333500 + (4181 - 2100)*(273.15 - 298.15) = -16.251525e6 J/kg. Without
+the last part ice would give off only 281475 J/kg at 273.15 K, and too much of it would form. If kind 2 takes up `L` when it forms, as steam does, write `+ L`.
 
 `checks` of a book are tests on kinds. The shipped one compares `h` of what holds C, H, O, N, S with the heat its elements can give.
 
@@ -255,6 +262,10 @@ A kind needs a name without a dot and without a slash that is no word of the boo
 
 The heat it sets free follows from `h` of its kinds. Nobody writes it down; a law reads it as `q`.
 
+`q` is a constant: the heat at 298.15 K. The books use the heat at the temperature `T` at which it really happens, which is `q` + (sum of `c_p` of what is used up - sum of `c_p` of what is
+made, each times its amount in `turn`) * (T - 298.15 K). For boiling at 373.15 K that is -2.443e6 + (4181 - 2000)*75 = -2.279e6 J/kg. A law that divides a flow of heat by `q` turns over too
+much or too little by that share, here 7 %; put the difference into the law if it matters. In a reaction with `reverse`, `q` keeps the sign that it has forwards, also while it runs back.
+
 ## 5. Laws: what happens
 
 <!-- keys: law -->
@@ -287,11 +298,19 @@ sleeps unless it reads or changes something that can change at another node, one
 
 | Sort | Key | Amounts | When |
 |---|---|---|---|
-| running | none | per second: W, kg s^-1, N | as long as `when` holds |
+| running | none | per second: W, kg s^-1, N | as long as `when` holds; near a strict threshold only in part (below) |
 | event | `"event": true` | whole: J, kg, N s | at the ms at which `when` becomes true, once. It can happen again after `when` was false |
 | dated | `"every": "3600 s"` | whole | at the dates at which `when` holds |
 
 An event whose condition holds from the start happens at once. `every` is at least 0.001 s, and it and `at` may read nothing that changes.
+
+**Near a strict threshold a running row acts only in part.** With `<` or `>` over something that changes, it rises from nothing at the threshold to its whole rate over a thousandth of the size of both sides
+together. For `a.T>373.15 K` that is 0.75 K, for `a.T<273.15 K` 0.55 K, for `a.z<50 m` 0.1 m. So a law that holds something at its threshold, as boiling and freezing do, works inside this band all the
+time, and there is no gap for it unless it sends something (`unpaid`). `<=` and `>=` switch at once, without a band. If the rate itself goes to 0 at the threshold, as `film*(a.T-r.T_b)` does, write `>=`, or
+leave the condition out and write `max(0 K, a.T-r.T_b)`. For the end of a way use an event.
+
+**Near the end of a store** a running row fades too: with x left of a store with the scale s it does x/(x+0.01*s) of its rate. What the same row brings to the store counts against what it takes. `why`
+tells it when a row does less than 0.9 of what it says.
 
 ### What a law can read
 
@@ -307,7 +326,7 @@ An event whose condition holds from the start happens at once. `every` is at lea
 | `a.age` | `s` | its age |
 | `a.kg.water` | `kg` | how much of a kind is in it; 0 if none |
 | `a.kg.gas` | `kg` | how much of a tag |
-| `a.height` | `J` | a field; 0 if it has none |
+| `a.height` | `J` | a field; 0 if it has none. It may be below 0 and never runs out (7) |
 | `a.lid` | `m^2` | any word of the node |
 | `a.gets.light.lux` | `lx` | what arrives now of a carrier (6) |
 | `b.T` | `K` | all this for `b`, `c` and letters of your own too |
@@ -318,7 +337,7 @@ An event whose condition holds from the start happens at once. `every` is at lea
 | `w.day` | `1` | where in the day it is, 0 to 1 |
 | `r.T_b` | `K` | a number of the reaction |
 | `left` | `kg` | how much is left of what the reaction uses up and is no gas |
-| `q` | `J kg^-1` | heat that the reaction sets free for each unit used up; below 0 if it takes heat |
+| `q` | `J kg^-1` | heat that the reaction sets free for each unit used up, at 298.15 K (4); below 0 if it takes heat |
 | `sum(l.draught*(b.T-a.T))` | `W` | sum over all links at `a`; `b` is the other end there |
 | `most(b.T)` | `K` | the largest over all links; `most(b.T, a.T)` also counts the second |
 | `least(b.T)` | `K` | the smallest |
@@ -363,7 +382,7 @@ which needs `outside`).
 | Key | What it holds |
 |---|---|
 | `state` | the word, such as `a.lit` or `l.opening` |
-| `by` | by how much, not to what: `"-a.lit"` in an event makes it 0 |
+| `by` | by how much, not to what: `"-a.lit"` in an event makes it 0. An event that would bring the word beyond its `min` or `max` is not done at all, and not cut at the limit; to end at the limit write the difference, such as `"1-l.gate"` |
 | `pays` | only for the inertia of a motion: the store that pays for its change |
 
 **push** changes a speed.
@@ -387,8 +406,13 @@ which needs `outside`).
 | `with` | a value for every name under its `sends`, in just that unit, also in a running row |
 | `energy`, `from` | only if it carries energy: how much, and out of what |
 
-A law on `a` and `b` that moves something must read a word of the link: what joins them decides how much goes. Two laws that move the same thing the same way between the same two
-nodes are refused when the thing is placed, because it would count twice; `instead_of` says which one holds.
+A law on `a` and `b` that moves something must read a word of the link: what joins them decides how much goes.
+
+**The same flow told twice.** Two laws that move the same thing between the same two nodes with the same word under `path` are refused when the thing is placed, because it would count twice. Links do not
+count: two laws over two different links between the same two nodes are refused too. `instead_of` says which one holds, but only where both laws act at the same nodes and the same link. If both flows are real, as
+through a hole and over a rim, give one law another path, a new name under `paths`. That is honest only if both really flow at once and neither is the other one told again.
+
+A law that gives way still takes the place of others: with z instead of y and y instead of x only z acts. Laws that take each other's place where they meet are refused when the thing is placed.
 
 ## 6. Signals: what is sent and arrives later
 
@@ -401,7 +425,7 @@ A carrier says how something travels and what is felt of it: rays, a sound, a sm
 | `speed` | how fast, in m s^-1. Without it nobody can send it |
 | `feel` | what is felt: names with expressions. They may use each other. Left out: what is sent is felt. A felt name must differ from every sent one, unless it hands that value on as it is: `{"P": "P"}` |
 | `num` | numbers of its own |
-| `reads` | words that `speed` and `feel` use, with units: `a.` is the sender, `b.` the hearer, `m.` the first outside node linked to the hearer, else to the sender (the air around, with its wind) |
+| `reads` | words that `speed` and `feel` use, with units: `a.` is the sender, `b.` the hearer, `m.` the first outside node linked to the hearer, else to the sender (the air around, with its wind). Only words of the book, not what the kernel works out (`T`, `m`, `C`, `heat`, `gas`, `age` and the like); give the node a word of its own for that |
 | `within` | for a sent name `[lo, hi]`: the range in which the row is true. Outside it nothing arrives, and that is a gap |
 | `least` | for a felt name the least that is felt. If one felt value is below its least, all are 0 |
 | `carries` | `energy` if it takes joules along |
@@ -418,6 +442,7 @@ a cycle such as `w.day`: let the law send it as a value.
 outside node hears nothing.
 
 **When.** After distance divided by speed, rounded up to whole ms, and never in the ms in which it was sent. Where the speed is 0 or less, it never arrives.
+The speed must have a value everywhere from 1 mm to the hearer, for example with `max(r, 1 m)` in place of `r`; if it has none at some place on the way, nothing arrives, and that is a gap.
 
 | Who sends | What it is | Who feels it |
 |---|---|---|
@@ -426,16 +451,24 @@ outside node hears nothing.
 
 Values that are all 0 are silence: a pulse of them is not sent.
 
+**How old and how fine.** What `a.gets` reads and what `seen` shows is the value that was told last, not the one of this instant. With `step` 0.1 it can be off by 10 %, however weak
+it has become, as long as the source changes slowly; only below 1e-9 of the most that it has been is a change counted against that. What a law adds up, compares with a threshold or takes as energy inherits that. While a source grows weaker its hearers feel too much, and may
+together take more than was sent. The cure is a smaller `step`, such as 0.01; it costs more steps. A shipped carrier cannot be changed: describe one of your own, and the law that sends it.
+
+**Too weak.** Below `least` nothing is felt, and that is no gap: the energy was sent and stays under way. In `seen` such a signal has `"faint": true`. Section 14 tells `least`,
+`within` and `step` of the shipped carriers.
+
 **Energy.** What is sent with `energy` leaves the giver at once and waits under `outside` as `~out.E.under way/<carrier>`. A hearer takes his part with
 `{"energy": "a.catch*a.gets.radiant_heat.flux", "from": "radiant_heat", "to": "a"}`. What nobody takes stays there. A law that takes must read how much arrived. More taken than sent is the
 gap `overdrawn`.
 
-Several signals can be watched without a hearer: `--seen-from 10m` tells what of each would be felt there and when. A carrier that reads a direction or a word of the hearer
-answers `hangs on ...; put a node there that hears it`.
+Several signals can be watched without a hearer: `--seen-from 10m` tells what of each would be felt there and when. Words `a.` are then those of the sender, words `m.` those of the first outside node
+linked to the sender. A carrier that reads a direction, a word `b.`, or a word `m.` where the sender has no link to something outside, answers `hangs on ...; put a node there that hears it`.
 
 ## 7. Motion and height
 
-The shipped book has the motions `x`, `y`, `z` with the speeds `vx`, `vy`, `vz`, and `turned` with `spin`. A node moves if it has the speed under `state`. Then its place changes by itself; only a `push` changes the speed.
+The shipped book has the motions `x`, `y`, `z` with the speeds `vx`, `vy`, `vz`, and `turned` with `spin`. A node moves if it has the speed under `state`. Then its place changes by itself; only a `push` changes the speed. Put the
+place under `state` too. If it stands under `par`, or nowhere (then it starts at 0), it becomes a state all the same, because the speed changes it.
 
 <!-- file: cart.json -->
 ```json
@@ -477,7 +510,78 @@ The shipped book has the motions `x`, `y`, `z` with the speeds `vx`, `vy`, `vz`,
 }
 ```
 
-Write drive and brake as two rows, as here. In one push only their difference would be paid; the check tells that as a note.
+Write drive and brake as two rows, as here. In one push only their difference would be paid, and the heat of the brake would be missing. The check tells that as a note only if one part of the push
+reads the speed and another does not. It says nothing if no part reads it, as in weight minus a constant friction: friction is always a row of its own with `to`.
+
+**Dry friction** has the same force at every speed, but must not push what rests. Let it fade below a small speed:
+
+<!-- file: slope.json -->
+```json
+{
+  "book": {
+    "words": {
+      "guide_down": ["m s^-2", "pull along the slope for each kg"],
+      "guide_press": ["m s^-2", "press on the ground for each kg"],
+      "guide_rough": ["1", "dry friction for each N of press"],
+      "guide_creep": ["m s^-1", "speed below which dry friction fades"]
+    },
+    "laws": [
+      {
+        "id": "guide.slope.pulls",
+        "on": ["a"],
+        "when": "a.height>0*a.height",
+        "do": [{"push": "a.m*a.guide_down", "along": "x", "by": "a.height"}],
+        "status": "law"
+      },
+      {
+        "id": "guide.ground.rubs",
+        "on": ["a", "b"],
+        "do": [{"push": "-l.guide_rough*a.m*a.guide_press*max(-1, min(1, a.vx/a.guide_creep))", "along": "x", "to": "b"}],
+        "status": "model"
+      }
+    ]
+  },
+  "things": {
+    "guide_slides": {
+      "nodes": {
+        "sledge": {
+          "stuff": {"dry_wood": "10 kg"},
+          "energy": {"height": "253.817 J"},
+          "par": {"guide_down": "2.53817 m s^-2", "guide_press": "9.47250 m s^-2", "guide_creep": "0.01 m s^-1"},
+          "state": {"x": "0 m", "vx": "0 m s^-1"}
+        },
+        "ground": {"outside": true, "stuff": {"rock": "1e6 kg"}}
+      },
+      "links": [{"a": "sledge", "b": "ground", "par": {"guide_rough": "0.1"}}]
+    },
+    "guide_stays": {
+      "nodes": {
+        "sledge": {
+          "stuff": {"dry_wood": "10 kg"},
+          "energy": {"height": "253.817 J"},
+          "par": {"guide_down": "2.53817 m s^-2", "guide_press": "9.47250 m s^-2", "guide_creep": "0.01 m s^-1"},
+          "state": {"x": "0 m", "vx": "0 m s^-1"}
+        },
+        "ground": {"outside": true, "stuff": {"rock": "1e6 kg"}}
+      },
+      "links": [{"a": "sledge", "b": "ground", "par": {"guide_rough": "0.4"}}]
+    }
+  }
+}
+```
+
+The pull is 25.4 N. The friction can reach 9.5 N on the first slope, so that sledge slides: it goes on until friction has turned all its height into heat, 253.8 J / 9.4725 N = 26.8 m. On the second it can reach
+37.9 N, more than the pull, so that sledge is held, but it creeps, at `guide_creep` times pull / greatest friction = 0.0067 m/s. A smaller `guide_creep` holds better.
+
+<!-- numbers: slope.json -->
+| At | Node | Word | Value | Within |
+|---|---|---|---|---|
+| 1 s | `guide_slides.sledge` | `vx` | 1.591 m s^-1 | 0.02 |
+| 10 s | `guide_stays.sledge` | `vx` | 0.0067 m s^-1 | 0.0005 |
+| 10 s | `guide_stays.sledge` | `x` | 0.067 m | 0.005 |
+| 20 s | `guide_slides.sledge` | `vx` | 0 m s^-1 | 0.01 |
+| 20 s | `guide_slides.sledge` | `x` | 26.8 m | 0.6 |
+| 20 s | `guide_slides.sledge` | `height` | 0 J | 5 |
 
 <!-- keys: motion -->
 | Key of a motion | What it holds |
@@ -493,6 +597,84 @@ Write drive and brake as two rows, as here. In one push only their difference wo
 
 So mass that falls warms the place where it lands. Mass that rises needs somebody who pays (`by`); else it stands still with the gap `lift`.
 
+### Height is an account
+
+`height` is no store that runs out. It is an account that starts at the value under `energy`, or at 0, and it may go below 0. The kernel does not know how deep something can fall. So:
+
+* Give `m*g*z` under `energy` at the start if the number itself is to mean something. The kernel does not work it out from `z`.
+* A push or a flow that `a.height` pays **goes on for ever**, and only the number falls below 0; that is no gap. Say when it ends: by the place (`a.z>0 m`), by what is left (`a.kg.water>0 kg`), or by
+  `a.height>0*a.height` if you gave the start value. Or let a store of your own pay, a word in J: that one runs out.
+* The shipped law `fall` pulls everything that has `z` and the state `vz`, while `z` is above 0. Do not write the weight along `z` a second time.
+* When a law moves mass between two nodes that both have `z`, the kernel books the fall: it goes out of `height` of the node that gives, into heat of the node that takes. If falling water shall
+  do work, leave `z` out of at least one of the two nodes and let the law share out the energy itself, as below. With both, the fall would be paid twice.
+
+A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel, which stores 0.8 of the work; the rest is heat:
+
+<!-- file: water.json -->
+```json
+{
+  "book": {
+    "words": {
+      "guide_flow": ["kg s^-1", "water that runs through the wheel"],
+      "guide_head": ["m", "how deep it falls"],
+      "guide_wound": ["J", "work that the wheel has stored"]
+    },
+    "laws": [
+      {
+        "id": "guide.lands",
+        "on": ["a"],
+        "event": true,
+        "when": "a.z<=0 m and a.vz<0 m s^-1",
+        "do": [{"push": "-a.m*a.vz", "along": "z", "to": "a"}],
+        "status": "model"
+      },
+      {
+        "id": "guide.wheel.turns",
+        "on": ["a", "b"],
+        "path": "flow",
+        "when": "a.kg.water>0 kg and a.height>0*a.height",
+        "let": {"power": "l.guide_flow*w.g*l.guide_head"},
+        "do": [
+          {"move": "l.guide_flow", "of": "water", "from": "a", "to": "b"},
+          {"energy": "0.8*power", "from": "a.height", "to": "b.guide_wound"},
+          {"energy": "0.2*power", "from": "a.height", "to": "b"}
+        ],
+        "status": "model"
+      }
+    ]
+  },
+  "things": {
+    "guide_stone": {
+      "nodes": {
+        "stone": {"stuff": {"rock": "1 kg"}, "energy": {"height": "98.0665 J"}, "state": {"z": "10 m", "vz": "0 m s^-1"}}
+      }
+    },
+    "guide_mill": {
+      "nodes": {
+        "pond": {"stuff": {"water": "2000 kg"}, "energy": {"height": "39226.6 J"}},
+        "wheel": {"stuff": {"water": "100 kg"}, "energy": {"guide_wound": "0 J"}}
+      },
+      "links": [{"a": "pond", "b": "wheel", "par": {"guide_flow": "10 kg s^-1", "guide_head": "2 m"}}]
+    }
+  }
+}
+```
+
+1 kg x 9.80665 x 10 m = 98.0665 J, and 2000 kg x 9.80665 x 2 m = 39226.6 J. The stone lands after 1.43 s, and 98 J warm it by 0.098 K. The pond is empty after 200 s.
+
+<!-- numbers: water.json -->
+| At | Node | Word | Value | Within |
+|---|---|---|---|---|
+| 1 s | `guide_stone.stone` | `z` | 5.097 m | 0.02 |
+| 1 s | `guide_stone.stone` | `height` | 49.98 J | 0.2 |
+| 2 s | `guide_stone.stone` | `vz` | 0 m s^-1 | 0.001 |
+| 2 s | `guide_stone.stone` | `height` | 0 J | 0.5 |
+| 2 s | `guide_stone.stone` | `T` | 288.248 K | 0.002 |
+| 10 s | `guide_mill.pond` | `height` | 37265.3 J | 1 |
+| 10 s | `guide_mill.wheel` | `guide_wound` | 1569.1 J | 1 |
+| 300 s | `guide_mill.pond` | `height` | 0 J | 40 |
+| 300 s | `guide_mill.wheel` | `guide_wound` | 31381.3 J | 40 |
+
 ## 8. Things
 
 <!-- keys: thing -->
@@ -507,7 +689,7 @@ So mass that falls warms the place where it lands. Mass that rises needs somebod
 | `stuff` | kinds and amounts |
 | `T` | temperature; `T_air` of the world if left out |
 | `energy` | stores of energy in J, such as `{"held": "3e7 J"}` |
-| `par` | words that never change |
+| `par` | words that never change. Only the place of something with a speed under `state` changes also from here (7) |
 | `state` | words that laws may change: a quantity, or an object (below) |
 | `ref` | references: `{"owner": "other_thing.node"}` |
 | `outside` | `true`: so large that nothing changes it, such as the air. What it gives and takes is counted all the same |
@@ -656,9 +838,14 @@ The click is heard exactly 100 ms after it was sent. There are no gaps and the b
 
 ## 10. How to read the answer
 
-`run` gives `wakes` (which laws act on each thing, and which events happen at once), `states`, `events`, `gaps`, `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
-`wakes`, ask `why`: it lists for each place where the letters fit every word that is lacking, with unit and meaning, or another reason under `because`. If the letters fit nowhere,
+`run` gives `wakes` (which laws act on each thing, and which events happen at once), `nearly` (below), `states`, `events`, `gaps`, `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
+`wakes`, ask `why`: it lists for each place where the letters fit every word that is lacking, with unit and meaning, or another reason under `because`.
+If the law acts there, `because` says why its condition cannot be worked out now, or why it does nothing or only a part of what it says, if that is so. If the letters fit nowhere,
 `hint` says what the law needs, such as a link.
+
+**A law that lacks one word sleeps, and that is no gap.** So first look under `wakes` for every law that you count on, also the shipped ones: without `cg1` a lit pile does not burn, without `opening`
+water does not boil. Section 14 lists the shipped laws with all their words. `nearly` lists the laws that lack exactly one word at a place where they read another one that is there, with its unit and meaning: perhaps you forgot it, perhaps the
+law is not meant. `why` gives the places with the fewest lacking words first.
 
 Units are told in base units: `kg m^2 s^-2` is J, `kg s^-3` is W m^-2, `m^-2 cd` is lx.
 
@@ -676,14 +863,14 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `motion` | a push that only heat pays would drive | name a store under `by` |
 | `lift` | mass goes up and nobody pays | `by` in the move |
 | `inertia` | an inertia would not stay above 0, or something without mass is pushed | a condition |
-| `not done` | an event wanted more than there is, or read what has no value | ask in `when` whether there is enough |
+| `not done` | an event wanted more than there is, would bring a state above its `max` or below its `min`, or read what has no value | ask in `when` whether there is enough; for a limit write the difference to it |
 | `stuck` | even the shortest step gives no result | look for a rate that is far too large |
 | `budget` | too many steps in one day; what follows is rougher | look for a law that switches on and off, or a rate far too large |
-| `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`) | write it otherwise |
+| `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`); or a condition could not be proved over a whole step (`gamma`, `tan`, or a very fast to and fro), and the rest of the step was only looked at in 16 places, so a short change may have been missed. The law goes on working | write it otherwise, with fewer fast changes |
 | `no place <node>`, `no word <node> <word>` | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |
 | `distance <from> <to>` | the distance is no finite number | look at the places |
-| `overdrawn` | more energy was taken from a carrier than was sent | the hearers together take more than there is; check their surfaces |
-| `unpaid` | a running row says more than it sends: it acts only in part, because it stands near a strict threshold (`<`, `>`), near the end of a store or near 0 K, and what it says is more than a tenth too high | let what is sent and its energy both hang on what is left, over a wide range, such as `10 W*min(1, a.held/20 J)`; a strict condition is no cure, the row can hover at it |
+| `overdrawn` | more energy was taken from a carrier than was sent | either the hearers together have more surface than there is around the sender; or the source grows weaker and they still feel the value told last: a smaller `step` (6) |
+| `unpaid` | a running row says more than it sends: it acts only in part, because it stands near a strict threshold (`<`, `>`), near the end of a store or near 0 K, and what it says is more than a tenth too high. It is told as long as somebody feels the signal, also when that is weak | let what is sent and its energy both hang on what is left, over a wide range, such as `10 W*min(1, a.held/20 J)`; a strict condition is no cure, the row can hover at it |
 | `endless` | one signal sets off more than 1000 events | look for events that set each other off |
 
 If more than 100000 signals are on their way, the run ends with an error. Look for three or more nodes that answer each other's pulses: the pulses double at every hop. Let an answer need something that
@@ -703,6 +890,8 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `file {"words": {"x": ["1", "how odd it is"]}}` | `with other content; choose another id` | choose another name, or repeat the row word for word |
 | `file {"words": {"T": ["K", "warmth"]}}` | `"T" is worked out by the kernel; choose another word` | another name |
 | `file {"words": {"guide_odd": "1"}}` | `must be [unit, meaning], two texts` | write both |
+| `file {"words": {"height": ["m", "how high"]}}` | `is also among the "fields" of the book; choose another name` | another name |
+| `file {"words": {"time_rate": ["J", "pace"]}}` | `is how fast time runs, a plain number; its unit must be 1` | the unit 1 |
 | `file {"cycles": {"guide_beat": "0.0005 s"}}` | `must be a whole number of ms above 0` | a whole number of ms |
 | `file {"with_mass": [{"store": "guide_depth", "energy": "1 J kg^-1"}]}` | `"guide_depth" is not among the "fields" of the book` | add it to `fields` |
 | `file {"motions": {"width": {"speed": "vx", "inertia": "m"}}}` | `is already the speed of` | give each motion a speed of its own |
@@ -746,6 +935,7 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `do {"energy": "1 J", "from": "a", "to": "b.held"}` | `turns heat of a into b.held; say under "makes_work" by what` | `makes_work`, if something real does it |
 | `do {"energy": "1 J", "from": "a", "to": "b.lit"}` | `b.lit is no store of energy; its unit is not J` | a word in J |
 | `do {"energy": "1 J", "from": "w", "to": "a"}` | `energy from or to the outside needs a reason under "outside"` | `outside` with the reason, or better a real giver |
+| `do {"energy": "1 J", "from": "a", "to": "radiant_heat"}` | `gives energy to radiant_heat, but no send of this law takes it along` | send it: `send`, `with`, `energy`, `from` |
 | `do {"energy": "1 J", "from": "radiant_heat", "to": "a"}` | `takes energy from radiant_heat without reading how much of it arrived` | work the amount out from `a.gets.radiant_heat.flux` |
 | `do {"move": "1 kg", "of": "water", "to": "b"}` | `a move needs "of" (which kind), a giver and a taker` | say all three |
 | `do {"move": "1 kg", "of": "guide_gold", "from": "a", "to": "b"}` | `unknown kind guide_gold` | describe the kind first |
@@ -771,6 +961,7 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `carrier {"speed": "w.c*(1+w.day)"}` | `reads w.day, which runs with time; send it as a value` | send it as a value |
 | `carrier {"feel": {"P": "P/2"}}` | `"P" has two meanings` | another name for what is felt; only `"P": "P"` may keep the name |
 | `carrier {"reads": {"wind": "m s^-1"}}` | `must be a word of a. (sender), b. (hearer) or m.` | a letter before the word |
+| `carrier {"reads": {"m.T": "K"}}` | `"T" is worked out by the kernel and cannot be used here; give a word of your own for it` | a word of your own, such as `air_T`, that the node gives |
 | `carrier {"least": {"loud": 1}}` | `least: loud is not felt` | a name under `feel` |
 | `carrier {"within": {"P": [5, 1]}}` | `within: P must be [lo, hi], two numbers with lo below hi` | turn them about |
 | `carrier {"step": 1}` | `step must lie between 0 and 1` | such as 0.1 |
@@ -805,11 +996,13 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `file {"carriers": {"guide_mute": {"sends": {"v": "1"}}}, "laws": [{"id": "guide.calls", "on": ["a"], "event": true, "do": [{"send": "guide_mute", "with": {"v": "1"}}]}]}` | `guide_mute has no speed, so it would never arrive` | give the carrier a `speed` |
 | `file [{"id": "guide.half"}]` | `missing science; missing title` | add every key that it names (section 2) |
 
-Names, numbers and forms that are wrong in other ways are told in the same manner; the text always says what was expected. Two more to know:
+Names, numbers and forms that are wrong in other ways are told in the same manner; the text always says what was expected. Three more to know:
 
 * `cannot be checked: ... is refused` only says that another row, which this one uses, has to be mended first.
-* `... and ... both move heat between ... and ... by the path "..."; one of them must go` is told only by `run` and `why`, when the thing is placed. Give one of the two laws `instead_of`,
-  or leave out the word that wakes it.
+* `... and ... both move heat between ... and ... by the path "..."; one of them must go, or, if both flows are real, one needs another path, a new name under "paths" (they are ... and ...)` is told only by `run` and `why`,
+  when the thing is placed. The two keys name the laws, the nodes and the links. If it is one flow told twice, give one law `instead_of` if both act at the same link, else leave out the word that wakes one of them. If both
+  flows are real, give one of them another path (5).
+* `x and y take each other's place at thing.node` is told only by `run` and `why` too: each has the other under `instead_of`. Take one of the two out.
 
 ## 12. What this build does not do yet
 
@@ -860,4 +1053,47 @@ Until then everything stands in one open space: no walls hold back a signal, and
 * A narrow pulse over a store that itself changes evenly can be stepped over. Over a clock (`w.day`, `a.age`) it is not.
 * A speed of a carrier that jumps on the way, or is 0 only in a very narrow stretch, is found only roughly.
 * The same exchange written twice is found only if both laws name the same `path` and the same kind or tag.
-* Constant friction without a condition that ends it at rest can push a little to and fro. Let friction hang on the speed.
+* Constant friction without a condition that ends it at rest can push a little to and fro. Let friction hang on the speed, as dry friction does in section 7.
+
+## 14. The shipped laws and carriers
+
+A law acts where all its words are there. `a.` and `b.` are the ends of a link as it names them, `c.` its third end, `l.` the link. `a.kg.water` means that the node must hold water. A law of a reaction
+must find its fuel at `a`. "Event" acts once, all others run.
+
+<!-- shipped laws -->
+| Law | What it does | Words | Path |
+|---|---|---|---|
+| `burn` | a lit pile burns in the air of `b`, which must hold oxygen; gives heat, `radiant_heat` and `light`. `cg1` must be 1 J kg^-1 K^-1, `opening` above 0 | `a.cg1` `a.dense` `a.gap` `a.kg.dry_wood` `a.kg0` `a.lit` `a.lumens` `a.shines` `a.stick` `l.opening` | `rays` |
+| `glow.spreads` | the glow grows, or shrinks if the pile is wet or cold | `a.kg.dry_wood` `a.kg0` `a.lit` `a.spread` | none |
+| `glow.dies` | the glow ends when the fuel is used up | `a.kg.dry_wood` `a.kg0` `a.lit` `a.spread` | none |
+| `boil` | water above 373.15 K boils into `b`; `opening` above 0. About 7 % too little boils, because it divides by `q` (4) | `a.face` `a.kg.water` `a.kg0` `l.opening` | none |
+| `steam.fills` | water and steam in a closed vessel (`opening` 0) come into balance | `a.face` `a.kg.water` `a.kg0` `a.room` `l.opening` | none |
+| `radiate` | heat rays between two nodes that see each other | `a.lid` `l.view` | `rays` |
+| `carried.by.air` | heat by air or touch, W per degree | `l.draught` | `air` |
+| `rays.warm` | takes up `radiant_heat` that arrives; needs `x`, `y`, `z`, as the sender does | `a.catch` | `rays` |
+| `wall.gives` | Event: a closed vessel breaks when the pressure is too high; its gas goes to `b`, its work into `held` | `a.Di` `a.Do` `a.held` `a.kg.gas` `a.open` `a.room` `a.su` `l.opening` `l.wall` | `flow` |
+| `heat.opens` | Event: sets `open` to 1 when it is hotter than `sets_off` | `a.held` `a.open` `a.sets_off` | none |
+| `release` | Event: once `open` is 1, all of `held` is given off as `air_blast`, `flash` and heat, with `ground_wave` | `a.held` `a.open` `a.to_air` `a.to_ground` `a.to_light` `l.touch` | `push` |
+| `breach.flow` | water of `a` runs over or through the wall `c` to `b` | `a.area` `a.kg.water` `c.sill` `c.top` `c.width` `l.crest` | `flow` |
+| `breach.wear` | that water makes the gap in the wall wider and deeper | `a.area` `c.face_slope` `c.kg.soil` `c.sill` `c.tc` `c.thick` `c.top` `c.width` `l.crest` | `flow` |
+| `river` | water runs down a bed from `a` to `b` | `a.area` `a.kg.water` `a.rough` `a.z` `b.area` `b.z` `l.length` `l.width` | `flow` |
+| `fall` | weight, while `z` is above 0; `height` pays | `a.vz` `a.z` | none |
+| `air.drag` | the air `b` brakes along `x` and `z`, while `z` is above 0 | `a.flat` `a.size` `a.v0` `a.vx` `a.vz` `a.z` `l.facing` | none |
+| `flattens` | the pressure of the air ahead makes a fast body wider | `a.dense` `a.flat` `a.strong` `a.vx` `a.vz` `a.z` | none |
+| `comes.apart` | Event: a body that has become too wide stops; its motion goes into `held` | `a.flat` `a.held` `a.open` `a.size` `a.v0` `a.vx` `a.vz` `a.whole` | none |
+| `strikes.ground` | Event: a body that comes down to `z` = 0 stops; its motion goes into `held` | `a.held` `a.open` `a.v0` `a.vx` `a.vz` `a.z` | none |
+| `weight.fails` | Event: a planet with more heat than its weight can hold flies apart; sends `ground_leaves` | `a.apart` `a.core` `a.core_r` `a.flying` `a.radius` `a.to_motion` | none |
+
+What the shipped carriers send and what is felt of them. `within` is in the unit of what is sent, `least` in that of what is felt; "none" means no limit. All of them are told anew after a change by `step`.
+
+<!-- shipped carriers -->
+| Carrier | Sends | Felt | Least | Within | Step | Carries energy |
+|---|---|---|---|---|---|---|
+| `radiant_heat` | `P` W | `flux` W m^-2, `all` W | `flux` 0.5 | none | 0.1 | yes |
+| `light` | `P` W, `eta` lm W^-1 | `lux` lx | none | none | 0.1 | no |
+| `flash` | `E` J, `eta` 1 | `exposure` J m^-2 | none | `E` 1 to 1e25 | 0.1 | yes |
+| `air_blast` | `E` J | `over` Pa, `lasts` s, `wind` m s^-1 | none | `E` 1 to 4.2e19 | 0.1 | yes |
+| `ground_wave` | `E` J | `shake` m s^-1, `strength` 1 | none | `E` 1 to 1.6e18 | 0.1 | no |
+| `ground_leaves` | `v` m s^-1 | `speed` m s^-1 | none | none | 0.1 | no |
+
+So `radiant_heat` of `P` watts is felt only up to the distance at which `P/(4*pi*r^2)` is 0.5 W m^-2: 13 W reach 1.4 m, 1000 W reach 12.6 m. Farther away it warms nothing, and what was sent stays under way.

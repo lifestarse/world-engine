@@ -37,12 +37,12 @@ const SUGGESTIONS: usize = 5;
 /// the outside and the books are those of the end, where the last state stands.
 ///
 /// The answer:
-/// `{"ok": true, "wakes": {<thing>: {"laws": [..], "at_once": [..]}}, "states": [{"at_ms": .., "nodes": {<node>: {<word>: {"value": .., "unit": ..}}},
+/// `{"ok": true, "wakes": {<thing>: {"laws": [..], "at_once": [..]}}, "nearly": [{"thing", "law", "at", "word", "unit", "meaning"}], "states": [{"at_ms": .., "nodes": {<node>: {<word>: {"value": .., "unit": ..}}},
 /// "links": {<link>: the same}}],
 /// "events": [{"at_ms", "law", "node", "done"}], "gaps": [{"at_ms", "at", "sort", "text"}], "outside": [{"name", "value", "unit"}],
 /// "books": {"close": true, "off": {"J": "0", "kg": "0"}}}` (`off` in grains; `"parts"` in it holds the parts of kinds not counted in kg that are
 /// not 0, if there are any). Places and speeds stand among the words of a node, like all its states. `wakes` names laws of the book only; that a
-/// speed changes a place is none. The value of a word that has none now is null. What a node hears stands among its words as
+/// speed changes a place is none. `nearly` lists the laws that lack exactly one word at a place where they find others ([`World::nearly`]). The value of a word that has none now is null. What a node hears stands among its words as
 /// `gets.<carrier>.<felt>`. Books that do not close give `"ok": false` and the exit code of a fault.
 ///
 /// With `seen_from` there is also `seen`: what of all that is sent is felt so far from its sender ([`World::seen`]), at each instant of
@@ -97,6 +97,17 @@ pub fn run(
         })
         .collect();
 
+    let mut nearly = Vec::new();
+    for id in &loaded.given {
+        for n in world.nearly(id) {
+            let mut row = lack_json(&loaded.book, &n.word);
+            row["thing"] = json!(id);
+            row["law"] = json!(n.law);
+            row["at"] = json!(n.key);
+            nearly.push(row);
+        }
+    }
+
     // The end is told once, also if `at` names it.
     stops.remove(&end);
     let mut states = Vec::with_capacity(stops.len() + 1);
@@ -137,6 +148,7 @@ pub fn run(
     let mut v = json!({
         "ok": close,
         "wakes": wakes,
+        "nearly": nearly,
         "states": states,
         "events": events,
         "gaps": gaps,
@@ -155,6 +167,8 @@ pub fn run(
 /// `we laws why THING LAW`: places the thing alone and tells for each place where the letters of the law fit whether it acts, whether its
 /// condition holds now, and else every word that it lacks, with the unit and meaning of the word as the book has them:
 /// `{"ok": true, "thing", "law", "places": [{"at": <key>, "acts": bool, "now": bool, "when": text, "lacks": [{"word", "unit", "meaning"}], "because": text or null}]}`.
+/// Where it acts, `because` tells the gap if its condition cannot be worked out now, or why the law does nothing or only a part of what it says.
+/// Where it acts comes first, then where it lacks the fewest words.
 /// If the letters fit nowhere, `places` is empty and `"hint"` says what the law needs (a link, a third end, a reaction).
 pub fn why(
     thing: &str,
@@ -341,13 +355,15 @@ fn off_json(off: &Totals) -> Value {
 
 fn place_json(book: &Book, when: &str, place: Why) -> Value {
     match place {
-        Why::Acts { key, now, .. } => json!({
+        Why::Acts {
+            key, now, because, ..
+        } => json!({
             "at": key,
             "acts": true,
             "now": now,
             "when": when,
             "lacks": [],
-            "because": null,
+            "because": because,
         }),
         Why::Sleeps {
             key,
@@ -588,6 +604,64 @@ mod tests {
         for part in ["events", "gaps", "outside", "books"] {
             assert_eq!(looked[part], plain[part], "{part}");
         }
+    }
+
+    #[test]
+    fn a_run_that_stops_says_when_and_why() {
+        let given = json!({
+            "book": {"laws": [
+                {"id": "floods", "on": ["a"], "outside": "for the test", "status": "decided",
+                 "do": [{"energy": "1e37 W", "from": "w", "to": "a.held"}]}
+            ]},
+            "things": {"lone": {"nodes": {"body": {
+                "stuff": {"iron": "1 kg"}, "T": "300 K", "energy": {"held": "0 J"}
+            }}}}
+        });
+        let file =
+            std::env::temp_dir().join(format!("we-laws-run-stops-{}.json", std::process::id()));
+        std::fs::write(&file, given.to_string()).unwrap();
+        let told = run(&file, "20s", &[], &[], None);
+        std::fs::remove_file(&file).unwrap();
+        let Err(e) = told else {
+            panic!("more than 2^127 J in one store");
+        };
+        assert_eq!((e.exit, e.code), (EXIT_USAGE, "laws"));
+        // 2^127 J are there after 17014.1 ms.
+        for part in [
+            "the run stopped at 17014 ms: ",
+            "is more than the ledger can hold",
+        ] {
+            assert!(e.detail.contains(part), "{}", e.detail);
+        }
+    }
+
+    #[test]
+    fn a_condition_that_cannot_be_worked_out_says_so() {
+        let given = json!({
+            "book": {
+                "words": {"sunk": ["1", "a number"], "mark": ["1", "1: it was set"]},
+                "laws": [{"id": "marks", "on": ["a"], "event": true, "status": "decided",
+                    "when": "sqrt(a.sunk)>2", "do": [{"state": "a.mark", "by": "1"}]}]
+            },
+            "things": {"lone": {"nodes": {"body": {
+                "stuff": {"iron": "1 kg"}, "T": "300 K", "state": {"sunk": "-1", "mark": "0"}
+            }}}}
+        });
+        let file =
+            std::env::temp_dir().join(format!("we-laws-why-gap-{}.json", std::process::id()));
+        std::fs::write(&file, given.to_string()).unwrap();
+        let told = why("lone", "marks", Some(&file), None);
+        std::fs::remove_file(&file).unwrap();
+        let v = told.unwrap().value.unwrap();
+        let place = &v["places"][0];
+        assert_eq!(
+            (&place["acts"], &place["now"], &place["because"]),
+            (
+                &json!(true),
+                &json!(false),
+                &json!("cannot be computed: sqrt")
+            )
+        );
     }
 
     #[test]

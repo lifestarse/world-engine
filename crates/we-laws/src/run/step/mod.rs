@@ -23,17 +23,18 @@ mod shares;
 pub mod solve;
 pub mod stretch;
 
-use super::bind::{Binding, Bound, Island, Pulse};
+use super::bind::{Binding, Bound, Island, Pulse, What};
 use super::gauge::Warmth;
 use super::grains::Grains;
 use super::place::Pace;
 use super::signal::Signals;
-use super::store::{SlotId, Stores};
+use super::store::{SlotId, Sort, StoreRow, Stores};
 use super::world::GapNote;
 use super::Ms;
 use crate::book::Book;
 use crate::error::{LawsError, Result};
-use eval::{flags, rates, seconds, temperature, Flags, Point, Rest};
+use crate::text::g;
+use eval::{flags, level, rates, seconds, temperature, Flags, Point, Rest};
 use post::{Manner, Posted};
 use solve::Span;
 use stretch::Course;
@@ -124,7 +125,7 @@ pub struct Ahead {
 ///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms: if something would not be above
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
-///    a gap ([`locate::lost`]).
+///    a gap ([`locate::lost`]), and so is one that could not be proved over it and was only looked at in places ([`locate::Found::gaps`]).
 ///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), or if somebody who is heard or
 ///    hears goes too far in it (`sends::too_far`), but not below the floor of number 5.
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
@@ -288,6 +289,7 @@ pub fn advance(
         out.armed.sort_unstable();
         out.armed.dedup();
         out.gaps.extend(done.gaps);
+        out.gaps.extend(found.gaps);
         out.gaps.extend(locate::lost(&course));
         out.values = done.values;
         out.moved = done.moved;
@@ -472,6 +474,45 @@ fn deeds(
     Ok((amounts, pulses))
 }
 
+/// Why an event is not done that takes more than there is, or that would bring a state beyond a limit. It is never cut at the limit.
+fn too_much_asked(point: &Point<'_>, law: &Bound, amounts: &[f64], short: &[SlotId]) -> String {
+    let rows = short
+        .iter()
+        .filter_map(|s| Some((*s, point.ctx.stores.row(*s)?)));
+    let (states, stores): (Vec<_>, Vec<_>) = rows.partition(|(_, r)| r.sort == Sort::State);
+    let mut all = Vec::new();
+    if !stores.is_empty() {
+        let names: Vec<&str> = stores.iter().map(|(_, r)| r.name.as_str()).collect();
+        all.push(format!("too little of {}", names.join(", ")));
+    }
+    all.extend(states.into_iter().map(|(slot, row)| {
+        let flows = law.flows.iter().zip(amounts);
+        let by = flows.filter(|(f, _)| matches!(f.what, What::State { slot: s, .. } if s == slot));
+        let is = level(point.ctx, point.values, slot);
+        beyond(row, by.fold(is, |sum, (_, a)| sum + a))
+    }));
+    all.join("; ")
+}
+
+/// The limit that a state would pass if it came to `would`.
+fn beyond(row: &StoreRow, would: f64) -> String {
+    let above = row.hi.filter(|hi| would > *hi);
+    let below = row.lo.filter(|lo| would < *lo);
+    let (side, limit) = match (above, below) {
+        (Some(hi), _) => ("above its max", hi),
+        (None, Some(lo)) => ("below its min", lo),
+        // Something else than a row of the kind `state` changes it.
+        (None, None) => return format!("{} would pass its min or max", row.name),
+    };
+    let short = (g(would, 6), g(limit, 6));
+    let (would, limit) = if short.0 == short.1 {
+        (g(would, 17), g(limit, 17))
+    } else {
+        short
+    };
+    format!("{} would be {would}, {side} {limit}", row.name)
+}
+
 /// An event happens (`fire`): wholly, or not at all with a gap that says why. What it sends belongs to it: if a value of that has no number,
 /// nothing is done.
 fn fire(
@@ -500,7 +541,7 @@ fn fire(
                 ctx,
                 out.island,
                 &[l],
-                &[amounts],
+                std::slice::from_ref(&amounts),
                 point.values,
                 Manner::Event,
             )?;
@@ -517,10 +558,8 @@ fn fire(
                 short = frozen(ctx, isl, &values);
             }
             if !short.is_empty() {
-                let names = short.iter().filter_map(|s| ctx.stores.row(*s));
-                let names: Vec<&str> = names.map(|r| r.name.as_str()).collect();
-                out.gaps
-                    .push(not_done(format!("too little of {}", names.join(", "))));
+                let why = too_much_asked(point, law, &amounts, &short);
+                out.gaps.push(not_done(why));
             } else if sound {
                 done = true;
                 out.values = values;
@@ -536,6 +575,69 @@ fn fire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{check, Sources, World};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn an_event_beyond_a_limit_is_not_done_and_names_the_limit_and_the_value() {
+        let event = |id: &str, does: serde_json::Value| json!({"id": id, "on": ["a"], "event": true, "do": does});
+        let mut book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {
+                "high": ["1", "a number with a max"], "low": ["1", "a number with a min"],
+                "close": ["1", "a number close to its max"], "held": ["J", "what is stored"]
+            },
+            "laws": [
+                event("m1", json!([{"state": "a.high", "by": "1"}])),
+                event("m2", json!([{"state": "a.low", "by": "-2"}])),
+                event("m3", json!([
+                    {"state": "a.high", "by": "0.75"}, {"state": "a.high", "by": "0.5"},
+                    {"energy": "7 J", "from": "a.held", "to": "w"}
+                ])),
+                event("m4", json!([{"state": "a.close", "by": "1e-9"}])),
+                // One that is to end at the limit says so.
+                event("m5", json!([{"state": "a.low", "by": "-a.low"}]))
+            ]
+        });
+        book["laws"][2]["outside"] = json!("made up");
+        let thing = json!({"nodes": {"a": {
+            "energy": {"held": "5 J"},
+            "state": {
+                "high": {"value": "0.5", "min": "0", "max": "1"}, "low": {"value": "0.5", "min": "0"},
+                "close": {"value": "1", "max": "1"}
+            }
+        }}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &json!({ "t": thing }).to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(1000).unwrap();
+        let told: Vec<(&str, &str)> = w
+            .gaps()
+            .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("m1@t.a", "not done: t.a.high would be 1.5, above its max 1"),
+                ("m2@t.a", "not done: t.a.low would be -1.5, below its min 0"),
+                (
+                    "m3@t.a",
+                    "not done: too little of t.a.E.held; t.a.high would be 1.75, above its max 1"
+                ),
+                (
+                    "m4@t.a",
+                    "not done: t.a.close would be 1.0000000010000001, above its max 1"
+                ),
+            ]
+        );
+        let get = |word: &str| w.get("t.a", word).unwrap().unwrap().value;
+        assert_eq!((get("high"), get("low"), get("held")), (0.5, 0.0, 5.0));
+    }
 
     #[test]
     fn dates_lie_at_whole_multiples_after_the_first() {

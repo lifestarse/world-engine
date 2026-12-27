@@ -4,10 +4,11 @@
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use we_laws::book::plausible::Plausible;
 use we_laws::book::{Carrier, Grain, Kind, Reaction, Settings};
 use we_laws::formula::FormulaRow;
-use we_laws::{Library, Quantity, Units};
+use we_laws::{check, Library, Quantity, Sources, Units, World};
 
 fn shipped(name: &str) -> Value {
     let path = format!("{}/../../laws/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -240,6 +241,20 @@ fn a_motion_needs_a_place_its_speed_and_an_inertia() {
         assert_eq!((faults.len(), s.motions.len()), (1, 0), "{faults:?}");
         has(&faults[0], want);
     }
+}
+
+#[test]
+fn two_motions_cannot_share_a_speed() {
+    let units = Units::default();
+    let words = json!({"x": ["m", "place"], "y": ["m", "other place"], "vx": ["m s^-1", "speed"]});
+    let motion = json!({"speed": "vx", "inertia": "m"});
+    let (s, faults) = settings(
+        &units,
+        &json!({"words": words, "motions": {"x": motion, "y": motion}}),
+    );
+    assert_eq!(faults, ["motion y: vx is already the speed of x"]);
+    let kept: Vec<&str> = s.motions.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["x"]);
 }
 
 #[test]
@@ -578,6 +593,83 @@ fn a_carrier_is_read_with_the_units_of_what_is_felt() {
 
     // It may say no speed; a law that sends it is refused then.
     assert_eq!(carrier(json!({"sends": {"P": "W"}})).unwrap().speed, None);
+}
+
+/// What `t.q` feels of `t.p`, looked at every `every` ms until `until`, without repetitions. The hum goes at 1e6 m/s and has this `step`.
+/// A node with `up` grows quieter by that share in a second; one with `vx` goes east.
+fn felt_with(step: f64, p: &Value, q: &Value, every: usize, until: i64) -> Vec<f64> {
+    let book = json!({
+        "words": {
+            "x": ["m", "east"], "y": ["m", "north"], "z": ["m", "up"],
+            "vx": ["m s^-1", "how fast it goes east"], "loud": ["1", "how loud it is"],
+            "up": ["s^-1", "share that goes in a second"], "hits": ["1", "how often it was heard"]
+        },
+        "carriers": {"hum": {"sends": {"v": "1"}, "speed": "1e6 m s^-1", "feel": {"near": "v*(10 m/r)"}, "step": step}},
+        "laws": [
+            {"id": "sounds", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+            {"id": "fades", "on": ["a"], "do": [{"state": "a.loud", "by": "-a.up*a.loud"}]},
+            {"id": "moves", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+            {"id": "hears", "on": ["a"], "event": true, "when": "a.gets.hum.near>100", "do": [{"state": "a.hits", "by": "1"}]}
+        ]
+    });
+    let mut s = Sources::default();
+    s.add("book", &book.to_string()).unwrap();
+    let things = json!({"t": {"nodes": {"p": p, "q": q}}});
+    s.add("things", &things.to_string()).unwrap();
+    let c = check(&s, false);
+    assert!(c.ok(), "{:?}", c.first_fault());
+    let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+    w.place("t", &c.things["t"]).unwrap();
+    let mut all = Vec::new();
+    for t in (100..=until).step_by(every) {
+        w.run_to(t).unwrap();
+        let x = w.get("t.q", "gets.hum.near").unwrap().unwrap().value;
+        if all.last() != Some(&x) {
+            all.push(x);
+        }
+    }
+    assert_eq!(w.gaps().count(), 0);
+    all
+}
+
+#[test]
+fn the_step_of_a_carrier_says_when_what_lasts_is_told_anew() {
+    let p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m", "up": "0.01 s^-1"}, "state": {"loud": "1"}});
+    let q = json!({"par": {"x": "10 m", "y": "0 m", "z": "0 m"}, "state": {"hits": "0"}});
+    for step in [0.02, 0.4] {
+        let all = felt_with(step, &p, &q, 1_000, 1_000_000);
+        assert_eq!(all[0], 1.0);
+        assert!(all.len() > 1, "{all:?}");
+        for pair in all.windows(2) {
+            // Counted against the larger of the two. A step may change it by 2.5 times the step more.
+            let size = pair[0].abs().max(pair[1].abs());
+            let change = (pair[0] - pair[1]).abs();
+            assert!(change > step * size, "{pair:?} with {step}");
+            assert!(change < 3.51 * step * size, "{pair:?} with {step}");
+        }
+    }
+}
+
+#[test]
+fn the_step_of_a_carrier_says_when_a_walker_is_told_anew() {
+    let p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m"}, "state": {"loud": "1"}});
+    let q = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1"}, "state": {"x": "10 m", "hits": "0"}});
+    for step in [0.02, 0.4] {
+        let all = felt_with(step, &p, &q, 100, 200_000);
+        assert_eq!(all[0], 1.0);
+        assert!(all.len() > 2, "{all:?}");
+        // One step takes him 2.5 times the step further, but never more than a quarter of the way.
+        let most = (1.0 + step) * (1.0 + (2.5 * step).min(0.25));
+        for pair in all.windows(2) {
+            // It is felt as 10 m / r, so this is how many times as far away he is.
+            let further = pair[0] / pair[1];
+            assert!(
+                further > (1.0 + step) * (1.0 - 1e-9),
+                "{pair:?} with {step}"
+            );
+            assert!(further < most * 1.001, "{pair:?} with {step}");
+        }
+    }
 }
 
 #[test]

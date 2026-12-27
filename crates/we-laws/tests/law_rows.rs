@@ -33,9 +33,18 @@ fn named<'a>(v: &'a Value, key: &str) -> Vec<(&'a String, &'a Value)> {
 }
 
 /// The shipped library.
+/// The shipped library, and a formula that calls the one that uses `floor`.
 fn library(units: &Units, settings: &Settings) -> Library {
     let v = shipped("library.json");
-    let formulas = rows(&v, "formulas").iter().chain(rows(&v, "aliases"));
+    let floors = rows(&v, "formulas").iter();
+    let mut calls = floors
+        .clone()
+        .find(|r| r["id"] == "math.bisection_steps")
+        .unwrap()
+        .clone();
+    calls["id"] = json!("math.one_step_more_");
+    calls["expr"] = json!("1+math.bisection_steps(L=L,e=e)");
+    let formulas = floors.chain(rows(&v, "aliases")).chain([&calls]);
     let formulas = formulas
         .map(|r| FormulaRow::read(units, r).unwrap())
         .collect();
@@ -836,6 +845,17 @@ fn a_running_row_may_choose_but_not_jump() {
         does(json!({"state": "a.mark", "by": "floor(a.mark)*a.per_s"})),
         "t: floor() jumps; count with a state and an event row",
     );
+    // The same inside a formula, and inside one that this one calls.
+    for id in ["math.bisection_steps", "math.one_step_more_"] {
+        let steps = format!("{id}(L=1+a.mark,e=0.1)");
+        refused(
+            does(json!({"state": "a.mark", "by": format!("{steps}*a.per_s")})),
+            &format!("t: {id} uses floor(), which jumps; count with a state and an event row"),
+        );
+        good(one(
+            json!({"event": true, "do": [{"state": "a.mark", "by": steps}]}),
+        ));
+    }
     let counts = json!([{"state": "a.mark", "by": "floor(a.mark)"}]);
     good(one(json!({"event": true, "do": counts.clone()})));
     let law = good(one(json!({"every": "3600 s", "at": "60 s", "do": counts})));

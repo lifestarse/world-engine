@@ -47,6 +47,9 @@ pub(super) struct Settled {
     /// two come to rest against each other. That much needs no payer. Several such pushes on the same two share it. Not in an event, which
     /// is done wholly or not at all.
     pub past_rest: Vec<(usize, f64)>,
+    /// A push on or against a node that held no mass at the start was left out of a running step ([`Motion::left_out`]). A shorter step loses
+    /// less of it; the shortest one is taken as it is, and nothing is to be told.
+    pub left_out: bool,
 }
 
 /// Why a step cannot be settled as it stands, and what is to be done.
@@ -55,8 +58,8 @@ pub(super) enum Cut {
     /// A push that heat pays would drive. The deed with this number does only this share of what it does now: that at which it brings the two to
     /// rest against each other. (At the share at which its work is 0 they would fly apart as fast as they met, which no friction does.)
     Drives { deed: usize, share: f64 },
-    /// The inertia of a node would not stay above 0, or a node is pushed that held no mass when the push began. These deeds change the inertia, or
-    /// if none does, push it.
+    /// The inertia of a node would not stay above 0, or an event pushes a node that holds no mass. These deeds change the inertia, or if none
+    /// does, push it.
     Inertia { deeds: Vec<usize> },
 }
 
@@ -68,6 +71,7 @@ pub(super) enum Cut {
 /// Notation, for one mover: m0 and m1 its inertia in `start` and in `values`, v0 its speed, A what the pushes alone do to it: (sum of P) / ((m0 + m1)/2),
 /// in an event (sum of P) / m0.
 /// * **Impulse.** Of a push with amount a: running P = a (m0 + m1)/2, in an event P = a m0. The node `against` gets -P.
+/// * **A node that began empty** is not pushed in a running step ([`Settled::left_out`]); an event that pushes one is cut ([`Cut::Inertia`]).
 /// * **An event** pushes first; then mass moves, then an inertia changes.
 /// * **Moved mass** ([`super::super::bind::Load`]), x kg from giver to taker (the sign turns them round): it takes x u out of the giver and brings it to the
 ///   taker. u = b + lag D, with b = v0 + A/2 (in an event v0 + A) and D what the mass that came has changed in the speed of the giver; one that stands still or
@@ -116,6 +120,7 @@ pub(super) fn settle(
         return Ok(Err(cut));
     }
     let past_rest = all.past_rest();
+    let left_out = all.left_out;
     let size = all
         .movers
         .iter()
@@ -123,6 +128,7 @@ pub(super) fn settle(
     let moved = all.book(size)?;
     Ok(Ok(Settled {
         past_rest,
+        left_out,
         states: all.states(deeds, manner)?,
         moved,
         size,
@@ -360,6 +366,11 @@ struct Motion<'a> {
     by_speed: BTreeMap<SlotId, usize>,
     shoves: Vec<Shove>,
     packets: Vec<Packet>,
+    /// A running row whose push on nothing is not 0 rests at the start of a step and tells it ([`super::eval::rates`]). So a push that is
+    /// there all the same was 0 then, and began when mass came inside the step. That is no fault: the next step begins with that mass and
+    /// pushes it. Until then the push does nothing to either side and costs nothing; the other flows of its law go on, for one of them may be
+    /// what fills the node.
+    left_out: bool,
 }
 
 impl<'a> Motion<'a> {
@@ -410,6 +421,7 @@ impl<'a> Motion<'a> {
             by_speed,
             shoves: Vec::new(),
             packets: Vec::new(),
+            left_out: false,
         })
     }
 
@@ -428,12 +440,26 @@ impl<'a> Motion<'a> {
         speed.map(|s| self.with_speed(s)).transpose()
     }
 
+    /// Is this a push on or against a node that had no mass at the start?
+    fn pushes_nothing(&self, what: &What) -> Result<bool> {
+        let What::Push { speed, other, .. } = what else {
+            return Ok(false);
+        };
+        let against = self.maybe_with_speed(*other)?;
+        let mut both = std::iter::once(self.with_speed(*speed)?).chain(against);
+        Ok(both.any(|i| self.movers[i].began_empty()))
+    }
+
     /// Reads out of the deeds what pushes, what moves mass and what changes an inertia.
     fn collect(&mut self, deeds: &[Deed<'_>]) -> Result<()> {
         for (deed, d) in deeds.iter().enumerate() {
             for (f, a) in d.law.flows.iter().zip(d.amounts) {
                 let a = a * d.share;
                 if a == 0.0 {
+                    continue;
+                }
+                if !self.event && self.pushes_nothing(&f.what)? {
+                    self.left_out = true;
                     continue;
                 }
                 reach(&f.what, |s, n| {
@@ -512,7 +538,7 @@ impl<'a> Motion<'a> {
         Ok(())
     }
 
-    /// The first mover whose inertia does not stay above 0, or that had no mass at the start, if a deed has to do with that. Moved mass may fill
+    /// The first mover whose inertia does not stay above 0, or that an event pushes while it has no mass, if a deed has to do with that. Moved mass may fill
     /// an empty node and may empty one, also while it is pushed: the push then acts on what was there.
     fn without_inertia(&self, deeds: &[Deed<'_>]) -> Option<Cut> {
         for (i, m) in self.movers.iter().enumerate() {
@@ -1240,8 +1266,16 @@ mod tests {
                 for after in [&still[..], &filled[..]] {
                     // 10 N for 1 ms on 1e-30 kg, and hardly anything.
                     for a in [1e28, 1e-3] {
-                        let cut = run(&w, &[(pushes.clone(), vec![a])], after, manner);
-                        assert_eq!(cut.err(), Some(Cut::Inertia { deeds: vec![0] }));
+                        let got = run(&w, &[(pushes.clone(), vec![a])], after, manner);
+                        if manner == Manner::Event {
+                            assert_eq!(got.err(), Some(Cut::Inertia { deeds: vec![0] }));
+                            continue;
+                        }
+                        // Such a push was 0 when the step began. Neither side feels it and nobody pays.
+                        let o = got.unwrap();
+                        assert!(o.settled.left_out);
+                        assert_eq!((o.of(&w, "t.a.u"), o.of(&w, "t.b.u")), (0.0, 0.0));
+                        assert!(o.settled.moved.is_empty(), "{:?}", o.settled.moved);
                     }
                 }
             }
@@ -1249,6 +1283,56 @@ mod tests {
             let pours = law(&w, vec![what], vec![load]);
             let o = run(&w, &[(pours, vec![-1.0])], &filled, manner).unwrap();
             assert_eq!((o.of(&w, "t.a.u"), o.of(&w, "t.b.u")), (0.0, 0.0));
+            assert!(!o.settled.left_out);
+        }
+    }
+
+    #[test]
+    fn an_empty_node_with_a_drag_is_filled_from_a_moving_one_without_a_gap() {
+        let pour = json!({"move": "l.pump", "of": "k1", "from": "a", "to": "b"});
+        // The drag as a law of its own, and in the law that fills the node.
+        let alone = json!([
+            {"id": "pours", "on": ["a", "b"], "do": [pour]},
+            {"id": "drags", "on": ["a"], "do": [{"push": "-a.rub*a.u", "along": "p", "to": "a"}]}
+        ]);
+        let drag = json!({"push": "-b.rub*b.u", "along": "p", "of": "b", "to": "b"});
+        let together = json!([{"id": "pours", "on": ["a", "b"], "do": [pour, drag]}]);
+        for laws in [alone, together] {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "words": {
+                    "p": ["m", "a place"], "u": ["m s^-1", "its speed"],
+                    "rub": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is pumped"]
+                },
+                "motions": {"p": {"speed": "u", "inertia": "m"}},
+                "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+                "laws": laws
+            });
+            let a = json!({"stuff": {"k1": "100 kg"}, "state": {"u": "4 m s^-1"}});
+            let b = json!({
+                "stuff": {"k1": "0 kg"}, "par": {"rub": "1 kg s^-1"}, "state": {"u": "0 m s^-1"}
+            });
+            let link = json!({"a": "a", "b": "b", "par": {"pump": "1 kg s^-1"}});
+            let things = json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}});
+            let mut s = Sources::default();
+            s.add("book", &book.to_string()).unwrap();
+            s.add("things", &things.to_string()).unwrap();
+            let c = check(&s, false);
+            assert!(c.ok(), "{:?}", c.first_fault());
+            let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+            w.place("t", &c.things["t"]).unwrap();
+            for ms in [1, 2, 10_000] {
+                w.run_to(ms).unwrap();
+                let end = w.look(ms).unwrap();
+                let told: Vec<_> = end.gaps().collect();
+                assert!(told.is_empty(), "{told:?}");
+                assert!(end.books().unwrap().is_zero());
+            }
+            let end = w.look(10_000).unwrap();
+            let u = |node: &str| end.get(node, "u").unwrap().unwrap().value;
+            assert!((u("t.a") - 4.0).abs() < 1e-9, "{}", u("t.a"));
+            // d(m u)/dt = pump x 4 - rub u with m = pump t: u = 4 pump / (pump + rub).
+            assert!((u("t.b") - 2.0).abs() < 0.04, "{}", u("t.b"));
         }
     }
 

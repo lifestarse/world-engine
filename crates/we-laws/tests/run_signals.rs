@@ -311,7 +311,7 @@ fn told(w: &mut World, word: &str, until: Ms) -> Vec<f64> {
 }
 
 #[test]
-fn it_is_told_anew_when_it_has_changed_by_a_tenth_and_by_a_hundredth_of_its_peak() {
+fn it_is_told_anew_at_every_tenth_until_it_has_faded_away() {
     let fades =
         json!({"id": "fades", "on": ["a"], "do": [{"state": "a.loud", "by": "-a.up*a.loud"}]});
     let fading = at(
@@ -323,18 +323,19 @@ fn it_is_told_anew_when_it_has_changed_by_a_tenth_and_by_a_hundredth_of_its_peak
     let all = told(&mut w, "gets.hum.v", 1_000_000);
     assert_eq!(all[0], 1.0);
     for pair in all.windows(2) {
-        // Below a tenth of the peak, which is 1, the change is counted against that tenth. A step may change it by 25 % more.
-        let size = pair[0].max(0.1);
+        // A step may change it by 25 % more.
+        let size = pair[0];
         let change = pair[0] - pair[1];
         assert!(change > 0.1 * size, "{pair:?}");
         assert!(change < 0.351 * size, "{pair:?}");
     }
     let small = all.iter().filter(|x| **x < 0.1).count();
-    assert!((2..=10).contains(&small), "{all:?}");
-    // What is left is about a hundredth of the peak away from what was told, and stays so.
+    // After 1000 s it is at e^-10.
+    assert!(small > 10, "{all:?}");
+    // Only what is below 1e-9 of the peak, which is 1, is counted against that. What is left stays so, on either side of 0.
     w.run_to(10_000_000).unwrap();
     let last = get(&w, "t.q", "gets.hum.v");
-    assert!(last > 0.0 && last < 0.011, "{last}");
+    assert!(last.abs() <= 1.1e-10, "{last}");
 }
 
 #[test]

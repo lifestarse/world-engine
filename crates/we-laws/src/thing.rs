@@ -90,7 +90,7 @@ impl Thing {
     ///   be lost); no T on a node with heat capacity where the world has no `T_air`;
     /// * a node that has the speed of a motion both as state and as number; an outside node with a speed other than 0. A world refuses that
     ///   too, but a check of the rows alone places nothing, so it is told here;
-    /// * `link to unknown node x` (an end with a dot is let through here: only a world can tell); a link without `b`; one node at both ends; a reference called
+    /// * `link to unknown node x` (an end in another thing is let through here: [`Thing::far_ends`]); a link without `b`; one node at both ends; a reference called
     ///   `says` or `from`.
     pub fn read(book: &Book, id: &str, v: &Value) -> Result<Thing> {
         let at = format!("thing {id}");
@@ -119,6 +119,21 @@ impl Thing {
             nodes,
             links,
         })
+    }
+
+    /// The ends of links that lie in other things: the name of the link (`<id>#<n>`), the other thing and its node. [`Thing::read`] sees one
+    /// thing only, so whether they are there is for those to tell who know the others.
+    pub fn far_ends(&self) -> Vec<(String, &str, &str)> {
+        let mut out = Vec::new();
+        for (i, link) in self.links.iter().enumerate() {
+            let ends = [Some(&link.a), Some(&link.b), link.c.as_ref()];
+            for (thing, node) in ends.into_iter().flatten().filter_map(|x| x.split_once('.')) {
+                if thing != self.id {
+                    out.push((format!("{}#{i}", self.id), thing, node));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -505,4 +520,38 @@ fn in_ledger(at: &str, name: &str, x: f64, grain: Grain) -> Result<()> {
         g(most, 3)
     ))
     .at(at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ends_in_other_things_are_told_with_their_link() {
+        let link = |a: &str, b: &str, c: Option<&str>| LinkRow {
+            a: a.to_string(),
+            b: b.to_string(),
+            c: c.map(str::to_string),
+            par: BTreeMap::new(),
+            state: BTreeMap::new(),
+        };
+        let thing = Thing {
+            id: "x".to_string(),
+            nodes: BTreeMap::new(),
+            links: vec![
+                link("n", "x.o", None),
+                link("y.p", "n", Some("z.q")),
+                link("n", "o", Some("y.r")),
+            ],
+        };
+        let name = |s: &str| s.to_string();
+        assert_eq!(
+            thing.far_ends(),
+            [
+                (name("x#1"), "y", "p"),
+                (name("x#1"), "z", "q"),
+                (name("x#2"), "y", "r"),
+            ]
+        );
+    }
 }

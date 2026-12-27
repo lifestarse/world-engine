@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 
 /// Why a law sleeps where nothing can change. What is constant, such as a `par`, has no part that can change.
 const OUTSIDE: &str = "no node inside has a part in it that can change";
-/// A step is not longer than this part of a cycle that a rate or a sent value reads, and of one that only a condition reads.
+/// A step is not longer than this part of a cycle that a rate or a sent value reads, and of one that only a condition reads. The condition of an
+/// `if` inside a rate counts as read by the rate, as in the prototype: steps are shorter than they must be there, never too long.
 const PARTS_FOR_A_RATE: Ms = 16;
 const PARTS_FOR_A_CONDITION: Ms = 2;
 

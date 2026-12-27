@@ -257,7 +257,8 @@ pub enum LawsWhat {
     /// the given files with its faults and notes; a shipped row is listed only if it has a fault now.
     /// "changed" names the settings of the shipped book that a file changes. A world constant that
     /// replaces constants of formulas says so in the notes of its row. "hash" is there only if the
-    /// book is accepted. Exit code 0: no fault; 1: a fault.
+    /// book is accepted. Nothing is placed: two laws that move the same thing by the same path between the
+    /// same two nodes are refused only by `we laws run` and `why`. Exit code 0: no fault; 1: a fault.
     #[command(after_long_help = CHECK_HELP)]
     Check {
         /// JSON files, read in this order.
@@ -289,7 +290,8 @@ pub enum LawsWhat {
     },
     /// Put the things of a file into an empty world and let time pass by the laws of the book.
     ///
-    /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
+    /// The answer first tells for each thing which laws it wakes and which events would happen at once, and under "nearly" which
+    /// laws lack a single word there, perhaps a forgotten one; then the state of every
     /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
     /// books close to the last grain. Places, speeds and heights are told like all other states, and so is what a node hears
     /// (`gets.<carrier>.<felt>`). A gap is something that the laws cannot tell; it is never replaced by a guess. With
@@ -316,7 +318,9 @@ pub enum LawsWhat {
     ///
     /// The thing is placed alone. "places" lists each node or link where the letters of the law fit. A place
     /// where it does not act names every lacking word with its unit and meaning, and another reason, if there is
-    /// one, under "because". If the letters fit nowhere, "hint" says what the law needs.
+    /// one, under "because". Where it acts, "because" tells why its condition cannot be worked out now, or why it
+    /// does nothing or only a part of what it says, if that is so. The place that lacks least comes first. If the
+    /// letters fit nowhere, "hint" says what the law needs.
     #[command(after_long_help = WHY_HELP)]
     Why {
         /// The name of a thing of the shipped files or of `--file`.

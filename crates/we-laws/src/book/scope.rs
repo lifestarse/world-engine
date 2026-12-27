@@ -91,7 +91,8 @@ pub(crate) fn over<'n>(name: &str, plain: &'n [Node]) -> Result<(&'n Node, Over<
 }
 
 impl<'a> LawScope<'a> {
-    /// Works out the lets too, so a fault in one shows here.
+    /// Works out the lets too, so a fault in one shows here. A let is copied in whole at each use, as it is where the law acts
+    /// (`PlaceScope::prepare`). So a law that would be too long at every place is refused here already.
     pub fn new(
         book: &'a Book,
         law: &'a Law,
@@ -429,5 +430,8 @@ impl Scope for LawScope<'_> {
     }
     fn may_jump(&self) -> bool {
         self.law.timing != super::Timing::Running
+    }
+    fn jumps(&self, id: FormulaId) -> bool {
+        self.book.library.at(id).is_some_and(|f| f.jumps)
     }
 }

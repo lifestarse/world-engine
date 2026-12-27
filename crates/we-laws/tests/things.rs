@@ -375,9 +375,44 @@ fn a_link_joins_two_nodes_that_are_there() {
     ] {
         assert_eq!(link(l).unwrap_err(), want);
     }
-    // Only a world can tell whether another thing has this node.
+    // Whether another thing has this node is told by `check`, when all files are read.
     assert_eq!(
         link(json!({"a": "n", "b": "y.p"})).unwrap().links[1].b,
         "y.p"
     );
+}
+
+#[test]
+fn a_link_to_another_thing_is_looked_for_when_all_files_are_read() {
+    let to = |b: &str| json!({"nodes": {"n": {}}, "links": [{"a": "n", "b": b}]});
+    let sound = json!({"nodes": {"n": {}}});
+    let broken = json!({"nodes": {"n": {"stuff": {"dust": "1 kg"}}}});
+    for (far, y, fault, note) in [
+        ("y.n", &sound, None, None),
+        ("y.p", &sound, Some("x#0: link to unknown node y.p"), None),
+        (
+            "z.n",
+            &sound,
+            None,
+            Some("x#0: no thing z in these files, so nobody has looked for its node n"),
+        ),
+        (
+            "y.n",
+            &broken,
+            Some("x#0: cannot be checked: thing y is refused"),
+            None,
+        ),
+    ] {
+        let mut s = Sources::default();
+        s.add("book", &book().to_string()).unwrap();
+        s.add("things", &json!({"x": to(far), "y": y}).to_string())
+            .unwrap();
+        let c = check(&s, false);
+        let x = c.rows.iter().find(|r| r.sort == "thing" && r.id == "x");
+        let x = x.unwrap();
+        let faults: Vec<String> = x.faults.iter().map(ToString::to_string).collect();
+        assert_eq!(faults, Vec::from_iter(fault), "{far}");
+        assert_eq!(x.notes, Vec::from_iter(note), "{far}");
+        assert_eq!(c.things.contains_key("x"), fault.is_none(), "{far}");
+    }
 }

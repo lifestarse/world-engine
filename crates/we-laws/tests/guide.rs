@@ -94,6 +94,8 @@ fn every_file_of_the_guide_is_accepted_and_its_things_can_be_placed() {
             "formula.json",
             "rust.json",
             "cart.json",
+            "slope.json",
+            "water.json",
             "cup.json"
         ]
     );
@@ -123,6 +125,11 @@ fn the_smaller_examples_do_what_their_laws_say() {
         ("rust.json", "guide_gate", "guide.iron.rusts"),
         ("cart.json", "guide_cart", "guide.pulls"),
         ("cart.json", "guide_cart", "guide.rubs"),
+        ("slope.json", "guide_slides", "guide.slope.pulls"),
+        ("slope.json", "guide_stays", "guide.ground.rubs"),
+        ("water.json", "guide_stone", "fall"),
+        ("water.json", "guide_stone", "guide.lands"),
+        ("water.json", "guide_mill", "guide.wheel.turns"),
     ] {
         let mut s = shipped();
         s.add(name, &file(&guide, name)).unwrap();
@@ -240,6 +247,154 @@ fn the_law_that_sleeps_in_the_full_example_lacks_what_the_guide_says() {
         .collect();
     let want: BTreeSet<String> = ["a.lid", "l.view"].map(String::from).into();
     assert_eq!(lacks, [want]);
+}
+
+/// Runs a file of the guide and compares with the table behind `mark`.
+fn numbers_come_out(name: &str, mark: &str) {
+    let guide = guide();
+    let mut s = shipped();
+    s.add(name, &file(&guide, name)).unwrap();
+    let c = check(&s, false);
+    let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+    for r in c
+        .rows
+        .iter()
+        .filter(|r| r.file == name && r.sort == "thing")
+    {
+        w.place(&r.id, &c.things[&r.id]).unwrap();
+    }
+    for row in table(&guide, mark) {
+        let [at, node, word, value, within] = row.as_slice() else {
+            panic!("{row:?}");
+        };
+        let (node, word) = (quoted(node)[0], quoted(word)[0]);
+        w.run_to(instant(at)).unwrap();
+        let got = w.get(node, word).unwrap().unwrap();
+        let want = Quantity::parse(&w.book().units, value).unwrap();
+        assert_eq!(got.dim, want.dim, "{row:?}");
+        near(
+            got.value,
+            want.value,
+            within.parse().unwrap(),
+            &format!("{row:?}"),
+        );
+    }
+    assert_eq!(w.gaps().count(), 0, "{:?}", w.gaps().collect::<Vec<_>>());
+    assert!(w.books().unwrap().is_zero());
+}
+
+#[test]
+fn dry_friction_slows_and_holds_as_the_guide_says() {
+    numbers_come_out("slope.json", "numbers: slope.json");
+}
+
+#[test]
+fn what_falls_pays_with_its_height_as_the_guide_says() {
+    numbers_come_out("water.json", "numbers: water.json");
+}
+
+/// Three nodes with nothing in them lack every word that a law needs.
+#[test]
+fn the_table_of_shipped_laws_names_every_law_with_all_its_words() {
+    let c = check(&shipped(), false);
+    let mut s = shipped();
+    let bare = json!({"guide_bare": {
+        "nodes": {"p": {}, "q": {}, "s": {}}, "links": [{"a": "p", "b": "q", "c": "s"}]
+    }});
+    s.add("bare", &bare.to_string()).unwrap();
+    let things = check(&s, false).things;
+    let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+    w.place("guide_bare", &things["guide_bare"]).unwrap();
+    let rows = table(&guide(), "shipped laws");
+    let named: BTreeSet<&str> = rows.iter().map(|r| quoted(&r[0])[0]).collect();
+    assert_eq!(named.len(), rows.len());
+    assert!(w.book().laws.keys().map(String::as_str).eq(named));
+    for row in &rows {
+        let id = quoted(&row[0])[0];
+        let law = &w.book().laws[id];
+        assert_eq!(
+            law.path.as_deref(),
+            quoted(&row[3]).first().copied(),
+            "{id}"
+        );
+        assert_eq!(
+            law.timing == we_laws::book::Timing::Event,
+            row[1].starts_with("Event: "),
+            "{id}"
+        );
+        let want: BTreeSet<&str> = quoted(&row[2]).into_iter().collect();
+        let places = w.why("guide_bare", id).unwrap();
+        assert!(!places.is_empty(), "{id}");
+        for place in &places {
+            let Why::Sleeps { lacks, .. } = place else {
+                panic!("{id}: {place:?}");
+            };
+            let lacks: BTreeSet<&str> = lacks.iter().map(String::as_str).collect();
+            assert_eq!(lacks, want, "{id}");
+        }
+    }
+}
+
+#[test]
+fn the_table_of_shipped_carriers_is_that_of_the_book() {
+    let book = check(&shipped(), false).book.unwrap();
+    // "`P` W, `eta` lm W^-1" as names and what stands behind each.
+    let pairs = |cell: &str| -> Vec<(String, String)> {
+        let parts = cell.split(", ").filter(|p| *p != "none");
+        parts
+            .map(|p| {
+                let (name, rest) = p.trim_start_matches('`').split_once("` ").unwrap();
+                (name.to_string(), rest.to_string())
+            })
+            .collect()
+    };
+    let dim = |unit: &str| book.units.parse(unit).unwrap();
+    let number = |x: &str| x.parse::<f64>().unwrap();
+    let rows = table(&guide(), "shipped carriers");
+    let named: BTreeSet<&str> = rows.iter().map(|r| quoted(&r[0])[0]).collect();
+    assert_eq!(named.len(), rows.len());
+    assert!(book.carriers.keys().map(String::as_str).eq(named));
+    for row in &rows {
+        let c = &book.carriers[quoted(&row[0])[0]];
+        let sends: Vec<_> = pairs(&row[1])
+            .into_iter()
+            .map(|(n, u)| (n, dim(&u)))
+            .collect();
+        assert!(
+            sends.len() == c.sends.len() && sends.iter().all(|(n, d)| c.sends.get(n) == Some(d)),
+            "{row:?}"
+        );
+        let felt = pairs(&row[2]);
+        assert!(
+            felt.len() == c.feel.len() && felt.iter().all(|(n, u)| c.felt(n) == Some(&dim(u))),
+            "{row:?}"
+        );
+        let least = pairs(&row[3]);
+        assert!(
+            least.len() == c.least.len()
+                && least
+                    .iter()
+                    .all(|(n, x)| c.least.get(n) == Some(&number(x))),
+            "{row:?}"
+        );
+        let within = pairs(&row[4]);
+        let range = |x: &str| {
+            x.split_once(" to ")
+                .map(|(lo, hi)| (number(lo), number(hi)))
+        };
+        assert!(
+            within.len() == c.within.len()
+                && within
+                    .iter()
+                    .all(|(n, x)| c.within.get(n).copied() == range(x)),
+            "{row:?}"
+        );
+        assert_eq!(
+            (number(&row[5]), row[6] == "yes"),
+            (c.step, c.carries_energy),
+            "{row:?}"
+        );
+    }
 }
 
 // ---- keys ----

@@ -265,6 +265,11 @@ fn backwards(key: &str, v: &Value) -> String {
         "fields",
         "paths",
         "formulas",
+        "keeps",
+        "on",
+        "instead_of",
+        "adds",
+        "shares",
     ];
     match v {
         Value::Array(a) => {
@@ -286,7 +291,11 @@ fn backwards(key: &str, v: &Value) -> String {
 
 #[test]
 fn the_order_of_rows_keys_and_files_does_not_change_the_hash() {
-    let (formulas, book) = small();
+    let (formulas, mut book) = small();
+    // Every list whose order says nothing has two entries somewhere. Nobody reads the rows here.
+    book["reactions"][0]["keeps"] = json!(["Fe", "O"]);
+    book["laws"][0]["instead_of"] = json!(["one", "two"]);
+    book["carriers"]["light"]["adds"] = json!(["P", "eta"]);
     let want = hash(&[&formulas, &book]);
 
     let mut s = Sources::default();
@@ -422,6 +431,19 @@ fn a_row_that_stands_on_a_refused_one_says_so() {
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
+}
+
+#[test]
+fn a_tag_must_not_be_called_like_a_kind() {
+    let kinds = |tag: &str| {
+        let first = json!({"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "tags": [tag]});
+        json!({"kinds": {"k1": first, "k2": {"of": {"e": 1}}}})
+    };
+    let c = check(&of(&[&kinds("k2")]), false);
+    let want = "kind k1: the tag k2 is also a kind; choose another name";
+    assert_eq!(faults(&c, "kind", "k1"), [want]);
+    let c = check(&of(&[&kinds("loose")]), false);
+    assert!(c.ok(), "{:?}", c.first_fault());
 }
 
 #[test]

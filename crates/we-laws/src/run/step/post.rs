@@ -92,7 +92,8 @@ pub(super) struct Deed<'a> {
 ///   each other, so in a running row it always does as much as brings them there (`Settled::past_rest`), and from then on no more, also when
 ///   other laws are cut after it. Nor does it need one for rounding: the energies of motion are large numbers, and what they are off by may be more
 ///   than a slight braking gives. What its store has not of that comes out of the heat of the node that moves (`rounding_to_heat`), and
-///   what rounding leaves over goes into that heat and never into a store.
+///   what rounding leaves over goes into that heat and never into a store. A push on a node that held no mass when a running step began is left out
+///   of that step (`Settled::left_out`), and a shorter step is asked for.
 ///   A push out of heat that would drive, and a law after which an inertia
 ///   would not stay above 0, are cut too (`Cut`); `ran_dry` then asks for a shorter step, and the shortest one takes it as it is.
 /// * **An event spends what its own motion brings.** So for an event motion is settled once before anything is judged (`brought`), as if all of it
@@ -207,6 +208,8 @@ pub fn post(
             short.insert(unpaid.store);
         }
     };
+    // A push on a node that was empty at the start is left out; a shorter step loses less of it.
+    early |= settled.left_out;
 
     let end = |moved: &BTreeMap<SlotId, Grains>| -> Result<Vec<f64>> {
         let mut values = stand(ctx, island, start, moved, &deeds, instant)?;
@@ -890,9 +893,14 @@ mod tests {
 
     /// 301 J leave the heat of `a` at once, after `given` was added to it.
     fn grabbed(to: &str, stuff: Value, given: Option<&str>) -> World {
+        let act = if to == "rays" {
+            json!({"send": "rays", "with": {"P": "0 W"}, "energy": "lot", "from": "a"})
+        } else {
+            json!({"energy": "lot", "from": "a", "to": to})
+        };
         let laws = json!([{
             "id": "grabs", "on": ["a"], "event": true, "makes_work": "for the test", "num": {"lot": "301 J"},
-            "do": [{"energy": "lot", "from": "a", "to": to}]
+            "do": [act]
         }]);
         let node = json!({"stuff": stuff, "energy": {"held": "0 J"}});
         let mut w = world(laws, &json!({"t": {"nodes": {"a": node}}}));

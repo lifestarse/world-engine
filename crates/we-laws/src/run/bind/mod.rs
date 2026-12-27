@@ -23,7 +23,7 @@ use crate::error::{LawsError, Result};
 use crate::expr::code::Code;
 use build::{Built, Way};
 use scope::{Gauges, Want};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ways::Ways;
 
 /// Most rounds in which the laws may ask for stores that are not there yet.
@@ -34,7 +34,8 @@ const ROUNDS: usize = 60;
 pub struct Leaf {
     /// Left side minus right side.
     pub margin: Code,
-    /// |left| + |right|: the ramp of a running row is 1e-3 of it wide.
+    /// |left| + |right|: the ramp of a running row is 1e-3 of it wide, but never narrower than what 1e-4 of the scales of the stores makes of
+    /// the margin (`step::eval`).
     pub size: Code,
     /// `<` and `<=`: true where the margin is below 0.
     pub below: bool,
@@ -79,7 +80,7 @@ pub struct Spin {
 /// **Motion.** A law that pushes has a [`What::Push`] and beside it flows that follow from it: [`What::Follow`] (another speed that
 /// changes with it) and [`What::Work`] (the power, out of who pays or into who takes the heat). These are there for the solver
 /// alone, so that slopes, errors, fading and the search for changes see all that a push does. When the amounts become grains
-/// ([`super::step::impulse`]) only the amount of the push counts; speeds and work are worked out from it so that the books close.
+/// (`step::impulse`) only the amount of the push counts; speeds and work are worked out from it so that the books close.
 /// The same holds for mass that takes its motion along ([`Bound::loads`]) and for an inertia that changes ([`Spin`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -271,7 +272,7 @@ pub struct Bound {
     pub reads: BTreeSet<SlotId>,
     /// Does anything in it read a clock?
     pub reads_time: bool,
-    /// The longest step it allows: 1/16 of a cycle that a rate reads, 1/2 of one that only a condition reads.
+    /// The longest step it allows: 1/16 of a cycle that a rate reads, also in an `if` inside it; 1/2 of one that only `when` reads.
     pub longest_ms: Option<Ms>,
     /// Nodes that must be stepped together with it (none of them outside).
     pub nodes: BTreeSet<String>,
@@ -347,11 +348,16 @@ impl Binding {
     /// than 60 rounds is an error). At last `instead_of`, doubled ways, islands.
     ///
     /// `instead_of` takes the other law away where this one has every word it needs, at the same nodes and link. (The prototype asks for
-    /// the same reaction too; here a law without a reaction takes the place of the other for all its reactions.)
+    /// the same reaction too; here a law without a reaction takes the place of the other for all its reactions.) A law that gives way still
+    /// takes others away: if z stands instead of y and y instead of x, only z acts. All three tell the same thing, so x beside z
+    /// would count it twice.
     ///
     /// Refused:
     /// * two laws that move the same thing between the same two nodes by the same `path`:
-    ///   `<law> and <law> both move heat between x.n and x.o by the path "p"; one of them must go` (what: `heat` or the kind or tag);
+    ///   `<law> and <law> both move heat between x.n and x.o by the path "p"; one of them must go, or ...` (what: `heat` or the kind or tag).
+    ///   Links do not count here: over two links it may be one flow told twice or two real ones, and only another path says which;
+    /// * laws that take each other's place in a circle where they meet: none of them would act, and nothing tells which one should:
+    ///   `x and y take each other's place at x.n`. If a law outside the circle takes the place of one of them, that one acts;
     /// * everything that [`build::law`] refuses, unless another law takes the place of the refused one.
     pub fn make(book: &Book, places: &mut Places, stores: &mut Stores) -> Result<Binding> {
         for _ in 0..ROUNDS {
@@ -421,7 +427,7 @@ impl Round<'_> {
 
         let mut faults = BTreeMap::new();
         for (law, site, e) in self.refused {
-            match replaced.by(law, &site) {
+            match replaced.by(law, &site)? {
                 Some(because) => asleep.push(replaced_at(law, site, because)),
                 None => {
                     faults.insert(site.key(law), e);
@@ -433,8 +439,11 @@ impl Round<'_> {
         }
         let mut awake = Vec::new();
         for (bound, ways) in self.awake {
-            let law = book.laws.get(&bound.law);
-            match law.and_then(|law| Some((law, replaced.by(law, &bound.site)?))) {
+            let taken = match book.laws.get(&bound.law) {
+                Some(law) => replaced.by(law, &bound.site)?.map(|why| (law, why)),
+                None => None,
+            };
+            match taken {
                 Some((law, because)) => asleep.push(replaced_at(law, bound.site, because)),
                 None => awake.push((bound, ways)),
             }
@@ -445,14 +454,13 @@ impl Round<'_> {
         asleep.sort_by(|a, b| (&a.law, &a.site).cmp(&(&b.law, &b.site)));
 
         let mut laws: Vec<Bound> = Vec::new();
-        let mut taken: BTreeMap<Way, String> = BTreeMap::new();
+        // Who moves it already: the law and its key.
+        let mut taken: BTreeMap<Way, (String, String)> = BTreeMap::new();
         for (bound, ways) in awake {
             for way in ways {
                 match taken.get(&way) {
-                    Some(first) if *first != bound.law => {
-                        return Err(twice(first, &bound.law, &way))
-                    }
-                    _ => taken.insert(way, bound.law.clone()),
+                    Some(first) if first.0 != bound.law => return Err(twice(first, &bound, &way)),
+                    _ => taken.insert(way, (bound.law.clone(), bound.key.clone())),
                 };
             }
             laws.push(bound);
@@ -471,7 +479,10 @@ impl Round<'_> {
     }
 }
 
-fn twice(first: &str, second: &str, way: &Way) -> LawsError {
+/// `first`: a law and its key. The keys name the links.
+fn twice(first: &(String, String), second: &Bound, way: &Way) -> LawsError {
+    let (law, key) = first;
+    let (other_law, other_key) = (&second.law, &second.key);
     let Way {
         one,
         other,
@@ -479,7 +490,7 @@ fn twice(first: &str, second: &str, way: &Way) -> LawsError {
         path,
     } = way;
     LawsError::why(format!(
-        "{first} and {second} both move {what} between {one} and {other} by the path \"{path}\"; one of them must go"
+        "{law} and {other_law} both move {what} between {one} and {other} by the path \"{path}\"; one of them must go, or, if both flows are real, one needs another path, a new name under \"paths\" (they are {key} and {other_key})"
     ))
 }
 
@@ -492,7 +503,7 @@ fn replaced_at(law: &Law, site: Site, because: String) -> Asleep {
     }
 }
 
-/// Who takes a place: for which reaction (None: for all), and the law.
+/// A law at a place: its reaction (None: it has none, and takes the place of another for all), and its name.
 type Taker = (Option<String>, String);
 
 /// Which laws give way at which places: by law and place, who takes it.
@@ -508,10 +519,137 @@ impl Replaced {
         }
     }
 
-    fn by(&self, law: &Law, site: &Site) -> Option<String> {
-        let takers = self.0.get(&(law.id.clone(), site.place(law)))?;
-        let same = |r: &Option<String>| r.is_none() || *r == site.reaction;
-        let (_, taker) = takers.iter().find(|(r, _)| same(r))?;
-        Some(format!("{taker} takes its place"))
+    /// Who takes the place of a law at a place.
+    fn takers(&self, (reaction, law): &Taker, place: &str) -> Vec<&Taker> {
+        let all = self.0.get(&(law.clone(), place.to_string()));
+        all.into_iter()
+            .flatten()
+            .filter(|(r, _)| r.is_none() || r == reaction)
+            .collect()
+    }
+
+    /// Why a law gives way. None: nobody takes its place. It names the nearest one that does not give way itself: who takes the place, or
+    /// who takes the place of that one. An error: there is none, they all give way to each other.
+    fn by(&self, law: &Law, site: &Site) -> Result<Option<String>> {
+        let place = site.place(law);
+        let this = (site.reaction.clone(), law.id.clone());
+        let mut todo = VecDeque::from(self.takers(&this, &place));
+        if todo.is_empty() {
+            return Ok(None);
+        }
+        let mut seen = BTreeSet::new();
+        while let Some(taker) = todo.pop_front() {
+            let next = self.takers(taker, &place);
+            if next.is_empty() {
+                return Ok(Some(format!("{} takes its place", taker.1)));
+            }
+            if seen.insert(taker) {
+                todo.extend(next);
+            }
+        }
+        Err(self.circle(&this, &place))
+    }
+
+    /// The refusal of the circle that is met on the way from a law to who takes its place.
+    fn circle(&self, from: &Taker, place: &str) -> LawsError {
+        let mut way = vec![from];
+        let mut last = from;
+        while let Some(next) = self.takers(last, place).first().copied() {
+            if let Some(first) = way.iter().position(|t| *t == next) {
+                way.drain(..first);
+                break;
+            }
+            way.push(next);
+            last = next;
+        }
+        let names: BTreeSet<&str> = way.iter().map(|(_, law)| law.as_str()).collect();
+        let names: Vec<&str> = names.into_iter().collect();
+        LawsError::why(format!(
+            "{} take each other's place at {}",
+            names.join(" and "),
+            place.trim_start_matches('@')
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{check, Sources};
+    use serde_json::{json, Value};
+
+    /// A law that changes a word which the node has, instead of these others.
+    fn law(id: &str, instead_of: &[&str]) -> Value {
+        json!({"id": id, "on": ["a"], "do": [{"state": "a.x", "by": "1 s^-1"}], "instead_of": instead_of})
+    }
+
+    /// The same for nodes that have `y` too. The one here has not.
+    fn elsewhere(id: &str, instead_of: &[&str]) -> Value {
+        let mut row = law(id, instead_of);
+        row["when"] = json!("a.y>0");
+        row
+    }
+
+    /// Who acts at the one node, and who does not and why.
+    fn bound(laws: &[Value]) -> std::result::Result<(Vec<String>, Vec<String>), String> {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {"x": ["1", "a number"], "y": ["1", "another number"]},
+            "laws": laws
+        });
+        let things = json!({"t": {"nodes": {"a": {"state": {"x": "0"}}}}});
+        let mut sources = Sources::default();
+        sources.add("book", &book.to_string()).unwrap();
+        sources.add("things", &things.to_string()).unwrap();
+        let c = check(&sources, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = c.book.unwrap();
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        places
+            .add(&book, &mut stores, "t", &c.things["t"], 0)
+            .unwrap();
+        let made = Binding::make(&book, &mut places, &mut stores).map_err(|e| e.to_string())?;
+        let why = |a: &Asleep| {
+            let because = a.because.clone();
+            format!("{}: {}", a.law, because.unwrap_or(a.lacks.join(" ")))
+        };
+        let acts = made.laws.iter().map(|l| l.law.clone()).collect();
+        Ok((acts, made.asleep.iter().map(why).collect()))
+    }
+
+    fn only(laws: &[Value], acts: &str, asleep: &[&str]) {
+        let (awake, others) = bound(laws).unwrap();
+        assert_eq!(awake, [acts]);
+        assert_eq!(others, asleep);
+    }
+
+    #[test]
+    fn a_law_that_gives_way_still_takes_the_place_of_others() {
+        let row = [law("w1", &[]), law("w2", &["w1"]), law("w3", &["w2"])];
+        let gone = ["w1: w3 takes its place", "w2: w3 takes its place"];
+        only(&row, "w3", &gone);
+        // Where the last one lacks a word it takes no place.
+        let row = [law("w1", &[]), law("w2", &["w1"]), elsewhere("w3", &["w2"])];
+        only(&row, "w2", &["w1: w2 takes its place", "w3: a.y"]);
+    }
+
+    #[test]
+    fn laws_that_take_each_others_place_are_refused_where_they_meet() {
+        let want = Err("w1 and w2 take each other's place at t.a".to_string());
+        let two = [law("w1", &["w2"]), law("w2", &["w1"])];
+        assert_eq!(bound(&two), want);
+        // One that only stands behind the circle is not named.
+        let behind = [law("w0", &[]), law("w1", &["w0", "w2"]), law("w2", &["w1"])];
+        assert_eq!(bound(&behind), want);
+        let three = [law("w1", &["w2"]), law("w2", &["w3"]), law("w3", &["w1"])];
+        let all = "w1 and w2 and w3 take each other's place at t.a";
+        assert_eq!(bound(&three), Err(all.to_string()));
+        // No circle where one of them cannot act.
+        let one = [law("w1", &["w2"]), elsewhere("w2", &["w1"])];
+        only(&one, "w1", &["w2: a.y"]);
+        // Somebody else takes the place of one of them, and so of both.
+        let settled = [law("w1", &["w2"]), law("w2", &["w1"]), law("w3", &["w1"])];
+        let gone = ["w1: w3 takes its place", "w2: w3 takes its place"];
+        only(&settled, "w3", &gone);
     }
 }

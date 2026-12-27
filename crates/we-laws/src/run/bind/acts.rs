@@ -558,6 +558,12 @@ fn state_of(s: &mut PlaceScope<'_>, letter: &str, word: &str) -> Result<SlotId> 
         return s.link_state(word);
     }
     let spot = s.spot(letter)?;
+    // A word in J may be a plain state at one node and a store of energy at another, so only the place can tell.
+    if spot.energy.contains_key(word) {
+        return Err(LawsError::why(format!(
+            "{letter}.{word} is conserved or follows from what is conserved; use energy, move or turn with a giver and a taker"
+        )));
+    }
     let Some(slot) = spot.state.get(word) else {
         return Err(s.lacking(format!("{letter}.{word}")));
     };

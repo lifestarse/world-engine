@@ -53,7 +53,7 @@ impl World {
     /// * A row that is not on sends zeros. So does one that is on and that the kernel does not let act ([`rates`]: uphill, outside a range, backwards, a
     ///   sent value without a number, ...), with a gap.
     /// * A row that acts only in part (near a strict threshold, an empty store or 0 K) still sends what the book says, with the gap `unpaid`.
-    /// * v is told if nothing was told yet and one value is not 0, or if for one value |v - L| > step x max(|v|, |L|, 0.1 x peak) with L what was
+    /// * v is told if nothing was told yet and one value is not 0, or if for one value |v - L| > step x max(|v|, |L|, 1e-9 x peak) with L what was
     ///   told last, or if v became 0 or stopped being 0. Then [`super::Air`] holds it, the peak grows to it, or is 0 again if all values are 0.
     /// * `again`: for each lasting signal that is not silent and each hearer of it, if the sender or the hearer is a node of this island: the
     ///   [`super::Path`] is made anew, and if it [`super::Path::is_other_than`] the one in [`super::Heard`], this hearer is told.

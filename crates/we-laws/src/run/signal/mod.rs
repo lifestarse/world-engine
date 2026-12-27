@@ -10,7 +10,7 @@
 //! | [`seen`] | what is felt at a distance, for who looks at the world from outside | `seen` |
 //!
 //! **Two sorts.** A running row sends a **lasting** signal. It is told again only when a value has changed by more than `step` of the
-//! carrier (counted against the larger of the old and the new value, and at least against a tenth of the most it has been). The
+//! carrier (counted against the larger of the old and the new value, and at least against 1e-9 of the most it has been). The
 //! row of an event or a date sends a **pulse**. It is felt for the one instant at which it arrives, by events alone.
 //!
 //! **Who goes by.** Nobody who moves and hears a lasting carrier, or sends one, goes more than a quarter of the way to the other in one step (less, if `step` is
