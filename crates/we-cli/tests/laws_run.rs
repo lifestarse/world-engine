@@ -420,14 +420,20 @@ fn a_thing_whose_laws_send_can_be_placed_and_they_act() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The file of one shipped thing, after `change`.
+/// The file of one shipped thing, after `change`. The shipped files are loaded with it, and two different things
+/// with one id are refused, so a changed thing gets the id `my_<name>`; an unchanged one keeps its own.
 fn one_thing(dir: &Path, name: &str, change: impl FnOnce(&mut Value)) -> String {
     let text = std::fs::read_to_string(shipped().join("things.json")).unwrap();
-    let mut all: Value = serde_json::from_str(&text).unwrap();
-    let mut thing = all[name].take();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let mut thing = all[name].clone();
     assert!(thing.is_object(), "no {name}");
     change(&mut thing);
-    put(dir, "thing.json", &json!({ name: thing }).to_string())
+    let id = if thing == all[name] {
+        name.to_string()
+    } else {
+        format!("my_{name}")
+    };
+    put(dir, "thing.json", &json!({ id: thing }).to_string())
 }
 
 /// What the prototype felt in a case at this instant and distance.
@@ -555,7 +561,7 @@ fn the_shipped_charge_is_felt_at_several_distances_each_in_its_time() {
             );
             assert_eq!(
                 (&row["sender"], &row["law"]),
-                (&json!("charge.keg"), &json!("release"))
+                (&json!("my_charge.keg"), &json!("release"))
             );
             assert_eq!(
                 (&row["sent_at_ms"], &row["delay_ms"]),

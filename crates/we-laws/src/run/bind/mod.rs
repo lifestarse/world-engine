@@ -291,7 +291,7 @@ pub struct Asleep {
     pub site: Site,
     /// Every word it lacks here, as it stands in the law (`missing`), sorted. For a reaction also the kinds it would use up.
     pub lacks: Vec<String>,
-    /// Another reason: `<other law> takes its place`, `everything it touches is outside`.
+    /// Another reason: `<other law> takes its place`, `no node inside has a part in it that can change`.
     pub because: Option<String>,
 }
 

@@ -367,7 +367,7 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    /// The next input. A carrier without `feel` hands on what is sent under the same name: that keeps its first place, the number is the same.
+    /// The next input. What is sent may be felt under the same name, without `feel` or handed on in it as it is: the name keeps its first place, the number is the same.
     fn input(&mut self, name: &str, dim: &Dim) -> Result<()> {
         let meaning = Named {
             ops: vec![Op::Arg(self.next)],

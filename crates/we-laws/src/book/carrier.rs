@@ -3,7 +3,7 @@ use super::settings::{dotless, find_word};
 use super::{bare_name, expression, under, Names, Word};
 use crate::error::{LawsError, Result};
 use crate::expr::compile::{compile, compile_in, Ty};
-use crate::expr::Expr;
+use crate::expr::{Expr, Node};
 use crate::formula::Library;
 use crate::json::Row;
 use crate::quantity::Quantity;
@@ -43,11 +43,11 @@ impl Carrier {
     /// source reads; `for` of the prototype is read by nobody and therefore refused.
     ///
     /// In `speed` and `feel` the names are what is sent, `r` (m), `dx dy dz` (m), the numbers, the words in `reads` and, in `feel`,
-    /// the other felt values. Without `feel` what is sent is felt.
+    /// the other felt values. Without `feel` what is sent is felt. A sent value may be handed on as it is, `"P": "P"`.
     ///
     /// Refused: a carrier that sends no value; a speed that is not in m s^-1; `carries` other than `energy`; `joins` other than `max`; a name in `adds` or `within` that is not
     /// sent, or in `least` that is not felt; a range that is not `[lo, hi]`; a `step` not between 0 and 1; a felt value called
-    /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.`, `b.` or `m.`, is
+    /// `says`, `from` or `back`; one name with two meanings, also a felt value that is called like a sent one and is anything but that value; a word in `reads` that does not start with `a.`, `b.` or `m.`, is
     /// not in `words`, or has another unit there; a `pass` that reads anything but words of the link `l.` and the ends `a.` `b.`, or is no plain number.
     /// A speed or a `feel` that reads a cycle is refused by [`Carrier::reads_no_cycle`], because `words` do not tell a cycle from a constant.
     /// All messages start with `carrier <id>`.
@@ -131,7 +131,7 @@ impl Carrier {
             }
         };
         let feel = match row.has("feel") {
-            true => read_feel(&row, &mut names)?,
+            true => read_feel(&row, &sends, &mut names)?,
             false => {
                 let mut same = Vec::new();
                 for (name, dim) in &sends {
@@ -284,18 +284,29 @@ fn read_words(
     Ok(out)
 }
 
-/// The felt values, each worked out from what stands before it. They are added to `names`.
-fn read_feel(row: &Row<'_>, names: &mut Names<'_>) -> Result<Vec<(String, Expr, Dim)>> {
+/// The felt values: first the sent ones that are handed on as they are, then the others, each worked out from what stands before it.
+/// The others are added to `names`.
+fn read_feel(
+    row: &Row<'_>,
+    sends: &BTreeMap<String, Dim>,
+    names: &mut Names<'_>,
+) -> Result<Vec<(String, Expr, Dim)>> {
     let mut given = BTreeMap::new();
+    let mut out = Vec::new();
     for (name, e) in row.pairs("feel")? {
         felt_name(name)?;
-        // Else a felt value called like a sent one would seem to be worked out from itself.
+        let e = expression(e).map_err(|x| under(name, x))?;
+        // Handed on as it is, the name still has one meaning.
+        let same = matches!(&e.node, Node::Name(n) if n == name);
+        if let Some(dim) = sends.get(name).filter(|_| same) {
+            out.push((name.to_string(), e, dim.clone()));
+            continue;
+        }
         if names.known.contains_key(name) {
             return Err(LawsError::why(format!("\"{name}\" has two meanings")));
         }
-        given.insert(name.to_string(), expression(e).map_err(|x| under(name, x))?);
+        given.insert(name.to_string(), e);
     }
-    let mut out = Vec::new();
     for (name, e) in super::law::in_order(given)? {
         let dim = match compile(&e.node, names).map_err(|x| under(&name, x))? {
             (_, Ty::Num(dim)) => dim,

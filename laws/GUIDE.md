@@ -279,7 +279,9 @@ The heat it sets free follows from `h` of its kinds. Nobody writes it down; a la
 `r` is a reaction. Any other letter is found by a reference of a node: `"on": {"a": "", "o": "a.owner"}`.
 
 **Where it acts.** A law acts wherever every word that it reads is there. Nobody names it in a thing: give the pan a `lid` and its link a `view`, and the law of heat
-rays wakes. A word that a law changes must stand under `state`. Where all is outside, nothing acts.
+rays wakes. A word that a law changes must stand under `state`. That is enough where `a` is not outside. Where `a` is outside, the law
+sleeps unless it reads or changes something that can change at another node, one that is not outside; a word under `par` cannot change. So a law that only sends, from an outside
+`a` over a link, needs a word of the other end that can change, such as `"when": "b.lit>0"`. Else `why` says `no node inside has a part in it that can change`.
 
 **Three sorts of rows:**
 
@@ -397,7 +399,7 @@ A carrier says how something travels and what is felt of it: rays, a sound, a sm
 |---|---|
 | `sends` | what is sent: names with units, `{"P": "W"}`. At least one |
 | `speed` | how fast, in m s^-1. Without it nobody can send it |
-| `feel` | what is felt: names with expressions. They may use each other. Left out: what is sent is felt. A felt name must differ from every sent one |
+| `feel` | what is felt: names with expressions. They may use each other. Left out: what is sent is felt. A felt name must differ from every sent one, unless it hands that value on as it is: `{"P": "P"}` |
 | `num` | numbers of its own |
 | `reads` | words that `speed` and `feel` use, with units: `a.` is the sender, `b.` the hearer, `m.` the first outside node linked to the hearer, else to the sender (the air around, with its wind) |
 | `within` | for a sent name `[lo, hi]`: the range in which the row is true. Outside it nothing arrives, and that is a gap |
@@ -767,7 +769,7 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `carrier {"sends": {}}` | `sends nothing, so nobody could hear it` | name a value with its unit |
 | `carrier {"speed": "1 m"}` | `1 m has unit m, needs m s^-1` | a speed |
 | `carrier {"speed": "w.c*(1+w.day)"}` | `reads w.day, which runs with time; send it as a value` | send it as a value |
-| `carrier {"feel": {"P": "P"}}` | `"P" has two meanings` | another name for what is felt |
+| `carrier {"feel": {"P": "P/2"}}` | `"P" has two meanings` | another name for what is felt; only `"P": "P"` may keep the name |
 | `carrier {"reads": {"wind": "m s^-1"}}` | `must be a word of a. (sender), b. (hearer) or m.` | a letter before the word |
 | `carrier {"least": {"loud": 1}}` | `least: loud is not felt` | a name under `feel` |
 | `carrier {"within": {"P": [5, 1]}}` | `within: P must be [lo, hi], two numbers with lo below hi` | turn them about |

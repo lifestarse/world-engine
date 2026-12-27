@@ -14,8 +14,8 @@ use crate::expr::code::{Code, Op};
 use crate::expr::{compile, run, Expr, NoEnv};
 use std::collections::BTreeSet;
 
-/// Why a law sleeps where nothing can change.
-const OUTSIDE: &str = "everything it touches is outside";
+/// Why a law sleeps where nothing can change. What is constant, such as a `par`, has no part that can change.
+const OUTSIDE: &str = "no node inside has a part in it that can change";
 /// A step is not longer than this part of a cycle that a rate or a sent value reads, and of one that only a condition reads.
 const PARTS_FOR_A_RATE: Ms = 16;
 const PARTS_FOR_A_CONDITION: Ms = 2;
@@ -107,7 +107,8 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
 /// **Dates**: `every` and `at` must come out as constants, else a save would change them: `every reads something that can change`. They are rounded to whole ms;
 /// `every` is at least 1 ms, `at` not before the start of the world.
 ///
-/// A law all of whose nodes are outside sleeps with `everything it touches is outside`. If a word is lacking, all words that it lacks are listed
+/// A law sleeps with `no node inside has a part in it that can change` if its `a` is outside and it reads and changes no store of a node inside: also one that only
+/// sends from an outside node along a link to a node inside. If a word is lacking, all words that it lacks are listed
 /// (`missing`): every name of `exprs` that cannot be read, the stores of its ends, the kinds of its reaction (`a.kg.<kind>`).
 pub fn law(
     book: &Book,

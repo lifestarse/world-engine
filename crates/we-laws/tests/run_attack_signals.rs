@@ -910,9 +910,21 @@ fn who_is_outside_sends_only_through_a_link() {
     ));
     no_gaps(&w);
 
-    let sounds =
+    // Over a link too it sleeps, and says why, as long as nothing that can change at the other end has a part in it.
+    let mut sounds =
         json!({"id": "sounds", "on": ["a", "b"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]});
     let t = json!({"nodes": nodes, "links": [{"a": "p", "b": "q"}]});
+    let mut w = placed(&hum(), &json!([sounds, hears(0.5)]), &t);
+    assert_eq!(felt(&mut w, 100_000), 0.0);
+    let why = w.why("t", "sounds").unwrap();
+    let [Why::Sleeps { lacks, because, .. }] = why.as_slice() else {
+        panic!("{why:?}");
+    };
+    assert!(lacks.is_empty(), "{lacks:?}");
+    let want = "no node inside has a part in it that can change";
+    assert_eq!(because.as_deref(), Some(want));
+
+    sounds["when"] = json!("b.hits<5");
     let mut w = placed(&hum(), &json!([sounds, hears(0.5)]), &t);
     assert_eq!([3_399, 3_400].map(|t| felt(&mut w, t)), [0.0, 2.0]);
     assert_eq!(dates(&w, "hears"), [3_400]);

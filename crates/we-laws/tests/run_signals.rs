@@ -182,15 +182,16 @@ fn two_pulses_in_one_ms_are_two_events() {
 fn a_pulse_is_heard_in_the_ms_in_which_something_else_set_off_the_same_event() {
     let carriers = json!({
         "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"},
-        "ring": {"sends": {"v": "1"}, "speed": "10 m s^-1"}
+        "bell": {"sends": {"v": "1"}, "speed": "10 m s^-1"}
     });
     let laws = json!([
         calls(),
-        {"id": "rings", "on": ["a"], "do": [{"send": "ring", "with": {"v": "a.loud"}}]},
-        {"id": "hears", "on": ["a"], "event": true, "when": "(a.gets.ring.v>0.5 and a.hits<0.5) or a.gets.hum.v>0.5",
+        {"id": "rings", "on": ["a"], "do": [{"send": "bell", "with": {"v": "a.loud"}}]},
+        {"id": "hears", "on": ["a"], "event": true, "when": "(a.gets.bell.v>0.5 and a.hits<0.5) or a.gets.hum.v>0.5",
          "do": [{"state": "a.hits", "by": "1"}]}
     ]);
-    // The ring lasts and takes 8.4 s for 84 m; the call at 5 s takes 3.4 s for 34 m.
+    // Both arrive at 8.4 s, in the order of the carriers: first the bell sets off the event, then the hum does.
+    // The bell lasts and takes 8.4 s for 84 m; the call at 5 s takes 3.4 s for 34 m.
     let nodes = json!({"p": caller(0.0), "q": hearer(34.0), "r": sounder(118.0, "1")});
     let mut w = world(carriers, laws, nodes);
     w.run_to(8_399).unwrap();

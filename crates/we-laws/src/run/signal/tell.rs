@@ -608,7 +608,7 @@ mod tests {
                 "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
                 "vx": ["m s^-1", "how fast it goes east"],
                 "loud": ["1", "how loud it is"], "odd": ["1", "a number that may have no root"],
-                "far": ["1", "how far away it was heard, in m"],
+                "away": ["1", "how far away it was heard, in m"],
                 "held": ["J", "what is stored"]
             },
             "carriers": {"hum": carrier},
@@ -635,13 +635,13 @@ mod tests {
         let laws = json!([
             {"id": "m1", "on": ["a"], "do": [
                 {"send": "hum", "with": {"P": "a.loud*1 W"}, "energy": "a.loud*1 W", "from": "a.held"},
-                {"state": "a.far", "by": "sqrt(a.odd)*1 s^-1"}
+                {"state": "a.away", "by": "sqrt(a.odd)*1 s^-1"}
             ]},
             {"id": "m2", "on": ["a"], "event": true, "when": "a.gets.hum.P>5 W", "do": [{"state": "a.vx", "by": "1 m s^-1"}]}
         ]);
         let p = json!({
             "par": {"x": "0 m", "y": "0 m", "z": "0 m", "loud": "10"},
-            "state": {"odd": "1", "far": "0"}, "energy": {"held": "1e6 J"}
+            "state": {"odd": "1", "away": "0"}, "energy": {"held": "1e6 J"}
         });
         let q = json!({"par": {"x": "34 m", "y": "0 m", "z": "0 m"}, "state": {"vx": "0 m s^-1"}});
         let hum = json!({"sends": {"P": "W"}, "carries": "energy"});
@@ -672,10 +672,10 @@ mod tests {
         let laws = json!([
             sends,
             {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
-            {"id": "m3", "on": ["a"], "event": true, "when": "a.gets.hum.near>1.5", "do": [{"state": "a.far", "by": "a.gets.hum.way"}]}
+            {"id": "m3", "on": ["a"], "event": true, "when": "a.gets.hum.near>1.5", "do": [{"state": "a.away", "by": "a.gets.hum.way"}]}
         ]);
         let p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m"}, "state": {"loud": "1"}});
-        let q = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1"}, "state": {"x": "0 m", "far": "0"}});
+        let q = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1"}, "state": {"x": "0 m", "away": "0"}});
         let hum = json!({"sends": {"v": "1"}, "num": {"r1": "1 m"}, "feel": {"near": "v", "way": "r/r1"}});
         world(&hum, &laws, &p, &q)
     }
@@ -688,7 +688,7 @@ mod tests {
             matches!(at[..], [t] if (549_999..=550_002).contains(&t)),
             "{at:?}"
         );
-        let far = get(w, "t.q", "far");
+        let far = get(w, "t.q", "away");
         assert!((far - 500.0).abs() < 0.01, "{far}");
         assert_eq!(w.gaps().count(), 0);
     }
@@ -726,10 +726,10 @@ mod tests {
             {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
             {"id": "m3", "on": ["a"], "do": [{"state": "a.x", "by": "a.odd*1 m s^-1"}]},
             {"id": "m4", "on": ["a"], "event": true, "when": "a.x<2000 m", "do": [{"state": "a.odd", "by": "100"}]},
-            {"id": "m5", "on": ["a"], "event": true, "when": "a.gets.hum.near>0.5", "do": [{"state": "a.far", "by": "a.gets.hum.way"}]}
+            {"id": "m5", "on": ["a"], "event": true, "when": "a.gets.hum.near>0.5", "do": [{"state": "a.away", "by": "a.gets.hum.way"}]}
         ]);
         let p = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1", "loud": "1"}, "state": {"x": "0 m"}});
-        let q = json!({"par": {"y": "0 m", "z": "0 m"}, "state": {"x": "100000 m", "odd": "-100", "far": "0"}});
+        let q = json!({"par": {"y": "0 m", "z": "0 m"}, "state": {"x": "100000 m", "odd": "-100", "away": "0"}});
         let hum = json!({
             "speed": "1000 m s^-1", "sends": {"v": "1"}, "num": {"r1": "1 m"},
             "feel": {"near": "v*(10 m/(r+1 m))", "way": "r/r1"}
@@ -750,7 +750,7 @@ mod tests {
             matches!(heard[..], [t] if (1_979_000..=1_988_000).contains(&t)),
             "{heard:?}"
         );
-        let far = get(&once, "t.q", "far");
+        let far = get(&once, "t.q", "away");
         assert!((12.5..=19.0).contains(&far), "{far}");
         assert_eq!(once.gaps().count(), 0);
         let want = once.save().unwrap();

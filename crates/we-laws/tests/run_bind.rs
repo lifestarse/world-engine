@@ -814,10 +814,18 @@ fn a_law_that_only_sends_acts_and_what_it_sends_counts_as_read() {
     thing["nodes"]["n"]["outside"] = json!(true);
     let s = bind(&[calls(cycle, json!({}))], &thing);
     assert_eq!(s.law(key).nodes, BTreeSet::from(["x.o".to_string()]));
-    let s = bind(&[calls("l.open*2 m s^-1", json!({}))], &thing);
-    assert!(s.keys().is_empty());
-    let because = s.asleep("calls", "x.n").because.as_deref();
-    assert_eq!(because, Some("everything it touches is outside"));
+    // What is constant is no such part, also if it belongs to the node inside.
+    thing["nodes"]["o"]["par"] = json!({"open": "2"});
+    for v in ["l.open*2 m s^-1", "b.open*2 m s^-1"] {
+        let s = bind(&[calls(v, json!({}))], &thing);
+        assert!(s.keys().is_empty(), "{v}");
+        let because = s.asleep("calls", "x.n").because.as_deref();
+        assert_eq!(
+            because,
+            Some("no node inside has a part in it that can change"),
+            "{v}"
+        );
+    }
 }
 
 #[test]
@@ -1238,7 +1246,10 @@ fn nothing_changes_what_is_outside() {
     assert!(s.keys().is_empty() && s.islands().is_empty());
     for law in ["sets", "warms"] {
         let because = s.asleep(law, "x.n").because.as_deref();
-        assert_eq!(because, Some("everything it touches is outside"));
+        assert_eq!(
+            because,
+            Some("no node inside has a part in it that can change")
+        );
     }
 }
 

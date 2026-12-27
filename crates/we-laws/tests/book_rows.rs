@@ -559,6 +559,16 @@ fn a_carrier_is_read_with_the_units_of_what_is_felt() {
         (0.1, false, false)
     );
 
+    // With "feel" a sent value can be handed on as it is, and others may use it.
+    let both = carrier(json!({"sends": {"P": "W", "eta": "1"}, "speed": "w.c",
+        "feel": {"all": "P*eta", "P": "P", "eta": "(eta)"}, "least": {"P": 1}}))
+    .unwrap();
+    let order: Vec<&str> = both.feel.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(order, ["P", "eta", "all"]);
+    for name in ["P", "all"] {
+        assert_eq!(both.felt(name), Some(&units.parse("W").unwrap()), "{name}");
+    }
+
     // Also words of what is outside around the two.
     let through = carrier(json!({"sends": {"smell": "1"}, "reads": {"m.ux": "m s^-1"},
         "speed": "m.ux", "feel": {"near": "smell*m.ux/w.c"}}))
@@ -596,6 +606,8 @@ fn a_carrier_with_a_fault_is_refused_with_the_reason() {
             "worked out from itself",
         ),
         ("feel", json!({"P": "P/2"}), "\"P\" has two meanings"),
+        ("feel", json!({"P": "r"}), "\"P\" has two meanings"),
+        ("feel", json!({"r": "r"}), "\"r\" has two meanings"),
         (
             "feel",
             json!({"says": "P"}),
