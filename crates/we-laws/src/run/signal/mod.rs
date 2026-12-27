@@ -31,7 +31,11 @@ pub use path::Path;
 pub use seen::Seen;
 pub use wave::{Felt, Wave};
 
+use super::place::Node;
+use super::store::SlotId;
 use super::Ms;
+use crate::book::Book;
+use crate::error::{LawsError, Result};
 use std::collections::BTreeMap;
 
 /// All signals of a world. Everything in it is saved.
@@ -50,6 +54,37 @@ pub struct Signals {
     pub heard: BTreeMap<(String, String), Heard>,
     /// By node and carrier, then by emitter: what is felt there now of each lasting signal. One that is felt as nothing has no entry.
     pub got: BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>,
+}
+
+impl Signals {
+    /// The words that arrive at a node, made of the lasting signals: their sum in the order of the emitters, or the largest for a carrier whose
+    /// strongest counts. 0 if nothing is felt.
+    pub(in crate::run) fn words(&self, book: &Book, node: &Node) -> Result<Vec<(SlotId, f64)>> {
+        let mut out = Vec::new();
+        for (id, slots) in &node.gets {
+            let Some(c) = book.carriers.get(id) else {
+                let why = format!("hears {id}, which is no carrier in the book");
+                return Err(LawsError::why(why).at(&node.name));
+            };
+            let from = self.got.get(&(node.name.clone(), id.clone()));
+            for (i, (name, _, _)) in c.feel.iter().enumerate() {
+                let Some(slot) = slots.get(name) else {
+                    let why = format!("has no word for {id}.{name}");
+                    return Err(LawsError::why(why).at(&node.name));
+                };
+                let all = from.into_iter().flat_map(BTreeMap::values);
+                let all = all.filter_map(|xs| xs.get(i).copied());
+                let x = if c.joins_max {
+                    all.reduce(f64::max).unwrap_or(0.0)
+                } else {
+                    // Not `sum()`, which starts at -0.0.
+                    all.fold(0.0, |sum, x| sum + x)
+                };
+                out.push((*slot, x));
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// What an emitter told last.

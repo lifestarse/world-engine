@@ -251,7 +251,7 @@ pub struct Bound {
     pub pulse: Pulse,
     pub leaves: Vec<Leaf>,
     pub when: Gate,
-    /// The conditions of every `if` that a rate or a let used by one contains, for each neighbour of a `sum` and in the energies of
+    /// The conditions of every `if` that a rate, a sent value or a let used by one contains, for each neighbour of a `sum` and in the energies of
     /// `with_mass` too; a change of one is looked for like a change of `when`. Those inside formulas of the library are not in it.
     pub ifs: Vec<Gate>,
     pub flows: Vec<Flow>,
@@ -338,7 +338,7 @@ pub struct Binding {
 impl Binding {
     /// Binds every law at every place where its letters fit.
     ///
-    /// Rounds: a law that can bring a kind to a node, or that reads a field, needs a store there. The builder tells what is
+    /// Rounds: a law that can bring a kind to a node, or that reads a field or what arrives, needs stores there. The builder tells what is
     /// wanted; the stores are made with nothing in them and all is built again, until a round wants nothing (more
     /// than 60 rounds is an error). At last `instead_of`, doubled ways, islands.
     ///
@@ -370,9 +370,14 @@ impl Binding {
             }
             for want in round.wants {
                 match want {
-                    Want::Kind { node, kind } => places.stuff(book, stores, &node, &kind)?,
-                    Want::Field { node, field } => places.field(book, stores, &node, &field)?,
-                };
+                    Want::Kind { node, kind } => {
+                        places.stuff(book, stores, &node, &kind)?;
+                    }
+                    Want::Field { node, field } => {
+                        places.field(book, stores, &node, &field)?;
+                    }
+                    Want::Ear { node, carrier } => places.ear(book, stores, &node, &carrier)?,
+                }
             }
         }
         Err(LawsError::why(format!(
@@ -455,7 +460,7 @@ impl Round<'_> {
             asleep,
             islands,
             seats,
-            waves: BTreeMap::new(),
+            waves: Wave::all(book)?,
         })
     }
 }

@@ -8,7 +8,7 @@ use we_laws::expr::code::Op;
 use we_laws::expr::run::{Env, Stop};
 use we_laws::expr::{run, Code};
 use we_laws::run::bind::{Asleep, Binding, Bound, Gate, Load, Pulse, What};
-use we_laws::run::gauge::Reader;
+use we_laws::run::gauge::{Gauge, Reader};
 use we_laws::run::place::Places;
 use we_laws::run::store::{Owner, SlotId, Stores};
 use we_laws::thing::Thing;
@@ -57,7 +57,12 @@ fn rows(laws: &[Value]) -> Value {
         "reactions": [
             {"id": "ore to fume", "turn": {"ore": -1, "fume": 1}, "by": ["boils"]}
         ],
-        "carriers": {"hum": {"sends": {"v": "m s^-1"}, "speed": "w.c"}},
+        "carriers": {
+            "hum": {"sends": {"v": "m s^-1"}, "speed": "w.c"},
+            "rays": {"sends": {"P": "W", "eta": "1"}, "speed": "w.c", "carries": "energy"},
+            // Nobody can send it, but it can be heard.
+            "tide": {"sends": {"E": "1"}, "feel": {"loud": "E/(r/1 m)", "low": "loud/2"}}
+        },
         "laws": laws,
     });
     if !laws.iter().any(|l| l["id"] == "boils") {
@@ -371,16 +376,20 @@ fn a_law_takes_the_place_of_another_only_where_it_can_act() {
 
 #[test]
 fn a_law_that_is_replaced_cannot_be_refused() {
-    let calls = marks(
-        "calls",
-        json!({"do": [{"send": "hum", "with": {"v": "1 m s^-1"}}]}),
+    let on = json!(["a", "b"]);
+    let sets = marks(
+        "sets",
+        json!({"on": on, "do": [{"state": "b.mark", "by": "1 s^-1"}]}),
     );
-    let thing = json!({"nodes": {"n": hot()}});
-    let want = "calls: send is not in this build yet";
-    refused(std::slice::from_ref(&calls), &thing, want);
-    let quiet = marks("quiet", json!({"instead_of": ["calls"]}));
-    let s = bind(&[calls, quiet], &thing);
-    assert_eq!(s.keys(), ["quiet@x.n"]);
+    let mut thing = two(hot(), hot());
+    thing["nodes"]["o"]["outside"] = json!(true);
+    let want = "sets: x.o.mark is outside; nothing changes it";
+    refused(std::slice::from_ref(&sets), &thing, want);
+    let quiet = marks("quiet", json!({"on": on, "instead_of": ["sets"]}));
+    let s = bind(&[sets, quiet], &thing);
+    assert_eq!(s.keys(), ["quiet@x.n>x.o/x#0"]);
+    let because = s.asleep("sets", "x.n").because.as_deref();
+    assert_eq!(because, Some("quiet takes its place"));
 }
 
 #[test]
@@ -708,17 +717,165 @@ fn every_copy_of_a_force_holds_its_choice_and_the_choice_is_looked_for_once() {
 }
 
 #[test]
-fn what_arrives_is_refused_by_name_where_nothing_else_is_lacking() {
-    let hears = |when: &str| marks("hears", json!({"when": when}));
-    let thing = json!({"nodes": {"n": hot()}});
-    refused(
-        &[hears("a.gets.hum.v>1 m s^-1")],
-        &thing,
-        "hears: gets (signals that arrive) is not in this build yet",
+fn a_send_has_its_values_in_the_order_of_their_names_and_its_energy_goes_under_way() {
+    let calls = json!({"id": "calls", "on": ["a"], "do": [
+        {"state": "a.mark", "by": "1 s^-1"},
+        {"send": "rays", "with": {"eta": "a.mark/4", "P": "a.mark*3 W"}, "energy": "a.mark*2 W", "from": "a"},
+        {"send": "hum", "with": {"v": "if(a.T>300 K, 5 m s^-1, 1 m s^-1)"}},
+        {"send": "rays", "with": {"P": "1 W", "eta": "1"}, "energy": "7 W", "from": "a.held"}
+    ]});
+    let mut n = hot();
+    n["energy"] = json!({"held": "100 J"});
+    let s = bind(&[calls], &json!({"nodes": {"n": n}}));
+    let key = "calls@x.n";
+    s.does(
+        key,
+        &[
+            (1.0, "state x.n.mark"),
+            (2.0, "x.n.H -> ~out.E.under way/rays"),
+            (7.0, "x.n.E.held -> ~out.E.under way/rays"),
+        ],
     );
-    // The missing word stands behind the refused one and is found all the same.
-    let s = bind(&[hears("a.gets.hum.v>1 m s^-1 and a.damp>0")], &thing);
-    assert_eq!(s.lacks("hears", "x.n"), ["a.damp"]);
+    // Only heat is a matter of the second law, and what is sent is free of it.
+    assert_eq!(s.passes(key), [(1, true, false, true)]);
+    let law = s.law(key);
+    assert!(law.heat[0].sent);
+
+    let sends: Vec<(&str, Vec<f64>)> = law
+        .sends
+        .iter()
+        .map(|x| {
+            let values = x.with.iter().map(|c| s.value(c)).collect();
+            (x.carrier.as_str(), values)
+        })
+        .collect();
+    let want = [
+        ("rays", vec![3.0, 0.25]),
+        ("hum", vec![5.0]),
+        ("rays", vec![1.0, 1.0]),
+    ];
+    assert_eq!(sends, want);
+    assert_eq!(law.emitter(2), "calls@x.n!2");
+    // A choice in what is sent is looked for.
+    assert_eq!((law.ifs.len(), law.leaves.len()), (1, 1));
+
+    // Every carrier with a speed is made ready.
+    let waves: Vec<&String> = s.binding.waves.keys().collect();
+    assert_eq!(waves, ["hum", "rays"]);
+    let names: Vec<&str> = s.binding.waves["rays"]
+        .sends
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["P", "eta"]);
+}
+
+#[test]
+fn a_send_tells_every_word_it_lacks() {
+    let calls = json!({"id": "calls", "on": ["a"], "do": [
+        {"send": "rays", "with": {"eta": "a.open", "P": "a.damp*3 W"}, "energy": "a.wait*2 W s^-1", "from": "a.held"}
+    ]});
+    let s = bind(&[calls], &json!({"nodes": {"n": hot()}}));
+    assert!(s.keys().is_empty());
+    let want = ["a.damp", "a.held", "a.open", "a.wait"];
+    assert_eq!(s.lacks("calls", "x.n"), want);
+    // Nothing is opened for a law that sleeps.
+    assert_eq!(s.stores.find("~out.E.under way/rays"), None);
+}
+
+#[test]
+fn a_law_that_only_sends_acts_and_what_it_sends_counts_as_read() {
+    let calls = |v: &str, more: Value| {
+        let act = json!({"send": "hum", "with": {"v": v}});
+        let mut law = json!({"id": "calls", "on": ["a", "b"], "do": [act]});
+        for (k, v) in more.as_object().unwrap() {
+            law[k] = v.clone();
+        }
+        law
+    };
+    let key = "calls@x.n>x.o/x#0";
+    let cycle = "l.open*b.mark*w.day*2 m s^-1";
+    let mut thing = two(hot(), hot());
+    let s = bind(&[calls(cycle, json!({}))], &thing);
+    let law = s.law(key);
+    assert!(law.flows.is_empty() && law.heat.is_empty());
+    assert_eq!(s.names(&law.reads), BTreeSet::from(["x.o.mark"]));
+    assert!(law.reads_time);
+    // Like a rate that reads the cycle: a sixteenth of it.
+    assert_eq!(law.longest_ms, Some(5_400_000));
+    assert_eq!(s.islands(), [["x.n", "x.o"]]);
+
+    // An event sends once, so only its condition is followed.
+    let once = calls(cycle, json!({"event": true, "when": "w.day>0.1"}));
+    let s = bind(&[once], &thing);
+    assert_eq!(s.law(key).longest_ms, Some(43_200_000));
+
+    // Out of an outside node something is sent only if a node inside has a part in it.
+    thing["nodes"]["n"]["outside"] = json!(true);
+    let s = bind(&[calls(cycle, json!({}))], &thing);
+    assert_eq!(s.law(key).nodes, BTreeSet::from(["x.o".to_string()]));
+    let s = bind(&[calls("l.open*2 m s^-1", json!({}))], &thing);
+    assert!(s.keys().is_empty());
+    let because = s.asleep("calls", "x.n").because.as_deref();
+    assert_eq!(because, Some("everything it touches is outside"));
+}
+
+#[test]
+fn a_node_hears_a_carrier_with_all_its_values_once_a_law_reads_one() {
+    let one = marks("one", json!({"when": "a.gets.tide.loud>1"}));
+    let two = marks(
+        "two",
+        json!({"do": [{"state": "a.mark", "by": "(a.gets.tide.loud+1)*1 s^-1"}]}),
+    );
+    let thing = json!({"nodes": {"n": hot()}});
+    let s = bind(&[one, two], &thing);
+    assert_eq!(s.keys(), ["one@x.n", "two@x.n"]);
+    let hears = &s.places.nodes["x.n"].gets;
+    let carriers: Vec<&String> = hears.keys().collect();
+    assert_eq!(carriers, ["tide"]);
+    let slots = s.names(hears["tide"].values());
+    let want = BTreeSet::from(["x.n.gets.tide.loud", "x.n.gets.tide.low"]);
+    assert_eq!(slots, want);
+
+    // Both laws read the same gauge, which says 0 until something arrives.
+    let loud = hears["tide"]["loud"];
+    let read = s.binding.gauges.iter();
+    assert_eq!(read.filter(|g| **g == Gauge::Level(loud)).count(), 1);
+    for key in ["one@x.n", "two@x.n"] {
+        assert!(s.law(key).reads.contains(&loud), "{key}");
+    }
+    s.does("two@x.n", &[(1.0, "state x.n.mark")]);
+    assert!(!s.binding.waves.contains_key("tide"));
+}
+
+#[test]
+fn an_outside_node_hears_nothing() {
+    let when = "b.gets.hum.v>1 m s^-1 and a.gets.hum.v>1 m s^-1 and a.damp>0";
+    let hears = marks("hears", json!({"on": ["a", "b"], "when": when}));
+    let mut thing = two(hot(), hot());
+    thing["nodes"]["o"]["outside"] = json!(true);
+    let s = bind(&[hears], &thing);
+    assert_eq!(s.lacks("hears", "x.n"), ["a.damp", "b.gets.hum.v"]);
+    // A law that sleeps makes nobody hear.
+    assert!(s.places.nodes.values().all(|n| n.gets.is_empty()));
+}
+
+/// More neighbours than there are rounds.
+#[test]
+fn many_neighbours_are_made_to_hear_in_one_round() {
+    let law = marks("joins", json!({"when": "sum(b.gets.hum.v)>1 m s^-1"}));
+    let mut nodes = serde_json::Map::new();
+    let mut links = Vec::new();
+    nodes.insert("mid".into(), hot());
+    for i in 0..70 {
+        let name = format!("p{i}");
+        links.push(link("mid", &name));
+        nodes.insert(name, hot());
+    }
+    let s = bind(&[law], &json!({"nodes": nodes, "links": links}));
+    let law = s.law("joins@x.mid");
+    let heard = law.reads.iter().filter(|x| s.name(**x).contains(".gets."));
+    assert_eq!((heard.count(), law.nodes.len()), (70, 71));
 }
 
 /// Ore goes from a to b; `by` pays if it is lifted.
@@ -1306,7 +1463,17 @@ fn the_order_of_rows_changes_nothing() {
         "id": "pushes", "on": ["a", "b"],
         "do": [{"push": "l.open*6 N", "by": "a.held", "to": "b", "against": "b"}]
     });
+    let calls = json!({"id": "calls", "on": ["a"], "do": [
+        {"send": "rays", "with": {"P": "a.mark*1 W", "eta": "1"}, "energy": "a.mark*1 W", "from": "a"},
+        {"send": "hum", "with": {"v": "a.vx"}}
+    ]});
+    let hears = marks(
+        "hears",
+        json!({"when": "a.gets.hum.v>1 m s^-1 or a.gets.tide.low>1"}),
+    );
     let mut laws = vec![
+        calls,
+        hears,
         warms("touch"),
         slides,
         marks("alone", json!({})),

@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 /// Why a law sleeps where nothing can change.
 const OUTSIDE: &str = "everything it touches is outside";
-/// A step is not longer than this part of a cycle that a rate reads, and of one that only a condition reads.
+/// A step is not longer than this part of a cycle that a rate or a sent value reads, and of one that only a condition reads.
 const PARTS_FOR_A_RATE: Ms = 16;
 const PARTS_FOR_A_CONDITION: Ms = 2;
 
@@ -98,8 +98,11 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
 /// * state: of a node or of the link. A state of an outside node cannot be changed: refused with `x.n is outside; nothing changes it`.
 ///   If it is the inertia of a motion of the node, `pays` gives or gets the work ([`super::Spin`]).
 /// * push: see [`super::What`] and push.rs. A move or a turn that brings mass to another node: what goes with it, height and motion.
+/// * send: a [`super::Send`] with the values in the order of their names. If energy goes with it, a pair as above from its store to the account
+///   `~out.E.under way/<carrier>`. A law that only sends has no flows and acts all the same.
 ///
-/// **Refused by name in this part**, but only where the law has all its words, so that a law that sleeps harms nobody: `send`; `gets.`.
+/// **What arrives**: a law that reads `<letter>.gets.<carrier>.<felt>` wants the node of the letter to hear the carrier
+/// ([`Want::Ear`]). An outside node hears nothing, so there the word is lacking.
 ///
 /// **Dates**: `every` and `at` must come out as constants, else a save would change them: `every reads something that can change`. They are rounded to whole ms;
 /// `every` is at least 1 ms, `at` not before the start of the world.
@@ -308,7 +311,9 @@ fn finish(
         }
     }
 
-    let rates: Vec<&Code> = flows.iter().map(|f| &f.rate).collect();
+    // What is sent is followed in time like a rate.
+    let told = sends.iter().flat_map(|s| &s.with);
+    let rates: Vec<&Code> = flows.iter().map(|f| &f.rate).chain(told).collect();
     let conditions: Vec<&Code> = plan
         .leaves
         .iter()

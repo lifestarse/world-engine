@@ -376,28 +376,24 @@ fn what_falls_is_told_with_its_place_and_its_speed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Signals come with a later part; until then a thing that needs them is refused with the name of the law.
 #[test]
-fn a_thing_whose_laws_send_is_refused_by_name() {
+fn a_thing_whose_laws_send_can_be_placed_and_they_act() {
     let dir = tmp("send");
     let text = std::fs::read_to_string(shipped().join("things.json")).unwrap();
     let all: Value = serde_json::from_str(&text).unwrap();
     let fire = json!({"camp_fire": all["camp_fire"]}).to_string();
     let file = put(&dir, "fire.json", &fire);
-    for args in [
-        vec!["run", file.as_str(), "--for", "2h", "--at", "30m"],
-        vec!["why", "camp_fire", "burn"],
-    ] {
-        let why = refused(&args);
-        for part in [
-            "camp_fire cannot be placed: ",
-            "burn",
-            "send",
-            "is not in this build yet",
-        ] {
-            assert!(why.contains(part), "{part}: {why}");
-        }
-    }
+    let v = good(&["run", &file, "--for", "1m"]);
+    let laws = v["wakes"]["camp_fire"]["laws"].as_array().unwrap();
+    assert!(laws.contains(&json!("burn")), "{}", v["wakes"]);
+    assert_eq!(v["books"]["close"], true);
+
+    let v = good(&["why", "camp_fire", "burn"]);
+    let places = v["places"].as_array().unwrap();
+    assert_eq!(places.len(), 1, "{v}");
+    let p = &places[0];
+    assert_eq!((&p["acts"], &p["now"]), (&json!(true), &json!(true)), "{p}");
+    assert_eq!(p["lacks"], json!([]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -7,7 +7,7 @@ impl World {
     ///
     /// 1. The island of the hearer is brought exactly to the instant.
     /// 2. A lasting signal: [`super::Signals::got`] of this emitter becomes what arrived, and the words `<node>.gets.<carrier>.<felt>` are worked out from all
-    ///    emitters: their sum in the order of the emitters, or the largest for a carrier whose strongest counts.
+    ///    emitters ([`super::Signals::words`]; a save is refused if they are anything else).
     /// 3. A pulse: the words are those of the lasting signals and of this pulse together. Then all events that are due happen, one after
     ///    the other (`settle`; what is not an event stops it, and 1000 of them are a gap `endless`). Then the words are again those of the
     ///    lasting signals alone, and every event of the island that is `spent` and whose condition does not hold any more is armed, also for

@@ -18,8 +18,19 @@ use std::collections::BTreeMap;
 /// A store that must be made before a law can be bound.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Want {
-    Kind { node: String, kind: String },
-    Field { node: String, field: String },
+    Kind {
+        node: String,
+        kind: String,
+    },
+    Field {
+        node: String,
+        field: String,
+    },
+    /// The node must hear the carrier ([`Places::ear`]).
+    Ear {
+        node: String,
+        carrier: String,
+    },
 }
 
 /// The gauges of a binding. The same word of the same node is the same gauge.
@@ -75,7 +86,8 @@ pub(super) struct Neighbour {
 ///   order of names. A neighbour that lacks a word of `x` is left out, and its words are not lacking (those of the other letters
 ///   are). No neighbour: `sum` is 0; `most` and `least` give the second input, or lack `<call>: no neighbour has <words of x>`.
 /// * `same` and `known` are settled here: references do not change in this build. A reference that names no node here is unknown.
-/// * `a.gets.<carrier>.<felt>` is `not_yet("gets (signals that arrive)")` in this part.
+/// * `a.gets.<carrier>.<felt>` is a state that only an arrival changes. A node that does not hear the carrier yet is made to hear it
+///   ([`Want::Ear`]). An outside node hears nothing: there the word is lacking. That nobody can send a carrier without a speed is no fault.
 pub struct PlaceScope<'a> {
     pub book: &'a Book,
     pub places: &'a Places,
@@ -328,8 +340,8 @@ impl<'a> PlaceScope<'a> {
             }
             return self.gauge(letter, spot, &format!("kg.{kind}"), Gauge::Amount(held));
         }
-        if what.starts_with("gets.") {
-            return Err(LawsError::not_yet("gets (signals that arrive)"));
+        if let Some(arrived) = what.strip_prefix("gets.") {
+            return self.heard(letter, spot, arrived);
         }
         let kinds = spot
             .stuff
@@ -359,6 +371,30 @@ impl<'a> PlaceScope<'a> {
             _ => return self.given(letter, spot, what),
         };
         self.gauge(letter, spot, what, gauge)
+    }
+
+    /// `<carrier>.<felt>` of what arrives at a node.
+    fn heard(&mut self, letter: &str, spot: &Spot, what: &str) -> Result<Vec<Op>> {
+        if spot.outside {
+            return Err(self.lacking(format!("{letter}.gets.{what}")));
+        }
+        let (carrier, felt) = what.split_once('.').unwrap_or((what, ""));
+        let Some(words) = spot.gets.get(carrier) else {
+            return Err(self.wanting(Want::Ear {
+                node: spot.name.clone(),
+                carrier: carrier.to_string(),
+            }));
+        };
+        match words.get(felt) {
+            Some(slot) => {
+                let word = format!("gets.{what}");
+                self.gauge(letter, spot, &word, Gauge::Level(*slot))
+            }
+            None => Err(LawsError::why(format!(
+                "\"{felt}\" is not felt of {carrier} at {}",
+                spot.name
+            ))),
+        }
     }
 
     /// A word that the description of the node gave, or a field.
@@ -462,7 +498,8 @@ impl<'a> PlaceScope<'a> {
         }
     }
 
-    /// Everybody that `over` means and who has all words of `x`, with the code of `x` for each.
+    /// Everybody that `over` means and who has all words of `x`, with the code of `x` for each. All are asked before the first failure is
+    /// given back, so that the stores that many neighbours need are wanted in one round.
     pub(super) fn neighbours(
         &mut self,
         x: &Node,
@@ -493,13 +530,17 @@ impl<'a> PlaceScope<'a> {
             }
         }
         let mut out = Vec::new();
+        let mut fault = None;
         for n in all {
             let before = self.enter(Some(n.clone()));
             let made = self.of_neighbour(x);
             self.enter(before);
-            out.extend(made?.map(|ops| (n, ops)));
+            match made {
+                Ok(ops) => out.extend(ops.map(|ops| (n, ops))),
+                Err(e) => fault = fault.or(Some(e)),
+            }
         }
-        Ok(out)
+        fault.map_or(Ok(out), Err)
     }
 
     /// `x` for the neighbour that was entered. None: it lacks a word, and so does not count.

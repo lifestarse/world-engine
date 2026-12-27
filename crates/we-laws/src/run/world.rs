@@ -27,9 +27,10 @@ const HAND: &str = "~out.E.given/hand";
 /// Something the kernel cannot do right, told by a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GapNote {
-    /// The key of the law at its place, or the name of an island (its first node).
+    /// The key of the law at its place, the name of an island (its first node), or `carrier <id>`.
     pub at: String,
-    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Without
+    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Of a
+    /// carrier also `range <what is sent>`, `math speed`, `math <what is felt>`, `no place`, `no word`, `distance`, `inputs`. Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,

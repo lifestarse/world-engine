@@ -704,8 +704,15 @@ fn two_laws_on_one_path_are_refused_and_the_world_stays_as_it_was() {
     assert_eq!(both("rays"), (Ok(()), false));
 }
 
-/// Places a thing without the word that the law needs, and then one with it.
-fn refused_only_where_it_acts(law: Value, without: Value, lacks: &str, with: Value, want: &str) {
+/// Places a thing without the word that the law needs, and then one with it: there the law acts, and `now` says whether its
+/// condition holds. Nothing that the others do is changed by it.
+fn acts_only_where_it_lacks_nothing(
+    law: Value,
+    without: Value,
+    lacks: &str,
+    with: Value,
+    now: bool,
+) -> World {
     let id = law["id"].as_str().unwrap().to_string();
     let counts = json!({"id": "counts", "on": ["a"], "do": [{"state": "a.mark", "by": "1 s^-1"}]});
     let (book, without) = checked(&book_with(json!([law, counts]), json!([])), &without);
@@ -718,15 +725,18 @@ fn refused_only_where_it_acts(law: Value, without: Value, lacks: &str, with: Val
     w.run_to(2000).unwrap();
     near(value(&w, "t.n", "mark"), 2.0, 1e-9);
 
-    let text = w.save().unwrap();
-    let e = w.place("u", &with).unwrap_err();
-    assert!(matches!(e, LawsError::NotYet { .. }), "{id}: {e}");
-    assert_eq!(e.to_string(), want);
-    assert_eq!(w.save().unwrap(), text, "{id}");
-    // The others go on.
+    w.place("u", &with).unwrap();
+    assert!(w.wakes("u").laws.contains(&id), "{id}");
+    let key = format!("{id}@u.n");
+    let why = w.why("u", &id).unwrap();
+    let acts = |x: &Why| matches!(x, Why::Acts { key: k, now: n, .. } if *k == key && *n == now);
+    assert!(why.iter().any(acts), "{why:?}");
     w.run_to(4000).unwrap();
     near(value(&w, "t.n", "mark"), 4.0, 1e-9);
+    near(value(&w, "u.n", "mark"), 2.0, 1e-9);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
     closes(&w);
+    w
 }
 
 /// A thing with the node `n`, which has the words of `par`, and the node `o`, joined.
@@ -741,23 +751,36 @@ fn joined(par: Value) -> Value {
 }
 
 #[test]
-fn a_send_is_refused_by_name_only_where_it_would_act() {
+fn a_law_that_sends_acts_only_where_it_lacks_nothing() {
     let law = json!({"id": "calls", "on": ["a"], "when": "a.damp>0", "do": [
         {"send": "hum", "with": {"v": "1 m s^-1"}}
     ]});
-    let want = "calls: send is not in this build yet";
     let with = joined(json!({"damp": "1"}));
-    refused_only_where_it_acts(law, joined(json!({})), "a.damp", with, want);
+    acts_only_where_it_lacks_nothing(law, joined(json!({})), "a.damp", with, true);
 }
 
 #[test]
-fn what_arrives_is_refused_by_name_only_where_it_would_be_read() {
+fn a_law_that_hears_acts_only_where_it_lacks_nothing() {
     let law = json!({"id": "hears", "on": ["a"], "when": "a.damp>0 and a.gets.hum.v>1 m s^-1", "do": [
         {"state": "a.mark", "by": "1 s^-1"}
     ]});
-    let want = "hears: gets (signals that arrive) is not in this build yet";
     let with = joined(json!({"damp": "1"}));
-    refused_only_where_it_acts(law, joined(json!({})), "a.damp", with, want);
+    let w = acts_only_where_it_lacks_nothing(law, joined(json!({})), "a.damp", with, false);
+
+    // Nobody sends, so nothing is heard; and only where the law acts there is a word for it.
+    let word = "gets.hum.v";
+    let heard = w.get("u.n", word).unwrap().unwrap();
+    let unit = w.book().units.parse("m s^-1").unwrap();
+    assert_eq!((heard.value, heard.dim), (0.0, unit));
+    let words = w.words("u.n").unwrap();
+    assert_eq!(words.last().map(String::as_str), Some(word), "{words:?}");
+    assert!(!w.words("t.n").unwrap().iter().any(|x| x == word));
+    for (node, asked) in [("t.n", word), ("u.n", "gets.hum.w"), ("u.n", "gets.hum")] {
+        let e = w.get(node, asked).unwrap_err().to_string();
+        let start = format!("has no \"{asked}\"; there is T");
+        assert!(e.contains(&start), "{e}");
+        assert_eq!(e.ends_with(word), node == "u.n", "{e}");
+    }
 }
 
 #[test]

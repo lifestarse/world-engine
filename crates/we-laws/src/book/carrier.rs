@@ -33,7 +33,8 @@ pub struct Carrier {
     pub least: BTreeMap<String, f64>,
     /// The share that a link lets through.
     pub pass: Option<Expr>,
-    /// Words of the sender `a.` and the hearer `b.` that speed and feel use.
+    /// Words that speed and feel use: of the sender `a.`, of the hearer `b.`, and `m.` of what is outside around them, which is the first outside
+    /// node that a link joins to the hearer, else to the sender.
     pub reads: BTreeMap<String, Dim>,
 }
 
@@ -46,9 +47,9 @@ impl Carrier {
     ///
     /// Refused: a speed that is not in m s^-1; `carries` other than `energy`; `joins` other than `max`; a name in `adds` or `within` that is not
     /// sent, or in `least` that is not felt; a range that is not `[lo, hi]`; a `step` not between 0 and 1; a felt value called
-    /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.` or `b.`, is
+    /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.`, `b.` or `m.`, is
     /// not in `words`, or has another unit there; a `pass` that reads anything but words of the link `l.` and the ends `a.` `b.`, or is no plain number.
-    /// Words of the room between the two, `m.`, are `not_yet("m. (rooms)")`.
+    /// A speed or a `feel` that reads a cycle is refused by [`Carrier::reads_no_cycle`], because `words` do not tell a cycle from a constant.
     /// All messages start with `carrier <id>`.
     ///
     /// `speed` and `feel` may also read constants of the world, `w.<name>`. `words` must hold them, with the `w.`: give
@@ -200,6 +201,24 @@ impl Carrier {
         })
     }
 
+    /// Refuses a speed or a `feel` that reads a cycle of the world: `reads w.x, which runs with time; send it as a value`. A lasting signal is told
+    /// again when what is sent changes, not when time passes, so it would stay as it was.
+    pub fn reads_no_cycle(&self, cycles: &BTreeMap<String, i64>) -> Result<()> {
+        let speed = self.speed.iter().map(|e| ("speed", e));
+        let feel = self.feel.iter().map(|(name, e, _)| (name.as_str(), e));
+        for (key, e) in speed.chain(feel) {
+            let clock = e.node.names().into_iter().find(|name| {
+                let cycle = name.strip_prefix("w.");
+                cycle.is_some_and(|c| cycles.contains_key(c))
+            });
+            if let Some(name) = clock {
+                let why = format!("reads {name}, which runs with time; send it as a value");
+                return Err(under(key, LawsError::why(why)));
+            }
+        }
+        Ok(())
+    }
+
     /// The unit of a felt value.
     pub fn felt(&self, name: &str) -> Option<&Dim> {
         self.feel
@@ -225,7 +244,7 @@ fn felt_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `"reads": {"b.ux": "m s^-1"}`. No thing has a room in this build, so a word of the room `m.` could never have a value.
+/// `"reads": {"b.ux": "m s^-1"}`.
 fn read_words(
     units: &Units,
     words: &BTreeMap<String, Word>,
@@ -234,11 +253,10 @@ fn read_words(
     let mut out = BTreeMap::new();
     for (name, unit) in row.pairs("reads")? {
         let word = match name.split_once('.') {
-            Some(("a" | "b", w)) if !w.contains('.') => find_word(words, w)?,
-            Some(("m", _)) => return Err(LawsError::not_yet("m. (rooms)")),
+            Some(("a" | "b" | "m", w)) if !w.contains('.') => find_word(words, w)?,
             _ => {
                 return Err(LawsError::why(format!(
-                    "reads: {name} must be a word of a. (sender) or b. (hearer)"
+                    "reads: {name} must be a word of a. (sender), b. (hearer) or m. (what is outside around them)"
                 )))
             }
         };

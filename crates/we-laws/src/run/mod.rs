@@ -12,7 +12,9 @@
 //! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
 //! | [`world`] | the front door: place, run, look, give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
-//! | [`save`] | the world as text and back |
+//! | [`save`] | the world as text |
+//! | [`open`] | a world from its text, or why it cannot be one |
+//! | `save_signals` | the signals in that text |
 //! | [`books`] | what is there in all, and what the outside gave and took |
 //!
 //! **What never changes a bit of the result:** slicing a run, looking in between, saving and opening again, the order
@@ -20,8 +22,8 @@
 //! as a finished look-ahead; everything is walked in the order of names; no gauge reads a sum of small time steps, only
 //! whole ms.
 //!
-//! **Later parts.** Signals (`send`, `gets`) are the next part of this branch; counted kinds, chance, rooms and changes of what exists come with
-//! branch 2. A law that needs one of them is refused by name until then.
+//! **Later parts.** Counted kinds, chance, rooms, sends to one receiver and changes of what exists come with branch 2. A law that needs one
+//! of them is refused by name until then.
 
 pub mod ask;
 pub mod bind;
@@ -29,8 +31,10 @@ pub mod books;
 pub mod gauge;
 pub mod grains;
 pub mod motion;
+pub mod open;
 pub mod place;
 pub mod save;
+mod save_signals;
 pub mod signal;
 pub mod step;
 pub mod store;

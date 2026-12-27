@@ -428,8 +428,8 @@ The pan has 450 K at the start, about 407 K after 1 minute, and may be touched a
 about 5 minutes. A time is a number and a unit: ms, s, m (or min), h, d (86400 s)
 or y (365 days). m is always minutes. All things of the file are placed at time 0,
 in the order of their names; a link to a node of another thing ("other.node")
-needs that thing to come first. A thing on which a law would send something is
-refused by name: that is not in this build yet."#;
+needs that thing to come first. What a law sends (heat rays, light, a sound) is told
+to every node that hears it, after the time it needs for the way."#;
 
 /// The long help of `we laws why`; its example is a file that the command accepts.
 const WHY_HELP: &str = r#"Example: why does this pan send no heat rays? Save it as pan.json and run:

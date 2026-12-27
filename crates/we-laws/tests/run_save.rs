@@ -282,11 +282,28 @@ fn a_broken_text_is_refused_and_never_a_panic() {
         refused(&book, &v.to_string(), says);
     };
 
-    // The form before motions were in it, and one that nobody knows.
-    broken("its format is 1, this build reads 2", &|v| {
-        v["format"] = json!(1)
+    // The form before signals were in it, and one that nobody knows.
+    broken("its format is 2, this build reads 3", &|v| {
+        v["format"] = json!(2)
     });
-    broken("its format is 3", &|v| v["format"] = json!(3));
+    broken("its format is 4", &|v| v["format"] = json!(4));
+    for key in ["signals", "carriers"] {
+        broken(&format!("missing {key}"), &|v| {
+            v.as_object_mut().unwrap().remove(key);
+        });
+    }
+    broken("missing gets", &|v| {
+        v["nodes"]["x.bed"].as_object_mut().unwrap().remove("gets");
+    });
+    broken("whose units are not told", &|v| {
+        v["nodes"]["x.bed"]["gets"] = json!(["smoke"]);
+    });
+    broken("it needs the carrier smoke", &|v| {
+        v["carriers"]["smoke"] = json!({"sends": {}, "feels": {}, "reads": {}});
+    });
+    broken("missing air", &|v| {
+        v["signals"].as_object_mut().unwrap().remove("air");
+    });
     broken("missing motions", &|v| {
         v.as_object_mut().unwrap().remove("motions");
     });
@@ -429,6 +446,15 @@ fn a_world_that_moves_comes_back_with_the_same_bits() {
 fn a_motion_that_the_book_lacks_for_the_save_is_not_in_it() {
     let v: Value = serde_json::from_str(&lived().save().unwrap()).unwrap();
     assert_eq!(v["motions"], json!({}));
+}
+
+#[test]
+fn a_world_without_signals_says_so() {
+    let v: Value = serde_json::from_str(&lived().save().unwrap()).unwrap();
+    let none = json!({"next": 0, "air": [], "way": [], "heard": [], "got": []});
+    assert_eq!(v["signals"], none);
+    assert_eq!(v["carriers"], json!({}));
+    assert_eq!(v["nodes"]["x.bed"]["gets"], json!([]));
 }
 
 #[test]

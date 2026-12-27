@@ -371,6 +371,17 @@ fn an_unknown_key_is_refused_in_every_sort_of_row() {
 }
 
 #[test]
+fn a_carrier_that_runs_with_time_is_refused() {
+    let row = |speed: &str| json!({"carriers": {"tide": {"sends": {"P": "W"}, "speed": speed}}});
+    refused(&[case(
+        "carrier",
+        "tide",
+        row("w.c*(1+w.day)"),
+        "carrier tide: speed: reads w.day, which runs with time; send it as a value",
+    )]);
+}
+
+#[test]
 fn what_branch_2_brings_to_a_book_is_refused_by_name() {
     let gap = |what: &str| format!("{what} is not in this build yet");
     let timed = |id: &'static str, key: &str| {

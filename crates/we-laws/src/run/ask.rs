@@ -42,8 +42,9 @@ impl World {
     /// (the temperature of something empty). An unknown node or word is an error that names what there is (`get`). If the island stands
     /// before this instant, a look answers.
     ///
-    /// Also `C`, `gas` and `gaskg`, as laws read them. A link (`thing#0`) has its states, its numbers and `age`. Who asks for many
-    /// words does better to take one [`World::look`] at now and ask that.
+    /// Also `gets.<carrier>.<felt>`, if a law makes the node hear the carrier, and `C`, `gas` and `gaskg`, as laws read them. A link
+    /// (`thing#0`) has its states, its numbers and `age`. Who asks for many words does better to take one [`World::look`] at now and ask
+    /// that.
     pub fn get(&self, node: &str, word: &str) -> Result<Option<Quantity>> {
         if let Meaning::Number(q) = self.meaning(node, word)? {
             return Ok(Some(q));
@@ -111,6 +112,15 @@ impl World {
                 Some(slot) => Meaning::Read(Gauge::Amount(vec![*slot]), dim),
                 None => Meaning::Number(Quantity { value: 0.0, dim }),
             });
+        }
+        if let Some(arrived) = word.strip_prefix("gets.") {
+            let (id, felt) = arrived.split_once('.').unwrap_or((arrived, ""));
+            let slot = n.gets.get(id).and_then(|words| words.get(felt));
+            let dim = book.carriers.get(id).and_then(|c| c.felt(felt));
+            return match (slot, dim) {
+                (Some(slot), Some(dim)) => Ok(Meaning::Read(Gauge::Level(*slot), dim.clone())),
+                _ => Err(self.no_word(&n.name, word, &all_of_node(n))),
+            };
         }
         // Stores with a number of their kind, for the sums.
         let each = |f: &dyn Fn(&crate::book::Kind) -> Option<f64>| -> Vec<(SlotId, f64)> {
@@ -190,7 +200,7 @@ impl World {
         LawsError::why(format!("has no \"{word}\"; {}", listed(&there))).at(place)
     }
 
-    /// All words of a node that change: `T`, kinds, stores, states, in this order, each group by name.
+    /// All words of a node that change: `T`, kinds, stores, states, what it hears, in this order, each group by name.
     ///
     /// `T` only if something in it can hold heat. Of an outside node nothing changes. A link has its states.
     pub fn words(&self, node: &str) -> Result<Vec<String>> {
@@ -208,6 +218,7 @@ impl World {
         }
         out.extend(n.stuff.keys().map(|id| format!("kg.{id}")));
         out.extend(n.energy.keys().chain(n.state.keys()).cloned());
+        out.extend(heard(n));
         Ok(out)
     }
 
@@ -331,7 +342,14 @@ fn all_of_node(n: &Node) -> Vec<String> {
     out.extend(n.stuff.keys().map(|id| format!("kg.{id}")));
     let named = n.energy.keys().chain(n.state.keys()).chain(n.par.keys());
     out.extend(named.cloned());
+    out.extend(heard(n));
     out
+}
+
+/// The words of what a node hears, by carrier and name.
+fn heard(n: &Node) -> impl Iterator<Item = String> + '_ {
+    let all = n.gets.iter();
+    all.flat_map(|(id, words)| words.keys().map(move |felt| format!("gets.{id}.{felt}")))
 }
 
 #[cfg(test)]

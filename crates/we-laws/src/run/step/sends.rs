@@ -5,6 +5,8 @@ use super::eval::{Flags, Point};
 use super::stretch::Course;
 
 /// The values of one send, in the order of [`Send::with`], if the law acts at this instant. An error: one has no value here.
+///
+/// An `if` in them goes as it stands at the instant: [`Flags::sides`] holds only those of the rates.
 pub(in crate::run) fn sent(
     at: &Point<'_>,
     law: &Bound,

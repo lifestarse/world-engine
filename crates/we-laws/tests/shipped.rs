@@ -58,6 +58,18 @@ fn the_shipped_files_have_no_fault_and_every_example_is_right() {
     let gap =
         "example 2 was not run: climate.sunlight_daily: lat = 1.571 is outside -1.5707..1.5707";
     assert_eq!(notes, [("insolation.daily_mean", gap)]);
+    // What a link lets through is asked only between rooms; each carrier that says it is told so.
+    let carriers = c.rows.iter().filter(|r| r.sort == "carrier");
+    let mut held_back = Vec::new();
+    for r in carriers {
+        for note in &r.notes {
+            assert!(
+                note.starts_with("pass acts only between rooms, which are not in this build yet; ")
+            );
+            held_back.push(r.id.as_str());
+        }
+    }
+    assert_eq!(held_back, ["light", "radiant_heat"]);
     let count = |sort: &str| c.rows.iter().filter(|r| r.sort == sort).count();
     assert_eq!(
         (

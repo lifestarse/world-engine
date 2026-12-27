@@ -94,7 +94,8 @@ fn every_shipped_row_is_accepted() {
         Reaction::read(&units, &kinds, &laws, v).unwrap();
     }
     for (id, v) in object(&book["carriers"]) {
-        Carrier::read(&units, &lib, &s.names(), id, v).unwrap();
+        let c = Carrier::read(&units, &lib, &s.names(), id, v).unwrap();
+        assert_eq!(c.reads_no_cycle(&s.cycles), Ok(()), "{id}");
     }
 }
 
@@ -558,6 +559,13 @@ fn a_carrier_is_read_with_the_units_of_what_is_felt() {
         (0.1, false, false)
     );
 
+    // Also words of what is outside around the two.
+    let through = carrier(json!({"sends": {"smell": "1"}, "reads": {"m.ux": "m s^-1"},
+        "speed": "m.ux", "feel": {"near": "smell*m.ux/w.c"}}))
+    .unwrap();
+    let reads: Vec<&str> = through.reads.keys().map(String::as_str).collect();
+    assert_eq!(reads, ["m.ux"]);
+
     // It may say no speed; a law that sends it is refused then.
     assert_eq!(carrier(json!({"sends": {"P": "W"}})).unwrap().speed, None);
 }
@@ -629,8 +637,13 @@ fn a_carrier_with_a_fault_is_refused_with_the_reason() {
         ),
         (
             "reads",
-            json!({"m.ux": "m s^-1"}),
-            "carrier wave: m. (rooms) is not in this build yet",
+            json!({"m.ux": "m"}),
+            "reads: m.ux is m, the book says m s^-1 (speed of the air)",
+        ),
+        (
+            "reads",
+            json!({"m.ux.uy": "m s^-1"}),
+            "reads: m.ux.uy must be a word of a. (sender), b. (hearer) or m. (what is outside around them)",
         ),
         (
             "reads",
@@ -652,4 +665,25 @@ fn a_carrier_with_a_fault_is_refused_with_the_reason() {
         row[key] = v;
         has(&carrier(row).unwrap_err(), want);
     }
+}
+
+#[test]
+fn a_carrier_does_not_run_with_a_cycle() {
+    let cycles = BTreeMap::from([("day".to_string(), 86_400_000)]);
+    for (row, want) in [
+        (
+            json!({"sends": {"P": "W"}, "speed": "w.c*(1+w.day)"}),
+            "speed: reads w.day, which runs with time; send it as a value",
+        ),
+        (
+            json!({"sends": {"P": "W"}, "speed": "w.c", "feel": {"flux": "P*max(0,w.day)"}}),
+            "flux: reads w.day, which runs with time; send it as a value",
+        ),
+    ] {
+        let e = carrier(row).unwrap().reads_no_cycle(&cycles).unwrap_err();
+        assert_eq!(e.to_string(), want);
+    }
+    // A constant of the world stands still.
+    let still = carrier(json!({"sends": {"P": "W"}, "speed": "w.c"})).unwrap();
+    assert_eq!(still.reads_no_cycle(&cycles), Ok(()));
 }

@@ -8,13 +8,13 @@ use super::super::T0;
 use super::build::Way;
 use super::draft::{Draft, Side, Task};
 use super::scope::{used_up, PlaceScope, Want};
-use super::{push, HeatPass, Part, What};
+use super::{push, HeatPass, Part, Send, What};
 use crate::book::scope::has_tag;
 use crate::book::{Act, End, Grain, Kind};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{compile, Expr};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the reaction uses up and is no gas must have a store in `a`; else the law sleeps.
 pub(super) fn reactants(s: &mut PlaceScope<'_>) -> Result<()> {
@@ -56,18 +56,41 @@ pub(super) fn act(s: &mut PlaceScope<'_>, a: &Act, d: &mut Draft) -> Result<()> 
             let ends = (by.as_ref(), to.as_ref());
             push::push(s, d, force, along, of, ends, against.as_deref())
         }
-        Act::Send { with, energy, .. } => {
-            let gives = energy.as_ref().map_or(Ok(()), |(e, from)| {
-                let from = end(s, from).map(drop);
-                rate(s, e).map(drop).and(from)
-            });
-            for e in with.values() {
-                rate(s, e)?;
-            }
-            gives?;
-            Err(LawsError::not_yet("send"))
+        Act::Send {
+            carrier,
+            with,
+            energy,
+        } => send(s, d, carrier, with, energy.as_ref()),
+    }
+}
+
+/// A signal. The energy that goes with it leaves its store as in [`energy`] and waits in the account of what is under way.
+fn send(
+    s: &mut PlaceScope<'_>,
+    d: &mut Draft,
+    carrier: &str,
+    with: &BTreeMap<String, Expr>,
+    joules: Option<&(Expr, End)>,
+) -> Result<()> {
+    let mut fault = None;
+    let mut values = Vec::new();
+    for e in with.values() {
+        match rate(s, e).and_then(Code::new) {
+            Ok(code) => values.push(code),
+            Err(e) => fault = Some(e),
         }
     }
+    if let Some((amount, from)) = joules {
+        energy(s, d, amount, from, &End::Carrier(carrier.to_string()))?;
+    }
+    if let Some(e) = fault {
+        return Err(e);
+    }
+    d.sends.push(Send {
+        carrier: carrier.to_string(),
+        with: values,
+    });
+    Ok(())
 }
 
 pub(super) fn rate(s: &mut PlaceScope<'_>, e: &Expr) -> Result<Vec<Op>> {

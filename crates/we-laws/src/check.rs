@@ -459,6 +459,13 @@ impl<'a> Desk<'a> {
         for (id, v) in self.part("carriers") {
             match Carrier::read(units, library, &names, id, v) {
                 Ok(carrier) => {
+                    if let Err(e) = carrier.reads_no_cycle(&settings.cycles) {
+                        self.fault("carrier", id, e);
+                        continue;
+                    }
+                    if carrier.pass.is_some() {
+                        self.report("carrier", id).notes.push(PASS.to_string());
+                    }
                     out.insert(id.to_string(), carrier);
                 }
                 Err(e) => self.judge("carrier", id, v, e),
@@ -535,6 +542,9 @@ impl<'a> Desk<'a> {
             .find_map(|(id, _)| self.refused.get(&("reaction", id.to_string())).cloned())
     }
 }
+
+/// The note of a carrier with `pass`.
+const PASS: &str = "pass acts only between rooms, which are not in this build yet; until then everything stands in one open space and nothing is held back";
 
 fn cannot(row: &str) -> LawsError {
     LawsError::why(format!("cannot be checked: {row} is refused"))

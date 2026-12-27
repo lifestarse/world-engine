@@ -1997,8 +1997,7 @@ the instants are sorted, one given twice is told once, and one after `--for` is 
 after it. `why` places the thing alone, one of the shipped files or of `--file`, and prints the `places` where the letters of the
 law fit: whether it `acts` there, whether its condition holds `now`, and else each word that it `lacks` with unit and meaning, or
 another reason under `because`. If the letters fit nowhere, `hint` says what the law needs. A file with any fault, a time that
-cannot be kept, or a thing that needs something not in this build is a usage error (code `laws`). A law that would push, send or
-lift something is such a case where it lacks no word, so none of the five shipped things can be placed yet.
+cannot be kept, or a thing that needs something not in this build is a usage error (code `laws`).
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code

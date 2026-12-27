@@ -31,9 +31,12 @@ impl World {
         todo!("task: core of signals")
     }
 
-    /// After all laws were bound anew, when all islands stand at now. `before` holds the pairs of node and carrier that heard until then.
+    /// After all laws were bound anew, when all islands stand at now. `before` holds the pairs of node and carrier that heard until then, taken
+    /// from `gets` of the nodes before [`World::bind`] was called, which makes new hearers. `bind` itself tells nobody anything.
     ///
-    /// 1. A lasting emitter that no law in the binding has any more is heard to stop, and is forgotten; a pulse of such a law is forgotten (`hush`).
+    /// 1. A lasting emitter that no law in the binding sends any more is heard to stop, and is forgotten together with its rows in `heard`; a pulse of
+    ///    such a law is forgotten (`hush`). A law that is still there but sends another carrier, from another node, or a pulse instead of what
+    ///    lasts, does not send it any more ([`super::super::save_signals::still_sends`]).
     /// 2. Whoever hears a carrier now and did not before is told every lasting signal of it that is not silent (lines 714-717).
     /// 3. [`World::ask_senders`] for every island. So a signal starts at the instant at which its sender is placed. (In the
     ///    prototype it starts at the end of the first step of the sender.)

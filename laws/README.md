@@ -40,9 +40,8 @@ Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the sa
 `we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
 `we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
 
-Of the five things here only the dam can be placed yet: `we laws why dam river` tells where its water flows. The other
-four send something, and that comes with a later part; the answer names what is missing. A small thing to begin with is one
-that only holds and passes on heat. Save this as `pan.json`:
+The five things here are examples: `we laws why dam river` tells where the water of the dam flows. The other four also send
+something, such as light or heat rays. A small thing to begin with is one that only holds and passes on heat. Save this as `pan.json`:
 
     {
       "hot_pan": {
@@ -66,6 +65,28 @@ The second answer lists `l.view`, the share of the view, as the only word that i
 
 A time is a number and `ms`, `s`, `m` or `min` (minutes), `h`, `d` or `y` (365 days). `--at` may be given several times.
 `we laws run --help` shows an example with a law of its own and an event.
+
+## What travels
+
+A carrier is something that is sent and arrives later: rays, a sound, a smell. Its row under `carriers` has
+
+* `sends`: the names of what is sent, with units; `within` gives the range in which the row is true;
+* `speed` in m/s, and `feel`: what is felt at the hearer. Both may use what is sent, the distance `r`, the way `dx`, `dy`, `dz` from
+  sender to hearer, constants of the row (`num`) and of the world;
+* `reads`: other words that both may use, with units. `a.` is the sender, `b.` the hearer, `m.` the first outside node that a link joins
+  to the hearer, else to the sender, such as the air around them with its wind;
+* `least`: what is weaker is not felt. `joins: "max"`: of several signals the strongest counts, not the sum.
+
+A law sends with `{"send": "<carrier>", "with": {...}}` and hears with `a.gets.<carrier>.<felt>`. Sender and hearer need a place: `x`, `y`
+and `z`, each as a state or a number. What cannot be told stands in the answer under `gaps`:
+
+| Text | What to do |
+|---|---|
+| `reads w.day, which runs with time; send it as a value` (a fault of the row) | put the word into `sends` and let the law send it |
+| a note that `pass` acts only between rooms | nothing; rooms are not in this build yet, and until then nothing is held back |
+| `... has no x, z, so nothing can come from ... to ...` | give the node a place |
+| `reads b.ux, which ... has not` | give the node that word |
+| `...: E = 1e+30 is outside 1..1.6e+18` | the carrier is not true for so much; choose another one |
 
 ## Something new
 

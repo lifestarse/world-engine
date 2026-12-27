@@ -202,7 +202,8 @@ pub struct Flags {
     /// By place in [`Bound::ifs`]: is it true? For the search for the ms at which one changes.
     pub ifs: Vec<bool>,
     /// Which way each `if` goes while the rates are worked out, in the order in which they are met. None: each goes as it stands where
-    /// [`rates`] is asked; so it is if the law has none, is no running row, does not act, or has no rate here.
+    /// [`rates`] is asked; so it is if the law has none, is no running row, does not act, or has no rate here. Those of
+    /// what is sent are not among them.
     pub sides: Option<Vec<bool>>,
     /// The first leaf that cannot be worked out, by the rule of [`Rest`]: only the temperature of something empty is no gap. Told only
     /// if the law is not on.
