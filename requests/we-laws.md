@@ -164,7 +164,7 @@ What the kernel leaves out by design stands in design.md, section 16, and in `la
 
 ## 6. OPEN: small findings of the reviews that were not repaired
 
-Line numbers are left out because they move. All tests named here are in `run/step/solve.rs` unless a file is given.
+Line numbers are left out because they move. All tests named here are in `run/step/solve/tests.rs` unless a file is given (`solve.rs` was split on 2026-12-27: `method`, `clock`, `past_aim`, `amounts`, `factors`).
 
 Code:
 
