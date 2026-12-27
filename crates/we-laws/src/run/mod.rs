@@ -10,7 +10,8 @@
 //! | [`bind`] | which law acts where, what the others lack, pushes and what mass takes along, and which nodes are stepped together |
 //! | [`signal`] | what is sent, how it travels, what is felt where it arrives |
 //! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
-//! | [`world`] | the front door: place, run, look, give, set |
+//! | [`world`] | the front door: place, run, look |
+//! | `hand` | what comes from outside: give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text |
 //! | [`open`] | a world from its text, or why it cannot be one |
@@ -22,6 +23,9 @@
 //! as a finished look-ahead; everything is walked in the order of names; no gauge reads a sum of small time steps, only
 //! whole ms.
 //!
+//! **Signals.** What is sent joins no islands: it is told after a step was taken, and it is felt when it arrives, never in the same ms. A world
+//! in which nobody sends has none and pays nothing for them.
+//!
 //! **Later parts.** Counted kinds, chance, rooms, sends to one receiver and changes of what exists come with branch 2. A law that needs one
 //! of them is refused by name until then.
 
@@ -30,6 +34,7 @@ pub mod bind;
 pub mod books;
 pub mod gauge;
 pub mod grains;
+mod hand;
 pub mod motion;
 pub mod open;
 pub mod place;

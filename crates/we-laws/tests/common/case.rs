@@ -1,8 +1,8 @@
 //! A case of the prototype: its file, what is changed so that this build can read it, one run, and the comparison.
 //!
-//! The files in `data/run` are copies of what the prototype kernel.py wrote; nobody edits them. Three things in them do not fit
-//! this build and are changed here, for every case alike: words without a unit ([`words_of_the_case`]), limits without a unit
-//! ([`limits_with_units`]) and sending ([`sends_as_moves`]).
+//! The files in `data/run` are copies of what the prototype kernel.py wrote; nobody edits them. Two things in them do not fit
+//! this build and are changed here, for every case alike: words without a unit ([`words_of_the_case`]) and limits without a unit
+//! ([`limits_with_units`]).
 //!
 //! One file there is ours: `accounts.json`. It has the accounts of the outside at the end of each run and says itself how they were made. For
 //! some cases it has more: `by_hand` as in the files of the cases, `instead` with numbers in place of those that the prototype gets wrong, and
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use we_laws::run::{save, Event, Ms, Why};
+use we_laws::run::{save, Event, Ms, Seen, Why};
 use we_laws::thing::Thing;
 use we_laws::{check, Book, LawsError, Quantity, Sources, World};
 
@@ -51,6 +51,8 @@ pub struct Run {
     pub end_ms: Ms,
     /// By instant, node and word; None: no value, such as the temperature of something empty.
     pub values: BTreeMap<(Ms, String, String), Option<f64>>,
+    /// What is felt of all that is sent, where a line of `by_hand` with a `carrier` asks for it: instant, distance in m, signals.
+    seen: Vec<(Ms, f64, Vec<Seen>)>,
     /// All events, also those before the world was saved and opened.
     pub events: Vec<Event>,
     /// The world as it is at `end_ms`, with all its nodes at that instant.
@@ -59,6 +61,17 @@ pub struct Run {
     pub bits: String,
     /// What is wrong whatever the prototype says: books that are not 0, units that are not those of the case.
     pub faults: Vec<String>,
+}
+
+impl Run {
+    /// What is felt of a carrier so far from its sender. The outer None: nobody looked there; the inner one: nothing comes there.
+    fn felt(&self, at: Ms, carrier: &str, r_m: f64, word: &str) -> Option<Option<f64>> {
+        let mut looked = self.seen.iter();
+        let (_, _, all) = looked.find(|(t, r, _)| *t == at && *r == r_m)?;
+        let of_it = all.iter().filter(|s| s.carrier == carrier);
+        let mut felt = of_it.flat_map(|s| &s.felt);
+        Some(felt.find(|(name, _)| name == word).map(|(_, q)| q.value))
+    }
 }
 
 /// What a run does at an instant, in the order in which it is done (run.py of the prototype: read, give or set, open).
@@ -157,6 +170,7 @@ impl Case {
         let mut values = BTreeMap::new();
         let mut events: Vec<Event> = Vec::new();
         let mut faults = Vec::new();
+        let mut far = Vec::new();
         for (t, act) in acts {
             world.run_to(t).map_err(told(t))?;
             match act {
@@ -184,6 +198,13 @@ impl Case {
                         }
                         let key = (t, node.to_string(), word.to_string());
                         values.insert(key, got.map(|q| q.value));
+                    }
+                    let by_hand = list(&self.row, "by_hand").iter();
+                    for h in by_hand.filter(|h| h.get("carrier").is_some()) {
+                        if ms(&h["at_ms"]) == t {
+                            let r_m = number(&h["r_m"]);
+                            far.push((t, r_m, seen.seen(r_m).map_err(told(t))?));
+                        }
                     }
                 }
                 Act::Input(i) => {
@@ -214,6 +235,7 @@ impl Case {
         Ok(Run {
             end_ms,
             values,
+            seen: far,
             events,
             last: world.look(end_ms).map_err(told(end_ms))?,
             bits: save::save(&world).map_err(told(end_ms))?,
@@ -243,11 +265,8 @@ impl Case {
             .collect()
     }
 
-    /// One line of `by_hand`. What a signal brings (`carrier`) is compared from commit 4 on, which sends signals.
+    /// One line of `by_hand`: an event, the count of all, a word of a node, or what is felt of a `carrier` at a distance.
     fn off_by_hand(&self, h: &Value, run: &Run, tight: bool) -> Option<String> {
-        if h.get("carrier").is_some() {
-            return None;
-        }
         let want = number(&h["value"]);
         if h.get("events").is_some() {
             // The count is that of the whole time.
@@ -272,15 +291,27 @@ impl Case {
                 None => Some(format!("there is no event {nth} of {law}; by hand it is at {want} ms")),
             };
         }
-        let (at, node, word) = (ms(&h["at_ms"]), text(&h["node"]), text(&h["word"]));
+        let (at, word) = (ms(&h["at_ms"]), text(&h["word"]));
         if at > self.until(tight) {
             return None;
         }
+        let (place, got) = match h.get("carrier").map(text) {
+            Some(carrier) => {
+                let r_m = number(&h["r_m"]);
+                let place = format!("at {at} ms {carrier} {word} at {r_m} m");
+                (place, run.felt(at, carrier, r_m, word))
+            }
+            None => {
+                let node = text(&h["node"]);
+                let key = (at, node.to_string(), word.to_string());
+                let got = run.values.get(&key).copied();
+                (format!("at {at} ms {node} {word}"), got)
+            }
+        };
         // As run.py: beside 0 the distance is not relative.
         let size = if want == 0.0 { 1.0 } else { want.abs() };
         let allowed = number(&h["rel_tol"]) * size;
-        let place = format!("at {at} ms {node} {word}");
-        match run.values.get(&(at, node.to_string(), word.to_string())) {
+        match got {
             None => Some(format!("{place} is worked out by hand, but never read")),
             Some(None) => Some(format!("{place} has no value; by hand it is {want:e}")),
             Some(Some(x)) if (x - want).abs() <= allowed => None,
@@ -726,7 +757,6 @@ fn book_of(
     shuffle: Option<u64>,
 ) -> Result<(Arc<Book>, BTreeSet<String>), LawsError> {
     let mut book = book.clone();
-    sends_as_moves(&mut book);
     words_of_the_case(&mut book, places);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../laws/library.json");
     let library =
@@ -747,30 +777,6 @@ fn book_of(
     let pushes = notes.filter(|n| n.contains(": one push holds ")).collect();
     let book = checked.book.expect("a book without a fault");
     Ok((Arc::new(book), pushes))
-}
-
-/// Commit 4 (sending) deletes this function and its call. Until then nothing can be sent. A row that sends energy moves it to the
-/// carrier instead: the same joules leave the same store at the same place in the row and go under way. A row that sends
-/// without energy is left out.
-///
-/// One thing is not the same by itself. In steps of 1 ms the kernel cuts a row that takes more heat from a node than is in it. A send is not
-/// held to that, because the heat that the row itself sets free is not counted there; a move to a carrier must not be either. If it is, a
-/// fire that burns out (attack.hearth_every_day, regress.closed_pot) hangs in steps of 1 ms at the normal tolerance.
-fn sends_as_moves(book: &mut Value) {
-    for law in book["laws"].as_array_mut().into_iter().flatten() {
-        let Some(acts) = law.get_mut("do").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        let moved = std::mem::take(acts).into_iter().filter_map(|act| {
-            let Some(carrier) = act.get("send") else {
-                return Some(act);
-            };
-            let energy = act.get("energy")?;
-            let from = act.get("from").cloned().unwrap_or_else(|| json!("a"));
-            Some(json!({"energy": energy, "from": from, "to": carrier}))
-        });
-        *acts = moved.collect();
-    }
 }
 
 /// The prototype read a word that the book does not describe as a plain number; this build refuses it. The case gives each

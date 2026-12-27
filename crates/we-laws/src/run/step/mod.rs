@@ -10,7 +10,7 @@
 //! | [`post`] | amounts become grains; one number on both sides | `post` |
 //! | `heat` | the last heat of a node that runs empty; heat that is not there | `post`, and new |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
-//! | `sends` | what a law sends, and whether a step is too long for it | `louder` |
+//! | `sends` | what a law sends, and whether a step is too long for it | `louder`, and the sends in `fire` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
@@ -48,6 +48,8 @@ pub const DAY_MS: Ms = 86_400_000;
 const FLOOR_MS: Ms = 1000;
 /// A step grows at most by this factor.
 const GROWTH: f64 = 8.0;
+/// The same after a step that was cut because something sent changed too much in it. It will most likely be cut again.
+const GROWTH_WHILE_TOLD: f64 = 2.0;
 
 /// What a step reads and never changes.
 #[derive(Copy, Clone, Debug)]
@@ -123,8 +125,10 @@ pub struct Ahead {
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]).
+///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), but not below the floor of
+///    number 5.
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
-///    left no room to grow. A step cut by `limit`, a date or a condition does not make the next one short.
+///    left no room to grow; at most twice the length if something sent made the step short. A step cut by `limit`, a date or a condition does not make the next one short.
 /// 5. More than [`BUDGET`] steps in one day: no step below 1 s, and the gap `needs more than 200000 steps in a day; held at 1 s`. That floor yields to
 ///    `limit` and to dates. What cannot be stepped in 1 s stays for that second.
 ///
@@ -248,6 +252,7 @@ pub fn advance(
             Tried::Shorter(shorter) => {
                 good = Good {
                     refused: true,
+                    told: good.told,
                     ..Good::default()
                 };
                 length = shorter.min(length - 1).max(floor);
@@ -264,6 +269,16 @@ pub fn advance(
             end: &done.values,
             first: &done.first,
         };
+        if length > floor && sends::too_much(&course, &before) {
+            // Not what the solver could do, but this counts from now on: else each step would first try a longer one than the last.
+            good = Good {
+                refused: true,
+                told: true,
+                ..Good::default()
+            };
+            length = (length / 2).max(floor);
+            continue;
+        }
         let found = locate::locate(&course, &before);
         if found.end_ms < length && length > floor {
             length = found.end_ms.max(floor);
@@ -307,13 +322,16 @@ struct Good {
     more: f64,
     /// A longer one was tried and was not good.
     refused: bool,
+    /// Something that is sent changed too much in a longer one.
+    told: bool,
 }
 
 impl Good {
     fn note(&mut self, length: Ms, error: f64) {
         if length > self.length {
+            let most = if self.told { GROWTH_WHILE_TOLD } else { GROWTH };
             self.length = length;
-            self.more = (0.8 / math::sqrt(error.max(1e-9))).min(GROWTH);
+            self.more = (0.8 / math::sqrt(error.max(1e-9))).min(most);
         }
     }
     fn next(self, before: Ms) -> Ms {
@@ -438,7 +456,24 @@ fn frozen(ctx: &Ctx<'_>, isl: &Island, values: &[f64]) -> Vec<SlotId> {
     nodes.map(|w| w.heat).collect()
 }
 
-/// An event happens (`fire`): wholly, or not at all with a gap that says why.
+/// What an event does at this instant: the amounts of its flows, and what it sends. Both from the stores before it.
+fn deeds(
+    point: &Point<'_>,
+    law: &Bound,
+    flags: &Flags,
+) -> std::result::Result<(Vec<f64>, Vec<Pulsed>), Rest> {
+    let mut stack = Vec::new();
+    let amounts = rates(point, law, flags, &mut stack)?;
+    let mut pulses = Vec::with_capacity(law.sends.len());
+    for (send, row) in law.sends.iter().enumerate() {
+        let sent = sends::sent(point, law, row, flags, &mut stack)?;
+        pulses.push(Pulsed { send, sent });
+    }
+    Ok((amounts, pulses))
+}
+
+/// An event happens (`fire`): wholly, or not at all with a gap that says why. What it sends belongs to it: if a value of that has no number,
+/// nothing is done.
 fn fire(
     ctx: &Ctx<'_>,
     isl: &Island,
@@ -454,13 +489,13 @@ fn fire(
     };
     out.calls += 1;
     let mut done = false;
-    match rates(point, law, flags, &mut Vec::new()) {
+    match deeds(point, law, flags) {
         Err(Rest::Gap(gap)) => out.gaps.push(gap),
         Err(Rest::Empty) => {
             let why = "it reads the temperature of something empty";
             out.gaps.push(not_done(why.to_string()));
         }
-        Ok(amounts) => {
+        Ok((amounts, pulses)) => {
             let posted = post::post(
                 ctx,
                 out.island,
@@ -490,6 +525,7 @@ fn fire(
                 done = true;
                 out.values = values;
                 out.moved = moved;
+                out.pulses = pulses;
             }
         }
     }
@@ -507,6 +543,17 @@ mod tests {
         assert_eq!(next_date(25, 10, 25), Some(10));
         assert_eq!(next_date(31, 10, 25), Some(4));
         assert_eq!(next_date(31, 0, 25), None);
+    }
+
+    #[test]
+    fn a_step_that_was_too_long_for_what_is_sent_grows_slowly() {
+        let mut told = Good {
+            refused: true,
+            told: true,
+            ..Good::default()
+        };
+        told.note(512, 0.0);
+        assert_eq!(told.next(1 << 20), 1024);
     }
 
     #[test]

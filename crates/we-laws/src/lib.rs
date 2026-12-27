@@ -11,7 +11,7 @@
 //! * [`thing`]: described things.
 //! * [`source`]: files put together; [`check`]: a verdict for each row.
 //! * [`run`]: a world of placed things that is stepped: stores in whole grains, laws bound to places, steps,
-//!   motion, events, save and load.
+//!   motion, events, save and load. What a law sends to all around travels, is felt where it arrives, and can set off events there.
 //!
 //! The rule above all others: the kernel is never wrong silently. What it cannot do right is refused with
 //! a reason, is a named gap, or is refused by name as "not in this build yet".

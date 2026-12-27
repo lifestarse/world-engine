@@ -8,8 +8,8 @@
 //! Section 12 of design.md ("Speed") has estimates for the first two rows; the figures printed here belong next to them.
 //!
 //! * the shipped dam, 24 hours;
-//! * the shipped stone from space, 60 seconds. It sends light and a blast, and signals are not in this build yet. So energy that is sent is
-//!   moved to the account of its carrier instead, as `tests/common/case.rs` does;
+//! * the shipped stone from space, 60 seconds. It sends light and a blast; nobody hears them, so their energy
+//!   stays under way;
 //! * the dam with 160 parts of a river below it, 2 hours: 163 nodes in one island.
 //!
 //! Printed for each: the time to place it (all laws are bound then), the time of the run, the finished steps and the laws worked out in
@@ -47,8 +47,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         let path = laws.join(name);
         std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
     };
-    let mut book: Value = serde_json::from_str(&read("book.json")?)?;
-    sends_as_moves(&mut book);
     let things = read("things.json")?;
     let shipped: Value = serde_json::from_str(&things)?;
     let dam = shipped.get("dam").ok_or("things.json has no dam")?;
@@ -56,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut sources = Sources::default();
     sources.add("library.json", &read("library.json")?)?;
-    sources.add("book.json", &book.to_string())?;
+    sources.add("book.json", &read("book.json")?)?;
     sources.add("things.json", &things)?;
     sources.add("the long river", &json!({ LONG_RIVER: river }).to_string())?;
     let checked = check(&sources, false);
@@ -130,26 +128,6 @@ fn once(book: &Arc<Book>, id: &str, thing: &Thing, until: Ms) -> Result<Found, B
         steps,
         calls,
     })
-}
-
-/// Energy that is sent goes to the account of the carrier; what is sent without energy is left out.
-fn sends_as_moves(book: &mut Value) {
-    let laws = book.get_mut("laws").and_then(Value::as_array_mut);
-    for law in laws.into_iter().flatten() {
-        if let Some(acts) = law.get_mut("do").and_then(Value::as_array_mut) {
-            let all = std::mem::take(acts);
-            *acts = all.into_iter().filter_map(moved).collect();
-        }
-    }
-}
-
-fn moved(act: Value) -> Option<Value> {
-    let Some(carrier) = act.get("send") else {
-        return Some(act);
-    };
-    let energy = act.get("energy")?;
-    let from = act.get("from").cloned().unwrap_or_else(|| json!("a"));
-    Some(json!({"energy": energy, "from": from, "to": carrier}))
 }
 
 /// The dam with [`PARTS`] parts of a river like its first one, from 18 m down to 10 m, and then the sea. None: the dam has not the parts that

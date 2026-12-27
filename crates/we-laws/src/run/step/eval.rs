@@ -7,6 +7,7 @@ use super::super::world::GapNote;
 use super::super::{Ms, T0};
 use super::Ctx;
 use crate::error::LawsError;
+use crate::expr::code::Code;
 use crate::expr::run::{run, Arith, Env, Stop};
 use crate::thing::LEAST_CAPACITY;
 use std::cell::Cell;
@@ -115,6 +116,24 @@ impl<V: Arith, E: Env<V>> Env<V> for OnSide<'_, '_, E> {
         self.left.set(Some(rest));
         Ok(*yes)
     }
+}
+
+/// The value of a code at two instants. At the second one each `if` goes the way it goes at the first.
+pub(super) fn on_one_side(
+    code: &Code,
+    first: &Point<'_>,
+    second: &Point<'_>,
+    stack: &mut Vec<f64>,
+) -> Result<(f64, f64), Stop> {
+    let lib = &first.ctx.book.library;
+    let noting = Noting {
+        at: first,
+        met: Cell::new(Vec::new()),
+    };
+    let x = run(lib, code, &noting, &[], stack)?;
+    let sides = noting.met.into_inner();
+    let y = run(lib, code, &OnSide::new(second, Some(&sides)), &[], stack)?;
+    Ok((x, y))
 }
 
 pub(super) fn gauge<'a>(ctx: &Ctx<'a>, n: u32) -> Result<&'a Gauge, Stop> {
@@ -294,7 +313,7 @@ fn note(ctx: &Ctx<'_>, key: &str, stop: Stop) -> GapNote {
     }
 }
 
-fn rest(ctx: &Ctx<'_>, key: &str, stop: Stop) -> Rest {
+pub(super) fn rest(ctx: &Ctx<'_>, key: &str, stop: Stop) -> Rest {
     match stop {
         Stop::Math(what) if what == EMPTY => Rest::Empty,
         _ => Rest::Gap(note(ctx, key, stop)),

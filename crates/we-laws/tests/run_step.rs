@@ -18,7 +18,7 @@ use we_laws::run::step::eval::{flags, Flags, Point};
 use we_laws::run::step::locate::locate;
 use we_laws::run::step::solve::{solve, Span};
 use we_laws::run::step::stretch::Course;
-use we_laws::run::step::{advance, Ahead, Ctx, Memory, BUDGET, DAY_MS};
+use we_laws::run::step::{advance, Ahead, Ctx, Memory, Pulsed, BUDGET, DAY_MS};
 use we_laws::run::store::{SlotId, Stores};
 use we_laws::run::Ms;
 use we_laws::{check, Book, Checked, Sources, World};
@@ -61,7 +61,10 @@ fn checked(laws: Value, reactions: Value, thing: &Value) -> Checked {
             "pair": {"unit": "coin", "kg": "2 kg", "of": {"coin": 2}},
             "single": {"unit": "coin", "kg": "1 kg", "of": {"coin": 1}}
         },
-        "carriers": {"rays": {"sends": {"P": "W"}, "speed": "w.c", "carries": "energy"}},
+        "carriers": {
+            "rays": {"sends": {"P": "W"}, "speed": "w.c", "carries": "energy"},
+            "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"}
+        },
         "reactions": reactions,
         "laws": laws
     });
@@ -1189,4 +1192,86 @@ proptest! {
             prop_assert!(holds(phase, now), "{} ms: {:?} {}", m, phase, now);
         }
     }
+}
+
+// ---- what is sent ----
+
+#[test]
+fn what_an_event_sends_is_worked_out_from_the_stores_before_it() {
+    let flash = |power: &str| {
+        json!([{"id": "flash", "on": ["a"], "event": true, "when": "a.y>0", "do": [
+            {"state": "a.x", "by": "1"},
+            {"send": "hum", "with": {"v": "a.x*3"}},
+            {"send": "rays", "with": {"P": power}, "energy": "5 J", "from": "a.held"}
+        ]}])
+    };
+    let node = |x: &str, held: &str| {
+        one(json!({"state": {"x": x, "y": "1"}, "par": {"drain": "2 W"}, "energy": {"held": held}}))
+    };
+    let fired = |power: &str, x: &str, held: &str| {
+        let scene = Scene::new(flash(power), &node(x, held));
+        let step = scene.advance(pace(0, 1024), None);
+        assert_eq!(step.pace.at_ms, 0);
+        let same = step.values == scene.start() && step.moved.is_empty();
+        let gaps: Vec<String> = step.gaps.iter().map(|g| g.sort.clone()).collect();
+        (step.fired.unwrap().done, same, step.pulses, gaps)
+    };
+    let pulses = vec![
+        Pulsed {
+            send: 0,
+            sent: vec![6.0],
+        },
+        Pulsed {
+            send: 1,
+            sent: vec![4.0],
+        },
+    ];
+    let power = "a.drain*sqrt(a.x+2)";
+    let done = (true, false, pulses, Vec::new());
+    assert_eq!(fired(power, "2", "8 J"), done);
+    // Too little is there for it, or one of its values has no number: then nothing is done and nothing sent.
+    let not = |sort: &str| (false, true, Vec::new(), vec![sort.to_string()]);
+    assert_eq!(fired(power, "2", "3 J"), not("not done"));
+    assert_eq!(fired(power, "-3", "8 J"), not("math"));
+}
+
+/// The end of the first step beside a row that sends `v`. The first try is 2^20 ms long, and x falls from 1 by 0.001 in a second.
+fn sending(v: &str, when: &str) -> Ahead {
+    let laws = json!([
+        {"id": "sounds", "on": ["a"], "num": {"s1": "1 s"}, "when": when, "do": [{"send": "hum", "with": {"v": v}}]},
+        {"id": "falls", "on": ["a"], "do": [{"state": "a.x", "by": "-a.up"}]}
+    ]);
+    let thing = one(json!({"state": {"x": "1"}, "par": {"up": "0.001 s^-1"}}));
+    Scene::new(laws, &thing).advance(pace(0, 1 << 20), None)
+}
+
+#[test]
+fn a_step_is_short_while_what_is_sent_changes_fast() {
+    let still = sending("2", "a.x>-9");
+    assert_eq!(still.pace.at_ms, 1 << 20);
+    // It hangs on a clock alone. From 1 it may grow by a quarter of what it is then: up to 333 ms.
+    let grows = sending("1+a.age/s1", "a.x>-9");
+    assert_eq!((grows.pace.at_ms, grows.pace.step_ms), (256, 512));
+    // Ten times as slow.
+    let slow = sending("1+0.1*a.age/s1", "a.x>-9");
+    assert_eq!(slow.pace.at_ms, 2048);
+}
+
+#[test]
+fn a_step_ends_where_a_row_that_sends_starts_stops_or_jumps() {
+    // x is 0.5 after 500 s. The row changes no store, so nothing else would end the step there.
+    for (v, when) in [
+        ("1", "a.x>0.5"),
+        ("1", "a.x<0.5"),
+        ("if(a.x>0.5, 1, 2)", "a.x>-9"),
+    ] {
+        let step = sending(v, when);
+        let end = step.pace.at_ms;
+        assert!((499_999..=500_001).contains(&end), "{v} when {when}: {end}");
+        // That does not make the next one short.
+        assert!(step.pace.step_ms >= 1 << 20, "{v} when {when}");
+    }
+    // A jump that nobody would be told of ends no step.
+    let step = sending("if(a.x>0.5, 1, 1.01)", "a.x>-9");
+    assert_eq!(step.pace.at_ms, 1 << 20);
 }

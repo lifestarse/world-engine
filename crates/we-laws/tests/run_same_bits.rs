@@ -262,6 +262,76 @@ fn carts_that_pull_grip_pour_and_turn() {
     same_bits_of(row, Dice(5));
 }
 
+/// Signals: a sound that fades and comes and goes with a clock, calls into it, who sends on what he hears, and a walker who hears that.
+fn choir() -> Value {
+    let book = json!({
+        "world": {"T_air": "300 K"},
+        "cycles": {"round": "100 s"},
+        "motions": {},
+        "words": {
+            "x": ["m", "east"], "y": ["m", "north"], "z": ["m", "up"], "vx": ["m s^-1", "how fast it goes east"],
+            "loud": ["1", "how loud it is all the time"], "tone": ["1", "how loud a call is"],
+            "gain": ["1", "how much louder it is sent on"], "up": ["s^-1", "share that goes in a second"],
+            "hits": ["1", "how often a call was heard"], "ends": ["1", "how often a ring was heard"]
+        },
+        "carriers": {
+            "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1", "feel": {"near": "v*(30 m/(r+1 m))"}},
+            "ring": {"sends": {"v": "1"}, "speed": "7 m s^-1"}
+        },
+        "laws": [
+            {"id": "fades", "on": ["a"], "do": [{"state": "a.loud", "by": "-a.up*a.loud"}]},
+            {"id": "sounds", "on": ["a"], "when": "a.loud>0.3 and sin(2*pi*w.round)>-0.5", "do": [
+                {"send": "hum", "with": {"v": "a.loud*(2+sin(2*pi*w.round))"}}
+            ]},
+            {"id": "calls", "on": ["a"], "every": "7 s", "at": "3 s", "do": [{"send": "hum", "with": {"v": "a.tone"}}]},
+            {"id": "hears", "on": ["a"], "event": true, "when": "a.gets.hum.near>4", "do": [{"state": "a.hits", "by": "1"}]},
+            {"id": "relays", "on": ["a"], "do": [{"send": "ring", "with": {"v": "a.gets.hum.near*a.gain"}}]},
+            {"id": "answers", "on": ["a"], "event": true, "when": "a.gets.ring.v>1", "do": [{"state": "a.ends", "by": "1"}]},
+            {"id": "walks", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]}
+        ]
+    });
+    let thing = json!({"nodes": {
+        "p": {
+            "par": {"x": "0 m", "y": "0 m", "z": "0 m", "up": "0.02 s^-1", "tone": "5"},
+            "state": {"loud": "1"}
+        },
+        "q": {"par": {"x": "34 m", "y": "0 m", "z": "0 m", "gain": "3"}, "state": {"hits": "0"}},
+        "r": {"par": {"y": "3 m", "z": "0 m", "vx": "0.7 m s^-1"}, "state": {"x": "20 m", "ends": "0"}}
+    }});
+    let at_ms = [6399, 6400, 50_000, 120_000];
+    let mut values = Vec::new();
+    for at in at_ms {
+        for (node, word, unit) in [
+            ("x.p", "loud", "1"),
+            ("x.q", "hits", "1"),
+            ("x.q", "gets.hum.near", "1"),
+            ("x.r", "gets.ring.v", "1"),
+            ("x.r", "x", "m"),
+        ] {
+            values.push(json!({"at_ms": at, "node": node, "word": word, "unit": unit}));
+        }
+    }
+    json!({
+        "id": "choir", "book": book, "place": [{"as": "x", "thing": thing}],
+        "read": {"at_ms": at_ms}, "expected": {"values": values}
+    })
+}
+
+#[test]
+fn who_sounds_calls_and_sends_on_what_he_hears() {
+    let row = choir();
+    let once = case_of(&row, None).run(&Plan::default());
+    let times = |law: &str| -> Vec<Ms> {
+        let all = once.events.iter().filter(|e| e.law == law && e.done);
+        all.map(|e| e.at_ms).collect()
+    };
+    assert_eq!(times("calls").len(), 17);
+    // 34 m at 10 m/s are 3.4 s; the sound that lasts is never so loud alone.
+    assert_eq!(times("hears").first(), Some(&6400));
+    assert!(!times("answers").is_empty());
+    same_bits_of(row, Dice(9));
+}
+
 // ---- several things in one world ----
 
 /// The case with these things in place of its own, placed in this order.

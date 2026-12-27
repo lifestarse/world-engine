@@ -1,7 +1,5 @@
 //! Motion of the shipped things under the shipped laws (`laws/*.json`): the stone from the sky against the closed formula of the library, the
 //! pot that bursts, and a cold box added to the shipped book. No shipped row is changed.
-//!
-//! Sending is not in this build; the harness makes moves to the carrier of the sends ([`common::case`]).
 #![allow(clippy::unwrap_used)]
 
 mod common;

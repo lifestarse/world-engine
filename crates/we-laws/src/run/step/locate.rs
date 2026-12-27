@@ -5,6 +5,7 @@ use super::super::store::SlotId;
 use super::super::world::GapNote;
 use super::super::Ms;
 use super::eval::{capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
+use super::sends;
 use super::solve::allowed;
 use super::stretch::{Course, Stretch};
 use crate::expr::line::Val;
@@ -36,6 +37,8 @@ pub struct Found {
 ///   ends the step at the ms at which it becomes true. Dated rows are not looked for: the step ends at their dates anyway.
 /// * A running row ends the step only if to ignore the change would matter: the amount that would be wrong, over all its changes in the step, is more
 ///   than what the error of a store may be ([`super::solve::allowed`]; for heat 0.3 K x tol x capacity). After 40 changes the step ends in any case.
+/// * A running row that sends ends the step also at the first ms at which it starts or stops to act, or at which an `if` makes what it sends
+///   jump (`sends::jumps`), however little its flows would notice: who hears it must be told at that ms.
 /// * A law that reads nothing which moves is skipped.
 pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
     let mut found = Found {
@@ -463,11 +466,33 @@ impl Look<'_> {
                 Some(m) if m < end => {
                     now = Told::of(law, self.flags(law, m));
                     from = m;
+                    if !law.sends.is_empty()
+                        && (now.on != base.on || (now.on && self.jumps(law, m)))
+                    {
+                        return from;
+                    }
                 }
                 _ => return end,
             }
         }
         from
+    }
+
+    /// See [`sends::jumps`].
+    fn jumps(&mut self, law: &Bound, ms: Ms) -> bool {
+        let course = self.course;
+        let values = self.places.entry(ms).or_insert_with(|| course.at(ms));
+        let start = Point {
+            ctx: course.ctx,
+            values: course.start,
+            at_ms: course.start_ms,
+        };
+        let here = Point {
+            ctx: course.ctx,
+            values,
+            at_ms: course.start_ms.saturating_add(ms),
+        };
+        sends::jumps(law, &start, &here, &mut self.numbers)
     }
 
     /// The largest amount that is wrong between two ms if the step takes no notice of a change, as a share of what is allowed. The step

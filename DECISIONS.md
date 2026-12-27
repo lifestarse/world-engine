@@ -685,7 +685,7 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
       4. A speed other than 0 at an outside node is refused at placing, setting and opening, because nothing would move it; so is an inertia that is not above 0.
     - **The cases of the prototype.** 25 more are copied to `tests/data/run`, so 78 of 87; the other nine need commit 4. **To be confirmed by the owner:** `accounts.json` has `bands`, wider allowed distances, for readings of `a.balloon`, `a.skater`, `time.skater`, `life.runner_food_ends` and `life.runner_stops_by_rule`, because the prototype itself does not hold them at neighbouring tolerances. Each band says why. They were set before the Rust kernel ever ran, so none hides a known fault of it, but for three of `a.skater` that came after the first run: `I` and `spin` at 2 s, for the fading of point 9 of the steps, and `turned` at 5 s, which follows from the band of the spin. Without the `bands` keys the plain rule applies again.
       Some numbers of kernel.py are wrong, and values worked out without either kernel stand under `instead`: `turned` in `a.skater` and `time.skater` (it turns a whole step with the speed from before the inertia changed; by hand 24 ln(4 / (4 - t))), and speed and food of `life.runner_food_ends` at 26 s (its tight run is 3.3e-3 m/s off the solution of the equations).
-    - **Measuring.** `crates/we-laws/examples/speed.rs` runs the shipped dam, the shipped stone (what it sends is moved to the account of its carrier) and a river of 160 parts, and prints the time for each step and each law call. Its figures belong next to section 12 of design.md, which holds only estimates.
+    - **Measuring.** `crates/we-laws/examples/speed.rs` runs the shipped dam, the shipped stone and a river of 160 parts, and prints the time for each step and each law call. Its figures belong next to section 12 of design.md, which holds only estimates.
     - **Known limits.**
       1. An outside node that holds nothing with a heat capacity has no temperature. If its heat pays for a lift without `makes_work`, the second law cannot check it and lets it pass.
       2. A constant friction without a condition that turns it off at rest can pass 0 by what it does in one step of 1 ms.
@@ -709,3 +709,20 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
       1. Values stand under their names. A book with other names or units in a carrier that somebody hears or that is on its way is refused with the name of the carrier.
       2. When a law is gone or now sends something else, what it sent before is heard to stop as the save is opened. What is left of such a signal may stay in the save only with its end on its way.
       3. That an arrival is marked as a pulse is not compared with the sort of its law, because the law may have changed while the signal was on its way.
+    - **When it is told.**
+      1. A lasting signal starts at the instant at which its sender is placed; in the prototype at the end of the sender's first step.
+      2. News of a lasting signal takes older news of the same emitter to the same hearer off the way if that would come at the same ms or later. In the prototype the older news comes last and stays.
+      3. The end of a signal takes the delay that it has now, or the last one if there is no way any more.
+      4. The last pulse is kept for each emitter (a send of a law at a place), not one for each carrier. A pulse whose values are all 0 is not sent.
+      5. A step ends at the ms at which a running row that sends starts, stops, or jumps by an `if` by more than the `step` of the carrier. An `if` inside a formula of the library is not seen by this; such a jump is told at the end of the step.
+      6. After a step that was cut because something sent changed too much in it, the next one is at most twice as long, not eight times.
+      7. What an island sent before it was brought to the present arrives at the earliest in the ms after now.
+      8. At one ms all steps come first, then the arrivals, in the order of nodes and carriers.
+    - **A pulse and events of the same ms.** An event that already happened in this ms, and whose condition does not hold any more, can be set off by the pulse. In the prototype only by a second pulse.
+    - **Gaps.** A sent value that reads the temperature of something empty is sent as 0 by a running row, without a gap; an event with it is not done, and that is a gap. `overdrawn` says that more was taken from what is under way than was sent; `endless` that one signal set off more than 1000 events.
+    - **Known limits.**
+      1. A walker at constant speed is told anew only at the ends of steps, and his steps grow long. Between two far ends what he hears can be old.
+      2. For lasting energy `overdrawn` can be a false alarm: the taker's island may book before the longer step of the sender is booked.
+      3. A grown book that changes `feel` or `speed` of a carrier does not tell a lasting signal anew until its value or the way changes.
+      4. While a pulse is felt the running senders of that island are asked too, and again right after it. The second news normally overtakes the first, so a running row does not pass a pulse on; an event must do that.
+    - Tests: we-laws `run_signals.rs` (one test for each point above that can be seen from outside, but `endless`), `run_step.rs` (`what_an_event_sends_is_worked_out_from_the_stores_before_it`, `a_step_is_short_while_what_is_sent_changes_fast`, `a_step_ends_where_a_row_that_sends_starts_stops_or_jumps`), `run_same_bits.rs` (`who_sounds_calls_and_sends_on_what_he_hears`), and the cases of the prototype in `run_cases.rs`, which send for real now.
