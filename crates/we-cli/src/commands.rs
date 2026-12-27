@@ -779,6 +779,18 @@ pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
             given,
             laws_dir,
         } => crate::laws::calc(id, given, laws_dir.as_deref()),
+        LawsWhat::Run {
+            file,
+            span,
+            at,
+            laws_dir,
+        } => crate::laws_run::run(file, span, at, laws_dir.as_deref()),
+        LawsWhat::Why {
+            thing,
+            law,
+            file,
+            laws_dir,
+        } => crate::laws_run::why(thing, law, file.as_deref(), laws_dir.as_deref()),
     }
 }
 

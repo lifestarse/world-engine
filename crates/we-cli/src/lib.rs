@@ -23,6 +23,7 @@ pub mod error;
 pub mod inspect;
 pub mod json;
 pub mod laws;
+pub mod laws_run;
 pub mod observe;
 pub mod serve;
 pub mod store;

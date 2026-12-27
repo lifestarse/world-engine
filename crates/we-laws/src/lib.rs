@@ -10,6 +10,8 @@
 //!   no running world.
 //! * [`thing`]: described things.
 //! * [`source`]: files put together; [`check`]: a verdict for each row.
+//! * [`run`]: a world of placed things that is stepped: stores in whole grains, laws bound to places, steps,
+//!   events, save and load.
 //!
 //! The rule above all others: the kernel is never wrong silently. What it cannot do right is refused with
 //! a reason, is a named gap, or is refused by name as "not in this build yet".
@@ -26,6 +28,7 @@ pub mod formula;
 pub mod json;
 pub mod quantity;
 pub mod rat;
+pub mod run;
 pub mod source;
 pub mod text;
 pub mod thing;
@@ -36,5 +39,6 @@ pub use check::{check, Checked, RowReport};
 pub use error::{Gap, LawsError};
 pub use formula::Library;
 pub use quantity::Quantity;
+pub use run::World;
 pub use source::Sources;
 pub use unit::{Dim, Units};

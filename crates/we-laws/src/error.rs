@@ -19,6 +19,16 @@ pub enum LawsError {
     /// A value lies outside the range for which a formula is known.
     #[error("{0}")]
     Gap(Gap),
+    /// More than the whole grains of the ledger can count. The step is not taken; the world stays as it was.
+    #[error("{}", over(.store, .amount, .most))]
+    Ledger {
+        store: String,
+        amount: f64,
+        most: f64,
+    },
+    /// A saved world that cannot be opened.
+    #[error("the save cannot be read: {0}")]
+    Save(String),
 }
 
 fn refused(at: &str, why: &str) -> String {
@@ -27,6 +37,11 @@ fn refused(at: &str, why: &str) -> String {
     } else {
         format!("{at}: {why}")
     }
+}
+
+fn over(store: &str, amount: &f64, most: &f64) -> String {
+    let (amount, most) = (g(*amount, 3), g(*most, 3));
+    format!("{store}: {amount} is more than the ledger can hold ({most})")
 }
 
 fn later(at: &str, what: &str) -> String {

@@ -286,6 +286,38 @@ pub enum LawsWhat {
         #[arg(long = "laws-dir", value_name = "DIR")]
         laws_dir: Option<PathBuf>,
     },
+    /// Put the things of a file into an empty world and let time pass by the laws of the book.
+    ///
+    /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
+    /// node at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
+    /// books close to the last grain. A gap is something that the laws cannot tell; it is never replaced by a
+    /// guess.
+    Run {
+        /// JSON file with things, or with a book and things (as `we laws check` takes it).
+        file: PathBuf,
+        /// How long: a number and ms, s, m (or min), h, d or y (365 days), such as 90s or 1.5h.
+        #[arg(long = "for", value_name = "TIME")]
+        span: String,
+        /// Tell the state at this time after the start too; may be given several times.
+        #[arg(long, value_name = "TIME")]
+        at: Vec<String>,
+        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
+    /// Why a law does or does not act on a thing: every word that it lacks there.
+    Why {
+        /// The name of a thing of the shipped files or of `--file`.
+        thing: String,
+        /// The id of a law; for an unknown one, similar ids are named.
+        law: String,
+        /// JSON file with things, or with a book and things.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
 }
 
 /// The long help of `we laws try`; its example is a file that the command accepts.
