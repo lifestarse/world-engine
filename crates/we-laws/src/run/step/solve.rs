@@ -131,7 +131,8 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// in one of these ways is worked out with one stage too, and told (`instead`). A reaction that cannot run backwards rests past its aim as well.
 ///
 /// All this goes by the slopes at the start. A rate that is flat there and cut off on the way has none, so neither method sees its aim. So the step that
-/// was chosen as a `last` one is looked at once more, and what goes past such an aim is made less and told ([`stopped`]).
+/// was chosen as a `last` one is looked at once more, and what goes past such an aim is made less ([`stopped`]). It is told, but not if only the
+/// end of a payer or another store cuts the rate off: that is an ordinary end, and the amount is right.
 ///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
@@ -166,9 +167,9 @@ pub fn solve(
     }
     let (mut trial, mut too_fast) = found?;
     if span.last {
-        if let Some(less) = stopped(ctx, island, acting, span, &trial, calls) {
+        if let Some((less, told)) = stopped(ctx, island, acting, span, &trial, calls) {
             trial = less;
-            too_fast = true;
+            too_fast |= told;
         }
     }
     if too_fast {
@@ -350,6 +351,10 @@ fn instead(
 /// Each law that drives the store on is then done in part, with all its flows, so that the store comes to that place and no further. A law that
 /// drives several such stores is done by the least part. An error of less than 1 needs none of this: then no more than what is
 /// allowed is done after the cut.
+///
+/// The second value says whether the gap is due. It is not if the store stops only because a row fades near an empty store, as a push
+/// does that has braked and would now drive with nothing to pay for it. So the way is looked at once more, with each row that reads the store
+/// keeping the part of itself that is left by such stores where the way begins. If a rate is still cut off on it, the book does that, and it is told.
 fn stopped(
     ctx: &Ctx<'_>,
     island: usize,
@@ -357,7 +362,7 @@ fn stopped(
     span: Span<'_>,
     trial: &Trial,
     calls: &mut u64,
-) -> Option<Trial> {
+) -> Option<(Trial, bool)> {
     if trial.error < 1.0 {
         return None;
     }
@@ -389,6 +394,7 @@ fn stopped(
 
     // By law: the part of it that is done.
     let mut parts = vec![1.0_f64; laws.len()];
+    let mut told = false;
     for place in &isl.moving {
         let slot = *isl.slots.get(*place)?;
         let (from, to) = (*span.start.get(*place)?, *end.get(*place)?);
@@ -434,6 +440,34 @@ fn stopped(
                 *p = part.min(*p);
             }
         }
+        if told || part == 1.0 {
+            continue;
+        }
+        // The readers without their fading near an empty store, each with the part that it leaves of them where the way begins.
+        values[*place] = from;
+        let mut kept = Vec::with_capacity(readers.len());
+        for k in &readers {
+            let flags = laws[*k].1;
+            let mut row = whole[*k].clone();
+            row.stock.clear();
+            let now = brings(&values, &whole[*k], flags).map_or(0.0, |v| size(&v));
+            let all = brings(&values, &row, flags).map_or(0.0, |v| size(&v));
+            kept.push((*k, row, if all > 0.0 { now / all } else { 1.0 }));
+        }
+        let mut rate = |share: f64| {
+            values[*place] = from + share * way;
+            let mut sum = back[*place];
+            for (k, row, part) in &kept {
+                let (law, flags) = laws[*k];
+                if let Some(now) = brings(&values, row, flags) {
+                    sum += part * onto(ctx, island, *place, law, &now);
+                    sum -= onto(ctx, island, *place, law, &last[*k]);
+                }
+            }
+            sum / way
+        };
+        let at_end = rate(1.0);
+        told = stop(rate, at_end, most / way.abs()).is_some();
     }
     if parts.iter().all(|p| *p == 1.0) {
         return None;
@@ -449,7 +483,12 @@ fn stopped(
             *first = *now;
         }
     }
-    Some(less)
+    Some((less, told))
+}
+
+/// All amounts of a law together, whatever their signs. Only to compare the same law with itself.
+fn size(amounts: &[f64]) -> f64 {
+    amounts.iter().fold(0.0, |sum, x| sum + x.abs())
 }
 
 /// What these amounts of the flows of one law bring to one store.
@@ -1987,6 +2026,43 @@ mod tests {
         let (w, gaps) = ran(book, node, 1000);
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "T", 470.0, 0.3);
+    }
+
+    /// The speed of 1 kg goes through 5e-4 m/s in the first ms, and 1e-4 is allowed.
+    #[test]
+    fn a_push_that_ends_with_its_payer_is_no_gap_but_a_cut_beside_it_is_told() {
+        let end = |v: &str, laws: Value| {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "motions": {"p": {"speed": "u", "inertia": "m"}},
+                "words": {
+                    "p": ["m", "a place"], "u": ["m s^-1", "its speed"],
+                    "held": ["J", "an empty store"], "rich": ["J", "a full store"]
+                },
+                "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+                "laws": laws
+            });
+            let node = json!({
+                "stuff": {"k1": "1 kg"}, "energy": {"held": "0 J", "rich": "1e4 J"},
+                "state": {"p": "0 m", "u": v}
+            });
+            ran(book, node, 1000)
+        };
+        // It may brake the node, but it has nothing to drive it with.
+        let brakes = json!({"id": "l1", "on": ["a"], "do": [
+            {"push": "1 N", "along": "p", "by": "a.held", "to": "a"}
+        ]});
+        let (w, gaps) = end("-2e-4 m s^-1", json!([brakes]));
+        assert!(gaps.is_empty(), "{gaps:?}");
+        near(&w, "u", 0.0, 1e-6);
+        near(&w, "held", 0.0, 0.0);
+        // The same push does nothing from the start, and a function cuts off another one.
+        let drives = json!({"id": "l2", "on": ["a"], "do": [
+            {"push": "1 N*min(1, max(0, (3e-4 m s^-1 - a.u)/(1e-6 m s^-1)))", "along": "p", "by": "a.rich", "to": "a"}
+        ]});
+        let (w, gaps) = end("1e-4 m s^-1", json!([brakes, drives]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "u", 3e-4, 1e-5);
     }
 
     #[test]

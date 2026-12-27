@@ -35,6 +35,10 @@ Tested at 610208f, on 2026-12-27. Later commits need the same runs again.
   cause before an expected value is changed.
 * The second: `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too. Whether it then fails if stuff is left
   out of `carriers` has not been tried.
+* The first change told a false `too fast` in `a_cart_whose_food_runs_out_comes_to_rest_and_time_goes_on`: a push had braked to rest and had
+  nothing to drive with. `stopped` now tells no gap if only the end of a payer or another store cuts a rate off (entry 76). The part of
+  that test with the tight tolerance comes after the place where it failed and has not been seen to pass since. A giver of heat below
+  about 1 K still counts as a cut that is told: a gap too many at most.
 
 **What changed between 9388c90 and 610208f** (all of it is in the runs at 610208f):
 
