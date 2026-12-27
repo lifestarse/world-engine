@@ -43,7 +43,7 @@ impl Checked {
 }
 
 /// Reads and checks everything. Order: units; settings; formulas (with their worked examples if `examples`; these run in a second library whose
-/// world is empty, see [`crate::formula::examples::faults`]); kinds; tests on kinds; reactions; carriers; laws; things.
+/// world is empty, see [`crate::formula::examples::judge`]; an example of an alias that the kept formula does not reach is a note); kinds; tests on kinds; reactions; carriers; laws; things.
 ///
 /// All faults are found, not only the first. A row that stands on a refused row is told its own fault only: while a kind is
 /// refused, a law that names it is reported as `cannot be checked: kind x is refused`, not as reading an unknown kind; the same for formulas, reactions
@@ -322,8 +322,12 @@ impl<'a> Desk<'a> {
         if let Some((plain, refused)) = plain {
             self.left_out(refused);
             for f in plain.formulas() {
-                for e in examples::faults(&plain, f) {
+                let verdict = examples::judge(&plain, f);
+                for e in verdict.faults {
                     self.fault("formula", &f.row.id, e);
+                }
+                if !verdict.gaps.is_empty() {
+                    self.report("formula", &f.row.id).notes.extend(verdict.gaps);
                 }
             }
         }

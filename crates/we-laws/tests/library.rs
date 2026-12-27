@@ -8,7 +8,7 @@ use std::hint::black_box;
 use std::time::Instant;
 use we_laws::expr::run::run_formula;
 use we_laws::expr::{Expr, Node, Stop};
-use we_laws::formula::examples::faults;
+use we_laws::formula::examples::judge;
 use we_laws::formula::{Answer, Formula, FormulaRow, Group, Library, Status};
 use we_laws::{LawsError, Quantity, Units};
 
@@ -77,16 +77,24 @@ fn all_formulas_aliases_and_groups_are_accepted() {
     }
 }
 
+/// The worked examples that the kept formula of an alias does not reach, by id and number: a pole of a world, which
+/// the old text of the alias could compute. A new one must be written down here.
+const NOT_REACHED: [(&str, usize); 1] = [("insolation.daily_mean", 2)];
+
 #[test]
 fn all_worked_examples_hold() {
     let lib = whole(&World::new());
-    let (mut n, mut worst, mut bad) = (0, (0.0, String::new()), Vec::new());
+    let (mut n, mut ran) = (0, 0);
+    let (mut worst, mut bad, mut gaps) = ((0.0, String::new()), Vec::new(), Vec::new());
     for f in lib.formulas() {
-        bad.extend(faults(&lib, f));
+        let verdict = judge(&lib, f);
+        bad.extend(verdict.faults);
+        gaps.extend(verdict.gaps.iter().map(|g| format!("{}: {g}", f.row.id)));
         for x in &f.row.examples {
             n += 1;
             let room = x.rel_tol * x.out.abs().max(1e-300);
             if let Ok(got) = run(&lib, &f.row.id, &x.inputs) {
+                ran += 1;
                 let off = (got - x.out).abs();
                 if room > 0.0 && off / room > worst.0 {
                     worst = (off / room, f.row.id.clone());
@@ -100,7 +108,11 @@ fn all_worked_examples_hold() {
     );
     let text: Vec<String> = bad.iter().map(ToString::to_string).collect();
     assert_eq!(text, Vec::<String>::new());
-    assert_eq!(n, 1732);
+    assert_eq!(
+        gaps,
+        ["insolation.daily_mean: example 2 was not run: climate.sunlight_daily: lat = 1.571 is outside -1.5707..1.5707"]
+    );
+    assert_eq!((n, ran), (1732, 1732 - NOT_REACHED.len()));
 
     let places: Vec<_> = lib
         .formulas()
@@ -130,6 +142,7 @@ fn an_alias_gives_the_value_of_its_own_expression() {
         let names = tree.node.names();
         let map = v.as_object_mut().unwrap();
         map.remove("same_as");
+        map.remove("own_expr");
         map.insert("expr".into(), json!(text));
         // Some constants serve only the call of the kept formula.
         if let Some(c) = map.get_mut("const").and_then(Value::as_object_mut) {
@@ -140,14 +153,26 @@ fn an_alias_gives_the_value_of_its_own_expression() {
     let (own, bad) = Library::build(&u, read_all(&u, &own), vec![], &World::new());
     assert_eq!(bad, vec![]);
     assert_eq!(own.len(), 34);
+    let mut not_reached = Vec::new();
     for f in own.formulas() {
-        for x in &f.row.examples {
-            let a = run(&lib, &f.row.id, &x.inputs).unwrap();
-            let b = run(&own, &f.row.id, &x.inputs).unwrap();
-            let id = &f.row.id;
-            assert!((a - b).abs() <= 1e-6 * b.abs(), "{id}: {a} and {b}");
+        let id = f.row.id.as_str();
+        // The old text computes every example, also those that the kept formula does not reach.
+        let verdict = judge(&own, f);
+        assert_eq!((verdict.faults, verdict.gaps), (vec![], vec![]), "{id}");
+        for (i, x) in f.row.examples.iter().enumerate() {
+            let b = run(&own, id, &x.inputs).unwrap();
+            match run(&lib, id, &x.inputs) {
+                Ok(a) => assert!((a - b).abs() <= 1e-6 * b.abs(), "{id}: {a} and {b}"),
+                Err(Stop::Range { formula, .. }) => {
+                    let kept = lib.find(id).unwrap().1.row.same_as.as_deref();
+                    assert_eq!(kept, Some(lib.at(formula).unwrap().row.id.as_str()));
+                    not_reached.push((id, i + 1));
+                }
+                Err(stop) => panic!("{id}: {stop:?}"),
+            }
         }
     }
+    assert_eq!(not_reached, NOT_REACHED);
 }
 
 #[test]
@@ -457,6 +482,34 @@ fn a_wrong_row_is_refused_with_the_reason() {
     assert_eq!(refusal(&json!([])), "formula: must be an object with keys");
 }
 
+#[test]
+fn a_constant_may_serve_only_the_old_text_of_an_alias() {
+    let read = |expr: &str, own: &str, alias: bool| {
+        let mut v = row("t.way", expr);
+        v["own_expr"] = json!(own);
+        if alias {
+            v["same_as"] = json!("t.kept");
+        }
+        FormulaRow::read(&Units::default(), &v).map_err(|e| e.to_string())
+    };
+    let kept = "t.kept(t=t)";
+    let r = read(kept, "k*t", true).unwrap();
+    assert_eq!(r.same_as.as_deref(), Some("t.kept"));
+    assert_eq!(r.consts.len(), 1);
+    let fail = |expr: &str, own: &str, alias: bool| read(expr, own, alias).unwrap_err();
+    assert_eq!(fail(kept, "2*t", true), "t.way: never used: k");
+    // An input that changes nothing is a fault, whatever the old text did with it.
+    assert_eq!(fail("t.kept(t=k)", "k*t", true), "t.way: never used: t");
+    // Only the broken text is told: what it reads is not known.
+    let e = fail(kept, "k*(", true);
+    assert!(e.starts_with("t.way: own_expr: "), "{e}");
+    assert!(!e.contains("never used"), "{e}");
+    assert_eq!(
+        fail("k*t", "k*t", false),
+        "t.way: own_expr is the old text of an alias, but same_as is missing"
+    );
+}
+
 fn build(rows: &[Value], groups: Vec<Group>) -> (Library, Vec<String>) {
     let u = Units::default();
     let (lib, bad) = Library::build(&u, read_all(&u, rows), groups, &World::new());
@@ -520,7 +573,7 @@ fn calls_find_their_formula_in_any_order_of_rows() {
         let (lib, bad) = build(&rows, vec![]);
         assert_eq!(bad, ["t.b: unit is m s, declared m"]);
         assert_eq!(run(&lib, "t.m", &[3.0]), Ok(6.0));
-        assert_eq!(faults(&lib, lib.find("t.m").unwrap().1), vec![]);
+        assert_eq!(judge(&lib, lib.find("t.m").unwrap().1).faults, vec![]);
         // The range of the calling formula is asked before those inside.
         let stop = run(&lib, "t.m", &[11.0]).unwrap_err();
         assert_eq!(
@@ -581,11 +634,53 @@ fn other_faults_of_a_set_are_named() {
     wrong["examples"] = json!([{"in": {"t": 3}, "out": 6}, {"in": {"t": 1}, "out": 3}]);
     let (lib, bad) = build(&[wrong], vec![]);
     assert_eq!(bad, Vec::<String>::new());
-    let off = faults(&lib, &lib.formulas()[0]);
+    let off = judge(&lib, &lib.formulas()[0]).faults;
     assert_eq!(off.len(), 1);
     assert_eq!(
         off[0].to_string(),
         "t.a: example 2: computed 2, source says 3"
+    );
+}
+
+#[test]
+fn an_example_that_the_kept_formula_does_not_reach_is_a_named_gap() {
+    // The kept formula ends at 10, the calling one at 20.
+    let verdict = |examples: Value, alias: bool| {
+        let mut v = row("t.b", "t.a(t=t)+0*k*t");
+        v["in"]["t"]["max"] = json!(20);
+        v["examples"] = examples;
+        if alias {
+            v["same_as"] = json!("t.a");
+        }
+        let (lib, bad) = build(&[row("t.a", "k*t"), v], vec![]);
+        assert_eq!(bad, Vec::<String>::new());
+        let verdict = judge(&lib, lib.find("t.b").unwrap().1);
+        let faults: Vec<String> = verdict.faults.iter().map(ToString::to_string).collect();
+        (faults, verdict.gaps)
+    };
+    let gap = |n: usize| format!("example {n} was not run: t.a: t = 15 is outside 0..10");
+    let none = Vec::<String>::new;
+    let (near, far) = (
+        json!({"in": {"t": 3}, "out": 6}),
+        json!({"in": {"t": 15}, "out": 30}),
+    );
+    assert_eq!(verdict(json!([near, far]), true), (none(), vec![gap(2)]));
+    // The examples of any other formula were written for the expression that runs.
+    let stopped = "t.b: example 2: t.a: t = 15 is outside 0..10".to_string();
+    assert_eq!(verdict(json!([near, far]), false), (vec![stopped], none()));
+    let fault = |n: usize| format!("t.b: {}", gap(n));
+    // Without one example that holds, nothing is proven.
+    assert_eq!(verdict(json!([far]), true), (vec![fault(1)], none()));
+    let off = json!({"in": {"t": 3}, "out": 7});
+    assert_eq!(
+        verdict(json!([off, far]), true),
+        (
+            vec![
+                "t.b: example 1: computed 6, source says 7".to_string(),
+                fault(2)
+            ],
+            none()
+        )
     );
 }
 

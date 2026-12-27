@@ -50,6 +50,14 @@ fn the_shipped_files_have_no_fault_and_every_example_is_right() {
     assert_eq!(faults(&c), "");
     assert!(c.ok());
     assert!(c.first_fault().is_none());
+    // The one example that was not run is told with the reason.
+    let formulas = c.rows.iter().filter(|r| r.sort == "formula");
+    let notes: Vec<(&str, &str)> = formulas
+        .flat_map(|r| r.notes.iter().map(|n| (r.id.as_str(), n.as_str())))
+        .collect();
+    let gap =
+        "example 2 was not run: climate.sunlight_daily: lat = 1.571 is outside -1.5707..1.5707";
+    assert_eq!(notes, [("insolation.daily_mean", gap)]);
     let count = |sort: &str| c.rows.iter().filter(|r| r.sort == sort).count();
     assert_eq!(
         (

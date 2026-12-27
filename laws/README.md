@@ -32,6 +32,7 @@ From the root of the repository:
     we laws check laws/library.json laws/book.json laws/things.json --laws-dir laws
 
 Each row gets a verdict: ok, or what is wrong with it. The units, the balances and all worked examples are checked.
+An example of an alias that lies outside the range of the kept formula is told as a note: it was not run.
 Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the same check and more.
 
 To try something new, leave these files alone and write a file of your own:

@@ -86,8 +86,9 @@ pub struct FormulaRow {
     pub same_as: Option<String>,
 }
 
-/// The keys of a formula. The first twelve must be there; `const` is needed only if there are constants; the
-/// rest is told to people and read by nobody.
+/// The keys of a formula. The first twelve must be there; `const` is needed only if there are constants.
+/// `same_as` and `own_expr` belong to an alias, see [`FormulaRow::read`]. The rest is told to people and read by
+/// nobody.
 pub const KEYS: [&str; 29] = [
     "id",
     "science",
@@ -239,6 +240,11 @@ impl FormulaRow {
     /// in out source rel_tol), a range whose min is above its max, one name as input and constant, a name
     /// with a dot, and an input or constant named like a function of the language.
     ///
+    /// `own_expr` is the text that an alias had before it called the kept formula. It is never computed, but it
+    /// must be sound, and a constant that only it reads counts as used: the row still tells what the old text
+    /// meant. An input must stand in `expr` all the same, else a caller would give a value that changes nothing.
+    /// `own_expr` without `same_as` is refused.
+    ///
     /// Examples are counted from 1. Faults of the row as a whole are told together, joined by `; `. All errors
     /// carry the id of the row.
     pub fn read(units: &Units, v: &Value) -> Result<FormulaRow> {
@@ -298,15 +304,29 @@ impl FormulaRow {
                 None
             }
         };
+        let same_as = row.opt_str("same_as")?;
+        let own_text = row.opt_str("own_expr")?;
+        if own_text.is_some() && same_as.is_none() {
+            bad.push("own_expr is the old text of an alias, but same_as is missing".into());
+        }
+        let own = match own_text.map(Expr::parse) {
+            Some(Ok(e)) => Some(e),
+            Some(Err(e)) => {
+                bad.push(format!("own_expr: {e}"));
+                None
+            }
+            None => None,
+        };
+        // What a broken text reads is not known, so nothing is called unused because of it.
+        let own_broken = own_text.is_some() && own.is_none();
         let read = expr.as_ref().map(|e| e.node.names());
-        for name in inputs
-            .iter()
-            .map(|x| &x.name)
-            .chain(consts.iter().map(|c| &c.name))
-        {
+        let read_by_own = own.as_ref().map(|e| e.node.names()).unwrap_or_default();
+        let names = inputs.iter().map(|x| (&x.name, false));
+        for (name, constant) in names.chain(consts.iter().map(|c| (&c.name, true))) {
+            let excused = constant && (own_broken || read_by_own.contains(name.as_str()));
             if let Some(fault) = name_fault(name) {
                 bad.push(fault);
-            } else if read.as_ref().is_some_and(|r| !r.contains(name.as_str())) {
+            } else if !excused && read.as_ref().is_some_and(|r| !r.contains(name.as_str())) {
                 bad.push(format!("never used: {name}"));
             }
         }
@@ -338,7 +358,7 @@ impl FormulaRow {
                 valid: row.str("valid")?.to_string(),
                 sources,
                 examples,
-                same_as: row.opt_str("same_as")?.map(str::to_string),
+                same_as: same_as.map(str::to_string),
             }),
             _ => {
                 let mut once: Vec<String> = Vec::new();
