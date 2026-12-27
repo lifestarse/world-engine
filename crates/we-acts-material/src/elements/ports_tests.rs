@@ -1,5 +1,5 @@
 use super::*;
-use crate::elements::{data, outcome, judge, ElFacts, ElFrame, ElItem};
+use crate::elements::{data, judge, outcome, ElFacts, ElFrame, ElItem};
 use we_contracts::actions::TargetRef;
 use we_core::id::{ActorId, ItemId, PersonId};
 use we_core::scale::Degree;
@@ -17,7 +17,10 @@ fn call(port: &str, cls: &str, prim: &str, roles: &[(&str, TargetRef)]) -> PortC
         place: None,
         n: 0,
         primitive: prim.into(),
-        roles: roles.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+        roles: roles
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
         manner: None,
         amount: None,
         topic: None,
@@ -37,10 +40,20 @@ fn call(port: &str, cls: &str, prim: &str, roles: &[(&str, TargetRef)]) -> PortC
 #[test]
 fn only_the_key_step_changes_state() {
     let mut p = LocalPorts::default();
-    let r = p.call(&call("fire.kindle", "el.kindle", "grasp", &[("patient", item(1))]));
+    let r = p.call(&call(
+        "fire.kindle",
+        "el.kindle",
+        "grasp",
+        &[("patient", item(1))],
+    ));
     assert!(r.ok && r.effects.is_empty());
     assert!(p.fires.is_empty());
-    let r = p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
+    let r = p.call(&call(
+        "fire.kindle",
+        "el.kindle",
+        "ignite",
+        &[("patient", item(5))],
+    ));
     assert!(r.ok);
     assert!(p.fires["t5"].lit);
     assert!(!p.call(&call("fire.nothing", "el.x", "ignite", &[])).ok);
@@ -49,22 +62,47 @@ fn only_the_key_step_changes_state() {
 #[test]
 fn fire_burns_down_feeds_fans_and_quenches() {
     let mut p = LocalPorts::default();
-    p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
+    p.call(&call(
+        "fire.kindle",
+        "el.kindle",
+        "ignite",
+        &[("patient", item(5))],
+    ));
     // 1 kg at 5 kW and 16 MJ/kg lasts 3200 s.
     p.tick(3000.0);
     assert!(p.fires["t5"].lit);
     p.tick(300.0);
     assert!(!p.fires["t5"].burning());
     // feed a dead fire: laid, not lit; kindle again; partial fan keeps smoulder
-    let r = p.call(&call("fire.feed", "el.feed", "place", &[("destination", item(5))]));
+    let r = p.call(&call(
+        "fire.feed",
+        "el.feed",
+        "place",
+        &[("destination", item(5))],
+    ));
     assert_eq!(r.state.as_deref(), Some("laid"));
-    let mut k = call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]);
+    let mut k = call(
+        "fire.kindle",
+        "el.kindle",
+        "ignite",
+        &[("patient", item(5))],
+    );
     k.grade = Some(ElGrade::Partial);
     p.call(&k);
     assert!(p.fires["t5"].smoulder && !p.fires["t5"].lit);
-    p.call(&call("fire.fan", "el.fan", "exert_force", &[("patient", item(5))]));
+    p.call(&call(
+        "fire.fan",
+        "el.fan",
+        "exert_force",
+        &[("patient", item(5))],
+    ));
     assert!(p.fires["t5"].lit);
-    let r = p.call(&call("fire.quench", "el.extinguish", "extinguish", &[("patient", item(5))]));
+    let r = p.call(&call(
+        "fire.quench",
+        "el.extinguish",
+        "extinguish",
+        &[("patient", item(5))],
+    ));
     assert!(r.ok);
     assert!(!p.fires["t5"].burning());
     assert!(p.wet.contains("t5"));
@@ -73,10 +111,25 @@ fn fire_burns_down_feeds_fans_and_quenches() {
 #[test]
 fn boiling_a_litre_takes_the_physics_time() {
     let mut p = LocalPorts::new(20.0);
-    p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
-    p.call(&call("water.draw", "el.draw_water", "place", &[("destination", item(2))]));
+    p.call(&call(
+        "fire.kindle",
+        "el.kindle",
+        "ignite",
+        &[("patient", item(5))],
+    ));
+    p.call(&call(
+        "water.draw",
+        "el.draw_water",
+        "place",
+        &[("destination", item(2))],
+    ));
     assert!((p.water_l["t2"] - 1.0).abs() < 1e-9);
-    let mut h = call("fire.heat", "el.boil", "heat", &[("patient", item(2)), ("instrument", item(5))]);
+    let mut h = call(
+        "fire.heat",
+        "el.boil",
+        "heat",
+        &[("patient", item(2)), ("instrument", item(5))],
+    );
     h.manner = Some("to_boil".into());
     h.open = true;
     let r = p.call(&h);
@@ -97,33 +150,83 @@ fn boiling_a_litre_takes_the_physics_time() {
 #[test]
 fn melt_snow_gives_water_and_pour_wets_or_quenches() {
     let mut p = LocalPorts::new(-5.0);
-    p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
-    let r = p.call(&call("fire.heat", "el.melt_snow", "heat", &[("patient", item(2)), ("instrument", item(5))]));
+    p.call(&call(
+        "fire.kindle",
+        "el.kindle",
+        "ignite",
+        &[("patient", item(5))],
+    ));
+    let r = p.call(&call(
+        "fire.heat",
+        "el.melt_snow",
+        "heat",
+        &[("patient", item(2)), ("instrument", item(5))],
+    ));
     assert!(r.ok);
     assert!((p.water_l["t2"] - DEFAULT_SNOW_KG / data().world.physics.water_kg_l).abs() < 1e-9);
-    let r = p.call(&call("water.pour", "el.pour", "pour", &[("source", item(2)), ("destination", item(5))]));
+    let r = p.call(&call(
+        "water.pour",
+        "el.pour",
+        "pour",
+        &[("source", item(2)), ("destination", item(5))],
+    ));
     assert!(r.ok);
     assert!(!p.fires["t5"].burning());
     assert!(p.water_l["t2"] < 1e-9);
-    assert_eq!(p.call(&call("water.pour", "el.pour", "pour", &[("source", item(2)), ("destination", item(7))])).reason.as_deref(), Some("empty"));
+    assert_eq!(
+        p.call(&call(
+            "water.pour",
+            "el.pour",
+            "pour",
+            &[("source", item(2)), ("destination", item(7))]
+        ))
+        .reason
+        .as_deref(),
+        Some("empty")
+    );
 }
 
 #[test]
 fn earthworks_shelter_ice_and_mud() {
     let mut p = LocalPorts::default();
     let place = TargetRef::Place(we_core::id::PlaceId(4));
-    let mut d = call("water.dig", "el.dig_ditch", "dig", &[("patient", place.clone())]);
+    let mut d = call(
+        "water.dig",
+        "el.dig_ditch",
+        "dig",
+        &[("patient", place.clone())],
+    );
     d.seconds = Some(1800.0);
     p.call(&d);
     assert!((p.works["a4"].ditch_m3 - DIG_M3_H / 2.0).abs() < 1e-9);
-    p.call(&call("hazard.shelter", "el.build_shelter", "assemble", &[("destination", place.clone())]));
+    p.call(&call(
+        "hazard.shelter",
+        "el.build_shelter",
+        "assemble",
+        &[("destination", place.clone())],
+    ));
     assert_eq!(p.shelters["a4"], 1.0);
-    let r = p.call(&call("hazard.shelter", "el.shelter", "move_self", &[("destination", place)]));
+    let r = p.call(&call(
+        "hazard.shelter",
+        "el.shelter",
+        "move_self",
+        &[("destination", place)],
+    ));
     assert_eq!(r.effects[0].3, "1.00");
-    p.call(&call("water.break_ice", "el.break_ice", "break", &[("patient", item(9))]));
+    p.call(&call(
+        "water.break_ice",
+        "el.break_ice",
+        "break",
+        &[("patient", item(9))],
+    ));
     assert!(p.ice_holes.contains("t9"));
     let me = TargetRef::Actor(ActorId::Person(PersonId(1)));
-    p.call(&call("water.wallow", "el.wallow", "wet", &[("patient", me)]));
+    p.call(&call(
+        "water.wallow",
+        "el.wallow",
+        "wet",
+        &[("patient", me)],
+    ));
     assert!(p.muddy.contains("p1"));
 }
 
@@ -168,14 +271,25 @@ fn calls_of_two_actors_do_not_share_a_state() {
     p.call(&by(kindle, 2, 5));
     assert!(p.fires["a4"].lit && p.fires["a5"].lit);
     // Each puts out the fire of the place he is at.
-    assert!(p.call(&by(call("fire.quench", "el.extinguish", "extinguish", &[]), 2, 5)).ok);
+    assert!(
+        p.call(&by(
+            call("fire.quench", "el.extinguish", "extinguish", &[]),
+            2,
+            5
+        ))
+        .ok
+    );
     assert!(p.fires["a4"].lit && !p.fires["a5"].burning());
     // Each dries himself.
     p.wet.extend(["p1".to_string(), "p2".to_string()]);
     let r = p.call(&by(call("water.dry", "el.dry", "dry", &[]), 2, 5));
     assert_eq!(r.effects[0].0, "p2");
     assert!(p.wet.contains("p1") && !p.wet.contains("p2"));
-    p.call(&by(call("water.break_ice", "el.break_ice", "break", &[]), 1, 6));
+    p.call(&by(
+        call("water.break_ice", "el.break_ice", "break", &[]),
+        1,
+        6,
+    ));
     assert!(p.ice_holes.contains("a6"));
 }
 
@@ -185,14 +299,24 @@ fn a_kettle_named_by_nobody_boils_on_the_fire_of_the_facts() {
     let mut kettle = ElItem::of(item(2), "kettle", Some("container"), 1.0);
     kettle.fill_water_kg = Some(1.0);
     f.held.push(kettle);
-    f.fires.push(crate::elements::ElFire { id: item(5), lit: true, smoulder: false, dist_m: Some(1.0) });
+    f.fires.push(crate::elements::ElFire {
+        id: item(5),
+        lit: true,
+        smoulder: false,
+        dist_m: Some(1.0),
+    });
     let fr = ElFrame::new("boil");
     let r = judge(&fr, &f).unwrap();
     let o = outcome(&fr, &r, Some(Degree::Success), &f).unwrap();
     let mut p = LocalPorts::new(20.0);
     // Two fires burn: only the bound roles tell which one heats the kettle.
     for n in [5, 6] {
-        p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(n))]));
+        p.call(&call(
+            "fire.kindle",
+            "el.kindle",
+            "ignite",
+            &[("patient", item(n))],
+        ));
     }
     p.water_l.insert("t2".into(), 1.0);
     let replies = crate::elements::dispatch(&mut [&mut p], &o.port_calls);
@@ -204,11 +328,17 @@ fn a_kettle_named_by_nobody_boils_on_the_fire_of_the_facts() {
 fn a_drain_without_a_vessel_digs_its_channel() {
     // el.drain bails with `pour`; without a vessel its plan has one `dig` step and no `pour`.
     let mut p = LocalPorts::default();
-    assert!(p.call(&call("water.drain", "el.drain", "grasp", &[])).effects.is_empty());
+    assert!(p
+        .call(&call("water.drain", "el.drain", "grasp", &[]))
+        .effects
+        .is_empty());
     assert!(p.works.is_empty());
     for prim in ["dig", "pour"] {
         let before = p.works.values().map(|w| w.drained_l).sum::<f64>();
         assert!(p.call(&call("water.drain", "el.drain", prim, &[])).ok);
-        assert!(p.works.values().map(|w| w.drained_l).sum::<f64>() > before, "{prim}");
+        assert!(
+            p.works.values().map(|w| w.drained_l).sum::<f64>() > before,
+            "{prim}"
+        );
     }
 }

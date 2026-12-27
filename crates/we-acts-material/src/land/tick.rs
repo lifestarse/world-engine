@@ -39,7 +39,14 @@ pub fn trace_life(kind: &str, place: &LaPlace) -> (f64, Sense) {
 
 /// add_trace: refresh the same kind and maker (t = now, strength = min(1, s + 0.5 * new)). Returns the life
 /// (h) and the sense of the kind.
-pub fn add_trace(store: &mut LandStore, place: &LaPlace, kind: &str, by: &str, now_h: f64, s: f64) -> (f64, Sense) {
+pub fn add_trace(
+    store: &mut LandStore,
+    place: &LaPlace,
+    kind: &str,
+    by: &str,
+    now_h: f64,
+    s: f64,
+) -> (f64, Sense) {
     let (life, sense) = trace_life(kind, place);
     let v = store.traces.entry(place.id.clone()).or_default();
     match v.iter_mut().find(|t| t.kind == kind && t.by == by) {
@@ -49,7 +56,13 @@ pub fn add_trace(store: &mut LandStore, place: &LaPlace, kind: &str, by: &str, n
             t.strength = (cur + 0.5 * s).min(1.0);
             t.life_h = life;
         }
-        None => v.push(LaTrace { kind: kind.into(), t_h: now_h, by: by.into(), strength: s.min(1.0), life_h: life }),
+        None => v.push(LaTrace {
+            kind: kind.into(),
+            t_h: now_h,
+            by: by.into(),
+            strength: s.min(1.0),
+            life_h: life,
+        }),
     }
     (life, sense)
 }
@@ -62,7 +75,11 @@ pub fn strength(t: &LaTrace, now_h: f64) -> f64 {
 
 /// Traces still perceptible at a place (strength >= 0.02 at 'now_h'), oldest first.
 pub fn traces_at<'a>(store: &'a LandStore, place: &EntityId, now_h: f64) -> Vec<&'a LaTrace> {
-    store.traces.get(place).map(|v| v.iter().filter(|t| strength(t, now_h) >= 0.02).collect()).unwrap_or_default()
+    store
+        .traces
+        .get(place)
+        .map(|v| v.iter().filter(|t| strength(t, now_h) >= 0.02).collect())
+        .unwrap_or_default()
 }
 
 /// Drop traces below 0.02.
@@ -77,7 +94,9 @@ pub fn decay(store: &mut LandStore, now_h: f64) {
 pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
     let d = data();
     let wr = &d.crops.water;
-    p.moisture = (p.moisture + w.rain_mm * wr.rain_per_mm - (w.t_c - wr.base_c).max(0.0) * wr.loss_per_c_day).clamp(0.0, 1.0);
+    p.moisture = (p.moisture + w.rain_mm * wr.rain_per_mm
+        - (w.t_c - wr.base_c).max(0.0) * wr.loss_per_c_day)
+        .clamp(0.0, 1.0);
     let Some(crop) = p.crop.as_ref().and_then(|c| d.crops.crops.get(c)) else {
         p.tilled = (p.tilled - d.crops.soil.revert_per_day).max(0.0);
         return;
@@ -100,7 +119,13 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
 }
 
 /// trap_day: one day of a trap. Returns the species caught, if any.
-pub fn trap_day(id: u64, t: &mut Trap, w: &DayWeather, tracks: &BTreeSet<String>, day_stream: Stream) -> Option<String> {
+pub fn trap_day(
+    id: u64,
+    t: &mut Trap,
+    w: &DayWeather,
+    tracks: &BTreeSet<String>,
+    day_stream: Stream,
+) -> Option<String> {
     if let Some((_, days)) = &mut t.caught {
         *days += 1;
         return None;
@@ -113,8 +138,18 @@ pub fn trap_day(id: u64, t: &mut Trap, w: &DayWeather, tracks: &BTreeSet<String>
         }
         let dens = w.density.get(sp).copied().unwrap_or(0.0);
         let refd = tr.ref_density.get(sp).copied().unwrap_or(1.0).max(1e-9);
-        let p = (tr.per_day.get(&t.kind).copied().unwrap_or(0.0) * t.quality * (dens / refd).min(3.0) * if tracks.contains(sp) { tr.tracks_mult } else { 1.0 }).min(0.9);
-        if day_stream.unit(format!("trap:{id}:{sp}")) < p && best.as_ref().is_none_or(|(bp, _)| p > *bp) {
+        let p = (tr.per_day.get(&t.kind).copied().unwrap_or(0.0)
+            * t.quality
+            * (dens / refd).min(3.0)
+            * if tracks.contains(sp) {
+                tr.tracks_mult
+            } else {
+                1.0
+            })
+        .min(0.9);
+        if day_stream.unit(format!("trap:{id}:{sp}")) < p
+            && best.as_ref().is_none_or(|(bp, _)| p > *bp)
+        {
             best = Some((p, sp.clone()));
         }
     }
@@ -132,19 +167,36 @@ pub fn trap_day(id: u64, t: &mut Trap, w: &DayWeather, tracks: &BTreeSet<String>
 /// Err. Traps alone never hold up the day, or a trap under a roof would leave days to be caught
 /// up by a plot that is made later. A plot is left alone on the day it was sown and before
 /// ('Plot::sown_day'), when such a day is only caught up later.
-pub fn daily(store: &mut LandStore, day: i64, weather: &dyn Fn(&EntityId) -> Option<DayWeather>, root: Stream, now_h: f64) -> Result<(), EntityId> {
+pub fn daily(
+    store: &mut LandStore,
+    day: i64,
+    weather: &dyn Fn(&EntityId) -> Option<DayWeather>,
+    root: Stream,
+    now_h: f64,
+) -> Result<(), EntityId> {
     if store.last_day.is_some_and(|d| d >= day) {
         return Ok(());
     }
-    let places: BTreeSet<&EntityId> = store.plots.keys().chain(store.traps.values().map(|t| &t.place)).collect();
-    let wx: BTreeMap<EntityId, DayWeather> = places.into_iter().filter_map(|p| Some((p.clone(), weather(p)?))).collect();
+    let places: BTreeSet<&EntityId> = store
+        .plots
+        .keys()
+        .chain(store.traps.values().map(|t| &t.place))
+        .collect();
+    let wx: BTreeMap<EntityId, DayWeather> = places
+        .into_iter()
+        .filter_map(|p| Some((p.clone(), weather(p)?)))
+        .collect();
     if let (true, Some(p)) = (wx.is_empty(), store.plots.keys().next()) {
         return Err(p.clone());
     }
     store.last_day = Some(day);
     let s = root.domain(DAY_DOMAIN).sub(day);
     for (p, w) in &wx {
-        if let Some(plot) = store.plots.get_mut(p).filter(|x| x.sown_day.is_none_or(|s| day > s)) {
+        if let Some(plot) = store
+            .plots
+            .get_mut(p)
+            .filter(|x| x.sown_day.is_none_or(|s| day > s))
+        {
             grow_plot(plot, w);
         }
     }
@@ -152,7 +204,16 @@ pub fn daily(store: &mut LandStore, day: i64, weather: &dyn Fn(&EntityId) -> Opt
     for id in ids {
         let place = store.traps[&id].place.clone();
         let Some(w) = wx.get(&place) else { continue };
-        let tracks: BTreeSet<String> = store.traces.get(&place).map(|v| v.iter().filter(|t| strength(t, now_h) > 0.1).map(|t| t.by.clone()).collect()).unwrap_or_default();
+        let tracks: BTreeSet<String> = store
+            .traces
+            .get(&place)
+            .map(|v| {
+                v.iter()
+                    .filter(|t| strength(t, now_h) > 0.1)
+                    .map(|t| t.by.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(t) = store.traps.get_mut(&id) {
             trap_day(id, t, w, &tracks, s);
         }
@@ -174,7 +235,10 @@ pub fn beast_step(f: &LaFacts, store: &LandStore, dice: &dyn Dice) -> Option<LaF
         return None;
     }
     let has = |b: &str| a.behave.iter().any(|x| x == b);
-    let someone = f.persons.iter().any(|(_, d)| *d <= 30.0) || f.creatures.iter().any(|c| c.dist_m <= 30.0 && c.alive && c.id != me);
+    let someone = f.persons.iter().any(|(_, d)| *d <= 30.0)
+        || f.creatures
+            .iter()
+            .any(|c| c.dist_m <= 30.0 && c.alive && c.id != me);
     let try_class = |cls: &str| -> Option<LaFrame> {
         let fr = LaFrame::new(cls);
         judge(&fr, f, store).is_ok().then_some(fr)
@@ -201,7 +265,10 @@ pub fn beast_step(f: &LaFacts, store: &LandStore, dice: &dyn Dice) -> Option<LaF
             }
         }
     }
-    let idle: Vec<&str> = ["mark", "dig", "groom"].into_iter().filter(|b| has(b)).collect();
+    let idle: Vec<&str> = ["mark", "dig", "groom"]
+        .into_iter()
+        .filter(|b| has(b))
+        .collect();
     if idle.is_empty() || dice.unit("idle").is_none_or(|u| u < 0.6) {
         return None;
     }
@@ -243,15 +310,26 @@ pub fn offer(f: &LaFacts, store: &LandStore) -> Vec<LaOption> {
             cands.extend(v.into_iter().map(|cr| LaRef::Creature(cr.id.clone())));
         }
         cands.extend(default_patient(c, f, store));
-        let Some(p) = cands.into_iter().find(|p| judge(&LaFrame::new(cls).on(p.clone()), f, store).is_ok()) else { continue };
+        let Some(p) = cands
+            .into_iter()
+            .find(|p| judge(&LaFrame::new(cls).on(p.clone()), f, store).is_ok())
+        else {
+            continue;
+        };
         let mut w = base_weight(cls);
         if proc.is_some_and(|x| &x.cls == cls && x.patient == p) {
             w += 10;
         }
-        if f.actor.hungry && ["gather", "fish", "hunt", "milk", "check_trap"].contains(&cls.as_str()) {
+        if f.actor.hungry
+            && ["gather", "fish", "hunt", "milk", "check_trap"].contains(&cls.as_str())
+        {
             w += 3;
         }
-        out.push(LaOption { class: cls.clone(), patient: p, weight: w });
+        out.push(LaOption {
+            class: cls.clone(),
+            patient: p,
+            weight: w,
+        });
     }
     out.sort_by(|a, b| b.weight.cmp(&a.weight).then_with(|| a.class.cmp(&b.class)));
     out
@@ -268,17 +346,40 @@ mod tests {
 
     fn sown() -> Plot {
         let crop = data().crops.crops.keys().next().unwrap().clone();
-        Plot { tilled: 1.0, crop: Some(crop), sown: 1.0, ..Plot::default() }
+        Plot {
+            tilled: 1.0,
+            crop: Some(crop),
+            sown: 1.0,
+            ..Plot::default()
+        }
     }
 
     fn empty_snare(place: EntityId) -> Trap {
-        Trap { kind: "snare".into(), place, owner: None, quality: 1.0, day: 0, caught: None, item: None }
+        Trap {
+            kind: "snare".into(),
+            place,
+            owner: None,
+            quality: 1.0,
+            day: 0,
+            caught: None,
+            item: None,
+        }
     }
 
     /// A day on which only the weather of the places 'known' is known: warm, wet and full of rodents.
     fn run(store: &mut LandStore, day: i64, known: &[EntityId]) -> Result<(), EntityId> {
-        let w = DayWeather { t_c: 30.0, rain_mm: 10.0, density: BTreeMap::from([("rodent".to_string(), 900.0)]) };
-        daily(store, day, &|p| known.contains(p).then(|| w.clone()), Stream::root(WorldSeed(42)), day as f64 * 24.0)
+        let w = DayWeather {
+            t_c: 30.0,
+            rain_mm: 10.0,
+            density: BTreeMap::from([("rodent".to_string(), 900.0)]),
+        };
+        daily(
+            store,
+            day,
+            &|p| known.contains(p).then(|| w.clone()),
+            Stream::root(WorldSeed(42)),
+            day as f64 * 24.0,
+        )
     }
 
     /// Two fields and two snares, one of each at a place whose weather is unknown: these stay as they were,
@@ -287,7 +388,10 @@ mod tests {
     fn a_place_with_unknown_weather_does_not_hold_up_the_others() {
         // The unknown place comes first in the order of the places, then last.
         for (known, unknown) in [(at(2), at(1)), (at(1), at(2))] {
-            let mut alone = LandStore { last_day: Some(0), ..LandStore::default() };
+            let mut alone = LandStore {
+                last_day: Some(0),
+                ..LandStore::default()
+            };
             alone.plots.insert(known.clone(), sown());
             alone.traps.insert(1, empty_snare(known.clone()));
             let mut both = alone.clone();
@@ -297,7 +401,10 @@ mod tests {
                 let before = both.plots[&known].gdd;
                 assert_eq!(run(&mut both, day, std::slice::from_ref(&known)), Ok(()));
                 assert_eq!(run(&mut alone, day, std::slice::from_ref(&known)), Ok(()));
-                assert!(both.plots[&known].gdd > before, "day {day}: the field does not grow");
+                assert!(
+                    both.plots[&known].gdd > before,
+                    "day {day}: the field does not grow"
+                );
                 assert_eq!(both.last_day, Some(day));
             }
             assert_eq!(both.plots[&known], alone.plots[&known]);
@@ -312,9 +419,21 @@ mod tests {
     /// the heat of day 11 only.
     #[test]
     fn a_late_day_does_not_grow_a_crop_sown_after_it() {
-        let mut one = LandStore { last_day: Some(10), ..LandStore::default() };
-        one.plots.insert(at(3), Plot { sown_day: Some(10), ..sown() });
-        let mut late = LandStore { last_day: Some(3), ..one.clone() };
+        let mut one = LandStore {
+            last_day: Some(10),
+            ..LandStore::default()
+        };
+        one.plots.insert(
+            at(3),
+            Plot {
+                sown_day: Some(10),
+                ..sown()
+            },
+        );
+        let mut late = LandStore {
+            last_day: Some(3),
+            ..one.clone()
+        };
         assert_eq!(run(&mut one, 11, &[at(3)]), Ok(()));
         for day in 4..=10 {
             assert_eq!(run(&mut late, day, &[at(3)]), Ok(()));
@@ -329,7 +448,10 @@ mod tests {
     /// which none has known weather wait at their last day.
     #[test]
     fn only_fields_wait_for_the_weather() {
-        let mut store = LandStore { last_day: Some(4), ..LandStore::default() };
+        let mut store = LandStore {
+            last_day: Some(4),
+            ..LandStore::default()
+        };
         store.traps.insert(1, empty_snare(at(9)));
         assert_eq!(run(&mut store, 5, &[]), Ok(()));
         assert_eq!(store.last_day, Some(5));

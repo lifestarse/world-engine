@@ -42,7 +42,14 @@ impl Ctx<'_> {
         self.made_from(spec, kg, notes, tags, Vec::new());
     }
     /// A made thing with the things it comes out of: without them there is no such thing.
-    fn made_from(&mut self, spec: &str, kg: f64, notes: &[(&str, f64)], tags: Vec<String>, from: Vec<EntityId>) {
+    fn made_from(
+        &mut self,
+        spec: &str,
+        kg: f64,
+        notes: &[(&str, f64)],
+        tags: Vec<String>,
+        from: Vec<EntityId>,
+    ) {
         if kg <= 0.0 {
             return;
         }
@@ -55,16 +62,35 @@ impl Ctx<'_> {
         self.e.push(MatEffect::Made(m));
     }
     fn consume(&mut self, id: &EntityId, kg: f64) {
-        self.e.push(MatEffect::Consumed { thing: id.clone(), kg: Some(kg), count: None });
+        self.e.push(MatEffect::Consumed {
+            thing: id.clone(),
+            kg: Some(kg),
+            count: None,
+        });
     }
     fn creature(&mut self, id: &EntityId, key: &str, value: &str) {
-        self.e.push(MatEffect::Creature { id: id.clone(), key: key.into(), value: value.into() });
+        self.e.push(MatEffect::Creature {
+            id: id.clone(),
+            key: key.into(),
+            value: value.into(),
+        });
     }
     fn wound(&mut self, kind: &str, part: &str, sev: u8) {
-        self.e.push(MatEffect::Wound { who: EntityId::Actor(self.me()), kind: kind.into(), part: part.into(), sev, cause: self.r.class.clone() });
+        self.e.push(MatEffect::Wound {
+            who: EntityId::Actor(self.me()),
+            kind: kind.into(),
+            part: part.into(),
+            sev,
+            cause: self.r.class.clone(),
+        });
     }
     fn event(&mut self, kind: &str, other: Option<EntityId>, loud: u8) {
-        self.e.push(MatEffect::Event { kind: kind.into(), actor: self.me(), other, loud });
+        self.e.push(MatEffect::Event {
+            kind: kind.into(),
+            actor: self.me(),
+            other,
+            loud,
+        });
     }
     fn bad(&self) -> bool {
         matches!(self.grade, Grade::Fail | Grade::Spoil | Grade::Harm)
@@ -93,8 +119,12 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
         }
         "sow" => {
             let Some(item) = seed_item else { return true };
-            let Some(cid) = item.crop_id() else { return true };
-            let Some(crop) = d.crops.crops.get(&cid) else { return true };
+            let Some(cid) = item.crop_id() else {
+                return true;
+            };
+            let Some(crop) = d.crops.crops.get(&cid) else {
+                return true;
+            };
             if plot.crop.as_ref().is_some_and(|c| *c != cid) {
                 return true;
             }
@@ -104,14 +134,21 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 return true;
             }
             let unsown = (1.0 - plot.sown) * area;
-            let m2 = units.min(unsown).min(item.kg / crop.seed_kg_m2.max(1e-9)).max(0.0);
+            let m2 = units
+                .min(unsown)
+                .min(item.kg / crop.seed_kg_m2.max(1e-9))
+                .max(0.0);
             if m2 <= 0.0 {
                 return true;
             }
             let first = plot.sown <= 0.0;
             let dens = if grade == Grade::Good { 1.0 } else { 0.8 };
             let new_share = m2 / area;
-            plot.density = if plot.sown + new_share > 0.0 { (plot.density * plot.sown + dens * new_share) / (plot.sown + new_share) } else { dens };
+            plot.density = if plot.sown + new_share > 0.0 {
+                (plot.density * plot.sown + dens * new_share) / (plot.sown + new_share)
+            } else {
+                dens
+            };
             plot.sown = (plot.sown + new_share).min(1.0);
             plot.crop = Some(cid);
             if first {
@@ -140,11 +177,16 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             plot.moisture >= 1.0
         }
         "reap" => {
-            let Some(cid) = plot.crop.clone() else { return true };
-            let Some(crop) = d.crops.crops.get(&cid) else { return true };
+            let Some(cid) = plot.crop.clone() else {
+                return true;
+            };
+            let Some(crop) = d.crops.crops.get(&cid) else {
+                return true;
+            };
             let left = (plot.sown * area - plot.cut).max(0.0);
             let mut m2 = units.min(left);
-            let mut mult = plot.density * (1.0 - plot.loss) * (1.0 - d.crops.weeds.loss_full * plot.weeds);
+            let mut mult =
+                plot.density * (1.0 - plot.loss) * (1.0 - d.crops.weeds.loss_full * plot.weeds);
             if grade == Grade::Spoil {
                 mult *= 0.7;
                 m2 = m2.max(1.0_f64.min(left));
@@ -166,8 +208,21 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 cx.made(&cid, grain, &[], vec![format!("crop:{cid}")]);
             } else if grain > 0.0 {
                 let id = store.next_id();
-                store.lots.insert(id, Lot { crop: cid.clone(), grain_kg: grain, place: place.clone(), owner: owner.or(Some(cx.me())) });
-                cx.made("sheaves", grain * (1.0 + crop.straw), &[("grain_kg", grain), ("lot", id as f64)], vec![format!("crop:{cid}")]);
+                store.lots.insert(
+                    id,
+                    Lot {
+                        crop: cid.clone(),
+                        grain_kg: grain,
+                        place: place.clone(),
+                        owner: owner.or(Some(cx.me())),
+                    },
+                );
+                cx.made(
+                    "sheaves",
+                    grain * (1.0 + crop.straw),
+                    &[("grain_kg", grain), ("lot", id as f64)],
+                    vec![format!("crop:{cid}")],
+                );
             }
             finished
         }
@@ -182,18 +237,53 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
     let r = match judge(fr, f, store) {
         Ok(r) => r,
         Err(e) => {
-            let s = if e.attempted { e.seconds.min(env.seconds) } else { 0.0 };
-            let effects = if s > 0.0 { vec![MatEffect::Time { who: me, seconds: s }] } else { Vec::new() };
-            return StepResult { ruling: None, refusal: Some(e), grade: None, units: 0.0, used_s: s, done: true, effects };
+            let s = if e.attempted {
+                e.seconds.min(env.seconds)
+            } else {
+                0.0
+            };
+            let effects = if s > 0.0 {
+                vec![MatEffect::Time {
+                    who: me,
+                    seconds: s,
+                }]
+            } else {
+                Vec::new()
+            };
+            return StepResult {
+                ruling: None,
+                refusal: Some(e),
+                grade: None,
+                units: 0.0,
+                used_s: s,
+                done: true,
+                effects,
+            };
         }
     };
-    let Some(c) = d.classes.get(&r.class) else { return StepResult { ruling: None, refusal: Some(FamRefusal::new(LAND, "not_understood")), grade: None, units: 0.0, used_s: 0.0, done: true, effects: Vec::new() } };
+    let Some(c) = d.classes.get(&r.class) else {
+        return StepResult {
+            ruling: None,
+            refusal: Some(FamRefusal::new(LAND, "not_understood")),
+            grade: None,
+            units: 0.0,
+            used_s: 0.0,
+            done: true,
+            effects: Vec::new(),
+        };
+    };
     // Fresh roll unless continuing the same class on the same patient.
     let mut proc = match store.procs.get(&me) {
         Some(p) if p.cls == r.class && p.patient == r.patient => p.clone(),
         _ => {
             let degree = r.check.as_ref().map(|cs| (env.roll)(cs, "a").value());
-            LaProc { cls: r.class.clone(), patient: r.patient.clone(), degree, progress: 0.0, kill: None }
+            LaProc {
+                cls: r.class.clone(),
+                patient: r.patient.clone(),
+                degree,
+                progress: 0.0,
+                kill: None,
+            }
         }
     };
     let (grade, gm) = grade_of(proc.degree.and_then(Degree::from_value));
@@ -208,37 +298,94 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
         (units_in(rate, env.seconds) * gm, env.seconds, false)
     };
     // Hunt: a second roll to kill once the stalk succeeded.
-    let mut kill = proc.kill.and_then(Degree::from_value).map(|x| grade_of(Some(x)).0);
-    if r.op == "hunt" && matches!(r.patient, LaRef::Creature(_)) && matches!(grade, Grade::Good | Grade::Poor) && proc.kill.is_none() {
-        if let Some(sk) = r.tool.as_ref().and_then(|t| t.alt.skill.as_deref()).and_then(skill_of) {
+    let mut kill = proc
+        .kill
+        .and_then(Degree::from_value)
+        .map(|x| grade_of(Some(x)).0);
+    if r.op == "hunt"
+        && matches!(r.patient, LaRef::Creature(_))
+        && matches!(grade, Grade::Good | Grade::Poor)
+        && proc.kill.is_none()
+    {
+        if let Some(sk) = r
+            .tool
+            .as_ref()
+            .and_then(|t| t.alt.skill.as_deref())
+            .and_then(skill_of)
+        {
             let mut cs = CheckSpec::new(sk, Difficulty::Average);
-            cs.modifier = if proc.degree.is_some_and(|x| x >= 2) { 20 } else { 0 };
-            cs.tool = Some(ToolBonus { for_skills: vec![sk], quality: r.quality.clamp(-25.0, 25.0) as i8 });
+            cs.modifier = if proc.degree.is_some_and(|x| x >= 2) {
+                20
+            } else {
+                0
+            };
+            cs.tool = Some(ToolBonus {
+                for_skills: vec![sk],
+                quality: r.quality.clamp(-25.0, 25.0) as i8,
+            });
             let k = (env.roll)(&cs, "kill");
             proc.kill = Some(k.value());
             kill = Some(grade_of(Some(k)).0);
         }
     }
-    let mut cx = Ctx { f, r: &r, grade, units, kill, dice: env.dice, e: Vec::new() };
-    let finished = if c.unit == "job" && !job_done { false } else { op(&mut cx, store, env.seconds) };
-    let ends = finished || (matches!(grade, Grade::Fail | Grade::Spoil | Grade::Harm) && c.unit != "job") || (c.unit == "job" && job_done);
-    let mut effects = vec![MatEffect::Time { who: me, seconds: used }];
+    let mut cx = Ctx {
+        f,
+        r: &r,
+        grade,
+        units,
+        kill,
+        dice: env.dice,
+        e: Vec::new(),
+    };
+    let finished = if c.unit == "job" && !job_done {
+        false
+    } else {
+        op(&mut cx, store, env.seconds)
+    };
+    let ends = finished
+        || (matches!(grade, Grade::Fail | Grade::Spoil | Grade::Harm) && c.unit != "job")
+        || (c.unit == "job" && job_done);
+    let mut effects = vec![MatEffect::Time {
+        who: me,
+        seconds: used,
+    }];
     if used > 0.0 {
         store.mark_seen(me, &f.place.id, f.day);
     }
     let (_, kcal) = met_kcal(c, &r, f.actor.kg, used);
-    effects.push(MatEffect::Need { who: EntityId::Actor(me), need: NeedKind::Kcal, delta: -kcal });
+    effects.push(MatEffect::Need {
+        who: EntityId::Actor(me),
+        need: NeedKind::Kcal,
+        delta: -kcal,
+    });
     effects.append(&mut cx.e);
     if grade == Grade::Harm {
         if let Some(h) = &c.harm {
-            effects.push(MatEffect::Wound { who: EntityId::Actor(me), kind: h.key.clone(), part: h.part.clone(), sev: h.sev, cause: r.class.clone() });
+            effects.push(MatEffect::Wound {
+                who: EntityId::Actor(me),
+                kind: h.key.clone(),
+                part: h.part.clone(),
+                sev: h.sev,
+                cause: r.class.clone(),
+            });
         }
     }
     if used > 0.0 {
         for t in &c.traces {
-            let by = f.actor.sp.clone().unwrap_or_else(|| ent_key(&EntityId::Actor(me)));
-            let (life, sense) = tick::add_trace(store, &f.place, t, &by, f.now_min as f64 / 60.0, 1.0);
-            effects.push(MatEffect::Trace { place: Some(f.place.id.clone()), kind: t.clone(), sense, fade_h: life, by: me });
+            let by = f
+                .actor
+                .sp
+                .clone()
+                .unwrap_or_else(|| ent_key(&EntityId::Actor(me)));
+            let (life, sense) =
+                tick::add_trace(store, &f.place, t, &by, f.now_min as f64 / 60.0, 1.0);
+            effects.push(MatEffect::Trace {
+                place: Some(f.place.id.clone()),
+                kind: t.clone(),
+                sense,
+                fade_h: life,
+                by: me,
+            });
         }
     }
     if let Some(q) = &r.offence {
@@ -247,10 +394,26 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
     if ends {
         store.procs.remove(&me);
     } else {
-        effects.push(MatEffect::Process { left_s: if c.unit == "job" { (1.0 - proc.progress).max(0.0) * job_seconds(rate) } else { 0.0 }, attend: true, then: Vec::new() });
+        effects.push(MatEffect::Process {
+            left_s: if c.unit == "job" {
+                (1.0 - proc.progress).max(0.0) * job_seconds(rate)
+            } else {
+                0.0
+            },
+            attend: true,
+            then: Vec::new(),
+        });
         store.procs.insert(me, proc);
     }
-    StepResult { ruling: Some(r), refusal: None, grade: Some(grade), units, used_s: used, done: ends, effects }
+    StepResult {
+        ruling: Some(r),
+        refusal: None,
+        grade: Some(grade),
+        units,
+        used_s: used,
+        done: ends,
+        effects,
+    }
 }
 
 fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
@@ -262,16 +425,36 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
     match (r.op.as_str(), &patient) {
         ("till" | "sow" | "weed" | "water" | "reap", LaRef::Plot(p)) => plot_ops(cx, store, p),
         ("thresh", LaRef::Lot(k)) => {
-            let Some(lot) = store.lots.get(k).cloned() else { return true };
+            let Some(lot) = store.lots.get(k).cloned() else {
+                return true;
+            };
             // The lot says what grain is in the sheaves; the grain itself comes out of the sheaves at hand, and
             // no more of it than they hold.
-            let Some(sheaves) = sheaves_at_hand(f) else { return true };
+            let Some(sheaves) = sheaves_at_hand(f) else {
+                return true;
+            };
             let straw = d.crops.crops.get(&lot.crop).map_or(1.0, |c| c.straw);
             let kg = cx.units.min(lot.grain_kg).min(sheaves.kg / (1.0 + straw));
             let used = kg * (1.0 + straw);
-            let out = if cx.grade == Grade::Spoil { kg * 0.7 } else { kg };
-            cx.made_from(&lot.crop, out, &[], vec![format!("crop:{}", lot.crop)], vec![sheaves.id.clone()]);
-            cx.made_from("straw", kg * straw, &[], Vec::new(), vec![sheaves.id.clone()]);
+            let out = if cx.grade == Grade::Spoil {
+                kg * 0.7
+            } else {
+                kg
+            };
+            cx.made_from(
+                &lot.crop,
+                out,
+                &[],
+                vec![format!("crop:{}", lot.crop)],
+                vec![sheaves.id.clone()],
+            );
+            cx.made_from(
+                "straw",
+                kg * straw,
+                &[],
+                Vec::new(),
+                vec![sheaves.id.clone()],
+            );
             cx.consume(&sheaves.id, used);
             let left = lot.grain_kg - kg;
             if left <= 1e-9 {
@@ -283,7 +466,13 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
         }
         ("fell", LaRef::Tree(p, i)) => {
             let t = &d.forage.trees;
-            let dm = f.place.biome.as_ref().and_then(|b| t.biomes.get(b)).copied().unwrap_or(0.3);
+            let dm = f
+                .place
+                .biome
+                .as_ref()
+                .and_then(|b| t.biomes.get(b))
+                .copied()
+                .unwrap_or(0.3);
             let need = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
             let stand = store.trees.entry(p.clone()).or_default();
             let cut = stand.cuts.entry(*i).or_insert(0.0);
@@ -295,31 +484,64 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             stand.felled += 1;
             let h = (t.height_m_per_d * dm).min(35.0);
             let kg = t.wood_kg_m3 * std::f64::consts::PI * (dm / 2.0) * (dm / 2.0) * h * 0.5;
-            cx.made("log", kg * (1.0 - t.branch_share), &[("d_m", dm)], Vec::new());
+            cx.made(
+                "log",
+                kg * (1.0 - t.branch_share),
+                &[("d_m", dm)],
+                Vec::new(),
+            );
             cx.made("brushwood", kg * t.branch_share, &[], Vec::new());
             cx.event("land_fell", Some(p.clone()), 3);
             true
         }
         ("gather", LaRef::Forage(p, kind)) => {
-            let Some(k) = d.forage.kinds.get(kind) else { return true };
+            let Some(k) = d.forage.kinds.get(kind) else {
+                return true;
+            };
             let cap = k.kg_h * 10.0 * f.place.richness;
             let key = (p.clone(), kind.clone());
-            let taken = store.forage.get(&key).filter(|(day, _)| *day == f.day).map_or(0.0, |x| x.1);
+            let taken = store
+                .forage
+                .get(&key)
+                .filter(|(day, _)| *day == f.day)
+                .map_or(0.0, |x| x.1);
             let mut kg = cx.units.min((cap - taken).max(0.0));
             if cx.grade == Grade::Spoil {
                 kg = kg.max((cx.units * 0.5 + 0.1).min(cap));
             }
             store.forage.insert(key, (f.day, taken + kg));
-            let poisonous = k.risk > 0.0 && (cx.grade == Grade::Spoil || cx.dice.unit("gather:risk").is_some_and(|u| u < k.risk * 0.2));
-            let tags = if poisonous { vec!["poisonous".to_string()] } else { Vec::new() };
+            let poisonous = k.risk > 0.0
+                && (cx.grade == Grade::Spoil
+                    || cx
+                        .dice
+                        .unit("gather:risk")
+                        .is_some_and(|u| u < k.risk * 0.2));
+            let tags = if poisonous {
+                vec!["poisonous".to_string()]
+            } else {
+                Vec::new()
+            };
             cx.made(kind, kg, &[], tags);
             taken + kg >= cap - 1e-9
         }
         ("hunt", LaRef::Tracks(_)) => {
-            let found: Vec<String> = store.traces.get(&f.place.id).map(|v| v.iter().filter(|t| t.kind.starts_with("prints") || t.kind == "hooves").map(|t| t.by.clone()).collect()).unwrap_or_default();
+            let found: Vec<String> = store
+                .traces
+                .get(&f.place.id)
+                .map(|v| {
+                    v.iter()
+                        .filter(|t| t.kind.starts_with("prints") || t.kind == "hooves")
+                        .map(|t| t.by.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             if !cx.bad() {
                 for by in found {
-                    cx.e.push(MatEffect::Perceived { who: cx.me(), channel: Sense::Sight, tag: format!("tracks:{by}") });
+                    cx.e.push(MatEffect::Perceived {
+                        who: cx.me(),
+                        channel: Sense::Sight,
+                        tag: format!("tracks:{by}"),
+                    });
                 }
             }
             true
@@ -357,10 +579,35 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                     let kg = cr.map_or(30.0, |c| c.kg);
                     let sp = cr.map_or_else(|| "ungulate".to_string(), |c| c.sp.clone());
                     let cid = store.next_id();
-                    store.carcass.insert(cid, Carcass { sp, kg, place: f.place.id.clone(), owner: Some(cx.me()), done_kg: 0.0, butchered: false, day: f.day, from: Some(id.clone()) });
+                    store.carcass.insert(
+                        cid,
+                        Carcass {
+                            sp,
+                            kg,
+                            place: f.place.id.clone(),
+                            owner: Some(cx.me()),
+                            done_kg: 0.0,
+                            butchered: false,
+                            day: f.day,
+                            from: Some(id.clone()),
+                        },
+                    );
                     cx.creature(id, "dead", "hunt");
-                    let (life, sense) = tick::add_trace(store, &f.place, "blood", &ent_key(id), now as f64 / 60.0, 1.0);
-                    cx.e.push(MatEffect::Trace { place: Some(f.place.id.clone()), kind: "blood".into(), sense, fade_h: life, by: cx.me() });
+                    let (life, sense) = tick::add_trace(
+                        store,
+                        &f.place,
+                        "blood",
+                        &ent_key(id),
+                        now as f64 / 60.0,
+                        1.0,
+                    );
+                    cx.e.push(MatEffect::Trace {
+                        place: Some(f.place.id.clone()),
+                        kind: "blood".into(),
+                        sense,
+                        fade_h: life,
+                        by: cx.me(),
+                    });
                     cx.event("land_kill", Some(id.clone()), 2);
                     true
                 }
@@ -386,22 +633,53 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 Grade::Poor => 0.6,
                 _ => 0.5,
             };
-            let kind = r.tool.as_ref().and_then(|t| t.alt.trap.clone()).unwrap_or_else(|| "snare".into());
-            let item = r.tool.as_ref().and_then(|t| t.item.clone()).filter(|_| kind != "pit");
+            let kind = r
+                .tool
+                .as_ref()
+                .and_then(|t| t.alt.trap.clone())
+                .unwrap_or_else(|| "snare".into());
+            let item = r
+                .tool
+                .as_ref()
+                .and_then(|t| t.item.clone())
+                .filter(|_| kind != "pit");
             let id = store.next_id();
-            store.traps.insert(id, Trap { kind: kind.clone(), place: f.place.id.clone(), owner: Some(cx.me()), quality: q, day: f.day, caught: None, item: item.clone() });
+            store.traps.insert(
+                id,
+                Trap {
+                    kind: kind.clone(),
+                    place: f.place.id.clone(),
+                    owner: Some(cx.me()),
+                    quality: q,
+                    day: f.day,
+                    caught: None,
+                    item: item.clone(),
+                },
+            );
             if let Some(i) = item {
-                cx.e.push(MatEffect::Consumed { thing: i, kg: None, count: Some(1) });
+                cx.e.push(MatEffect::Consumed {
+                    thing: i,
+                    kg: None,
+                    count: Some(1),
+                });
             }
-            cx.e.push(MatEffect::State { entity: f.place.id.clone(), key: format!("trap:{id}"), value: kind });
+            cx.e.push(MatEffect::State {
+                entity: f.place.id.clone(),
+                key: format!("trap:{id}"),
+                value: kind,
+            });
             true
         }
         ("trap_check", LaRef::Trap(k)) => {
             if cx.grade == Grade::Harm {
                 cx.wound("bite", "hand", 1);
             }
-            let Some(t) = store.traps.get_mut(k) else { return true };
-            let Some((sp, days)) = t.caught.take() else { return true };
+            let Some(t) = store.traps.get_mut(k) else {
+                return true;
+            };
+            let Some((sp, days)) = t.caught.take() else {
+                return true;
+            };
             let owner = t.owner;
             let ref_kg = match sp.as_str() {
                 "rodent" => 0.5,
@@ -412,15 +690,37 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let eaten = days >= d.beasts.trap.eaten_days;
             let id = store.next_id();
             // A fresh carcass entity: the caught game never existed as a perceived creature (s12 7).
-            store.carcass.insert(id, Carcass { sp: sp.clone(), kg: if eaten { ref_kg * 0.2 } else { ref_kg }, place: f.place.id.clone(), owner: owner.or(Some(cx.me())), done_kg: 0.0, butchered: eaten, day: f.day, from: None });
-            cx.e.push(MatEffect::State { entity: f.place.id.clone(), key: format!("carcass:{id}"), value: sp });
+            store.carcass.insert(
+                id,
+                Carcass {
+                    sp: sp.clone(),
+                    kg: if eaten { ref_kg * 0.2 } else { ref_kg },
+                    place: f.place.id.clone(),
+                    owner: owner.or(Some(cx.me())),
+                    done_kg: 0.0,
+                    butchered: eaten,
+                    day: f.day,
+                    from: None,
+                },
+            );
+            cx.e.push(MatEffect::State {
+                entity: f.place.id.clone(),
+                key: format!("carcass:{id}"),
+                value: sp,
+            });
             true
         }
         ("fish", LaRef::Water(_)) => {
             let fr = &d.beasts.fish;
-            let gear = r.tool.as_ref().and_then(|t| t.alt.gear.clone()).unwrap_or_else(|| "hands".into());
+            let gear = r
+                .tool
+                .as_ref()
+                .and_then(|t| t.alt.gear.clone())
+                .unwrap_or_else(|| "hands".into());
             let hours = seconds / 3600.0;
-            let mut exp = fr.per_h.get(&gear).copied().unwrap_or(0.05) * hours * (f.place.fish_density / fr.ref_density);
+            let mut exp = fr.per_h.get(&gear).copied().unwrap_or(0.05)
+                * hours
+                * (f.place.fish_density / fr.ref_density);
             if f.place.t_c < fr.cold_c {
                 exp *= 0.5;
             }
@@ -436,7 +736,9 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             // s12 7: the fractional fish is always rolled.
             let whole = exp.floor();
             let frac = exp - whole;
-            let extra = f64::from(u8::from(cx.dice.unit("fish:frac").is_some_and(|u| u < frac)));
+            let extra = f64::from(u8::from(
+                cx.dice.unit("fish:frac").is_some_and(|u| u < frac),
+            ));
             let n = whole + extra;
             if n > 0.0 {
                 cx.made("fish", n * fr.fish_kg, &[("count", n)], Vec::new());
@@ -453,7 +755,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             };
             let hours = seconds / 3600.0;
             for m in &members {
-                store.herd.entry(m.clone()).or_default().full_min = Some(now + (hours * 120.0) as i64);
+                store.herd.entry(m.clone()).or_default().full_min =
+                    Some(now + (hours * 120.0) as i64);
             }
             if cx.grade == Grade::Spoil {
                 if let Some(last) = members.last() {
@@ -464,12 +767,20 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             false
         }
         ("milk", LaRef::Creature(id)) => {
-            let Some(cr) = f.creature(id) else { return true };
+            let Some(cr) = f.creature(id) else {
+                return true;
+            };
             let sp = d.beasts.species.get(&cr.sp);
             let rec = store.herd.entry(id.clone()).or_default();
             let hrs = rec.last_milk_min.map_or(12.0, |m| (now - m) as f64 / 60.0);
             let mut kg = sp.map_or(0.0, |s| s.milk_kg_per_kg_day) * cr.kg * (hrs / 24.0).min(1.0);
-            if let Some(cap) = r.tool.as_ref().and_then(|t| t.item.as_ref()).and_then(|i| f.item(i)).and_then(LaItem::cap_l) {
+            if let Some(cap) = r
+                .tool
+                .as_ref()
+                .and_then(|t| t.item.as_ref())
+                .and_then(|i| f.item(i))
+                .and_then(LaItem::cap_l)
+            {
                 kg = kg.min(cap);
             }
             kg *= match cx.grade {
@@ -486,16 +797,32 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 m.from = vec![id.clone()];
                 cx.e.push(MatEffect::Made(m));
             }
-            cx.e.push(MatEffect::Num { entity: id.clone(), key: "last_milk_min".into(), value: now as f64 });
+            cx.e.push(MatEffect::Num {
+                entity: id.clone(),
+                key: "last_milk_min".into(),
+                value: now as f64,
+            });
             true
         }
         ("shear", LaRef::Creature(id)) => {
             if cx.grade == Grade::Fail {
                 return true;
             }
-            let Some(cr) = f.creature(id) else { return true };
-            let wool = d.beasts.species.get(&cr.sp).map_or(0.0, |s| s.wool_kg_per_kg) * cr.kg;
-            let got = wool * if matches!(cx.grade, Grade::Poor | Grade::Spoil) { 0.6 } else { 1.0 };
+            let Some(cr) = f.creature(id) else {
+                return true;
+            };
+            let wool = d
+                .beasts
+                .species
+                .get(&cr.sp)
+                .map_or(0.0, |s| s.wool_kg_per_kg)
+                * cr.kg;
+            let got = wool
+                * if matches!(cx.grade, Grade::Poor | Grade::Spoil) {
+                    0.6
+                } else {
+                    1.0
+                };
             let rec = store.herd.entry(id.clone()).or_default();
             if cx.grade == Grade::Spoil {
                 rec.hurt = true;
@@ -506,14 +833,35 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             true
         }
         ("slaughter", LaRef::Creature(id)) => {
-            let Some(cr) = f.creature(id) else { return true };
+            let Some(cr) = f.creature(id) else {
+                return true;
+            };
             match cx.grade {
                 Grade::Good | Grade::Poor => {
                     let owner = store.rec(id).owner.or(cr.owner).or(Some(cx.me()));
                     store.herd.remove(id);
-                    store.herd.insert(id.clone(), HerdRec { dead: true, owner, ..HerdRec::default() });
+                    store.herd.insert(
+                        id.clone(),
+                        HerdRec {
+                            dead: true,
+                            owner,
+                            ..HerdRec::default()
+                        },
+                    );
                     let cid = store.next_id();
-                    store.carcass.insert(cid, Carcass { sp: cr.sp.clone(), kg: cr.kg, place: f.place.id.clone(), owner, done_kg: 0.0, butchered: false, day: f.day, from: Some(id.clone()) });
+                    store.carcass.insert(
+                        cid,
+                        Carcass {
+                            sp: cr.sp.clone(),
+                            kg: cr.kg,
+                            place: f.place.id.clone(),
+                            owner,
+                            done_kg: 0.0,
+                            butchered: false,
+                            day: f.day,
+                            from: Some(id.clone()),
+                        },
+                    );
                     cx.creature(id, "dead", "slaughter");
                     cx.event("land_kill", Some(id.clone()), 2);
                 }
@@ -531,7 +879,9 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             true
         }
         ("butcher", LaRef::Carcass(k)) => {
-            let Some(cc) = store.carcass.get_mut(k) else { return true };
+            let Some(cc) = store.carcass.get_mut(k) else {
+                return true;
+            };
             cc.done_kg += cx.units;
             if cc.done_kg < cc.kg {
                 return false;
@@ -543,7 +893,19 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let meat = kg * sh.meat * if spoil { 0.8 } else { 1.0 };
             let hide = kg * sh.hide * if spoil { 0.5 } else { 1.0 };
             let offal = kg * sh.offal;
-            for (spec, x, tags) in [("meat", meat, Vec::new()), ("hide", hide, if spoil { vec!["torn".to_string()] } else { Vec::new() }), ("offal", offal, Vec::new())] {
+            for (spec, x, tags) in [
+                ("meat", meat, Vec::new()),
+                (
+                    "hide",
+                    hide,
+                    if spoil {
+                        vec!["torn".to_string()]
+                    } else {
+                        Vec::new()
+                    },
+                ),
+                ("offal", offal, Vec::new()),
+            ] {
                 if x > 0.01 {
                     let mut m = MadeThing::new(spec, x);
                     if spec != "hide" {
@@ -558,8 +920,16 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             true
         }
         ("tame", LaRef::Creature(id)) => {
-            let Some(cr) = f.creature(id) else { return true };
-            let sessions = f64::from(d.beasts.species.get(&cr.sp).map_or(10, |s| s.tame_sessions).max(1));
+            let Some(cr) = f.creature(id) else {
+                return true;
+            };
+            let sessions = f64::from(
+                d.beasts
+                    .species
+                    .get(&cr.sp)
+                    .map_or(10, |s| s.tame_sessions)
+                    .max(1),
+            );
             let mut step = match cx.grade {
                 Grade::Good => 1.0,
                 Grade::Poor => 0.5,
@@ -586,7 +956,11 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 let id2 = m.id.clone();
                 cx.consume(&id2, m.kg.min(0.3));
             }
-            cx.e.push(MatEffect::Num { entity: id.clone(), key: "tame".into(), value: tame });
+            cx.e.push(MatEffect::Num {
+                entity: id.clone(),
+                key: "tame".into(),
+                value: tame,
+            });
             true
         }
         ("harness" | "unharness", LaRef::Creature(id)) => {
@@ -607,16 +981,30 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             }
             if matches!(cx.grade, Grade::Good | Grade::Poor | Grade::Spoil) {
                 if let Some(i) = r.tool.as_ref().and_then(|t| t.item.clone()) {
-                    cx.e.push(MatEffect::Consumed { thing: i, kg: None, count: Some(1) });
+                    cx.e.push(MatEffect::Consumed {
+                        thing: i,
+                        kg: None,
+                        count: Some(1),
+                    });
                 }
             }
             true
         }
         ("feed", LaRef::Creature(id)) => {
-            let Some(cr) = f.creature(id) else { return true };
+            let Some(cr) = f.creature(id) else {
+                return true;
+            };
             let feed = r.material.as_ref().and_then(|m| f.item(m));
-            let portion = feed.map_or(0.0, |m| m.kg).min(0.02 * if cr.kg > 0.0 { cr.kg } else { 50.0 });
-            let sessions = f64::from(d.beasts.species.get(&cr.sp).map_or(10, |s| s.tame_sessions).max(1));
+            let portion = feed
+                .map_or(0.0, |m| m.kg)
+                .min(0.02 * if cr.kg > 0.0 { cr.kg } else { 50.0 });
+            let sessions = f64::from(
+                d.beasts
+                    .species
+                    .get(&cr.sp)
+                    .map_or(10, |s| s.tame_sessions)
+                    .max(1),
+            );
             let rec = store.herd.entry(id.clone()).or_default();
             rec.full_min = Some(now + 720);
             if !rec.tamed {
@@ -649,11 +1037,21 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             }
         }
         ("guard", _) => {
-            let persons: Vec<EntityId> = f.persons.iter().filter(|(_, dist)| *dist <= 30.0).map(|(p, _)| p.clone()).collect();
+            let persons: Vec<EntityId> = f
+                .persons
+                .iter()
+                .filter(|(_, dist)| *dist <= 30.0)
+                .map(|(p, _)| p.clone())
+                .collect();
             for p in persons {
                 cx.event("land_guard", Some(p), 2);
             }
-            let creatures: Vec<EntityId> = f.creatures.iter().filter(|c| c.dist_m <= 30.0 && c.alive).map(|c| c.id.clone()).collect();
+            let creatures: Vec<EntityId> = f
+                .creatures
+                .iter()
+                .filter(|c| c.dist_m <= 30.0 && c.alive)
+                .map(|c| c.id.clone())
+                .collect();
             for c in creatures {
                 cx.event("land_guard", Some(c), 2);
             }
@@ -677,12 +1075,30 @@ mod tests {
         let me = ActorId::Person(PersonId(1));
         let field = EntityId::Place(PlaceId(7));
         let mut store = LandStore::default();
-        store.lots.insert(LOT, Lot { crop: "wheat".into(), grain_kg: 100.0, place: field.clone(), owner: Some(me) });
+        store.lots.insert(
+            LOT,
+            Lot {
+                crop: "wheat".into(),
+                grain_kg: 100.0,
+                place: field.clone(),
+                owner: Some(me),
+            },
+        );
         let mut f = LaFacts::new(LaActor::human(me), LaPlace::field(field));
-        f.held.push(LaItem::new(EntityId::Item(ItemId(1)), "flail", 1.8));
+        f.held
+            .push(LaItem::new(EntityId::Item(ItemId(1)), "flail", 1.8));
         f.near.extend(sheaves);
         let mut roll = |_: &CheckSpec, _: &str| Degree::Great;
-        let r = run_step(&LaFrame::new("thresh").on(LaRef::Lot(LOT)), &f, &mut store, StepEnv { seconds: 3600.0, dice: &NoDice, roll: &mut roll });
+        let r = run_step(
+            &LaFrame::new("thresh").on(LaRef::Lot(LOT)),
+            &f,
+            &mut store,
+            StepEnv {
+                seconds: 3600.0,
+                dice: &NoDice,
+                roll: &mut roll,
+            },
+        );
         (r, store)
     }
 
@@ -693,11 +1109,34 @@ mod tests {
     }
 
     fn made(r: &StepResult) -> Vec<&MadeThing> {
-        r.effects.iter().filter_map(|e| if let MatEffect::Made(m) = e { Some(m) } else { None }).collect()
+        r.effects
+            .iter()
+            .filter_map(|e| {
+                if let MatEffect::Made(m) = e {
+                    Some(m)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn consumed(r: &StepResult) -> Vec<(&EntityId, f64)> {
-        r.effects.iter().filter_map(|e| if let MatEffect::Consumed { thing, kg: Some(kg), .. } = e { Some((thing, *kg)) } else { None }).collect()
+        r.effects
+            .iter()
+            .filter_map(|e| {
+                if let MatEffect::Consumed {
+                    thing,
+                    kg: Some(kg),
+                    ..
+                } = e
+                {
+                    Some((thing, *kg))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// s12 3.6.2: threshing uses the sheaves up. The record of the lot alone is nothing to thresh.
@@ -705,7 +1144,10 @@ mod tests {
     fn a_lot_without_its_sheaves_gives_no_grain() {
         for none in [None, Some(sheaves(0.0))] {
             let (r, store) = thresh(none);
-            assert_eq!(r.refusal.as_ref().map(|e| e.code.as_str()), Some("no_patient"));
+            assert_eq!(
+                r.refusal.as_ref().map(|e| e.code.as_str()),
+                Some("no_patient")
+            );
             assert!(made(&r).is_empty() && consumed(&r).is_empty(), "{r:?}");
             assert!(r.done);
             assert_eq!(store.lots[&LOT].grain_kg, 100.0);
@@ -720,11 +1162,19 @@ mod tests {
         for (kg, all) in [(230.0, false), (4.6, true)] {
             let (r, store) = thresh(Some(sheaves(kg)));
             let things = made(&r);
-            assert_eq!(things.iter().map(|m| m.spec.as_str()).collect::<Vec<_>>(), ["wheat", "straw"]);
+            assert_eq!(
+                things.iter().map(|m| m.spec.as_str()).collect::<Vec<_>>(),
+                ["wheat", "straw"]
+            );
             assert!(things.iter().all(|m| m.from == [id.clone()]), "{things:?}");
-            let [(thing, used)] = consumed(&r)[..] else { panic!("{r:?}") };
+            let [(thing, used)] = consumed(&r)[..] else {
+                panic!("{r:?}")
+            };
             assert_eq!(thing, &id);
-            assert!((things.iter().map(|m| m.kg).sum::<f64>() - used).abs() < 1e-9, "{r:?}");
+            assert!(
+                (things.iter().map(|m| m.kg).sum::<f64>() - used).abs() < 1e-9,
+                "{r:?}"
+            );
             assert!((100.0 - store.lots[&LOT].grain_kg - things[0].kg).abs() < 1e-9);
             assert_eq!((r.done, (used - kg).abs() < 1e-9), (all, all), "{r:?}");
         }

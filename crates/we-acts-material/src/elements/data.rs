@@ -221,19 +221,58 @@ pub struct ElData {
 }
 
 /// Shelter kinds in their fixed order.
-pub const SHELTER_ORDER: [&str; 5] = ["windbreak", "lean_to", "debris_hut", "snow_trench", "sheet_tarp"];
+pub const SHELTER_ORDER: [&str; 5] = [
+    "windbreak",
+    "lean_to",
+    "debris_hut",
+    "snow_trench",
+    "sheet_tarp",
+];
 /// Need keys known to the judge.
 pub const NEEDS: &[&str] = &[
-    "able", "hands", "ability", "breath", "load_ok", "fuel", "flame_source", "not_underwater", "air_for_fire", "fire_lit_reach", "fire_reach", "fire_reach_any", "fire_lit_near", "fire_carrier",
-    "patient_held_or_near", "dry_source", "not_raining_open", "fireproof_container", "water_in_container", "lit_light_held", "container", "water_source", "outdoors", "flowing_shallow", "dam_material",
-    "diggable", "standing_water", "bail_or_dig", "ice_here", "ice_tool", "snow_or_ice_at_hand", "cover_or_lee", "shelter_material", "wallow_medium",
+    "able",
+    "hands",
+    "ability",
+    "breath",
+    "load_ok",
+    "fuel",
+    "flame_source",
+    "not_underwater",
+    "air_for_fire",
+    "fire_lit_reach",
+    "fire_reach",
+    "fire_reach_any",
+    "fire_lit_near",
+    "fire_carrier",
+    "patient_held_or_near",
+    "dry_source",
+    "not_raining_open",
+    "fireproof_container",
+    "water_in_container",
+    "lit_light_held",
+    "container",
+    "water_source",
+    "outdoors",
+    "flowing_shallow",
+    "dam_material",
+    "diggable",
+    "standing_water",
+    "bail_or_dig",
+    "ice_here",
+    "ice_tool",
+    "snow_or_ice_at_hand",
+    "cover_or_lee",
+    "shelter_material",
+    "wallow_medium",
 ];
 
 impl ElData {
     /// Parse the two tables; an inconsistent set ('validate') is an error.
     pub fn parse(classes: &str, world: &str) -> Result<ElData, String> {
-        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("elements classes: {e}"))?;
-        let world: WorldFile = serde_json::from_str(world).map_err(|e| format!("elements world: {e}"))?;
+        let c: ClassesFile =
+            serde_json::from_str(classes).map_err(|e| format!("elements classes: {e}"))?;
+        let world: WorldFile =
+            serde_json::from_str(world).map_err(|e| format!("elements world: {e}"))?;
         let mut classes = BTreeMap::new();
         for k in c.classes {
             if classes.insert(k.key.clone(), k).is_some() {
@@ -271,7 +310,11 @@ impl ElData {
             if crate::common::met_of(&c.met.0).is_none() {
                 e.push(format!("{k}: unknown met {}", c.met.0));
             }
-            if c.skill.as_deref().is_some_and(|s| crate::common::skill_of(s).is_none()) || crate::common::difficulty_of(&c.difficulty).is_none() {
+            if c.skill
+                .as_deref()
+                .is_some_and(|s| crate::common::skill_of(s).is_none())
+                || crate::common::difficulty_of(&c.difficulty).is_none()
+            {
                 e.push(format!("{k}: bad skill/difficulty"));
             }
             for (g, ts) in &c.traces {

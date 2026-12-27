@@ -208,7 +208,11 @@ pub struct EditResult {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum LedgerError {
     #[error("revision conflict on {entity}: expected {expected}, actual {actual}")]
-    Conflict { entity: LedgerId, expected: u64, actual: u64 },
+    Conflict {
+        entity: LedgerId,
+        expected: u64,
+        actual: u64,
+    },
     #[error("the past is sealed up to {0}")]
     Sealed(Instant),
     #[error("idempotency key {0:?} reused with different content")]
@@ -292,7 +296,9 @@ fn check_address_key(natural: &Natural, scope: Option<PlanetId>) -> Result<(), L
     match natural {
         Natural::List(xs) if xs.len() == 2 => match (&xs[0], &xs[1]) {
             (Natural::List(path), Natural::Int(n))
-                if *n >= 0 && !path.is_empty() && path.iter().all(|p| matches!(p, Natural::Int(_))) =>
+                if *n >= 0
+                    && !path.is_empty()
+                    && path.iter().all(|p| matches!(p, Natural::Int(_))) =>
             {
                 Ok(())
             }
@@ -304,7 +310,9 @@ fn check_address_key(natural: &Natural, scope: Option<PlanetId>) -> Result<(), L
 
 /// Address doc: keys subset of {name, note}; name a non-empty string. Formula fields can never be overridden.
 fn check_address_doc(doc: &Value) -> Result<(), LedgerError> {
-    let Value::Object(m) = doc else { return Err(LedgerError::BadAddress) };
+    let Value::Object(m) = doc else {
+        return Err(LedgerError::BadAddress);
+    };
     for (k, v) in m {
         match k.as_str() {
             "name" => {
@@ -371,7 +379,10 @@ impl LedgerState {
                 if seq > self.loaded {
                     self.loaded = seq;
                 }
-                self.rejected.push(RejectedRow { seq, error: e.clone() });
+                self.rejected.push(RejectedRow {
+                    seq,
+                    error: e.clone(),
+                });
                 Some(e)
             }
         }
@@ -438,7 +449,9 @@ impl LedgerState {
             if let Some(old) = r.merged {
                 let o = self.resolve(old);
                 if o == t {
-                    return Err(LedgerError::Malformed("an entity cannot be merged into itself"));
+                    return Err(LedgerError::Malformed(
+                        "an entity cannot be merged into itself",
+                    ));
                 }
                 let oe = self.entities.get(&o).ok_or(LedgerError::NoEntity(old))?;
                 if oe.kind != r.kind {
@@ -486,7 +499,11 @@ impl LedgerState {
         let eid = self.resolve(r.entity);
         let got = self.entities.get(&eid).ok_or(LedgerError::NoEntity(eid))?;
         if got.rev != r.expect {
-            return Err(LedgerError::Conflict { entity: eid, expected: r.expect, actual: got.rev });
+            return Err(LedgerError::Conflict {
+                entity: eid,
+                expected: r.expect,
+                actual: got.rev,
+            });
         }
         if r.at < got.at {
             return Err(LedgerError::NotMonotonic);
@@ -498,129 +515,6 @@ impl LedgerState {
         }
         canon::to_canon_bytes(&doc).map_err(|_| LedgerError::BadDoc)?;
         Ok((eid, doc))
-    }
-
-    /// Mutation half of an identity row; `check_identity` has passed.
-    fn identify(&mut self, seq: EventSeq, r: &IdentityRow) {
-        let key: NameKey = (r.kind, r.scope, r.natural.clone());
-        if let Some(target) = r.alias_of {
-            let t = self.resolve(target);
-            if let Some(old) = r.merged {
-                let o = self.resolve(old);
-                self.entities.remove(&o);
-                self.born.remove(&o);
-                self.merged.insert(o, t);
-                for v in self.merged.values_mut().chain(self.ids.values_mut()) {
-                    if *v == o {
-                        *v = t;
-                    }
-                }
-            }
-            self.ids.insert(key, t);
-            return;
-        }
-        let doc = r.doc.clone().unwrap_or_else(|| Value::Object(Default::default()));
-        let born = canon::to_canon_bytes(&doc).unwrap_or_default();
-        if r.kind == EntityKind::Address && doc.get("name").is_some() {
-            if let Some(p) = r.scope {
-                self.tokens.insert(p, seq);
-            }
-        }
-        self.ids.insert(key, r.id);
-        self.born.insert(r.id, born);
-        self.entities.insert(
-            r.id,
-            Entity { id: r.id, kind: r.kind, natural: r.natural.clone(), scope: r.scope, doc, rev: 0, at: r.at },
-        );
-    }
-
-    /// Mutation half of an edit row; `check_edit` has passed.
-    fn edited(&mut self, seq: EventSeq, r: &EditRow, eid: LedgerId, doc: Value) {
-        let digest = edit_digest(eid, r.expect, &r.patch);
-        self.keys.insert(r.key.clone(), (digest, seq));
-        let Some(got) = self.entities.get_mut(&eid) else { return };
-        if !canon_eq(&doc, &got.doc) {
-            if got.kind == EntityKind::Address && doc.get("name") != got.doc.get("name") {
-                if let Some(p) = got.scope {
-                    self.tokens.insert(p, seq);
-                }
-            }
-            got.doc = doc;
-            got.rev += 1;
-            got.at = r.at;
-        }
-    }
-
-    fn rolled(&mut self, seq: EventSeq, r: &RollupRow) {
-        self.keys.insert(r.key.clone(), (rollup_digest(&r.scope, r.n, r.start, r.end), seq));
-        let e = self.rollups.entry(r.scope).or_insert(Rollup { events: 0, start: r.start, end: r.end });
-        e.events = e.events.saturating_add(r.n);
-        e.start = e.start.min(r.start);
-        e.end = e.end.max(r.end);
-    }
-
-    pub fn entity(&self, id: LedgerId) -> Option<&Entity> {
-        self.entities.get(&self.resolve(id))
-    }
-    /// Follows merges.
-    pub fn resolve(&self, id: LedgerId) -> LedgerId {
-        let mut cur = id;
-        for _ in 0..64 {
-            match self.merged.get(&cur) {
-                Some(n) if *n != cur => cur = *n,
-                _ => break,
-            }
-        }
-        cur
-    }
-    /// The id issued for a natural key, if any (follows aliases and merges).
-    pub fn known(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> Option<LedgerId> {
-        self.ids.get(&(kind, scope, natural.clone())).map(|i| self.resolve(*i))
-    }
-    pub fn sealed(&self) -> Instant {
-        self.sealed
-    }
-    /// Seq of the seal row in force (0 if never sealed).
-    pub fn seal_seq(&self) -> EventSeq {
-        self.seal_seq
-    }
-    pub fn rollup(&self, scope: &Scope) -> Option<&Rollup> {
-        self.rollups.get(scope)
-    }
-    /// Last row that renamed an address on this planet (0 if none).
-    pub fn map_token(&self, scope: PlanetId) -> EventSeq {
-        self.tokens.get(&scope).copied().unwrap_or(EventSeq(0))
-    }
-    /// Every entity, by id.
-    pub fn entities(&self) -> impl Iterator<Item = &Entity> {
-        self.entities.values()
-    }
-    /// Address entities of a planet.
-    pub fn places(&self, scope: PlanetId) -> impl Iterator<Item = &Entity> {
-        self.entities.values().filter(move |e| e.kind == EntityKind::Address && e.scope == Some(scope))
-    }
-    pub fn is_stamped(&self) -> bool {
-        self.stamped
-    }
-    /// Seq of the last ledger row applied.
-    pub fn loaded(&self) -> EventSeq {
-        self.loaded
-    }
-    /// Stored result of an idempotency key: (content digest, seq).
-    pub fn key(&self, key: &str) -> Option<(Hash128, EventSeq)> {
-        self.keys.get(key).copied()
-    }
-    /// Binds a world snapshot to the ledger state: ZERO for an empty ledger, else the hash of the
-    /// canonical [entities, ids, rollups, sealed].
-    pub fn digest(&self) -> Hash128 {
-        if self.entities.is_empty() && self.rollups.is_empty() && self.sealed == Instant::ZERO {
-            return Hash128::ZERO;
-        }
-        let ids: Vec<(&EntityKind, &Option<PlanetId>, &Natural, &LedgerId)> =
-            self.ids.iter().map(|((k, s, n), i)| (k, s, n, i)).collect();
-        let entities: Vec<&Entity> = self.entities.values().collect();
-        let rollups: Vec<(&Scope, &Rollup)> = self.rollups.iter().collect();
-        digest_of(&(entities, ids, rollups, self.sealed))
     }
 }
 
@@ -641,17 +535,6 @@ pub struct Written {
     pub id: Option<LedgerId>,
 }
 
-fn row_at(row: &RowBody) -> Instant {
-    match row {
-        RowBody::Identity(r) => r.at,
-        RowBody::Edit(r) => r.at,
-        RowBody::Rollup(r) => r.end,
-        RowBody::Seal { at } => *at,
-        RowBody::Event(e) => e.at,
-        _ => Instant::ZERO,
-    }
-}
-
 /// Validating writer: every check happens before a row is produced; the caller commits, then applies.
 #[derive(Clone, Debug)]
 pub struct Ledger {
@@ -661,390 +544,7 @@ pub struct Ledger {
     scanned: EventSeq,
 }
 
-/// Replay live rows up to `upto`. Fails only if the store cannot be read; refused ledger rows are
-/// skipped and listed in `rejected`.
-fn rebuild<S: EventStore>(record: &Record<S>, upto: EventSeq) -> Result<LedgerState, LedgerError> {
-    let mut st = LedgerState::default();
-    record.each_live_row_at(EventSeq(1), upto, |row| {
-        st.replay(row.seq, &row.body);
-        Ok::<(), LedgerError>(())
-    })?;
-    Ok(st)
-}
+mod identify;
+pub use identify::*;
 
-/// The permanent id the ledger gives (or would give) a formula entity: `derive_id` over
-/// `root.domain(LEDGER_ID_DOMAIN)` with key `(scope raw id, natural)`, typed by kind. `root` is
-/// `Stream::root(world seed)`. Generators that derive ids of promotable entities (residents, items,
-/// settlements) must derive them through this function (or the typed helpers below), so that a
-/// promoted entity keeps its generated id (ARCHITECTURE.md 6.1).
-pub fn ledger_formula_id(root: Stream, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> LedgerId {
-    let s = root.domain(LEDGER_ID_DOMAIN);
-    let key = (scope.map(|p| p.0), natural);
-    LedgerId(match kind {
-        EntityKind::Person => derive_id::<PersonId>(s, key).0,
-        EntityKind::Thing => derive_id::<ItemId>(s, key).0,
-        EntityKind::Address => derive_id::<PlaceId>(s, key).0,
-    })
-}
-
-/// `ledger_formula_id` for a person, as a `PersonId`.
-pub fn person_formula_id(root: Stream, natural: &Natural, scope: Option<PlanetId>) -> PersonId {
-    PersonId(ledger_formula_id(root, EntityKind::Person, natural, scope).0)
-}
-
-/// `ledger_formula_id` for a thing, as an `ItemId`.
-pub fn item_formula_id(root: Stream, natural: &Natural, scope: Option<PlanetId>) -> ItemId {
-    ItemId(ledger_formula_id(root, EntityKind::Thing, natural, scope).0)
-}
-
-/// `ledger_formula_id` for an address (scope required by the ledger), as a `PlaceId`.
-pub fn place_formula_id(root: Stream, natural: &Natural, scope: PlanetId) -> PlaceId {
-    PlaceId(ledger_formula_id(root, EntityKind::Address, natural, Some(scope)).0)
-}
-
-impl Ledger {
-    /// Verify the record, then reduce its live rows.
-    pub fn load<S: EventStore>(seed: WorldSeed, record: &Record<S>) -> Result<Ledger, LedgerError> {
-        let rep = record.verify();
-        if !rep.ok {
-            return Err(LedgerError::Chain(rep.first_bad.unwrap_or(EventSeq(0))));
-        }
-        let state = rebuild(record, record.head().seq)?;
-        let versions_known = state.stamped || matches!(record.versions(), Ok(Some(_)));
-        Ok(Ledger { stream: Stream::root(seed), state, versions_known, scanned: record.head().seq })
-    }
-
-    /// The ledger as it was when the log ended at `seq` (preview a rollback before writing it).
-    pub fn at_point<S: EventStore>(record: &Record<S>, seq: EventSeq) -> Result<LedgerState, LedgerError> {
-        rebuild(record, seq)
-    }
-
-    /// Catch up with rows committed since the last load/sync (incremental; full rebuild after a branch).
-    pub fn sync<S: EventStore>(&mut self, record: &Record<S>) -> Result<(), LedgerError> {
-        let head = record.head().seq;
-        if head == self.scanned {
-            return Ok(());
-        }
-        if head < self.scanned {
-            self.state = rebuild(record, head)?;
-        } else {
-            let rows = record.rows(self.scanned.next(), head)?;
-            if rows.iter().any(|r| matches!(r.body, RowBody::Branch { .. })) {
-                self.state = rebuild(record, head)?;
-            } else {
-                for r in &rows {
-                    self.state.replay(r.seq, &r.body);
-                }
-            }
-        }
-        if self.state.stamped {
-            self.versions_known = true;
-        }
-        self.scanned = head;
-        Ok(())
-    }
-
-    pub fn state(&self) -> &LedgerState {
-        &self.state
-    }
-
-    fn formula_id(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> LedgerId {
-        ledger_formula_id(self.stream, kind, natural, scope)
-    }
-
-    /// The id a natural key has (issued) or would get (formula). Writes nothing:
-    /// "the nameless mass stays a formula".
-    pub fn peek(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> Result<LedgerId, LedgerError> {
-        natural.validate()?;
-        Ok(self.state.known(kind, natural, scope).unwrap_or_else(|| self.formula_id(kind, natural, scope)))
-    }
-
-    fn need_versions(&self) -> Result<(), LedgerError> {
-        if self.versions_known {
-            Ok(())
-        } else {
-            Err(LedgerError::NoVersions)
-        }
-    }
-
-    /// Promote a formula entity into a remembered one, or alias a key to an existing entity.
-    /// `doc` = `Value::Null` means "no document".
-    pub fn prepare_promote(
-        &self,
-        kind: EntityKind,
-        natural: Natural,
-        scope: Option<PlanetId>,
-        doc: Value,
-        same_as: Option<LedgerId>,
-        at: Instant,
-    ) -> Result<Prepared, LedgerError> {
-        natural.validate()?;
-        self.need_versions()?;
-        let st = &self.state;
-        let known = st.known(kind, &natural, scope);
-        if let Some(same) = same_as {
-            if kind == EntityKind::Address {
-                return Err(LedgerError::BadAddress);
-            }
-            let target = st.resolve(same);
-            let t = st.entities.get(&target).ok_or(LedgerError::NoEntity(same))?;
-            if t.kind != kind {
-                return Err(LedgerError::BadNatural);
-            }
-            if known == Some(target) {
-                return Ok(Prepared::Known(target));
-            }
-            if at < st.sealed {
-                return Err(LedgerError::Sealed(st.sealed));
-            }
-            let mut merged = None;
-            if let Some(k) = known {
-                if let Some(e) = st.entities.get(&k) {
-                    if has_history(e) {
-                        return Err(LedgerError::HasHistory(k));
-                    }
-                }
-                merged = Some(k);
-            }
-            let id = self.formula_id(kind, &natural, scope);
-            return Ok(Prepared::Write(RowBody::Identity(IdentityRow {
-                id,
-                kind,
-                natural,
-                scope,
-                doc: None,
-                alias_of: Some(target),
-                merged,
-                at,
-            })));
-        }
-        let doc = match doc {
-            Value::Null => None,
-            Value::Object(m) => Some(Value::Object(m)),
-            _ => return Err(LedgerError::BadDoc),
-        };
-        if let Some(k) = known {
-            if let Some(d) = &doc {
-                let c = canon::to_canon_bytes(d).map_err(|_| LedgerError::BadDoc)?;
-                let born_same = st.born.get(&k).is_some_and(|b| *b == c);
-                let now_same = st.entities.get(&k).is_some_and(|e| canon_eq(&e.doc, d));
-                if !(born_same || now_same) {
-                    return Err(LedgerError::IdCollision(k));
-                }
-            }
-            return Ok(Prepared::Known(k));
-        }
-        if at < st.sealed {
-            return Err(LedgerError::Sealed(st.sealed));
-        }
-        if kind == EntityKind::Address {
-            check_address_key(&natural, scope)?;
-            check_address_doc(doc.as_ref().unwrap_or(&Value::Object(Default::default())))?;
-        }
-        let id = self.formula_id(kind, &natural, scope);
-        if st.entities.contains_key(&id) || st.merged.contains_key(&id) {
-            return Err(LedgerError::IdCollision(id));
-        }
-        Ok(Prepared::Write(RowBody::Identity(IdentityRow {
-            id,
-            kind,
-            natural,
-            scope,
-            doc: Some(doc.unwrap_or_else(|| Value::Object(Default::default()))),
-            alias_of: None,
-            merged: None,
-            at,
-        })))
-    }
-
-    /// An exact edit with optimistic revision `expected_rev` and idempotency `key`.
-    pub fn prepare_edit(
-        &self,
-        key: &str,
-        entity: LedgerId,
-        expected_rev: u64,
-        patch: Vec<PatchOp>,
-        at: Instant,
-    ) -> Result<Prepared, LedgerError> {
-        if key.is_empty() {
-            return Err(LedgerError::KeyReused(String::new()));
-        }
-        self.need_versions()?;
-        let st = &self.state;
-        let eid = st.resolve(entity);
-        let digest = edit_digest(eid, expected_rev, &patch);
-        if let Some((d, seq)) = st.keys.get(key) {
-            return if *d == digest {
-                Ok(Prepared::Repeat(EditResult { seq: *seq, applied: false, rev: None }))
-            } else {
-                Err(LedgerError::KeyReused(key.to_string()))
-            };
-        }
-        if at < st.sealed {
-            return Err(LedgerError::Sealed(st.sealed));
-        }
-        let got = st.entities.get(&eid).ok_or(LedgerError::NoEntity(eid))?;
-        if got.rev != expected_rev {
-            return Err(LedgerError::Conflict { entity: eid, expected: expected_rev, actual: got.rev });
-        }
-        if at < got.at {
-            return Err(LedgerError::NotMonotonic);
-        }
-        let mut doc = got.doc.clone();
-        patch::apply(&mut doc, &patch)?;
-        if got.kind == EntityKind::Address {
-            check_address_doc(&doc)?;
-        }
-        Ok(Prepared::Write(RowBody::Edit(EditRow { key: key.to_string(), entity: eid, expect: expected_rev, patch, at })))
-    }
-
-    /// Roll up `n > 0` changes in `scope` over [start, end] (far from any observer).
-    pub fn prepare_fold(&self, key: &str, scope: Scope, n: u64, start: Instant, end: Instant) -> Result<Prepared, LedgerError> {
-        if key.is_empty() {
-            return Err(LedgerError::KeyReused(String::new()));
-        }
-        if n == 0 || end < start {
-            return Err(LedgerError::NotMonotonic);
-        }
-        self.need_versions()?;
-        let st = &self.state;
-        let digest = rollup_digest(&scope, n, start, end);
-        if let Some((d, seq)) = st.keys.get(key) {
-            return if *d == digest {
-                Ok(Prepared::Repeat(EditResult { seq: *seq, applied: false, rev: None }))
-            } else {
-                Err(LedgerError::KeyReused(key.to_string()))
-            };
-        }
-        if start < st.sealed {
-            return Err(LedgerError::Sealed(st.sealed));
-        }
-        Ok(Prepared::Write(RowBody::Rollup(RollupRow { key: key.to_string(), scope, n, start, end })))
-    }
-
-    /// Move the sealed boundary forward to `at`.
-    pub fn prepare_seal(&self, at: Instant) -> Result<Prepared, LedgerError> {
-        self.need_versions()?;
-        if at < self.state.sealed {
-            return Err(LedgerError::NotMonotonic);
-        }
-        Ok(Prepared::Write(RowBody::Seal { at }))
-    }
-
-    /// May the world roll back to the kept point `to`? Refused across the sealed boundary.
-    pub fn check_branch(&self, to: EventSeq) -> Result<(), LedgerError> {
-        if to < self.state.seal_seq {
-            return Err(LedgerError::Sealed(self.state.sealed));
-        }
-        Ok(())
-    }
-
-    /// Apply a row that has just been committed at `seq`. A `Branch` row cannot be applied
-    /// incrementally: it returns `Chain(seq)` and the ledger must be reloaded (or `sync`ed). A row
-    /// the reducer refuses is skipped exactly as replay would skip it (listed in `rejected`), the
-    /// ledger stays in step with the log, and the reason is returned.
-    pub fn committed(&mut self, seq: EventSeq, row: &RowBody) -> Result<EditResult, LedgerError> {
-        if let RowBody::Branch { .. } = row {
-            return Err(LedgerError::Chain(seq));
-        }
-        if let Some(e) = self.state.replay(seq, row) {
-            self.scanned = self.scanned.max(seq);
-            return Err(e);
-        }
-        if self.state.stamped {
-            self.versions_known = true;
-        }
-        self.scanned = self.scanned.max(seq);
-        let rev = match row {
-            RowBody::Edit(r) => self.state.entity(r.entity).map(|e| e.rev),
-            RowBody::Identity(_) => Some(0),
-            _ => None,
-        };
-        Ok(EditResult { seq, applied: true, rev })
-    }
-
-    /// Check `body` against the state the log will have just before it: the synced state plus the
-    /// ledger rows already pending in the record (on a scratch copy when there are any).
-    fn check_against_pending<S: EventStore>(&self, record: &Record<S>, body: &RowBody) -> Result<(), LedgerError> {
-        let pending = record.pending_rows();
-        let base = record.head().seq.0.saturating_add(1); // a manifest row may come first
-        let seq = EventSeq(base.saturating_add(pending.len() as u64 + 1));
-        if !pending.iter().any(|(_, b)| b.is_ledger()) {
-            return self.state.check(seq, body);
-        }
-        let mut st = self.state.clone();
-        for (i, (_, b)) in pending.iter().enumerate() {
-            st.apply(EventSeq(base.saturating_add(i as u64 + 1)), b)?;
-        }
-        st.check(seq, body)
-    }
-
-    /// Commit a prepared row (together with any rows pending in the record) and apply it.
-    ///
-    /// Refreshes the record and syncs first, then re-checks the row against that state: a row is
-    /// committed only if replay will accept it. An idempotent repeat that another writer committed
-    /// in the meantime returns its stored result (`applied: false`); a promotion of a key another
-    /// writer promoted with the same document returns the known id. If the commit fails the row is
-    /// taken back out of the record's pending queue (nothing stale is left to be written later).
-    pub fn write<S: EventStore>(&mut self, record: &mut Record<S>, p: Prepared) -> Result<Written, crate::error::CoreError> {
-        match p {
-            Prepared::Known(id) => Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id: Some(id) }),
-            Prepared::Repeat(r) => Ok(Written { result: r, id: None }),
-            Prepared::Write(body) => {
-                record.refresh()?;
-                self.sync(record)?;
-                let id = match &body {
-                    RowBody::Identity(r) => Some(r.alias_of.map_or(r.id, |t| self.state.resolve(t))),
-                    RowBody::Edit(r) => Some(self.state.resolve(r.entity)),
-                    _ => None,
-                };
-                // Idempotency against rows another writer committed since prepare.
-                let keyed = match &body {
-                    RowBody::Edit(r) => Some((r.key.as_str(), edit_digest(self.state.resolve(r.entity), r.expect, &r.patch))),
-                    RowBody::Rollup(r) => Some((r.key.as_str(), rollup_digest(&r.scope, r.n, r.start, r.end))),
-                    _ => None,
-                };
-                if let Some((key, digest)) = keyed {
-                    if let Some((d, seq)) = self.state.key(key) {
-                        if d == digest {
-                            return Ok(Written { result: EditResult { seq, applied: false, rev: None }, id });
-                        }
-                        return Err(LedgerError::KeyReused(key.to_string()).into());
-                    }
-                }
-                if let RowBody::Identity(r) = &body {
-                    if r.alias_of.is_none() {
-                        if let Some(k) = self.state.known(r.kind, &r.natural, r.scope) {
-                            let doc = r.doc.clone().unwrap_or_else(|| Value::Object(Default::default()));
-                            let same = canon::to_canon_bytes(&doc)
-                                .ok()
-                                .is_some_and(|c| self.state.born.get(&k).is_some_and(|b| *b == c));
-                            if same {
-                                return Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id: Some(k) });
-                            }
-                        }
-                    } else if self.state.known(r.kind, &r.natural, r.scope) == id {
-                        return Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id });
-                    }
-                }
-                self.check_against_pending(record, &body)?;
-                record.add(row_at(&body), body.clone());
-                let head = match record.commit(None) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        record.take_last_pending();
-                        return Err(e.into());
-                    }
-                };
-                self.sync(record)?;
-                let rev = match (&body, id) {
-                    (RowBody::Edit(_), Some(i)) => self.state.entity(i).map(|e| e.rev),
-                    (RowBody::Identity(_), Some(i)) => self.state.entity(i).map(|e| e.rev),
-                    _ => None,
-                };
-                Ok(Written { result: EditResult { seq: head.seq, applied: true, rev }, id })
-            }
-        }
-    }
-}
-
+mod prepare_promote;
