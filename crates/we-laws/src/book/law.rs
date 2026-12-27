@@ -85,8 +85,13 @@ impl Law {
     ///
     /// A note: `one push holds a drive and a brake; only their difference is paid. Write two rows`, if some but not all
     /// [`crate::expr::Node::terms`] of a push read the speed of the pushed thing.
-    pub fn read(units: &Units, settings: &Settings, v: &Value) -> Result<Law> {
-        todo!("task law: {units:?} {} {v}", settings.words.len())
+    ///
+    /// `carriers` are the names of all carriers, for [`Act::read`].
+    pub fn read(units: &Units, settings: &Settings, carriers: &[&str], v: &Value) -> Result<Law> {
+        todo!(
+            "task law: {units:?} {} {carriers:?} {v}",
+            settings.words.len()
+        )
     }
 }
 
