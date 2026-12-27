@@ -36,6 +36,10 @@ pub(super) struct Settled {
     pub moved: Vec<Paid>,
     /// The largest energy of motion in it, J: `moved` is as exact as this number.
     pub size: f64,
+    /// Pushes that heat does not pay, that brake at the start and drive at the end: the deed, and the share of what it does now at which the
+    /// two come to rest against each other. That much needs no payer. Several such pushes on the same two share it. Not in an event, which
+    /// is done wholly or not at all.
+    pub past_rest: Vec<(usize, f64)>,
 }
 
 /// Why a step cannot be settled as it stands, and what is to be done.
@@ -100,8 +104,10 @@ pub(super) fn settle(
     if let Some(cut) = all.drives() {
         return Ok(Err(cut));
     }
+    let past_rest = all.past_rest();
     let moved = all.book()?;
     Ok(Ok(Settled {
+        past_rest,
         states: all.states(deeds, manner)?,
         moved,
         size: all
@@ -582,6 +588,44 @@ impl<'a> Motion<'a> {
                 m.joined = pull / (m.stays(m.lag(event)) + m.came);
             }
         }
+    }
+
+    /// See [`Settled::past_rest`].
+    fn past_rest(&self) -> Vec<(usize, f64)> {
+        if self.event {
+            return Vec::new();
+        }
+        // The speed against the other one along the push, at the start and at the end.
+        let along = |s: &Shove, v: fn(&Moving<'_>) -> f64| {
+            let against = s.against.map_or(0.0, |i| v(&self.movers[i]));
+            s.impulse.signum() * (v(&self.movers[s.of]) - against)
+        };
+        let size = |i: usize| self.movers[i].v0.abs() + self.movers[i].v1.abs();
+        let turns = |s: &&Shove| {
+            let rounding = SLACK * (size(s.of) + s.against.map_or(0.0, size));
+            !s.from_heat && along(s, |m| m.v0) < 0.0 && along(s, |m| m.v1) > rounding
+        };
+        let those: Vec<&Shove> = self.shoves.iter().filter(turns).collect();
+        let mut out: BTreeMap<usize, f64> = BTreeMap::new();
+        for s in &those {
+            // What all of them do to the speed between the same two.
+            let same = |o: &&&Shove| (o.of, o.against) == (s.of, s.against);
+            let push: f64 = those.iter().filter(same).map(|o| o.impulse.abs()).sum();
+            let answer = |i: usize| self.movers[i].answer(self.event);
+            let own = push * (answer(s.of) + s.against.map_or(0.0, answer));
+            let share = (own - along(s, |m| m.v1)) / own;
+            // So near to rest that the difference is lost in the rounding: then the start alone tells it.
+            let share = if share > 0.0 {
+                share
+            } else {
+                -along(s, |m| m.v0) / own
+            };
+            if share < 1.0 {
+                let least = out.entry(s.deed).or_insert(share);
+                *least = least.min(share);
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The first push out of heat that would do work.
@@ -1105,6 +1149,35 @@ mod tests {
                 SECOND,
             );
             assert_eq!(cut.err(), Some(Cut::Inertia { deeds: vec![0] }));
+        }
+    }
+
+    #[test]
+    fn a_push_that_brakes_and_then_drives_tells_the_share_that_brings_to_rest() {
+        let w = scene();
+        // 3 m/s; against `b` the speed between the two changes by a (1 + 2/6).
+        for (against, much) in [(false, -4.0), (true, -3.0)] {
+            let pulls = law(&w, vec![push(&w, "t.a.E.held", against)], Vec::new());
+            let past = |laws: &[(Bound, Vec<f64>)], manner| {
+                let o = run(&w, laws, &[], manner).unwrap();
+                o.settled.past_rest
+            };
+            let one = past(&[(pulls.clone(), vec![much])], SECOND);
+            assert_eq!(one.len(), 1);
+            assert_eq!(one[0].0, 0);
+            near(one[0].1, 0.75);
+            // Two alike share it.
+            let alike = (pulls.clone(), vec![much]);
+            let two = past(&[alike.clone(), alike], SECOND);
+            assert_eq!(two.len(), 2);
+            for (deed, (of, share)) in two.into_iter().enumerate() {
+                assert_eq!(of, deed);
+                near(share, 0.375);
+            }
+            // One that only brakes, one that drives from the start, and an event.
+            for (a, manner) in [(0.5 * much, SECOND), (-much, SECOND), (much, Manner::Event)] {
+                assert!(past(&[(pulls.clone(), vec![a])], manner).is_empty());
+            }
         }
     }
 

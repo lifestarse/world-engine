@@ -88,7 +88,9 @@ pub(super) struct Deed<'a> {
 ///   step is taken: other islands book on the same accounts, so the length of a step must not depend on it.
 /// * **Motion** (`super::impulse`) is settled when stuff and states stand, because both may be the inertia of something. Its work and its heat
 ///   are booked with the rest, and only then is it known what a push costs. If the payer has not so much, all laws that draw from it are cut by one factor
-///   and it is settled again: a payer that runs out stops the push. A push out of heat that would drive, and a law after which an inertia
+///   and it is settled again: a payer that runs out stops the push. But a push that began by braking needs no payer until the two are at rest against
+///   each other, so in a running row it always does as much as brings them there (`Settled::past_rest`), and from then on no more, also when
+///   other laws are cut after it. A push out of heat that would drive, and a law after which an inertia
 ///   would not stay above 0, are cut too (`Cut`); `ran_dry` then asks for a shorter step, and the shortest one takes it as it is.
 /// * **An event spends what its own motion brings.** So for an event motion is settled once before anything is judged (`brought`), as if all of it
 ///   were done, and what a store gains by that counts as coming in. What is booked is settled afterwards as always.
@@ -149,6 +151,8 @@ pub fn post(
     let mut early = shrunk.early;
     let mut gaps = Vec::new();
     let mut rounds = 0;
+    // Deeds whose payer has too little for more than to bring something to rest.
+    let mut to_rest: BTreeSet<usize> = BTreeSet::new();
     let (mut moved, settled) = loop {
         let plain = trimmed(ctx, &mut deeds, &brought, &mut short)?;
         if instant && !(short.is_empty() && gaps.is_empty()) {
@@ -164,6 +168,16 @@ pub fn post(
                 continue;
             }
         };
+        // Another law was cut since, and now they do too much again.
+        let past = settled.past_rest.iter();
+        let past: Vec<_> = past.filter(|(k, _)| to_rest.contains(k)).collect();
+        if rounds <= TRIMS && !past.is_empty() {
+            rounds += 1;
+            for (deed, share) in past {
+                deeds[*deed].share *= share;
+            }
+            continue;
+        }
         let mut all = plain;
         for paid in &settled.moved {
             add(ctx, &mut all, paid.store, paid.grains)?;
@@ -176,7 +190,13 @@ pub fn post(
         early |= unpaid.ran_dry;
         let left = if rounds > TRIMS { 0.0 } else { unpaid.left };
         for deed in unpaid.takers {
-            deeds[deed].share *= left;
+            let past = settled.past_rest.iter().find(|(k, _)| *k == deed);
+            let rest = past.map(|(_, share)| *share);
+            let rest = rest.filter(|share| rounds <= TRIMS && *share > left);
+            if rest.is_some() {
+                to_rest.insert(deed);
+            }
+            deeds[deed].share *= rest.unwrap_or(left);
         }
         // What lies above is only the rounding of what the payer has.
         if left < WHOLE {

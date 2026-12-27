@@ -522,6 +522,8 @@ fn second_law(
 /// The amounts by which [`fading`] sees who gives. They are those of the law but for a push at the relative speed 0. Its work is 0
 /// there, but whichever way it pushes, it drives as soon as anything moves that way. So its payer counts as giving at rest too. Else the
 /// push would be whole at rest and faded right beside it, and the slope between the two would be a jump over nearly nothing.
+///
+/// A speed below the least normal f64 is rest too: it has lost its digits, and no share of a push could bring it to 0.
 fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
     let mut out = amounts.to_vec();
     // The push whose flows come now, if it starts from rest. The work that its taker gets is the last of them.
@@ -529,7 +531,7 @@ fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
     for (f, r) in law.flows.iter().zip(&mut out) {
         match &f.what {
             What::Push { speed, other, .. } => {
-                starts = if apart(at, *speed, *other) == 0.0 {
+                starts = if apart(at, *speed, *other).abs() < f64::MIN_POSITIVE {
                     r.abs()
                 } else {
                     0.0
@@ -755,6 +757,14 @@ mod tests {
                 assert_eq!(rest, pushed_at(force, by, sign * 1e-9), "{by} {force}");
                 // One that brakes takes nothing from its payer.
                 assert_eq!(pushed_at(force, by, -sign * 1e-9), sign * 5.0);
+            }
+        }
+        for sign in [1.0, -1.0] {
+            // So little is no speed any more.
+            let force = if sign > 0.0 { "5 N" } else { "-5 N" };
+            let rest = pushed_at(force, "a.held", 0.0);
+            for speed in [5e-324, -5e-324, -1e-310] {
+                assert_eq!(pushed_at(force, "a.held", sign * speed), rest);
             }
         }
     }

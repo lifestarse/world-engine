@@ -406,6 +406,72 @@ fn a_runner_whose_food_runs_out_slows_down_and_never_goes_backwards() {
     }
 }
 
+/// The same, but what holds against it goes with the speed itself, so the speed falls to nothing and slips past it by a hair.
+#[test]
+fn a_cart_whose_food_runs_out_comes_to_rest_and_time_goes_on() {
+    let laws = json!([
+        {"id": "pulls", "on": ["a"], "do": [{"push": "a.pull", "along": "x", "by": "a.food"}]},
+        {"id": "rubs", "on": ["a", "b"], "do": [{"push": "-l.drag*a.vx", "along": "x", "to": "b"}]}
+    ]);
+    let cart = |food: &str, v: &str| {
+        let p = json!({
+            "stuff": {"ore": "100 kg"}, "energy": {"food": food}, "par": {"pull": "100 N"}, "state": {"vx": v}
+        });
+        let q = json!({"stuff": {"ore": "10 kg"}});
+        pair(p, q, json!({"drag": "50 kg s^-1"}))
+    };
+    for (tol, most) in [(World::TOLERANCE, 2000), (TIGHT, 10_000)] {
+        let mut w = world(laws.clone(), &cart("1e5 J", "0 m s^-1"), tol);
+        let end = go(&mut w, 1_200_000, 12);
+        near(get(&end, "p", "vx"), 0.0, 1e-6);
+        // 1e5 J / 100 N, and then 2 m/s x 100 kg / (50 kg/s).
+        near(get(&end, "p", "x"), 1004.0, 1.0);
+        let left = get(&end, "p", "food");
+        assert!((0.0..1.0).contains(&left), "{left} J");
+        near(warmth(&end, "q"), 1e5 - left - motion(&end, "p"), 1e-6);
+        no_gaps(&end);
+        assert!(w.work().0 < most, "{} steps at {tol}", w.work().0);
+
+        // It rolls backwards with nothing to spend: the push may stop it and no more.
+        let mut w = world(laws.clone(), &cart("0 J", "-0.3 m s^-1"), tol);
+        let end = go(&mut w, 60_000, 6);
+        near(get(&end, "p", "vx"), 0.0, 1e-6);
+        // -(0.3 - 2 ln(1.15)) x 2 s with the 2 m/s at which drag and push are equal.
+        near(get(&end, "p", "x"), -0.6 + 4.0 * math::ln(1.15), 1e-3);
+        assert_eq!(get(&end, "p", "food"), 0.0);
+        near(warmth(&end, "q") + warmth(&end, "p"), 4.5, 1e-6);
+        no_gaps(&end);
+        assert!(w.work().0 < most, "{} steps at {tol}", w.work().0);
+    }
+}
+
+#[test]
+fn a_push_without_a_payer_brings_two_to_one_speed_and_not_apart() {
+    let laws = json!([
+        {"id": "pulls", "on": ["a", "b"], "do": [
+            {"push": "l.pull", "along": "x", "by": "a.food", "against": "b"}
+        ]},
+        {"id": "grips", "on": ["a", "b"], "do": [
+            {"push": "-l.drag*(a.vx-b.vx)", "along": "x", "to": "b", "against": "b"}
+        ]}
+    ]);
+    let thing = pair(
+        json!({"stuff": {"ore": "100 kg"}, "energy": {"food": "0 J"}, "state": {"vx": "3.7 m s^-1"}}),
+        json!({"stuff": {"ore": "300 kg"}, "state": {"vx": "4 m s^-1"}}),
+        json!({"pull": "100 N", "drag": "50 kg s^-1"}),
+    );
+    for tol in BOTH {
+        let mut w = world(laws.clone(), &thing, tol);
+        let end = go(&mut w, 60_000, 6);
+        for node in ["p", "q"] {
+            near(get(&end, node, "vx"), 3.925, 1e-6);
+        }
+        assert_eq!(get(&end, "p", "food"), 0.0);
+        no_gaps(&end);
+        assert!(w.work().0 < 10_000, "{} steps at {tol}", w.work().0);
+    }
+}
+
 #[test]
 fn a_push_that_drives_and_brakes_in_turn_takes_from_one_and_warms_the_other() {
     let laws = json!([{"id": "swings", "on": ["a", "b"], "do": [
