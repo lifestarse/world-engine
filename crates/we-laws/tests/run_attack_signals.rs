@@ -1354,6 +1354,44 @@ fn an_input_or_an_opening_at_the_ms_of_an_arrival_loses_and_doubles_nothing() {
     }
 }
 
+#[test]
+fn a_world_that_stopped_at_an_arrival_and_was_mended_by_hand_goes_on_and_opens() {
+    // p calls and begins to sound at 5 s, so both come to q at 5.5 s, the call first. What q takes in then is more than the ledger can hold.
+    let laws = json!([
+        {"id": "calls", "on": ["a"], "every": "10000 s", "at": "5 s", "do": [
+            {"send": "hum", "with": {"v": "a.tone"}}, {"state": "a.loud", "by": "1"}
+        ]},
+        sounds(),
+        {"id": "fills", "on": ["a"], "event": true, "outside": "for the test", "when": "a.gets.hum.v>1.5", "do": [
+            {"energy": "a.load", "from": "w", "to": "a.held"}, {"state": "a.hits", "by": "1"}
+        ]}
+    ]);
+    let p = at(0.0, json!({"par": {"tone": "2"}, "state": {"loud": "0"}}));
+    let q = at(
+        5.0,
+        json!({"state": {"load": "2e38 J", "hits": "0"}, "energy": {"held": "0 J"}}),
+    );
+    let mut w = world(&hum(), &laws, &json!({"p": p, "q": q}));
+    let e = w.run_to(5_500).unwrap_err().to_string();
+    assert!(e.contains("more than the ledger can hold"), "{e}");
+    assert_eq!((w.now_ms(), on_the_way(&w)), (5_500, 2));
+    let mut all = [w.clone(), again(&w)];
+    for w in &mut all {
+        let none = Quantity::parse(&w.book().units, "0 J").unwrap();
+        w.set("t.q", "load", &none).unwrap();
+        w.run_to(5_500).unwrap();
+        assert_eq!((get(w, "t.q", "hits"), on_the_way(w)), (1.0, 0));
+        assert_eq!(get(w, "t.q", "gets.hum.v"), 1.0);
+        let mut opened = again(w);
+        for w in [&mut opened, &mut *w] {
+            w.run_to(20_000).unwrap();
+            closes(w);
+        }
+        assert_eq!(opened.save().unwrap(), w.save().unwrap());
+    }
+    assert_eq!(all[0].save().unwrap(), all[1].save().unwrap());
+}
+
 // ---- another book ----
 
 /// One that sounds and calls every 10 s, and one 34 m away.
@@ -1401,6 +1439,64 @@ fn a_law_that_is_gone_is_heard_to_stop_and_its_pulse_still_comes() {
     assert_eq!(on_the_way(&less), 0);
     no_gaps(&less);
     closes(&less);
+}
+
+#[test]
+fn a_law_that_sends_another_carrier_is_heard_by_it_until_it_ends_and_wherever_it_goes() {
+    // Both go at 10 m/s, and q, 40 m away, hears both. What is felt of the wail hangs on the distance.
+    let carriers = json!({
+        "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"},
+        "wail": {"sends": {"v": "1"}, "speed": "10 m s^-1", "feel": {"near": "v*(10 m/r)"}}
+    });
+    let laws = |carrier: &str| {
+        json!([
+            {"id": "sounds", "on": ["a"], "do": [{"send": carrier, "with": {"v": "a.loud"}}]},
+            hears(0.5),
+            {"id": "winces", "on": ["a"], "event": true, "when": "a.gets.wail.near>1000", "do": [{"state": "a.hits", "by": "1"}]}
+        ])
+    };
+    let p = json!({"par": {"y": "0 m", "z": "0 m"}, "state": {"loud": "2", "x": "0 m"}});
+    let mut w = world(&carriers, &laws("hum"), &json!({"p": p, "q": hearer(40.0)}));
+    w.run_to(10_000).unwrap();
+    let both = |w: &mut World, t: Ms| {
+        w.run_to(t).unwrap();
+        ["gets.hum.v", "gets.wail.near"].map(|word| get(w, "t.q", word))
+    };
+    let hush = |w: &mut World| w.set("t.p", "loud", &Quantity::plain(0.0)).unwrap();
+    let other = opened(&w, &carriers, &laws("wail")).unwrap();
+    for mut other in [again(&other), other.clone()] {
+        assert_eq!(both(&mut other, 13_999), [2.0, 0.0]);
+        assert_eq!(both(&mut other, 14_000), [0.0, 0.5]);
+        other.run_to(20_000).unwrap();
+
+        let mut ends = other.clone();
+        hush(&mut ends);
+        assert_eq!(both(&mut ends, 23_999), [0.0, 0.5]);
+        assert_eq!(both(&mut ends, 24_000), [0.0, 0.0]);
+
+        // 20 m from q.
+        let mut goes = other;
+        let x = Quantity::parse(&goes.book().units, "20 m").unwrap();
+        goes.set("t.p", "x", &x).unwrap();
+        assert_eq!(both(&mut goes, 21_999), [0.0, 0.5]);
+        assert_eq!(both(&mut goes, 22_000), [0.0, 1.0]);
+        hush(&mut goes);
+        assert_eq!(both(&mut goes, 23_999), [0.0, 1.0]);
+        assert_eq!(both(&mut goes, 24_000), [0.0, 0.0]);
+        for w in [&ends, &goes] {
+            assert_eq!(on_the_way(w), 0);
+            no_gaps(w);
+        }
+    }
+
+    // The first book again at the same ms: the wail was never sent, and the hum has not ended.
+    let mut back = opened(&other, &carriers, &laws("hum")).unwrap();
+    assert_eq!(on_the_way(&back), 0);
+    assert_eq!(both(&mut back, 20_000), [2.0, 0.0]);
+    hush(&mut back);
+    assert_eq!(both(&mut back, 23_999), [2.0, 0.0]);
+    assert_eq!(both(&mut back, 24_000), [0.0, 0.0]);
+    no_gaps(&back);
 }
 
 #[test]

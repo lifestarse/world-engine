@@ -65,8 +65,9 @@ pub struct Signals {
     pub air: Kept<String, Air>,
     /// What has been sent and has not arrived yet.
     pub way: Kept<Due, Arrival>,
-    /// By emitter of a lasting signal and node that hears its carrier.
-    pub heard: Kept<(String, String), Heard>,
+    /// By emitter of a lasting signal, node that hears it, and carrier, which is the one that the emitter sends now ([`Signals::air`]). Under another book
+    /// an emitter may send another carrier, and then the end of the old one says nothing about the new one.
+    pub heard: Kept<(String, String, String), Heard>,
     /// By node and carrier, then by emitter: what is felt there now of each lasting signal. One that is felt as nothing has no entry.
     pub got: Kept<(String, String), BTreeMap<String, Vec<f64>>>,
     /// By name of a node that can move and that hears, or is heard, from elsewhere ([`super::bind::ways::Goer`]): how far it may go in one step, m. It is
@@ -306,11 +307,11 @@ impl Signals {
     }
 
     /// The keys of [`Signals::heard`] with this emitter, in the order of the hearers.
-    fn told<'a>(&'a self, emitter: &'a str) -> impl Iterator<Item = &'a (String, String)> + 'a {
-        let first = (emitter.to_string(), String::new());
+    fn told<'a>(&'a self, emitter: &'a str) -> impl Iterator<Item = &'a instant::Told> + 'a {
+        let first = (emitter.to_string(), String::new(), String::new());
         let its = self.heard.range(first..);
-        let its = its.take_while(move |((of, _), _)| of == emitter);
-        its.map(|(pair, _)| pair)
+        let its = its.take_while(move |((of, ..), _)| of == emitter);
+        its.map(|(told, _)| told)
     }
 
     /// Where each lasting signal of an emitter stands that comes to a hearer at `from_ms` or later.

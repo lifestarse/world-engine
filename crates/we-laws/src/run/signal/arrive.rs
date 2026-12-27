@@ -36,18 +36,22 @@ impl World {
         };
         let before = self.now_ms;
         self.now_ms = before.max(due.at_ms);
-        if let Err(e) = self.bring(island) {
+        let brought = self.bring(island);
+        self.now_ms = before;
+        let reached = match brought {
+            Ok(()) => due.at_ms,
             // It stands where its last good step left it.
-            self.now_ms = before.max(self.pace(island)?.at_ms);
-            return Err(e);
-        }
+            Err(_) => self.pace(island)?.at_ms,
+        };
+        // Time has gone on to there, whatever becomes of the arrival. So what was told before is forgotten here, for the next call finds this ms already.
+        self.deed(|w| {
+            w.go_to(reached);
+            Ok(())
+        })?;
+        brought?;
         // What is sent meanwhile goes straight on its way. News overtakes only what would come at its own ms or later ([`World::tell`]), and it never
         // comes before the ms after now: so it cannot overtake this arrival, which stays on its way until all else is done.
-        let time_went_on = self.now_ms > before;
         self.deed(|w| {
-            if time_went_on {
-                w.signals.forget_before(w.now_ms);
-            }
             w.happen(island, &due, arrival)?;
             w.signals.drop_way(&due);
             Ok(())

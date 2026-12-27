@@ -9,6 +9,7 @@ use super::super::step::{advance, Pulsed};
 use super::super::store::{SlotId, Sort};
 use super::super::world::{GapNote, World};
 use super::super::Ms;
+use super::instant::Told;
 use super::{silent, Air, Felt, Heard, Path, Wave};
 use crate::book::scope::AXES;
 use crate::error::{LawsError, Result};
@@ -304,7 +305,7 @@ impl World {
     /// Who has gone or no longer sends is heard to stop.
     fn hush(&mut self, emitter: &str, then: &mut Then) -> Result<()> {
         let hearers = self.signals.told(emitter);
-        let hearers: Vec<String> = hearers.map(|(_, node)| node.clone()).collect();
+        let hearers: Vec<String> = hearers.map(|(_, node, _)| node.clone()).collect();
         let key = emitter.to_string();
         let air = self.signals.air.get(&key).cloned();
         let air = air.ok_or_else(|| LawsError::why("sends nothing that could end").at(emitter))?;
@@ -485,8 +486,8 @@ impl World {
         Ok(slots.map(|s| (*s, self.stores.value(*s))).collect())
     }
 
-    /// Every emitter and hearer in [`super::Signals::heard`] of which one end is a node of this island.
-    fn told_here(&self, island: &Island) -> BTreeSet<(String, String)> {
+    /// Every key in [`super::Signals::heard`] of which one end is a node of this island.
+    fn told_here(&self, island: &Island) -> BTreeSet<Told> {
         let mut out = BTreeSet::new();
         for name in &island.nodes {
             for emitter in self.signals.sent_from(Some(name)) {
@@ -494,9 +495,9 @@ impl World {
             }
             let node = self.places.nodes.get(name);
             for carrier in node.into_iter().flat_map(|n| n.gets.keys()) {
-                let pairs = self.signals.lasting(carrier);
-                let pairs = pairs.map(|emitter| (emitter.clone(), name.clone()));
-                out.extend(pairs.filter(|pair| self.signals.heard.contains_key(pair)));
+                let all = self.signals.lasting(carrier);
+                let all = all.map(|emitter| (emitter.clone(), name.clone(), carrier.clone()));
+                out.extend(all.filter(|told| self.signals.heard.contains_key(told)));
             }
         }
         out
@@ -508,7 +509,7 @@ impl World {
         let Some(isl) = binding.islands.get(island) else {
             return Ok(());
         };
-        for (emitter, hearer) in self.told_here(isl) {
+        for (emitter, hearer, _) in self.told_here(isl) {
             if let Some(air) = self.signals.air.get(&emitter).cloned() {
                 self.judge(&emitter, &air, &hearer, then)?;
             }
@@ -544,11 +545,8 @@ impl World {
                 self.signals.take_back(&told, at_ms);
                 return Ok(());
             }
-        } else {
-            let pair = (emitter.to_string(), hearer.to_string());
-            if self.signals.heard.get(&pair).is_some_and(same) {
-                return Ok(());
-            }
+        } else if self.signals.heard.get(&told).is_some_and(same) {
+            return Ok(());
         }
         self.tell(emitter, air, hearer, then)
     }
@@ -580,8 +578,7 @@ impl World {
         } else if let Some(before) = self.signals.hearer_before(&told, at_ms) {
             before.heard.clone()
         } else {
-            let pair = (told.0.clone(), told.1.clone());
-            self.signals.heard.get(&pair).cloned()
+            self.signals.heard.get(&told).cloned()
         };
         let was = before.as_ref();
         let (was_loud, was_delay) = was.map_or((false, 0), |h| (h.loud, h.delay_ms));
@@ -966,11 +963,11 @@ mod tests {
             check_lists(&w);
             for island in w.all_islands() {
                 let island = w.binding.islands.get(island).unwrap();
-                let all = w.signals.heard.keys().filter(|(emitter, hearer)| {
+                let all = w.signals.heard.keys().filter(|(emitter, hearer, _)| {
                     let from = &w.signals.air[emitter].from;
                     island.nodes.contains(from) || island.nodes.contains(hearer)
                 });
-                let all: BTreeSet<(String, String)> = all.cloned().collect();
+                let all: BTreeSet<Told> = all.cloned().collect();
                 assert_eq!(w.told_here(island), all, "{:?} at {t} ms", island.nodes);
             }
         }
@@ -1076,8 +1073,8 @@ mod tests {
         check_lists(&w);
         check_strides(&w);
         let path = |from: &str| {
-            let pair = (format!("m1@{from}!0"), "u.q".to_string());
-            w.signals.heard[&pair].path.clone().unwrap()
+            let told = [&format!("m1@{from}!0"), "u.q", "hum"].map(str::to_string);
+            w.signals.heard[&told.into()].path.clone().unwrap()
         };
         let (p, m) = (path("t.p"), path("t.m"));
         assert_eq!(p.to_m, [100.0, 0.0, 0.0]);

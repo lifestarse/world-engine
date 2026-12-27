@@ -89,8 +89,8 @@ fn is_felt(ctx: &Ctx<'_>, emitter: &str) -> bool {
     let from = ctx
         .signals
         .heard
-        .range((emitter.to_string(), String::new())..);
-    let mut its = from.take_while(|((of, _), _)| of == emitter);
+        .range((emitter.to_string(), String::new(), String::new())..);
+    let mut its = from.take_while(|((of, ..), _)| of == emitter);
     its.any(|(_, heard)| heard.loud)
 }
 

@@ -160,11 +160,10 @@ impl Signals {
         }
     }
 
-    fn set_heard(&mut self, (emitter, hearer, _): &Told, heard: Option<Heard>) {
-        let pair = (emitter.clone(), hearer.clone());
+    fn set_heard(&mut self, told: &Told, heard: Option<Heard>) {
         match heard {
-            Some(heard) => self.heard.insert(pair, heard),
-            None => drop(self.heard.remove(&pair)),
+            Some(heard) => self.heard.insert(told.clone(), heard),
+            None => drop(self.heard.remove(told)),
         }
     }
 

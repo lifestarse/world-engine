@@ -114,13 +114,14 @@ pub(super) fn to_json(book: &Book, signals: &Signals) -> Result<Value> {
         }));
     }
     let mut heard = Vec::new();
-    for ((emitter, node), h) in &signals.heard {
-        let Some(a) = signals.air.get(emitter) else {
-            let why = format!("{node} was told of {emitter}, which sends nothing any more");
+    for ((emitter, node, id), h) in &signals.heard {
+        // The row does not name the carrier, for it is that of the emitter.
+        if signals.air.get(emitter).is_none_or(|a| a.carrier != *id) {
+            let why = format!("{node} was told {id} of {emitter}, which does not send it any more");
             return Err(LawsError::why(why));
-        };
+        }
         let path = match &h.path {
-            Some(p) => path_json(known(book, &a.carrier)?, p)?,
+            Some(p) => path_json(known(book, id)?, p)?,
             None => Value::Null,
         };
         heard.push(json!({
@@ -376,7 +377,7 @@ impl Reader<'_> {
         &self,
         top: &Row<'_>,
         air: &BTreeMap<String, Air>,
-    ) -> Result<BTreeMap<(String, String), Heard>> {
+    ) -> Result<BTreeMap<(String, String, String), Heard>> {
         let mut out = BTreeMap::new();
         for v in top.list("heard")? {
             let row = exact("a signal heard", v, &HEARD_KEYS)?;
@@ -395,7 +396,7 @@ impl Reader<'_> {
                 loud: row.flag("loud")?,
                 delay_ms: instant(&row, "delay_ms", Ms::MAX)?,
             };
-            let key = (emitter, node);
+            let key = (emitter, node, a.carrier.clone());
             if out.contains_key(&key) {
                 return wrong(format!("{} hears {} twice", key.1, key.0));
             }
@@ -863,6 +864,7 @@ mod tests {
             to_m: [-0.0, 2.5, 0.0],
             words: vec![0.5],
         };
+        let puff_at = |node: &str| (ONE.to_string(), node.to_string(), "puff".to_string());
         let heard = |path: Option<Path>, loud: bool| Heard {
             path,
             loud,
@@ -883,8 +885,8 @@ mod tests {
             ])
             .into(),
             heard: BTreeMap::from([
-                (two(ONE, "x.o"), heard(Some(path), true)),
-                (two(ONE, "x.p"), heard(None, false)),
+                (puff_at("x.o"), heard(Some(path), true)),
+                (puff_at("x.p"), heard(None, false)),
             ])
             .into(),
             got: BTreeMap::from([(
@@ -990,6 +992,17 @@ mod tests {
         });
         assert_eq!(v["carriers"]["puff"], told);
         assert_eq!(v["nodes"]["x.o"]["gets"], json!(["hum", "puff"]));
+    }
+
+    #[test]
+    fn what_was_heard_of_a_carrier_that_is_not_sent_any_more_is_not_saved() {
+        let mut w = loud();
+        let mut told = w.signals.heard.keys().next().cloned().unwrap();
+        told.2 = "hum".to_string();
+        let row = w.signals.heard.values().next().cloned().unwrap();
+        w.signals.heard.insert(told, row);
+        let why = w.save().unwrap_err().to_string();
+        assert!(why.contains("which does not send it any more"), "{why}");
     }
 
     #[test]
