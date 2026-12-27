@@ -40,6 +40,11 @@ Tested at e722293: all tests of we-laws and we-cli, 954 passed, 0 failed, 0 igno
 * `life_runner_stops_by_rule` (`tests/run_cases.rs`, tight): the push fades on its ramp near the threshold of `food`. The look back
   leaves the ramp out, so the push is whole again and seems to turn the speed round.
 
+Mended after that build, but not built yet (entry 76). For the first two the look back tries one stage once more with all other stores as they
+are at the end (`one_stage`); for the third it asks with the ramps of the other stores too (`on_ramps`). Four new tests in
+`run/step/solve.rs`. Known limit: a drag that grows with the square of the speed can still be told as `too fast` when a node is filled
+from nothing.
+
 **Changed after e722293:**
 
 * A rate that is flat on both sides of its aim stood still far from it without a gap. Running the program showed it, also for a sledge that dry

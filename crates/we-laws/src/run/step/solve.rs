@@ -352,15 +352,25 @@ fn instead(
 /// One stage, done only up to the aim of each store that it throws past a place where the rate turns round, as
 /// `-max(-1, min(1, x))` does at 0. None: there is no such store, or `trial` leaves all of them there too, as nearly as the error allows.
 ///
-/// Where all rates are linear, one stage moves each store by just what the rates at its end say. So nothing is ever driven back from there: if it is, a
-/// rate has bent on the way, and the slopes at the start said nothing of it. Two stages are no better then. With the same force on both sides
+/// Where all rates are linear, one stage moves each store by just what the rates at its end say. So if a store is driven back from there, a rate has
+/// bent on the way, and the slopes at the start said nothing of it. Two stages are no better then. With the same force on both sides
 /// of the aim they cancel, and the store would stand still for ever.
+///
+/// But the bend may be due to other stores: a speed changes by force / inertia, and the inertia of a node that is filled, or the heat capacity of
+/// one that runs empty, changes many times over in one ms. A drag that is linear in the speed then drives back too. That is no such
+/// case, for the next step begins with the new inertia and knows the slope. So one stage is tried once more on the way of the store, with all
+/// others as they are at the end ([`one_stage`]). Only if it goes past the aim even so, the rate has bent by what the store itself does.
+/// A store that stands still while the others rest is always found by this.
 ///
 /// The rate must turn by what the store itself does. So the way is that of the store together with those that the same flows change
 /// ([`together`]), such as two bodies that rub on each other, while all others stand where they end. What hits something and comes back is no such case: its place
 /// turns the force on it, not its speed. The clock stands at the last ms. Ramps are left out, for beyond its threshold a whole row drives on,
 /// and each row keeps the part of itself that nearly empty stores leave of it at the start. So what hovers at a threshold, or runs out, is no
 /// such case either. A row that has no value at the start or at the end says nothing here.
+///
+/// But a row can also fade because another store comes down to a threshold, as a push does whose payer is nearly used up. Such a ramp has let the
+/// others move the store, and without it the row would seem to bring the store back. So the store must be driven back from the end also with
+/// the ramps on which the other stores stand there ([`on_ramps`]).
 ///
 /// Where the store comes to is found by [`stop`], and the laws that drive it are done in part, as in [`stopped`].
 fn turned_back(
@@ -391,6 +401,19 @@ fn turned_back(
     let change = net(ctx, island, places, &laws, &one.amounts);
     let end = ended(ctx, isl, span.start, &change);
     let mut stack = Vec::new();
+    // By law with a ramp: which of its comparisons hold at the end.
+    let there = Point {
+        ctx,
+        values: &end,
+        at_ms,
+    };
+    let hold: Vec<Vec<bool>> = laws
+        .iter()
+        .map(|(law, _)| match has_ramp(law) {
+            true => flags(&there, law, &mut stack).leaves,
+            false => Vec::new(),
+        })
+        .collect();
     // What a row brings in one more step if the stores hold `values`. None: it has no value there.
     let mut brings = |values: &[f64], row: &Bound, flags: &Flags| -> Option<Vec<f64>> {
         *calls += 1;
@@ -432,7 +455,8 @@ fn turned_back(
         let slot = *isl.slots.get(*place)?;
         let (from, to) = (*span.start.get(*place)?, *end.get(*place)?);
         let way = to - from;
-        let most = allowed(ctx.stores.row(slot)?, from, ctx.tol);
+        let row = ctx.stores.row(slot)?;
+        let most = allowed(row, from, ctx.tol);
         // What brings it back from the end, as a share of the way.
         let pull = -back[*place] / way;
         if !(way.abs() > most && pull > 0.0) {
@@ -448,6 +472,24 @@ fn turned_back(
                     .any(|f| f.what.slots().contains(&slot))
             })
             .collect();
+        // The same as `back`, with the ramps of the other stores.
+        let mut faded = back[*place];
+        for k in &reaching {
+            let (law, flags) = laws[*k];
+            let Some((row, part, last)) = &rows[*k] else {
+                continue;
+            };
+            let Some(row) = on_ramps(ctx, law, row, flags, &hold[*k], slot) else {
+                continue;
+            };
+            if let Some(now) = brings(&end, &row, flags) {
+                faded += part * onto(ctx, island, *place, law, &now);
+                faded -= part * onto(ctx, island, *place, law, last);
+            }
+        }
+        if !(-faded / way > 0.0) {
+            continue;
+        }
         let mut values = end.clone();
         let mut rate = |share: f64| {
             for p in &group {
@@ -465,7 +507,16 @@ fn turned_back(
             sum / way
         };
         let goes = rate(0.0);
-        if !(goes > 0.0 && way.abs() * (pull / (goes + pull)) > most) {
+        // Does a store that is brought back by so much after this share of the way lie past its aim?
+        let past =
+            |share: f64, back: f64| back > 0.0 && way.abs() * share * (back / (goes + back)) > most;
+        if !(goes > 0.0 && past(1.0, pull)) {
+            continue;
+        }
+        let aside = (beside(row, from, way) - from) / way;
+        let comes = one_stage(goes, (goes - rate(aside)) / aside);
+        let back = if comes < 1.0 { -rate(comes) } else { pull };
+        if !past(comes, back) {
             continue;
         }
         let Some(share) = stop(rate, -pull, most / way.abs(), true) else {
@@ -480,6 +531,40 @@ fn turned_back(
     let theirs = net(ctx, island, places, &laws, &trial.amounts);
     let differs = |(p, most): &(usize, f64)| (ours[*p] - theirs[*p]).abs() > *most;
     turned.iter().any(differs).then_some(less)
+}
+
+/// The share of its way that a store comes in one stage, at most 1, if at first it `goes` so many ways in the step and the rate falls by `falls`
+/// over one way. A rate that is straight never brings it back from there. If the slope has no number, it is the whole way.
+fn one_stage(goes: f64, falls: f64) -> f64 {
+    if falls > goes - 1.0 {
+        goes / (1.0 + falls)
+    } else {
+        1.0
+    }
+}
+
+/// The `row` of this law with those of its ramps on which it stands because of other stores than `slot`. None: there are none.
+///
+/// A comparison that reads `slot` itself is left as it is in `row`, for what the store does beyond its own threshold is no fading. One that no
+/// longer holds at the end (`hold`) is left so too: the step went over that threshold without knowing of it, and the row was whole in it.
+fn on_ramps(
+    ctx: &Ctx<'_>,
+    law: &Bound,
+    row: &Bound,
+    start: &Flags,
+    hold: &[bool],
+    slot: SlotId,
+) -> Option<Bound> {
+    let mut row = row.clone();
+    let holds = start.leaves.iter().zip(hold);
+    for ((leaf, own), (was, now)) in row.leaves.iter_mut().zip(&law.leaves).zip(holds) {
+        let reads = own.margin.ops().iter().any(|op| match op {
+            Op::Slot(n) => gauge(ctx, *n).is_ok_and(|g| g.stores().contains(&slot)),
+            _ => false,
+        });
+        leaf.ramp = own.ramp && *was && *now && !reads;
+    }
+    has_ramp(&row).then_some(row)
 }
 
 /// The places of the stores that change along with `slot`, itself among them: of each flow that changes it all that this flow changes.
@@ -2303,6 +2388,78 @@ mod tests {
         let (w, gaps) = after_from("7.7", 10_000, two);
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "x", 0.4, 1e-3);
+    }
+
+    #[test]
+    fn one_stage_comes_past_the_aim_of_a_bent_rate_only() {
+        // Straight, however fast, and however the other stores have changed what it does at first.
+        for goes in [1e-3, 1.0, 27.78, 1e6] {
+            for falls in [0.0, 0.5, 2.0, 51.25, 1e9] {
+                let at = one_stage(goes, falls);
+                assert!(at > 0.0 && at <= 1.0, "{goes} {falls}: {at}");
+                // It is brought back from the end of the way, but not from there.
+                if falls > goes {
+                    assert!(goes - falls * at > 0.0, "{goes} {falls}: {at}");
+                }
+            }
+        }
+        // Flat at first, and then the same force from the other side.
+        assert_eq!(one_stage(1.0, 0.0), 1.0);
+        assert_eq!(one_stage(3.0, 0.0), 1.0);
+        // It rises at first, or its slope has no number.
+        assert_eq!(one_stage(1.0, -5.0), 1.0);
+        assert_eq!(one_stage(1.0, f64::NAN), 1.0);
+    }
+
+    /// The mass that comes in changes the inertia in each step, but the friction is what turns round.
+    #[test]
+    fn dry_friction_that_turns_round_while_mass_comes_in_is_told() {
+        let rubs = json!({
+            "id": "rubs", "on": ["a"],
+            "do": [{"push": "-3e4 N*max(-1, min(1, a.u/(0.001 m s^-1)))", "along": "p", "to": "a"}]
+        });
+        let (w, gaps) = poured(("10 kg", "300 K"), true, rubs, 100);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "u", 0.0, 1e-3);
+    }
+
+    /// It turns round above its own threshold, and one stage ends below it. There the row counts as whole.
+    #[test]
+    fn a_rate_that_turns_round_above_its_own_threshold_comes_to_its_aim_and_is_told() {
+        let by = "-5000 s^-1*max(-1, min(1, a.x-1.7))";
+        let (w, gaps) = after_from("9.1", 10_000, json!([adds("l1", "a.x>0", "a.x", by)]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", 1.7, 1e-3);
+    }
+
+    /// The legs fade within a ms, for the food comes down to its threshold. Then the drag slows the runner, whom whole legs would drive again.
+    /// That is a ramp of another store, and no rate has turned round.
+    #[test]
+    fn a_push_that_fades_at_the_threshold_of_its_payer_is_no_turn() {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"p": {"speed": "u", "inertia": "m"}},
+            "words": {
+                "p": ["m", "a place"], "u": ["m s^-1", "its speed"], "food": ["J", "what is stored"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [
+                {"id": "legs", "on": ["a"], "when": "a.food>100 J", "do": [
+                    {"push": "40 N", "along": "p", "by": "a.food", "to": "a"}
+                ]},
+                {"id": "drag", "on": ["a"], "do": [
+                    {"push": "-4 kg s^-1*a.u", "along": "p", "to": "a"}
+                ]}
+            ]
+        });
+        let node = json!({
+            "stuff": {"k1": "4 kg"}, "energy": {"food": "100.19 J"},
+            "state": {"p": "0 m", "u": {"value": "10 m s^-1", "scale": 0.05}}
+        });
+        let (w, gaps) = ran(book, node, 1000);
+        assert!(gaps.is_empty(), "{gaps:?}");
+        // 10 m/s and what 0.19 J add to it, times e^-1.
+        near(&w, "u", 3.6805, 0.01);
     }
 
     /// The speed of 10 kg on a slope after 5 s. Dry friction of so many N fades below the speed `creep`, and 25 N pull.
