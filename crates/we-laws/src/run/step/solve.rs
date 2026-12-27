@@ -24,6 +24,9 @@ const FAST_PIVOT: f64 = 0.9;
 const PIECES: usize = 200;
 /// A smaller error does not hold the next step back.
 const SMALL_ERROR: f64 = 1e-2;
+/// In a step of any length, two stages let a row that damps and stays whole do at most 1.43 times what one stage lets it do. More than
+/// this is a throw.
+const THROW: f64 = 1.5;
 
 /// A step before it is posted.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +109,10 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// shows that. So with held ramps an error above 1 is never passed over. If there is no other answer, the step is then `rough`: with one stage
 /// a row that damps cannot pass its aim. The two stages are taken only if that has no answer either. Each way the gap `too fast` is told.
 ///
+/// The same comes from the other side: a stiff row that is whole at the start can be read below its threshold by the second stage. The
+/// correction it would make there is then missing. So a `last` step that throws a row in this way is worked out with one stage too, and
+/// told (`instead`).
+///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
 pub fn solve(
@@ -118,7 +125,8 @@ pub fn solve(
     let mut found = work_out(ctx, island, acting, span, Ramps::Followed, calls);
     let calm = |found: &Option<(Trial, bool)>| matches!(found, Some((_, false)));
     let law = |l: usize| ctx.binding.laws.get(l);
-    if span.last && !calm(&found) && acting.iter().any(|(l, _)| law(*l).is_some_and(has_ramp)) {
+    let ramps = acting.iter().any(|(l, _)| law(*l).is_some_and(has_ramp));
+    if span.last && ramps && !calm(&found) {
         let mut held = |span: Span<'_>| work_out(ctx, island, acting, span, Ramps::Held, calls);
         let fine = held(span);
         if calm(&fine) {
@@ -130,6 +138,11 @@ pub fn solve(
             };
             found = held(rough).or(fine);
         }
+    } else if span.last && ramps && !span.rough {
+        let other = found
+            .as_ref()
+            .and_then(|(two, _)| instead(ctx, island, acting, span, two, calls));
+        found = other.or(found);
     }
     let (mut trial, too_fast) = found?;
     if too_fast {
@@ -141,6 +154,76 @@ pub fn solve(
         });
     }
     Some(trial)
+}
+
+/// What is taken instead of the `two` stages of a `last` step if they throw a row past its strict threshold: one stage, and it is rough.
+/// None: they stay.
+///
+/// A row is thrown if the second stage reads less of it than its whole, because of its ramps, and if it then does more than [`THROW`] times
+/// what it does with one stage, by more than the error allows to a store that it reaches. A row that only comes to its threshold and stops
+/// there does less than with one stage. If one stage has no answer, there is nothing to compare with: then the two stages stay, and are
+/// rough if their error is above 1.
+fn instead(
+    ctx: &Ctx<'_>,
+    island: usize,
+    acting: &[(usize, &Flags)],
+    span: Span<'_>,
+    two: &Trial,
+    calls: &mut u64,
+) -> Option<(Trial, bool)> {
+    let then = span.start.iter().zip(&two.first).map(|(x, d)| x + d);
+    let then: Vec<f64> = then.collect();
+    let point = Point {
+        ctx,
+        values: &then,
+        at_ms: span.start_ms.saturating_add(span.length_ms),
+    };
+    let mut stack = Vec::new();
+    // The places in `acting` of the rows that the second stage reads on or below their ramps.
+    let mut faded = Vec::new();
+    for (k, (l, flags)) in acting.iter().enumerate() {
+        let Some(law) = ctx.binding.laws.get(*l).filter(|law| has_ramp(law)) else {
+            continue;
+        };
+        *calls += 2;
+        // Without a value there the second stage took the rates of the start.
+        let Ok(now) = rates(&point, law, flags, &mut stack) else {
+            continue;
+        };
+        let less = match rates(&point, &without_ramps(law), flags, &mut stack) {
+            Ok(whole) => now.iter().zip(&whole).any(|(r, w)| r.abs() < w.abs()),
+            // Only a row that sleeps has a value where the whole one has none.
+            Err(_) => true,
+        };
+        if less {
+            faded.push((k, law));
+        }
+    }
+    if faded.is_empty() {
+        return None;
+    }
+    let rough = Span {
+        rough: true,
+        ..span
+    };
+    let Some((one, _)) = work_out(ctx, island, acting, rough, Ramps::Followed, calls) else {
+        return (two.error > 1.0).then(|| (two.clone(), true));
+    };
+    let mut thrown = false;
+    for (k, law) in faded {
+        let amounts = two.amounts.get(k)?.iter().zip(one.amounts.get(k)?);
+        for (f, (a, b)) in law.flows.iter().zip(amounts) {
+            let more = a.abs() - THROW * b.abs();
+            reach(&f.what, |s, x| {
+                let place = seat(ctx, s).filter(|seat| seat.island == island);
+                let is = place.and_then(|seat| span.start.get(seat.place));
+                if let (Some(row), Some(is)) = (ctx.stores.row(s), is) {
+                    thrown |= more * x.abs() > allowed(row, *is, ctx.tol);
+                }
+            });
+        }
+    }
+    thrown.then_some((one, true))
 }
 
 /// What the slopes know of the ramps of strict conditions. The rates themselves always have them.
@@ -780,6 +863,11 @@ mod tests {
     }
 
     fn after_ms(until: Ms, laws: Value) -> (World, Vec<String>) {
+        after_from("0", until, laws)
+    }
+
+    /// As `after_ms`, with this `x` at the start.
+    fn after_from(x: &str, until: Ms, laws: Value) -> (World, Vec<String>) {
         let book = json!({
             "world": {"T_air": "300 K"},
             "cycles": {"round": "1000 s"},
@@ -790,7 +878,7 @@ mod tests {
             "laws": laws
         });
         let node = json!({
-            "stuff": {"k1": "10 kg"}, "state": {"x": "0", "y": "0"}, "par": {"up": "1 s^-1"}
+            "stuff": {"k1": "10 kg"}, "state": {"x": x, "y": "0"}, "par": {"up": "1 s^-1"}
         });
         let things = json!({"t": {"nodes": {"a": node}}});
         let mut s = Sources::default();
@@ -1037,6 +1125,37 @@ mod tests {
             let (w, gaps) = after_ms(1000, json!([seeps, adds("l2", "a.x>0", "a.x", by)]));
             assert_eq!(gaps, [TOO_FAST], "{by}");
             near(&w, "x", want, off);
+        }
+    }
+
+    /// The second stage reads the row below its threshold, where it sleeps. Without its correction there x would end below 0 for ever.
+    #[test]
+    fn a_stiff_row_that_is_whole_is_not_thrown_past_its_threshold() {
+        for (x, by) in [
+            ("1.5", "30000 s^-1*(1-a.x)"),
+            ("2", "5000 s^-1*(1-a.x)"),
+            ("3", "3000 s^-1*(1-a.x)"),
+            // Here the two stages see no error at all.
+            ("3", "3414 s^-1*(1-a.x)"),
+            ("10", "1e5 s^-1*(1-a.x)"),
+        ] {
+            let (w, gaps) = after_from(x, 1000, json!([adds("l1", "a.x>0", "a.x", by)]));
+            assert_eq!(gaps, [TOO_FAST], "{x} {by}");
+            near(&w, "x", 1.0, 1e-3);
+        }
+        // The aim lies beyond the threshold: the row stops somewhere between the two.
+        let falls = adds("l1", "a.x>0", "a.x", "-30000 s^-1*(1+a.x)");
+        let (w, gaps) = after_from("1.5", 1000, json!([falls]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", -0.5, 0.5);
+    }
+
+    #[test]
+    fn a_row_that_comes_to_its_threshold_and_stops_there_is_no_gap() {
+        for by in ["-1 s^-1", "-20 s^-1*(0.1+a.x)"] {
+            let (w, gaps) = after_from("0.5", 1000, json!([adds("l1", "a.x>0", "a.x", by)]));
+            assert!(gaps.is_empty(), "{by}: {gaps:?}");
+            near(&w, "x", 0.0, 2e-3);
         }
     }
 
