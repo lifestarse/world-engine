@@ -229,6 +229,7 @@ fn in_equal_steps(scene: &Scene, until: Ms, steps: Ms) -> f64 {
             start_ms: i * length,
             length_ms: length,
             last: false,
+            rough: false,
         };
         let trial = solve(&ctx, 0, &[(0, &now)], span, &mut 0).unwrap();
         assert!(trial.gaps.is_empty());

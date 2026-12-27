@@ -1,5 +1,5 @@
 //! Amounts become whole grains, with one number on both sides (`post` of kernel.py).
-use super::super::bind::{Bound, HeatPass, Island, Part, What};
+use super::super::bind::{Bound, Flow, HeatPass, Island, Part, What};
 use super::super::gauge::Warmth;
 use super::super::grains::Grains;
 use super::super::place::HEAT;
@@ -43,6 +43,17 @@ pub struct Posted {
     pub ran_dry: bool,
 }
 
+/// How amounts are done.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Manner {
+    /// At once: wholly or not at all.
+    Event,
+    /// Over a step.
+    Running { length_s: f64 },
+    /// Over a step that cannot be made shorter, with the amounts of [`super::solve::Span::rough`]: no node comes to 0 K.
+    Rough,
+}
+
 /// What the takers of a store want (0 or less) and what comes into it (0 or more).
 #[derive(Copy, Clone, Debug, Default)]
 struct Need {
@@ -68,6 +79,9 @@ struct Deed<'a> {
 ///   and no named store ever holds less than 0 grains. Heat may only be taken down to 0 K; in a step above 1 ms that is left to the caller, who
 ///   takes a shorter one. (Heat that goes with a mass that moves is not taken in this sense: the temperature stays. Nor is heat that is sent
 ///   away with a carrier; there too the caller looks at what is left.)
+/// * **A rough step** counts all that a law takes out of a node from 0 K: the heat, and what its stuff has of it. A node gives no more
+///   than it has, so laws that move stuff shrink too, and something always moves. Before that, a law that only passes heat to or from a node
+///   passes it for as much of the node as stays there (`for_what_stays`).
 /// * **An event owes no heat.** The caller sees by the temperature whether too much heat went, and a node that holds nothing with a heat
 ///   capacity has none. So an event that takes heat out of a node and leaves less there than at 0 K is not done (`owing`).
 /// * **Crumbs.** In a running row, if only takers are at a store and less than 1e-3 of its scale would be left, the row that takes gets it all, as
@@ -80,16 +94,17 @@ struct Deed<'a> {
 ///   (`last_heat`), so that something empty owes nothing.
 /// * Fixed stores take and give without end; their value stays. Whether the ledger can hold what is booked on them is found only when the
 ///   step is taken: other islands book on the same accounts, so the length of a step must not depend on it.
-/// * A state changes by its amount and keeps within its limits.
+/// * A state changes by its amount and keeps within its limits. An event changes it by the whole amount, also if its stuff was cut by the
+///   rounding of f64.
 pub fn post(
     ctx: &Ctx<'_>,
     island: usize,
     acting: &[usize],
     amounts: &[Vec<f64>],
     start: &[f64],
-    instant: bool,
-    length_s: f64,
+    manner: Manner,
 ) -> Result<Posted> {
+    let instant = manner == Manner::Event;
     let binding = ctx.binding;
     let isl = binding.islands.get(island);
     let isl = isl.ok_or_else(|| LawsError::why(format!("no island number {island}")))?;
@@ -100,12 +115,21 @@ pub fn post(
         deeds.push(Deed {
             law,
             amounts,
-            pulls: pulls(ctx, isl, law, amounts),
+            pulls: match manner {
+                Manner::Rough => rough_pulls(ctx, isl, law, amounts),
+                Manner::Event | Manner::Running { .. } => pulls(ctx, isl, law, amounts),
+            },
             share: 1.0,
         });
     }
 
-    let watch_heat = length_s <= SHORTEST_S;
+    let watch_heat = match manner {
+        Manner::Event | Manner::Rough => true,
+        Manner::Running { length_s } => length_s <= SHORTEST_S,
+    };
+    if manner == Manner::Rough {
+        for_what_stays(ctx, isl, start, &mut deeds);
+    }
     let mut short = BTreeSet::new();
     let shrunk = shrink(ctx, isl, start, &mut deeds, watch_heat, &mut short);
     if let (Some(need), false) = (&shrunk.settled, instant) {
@@ -147,7 +171,9 @@ pub fn post(
     for d in &deeds {
         for (f, a) in d.law.flows.iter().zip(d.amounts) {
             if let What::State { slot } = f.what {
-                *place(ctx, island, &mut values, slot)? += a * d.share;
+                // An event that comes here is done wholly.
+                let by = if instant { *a } else { a * d.share };
+                *place(ctx, island, &mut values, slot)? += by;
                 touched.insert(slot);
             }
         }
@@ -254,6 +280,63 @@ fn pulls(ctx: &Ctx<'_>, isl: &Island, law: &Bound, amounts: &[f64]) -> Vec<(Slot
         });
     }
     out
+}
+
+/// What a law asks in a rough step: of stores with a limit as in [`pulls`], and of each node all that it takes or brings, counted from 0 K:
+/// the heat less the heat of formation of the stuff, plus T0 for each J/K of it. This is linear in the share of the law.
+fn rough_pulls(ctx: &Ctx<'_>, isl: &Island, law: &Bound, amounts: &[f64]) -> Vec<(SlotId, f64)> {
+    let mut out = pulls(ctx, isl, law, amounts);
+    out.retain(|(s, _)| warmth(isl, *s).is_none());
+    for w in &isl.warmth {
+        let mut sum = 0.0;
+        for (f, a) in law.flows.iter().zip(amounts) {
+            reach(&f.what, |s, n| {
+                if s == w.heat {
+                    sum += n * a;
+                } else if let Some((_, h, c)) = w.kinds.iter().find(|(of, _, _)| *of == s) {
+                    sum += n * a * (c * T0 - h);
+                }
+            });
+        }
+        if sum != 0.0 {
+            out.push((w.heat, sum));
+        }
+    }
+    out
+}
+
+/// The amounts of heat were worked out for all that a node held at the start. If most of its stuff goes in the step, the rest would get
+/// or lose too much. So a law that passes heat there and moves no stuff there does only the share of the heat capacity that stays.
+fn for_what_stays(ctx: &Ctx<'_>, isl: &Island, start: &[f64], deeds: &mut [Deed<'_>]) {
+    for w in &isl.warmth {
+        let before = capacity(ctx, start, w);
+        if !(before > 0.0) {
+            continue;
+        }
+        let after = w.kinds.iter().fold(0.0, |sum, (kind, _, c)| {
+            let mut x = level(ctx, start, *kind);
+            for d in deeds.iter() {
+                for (f, a) in d.law.flows.iter().zip(d.amounts) {
+                    reach(&f.what, |s, n| x += if s == *kind { n * a } else { 0.0 });
+                }
+            }
+            sum + x.max(0.0) * c
+        });
+        let stays = (after / before).min(1.0);
+        for d in deeds.iter_mut() {
+            let slots = |i: usize| d.law.flows.get(i).map(|f| f.what.slots());
+            let mut passes = d.law.heat.iter().filter_map(|h| slots(h.flow));
+            let moves = |f: &Flow| {
+                f.what
+                    .slots()
+                    .iter()
+                    .any(|s| w.kinds.iter().any(|k| k.0 == *s))
+            };
+            if passes.any(|s| s.contains(&w.heat)) && !d.law.flows.iter().any(moves) {
+                d.share = d.share.min(stays);
+            }
+        }
+    }
 }
 
 /// What [`shrink`] found.
@@ -766,6 +849,9 @@ mod tests {
             "words": {
                 "held": ["J", "what is stored"],
                 "drain": ["W", "what is drawn in"],
+                "pump": ["kg s^-1", "what is pumped"],
+                "lead": ["W K^-1", "heat that passes for each degree"],
+                "mark": ["1", "for the tests"],
                 "x": ["1", "a number"]
             },
             // Only the first one can have a temperature.
@@ -847,16 +933,103 @@ mod tests {
     #[test]
     fn an_event_may_move_stuff_without_a_temperature() {
         let laws = json!([{
-            "id": "tips", "on": ["a", "b"], "event": true, "num": {"lot": "1 kg"},
+            "id": "tips", "on": ["a", "b"], "event": true, "when": "l.x>0.5", "num": {"lot": "1 kg"},
             "do": [{"move": "lot", "of": "k2", "from": "a", "to": "b"}]
         }]);
-        let thing = json!({"nodes": {"a": {"stuff": {"k2": "1 kg"}}, "b": {}}, "links": [{"a": "a", "b": "b"}]});
+        let link = json!({"a": "a", "b": "b", "par": {"x": "1"}});
+        let thing = json!({"nodes": {"a": {"stuff": {"k2": "1 kg"}}, "b": {}}, "links": [link]});
         let mut w = world(laws, &json!({ "t": thing }));
         w.run_to(1000).unwrap();
         assert!(w.events()[0].done, "{:?}", gaps(&w));
         assert_eq!(get(&w, "t.b", "kg.k2"), 1.0);
         assert_eq!(get(&w, "t.a", "heat"), 0.0);
         assert_eq!(get(&w, "t.b", "heat"), 0.0);
+    }
+
+    #[test]
+    fn an_event_changes_a_state_by_the_whole_amount() {
+        let laws = json!([{
+            "id": "tips", "on": ["a", "b"], "event": true, "when": "l.x>0.5 and a.age>1 s",
+            "do": [{"move": "a.kg.k3", "of": "k3", "from": "a", "to": "b"}, {"state": "a.mark", "by": "1"}]
+        }]);
+        let link = json!({"a": "a", "b": "b", "par": {"x": "1"}});
+        let a = json!({"stuff": {"k3": "1 kg"}, "state": {"mark": "0"}});
+        let mut w = world(
+            laws,
+            &json!({"t": {"nodes": {"a": a, "b": {}}, "links": [link]}}),
+        );
+        // Now the nearest f64 is a few grains more than there is, and the move is cut by them.
+        let more = Quantity::parse(&w.book().units, "1.665e-16 kg").unwrap();
+        w.give("t.a", "k3", &more).unwrap();
+        assert_eq!(get(&w, "t.a", "kg.k3"), 1.0 + f64::EPSILON);
+        w.run_to(2000).unwrap();
+        assert!(w.events()[0].done, "{:?}", gaps(&w));
+        assert_eq!(get(&w, "t.a", "kg.k3"), 0.0);
+        assert_eq!(get(&w, "t.a", "mark"), 1.0);
+        assert!(w.books().unwrap().is_zero());
+    }
+
+    /// A tank `a` that is pumped into `b`, and heat passes between them.
+    fn tank(a: Value, b: Value, lead: &str) -> World {
+        let laws = json!([
+            {"id": "leaks", "on": ["a", "b"], "do": [{"energy": "l.lead*(a.T-b.T)", "from": "a", "to": "b"}]},
+            {"id": "pumps", "on": ["a", "b"], "do": [{"move": "l.pump", "of": "k1", "from": "a", "to": "b"}]}
+        ]);
+        let link = json!({"a": "a", "b": "b", "par": {"pump": "0.1 kg s^-1", "lead": lead}});
+        world(
+            laws,
+            &json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}}),
+        )
+    }
+
+    #[test]
+    fn a_rough_step_leaves_no_node_at_0_k() {
+        let full = |t: &str| json!({"stuff": {"k1": "1 kg"}, "T": t});
+        let w = tank(full("400 K"), full("300 K"), "1 W K^-1");
+        let ctx = w.ctx();
+        let isl = &w.binding.islands[0];
+        let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
+        let a = isl.warmth.iter().find(|n| n.node == "t.a").unwrap();
+        // Half a kg goes with its heat, and so many J pass.
+        let left = |joules: f64, manner: Manner| {
+            let amounts = [vec![joules], vec![0.5, 500.0 * (400.0 - T0)]];
+            let p = post(&ctx, 0, &isl.laws, &amounts, &start, manner).unwrap();
+            let kg = level(&ctx, &p.values, a.kinds[0].0);
+            (kg, temperature(&ctx, &p.values, a).unwrap())
+        };
+        // Only half of the heat passes, because half of the tank stays: 200 kJ less 5 kJ in 500 J/K.
+        let (kg, t) = left(1e4, Manner::Rough);
+        assert!(
+            (kg - 0.5).abs() < 1e-12 && (t - 390.0).abs() < 1e-6,
+            "{kg} {t}"
+        );
+        // 200 kJ go with the stuff and 500 kJ would pass, but 400 kJ are there: 4/7 of both.
+        let (kg, t) = left(1e6, Manner::Rough);
+        assert!((kg - (1.0 - 2.0 / 7.0)).abs() < 1e-6, "{kg}");
+        assert!(t > 0.0 && t < 1e-3, "{t}");
+        // The plain way sees only the heat that passes.
+        assert!(left(1e6, Manner::Running { length_s: 0.001 }).1 < 0.0);
+    }
+
+    #[test]
+    fn a_tank_that_empties_in_a_few_ms_does_not_get_stuck() {
+        for b in ["100 K", "350 K", "900 K"] {
+            for lead in ["1 W K^-1", "20 W K^-1", "300 W K^-1"] {
+                let full = |kg: &str, t: &str| json!({"stuff": {"k1": kg}, "T": t});
+                let mut w = tank(full("1 kg", "300 K"), full("5 kg", b), lead);
+                let lots = ["1e-5 kg", "1e-4 kg", "3e-4 kg", "1e-3 kg", "2e-3 kg"];
+                for (minutes, lot) in (1..).zip(lots) {
+                    w.run_to(60_000 * minutes).unwrap();
+                    let lot = Quantity::parse(&w.book().units, lot).unwrap();
+                    w.give("t.a", "k1", &lot).unwrap();
+                }
+                w.run_to(400_000).unwrap();
+                assert!(gaps(&w).is_empty(), "{b} {lead}: {:?}", gaps(&w));
+                assert_eq!(get(&w, "t.a", "kg.k1"), 0.0, "{b} {lead}");
+                assert_eq!(get(&w, "t.a", "heat"), 0.0, "{b} {lead}");
+                assert!(w.books().unwrap().is_zero());
+            }
+        }
     }
 
     #[test]

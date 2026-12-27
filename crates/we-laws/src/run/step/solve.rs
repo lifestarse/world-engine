@@ -1,5 +1,5 @@
 //! ROS2, a method of second order for stiff equations, with an error estimate (`solve_step` of kernel.py).
-use super::super::bind::{Bound, Flow};
+use super::super::bind::{Bound, Flow, Island, What};
 use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
@@ -43,6 +43,8 @@ pub struct Span<'a> {
     pub length_ms: Ms,
     /// No shorter step will be tried.
     pub last: bool,
+    /// Works it out by the implicit method of first order, for a `last` step whose answer cannot be true. See [`solve`].
+    pub rough: bool,
 }
 
 /// What the error of a store is measured by: tol x (scale + 3e-3 |x|), for a state tol x (scale + 1e-3 |x|)
@@ -69,6 +71,9 @@ pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
 /// (`between`), and what the way between both ends misses counts as an error too. If it cannot be bounded, the rate is looked at in
 /// many places, and a gap says so. This is left out in the `last` step to be tried: it is taken whatever its error is, and it is 1 ms long
 /// or has a gap of its own.
+///
+/// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
+/// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
 pub fn solve(
     ctx: &Ctx<'_>,
     island: usize,
@@ -169,11 +174,12 @@ pub fn solve(
         }
     }
 
+    let part = if span.rough { 1.0 } else { GAMMA };
     let mut rows: Vec<BTreeMap<usize, f64>> = (0..n).map(|c| BTreeMap::from([(c, 1.0)])).collect();
     for (to, slope) in targets.iter().zip(&slopes) {
         for (r, x) in to {
             for (c, d) in slope {
-                *rows[*r].entry(*c).or_insert(0.0) -= GAMMA * dt * x * d;
+                *rows[*r].entry(*c).or_insert(0.0) -= part * dt * x * d;
             }
         }
     }
@@ -190,14 +196,14 @@ pub fn solve(
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
         let sum = slopes[i].iter().fold(0.0, |sum, (c, d)| sum + d * k[*c]);
-        GAMMA * dt * sum
+        part * dt * sum
     };
 
     // First stage.
     let mut flow1: Vec<f64> = rate0
         .iter()
         .zip(&drift)
-        .map(|(r, d)| r + GAMMA * d)
+        .map(|(r, d)| r + part * d)
         .collect();
     let mut k1 = fold(&flow1);
     factors.solve(&mut k1);
@@ -212,6 +218,22 @@ pub fn solve(
         *then.get_mut(*place)? += dt * k;
         first[*place] = dt * k;
     }
+    if span.rough {
+        for ((law, _), from) in laws.iter().zip(&from) {
+            let own = *from..*from + law.flows.len();
+            with_stuff(isl, law, &rate0[own.clone()], &mut flow1[own]);
+        }
+        let amounts = by_law(&laws, flow1.iter().map(|f| dt * f));
+        let mut all = first.iter().chain(amounts.iter().flatten());
+        let sound = all.all(|x| x.is_finite());
+        return sound.then_some(Trial {
+            amounts,
+            error: 1.0,
+            first,
+            gaps,
+        });
+    }
+
     let mut rate1 = Vec::with_capacity(rate0.len());
     let mut undone = vec![0.0; n];
     for (k, (law, _)) in laws.iter().enumerate() {
@@ -339,12 +361,8 @@ pub fn solve(
         error = error.max(missed);
     }
 
-    let mut amounts: Vec<Vec<f64>> = Vec::with_capacity(laws.len());
-    let mut both = flow1.iter().zip(&flow2);
-    for (law, _) in &laws {
-        let own = both.by_ref().take(law.flows.len());
-        amounts.push(own.map(|(a, b)| dt * (1.5 * a + 0.5 * b)).collect());
-    }
+    let both = flow1.iter().zip(&flow2);
+    let amounts = by_law(&laws, both.map(|(a, b)| dt * (1.5 * a + 0.5 * b)));
     let sound = |v: &Vec<f64>| v.iter().all(|x| x.is_finite());
     let all_sound = error.is_finite() && sound(&off) && sound(&first) && amounts.iter().all(sound);
     all_sound.then_some(Trial {
@@ -353,6 +371,39 @@ pub fn solve(
         first,
         gaps,
     })
+}
+
+/// The amounts of all flows in one row, cut into those of each law.
+fn by_law(laws: &[(&Bound, &Flags)], mut all: impl Iterator<Item = f64>) -> Vec<Vec<f64>> {
+    let own = laws.iter().map(|(law, _)| law.flows.len());
+    own.map(|n| all.by_ref().take(n).collect()).collect()
+}
+
+/// Heat that goes with stuff follows the flow that moves the stuff. Here it gets the amount that belongs to what really moves, at the
+/// temperature that the giver has at the start: so what stays behind keeps its temperature. `start` are the rates of the law at the
+/// start. If the stuff did not move there, or turned round since, the giver of the start says nothing, and the flow stays as it is.
+fn with_stuff(isl: &Island, law: &Bound, start: &[f64], flows: &mut [f64]) {
+    let of_a_node = |s: SlotId| isl.warmth.iter().any(|w| w.heat == s);
+    let mut stuff = None;
+    for (i, f) in law.flows.iter().enumerate() {
+        let heat =
+            matches!(f.what, What::Pair { from, to, .. } if of_a_node(from) || of_a_node(to));
+        if !heat {
+            stuff = Some(i);
+            continue;
+        }
+        // Heat that passes by itself is noted there.
+        if law.heat.iter().any(|h| h.flow == i) {
+            continue;
+        }
+        let Some(stuff) = stuff.filter(|s| start[*s] * flows[*s] > 0.0) else {
+            continue;
+        };
+        let each = start[i] / start[stuff];
+        if each.is_finite() {
+            flows[i] = each * flows[stuff];
+        }
+    }
 }
 
 fn reads_clock(ctx: &Ctx<'_>, flow: &Flow) -> bool {

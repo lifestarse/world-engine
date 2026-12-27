@@ -25,6 +25,7 @@ use super::Ms;
 use crate::book::Book;
 use crate::error::{LawsError, Result};
 use eval::{flags, rates, seconds, temperature, Flags, Point, Rest};
+use post::Manner;
 use solve::Span;
 use stretch::Course;
 use we_core::math;
@@ -96,7 +97,8 @@ pub struct Ahead {
 /// 2. The first try is `pace.step_ms`, not over `longest_ms` of the island, [`LONGEST_MS`], the next date and `limit` (an instant that must
 ///    not be passed: an input, or the end of a look). If `limit` is not after now and no event is due, the step has length 0 and changes nothing.
 /// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a node that still holds
-///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms; what cannot be
+///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms: if something would not be above
+///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]).
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
@@ -216,6 +218,7 @@ pub fn advance(
             start_ms: now,
             length_ms: length,
             last: length <= floor,
+            rough: false,
         };
         let done = match attempt(ctx, island, isl, &acting, span, &mut out.calls)? {
             Tried::Done(done) => done,
@@ -347,7 +350,7 @@ fn attempt(
         resting(vec![gap], 1.0)
     };
     let length = span.length_ms;
-    let Some(trial) = solve::solve(ctx, island, acting, span, calls) else {
+    let Some(mut trial) = solve::solve(ctx, island, acting, span, calls) else {
         return Ok(match span.last {
             true => stuck(),
             false => Tried::Shorter(length / 8),
@@ -358,8 +361,10 @@ fn attempt(
         return Ok(Tried::Shorter((length as f64 * share) as Ms));
     }
     let laws: Vec<usize> = acting.iter().map(|(l, _)| *l).collect();
-    let dt = seconds(length);
-    let posted = match post::post(ctx, island, &laws, &trial.amounts, span.start, false, dt) {
+    let manner = Manner::Running {
+        length_s: seconds(length),
+    };
+    let mut posted = match post::post(ctx, island, &laws, &trial.amounts, span.start, manner) {
         // What comes in a shorter step may still fit the ledger.
         Err(LawsError::Ledger { .. }) if !span.last => return Ok(Tried::Shorter(length / 2)),
         posted => posted?,
@@ -368,10 +373,30 @@ fn attempt(
         return Ok(Tried::Shorter(length / 4));
     }
     if !frozen(ctx, isl, &posted.values).is_empty() {
-        return Ok(match span.last {
-            true => stuck(),
-            false => Tried::Shorter(length / 2),
-        });
+        if !span.last {
+            return Ok(Tried::Shorter(length / 2));
+        }
+        // Most of what a node holds goes in this step, and heat and stuff do not fit each other any more. To stand still would not help:
+        // the next step would begin at the same place.
+        let rough = Span {
+            rough: true,
+            ..span
+        };
+        let Some(again) = solve::solve(ctx, island, acting, rough, calls) else {
+            return Ok(stuck());
+        };
+        trial = again;
+        posted = post::post(
+            ctx,
+            island,
+            &laws,
+            &trial.amounts,
+            span.start,
+            Manner::Rough,
+        )?;
+        if posted.moved.is_empty() || !frozen(ctx, isl, &posted.values).is_empty() {
+            return Ok(stuck());
+        }
     }
     Ok(Tried::Done(Done {
         values: posted.values,
@@ -412,7 +437,14 @@ fn fire(
             out.gaps.push(not_done(why.to_string()));
         }
         Ok(amounts) => {
-            let posted = post::post(ctx, out.island, &[l], &[amounts], point.values, true, 0.0)?;
+            let posted = post::post(
+                ctx,
+                out.island,
+                &[l],
+                &[amounts],
+                point.values,
+                Manner::Event,
+            )?;
             let mut short = posted.short;
             if short.is_empty() {
                 short = frozen(ctx, isl, &posted.values);
