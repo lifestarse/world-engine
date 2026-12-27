@@ -71,6 +71,7 @@ pub(super) struct Deed<'a> {
 ///   and no named store ever holds less than 0 grains. Heat may only be taken down to 0 K; in a step above 1 ms that is left to the caller, who
 ///   takes a shorter one. (Heat that goes with a mass that moves is not taken in this sense: the temperature stays. Nor is heat that is sent
 ///   away with a carrier; there too the caller looks at what is left.)
+/// * **Braking and meeting only warm.** What the solver finds for their heat can be below 0 all the same; that asks nobody for heat (`only_warms`).
 /// * **A rough step** counts all that a law takes out of a node from 0 K: the heat, and what its stuff has of it. A node gives no more
 ///   than it has, so laws that move stuff shrink too, and something always moves. Before that, a law that only passes heat to or from a node
 ///   passes it for as much of the node as stays there (`for_what_stays`).
@@ -112,10 +113,14 @@ pub fn post(
     let binding = ctx.binding;
     let isl = binding.islands.get(island);
     let isl = isl.ok_or_else(|| LawsError::why(format!("no island number {island}")))?;
-    let mut deeds = Vec::with_capacity(acting.len());
+    let mut asked = Vec::with_capacity(acting.len());
     for (l, amounts) in acting.iter().zip(amounts) {
         let law = binding.laws.get(*l);
         let law = law.ok_or_else(|| LawsError::why(format!("no law number {l}")))?;
+        asked.push((law, only_warms(law, amounts)));
+    }
+    let mut deeds = Vec::with_capacity(asked.len());
+    for (law, amounts) in &asked {
         deeds.push(Deed {
             law,
             amounts,
@@ -239,6 +244,21 @@ pub fn post(
         ran_dry: early,
         gaps,
     })
+}
+
+/// The same amounts, but none by which braking or meeting takes heat.
+///
+/// Both only ever warm: their rates are never below 0. But the solver goes on straight with a rate that is a square of a speed, and in a step in which
+/// that speed changes much it can come out below 0. The node would then seem to owe heat, and one that begins empty has none, so nothing of the
+/// law would be done: the mass that is to fill the node would never come. What this heat really is, the settling of motion finds.
+fn only_warms(law: &Bound, amounts: &[f64]) -> Vec<f64> {
+    let flows = law.flows.iter().zip(amounts);
+    flows
+        .map(|(f, a)| match f.what {
+            What::Work { gives: false, .. } => a.max(0.0),
+            _ => *a,
+        })
+        .collect()
 }
 
 /// What the motion of an event, done wholly, brings to stores that are not fixed: by deed and store, only what is above 0. A store that loses by it
@@ -1079,6 +1099,48 @@ mod tests {
             assert!(sum.is_zero(), "{v}: {sum} grains too many");
         }
         assert!(out_of_heat > 0);
+    }
+
+    /// The amounts are those of one stage: the heat of meeting is 8 W at the start and would be -8 W with the speed that `b` gets.
+    #[test]
+    fn heat_of_meeting_below_0_does_not_keep_an_empty_node_empty() {
+        let laws = json!([
+            {"id": "pumps", "on": ["a", "b"], "do": [{"move": "l.pump", "of": "k1", "from": "a", "to": "b"}]}
+        ]);
+        let a = json!({"stuff": {"k1": "100 kg"}, "T": "300 K", "state": {"u": "4 m s^-1"}});
+        let b = json!({"stuff": {"k1": "0 kg"}, "state": {"u": "0 m s^-1"}});
+        let link = json!({"a": "a", "b": "b", "par": {"pump": "1 kg s^-1"}});
+        let w = world(
+            laws,
+            &json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}}),
+        );
+        let ctx = w.ctx();
+        let isl = &w.binding.islands[0];
+        let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
+        let into_b = w.stores.find("t.b.H").unwrap();
+        let mut below = 0;
+        let mut amount = |what: &What| match what {
+            What::Pair { grain, .. } if *grain == Grain::Mass => 1e-3,
+            What::Pair { .. } => 300.0 - T0,
+            What::Work { store, .. } if *store == into_b => {
+                below += 1;
+                -8e-3
+            }
+            _ => 0.0,
+        };
+        let flows = &w.binding.laws[isl.laws[0]].flows;
+        let amounts = [flows.iter().map(|f| amount(&f.what)).collect::<Vec<f64>>()];
+        assert_eq!(below, 1);
+        for manner in [Manner::Running { length_s: 0.001 }, ROUGH] {
+            let p = post(&ctx, 0, &isl.laws, &amounts, &start, manner).unwrap();
+            let at = |name: &str| level(&ctx, &p.values, w.stores.find(name).unwrap());
+            assert!((at("t.b.kg.k1") - 1e-3).abs() < 1e-12, "{manner:?}");
+            assert!((at("t.b.u") - 4.0).abs() < 1e-9, "{manner:?}");
+            let warm = isl.warmth.iter().find(|n| n.node == "t.b").unwrap();
+            let t = temperature(&ctx, &p.values, warm).unwrap();
+            assert!((t - 300.0).abs() < 1e-3, "{manner:?}: {t}");
+            assert!(!p.ran_dry && p.short.is_empty() && p.gaps.is_empty());
+        }
     }
 
     /// A tank `a` that is pumped into `b`, and heat passes between them.

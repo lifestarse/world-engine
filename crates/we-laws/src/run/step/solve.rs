@@ -1,5 +1,6 @@
 //! ROS2, a method of second order for stiff equations, with an error estimate (`solve_step` of kernel.py).
 use super::super::bind::{Bound, Flow, Island, Pulse, What};
+use super::super::motion::Inertia;
 use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
@@ -30,7 +31,7 @@ const THROW: f64 = 1.5;
 /// With one stage, a store whose pivot is above this is damped by at least a third in the step. Only what is damped can have an aim that is
 /// passed, and a throw of a single store past its aim needs a pivot of about 2.8.
 const STIFF_PIVOT: f64 = 1.5;
-/// The share of a step over which the slope along it is taken ([`cut`]).
+/// The share of a step over which the slope along it is taken ([`straight`]).
 const NUDGE: f64 = 1e-6;
 
 /// A step before it is posted.
@@ -271,7 +272,7 @@ fn instead(
             empty: &empty,
             back: &back,
         };
-        cut(island, &laws, span, &there, &changed, calls)
+        cut((island, isl), &laws, span, &there, &changed, calls)
     };
     if past.is_empty() && cut.is_empty() {
         return None;
@@ -342,10 +343,14 @@ struct There<'a> {
 /// to the end of the step. The store must lie beyond it by more than the error allows, and less than half of the pull that the straight rates
 /// would have there may be left. So a rate that is only bent a little is no such case, and one that is straight never is.
 ///
+/// A speed changes by force / inertia and a temperature by heat / heat capacity. If the inertia or the stuff grows from next to nothing, such a rate
+/// bends as 1/x does, and that is no cut. So for all but the [`carriers`] the way begins with the carriers as they are at the end: there a drag that
+/// is linear in the speed is straight, and so is a loss that is linear in the temperature.
+///
 /// Both rates are taken at the last ms, so that nothing the clock does counts as a cut. A row without a value at one of the places, or that rests
 /// because something is empty, counts as it is at the end. Ramps are left out, as in [`There::whole`].
 fn cut(
-    island: usize,
+    (island, isl): (usize, &Island),
     laws: &[(&Bound, &Flags)],
     span: Span<'_>,
     there: &There<'_>,
@@ -354,45 +359,25 @@ fn cut(
 ) -> BTreeMap<usize, f64> {
     let ctx = there.end.ctx;
     let dt = seconds(span.length_ms);
-    let ends = span.start.iter().zip(there.end.values);
-    let moved: Vec<f64> = ends.map(|(x, end)| end - x).collect();
-    let near: Vec<f64> = span
-        .start
-        .iter()
-        .zip(&moved)
-        .map(|(x, d)| x + NUDGE * d)
-        .collect();
-    let start = Point {
-        values: span.start,
-        ..*there.end
+    let end = there.end.values;
+    let carriers = carriers(ctx, isl);
+    let all = straight(island, laws, span.start, dt, there, calls);
+    let carried = if carriers.iter().any(|p| span.start[*p] != end[*p]) {
+        let mut from = span.start.to_vec();
+        carriers.iter().for_each(|p| from[*p] = end[*p]);
+        Some(straight(island, laws, &from, dt, there, calls))
+    } else {
+        None
     };
-    let beside = Point {
-        values: &near,
-        ..*there.end
-    };
-    let mut stack = Vec::new();
-    // What the rows would do in one step from the start, and from the end if they went on straight.
-    let (mut first, mut straight) = (Vec::new(), Vec::new());
-    for (((law, flags), whole), empty) in laws.iter().zip(there.whole).zip(there.empty) {
-        *calls += 2;
-        let row = without_ramps(law);
-        let now = rates(&start, &row, flags, &mut stack);
-        let then = rates(&beside, &row, flags, &mut stack);
-        if let (Ok(now), Ok(then), false) = (now, then, *empty) {
-            let along = now.iter().zip(&then);
-            straight.push(along.map(|(r, s)| dt * (r + (s - r) / NUDGE)).collect());
-            first.push(now.iter().map(|r| dt * r).collect());
-        } else {
-            straight.push(whole.clone());
-            first.push(whole.clone());
-        }
-    }
-    let first = net(ctx, island, moved.len(), laws, &first);
-    let straight = net(ctx, island, moved.len(), laws, &straight);
     let mut found = BTreeMap::new();
     for (place, most) in changed {
-        let d = moved[*place];
-        let (goes, pull) = (first[*place] * d.signum(), -straight[*place] * d.signum());
+        let way = carried.as_ref().filter(|_| !carriers.contains(place));
+        let way = way.unwrap_or(&all);
+        let d = end[*place] - span.start[*place];
+        let (goes, pull) = (
+            way.first[*place] * d.signum(),
+            -way.last[*place] * d.signum(),
+        );
         if goes > 0.0 && pull > 0.0 {
             let beyond = d.abs() * (pull / (goes + pull));
             if beyond > *most && 2.0 * there.back[*place].abs() < pull {
@@ -401,6 +386,74 @@ fn cut(
         }
     }
     found
+}
+
+/// The places of what the other stores are divided by: all stuff, and every state that is an inertia.
+fn carriers(ctx: &Ctx<'_>, isl: &Island) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    for (place, slot) in isl.slots.iter().enumerate() {
+        let sort = ctx.stores.row(*slot).map(|row| row.sort);
+        if matches!(sort, Some(Sort::Kind(_))) {
+            found.insert(place);
+        }
+    }
+    for mover in &isl.movers {
+        if let Inertia::Read(gauge) = &mover.inertia {
+            let stores = gauge.stores();
+            found.extend(stores.iter().filter_map(|s| Some(seat(ctx, *s)?.place)));
+        }
+    }
+    found
+}
+
+/// What comes to each store of the island in one more step, by place.
+struct Straight {
+    /// From where the way begins.
+    first: Vec<f64>,
+    /// From where the step ends, if each rate went on straight as it does where the way begins.
+    last: Vec<f64>,
+}
+
+/// The rates on the way that begins with the values `from` and ends where the step ends. See [`cut`].
+fn straight(
+    island: usize,
+    laws: &[(&Bound, &Flags)],
+    from: &[f64],
+    dt: f64,
+    there: &There<'_>,
+    calls: &mut u64,
+) -> Straight {
+    let ctx = there.end.ctx;
+    let ends = from.iter().zip(there.end.values);
+    let near: Vec<f64> = ends.map(|(x, end)| x + NUDGE * (end - x)).collect();
+    let start = Point {
+        values: from,
+        ..*there.end
+    };
+    let beside = Point {
+        values: &near,
+        ..*there.end
+    };
+    let mut stack = Vec::new();
+    let (mut first, mut last) = (Vec::new(), Vec::new());
+    for (((law, flags), whole), empty) in laws.iter().zip(there.whole).zip(there.empty) {
+        *calls += 2;
+        let row = without_ramps(law);
+        let now = rates(&start, &row, flags, &mut stack);
+        let then = rates(&beside, &row, flags, &mut stack);
+        if let (Ok(now), Ok(then), false) = (now, then, *empty) {
+            let along = now.iter().zip(&then);
+            last.push(along.map(|(r, s)| dt * (r + (s - r) / NUDGE)).collect());
+            first.push(now.iter().map(|r| dt * r).collect());
+        } else {
+            last.push(whole.clone());
+            first.push(whole.clone());
+        }
+    }
+    Straight {
+        first: net(ctx, island, from.len(), laws, &first),
+        last: net(ctx, island, from.len(), laws, &last),
+    }
 }
 
 /// What the stores of the island hold after this change. None passes its limits, for no more is posted than there is and than fits.
@@ -1189,7 +1242,12 @@ mod tests {
 
     /// The world after so many ms, with the thing `t` of this one node `a` in it, and its gaps.
     fn ran(book: Value, node: Value, until: Ms) -> (World, Vec<String>) {
-        let things = json!({"t": {"nodes": {"a": node}}});
+        ran_with(book, json!({"nodes": {"a": node}}), until)
+    }
+
+    /// As `ran`, with the whole thing `t`.
+    fn ran_with(book: Value, thing: Value, until: Ms) -> (World, Vec<String>) {
+        let things = json!({ "t": thing });
         let mut s = Sources::default();
         s.add("book", &book.to_string()).unwrap();
         s.add("things", &things.to_string()).unwrap();
@@ -1624,7 +1682,7 @@ mod tests {
         let book = json!({
             "world": {"T_air": "300 K"},
             "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
-            "laws": [{"id": "l1", "on": ["a"], "outside": "for the test", "do": [
+            "laws": [{"id": "l1", "on": ["a"], "outside": "for the test", "makes_work": "for the test", "do": [
                 {"energy": "max(0 W, 1e8 W K^-1*(a.T-350 K))", "from": "a", "to": "w"}
             ]}]
         });
@@ -1638,6 +1696,60 @@ mod tests {
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "kg.k1", 1.0, 5e-3);
         near(&w, "kg.k2", 10.0, 5e-3);
+    }
+
+    /// `b` pours 1 kg/s of k1 at 600 K into `a`, which holds `stuff` at `t`, and this law acts too.
+    fn poured(stuff: &str, t: &str, law: Value, until: Ms) -> (World, Vec<String>) {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {
+                "p": ["m", "a place"], "u": ["m s^-1", "its speed"],
+                "rub": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is pumped"],
+                "lead": ["W K^-1", "heat that is lost for each degree"]
+            },
+            "motions": {"p": {"speed": "u", "inertia": "m"}},
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [
+                {"id": "pours", "on": ["a", "b"], "do": [{"move": "l.pump", "of": "k1", "from": "b", "to": "a"}]},
+                law
+            ]
+        });
+        let a = json!({
+            "stuff": {"k1": stuff}, "T": t, "state": {"u": "5 m s^-1"},
+            "par": {"rub": "1e6 kg s^-1", "lead": "10 W K^-1"}
+        });
+        let b = json!({"stuff": {"k1": "100 kg"}, "T": "600 K", "state": {"u": "5 m s^-1"}});
+        let link = json!({"a": "a", "b": "b", "par": {"pump": "1 kg s^-1"}});
+        let thing = json!({"nodes": {"a": a, "b": b}, "links": [link]});
+        ran_with(book, thing, until)
+    }
+
+    /// At the start the loss is stiff for so little stuff, but after 1 ms there is a thousand times as much.
+    #[test]
+    fn a_crumb_that_is_filled_with_hot_stuff_is_no_gap() {
+        let cools = json!({
+            "id": "cools", "on": ["a"], "outside": "for the test", "makes_work": "for the test",
+            "do": [{"energy": "a.lead*(a.T-300 K)", "from": "a", "to": "w"}]
+        });
+        let (w, _) = poured("1e-6 kg", "301 K", cools, 1000);
+        let end = w.look(1000).unwrap();
+        let told: Vec<_> = end.gaps().collect();
+        assert!(told.is_empty(), "{told:?}");
+        near(&end, "kg.k1", 1.0, 1e-3);
+        // 1000 W/K come in with the stuff, and 10 W/K are lost.
+        near(&end, "T", 597.0, 0.5);
+    }
+
+    /// What comes in meanwhile does not hide the cut.
+    #[test]
+    fn a_brake_that_is_cut_off_stops_at_its_aim_while_mass_comes_in() {
+        let brakes = json!({
+            "id": "brakes", "on": ["a"],
+            "do": [{"push": "-max(0 N, a.rub*(a.u-1 m s^-1))", "along": "p", "to": "a"}]
+        });
+        let (w, gaps) = poured("10 kg", "300 K", brakes, 100);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "u", 1.0, 0.02);
     }
 
     #[test]

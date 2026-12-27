@@ -579,7 +579,8 @@ mod tests {
                 let (book, thing) = checked(&["a", "b"], &act, &high("a"), &high("b"));
                 let mut w = World::new(Arc::new(book), World::TOLERANCE).unwrap();
                 w.place("t", &thing).unwrap();
-                w.run_to(1000).unwrap();
+                // The look ends the step that waits; only then are its gaps told.
+                let w = w.look(1000).unwrap();
                 assert!(w.books().unwrap().is_zero(), "{what}");
 
                 let get = |node: &str, word: &str| {
@@ -601,7 +602,10 @@ mod tests {
                 let want = if up { (work, -work) } else { (-work, 0.0) };
                 let got = (get(giver, "height"), get(taker, "height"));
                 let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
-                assert!(near(got.0, want.0) && near(got.1, want.1), "{what}: {got:?}");
+                assert!(
+                    near(got.0, want.0) && near(got.1, want.1),
+                    "{what}: {got:?}"
+                );
             }
         }
     }

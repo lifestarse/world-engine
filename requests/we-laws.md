@@ -34,6 +34,9 @@ Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
 * The rule `cut` in `run/step/solve.rs` answers the first (entry 76). Only a small model of one store has been run. If a
   test fails, look first at `a.balloon` (tight), `a.rocket` and the cases with friction or impacts: a strongly bent, damped
   rate can now get `too fast` where it had no gap. Find the cause before an expected value is changed.
+* `cut` takes the straight line of a speed or a heat with the stuff and the inertias of the end of the step, so a node that is filled from
+  next to nothing gets no false `too fast`. Heat of meeting that the solver finds below 0 no longer keeps an empty node empty
+  (`only_warms` in `run/step/post.rs`). Both in entry 76.
 * The second: the owner decided on 2026-12-27 to change the calculation (entry 74, "Binding", point 2). Mass goes between two nodes only
   if both have a height or neither has one; else the law does nothing there, `why` lists the word and `run` tells the gap
   `no word <node> <word>`. The key `unbooked` that was there for a moment is gone.
@@ -89,7 +92,8 @@ Each is refused by name with "not in this build yet", except `pass`.
 1. A rate that is flat at the start of a shortest step and cut off within it, such as `-5000 s^-1*min(1, max(0, a.x-1))`, can
    pass its aim by a part of what it does in that ms and stay there (entry 73).
 2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold, also
-   that of a rate that a function cuts off.
+   that of a rate that a function cuts off. In a shortest step such a cut on a speed or a heat can be missed if the mass of the node
+   changes much in the same ms (entry 76).
 3. A shortest step that is worked out again with held ramps and then found good is not looked at by `instead` in
    `solve.rs`. This is not in DECISIONS.md yet. A small throw of a store that is not stiff (pivot up to 1.5) is not told
    either (entry 76).
