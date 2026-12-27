@@ -10,6 +10,7 @@ mod draft;
 pub mod islands;
 mod push;
 pub mod scope;
+pub mod ways;
 
 use super::gauge::{Gauge, Warmth};
 use super::motion::Mover;
@@ -23,6 +24,7 @@ use crate::expr::code::Code;
 use build::{Built, Way};
 use scope::{Gauges, Want};
 use std::collections::{BTreeMap, BTreeSet};
+use ways::Ways;
 
 /// Most rounds in which the laws may ask for stores that are not there yet.
 const ROUNDS: usize = 60;
@@ -311,6 +313,8 @@ pub struct Island {
     pub movers: Vec<Mover>,
     /// The least [`Bound::longest_ms`].
     pub longest_ms: Option<Ms>,
+    /// Who of it is heard, or hears, while somebody moves.
+    pub ways: Ways,
 }
 
 /// Where a store stands: number of the island, place in its `slots`.
@@ -453,14 +457,16 @@ impl Round<'_> {
             }
             laws.push(bound);
         }
-        let (islands, seats) = islands::islands(book, places, stores, &laws)?;
+        let waves = Wave::all(book)?;
+        let (mut islands, seats) = islands::islands(book, places, stores, &laws)?;
+        ways::fill(places, &laws, &waves, &mut islands);
         Ok(Binding {
             gauges: gauges.list,
             laws,
             asleep,
             islands,
             seats,
-            waves: Wave::all(book)?,
+            waves,
         })
     }
 }

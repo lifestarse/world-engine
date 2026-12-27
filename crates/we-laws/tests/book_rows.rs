@@ -665,6 +665,13 @@ fn a_carrier_with_a_fault_is_refused_with_the_reason() {
         row[key] = v;
         has(&carrier(row).unwrap_err(), want);
     }
+    for row in [
+        json!({"sends": {}, "speed": "w.c"}),
+        json!({"speed": "w.c"}),
+    ] {
+        let want = "carrier wave: sends nothing, so nobody could hear it";
+        has(&carrier(row).unwrap_err(), want);
+    }
 }
 
 #[test]

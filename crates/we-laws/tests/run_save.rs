@@ -451,7 +451,7 @@ fn a_motion_that_the_book_lacks_for_the_save_is_not_in_it() {
 #[test]
 fn a_world_without_signals_says_so() {
     let v: Value = serde_json::from_str(&lived().save().unwrap()).unwrap();
-    let none = json!({"next": 0, "air": [], "way": [], "heard": [], "got": []});
+    let none = json!({"next": 0, "air": [], "way": [], "heard": [], "got": [], "strides": {}});
     assert_eq!(v["signals"], none);
     assert_eq!(v["carriers"], json!({}));
     assert_eq!(v["nodes"]["x.bed"]["gets"], json!([]));

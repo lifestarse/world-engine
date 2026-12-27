@@ -187,10 +187,10 @@ impl<'a> Check<'a> {
                 }
                 if !with.keys().eq(c.sends.keys()) {
                     let all: Vec<&str> = c.sends.keys().map(String::as_str).collect();
-                    return Err(LawsError::why(match all.is_empty() {
-                        true => format!("{carrier} sends no values"),
-                        false => format!("{carrier} sends {}", all.join(", ")),
-                    }));
+                    return Err(LawsError::why(format!(
+                        "{carrier} sends {}",
+                        all.join(", ")
+                    )));
                 }
                 for (e, dim) in with.values().zip(c.sends.values()) {
                     compile_in(&e.text, &e.node, dim, &mut self.scope)?;

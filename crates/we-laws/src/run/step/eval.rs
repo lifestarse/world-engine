@@ -16,7 +16,7 @@ use we_core::math;
 /// A running row rises over this share of the size of its threshold.
 const RAMP: f64 = 1e-3;
 /// A row fades when less than about this share of the scale of a store is left.
-pub(super) const FADE: f64 = 0.01;
+const FADE: f64 = 0.01;
 /// A push out of heat may not drive (`would make motion out of heat`).
 pub(super) const MOTION_OUT_OF_HEAT: &str = "would make motion out of heat";
 /// Why a law does nothing that would leave something without inertia, or that pushes something without mass.
@@ -345,6 +345,7 @@ fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
 ///   So a push fades near the end of its payer only while it drives: only then its [`What::Work`] gives. One that starts from rest drives too
 ///   ([`drawn`]). A fixed payer has no end.
 /// * A turn without `reverse` below 0 (more than 1e-30): `would run its reaction backwards`.
+/// * A running row of which a sent value has no number does nothing.
 /// * A push whose payer is heat may only brake, whatever the book says of the second law: with r its rate and dv the speed against the other (against 0
 ///   without one), r dv above 1e-12 |r|, or any r at dv = 0, is `would make motion out of heat`.
 /// * A push on or against a node whose inertia is its mass and that holds none here: `an inertia must stay above zero`. [`NO_MASS`] only keeps the
@@ -393,6 +394,12 @@ pub fn rates(
             ));
         }
         out.push(if one_way { r.max(0.0) } else { r });
+    }
+    if law.pulse == Pulse::Running {
+        // What it sends belongs to it: energy must not go off with nobody told. An event looks at it by itself.
+        for code in law.sends.iter().flat_map(|s| &s.with) {
+            run(lib, code, at, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;
+        }
     }
     for code in &law.lifts {
         let x = run(lib, code, &env, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;

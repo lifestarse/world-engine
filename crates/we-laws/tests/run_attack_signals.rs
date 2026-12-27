@@ -13,7 +13,6 @@ use we_laws::{check, Checked, Quantity, Sources, World};
 fn sources(carriers: &Value, laws: &Value, things: &Value) -> Checked {
     let book = json!({
         "world": {"T_air": "300 K"},
-        "cycles": {"tick": "16 s"},
         "words": {
             "x": ["m", "east"],
             "y": ["m", "north"],
@@ -23,7 +22,7 @@ fn sources(carriers: &Value, laws: &Value, things: &Value) -> Checked {
             "loud": ["1", "how loud it is all the time"],
             "tone": ["1", "how loud a call is"],
             "gain": ["1", "how much louder it is sent on"],
-            "sway": ["1", "a number that makes steps short"],
+            "sway": ["1", "a number that nothing changes"],
             "hits": ["1", "how often something was heard"],
             "ends": ["1", "what was heard last"],
             "load": ["J", "what is sent away"],
@@ -442,7 +441,7 @@ fn at_one_place_a_signal_takes_1_ms_and_is_felt_as_1_mm_away() {
     let told = gaps(&w);
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
-        told[0].starts_with("carrier hum math v2: v2: cannot be computed"),
+        told[0].starts_with("carrier hum math v2 t.p t.q: v2: cannot be computed"),
         "{told:?}"
     );
 }
@@ -464,7 +463,7 @@ fn as_far_as_a_number_goes_it_comes_late_or_never_or_is_a_gap() {
     // The square of the distance is more than f64 can hold.
     let mut w = run(1e200, "10 m s^-1");
     assert_eq!(felt(&mut w, 1_000_000), 0.0);
-    let gap = "carrier hum distance: the distance from t.p to t.q is no finite number";
+    let gap = "carrier hum distance t.p t.q: the distance from t.p to t.q is no finite number";
     assert_eq!(gaps(&w), [gap]);
 }
 
@@ -520,22 +519,20 @@ fn a_speed_that_ends_on_the_way_lets_nobody_hear_beyond() {
     }
 }
 
-/// Either the one who sounds or the one who hears goes east at 20 m/s, twice as fast as the sound, in steps of at most 1 s. The way
-/// between them is `start` + 20 m/s t.
+/// Either the one who sounds or the one who hears goes east at 20 m/s, twice as fast as the sound, and only what is heard makes the
+/// steps short. The way between them is `start` + 20 m/s t.
 fn runner(start: f64, sender_runs: bool) -> World {
     let carriers =
         json!({"hum": {"sends": {"v": "1"}, "speed": "10 m s^-1", "feel": {"near": "v*(10 m/r)"}}});
     let laws = json!([
         sounds(),
         {"id": "hears", "on": ["a"], "event": true, "when": "a.gets.hum.near>0", "do": [{"state": "a.hits", "by": "1"}]},
-        {"id": "moves", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
-        {"id": "sways", "on": ["a"], "do": [{"state": "a.sway", "by": "0.001 s^-1*sin(2*pi*w.tick)"}]}
+        {"id": "moves", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]}
     ]);
     let runs = |mut node: Value| {
         node["par"].as_object_mut().unwrap().remove("x");
         node["par"]["vx"] = json!("20 m s^-1");
         node["state"]["x"] = json!(format!("{start} m"));
-        node["state"]["sway"] = json!("0");
         node
     };
     let (mut p, mut q) = (sounder(0.0, "1"), hearer(0.0));
@@ -561,11 +558,12 @@ fn who_outruns_the_sound_hears_what_was_sent_long_ago() {
         for t in 10..=60 {
             let near = heard(&mut w, t * 1_000);
             assert!(near > 0.0 && near.is_finite(), "{near} at {t} s");
-            // What was sent at s from r = start + 20 s comes at s + r/10. It was told anew after a tenth of the way, and at the end of a step.
+            // What was sent at s from r = start + 20 s comes at s + r/10. It was told anew after a tenth of the way and one step of a quarter:
+            // 1.1 x 1.25.
             let sent = (t as f64 - start / 10.0) / 3.0;
             let (r, told) = (start + 20.0 * sent, 10.0 / near);
             assert!(
-                told <= r + 0.1 && r - told <= 0.1 * told + 45.0,
+                told <= r + 0.1 && r <= 1.375 * told + 0.1,
                 "{told} m, {r} m at {t} s"
             );
         }
@@ -677,7 +675,7 @@ fn a_range_that_is_left_and_entered_again_is_heard_to_end_and_to_begin() {
     }
     assert_eq!(dates(&w, "hears"), [3_400, 23_400, 53_400]);
     // Told once, with the first value that was outside.
-    let gap = "carrier hum range v: hum: v = 20 is outside 0.5..10";
+    let gap = "carrier hum range v t.p: hum: v = 20 is outside 0.5..10, sent by t.p";
     assert_eq!(gaps(&w), [gap]);
 }
 
@@ -753,7 +751,7 @@ fn energy_that_a_beam_out_of_an_empty_store_never_had_is_told_of() {
     assert!((0.0..0.1).contains(&left), "{left}");
     near(taken, 99.0, 0.1);
     near(under_way(&w), 10.0 - left - taken, 1e-6);
-    let unpaid = "shines@t.p unpaid: says more than it sends: the store that gives the energy is nearly empty";
+    let unpaid = "shines@t.p unpaid: says more than it sends: it acts only in part, near a threshold, an empty store or 0 K";
     assert_eq!(gaps(&w), [unpaid.to_string(), overdrawn()]);
     closes(&w);
 
@@ -961,23 +959,29 @@ fn a_word_that_a_carrier_reads_and_nobody_has_is_a_gap() {
         w.run_to(100_000).unwrap();
         (dates(&w, "hears"), gaps(&w))
     };
-    let lacks = |text: &str| (Vec::new(), vec![format!("carrier hum no word: {text}")]);
+    let lacks = |what: &str, text: &str| {
+        let gap = format!("carrier hum no word {what}: {text}");
+        (Vec::new(), vec![gap])
+    };
     let none = json!([]);
     assert_eq!(
         run("a.wind", none.clone()),
-        lacks("reads a.wind, which t.p has not")
+        lacks("t.p wind", "reads a.wind, which t.p has not")
     );
     assert_eq!(
         run("b.wind", none.clone()),
-        lacks("reads b.wind, which t.q has not")
+        lacks("t.q wind", "reads b.wind, which t.q has not")
     );
     assert_eq!(
         run("m.wind", none),
-        lacks("reads m.wind, but neither t.p nor t.q has a link to something outside")
+        lacks(
+            "t.p t.q m.wind",
+            "reads m.wind, but neither t.p nor t.q has a link to something outside"
+        )
     );
     assert_eq!(
         run("m.wind", json!([{"a": "q", "b": "calm"}])),
-        lacks("reads m.wind, which t.calm has not")
+        lacks("t.calm wind", "reads m.wind, which t.calm has not")
     );
     // With the word at the sender's or the hearer's outside: 34 m at 5 m/s.
     for end in ["p", "q"] {

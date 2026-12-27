@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CARRIER_KEYS: [&str; 3] = ["sends", "feels", "reads"];
-const SIGNAL_KEYS: [&str; 5] = ["next", "air", "way", "heard", "got"];
+const SIGNAL_KEYS: [&str; 6] = ["next", "air", "way", "heard", "got", "strides"];
 const AIR_KEYS: [&str; 6] = ["emitter", "carrier", "from", "sent", "pulse_ms", "peak"];
 const WAY_KEYS: [&str; 7] = [
     "at_ms", "node", "carrier", "number", "emitter", "pulse", "felt",
@@ -111,7 +111,11 @@ pub(super) fn to_json(book: &Book, signals: &Signals) -> Result<Value> {
         }
         got.push(json!({"node": node, "carrier": id, "of": of}));
     }
-    Ok(json!({"next": signals.next, "air": air, "way": way, "heard": heard, "got": got}))
+    let strides = signals.strides.iter();
+    let strides: BTreeMap<&String, String> = strides.map(|(n, m)| (n, hex(*m))).collect();
+    Ok(json!({
+        "next": signals.next, "air": air, "way": way, "heard": heard, "got": got, "strides": strides,
+    }))
 }
 
 fn path_json(c: &Carrier, p: &Path) -> Result<Value> {
@@ -206,11 +210,15 @@ pub(super) fn read(
         way: r.way(&top, next)?,
         heard: r.heard(&top, &air)?,
         got: r.got(&top)?,
+        strides: r.strides(&top)?,
         air,
     };
     check_ends(&out)?;
     Ok(out)
 }
+
+/// The type of [`Signals::got`].
+type Got = BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>;
 
 struct Reader<'a> {
     book: &'a Book,
@@ -321,7 +329,7 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn got(&self, top: &Row<'_>) -> Result<BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>> {
+    fn got(&self, top: &Row<'_>) -> Result<Got> {
         let mut out = BTreeMap::new();
         for v in top.list("got")? {
             let row = exact("what is felt", v, &GOT_KEYS)?;
@@ -345,6 +353,22 @@ impl Reader<'_> {
                 return wrong(format!("what {} feels of {id} stands there twice", key.0));
             }
             out.insert(key, from);
+        }
+        Ok(out)
+    }
+
+    fn strides(&self, top: &Row<'_>) -> Result<BTreeMap<String, f64>> {
+        let row = Row::free("the strides", top.need("strides")?)?;
+        let mut out = BTreeMap::new();
+        for (node, _) in row.entries() {
+            if !self.places.nodes.contains_key(node) {
+                return wrong(format!("it says how far {node} may go, which is no node"));
+            }
+            let m = bits(&row, node)?;
+            if !(m > 0.0) {
+                return wrong(format!("the stride of {node} must be above 0"));
+            }
+            out.insert(node.to_string(), m);
         }
         Ok(out)
     }
@@ -490,7 +514,8 @@ pub(super) fn changed(binding: &Binding, signals: &Signals) -> BTreeSet<String> 
     laws.map(|(law, _)| law.law.clone()).collect()
 }
 
-/// For a world opened with its own book: everything in the air is sent by a law, and each word that arrives is that of the signals.
+/// For a world opened with its own book: everything in the air is sent by a law, each word that arrives is that of the signals, and whoever goes by
+/// somebody has a stride, and nobody else.
 pub(super) fn check_bound(world: &World) -> Result<()> {
     for (emitter, air) in &world.signals.air {
         if !still_sends(&world.binding, emitter, air) {
@@ -508,6 +533,12 @@ pub(super) fn check_bound(world: &World) -> Result<()> {
                 return wrong(format!("{name} is not what the signals there make"));
             }
         }
+    }
+    let goers = world.binding.islands.iter().flat_map(|i| &i.ways.goers);
+    let goers: BTreeSet<&String> = goers.map(|g| &g.node).collect();
+    let strides: BTreeSet<&String> = world.signals.strides.keys().collect();
+    if let Some(node) = goers.symmetric_difference(&strides).next() {
+        return wrong(format!("the stride of {node} is missing, or it needs none"));
     }
     Ok(())
 }
@@ -646,6 +677,7 @@ mod tests {
                     (GONE.to_string(), vec![0.5, -1.0]),
                 ]),
             )]),
+            strides: BTreeMap::from([("x.o".to_string(), 0.25)]),
         };
         set_words(&mut w).unwrap();
         w
@@ -656,6 +688,7 @@ mod tests {
         let mut w = loud();
         w.signals.air.clear();
         w.signals.heard.clear();
+        w.signals.strides.clear();
         w.signals.way.retain(|_, a| a.emitter != ONE);
         w.signals.got = BTreeMap::from([(
             two("x.o", "puff"),
@@ -780,6 +813,13 @@ mod tests {
             let first = v["got"][0]["of"][0].clone();
             v["got"][0]["of"].as_array_mut().unwrap().push(first);
         });
+        broken("missing strides", &|v| remove(v, "strides"));
+        broken("how far x.q may go", &|v| {
+            v["strides"]["x.q"] = json!(hex(1.0));
+        });
+        broken("must be above 0", &|v| {
+            v["strides"]["x.o"] = json!(hex(0.0));
+        });
         broken("of nobody", &|v| v["got"][0]["of"] = json!([]));
         broken("sends nothing that lasts", &|v| {
             v["heard"][0]["emitter"] = json!(BELL);
@@ -833,6 +873,9 @@ mod tests {
         });
         broken("other names or units under sends: vim in kg", &|v| {
             v["carriers"]["puff"]["sends"]["vim"] = json!("kg");
+        });
+        broken("the stride of x.o is missing, or it needs none", &|v| {
+            v["signals"]["strides"]["x.o"] = json!(hex(1.0));
         });
         for (pulse_ms, says) in [
             (Value::Null, "a lasting puff from x.n, but no law does"),

@@ -29,9 +29,9 @@ pub struct GapNote {
     /// The key of the law at its place, the name of an island (its first node), `carrier <id>`, or the name of an account.
     pub at: String,
     /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Of a
-    /// carrier also `range <what is sent>`, `math speed`, `math <what is felt>`, `no place`, `no word`, `distance`, `inputs`.
-    /// Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events),
-    /// of a law `unpaid` (it says more than the energy that it sends). Without
+    /// carrier also `no place <node>`, `no word <node> <word>`, `no word <from> <to> <word>`, `distance <from> <to>`, `range <what is sent> <from>`,
+    /// and `math speed`, `math <what is felt>`, `range <formula>.<input>`, each with ` <from> <to>` after it. Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events),
+    /// of a law `unpaid` (it says more than it does, because it acts only in part). Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,
@@ -167,12 +167,7 @@ impl World {
                 "{until} ms cannot be reached; the last instant is {MAX_MS} ms"
             )));
         }
-        let waiting: BTreeSet<usize> = self.ahead.keys().map(|(_, island)| *island).collect();
-        for island in 0..self.binding.islands.len() {
-            if !waiting.contains(&island) {
-                self.look_ahead(island)?;
-            }
-        }
+        self.look_ahead_everywhere()?;
         loop {
             if self.signals.way.len() > MOST_ON_THE_WAY {
                 return Err(LawsError::why(format!(
@@ -190,12 +185,16 @@ impl World {
                 let Some(((end, island), step)) = self.ahead.pop_first() else {
                     break;
                 };
-                self.take(step)?;
+                let jumped = self.take(step)?;
                 self.now_ms = self.now_ms.max(end);
+                if jumped {
+                    self.rouse(island)?;
+                }
                 self.look_ahead(island)?;
             } else if let Some(island) = self.arrive()? {
                 self.look_ahead(island)?;
             }
+            self.look_ahead_everywhere()?;
         }
         self.now_ms = until;
         Ok(())
@@ -312,8 +311,20 @@ impl World {
         Ok(())
     }
 
+    /// The same for every island for which no step waits.
+    fn look_ahead_everywhere(&mut self) -> Result<()> {
+        let all = self.binding.islands.len();
+        if self.ahead.len() == all {
+            return Ok(());
+        }
+        let waiting: BTreeSet<usize> = self.ahead.keys().map(|(_, island)| *island).collect();
+        let mut others = (0..all).filter(|island| !waiting.contains(island));
+        others.try_for_each(|island| self.look_ahead(island))
+    }
+
     /// Makes a finished step true, and tells who hears it what it sends. If its grains cannot be moved nothing of it is true.
-    pub(super) fn take(&mut self, step: Ahead) -> Result<()> {
+    /// Gives whether an event in it changed a place at once; then the caller must [`World::rouse`] who goes by, when now is the end of the step.
+    pub(super) fn take(&mut self, step: Ahead) -> Result<bool> {
         let binding = Arc::clone(&self.binding);
         let from = self.pace(step.island)?;
         let no_law = |law: usize| LawsError::why(format!("there is no law number {law}"));
@@ -374,7 +385,24 @@ impl World {
         if let Some((law, ..)) = fired {
             self.send_pulses(law, step.pulses, step.pace.at_ms)?;
         }
-        self.ask_senders(step.island)
+        self.ask_senders(step.island)?;
+        Ok(fired.is_some_and(|(_, done, law)| {
+            let mut slots = law.flows.iter().flat_map(|f| f.what.slots());
+            done && slots.any(|slot| island.ways.places.contains(&slot))
+        }))
+    }
+
+    /// A place in this island was changed at once, by an event or a hand and not by motion. Whoever moves elsewhere and is heard here, or hears
+    /// somebody here, is in a step whose length was right for the old place. So that step ends now.
+    pub(super) fn rouse(&mut self, island: usize) -> Result<()> {
+        let binding = Arc::clone(&self.binding);
+        let beside = binding.islands.get(island).map(|i| &i.ways.beside);
+        for other in beside.into_iter().flatten().filter(|i| **i != island) {
+            self.bring(*other)?;
+            // It may have stood at now before the place was changed.
+            self.ask_senders(*other)?;
+        }
+        Ok(())
     }
 
     /// The accounts of what is under way that this step has moved and that owe something at its end. The other islands may stand earlier:
@@ -447,9 +475,13 @@ impl World {
     pub(super) fn bring(&mut self, island: usize) -> Result<()> {
         self.ahead.retain(|(_, i), _| *i != island);
         let events = self.events.len();
+        let mut jumped = false;
         while self.pace(island)?.at_ms < self.now_ms {
             let step = self.next_step(island, Some(self.now_ms))?;
-            self.take(step)?;
+            jumped |= self.take(step)?;
+        }
+        if jumped {
+            self.rouse(island)?;
         }
         if self.events.len() > events {
             // Other islands may stand later already; the list stays in the order of time.

@@ -45,7 +45,7 @@ impl Carrier {
     /// In `speed` and `feel` the names are what is sent, `r` (m), `dx dy dz` (m), the numbers, the words in `reads` and, in `feel`,
     /// the other felt values. Without `feel` what is sent is felt.
     ///
-    /// Refused: a speed that is not in m s^-1; `carries` other than `energy`; `joins` other than `max`; a name in `adds` or `within` that is not
+    /// Refused: a carrier that sends no value; a speed that is not in m s^-1; `carries` other than `energy`; `joins` other than `max`; a name in `adds` or `within` that is not
     /// sent, or in `least` that is not felt; a range that is not `[lo, hi]`; a `step` not between 0 and 1; a felt value called
     /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.`, `b.` or `m.`, is
     /// not in `words`, or has another unit there; a `pass` that reads anything but words of the link `l.` and the ends `a.` `b.`, or is no plain number.
@@ -93,6 +93,11 @@ impl Carrier {
             };
             let dim = units.parse(unit).map_err(|e| under(name, e))?;
             sends.insert(name.to_string(), dim);
+        }
+        if sends.is_empty() {
+            return Err(LawsError::why(
+                "sends nothing, so nobody could hear it; name a value under \"sends\"",
+            ));
         }
         let num = row.quantities(units, "num")?;
         let reads = read_words(units, words, &row)?;

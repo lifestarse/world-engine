@@ -10,7 +10,7 @@
 //! | [`post`] | amounts become grains; one number on both sides | `post` |
 //! | `heat` | the last heat of a node that runs empty; heat that is not there | `post`, and new |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
-//! | `sends` | what a law sends, and whether a step is too long for it | `louder`, and the sends in `fire` |
+//! | `sends` | what a law sends, and whether a step is too long for it or for who goes by | `louder`, and the sends in `fire` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
@@ -48,7 +48,7 @@ pub const DAY_MS: Ms = 86_400_000;
 const FLOOR_MS: Ms = 1000;
 /// A step grows at most by this factor.
 const GROWTH: f64 = 8.0;
-/// The same after a step that was cut because something sent changed too much in it. It will most likely be cut again.
+/// The same after a step that was cut because something sent, or the way to who hears it, changed too much in it. It will most likely be cut again.
 const GROWTH_WHILE_TOLD: f64 = 2.0;
 
 /// What a step reads and never changes.
@@ -125,10 +125,10 @@ pub struct Ahead {
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]).
-///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), but not below the floor of
-///    number 5.
+///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), or if somebody who is heard or
+///    hears goes too far in it (`sends::too_far`), but not below the floor of number 5.
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
-///    left no room to grow; at most twice the length if something sent made the step short. A step cut by `limit`, a date or a condition does not make the next one short.
+///    left no room to grow; at most twice the length if a signal made the step short. A step cut by `limit`, a date or a condition does not make the next one short.
 /// 5. More than [`BUDGET`] steps in one day: no step below 1 s, and the gap `needs more than 200000 steps in a day; held at 1 s`. That floor yields to
 ///    `limit` and to dates. What cannot be stepped in 1 s stays for that second.
 ///
@@ -269,8 +269,8 @@ pub fn advance(
             end: &done.values,
             first: &done.first,
         };
-        if length > floor && sends::too_much(&course, &before) {
-            // Not what the solver could do, but this counts from now on: else each step would first try a longer one than the last.
+        if length > floor && (sends::too_far(&course) || sends::too_much(&course, &before)) {
+            // Not what the solver could do, but it holds from now on: else each step would first try a longer one than the last.
             good = Good {
                 refused: true,
                 told: true,
@@ -322,7 +322,7 @@ struct Good {
     more: f64,
     /// A longer one was tried and was not good.
     refused: bool,
-    /// Something that is sent changed too much in a longer one.
+    /// Something that is sent, or a way, changed too much in a longer one.
     told: bool,
 }
 

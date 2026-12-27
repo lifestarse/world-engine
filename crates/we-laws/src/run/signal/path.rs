@@ -7,7 +7,7 @@ use crate::book::scope::AXES;
 use we_core::math;
 
 /// A distance less than this counts as this when it is asked how much it has changed, m.
-const NEAR_M: f64 = 0.1;
+pub(in crate::run) const NEAR_M: f64 = 0.1;
 
 /// Where a hearer stands, seen from a sender, and what the carrier reads there.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,23 +23,27 @@ pub struct Path {
 impl Path {
     /// The path between two nodes, from the stores as they are (`dist`, `extra`: lines 1684-1696 and 1737-1738 of kernel.py).
     ///
-    /// * x, y and z of each node are a state or a number of it. If one is lacking there is no path: the gap `no place` at `carrier <id>`,
-    ///   `<node> has no <words>, so nothing can come from <from> to <to>`. (The prototype says nothing.)
-    /// * Two so far apart that f64 cannot hold the distance: no path, and the gap `distance` at `carrier <id>`.
+    /// * x, y and z of each node are a state or a number of it. If one is lacking there is no path: the gap `no place <node>`,
+    ///   `<node> has no <words>, so nothing can come from it or to it`. (The prototype says nothing.)
+    /// * Two so far apart that f64 cannot hold the distance: no path, and the gap `distance <from> <to>`.
     /// * A word `a.` is that of the sender, `b.` that of the hearer: a state, a store or a number. A word `m.` is that of the first outside node
     ///   that a link joins to the hearer, else to the sender: links by name, ends in the order a, b, c.
-    /// * A word that is not there: no path, and the gap `no word` at `carrier <id>`, `reads <word>, which <node> has not`; for `m.` without such a node
-    ///   `reads <word>, but neither <from> nor <to> has a link to something outside`. (The prototype takes 0 and says nothing.)
+    /// * A word that is not there: no path, and the gap `no word <node> <word>` (the word without its letter), `reads <word>, which <node> has not`; for
+    ///   `m.` without such a node `no word <from> <to> <word>`, `reads <word>, but neither <from> nor <to> has a link to something outside`. (The
+    ///   prototype takes 0 and says nothing.)
+    ///
+    /// All gaps stand at `carrier <id>`. All that is lacking is told at once, and the sort names it, because the world keeps one gap for each
+    /// place and sort: otherwise the first who lacks something would hide all others.
     pub fn between(
         places: &Places,
         stores: &Stores,
         wave: &Wave,
         from: &str,
         to: &str,
-    ) -> Result<Path, GapNote> {
-        let gap = |sort: &str, text: String| GapNote {
+    ) -> Result<Path, Vec<GapNote>> {
+        let gap = |sort: String, text: String| GapNote {
             at: format!("carrier {}", wave.carrier),
-            sort: sort.to_string(),
+            sort,
             text,
         };
         let spot = |node: &str| {
@@ -50,15 +54,17 @@ impl Path {
             let all = AXES.into_iter().zip(found);
             let lacks: Vec<&str> = all.filter(|(_, x)| x.is_none()).map(|(n, _)| n).collect();
             let lacks = lacks.join(", ");
-            let text = format!("{node} has no {lacks}, so nothing can come from {from} to {to}");
-            Err(gap("no place", text))
+            let text = format!("{node} has no {lacks}, so nothing can come from it or to it");
+            Err(gap(format!("no place {node}"), text))
         };
-        let ([ax, ay, az], [bx, by, bz]) = (spot(from)?, spot(to)?);
-        let to_m = [bx - ax, by - ay, bz - az];
-        let r_m = length(to_m);
-        if !r_m.is_finite() {
+        let mut lacking = Vec::new();
+        let [a, b] = [from, to].map(|node| spot(node).map_err(|gap| lacking.push(gap)).ok());
+        let to_m = a
+            .zip(b)
+            .map(|([ax, ay, az], [bx, by, bz])| [bx - ax, by - ay, bz - az]);
+        if to_m.is_some_and(|to_m| !length(to_m).is_finite()) {
             let text = format!("the distance from {from} to {to} is no finite number");
-            return Err(gap("distance", text));
+            lacking.push(gap(format!("distance {from} {to}"), text));
         }
 
         let outside = outside(places, to).or_else(|| outside(places, from));
@@ -74,19 +80,25 @@ impl Path {
                 let text = format!(
                     "reads {name}, but neither {from} nor {to} has a link to something outside"
                 );
-                return Err(gap("no word", text));
+                lacking.push(gap(format!("no word {from} {to} {name}"), text));
+                continue;
             };
             match given(places, stores, node, word) {
                 Some(x) => words.push(x),
                 None => {
-                    return Err(gap(
-                        "no word",
-                        format!("reads {name}, which {node} has not"),
-                    ))
+                    let text = format!("reads {name}, which {node} has not");
+                    lacking.push(gap(format!("no word {node} {word}"), text));
                 }
             }
         }
-        Ok(Path { r_m, to_m, words })
+        match to_m {
+            Some(to_m) if lacking.is_empty() => Ok(Path {
+                r_m: length(to_m),
+                to_m,
+                words,
+            }),
+            _ => Err(lacking),
+        }
     }
 
     /// Has so much changed since `old` that a lasting signal must be told anew (line 1464 of kernel.py)? With s the `step` of the carrier: the distance
@@ -106,7 +118,7 @@ impl Path {
 }
 
 /// Worked out as `l.far`, so that a law and a carrier find the same bits.
-fn length([x, y, z]: [f64; 3]) -> f64 {
+pub(in crate::run) fn length([x, y, z]: [f64; 3]) -> f64 {
     math::sqrt(x * x + y * y + z * z)
 }
 
@@ -157,9 +169,14 @@ mod tests {
         (wave, places, stores)
     }
 
-    fn text(e: Result<Path, GapNote>) -> [String; 3] {
-        let n = e.unwrap_err();
-        [n.at, n.sort, n.text]
+    /// Sort and text of each gap; all stand at the carrier.
+    fn lacks(e: Result<Path, Vec<GapNote>>) -> Vec<[String; 2]> {
+        let told = e.unwrap_err().into_iter();
+        told.map(|n| {
+            assert_eq!(n.at, "carrier hum");
+            [n.sort, n.text]
+        })
+        .collect()
     }
 
     #[test]
@@ -176,8 +193,8 @@ mod tests {
         assert_eq!(path.words, [5.0, 3.0, 7.0]);
         // The other way p would have to hold a store, which it has not.
         assert_eq!(
-            text(Path::between(&places, &stores, &wave, "t.q", "t.p")),
-            ["carrier hum", "no word", "reads b.held, which t.p has not"]
+            lacks(Path::between(&places, &stores, &wave, "t.q", "t.p")),
+            [["no word t.p held", "reads b.held, which t.p has not"]]
         );
     }
 
@@ -189,10 +206,40 @@ mod tests {
         }}});
         let (wave, places, stores) = placed(json!({}), &things);
         for (from, to) in [("t.p", "t.q"), ("t.q", "t.p")] {
-            let want = format!("t.q has no x, z, so nothing can come from {from} to {to}");
-            let got = text(Path::between(&places, &stores, &wave, from, to));
-            assert_eq!(got, ["carrier hum", "no place", want.as_str()]);
+            let want = "t.q has no x, z, so nothing can come from it or to it";
+            let got = lacks(Path::between(&places, &stores, &wave, from, to));
+            assert_eq!(got, [["no place t.q", want]]);
         }
+    }
+
+    #[test]
+    fn all_that_is_lacking_is_told_and_each_by_its_own_name() {
+        let things = json!({"t": {"nodes": {
+            "p": {"par": {"x": "1 m", "y": "2 m", "z": "0 m"}},
+            "q": {}, "r": {}
+        }}});
+        let reads = json!({"a.ux": "m s^-1", "b.held": "J", "b.ux": "m s^-1", "m.ux": "m s^-1"});
+        let (wave, places, stores) = placed(reads, &things);
+        let sorts = |from, to| -> Vec<String> {
+            let told = lacks(Path::between(&places, &stores, &wave, from, to));
+            told.into_iter().map(|[sort, _]| sort).collect()
+        };
+        assert_eq!(
+            sorts("t.p", "t.q"),
+            [
+                "no place t.q",
+                "no word t.p ux",
+                "no word t.q held",
+                "no word t.q ux",
+                "no word t.p t.q m.ux"
+            ]
+        );
+        // Of another hearer with the same faults only what the sender lacks is the same gap.
+        let (q, r) = (sorts("t.p", "t.q"), sorts("t.p", "t.r"));
+        let both: Vec<&String> = q.iter().filter(|sort| r.contains(sort)).collect();
+        assert_eq!(both, ["no word t.p ux"]);
+        // Neither end hides the other.
+        assert_eq!(sorts("t.q", "t.r")[..2], ["no place t.q", "no place t.r"]);
     }
 
     #[test]
@@ -203,12 +250,11 @@ mod tests {
         }}});
         let (wave, places, stores) = placed(json!({}), &things);
         assert_eq!(
-            text(Path::between(&places, &stores, &wave, "t.p", "t.q")),
-            [
-                "carrier hum",
-                "distance",
+            lacks(Path::between(&places, &stores, &wave, "t.p", "t.q")),
+            [[
+                "distance t.p t.q",
                 "the distance from t.p to t.q is no finite number"
-            ]
+            ]]
         );
     }
 
@@ -227,19 +273,21 @@ mod tests {
             ]
         }});
         let (wave, places, stores) = placed(json!({"m.ux": "m s^-1"}), &things);
-        let ux = |from, to| Path::between(&places, &stores, &wave, from, to).map(|p| p.words);
+        let between = |from, to| Path::between(&places, &stores, &wave, from, to);
+        let ux = |from, to| between(from, to).map(|p| p.words);
         assert_eq!(ux("t.p", "t.q"), Ok(vec![2.0]));
         assert_eq!(ux("t.q", "t.p"), Ok(vec![1.0]));
         assert_eq!(ux("t.q", "t.alone"), Ok(vec![2.0]));
         assert_eq!(
-            ux("t.p", "t.still").unwrap_err().text,
-            "reads m.ux, which t.o4 has not"
+            lacks(between("t.p", "t.still")),
+            [["no word t.o4 ux", "reads m.ux, which t.o4 has not"]]
         );
-        let none = ux("t.alone", "t.alone").unwrap_err();
-        assert_eq!(none.sort, "no word");
         assert_eq!(
-            none.text,
-            "reads m.ux, but neither t.alone nor t.alone has a link to something outside"
+            lacks(between("t.alone", "t.alone")),
+            [[
+                "no word t.alone t.alone m.ux",
+                "reads m.ux, but neither t.alone nor t.alone has a link to something outside"
+            ]]
         );
     }
 

@@ -289,6 +289,19 @@ fn a_fire_in_a_shut_room_dies_and_with_a_leak_it_hovers() {
     near(wood(&leaky, 40), wood(&leaky, 20), 1e-9);
     assert!(air(&leaky, 40) > air(&leaky, 20) + 0.1);
     assert!(wood(&leaky, 80) < wood(&leaky, 40) - 0.1);
+    // At the limit it burns only in part and still says its whole power. That is told once.
+    for run in [&shut, &leaky] {
+        let unpaid = run.last.gaps().filter(|g| g.note.sort == "unpaid");
+        let unpaid: Vec<(&str, &str)> = unpaid
+            .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
+            .collect();
+        let [(at, text)] = unpaid[..] else {
+            panic!("{unpaid:?}");
+        };
+        assert!(at.starts_with("burn@"), "{at}");
+        let want = "says more than it sends: it acts only in part, near a threshold, an empty store or 0 K";
+        assert_eq!(text, want);
+    }
 
     // From then on it takes the oxygen just as fast as it comes, at the limit of its air, and in few steps.
     let mut w = leaky.last;

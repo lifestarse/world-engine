@@ -1,13 +1,15 @@
 //! Who sends is asked what it sends, and who hears is told (`resend`, `hush`, `again`, lines 1436-1466, `shout`, `tell`, lines 1739-1763, and the
 //! end of `bind`, lines 714-717 of kernel.py).
-use super::super::bind::{Binding, Pulse};
+use super::super::bind::{Binding, Island, Pulse};
 use super::super::save_signals::still_sends;
-use super::super::step::eval::{flags, Point, Rest};
-use super::super::step::sends::{differs, sent, unpaid};
-use super::super::step::Pulsed;
-use super::super::world::World;
+use super::super::step::eval::{flags, rates, Point, Rest};
+use super::super::step::sends::{differs, sent, stride, unpaid};
+use super::super::step::{advance, Ctx, Pulsed};
+use super::super::store::{SlotId, Sort, Stores};
+use super::super::world::{GapNote, World};
 use super::super::Ms;
 use super::{silent, Air, Arrival, Due, Felt, Heard, Path, Wave};
+use crate::book::scope::AXES;
 use crate::error::{LawsError, Result};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,19 +22,42 @@ struct Now {
     sent: Vec<f64>,
 }
 
+/// The stores as they are at the instant at which something is told. An island stands at the end of its last step, and that may be long ago: the
+/// step in which it is now is not finished. So who moves is worked out up to this instant, on a copy that is thrown away.
+struct Then {
+    at_ms: Ms,
+    /// None: nobody who was asked for had to be brought there.
+    stores: Option<Stores>,
+    /// The islands that were.
+    brought: BTreeSet<usize>,
+}
+
+impl Then {
+    fn at(at_ms: Ms) -> Then {
+        Then {
+            at_ms,
+            stores: None,
+            brought: BTreeSet::new(),
+        }
+    }
+}
+
 impl World {
     /// After a step of an island was taken, after an input and after an arrival there: every running row of it that sends is asked what it sends
     /// at the instant at which the island stands (`resend`), then what moved is told anew (`again`).
     ///
-    /// * A row that is not on sends zeros. So does one whose value cannot be worked out; the gap of the step evaluation is kept, once.
-    /// * A row whose energy comes out of a store that is nearly empty still sends what the book says, with the gap `unpaid`.
+    /// * A row that is not on sends zeros. So does one that is on and that the kernel does not let act ([`rates`]: uphill, outside a range, backwards, a
+    ///   sent value without a number, ...), with a gap.
+    /// * A row that acts only in part (near a strict threshold, an empty store or 0 K) still sends what the book says, with the gap `unpaid`.
     /// * v is told if nothing was told yet and one value is not 0, or if for one value |v - L| > step x max(|v|, |L|, 0.1 x peak) with L what was
     ///   told last, or if v became 0 or stopped being 0. Then [`super::Air`] holds it, the peak grows to it, or is 0 again if all values are 0.
     /// * `again`: for each lasting signal that is not silent and each hearer of it, if the sender or the hearer is a node of this island: the
     ///   [`super::Path`] is made anew, and if it [`super::Path::is_other_than`] the one in [`super::Heard`], this hearer is told.
+    /// * At last [`super::Signals::strides`] of the nodes here are worked out for the next step.
     pub(in crate::run) fn ask_senders(&mut self, island: usize) -> Result<()> {
         let binding = Arc::clone(&self.binding);
         let at_ms = self.pace(island)?.at_ms;
+        let mut then = Then::at(at_ms);
         for now in self.sent_now(&binding, island, at_ms) {
             let step = wave(&binding, &now.carrier)?.step;
             let last = self.signals.air.get(&now.emitter);
@@ -59,11 +84,29 @@ impl World {
             };
             self.signals.air.insert(now.emitter.clone(), air);
             for hearer in hearers {
-                self.tell(&now.emitter, &hearer, at_ms)?;
+                self.tell(&now.emitter, &hearer, &mut then)?;
             }
         }
-        for (emitter, hearer) in self.moved(&binding, island)? {
-            self.tell(&emitter, &hearer, at_ms)?;
+        for (emitter, hearer) in self.moved(&binding, island, &mut then)? {
+            self.tell(&emitter, &hearer, &mut then)?;
+        }
+        self.measure(&binding, island, &mut then)
+    }
+
+    /// How far each node of the island may go in its next step, by where all stand at the instant of `then`. The least of all routes counts, also
+    /// of those on which nothing is sent now: that can begin while the step runs. Where nothing can come through (no way, a word that is lacking)
+    /// there is no limit.
+    fn measure(&mut self, binding: &Binding, island: usize, then: &mut Then) -> Result<()> {
+        let goers = binding.islands.get(island).map(|i| &i.ways.goers);
+        for goer in goers.into_iter().flatten() {
+            let mut most = f64::MAX;
+            for route in &goer.routes {
+                let wave = wave(binding, &route.carrier)?;
+                if let Ok(path) = self.path(then, wave, &route.from, &route.to)? {
+                    most = most.min(stride(path.r_m, wave.step));
+                }
+            }
+            self.signals.strides.insert(goer.node.clone(), most);
         }
         Ok(())
     }
@@ -77,6 +120,7 @@ impl World {
         at_ms: Ms,
     ) -> Result<()> {
         let binding = Arc::clone(&self.binding);
+        let mut then = Then::at(at_ms);
         for Pulsed { send, sent } in pulses {
             if silent(&sent) {
                 continue;
@@ -95,7 +139,7 @@ impl World {
             };
             self.signals.air.insert(emitter.clone(), air);
             for hearer in self.hearers(&row.carrier, &law.site.a) {
-                self.tell(&emitter, &hearer, at_ms)?;
+                self.tell(&emitter, &hearer, &mut then)?;
             }
         }
         Ok(())
@@ -108,7 +152,7 @@ impl World {
     ///    such a law is forgotten (`hush`). A law that is still there but sends another carrier, from another node, or a pulse instead of what
     ///    lasts, does not send it any more ([`super::super::save_signals::still_sends`]).
     /// 2. Whoever hears a carrier now and did not before is told every lasting signal of it that is not silent (lines 714-717).
-    /// 3. [`World::ask_senders`] for every island. So a signal starts at the instant at which its sender is placed. (In the
+    /// 3. [`World::ask_senders`] for every island, which also works out all strides anew. So a signal starts at the instant at which its sender is placed. (In the
     ///    prototype it starts at the end of the first step of the sender.)
     pub(in crate::run) fn bound_anew(&mut self, before: &BTreeSet<(String, String)>) -> Result<()> {
         let binding = Arc::clone(&self.binding);
@@ -126,10 +170,12 @@ impl World {
             let there = lasting.filter(|(_, a)| a.carrier == *carrier && a.from != *node);
             new.extend(there.map(|(emitter, _)| (emitter.clone(), node.clone())));
         }
+        let mut then = Then::at(self.now_ms);
         for (emitter, node) in new {
-            self.tell(&emitter, &node, self.now_ms)?;
+            self.tell(&emitter, &node, &mut then)?;
         }
 
+        self.signals.strides.clear();
         (0..binding.islands.len()).try_for_each(|island| self.ask_senders(island))
     }
 
@@ -149,8 +195,9 @@ impl World {
         if let Some(air) = self.signals.air.get_mut(emitter) {
             air.sent.fill(0.0);
         }
+        let mut then = Then::at(self.now_ms);
         for hearer in hearers {
-            self.tell(emitter, &hearer, self.now_ms)?;
+            self.tell(emitter, &hearer, &mut then)?;
         }
         self.signals.air.remove(emitter);
         Ok(())
@@ -163,7 +210,8 @@ impl World {
         hear.map(|n| n.name.clone()).collect()
     }
 
-    /// What the running rows of an island send at the instant at which it stands.
+    /// What the running rows of an island send at the instant at which it stands. A row that does nothing sends nothing: the step that begins here leaves
+    /// out all flows of a row that [`rates`] refuses. Why is told here, because a row without flows is in no step.
     fn sent_now(&mut self, binding: &Binding, island: usize, at_ms: Ms) -> Vec<Now> {
         let Some(isl) = binding.islands.get(island) else {
             return Vec::new();
@@ -185,13 +233,25 @@ impl World {
         let (mut out, mut gaps, mut stack) = (Vec::new(), Vec::new(), Vec::new());
         for law in laws {
             let here = flags(&point, law, &mut stack);
+            let acts = match here.on {
+                true => rates(&point, law, &here, &mut stack).map(|_| ()),
+                false => Ok(()),
+            };
+            let rests = acts.is_err();
+            if let Err(Rest::Gap(gap)) = acts {
+                gaps.push(gap);
+            }
             for (i, send) in law.sends.iter().enumerate() {
-                let sent = sent(&point, law, send, &here, &mut stack).unwrap_or_else(|rest| {
-                    if let Rest::Gap(gap) = rest {
-                        gaps.push(gap);
-                    }
-                    vec![0.0; send.with.len()]
-                });
+                let nothing = || vec![0.0; send.with.len()];
+                let sent = match rests {
+                    true => nothing(),
+                    false => sent(&point, law, send, &here, &mut stack).unwrap_or_else(|rest| {
+                        if let Rest::Gap(gap) = rest {
+                            gaps.push(gap);
+                        }
+                        nothing()
+                    }),
+                };
                 gaps.extend(unpaid(&point, law, send, &sent, &mut stack));
                 out.push(Now {
                     emitter: law.emitter(i),
@@ -207,8 +267,104 @@ impl World {
         out
     }
 
+    /// The path between two nodes at the instant of `then`. Whoever moves and stands earlier is worked out up to there. An island that stands later already
+    /// (after an input all are brought to now, one after the other) is taken where it stands: nothing arrives before now anyway.
+    fn path(
+        &self,
+        then: &mut Then,
+        wave: &Wave,
+        from: &str,
+        to: &str,
+    ) -> Result<std::result::Result<Path, Vec<GapNote>>> {
+        for (letter, node) in [("a.", from), ("b.", to)] {
+            let late = self.late(wave, letter, node, then.at_ms)?;
+            let Some(island) = late.filter(|i| !then.brought.contains(i)) else {
+                continue;
+            };
+            let stores = then.stores.get_or_insert_with(|| self.stores.clone());
+            self.work_out(island, then.at_ms, stores)?;
+            then.brought.insert(island);
+        }
+        let stores = then.stores.as_ref().unwrap_or(&self.stores);
+        Ok(Path::between(&self.places, stores, wave, from, to))
+    }
+
+    /// The island of a node, if it stands before `at_ms` and something can change what the path reads of this node: its place, and the words of the
+    /// carrier with this letter.
+    fn late(&self, wave: &Wave, letter: &str, node: &str, at_ms: Ms) -> Result<Option<usize>> {
+        let Some(node) = self.places.nodes.get(node) else {
+            return Ok(None);
+        };
+        let words = wave.reads.iter().filter_map(|w| w.strip_prefix(letter));
+        for word in AXES.into_iter().chain(words) {
+            let slot = node.state.get(word).or_else(|| node.energy.get(word));
+            let seat = slot.and_then(|s| {
+                let i = usize::try_from(s.0).ok()?;
+                Some((*s, self.binding.seats.get(i).copied().flatten()?.island))
+            });
+            let Some((slot, island)) = seat else {
+                continue;
+            };
+            let isl = self.binding.islands.get(island);
+            if isl.is_some_and(|isl| changes(&self.binding, isl, slot))
+                && self.pace(island)?.at_ms < at_ms
+            {
+                return Ok(Some(island));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Steps an island up to `at_ms` in these stores alone. It starts where the island stands and not from the step that waits, so it is the same in a
+    /// world that was just opened. Only its own stores are moved: what it books on accounts changes no path.
+    fn work_out(&self, island: usize, at_ms: Ms, stores: &mut Stores) -> Result<()> {
+        let Some(isl) = self.binding.islands.get(island) else {
+            return Err(LawsError::why(format!(
+                "there is no island number {island}"
+            )));
+        };
+        let mut pace = self.pace(island)?;
+        let mut memory = self.memory.clone();
+        while pace.at_ms < at_ms {
+            let ctx = Ctx {
+                stores: &*stores,
+                ..self.ctx()
+            };
+            let step = advance(&ctx, island, pace, &memory, Some(at_ms))?;
+            for (slot, x) in step.moved {
+                if isl.slots.contains(&slot) {
+                    stores.shift(slot, x)?;
+                }
+            }
+            for (slot, value) in isl.slots.iter().zip(step.values) {
+                if stores.row(*slot).is_some_and(|r| r.sort == Sort::State) {
+                    stores.set_state(*slot, value)?;
+                }
+            }
+            for law in step.armed {
+                if let Some(m) = memory.get_mut(law) {
+                    m.spent = false;
+                }
+            }
+            if let Some(fired) = step.fired {
+                if let Some(m) = memory.get_mut(fired.law) {
+                    let law = self.binding.laws.get(fired.law);
+                    m.fired_ms = Some(step.pace.at_ms);
+                    m.spent = law.is_some_and(|l| l.pulse == Pulse::Event);
+                }
+            }
+            pace = step.pace;
+        }
+        Ok(())
+    }
+
     /// The emitters and hearers between which the path has changed because of what happened in this island.
-    fn moved(&self, binding: &Binding, island: usize) -> Result<Vec<(String, String)>> {
+    fn moved(
+        &self,
+        binding: &Binding,
+        island: usize,
+        then: &mut Then,
+    ) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
         let Some(isl) = binding.islands.get(island) else {
             return Ok(out);
@@ -220,7 +376,7 @@ impl World {
                 continue;
             };
             let wave = wave(binding, &air.carrier)?;
-            let path = Path::between(&self.places, &self.stores, wave, &air.from, hearer);
+            let path = self.path(then, wave, &air.from, hearer)?;
             let other = match (&path, &heard.path) {
                 (Ok(path), Some(old)) => path.is_other_than(old, wave.step),
                 (Err(_), None) => false,
@@ -233,16 +389,19 @@ impl World {
         Ok(out)
     }
 
-    /// Tells one hearer what an emitter sends, from `at_ms` on (`tell`).
+    /// Tells one hearer what an emitter sends, from the instant of `then` on (`tell`).
     ///
+    /// * Both ends count as they are at that instant ([`Then`]).
     /// * What comes ([`super::Felt::Comes`], not `faint`) arrives after its delay, at least 1 ms, and never before the ms after now.
     /// * What does not come, is `faint` or felt as nothing but zeros, cannot be told, or has no path: a hearer who was told more than nothing is told zeros. So he is when the
     ///   sender falls silent, whatever the carrier makes of nothing. They take as long as the signal would, else as long as it took the last time.
     ///   Anybody else is told nothing.
-    /// * A gap is told in each case, once for each `at` and `sort`; but not of silence, in which there is nothing that could be missing.
+    /// * A gap is told in each case, once for each `at` and `sort`, and both name the sender, or the two ends ([`named`]); but not of silence, in which
+    ///   there is nothing that could be missing.
     /// * News of a lasting signal overtakes what is older: arrivals of the same emitter at the same hearer that would come at the same ms
     ///   or later are taken off the way. (In the prototype the older news comes last and stays.)
-    fn tell(&mut self, emitter: &str, hearer: &str, at_ms: Ms) -> Result<()> {
+    fn tell(&mut self, emitter: &str, hearer: &str, then: &mut Then) -> Result<()> {
+        let at_ms = then.at_ms;
         let binding = Arc::clone(&self.binding);
         let Some(air) = self.signals.air.get(emitter) else {
             return Err(LawsError::why("sends nothing that could be told").at(emitter));
@@ -262,8 +421,8 @@ impl World {
 
         let mut gaps = Vec::new();
         let (mut delay, mut felt) = (None, None);
-        let path = Path::between(&self.places, &self.stores, wave, &air.from, hearer);
-        let path = path.map_err(|gap| gaps.push(gap)).ok();
+        let path = self.path(then, wave, &air.from, hearer)?;
+        let path = path.map_err(|lacking| gaps.extend(lacking)).ok();
         match path.as_ref().map(|p| wave.feel(&self.book, &air.sent, p)) {
             Some(Felt::Comes {
                 delay_ms,
@@ -273,9 +432,13 @@ impl World {
             }) => {
                 delay = Some(delay_ms);
                 felt = (!faint && !silent_now && !silent(&values)).then_some(values);
-                gaps.extend(missing);
+                gaps.extend(
+                    missing
+                        .into_iter()
+                        .map(|gap| named(wave, gap, &air.from, hearer)),
+                );
             }
-            Some(Felt::Unknown(gap)) => gaps.push(gap),
+            Some(Felt::Unknown(gap)) => gaps.push(named(wave, gap, &air.from, hearer)),
             Some(Felt::Never) | None => {}
         }
         if !silent_now {
@@ -346,13 +509,179 @@ impl World {
     }
 }
 
+/// A gap of [`Wave::feel`] with the names of those between whom it arose. The world keeps one gap for each place and sort, so without them the first
+/// would hide those of all others. That something is sent outside its range hangs on the sender alone.
+fn named(wave: &Wave, mut gap: GapNote, from: &str, to: &str) -> GapNote {
+    let sent = gap.sort.strip_prefix("range ");
+    if sent.is_some_and(|name| wave.sends.iter().any(|(n, _)| n == name)) {
+        gap.sort = format!("{} {from}", gap.sort);
+        gap.text = format!("{}, sent by {from}", gap.text);
+    } else {
+        gap.sort = format!("{} {from} {to}", gap.sort);
+        gap.text = format!("{}, from {from} to {to}", gap.text);
+    }
+    gap
+}
+
 /// Must a row that told `last` tell this?
 fn is_news(last: &Air, sent: &[f64], step: f64) -> bool {
     let mut each = sent.iter().zip(&last.sent).zip(&last.peak);
     each.any(|((x, l), peak)| (*x == 0.0) != (*l == 0.0) || differs(*x, *l, *peak, step))
 }
 
+/// Can something in the island change this store? Moved mass changes a speed without a flow of its own.
+fn changes(binding: &Binding, island: &Island, slot: SlotId) -> bool {
+    let laws = island.laws.iter().filter_map(|l| binding.laws.get(*l));
+    let mut flows = laws.flat_map(|l| &l.flows);
+    flows.any(|f| f.what.slots().contains(&slot))
+        || island
+            .movers
+            .iter()
+            .any(|m| m.place == slot || m.speed == slot)
+}
+
 fn wave<'a>(binding: &'a Binding, carrier: &str) -> Result<&'a Wave> {
     let wave = binding.waves.get(carrier);
     wave.ok_or_else(|| LawsError::why(format!("{carrier} is no carrier with a speed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quantity::Quantity;
+    use crate::{check, Sources};
+    use serde_json::{json, Value};
+
+    /// A world with the nodes p and q of one thing t. The hum goes at 10 m/s.
+    fn world(hum: &Value, laws: &Value, p: &Value, q: &Value) -> World {
+        let mut carrier = json!({"speed": "10 m s^-1"});
+        for (key, v) in hum.as_object().unwrap() {
+            carrier[key] = v.clone();
+        }
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "vx": ["m s^-1", "how fast it goes east"],
+                "loud": ["1", "how loud it is"], "odd": ["1", "a number that may have no root"],
+                "far": ["1", "how far away it was heard, in m"],
+                "held": ["J", "what is stored"]
+            },
+            "carriers": {"hum": carrier},
+            "laws": laws
+        });
+        let things = json!({"t": {"nodes": {"p": p, "q": q}}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("t", &c.things["t"]).unwrap();
+        w
+    }
+
+    fn get(w: &World, node: &str, word: &str) -> f64 {
+        w.get(node, word).unwrap().unwrap().value
+    }
+
+    #[test]
+    fn a_row_that_the_kernel_stops_sends_nothing_while_it_lasts() {
+        // Its value has a number all the time; what else it does has none while odd is below 0.
+        let laws = json!([
+            {"id": "m1", "on": ["a"], "do": [
+                {"send": "hum", "with": {"P": "a.loud*1 W"}, "energy": "a.loud*1 W", "from": "a.held"},
+                {"state": "a.far", "by": "sqrt(a.odd)*1 s^-1"}
+            ]},
+            {"id": "m2", "on": ["a"], "event": true, "when": "a.gets.hum.P>5 W", "do": [{"state": "a.vx", "by": "1 m s^-1"}]}
+        ]);
+        let p = json!({
+            "par": {"x": "0 m", "y": "0 m", "z": "0 m", "loud": "10"},
+            "state": {"odd": "1", "far": "0"}, "energy": {"held": "1e6 J"}
+        });
+        let q = json!({"par": {"x": "34 m", "y": "0 m", "z": "0 m"}, "state": {"vx": "0 m s^-1"}});
+        let hum = json!({"sends": {"P": "W"}, "carries": "energy"});
+        let mut w = world(&hum, &laws, &p, &q);
+        let heard = |w: &mut World, t: Ms| {
+            w.run_to(t).unwrap();
+            get(w, "t.q", "gets.hum.P")
+        };
+        assert_eq!(heard(&mut w, 10_000), 10.0);
+        assert_eq!(w.gaps().count(), 0);
+
+        w.set("t.p", "odd", &Quantity::plain(-1.0)).unwrap();
+        let held = get(&w, "t.p", "held");
+        // Silence takes 3.4 s like the sound.
+        assert_eq!([13_399, 13_400].map(|t| heard(&mut w, t)), [10.0, 0.0]);
+        w = w.look(20_000).unwrap();
+        assert_eq!(get(&w, "t.p", "held"), held);
+        let sorts: Vec<&str> = w.gaps().map(|g| g.note.sort.as_str()).collect();
+        assert_eq!(sorts, ["math"]);
+
+        w.set("t.p", "odd", &Quantity::plain(1.0)).unwrap();
+        assert_eq!([23_399, 23_400].map(|t| heard(&mut w, t)), [0.0, 10.0]);
+        assert!(w.books().unwrap().is_zero());
+    }
+
+    /// p stands at 0 m, q goes east from there at 1 m/s and keeps how far away it heard something. Its steps grow long.
+    fn walker(sends: &Value) -> World {
+        let laws = json!([
+            sends,
+            {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+            {"id": "m3", "on": ["a"], "event": true, "when": "a.gets.hum.near>1.5", "do": [{"state": "a.far", "by": "a.gets.hum.way"}]}
+        ]);
+        let p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m"}, "state": {"loud": "1"}});
+        let q = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1"}, "state": {"x": "0 m", "far": "0"}});
+        let hum = json!({"sends": {"v": "1"}, "num": {"r1": "1 m"}, "feel": {"near": "v", "way": "r/r1"}});
+        world(&hum, &laws, &p, &q)
+    }
+
+    /// What q sent off by a hum of 500 s: when it was heard, and how far away.
+    fn heard_at_500_m(w: &World) {
+        let events = w.events().iter().filter(|e| e.law == "m3");
+        let at: Vec<Ms> = events.map(|e| e.at_ms).collect();
+        assert!(
+            matches!(at[..], [t] if (549_999..=550_002).contains(&t)),
+            "{at:?}"
+        );
+        let far = get(w, "t.q", "far");
+        assert!((far - 500.0).abs() < 0.01, "{far}");
+        assert_eq!(w.gaps().count(), 0);
+    }
+
+    #[test]
+    fn a_pulse_finds_a_walker_where_he_is_when_it_is_sent() {
+        let calls = json!({"id": "m1", "on": ["a"], "every": "10000 s", "at": "500 s", "do": [{"send": "hum", "with": {"v": "2*a.loud"}}]});
+        let start = walker(&calls);
+        let mut once = start.clone();
+        once.run_to(499_999).unwrap();
+        // The step in which he is began long before.
+        let q = once.island_of("t.q").unwrap();
+        assert!(once.pace(q).unwrap().at_ms < 400_000);
+        once.run_to(700_000).unwrap();
+        heard_at_500_m(&once);
+        let want = once.save().unwrap();
+
+        for t in [80_000, 499_999, 500_000, 500_001] {
+            let mut w = start.clone();
+            w.run_to(t).unwrap();
+            w.look(t + 1_000).unwrap();
+            let mut again = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+            for w in [&mut w, &mut again] {
+                w.run_to(700_000).unwrap();
+                assert_eq!(w.save().unwrap(), want, "{t} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn news_of_what_lasts_finds_a_walker_where_he_is_when_it_is_sent() {
+        let sounds =
+            json!({"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]});
+        let mut w = walker(&sounds);
+        w.run_to(500_000).unwrap();
+        w.set("t.p", "loud", &Quantity::plain(2.0)).unwrap();
+        w.run_to(551_000).unwrap();
+        heard_at_500_m(&w);
+    }
 }

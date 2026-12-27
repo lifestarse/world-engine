@@ -395,7 +395,7 @@ A carrier says how something travels and what is felt of it: rays, a sound, a sm
 <!-- keys: carrier -->
 | Key of a carrier | What it holds |
 |---|---|
-| `sends` | what is sent: names with units, `{"P": "W"}` |
+| `sends` | what is sent: names with units, `{"P": "W"}`. At least one |
 | `speed` | how fast, in m s^-1. Without it nobody can send it |
 | `feel` | what is felt: names with expressions. They may use each other. Left out: what is sent is felt. A felt name must differ from every sent one |
 | `num` | numbers of its own |
@@ -405,7 +405,7 @@ A carrier says how something travels and what is felt of it: rays, a sound, a sm
 | `carries` | `energy` if it takes joules along |
 | `joins` | `max`: of several lasting signals the strongest counts. Left out: they add up |
 | `step` | by what share a lasting signal must change to be told anew; 0.1 if left out |
-| `adds` | sent names that add up over a group. Only checked in this build |
+| `adds` | sent names that add up over a group. In this build they only say which sent values are amounts, for the gap `unpaid`; without `adds` every sent value counts as one |
 | `pass` | what a link lets through. Only between rooms, which are not in this build yet, so nothing is held back; the check says so in a note |
 | `src`, `source` | where the numbers come from |
 
@@ -662,11 +662,12 @@ Units are told in base units: `kg m^2 s^-2` is J, `kg s^-3` is W m^-2, `m^-2 cd`
 
 An event with `"done": false` was due and could not happen; a gap says why.
 
-A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first instant (`at_ms`). The law does nothing there while it lasts.
+A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first instant (`at_ms`). The law does nothing there while it lasts, but for `unpaid`, `budget`, `unbounded` and
+`overdrawn`, where it goes on. A running row that is stopped, or of which a sent value has no number, sends nothing either: who hears it hears it end.
 
 | Sort | What it means | What to do |
 |---|---|---|
-| `range ...` | a formula or a carrier was asked outside the range in which it is true | another formula, or a condition that keeps the law inside |
+| `range ...` | a formula or a carrier was asked outside the range in which it is true. Of a carrier it names the sender, or the sender and the hearer | another formula, or a condition that keeps the law inside |
 | `math` | a division by zero, a root of something below 0 | guard it: `max(x, ...)`, or a condition |
 | `uphill` | heat would run from cold to hot without enough work | turn giver and taker about, or let a store pay |
 | `backwards` | the reaction would run back | `"reverse": true`, or a condition |
@@ -677,10 +678,10 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `stuck` | even the shortest step gives no result | look for a rate that is far too large |
 | `budget` | too many steps in one day; what follows is rougher | look for a law that switches on and off, or a rate far too large |
 | `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`) | write it otherwise |
-| `no place`, `no word` | sender or hearer lacks `x`, `y`, `z` or a word of `reads` | give the node the word |
-| `distance` | the distance is no finite number | look at the places |
+| `no place <node>`, `no word <node> <word>` | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |
+| `distance <from> <to>` | the distance is no finite number | look at the places |
 | `overdrawn` | more energy was taken from a carrier than was sent | the hearers together take more than there is; check their surfaces |
-| `unpaid` | a running row says more than it sends: the store that pays is nearly empty and gives almost nothing any more | let what is sent hang on what is left, or stop earlier, such as `"when": "a.held>5 J"` |
+| `unpaid` | a running row says more than it sends: it acts only in part, because it stands near a strict threshold (`<`, `>`), near the end of a store or near 0 K, and what it says is more than a tenth too high | let what is sent and its energy both hang on what is left, over a wide range, such as `10 W*min(1, a.held/20 J)`; a strict condition is no cure, the row can hover at it |
 | `endless` | one signal sets off more than 1000 events | look for events that set each other off |
 
 If more than 100000 signals are on their way, the run ends with an error. Look for three or more nodes that answer each other's pulses: the pulses double at every hop. Let an answer need something that
@@ -763,6 +764,7 @@ only node of a thing; `link` joins the nodes `p` and `q`.
 | `do {"send": "radiant_heat", "with": {"P": "1 W"}}` | `radiant_heat carries energy; say how much ("energy") and out of which store ("from")` | say both |
 | `do {"send": "light", "with": {"P": "1 W", "eta": "1 lm W^-1"}, "energy": "1 J"}` | `light carries no energy` | leave `energy` out |
 | `do {"send": "light", "with": {"P": "1 W", "eta": "1 lm W^-1"}, "from": "a"}` | `"from" says who gives the energy; say how much ("energy")` | leave `from` out, or say how much |
+| `carrier {"sends": {}}` | `sends nothing, so nobody could hear it` | name a value with its unit |
 | `carrier {"speed": "1 m"}` | `1 m has unit m, needs m s^-1` | a speed |
 | `carrier {"speed": "w.c*(1+w.day)"}` | `reads w.day, which runs with time; send it as a value` | send it as a value |
 | `carrier {"feel": {"P": "P"}}` | `"P" has two meanings` | another name for what is felt |
@@ -850,8 +852,9 @@ Until then everything stands in one open space: no walls hold back a signal, and
 
 * The shortest time is 1 ms. What comes and goes faster is not seen.
 * A running row does not notice a pulse, and so does not pass one on. Let an event do that.
-* Who walks at constant speed is told anew what he hears only at the ends of the steps in which he is worked out. After a long quiet time that can be late, and
-  who passes a sender within one long step does not hear it at all, without a gap. Another law that makes the steps of that node short, such as one that reads a short cycle, helps.
+* Who moves is told anew what he hears of a lasting signal only at the ends of the steps in which he is worked out. No step takes him, or a sender who moves, further than 2.5 x `step` of the carrier, and at
+  most a quarter, of the way between them (counted as 0.1 m at least). So news can be late by one such step, but nobody passes a sender unheard. A pulse, and every new telling, finds him where he is at that instant.
+* Two who are stepped apart and stay close together while both move fast make many short steps, up to the gap `budget`. A law that joins them lets them be stepped together.
 * A narrow pulse over a store that itself changes evenly can be stepped over. Over a clock (`w.day`, `a.age`) it is not.
 * A speed of a carrier that jumps on the way, or is 0 only in a very narrow stretch, is found only roughly.
 * The same exchange written twice is found only if both laws name the same `path` and the same kind or tag.

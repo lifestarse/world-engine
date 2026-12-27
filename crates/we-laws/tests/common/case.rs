@@ -6,7 +6,7 @@
 //!
 //! One file there is ours: `accounts.json`. It has the accounts of the outside at the end of each run and says itself how they were made. For
 //! some cases it has more: `by_hand` as in the files of the cases, `instead` with what takes the place of numbers and lines that the prototype
-//! gets wrong, and `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each
+//! gets wrong, `unpaid` with the laws of which this build says so and the prototype says nothing, and `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each
 //! says why.
 //!
 //! Three keys in the files of the cases say what is not compared:
@@ -285,7 +285,7 @@ impl Case {
         for h in &by_hand {
             out.extend(self.off_by_hand(h, run, tight));
         }
-        self.compare_gaps(run, tight, &mut out);
+        self.compare_gaps(run, tight, &own, &mut out);
         if self.row.get("only").is_none() {
             // Where the prototype is wrong its instants say nothing.
             let wrong = by_hand
@@ -661,10 +661,22 @@ impl Case {
     }
 
     /// The gaps by their place and text. The prototype writes that of a budget with its sort: `~budget@<island>`.
-    fn compare_gaps(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+    /// The prototype knows no gap `unpaid`. Those are compared with the laws that accounts.json names, one gap for each; all others with the prototype.
+    fn compare_gaps(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
+        let unpaid = run.last.gaps().filter(|g| g.note.sort == "unpaid");
+        let unpaid: Vec<&str> = unpaid
+            .filter_map(|g| Some(g.note.at.split_once('@')?.0))
+            .collect();
+        let laws: Vec<&str> = list(&own["unpaid"], "laws").iter().map(text).collect();
+        if unpaid != laws {
+            out.push(format!(
+                "unpaid is told of {unpaid:?}; accounts.json says {laws:?}"
+            ));
+        }
         let gaps: BTreeMap<&str, &str> = run
             .last
             .gaps()
+            .filter(|g| g.note.sort != "unpaid")
             .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
             .collect();
         let want = self.row["expected"]["gaps"][side(tight)].as_object();

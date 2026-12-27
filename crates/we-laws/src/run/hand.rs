@@ -43,7 +43,8 @@ impl World {
     /// Sets a state from outside, such as a hand on a switch; within its limits. `node` may also name a link (`thing#0`).
     /// Another pace of time than 1 is `not_yet("time_rate other than 1")`.
     ///
-    /// Who sends from its island is asked at once what it sends now, and who hears it is told (`ask_senders`).
+    /// Who sends from its island is asked at once what it sends now, and who hears it is told (`ask_senders`). If a place is set, the steps of those who
+    /// go by elsewhere end now too (`rouse`).
     ///
     /// Setting a speed, or the inertia of a node that moves, changes its energy of motion; the difference is booked on `~out.E.given/hand`. Setting a
     /// place books nothing. Refused: an inertia that is not above 0; a speed other than 0 for a node without mass.
@@ -284,7 +285,15 @@ impl World {
             motion::no_empty_flight(&self.book, &self.stores, n)?;
         }
         self.pay_motion(node, before)?;
-        self.tell_from(node)
+        self.tell_from(node)?;
+        let island = self.island_of(node).filter(|i| {
+            let island = self.binding.islands.get(*i);
+            island.is_some_and(|i| i.ways.places.contains(&slot))
+        });
+        match island {
+            Some(island) => self.rouse(island),
+            None => Ok(()),
+        }
     }
 
     /// No node and no link has another pace of time than 1, neither as a state nor as a fixed value.

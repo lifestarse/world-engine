@@ -4,6 +4,7 @@ use super::super::gauge::Warmth;
 use super::super::motion::movers;
 use super::super::place::Places;
 use super::super::store::{Owner, SlotId, StoreRow, Stores};
+use super::ways::Ways;
 use super::{Bound, Island, Pulse, Seat};
 use crate::book::Book;
 use crate::error::Result;
@@ -106,6 +107,7 @@ fn groups<'a>(places: &'a Places, laws: &'a [Bound]) -> (Vec<Island>, BTreeMap<&
             warmth: Vec::new(),
             movers: Vec::new(),
             longest_ms: None,
+            ways: Ways::default(),
         });
     }
     (islands, home)
