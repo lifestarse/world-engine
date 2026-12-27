@@ -853,7 +853,7 @@ Until then everything stands in one open space: no walls hold back a signal, and
 * The shortest time is 1 ms. What comes and goes faster is not seen.
 * A running row does not notice a pulse, and so does not pass one on. Let an event do that.
 * Who moves is told anew what he hears of a lasting signal only at the ends of the steps in which he is worked out. No step takes him, or a sender who moves, further than 2.5 x `step` of the carrier, and at
-  most a quarter, of the way between them (counted as 0.1 m at least). So news can be late by one such step, but nobody passes a sender unheard. A pulse, and every new telling, finds him where he is at that instant.
+  most a quarter, of the way between them (counted as 0.1 m at least). That is counted from where the two stand when his step begins. If the other one comes near meanwhile, so that the step is more than twice too long for the way that is left, it ends early and he is asked anew. So news can be late by one such step, but nobody passes a sender unheard. A pulse, and every new telling, finds him where he is at that instant.
 * Two who are stepped apart and stay close together while both move fast make many short steps, up to the gap `budget`. A law that joins them lets them be stepped together.
 * A narrow pulse over a store that itself changes evenly can be stepped over. Over a clock (`w.day`, `a.age`) it is not.
 * A speed of a carrier that jumps on the way, or is 0 only in a very narrow stretch, is found only roughly.

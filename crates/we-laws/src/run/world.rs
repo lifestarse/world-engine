@@ -324,6 +324,8 @@ impl World {
 
     /// Makes a finished step true, and tells who hears it what it sends. If its grains cannot be moved nothing of it is true.
     /// Gives whether an event in it changed a place at once; then the caller must [`World::rouse`] who goes by, when now is the end of the step.
+    /// Asking the senders may bring other islands to the end of this step, if somebody here came near one who is in a long step; then now is already
+    /// the end of the step.
     pub(super) fn take(&mut self, step: Ahead) -> Result<bool> {
         let binding = Arc::clone(&self.binding);
         let from = self.pace(step.island)?;

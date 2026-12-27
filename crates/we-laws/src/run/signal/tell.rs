@@ -14,6 +14,10 @@ use crate::error::{LawsError, Result};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// A stride may be this many times what is right for the distance now, before the step it was worked out for ends early. The other one goes at most a
+/// quarter of the way in his next step, and he himself then at most half of it: so the two cannot pass each other before one of them is asked again.
+const STALE: f64 = 2.0;
+
 /// What a running row sends at an instant.
 struct Now {
     emitter: String,
@@ -53,7 +57,8 @@ impl World {
     ///   told last, or if v became 0 or stopped being 0. Then [`super::Air`] holds it, the peak grows to it, or is 0 again if all values are 0.
     /// * `again`: for each lasting signal that is not silent and each hearer of it, if the sender or the hearer is a node of this island: the
     ///   [`super::Path`] is made anew, and if it [`super::Path::is_other_than`] the one in [`super::Heard`], this hearer is told.
-    /// * At last [`super::Signals::strides`] of the nodes here are worked out for the next step.
+    /// * At last [`super::Signals::strides`] of the nodes here are worked out for the next step, and whoever is in a step that has become too long,
+    ///   because somebody from here came near him, is brought to this instant ([`World::recall`]).
     pub(in crate::run) fn ask_senders(&mut self, island: usize) -> Result<()> {
         let binding = Arc::clone(&self.binding);
         let at_ms = self.pace(island)?.at_ms;
@@ -90,25 +95,64 @@ impl World {
         for (emitter, hearer) in self.moved(&binding, island, &mut then)? {
             self.tell(&emitter, &hearer, &mut then)?;
         }
-        self.measure(&binding, island, &mut then)
+        let outrun = self.measure(&binding, island, &mut then)?;
+        self.recall(outrun, at_ms)
+    }
+
+    /// Ends the steps of these islands at `at_ms` and works out their strides anew. An island that is being brought to now, and stands before it, calls
+    /// nobody: it does so when it has come there.
+    ///
+    /// It hangs only on what is saved and on places worked out from it, so it is the same after an opening. It comes to an end: whoever has been
+    /// brought here has a stride that is right for this instant.
+    fn recall(&mut self, islands: BTreeSet<usize>, at_ms: Ms) -> Result<()> {
+        if islands.is_empty() || at_ms < self.now_ms {
+            return Ok(());
+        }
+        // While a step is being taken, now is still the end of the one before.
+        self.now_ms = at_ms;
+        for island in islands {
+            self.bring(island)?;
+            // It may have stood here already, with a stride from before the other one came.
+            self.ask_senders(island)?;
+        }
+        Ok(())
     }
 
     /// How far each node of the island may go in its next step, by where all stand at the instant of `then`. The least of all routes counts, also
     /// of those on which nothing is sent now: that can begin while the step runs. Where nothing can come through (no way, a word that is lacking)
     /// there is no limit.
-    fn measure(&mut self, binding: &Binding, island: usize, then: &mut Then) -> Result<()> {
+    ///
+    /// Gives the islands of those at the other ends whose own stride is more than [`STALE`] times what is right for the distance now. Each fixed it when
+    /// he came to stand, and since then somebody from here came near.
+    fn measure(
+        &mut self,
+        binding: &Binding,
+        island: usize,
+        then: &mut Then,
+    ) -> Result<BTreeSet<usize>> {
+        let mut outrun = BTreeSet::new();
         let goers = binding.islands.get(island).map(|i| &i.ways.goers);
         for goer in goers.into_iter().flatten() {
             let mut most = f64::MAX;
             for route in &goer.routes {
                 let wave = wave(binding, &route.carrier)?;
                 if let Ok(path) = self.path(then, wave, &route.from, &route.to)? {
-                    most = most.min(stride(path.r_m, wave.step));
+                    let right = stride(path.r_m, wave.step);
+                    most = most.min(right);
+                    let other = if route.from == goer.node {
+                        &route.to
+                    } else {
+                        &route.from
+                    };
+                    let his = self.signals.strides.get(other);
+                    if his.is_some_and(|his| *his > STALE * right) {
+                        outrun.extend(self.island_of(other));
+                    }
                 }
             }
             self.signals.strides.insert(goer.node.clone(), most);
         }
-        Ok(())
+        Ok(outrun)
     }
 
     /// The pulses of an event that was taken at `at_ms` (line 1425). Each replaces the pulse in [`super::Signals::air`] of its own emitter, and every node
@@ -669,6 +713,55 @@ mod tests {
             let mut again = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
             for w in [&mut w, &mut again] {
                 w.run_to(700_000).unwrap();
+                assert_eq!(w.save().unwrap(), want, "{t} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn who_comes_fast_and_stops_ahead_of_a_slow_sender_hears_him_pass() {
+        // p hums and walks east at 1 m/s. q comes towards him at 100 m/s and stops at 2000 m, when p is at 980 m in steps that had grown long.
+        let laws = json!([
+            {"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+            {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+            {"id": "m3", "on": ["a"], "do": [{"state": "a.x", "by": "a.odd*1 m s^-1"}]},
+            {"id": "m4", "on": ["a"], "event": true, "when": "a.x<2000 m", "do": [{"state": "a.odd", "by": "100"}]},
+            {"id": "m5", "on": ["a"], "event": true, "when": "a.gets.hum.near>0.5", "do": [{"state": "a.far", "by": "a.gets.hum.way"}]}
+        ]);
+        let p = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1", "loud": "1"}, "state": {"x": "0 m"}});
+        let q = json!({"par": {"y": "0 m", "z": "0 m"}, "state": {"x": "100000 m", "odd": "-100", "far": "0"}});
+        let hum = json!({
+            "speed": "1000 m s^-1", "sends": {"v": "1"}, "num": {"r1": "1 m"},
+            "feel": {"near": "v*(10 m/(r+1 m))", "way": "r/r1"}
+        });
+        let start = world(&hum, &laws, &p, &q);
+        let mut once = start.clone();
+        once.run_to(981_000).unwrap();
+        assert_eq!(once.events().iter().filter(|e| e.law == "m4").count(), 1);
+        // The two are about 1020 m apart.
+        let most = once.signals.strides["t.p"];
+        assert!(most < 550.0, "{most}");
+
+        once.run_to(2_400_000).unwrap();
+        // It is felt as more than 0.5 within 19 m, and told a tenth and then a quarter of the way later at the most.
+        let heard = once.events().iter().filter(|e| e.law == "m5");
+        let heard: Vec<Ms> = heard.map(|e| e.at_ms).collect();
+        assert!(
+            matches!(heard[..], [t] if (1_979_000..=1_988_000).contains(&t)),
+            "{heard:?}"
+        );
+        let far = get(&once, "t.q", "far");
+        assert!((12.5..=19.0).contains(&far), "{far}");
+        assert_eq!(once.gaps().count(), 0);
+        let want = once.save().unwrap();
+
+        for t in [300_000, 979_999, 980_001, 1_500_000, 1_983_000] {
+            let mut w = start.clone();
+            w.run_to(t).unwrap();
+            w.look(t + 1_000).unwrap();
+            let mut again = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+            for w in [&mut w, &mut again] {
+                w.run_to(2_400_000).unwrap();
                 assert_eq!(w.save().unwrap(), want, "{t} ms");
             }
         }

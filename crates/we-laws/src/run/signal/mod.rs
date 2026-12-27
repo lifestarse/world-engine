@@ -14,7 +14,9 @@
 //! row of an event or a date sends a **pulse**. It is felt for the one instant at which it arrives, by events alone.
 //!
 //! **Who goes by.** Nobody who moves and hears a lasting carrier, or sends one, goes more than a quarter of the way to the other in one step (less, if `step` is
-//! less than 0.1). At the end of each step he is told anew, or heard anew, from where he is. So nobody passes a sender unheard ([`super::bind::ways`]).
+//! less than 0.1). At the end of each step he is told anew, or heard anew, from where he is.
+//! If the other one has come so near meanwhile that the step he is in could take him more than half of the way that is left (twice what is right now),
+//! that step ends at once. So nobody passes a sender unheard ([`super::bind::ways`]).
 //!
 //! **Silence.** A signal all of whose values are 0 is none. A pulse of it is not sent; a lasting one stops what was heard before.
 //!
@@ -59,7 +61,8 @@ pub struct Signals {
     /// By node and carrier, then by emitter: what is felt there now of each lasting signal. One that is felt as nothing has no entry.
     pub got: BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>,
     /// By name of a node that can move and that hears, or is heard, from elsewhere ([`super::bind::ways::Goer`]): how far it may go in one step, m. It is
-    /// worked out when its island comes to stand. The others may stand later when the same step is worked out again, after an opening; so it is saved.
+    /// worked out when its island comes to stand. If somebody comes near by motion, so that it is more than twice what is right, its island is brought
+    /// to that instant and it is worked out anew. The others may stand later when the same step is worked out again, after an opening; so it is saved.
     pub strides: BTreeMap<String, f64>,
 }
 

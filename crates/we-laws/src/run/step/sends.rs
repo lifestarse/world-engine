@@ -170,7 +170,8 @@ pub(in crate::run) fn stride(r_m: f64, step: f64) -> f64 {
 /// [`stride`]. The middle of the step is looked at as well as its end, so that there and back is seen.
 ///
 /// * To and from other islands: how far he goes himself, against [`super::super::signal::Signals::strides`]. Where the others are now is not asked,
-///   for they may stand later when this step is worked out again after an opening.
+///   for they may stand later when this step is worked out again after an opening. If one of them comes near while the step runs,
+///   `World::ask_senders` ends it.
 /// * Inside the island: how much the way between the two changes. So two who go together do not make steps short.
 /// * A word that a carrier reads: as a value that is sent, with the scale of its store in place of the peak.
 pub(super) fn too_far(course: &Course<'_>) -> bool {
@@ -259,10 +260,14 @@ mod tests {
             "stuff": {"k1": "1 kg"}, "T": "300 K",
             "energy": {"held": "10 J", "deep": "1e6 J"}, "state": {"full": "10"}
         });
+        placed(&book, &json!({"nodes": {"a": node}}))
+    }
+
+    /// A world under this book in which the thing `t` stands.
+    fn placed(book: &Value, thing: &Value) -> World {
         let mut s = Sources::default();
         s.add("book", &book.to_string()).unwrap();
-        let things = json!({"t": {"nodes": {"a": node}}});
-        s.add("things", &things.to_string()).unwrap();
+        s.add("things", &json!({"t": thing}).to_string()).unwrap();
         let c = check(&s, false);
         assert!(c.ok(), "{:?}", c.first_fault());
         let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
@@ -277,7 +282,11 @@ mod tests {
     }
 
     fn get(w: &World, word: &str) -> f64 {
-        w.get("t.a", word).unwrap().unwrap().value
+        at_node(w, "t.a", word)
+    }
+
+    fn at_node(w: &World, node: &str, word: &str) -> f64 {
+        w.get(node, word).unwrap().unwrap().value
     }
 
     fn shines(power: &str) -> Value {
@@ -340,5 +349,128 @@ mod tests {
         assert_eq!(run(json!(["P"])), Vec::<String>::new());
         // Where the carrier does not say which of them is an amount, each may be one.
         assert_eq!(run(json!([])), [format!("shines@t.a unpaid: {UNPAID}")]);
+    }
+
+    /// `t.p` sends the hum with this law and `t.q` hears it; m3 keeps what it felt when that rose above 0.5.
+    fn heard(sends: &Value, moves: &Value, feel: &Value, reads: &Value, thing: &Value) -> World {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "vx": ["m s^-1", "how fast it goes east"], "loud": ["1", "how loud it is"],
+                "lean": ["1", "a number that the hum reads"], "kept": ["1", "what was felt"]
+            },
+            "carriers": {
+                "hum": {"sends": {"v": "1"}, "speed": "1e6 m s^-1", "reads": reads, "feel": {"near": feel}}
+            },
+            "laws": [sends, moves, {
+                "id": "m3", "on": ["a"], "event": true, "when": "a.gets.hum.near>0.5",
+                "do": [{"state": "a.kept", "by": "a.gets.hum.near"}]
+            }]
+        });
+        placed(&book, thing)
+    }
+
+    /// When m3 happened.
+    fn kept_at(w: &World) -> Vec<i64> {
+        let events = w.events().iter().filter(|e| e.law == "m3");
+        events.map(|e| e.at_ms).collect()
+    }
+
+    fn lasting() -> Value {
+        json!({"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]})
+    }
+
+    /// Two who stand still, 10 m apart. The hum is felt as loud as `lean` of one of them says, which runs evenly.
+    fn leaning(sends: &Value, letter: &str, from: f64, by: f64) -> World {
+        let mut p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m", "loud": "1"}});
+        let mut q = json!({"par": {"x": "10 m", "y": "0 m", "z": "0 m"}, "state": {"kept": "0"}});
+        let whose = if letter == "a" { &mut p } else { &mut q };
+        whose["state"]["lean"] = json!(from.to_string());
+        let leans = json!({"id": "m2", "on": ["a"], "do": [{"state": "a.lean", "by": format!("{by} s^-1")}]});
+        let read = format!("{letter}.lean");
+        let feel = json!(format!("v*{read}"));
+        let reads = json!({ read: "1" });
+        let thing = json!({"nodes": {"p": p, "q": q}});
+        heard(sends, &leans, &feel, &reads, &thing)
+    }
+
+    #[test]
+    fn a_word_that_a_carrier_reads_makes_steps_short_while_it_changes() {
+        // Nothing else happens, so nothing else makes a step short.
+        for letter in ["a", "b"] {
+            for (from, by) in [(1.0, 0.1), (100.0, -0.1)] {
+                let mut w = leaning(&lasting(), letter, from, by);
+                for s in 1..=990 {
+                    w.run_to(s * 1000).unwrap();
+                    let is = from + by * s as f64;
+                    let felt = at_node(&w, "t.q", "gets.hum.near");
+                    // Not told of a tenth, and then one step of a quarter, each of the larger value: 1 / (0.9 x 0.75).
+                    let off = felt.max(is) / felt.min(is);
+                    assert!(off < 1.49, "{letter}.lean {is} felt as {felt} at {s} s");
+                }
+                assert!(w.work().0 < 1000, "{} steps", w.work().0);
+                assert_eq!(told(&w), Vec::<String>::new());
+            }
+        }
+    }
+
+    #[test]
+    fn a_pulse_is_felt_with_the_word_of_its_instant() {
+        let calls = json!({
+            "id": "m1", "on": ["a"], "every": "10000 s", "at": "500 s",
+            "do": [{"send": "hum", "with": {"v": "a.loud"}}]
+        });
+        let mut w = leaning(&calls, "b", 1.0, 0.1);
+        w.run_to(499_999).unwrap();
+        // No lasting hum makes its steps short: the one in which the hearer is began long before.
+        let q = w.island_of("t.q").unwrap();
+        assert!(w.pace(q).unwrap().at_ms < 400_000);
+        w.run_to(600_000).unwrap();
+        assert_eq!(kept_at(&w), [500_001]);
+        // 1 and 0.1 in each of 500 s.
+        let kept = at_node(&w, "t.q", "kept");
+        assert!((kept - 51.0).abs() < 1e-6, "{kept}");
+        assert_eq!(told(&w), Vec::<String>::new());
+    }
+
+    #[test]
+    fn two_of_one_island_who_pass_each_other_are_heard() {
+        // One law moves q alone, or both. They start 5 km apart and pass at 1 m. More than 0.5 is felt within 20 m.
+        let one = json!([{"state": "b.x", "by": "a.vx"}]);
+        let both = json!([{"state": "a.x", "by": "-a.vx"}, {"state": "b.x", "by": "a.vx"}]);
+        for (moves, speed, p) in [
+            (
+                one,
+                1,
+                json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m", "vx": "1 m s^-1", "loud": "1"}}),
+            ),
+            (
+                both,
+                2,
+                json!({
+                    "par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1", "loud": "1"}, "state": {"x": "0 m"}
+                }),
+            ),
+        ] {
+            let q =
+                json!({"par": {"y": "1 m", "z": "0 m"}, "state": {"x": "-5000 m", "kept": "0"}});
+            let thing = json!({"nodes": {"p": p, "q": q}, "links": [{"a": "p", "b": "q"}]});
+            let moves = json!({"id": "m2", "on": ["a", "b"], "do": moves});
+            let mut w = heard(&lasting(), &moves, &json!("v*(10 m/r)"), &json!({}), &thing);
+            assert_eq!(w.island_of("t.p"), w.island_of("t.q"));
+            w.run_to(10_000_000 / speed).unwrap();
+            let at = kept_at(&w);
+            let [once] = at[..] else {
+                panic!("{at:?}");
+            };
+            let (near_ms, meet_ms) = (4_980_000 / speed, 5_000_000 / speed);
+            assert!((near_ms..meet_ms).contains(&once), "{once}");
+            // Now they are 5 km apart again, and it is felt so: a tenth and one step of a quarter late at most.
+            let share = at_node(&w, "t.q", "gets.hum.near") / (10.0 / 5000.0);
+            assert!((0.999..1.4).contains(&share), "{share}");
+            assert!(w.work().0 < 1000, "{} steps", w.work().0);
+            assert_eq!(told(&w), Vec::<String>::new());
+        }
     }
 }
