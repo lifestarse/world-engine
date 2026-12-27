@@ -4,7 +4,7 @@ impl<S: EventStore> Engine<S> {
     /// Asks each scripted controller at a decision point once, in id order. The world settles
     /// after every decision, before the next controller looks: replay settles after each logged
     /// decision too, so both see the same world.
-    pub(in super::super) fn drive_scripted(&mut self) -> Result<bool, EngineError> {
+    pub(super) fn drive_scripted(&mut self) -> Result<bool, EngineError> {
         if self.replaying {
             return Ok(false);
         }
@@ -19,11 +19,7 @@ impl<S: EventStore> Engine<S> {
         let mut progress = false;
         for c in due {
             // The decision of an earlier controller may have changed this one's situation.
-            if !self
-                .sessions
-                .get(&c)
-                .is_some_and(|s| self.needs_decision(s))
-            {
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
                 continue;
             }
             let Ok((obs, changed)) = self.observe_session(c, true) else {
@@ -36,10 +32,7 @@ impl<S: EventStore> Engine<S> {
             self.scripted.insert(c, ctl);
             // The `IntentSubmitted` row replays the observation by itself, but not that it was shown to
             // the controller; the others replay neither.
-            let shown = self
-                .sessions
-                .get(&c)
-                .is_some_and(|s| !nothing_shown(&s.shown));
+            let shown = self.sessions.get(&c).is_some_and(|s| !nothing_shown(&s.shown));
             if changed && (shown || !matches!(decision, Decision::Act(_))) {
                 self.emit(WorldEvent::Observed { controller: c });
             }
@@ -87,11 +80,7 @@ impl<S: EventStore> Engine<S> {
         let at_point = self.needs_decision(&s);
         let obs = self.build_observation(&mut s)?;
         if shown {
-            s.shown = [
-                s.inbox.heard.len(),
-                s.inbox.felt.len(),
-                s.inbox.results.len(),
-            ];
+            s.shown = [s.inbox.heard.len(), s.inbox.felt.len(), s.inbox.results.len()];
         }
         let changed = at_point && self.sessions.get(&c) != Some(&s);
         if changed {
@@ -125,7 +114,7 @@ impl<S: EventStore> Engine<S> {
         Ok(issues)
     }
 
-    pub(in super::super) fn submit_with(
+    pub(super) fn submit_with(
         &mut self,
         c: ControllerId,
         intent: Intent,

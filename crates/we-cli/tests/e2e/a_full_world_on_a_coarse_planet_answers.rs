@@ -127,9 +127,7 @@ pub(super) fn recommit_snapshot(dir: &Path, change: impl FnOnce(&mut Value)) {
     let mut snap: Value = serde_json::from_slice(&bytes).unwrap();
     change(&mut snap);
     let bytes = we_core::canon::to_canon_bytes(&snap).unwrap();
-    record
-        .commit(Some(SnapshotWrite { bytes, keep: false }))
-        .unwrap();
+    record.commit(Some(SnapshotWrite { bytes, keep: false })).unwrap();
     // Dropping the record releases the writer lock.
 }
 
@@ -142,10 +140,7 @@ pub(super) fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
     recommit_snapshot(&dir, |snap| {
         let format = snap["format"].as_u64().expect("the format is stored");
         snap["format"] = json!(format - 1);
-        snap.as_object_mut()
-            .unwrap()
-            .remove("names_generator")
-            .expect("the hash is stored");
+        snap.as_object_mut().unwrap().remove("names_generator").expect("the hash is stored");
     });
     let (code, v) = we1(&["verify", &s(&dir)]);
     assert_eq!(code, 3, "{v}");
@@ -156,13 +151,7 @@ pub(super) fn a_save_of_another_snapshot_format_exits_with_the_version_code() {
     let (code, v) = we1(&["inspect", &s(&dir), "fingerprint"]);
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["error"]["code"], "version_mismatch", "{v}");
-    assert!(
-        v["error"]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("snapshot format"),
-        "{v}"
-    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("snapshot format"), "{v}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -180,15 +169,7 @@ pub(super) fn the_saved_config_of_another_snapshot_format_exits_with_the_version
     });
     let d = s(&dir);
     let run = ["run", d.as_str(), "--minutes", "30", "--quiet"];
-    let run_over = [
-        "run",
-        d.as_str(),
-        "--minutes",
-        "30",
-        "--quiet",
-        "--save-every",
-        "100",
-    ];
+    let run_over = ["run", d.as_str(), "--minutes", "30", "--quiet", "--save-every", "100"];
     let config = ["config", "--dir", d.as_str()];
     for args in [&run[..], &run_over[..], &config[..]] {
         let (code, v) = we1(args);
@@ -211,10 +192,7 @@ pub(super) fn a_save_of_another_names_generator_exits_with_the_version_code() {
     let save = "5a".repeat(16);
     let mut engine = String::new();
     recommit_snapshot(&dir, |snap| {
-        engine = snap["names_generator"]
-            .as_str()
-            .expect("the hash is stored")
-            .to_string();
+        engine = snap["names_generator"].as_str().expect("the hash is stored").to_string();
         snap["names_generator"] = json!(save);
     });
     assert_ne!(save, engine);
@@ -234,10 +212,7 @@ pub(super) fn a_save_of_another_names_generator_exits_with_the_version_code() {
     assert_eq!(code, 3, "{v}");
     assert_eq!(v["error"]["code"], "names_generator", "{v}");
     let detail = v["error"]["detail"].as_str().unwrap();
-    assert!(
-        detail.contains(&save) && detail.contains(&engine),
-        "{detail}"
-    );
+    assert!(detail.contains(&save) && detail.contains(&engine), "{detail}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -292,11 +267,7 @@ pub(super) fn a_run_longer_than_one_run_may_be_is_a_usage_error() {
     let dir = tmp("too_long");
     new_bare(&dir, 7, 2);
     let (code, r) = we1(&["run", &s(&dir), "--years", "10001", "--quiet"]);
-    assert_eq!(
-        (code, &r["error"]["code"]),
-        (1, &json!("span_too_long")),
-        "{r}"
-    );
+    assert_eq!((code, &r["error"]["code"]), (1, &json!("span_too_long")), "{r}");
     // The save is as it was, and a shorter run goes on from it.
     let (code, r) = we1(&["run", &s(&dir), "--minutes", "10", "--quiet"]);
     assert_eq!(code, 0, "{r}");
@@ -311,26 +282,13 @@ pub(super) fn a_run_reports_everyone_who_died_not_only_controlled_people() {
     let spec = dir.join("spec.json");
     std::fs::write(&spec, r#"{"persons": 1, "age_years": 120}"#).unwrap();
     let w = dir.join("w");
-    let (code, v) = we1(&[
-        "new",
-        &s(&w),
-        "--seed",
-        "5",
-        "--bare",
-        "--genesis",
-        &s(&spec),
-    ]);
+    let (code, v) = we1(&["new", &s(&w), "--seed", "5", "--bare", "--genesis", &s(&spec)]);
     assert_eq!(code, 0, "{v}");
     let (code, r) = we1(&["run", &s(&w), "--years", "22", "--quiet"]);
     assert_eq!(code, 0, "{r}");
     assert!(r.get("died").is_none(), "renamed: {r}");
     assert_eq!(r["controlled_died"], json!([]), "{r}");
-    let deaths: Vec<&str> = r["deaths"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d.as_str().unwrap())
-        .collect();
+    let deaths: Vec<&str> = r["deaths"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
     let (code, p) = we1(&["inspect", &s(&w), "people"]);
     assert_eq!(code, 0, "{p}");
     let mut dead: Vec<&str> = p["result"]["people"]
@@ -348,12 +306,7 @@ pub(super) fn a_run_reports_everyone_who_died_not_only_controlled_people() {
     // A later run counts only its own deaths: the earlier ones are not reported again.
     let (code, r2) = we1(&["run", &s(&w), "--days", "1", "--quiet"]);
     assert_eq!(code, 0, "{r2}");
-    let again: Vec<&str> = r2["deaths"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d.as_str().unwrap())
-        .collect();
+    let again: Vec<&str> = r2["deaths"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
     assert!(again.iter().all(|d| !deaths.contains(d)), "{r2}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -380,11 +333,7 @@ pub(super) fn laws_try(dir: &Path, text: &str) -> (i32, String) {
     let file = dir.join("try.json");
     std::fs::write(&file, text).unwrap();
     let mut out: Vec<u8> = Vec::new();
-    let code = run_cli(
-        ["we", "laws", "try", &s(&file)],
-        &mut std::io::empty(),
-        &mut out,
-    );
+    let code = run_cli(["we", "laws", "try", &s(&file)], &mut std::io::empty(), &mut out);
     (code, String::from_utf8(out).unwrap())
 }
 
@@ -396,11 +345,7 @@ pub(super) fn laws_try_tells_what_happens_when_two_things_meet() {
     let (code, out) = laws_try(&dir, &text);
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(
-        (&v["ok"], &v["laws"]),
-        (&json!(true), &json!("ordinary")),
-        "{v}"
-    );
+    assert_eq!((&v["ok"], &v["laws"]), (&json!(true), &json!("ordinary")), "{v}");
     let r = &v["result"];
     assert_eq!(r["first"], "flake", "{v}");
     let pieces = r["pieces"].as_array().unwrap();
@@ -409,10 +354,7 @@ pub(super) fn laws_try_tells_what_happens_when_two_things_meet() {
     let (piece, core) = (kg(&pieces[0]["kg"]), kg(&r["b"]["thing"]["kg"]));
     assert!(piece > 0.0 && core < 1.0, "{v}");
     let after = kg(&r["a"]["thing"]["kg"]) + core + piece + kg(&r["fines_kg"]);
-    assert!(
-        (after - 1.6).abs() < 1e-12,
-        "{after} kg after the blow: {v}"
-    );
+    assert!((after - 1.6).abs() < 1e-12, "{after} kg after the blow: {v}");
     // The same file gives the same bytes.
     assert_eq!(laws_try(&dir, &text), (code, out));
 
@@ -422,10 +364,6 @@ pub(super) fn laws_try_tells_what_happens_when_two_things_meet() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["result"]["first"], Value::Null, "{v}");
-    assert_eq!(
-        v["result"]["not_known"],
-        json!(["sandstone.flake_force"]),
-        "{v}"
-    );
+    assert_eq!(v["result"]["not_known"], json!(["sandstone.flake_force"]), "{v}");
     let _ = std::fs::remove_dir_all(&dir);
 }

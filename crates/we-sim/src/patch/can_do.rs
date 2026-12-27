@@ -6,24 +6,9 @@ impl PatchRun {
         if !bearing_deg.is_finite() || !metres.is_finite() || metres <= 0.0 {
             return Err(bad("go", "finite bearing and positive metres"));
         }
-        let Some(i) = self.focus_index() else {
-            return Err(SimError::NotAllowed("no_body"));
-        };
-        let (x, y, m) = (
-            self.creatures[i].x,
-            self.creatures[i].y,
-            self.creatures[i].medium,
-        );
-        let action = if m == Medium::Water
-            || self
-                .ground
-                .tile_at(x, y)
-                .is_some_and(|t| matches!(t, Tile::Sea | Tile::Lake))
-        {
-            PatchAction::Swim
-        } else {
-            PatchAction::Walk
-        };
+        let Some(i) = self.focus_index() else { return Err(SimError::NotAllowed("no_body")) };
+        let (x, y, m) = (self.creatures[i].x, self.creatures[i].y, self.creatures[i].medium);
+        let action = if m == Medium::Water || self.ground.tile_at(x, y).is_some_and(|t| matches!(t, Tile::Sea | Tile::Lake)) { PatchAction::Swim } else { PatchAction::Walk };
         if self.can_do(action).is_err() {
             return Err(SimError::NotAllowed("patch.gate"));
         }
@@ -48,16 +33,9 @@ impl PatchRun {
 
     /// The action gate (s10 4.6).
     pub fn can_do(&self, a: PatchAction) -> Result<(), GateReason> {
-        let Some(c) = self
-            .focus_index()
-            .map(|i| &self.creatures[i])
-            .filter(|c| c.alive)
-        else {
-            return Err(GateReason::NoBody);
-        };
+        let Some(c) = self.focus_index().map(|i| &self.creatures[i]).filter(|c| c.alive) else { return Err(GateReason::NoBody) };
         let tile = self.ground.tile_at(c.x, c.y);
-        let in_water =
-            c.medium == Medium::Water || tile.is_some_and(|t| matches!(t, Tile::Sea | Tile::Lake));
+        let in_water = c.medium == Medium::Water || tile.is_some_and(|t| matches!(t, Tile::Sea | Tile::Lake));
         match a {
             PatchAction::Walk => {
                 if c.age_y < 1.5 {
@@ -74,17 +52,8 @@ impl PatchRun {
                 if c.age_y < 1.5 {
                     return Err(GateReason::TooYoung);
                 }
-                let Some((tx, ty)) = cell_of(c.x, c.y) else {
-                    return Err(GateReason::NoWater);
-                };
-                let near = (ty.saturating_sub(1)..=(ty + 1).min(GRID - 1)).any(|yy| {
-                    (tx.saturating_sub(1)..=(tx + 1).min(GRID - 1)).any(|xx| {
-                        matches!(
-                            self.ground.tile(xx, yy),
-                            Tile::Sea | Tile::Lake | Tile::River
-                        )
-                    })
-                });
+                let Some((tx, ty)) = cell_of(c.x, c.y) else { return Err(GateReason::NoWater) };
+                let near = (ty.saturating_sub(1)..=(ty + 1).min(GRID - 1)).any(|yy| (tx.saturating_sub(1)..=(tx + 1).min(GRID - 1)).any(|xx| matches!(self.ground.tile(xx, yy), Tile::Sea | Tile::Lake | Tile::River)));
                 if !near {
                     return Err(GateReason::NoWater);
                 }
@@ -119,13 +88,9 @@ impl PatchRun {
         Ok(())
     }
 
-    pub(in super::super) fn hunt(&mut self) {
+    pub(super) fn hunt(&mut self) {
         let now = self.minute;
-        if !self
-            .creatures
-            .iter()
-            .any(|c| c.alive && !c.is_focus && !c.eats.is_empty())
-        {
+        if !self.creatures.iter().any(|c| c.alive && !c.is_focus && !c.eats.is_empty()) {
             return;
         }
         let mut by_tile: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -154,28 +119,17 @@ impl PatchRun {
                     if !prey.alive || prey.medium != medium {
                         continue;
                     }
-                    let kind = if prey.mind {
-                        DietItem::Sapient
-                    } else {
-                        DietItem::Species(prey.species.clone())
-                    };
+                    let kind = if prey.mind { DietItem::Sapient } else { DietItem::Species(prey.species.clone()) };
                     if !eats.contains(&kind) {
                         continue;
                     }
                     if self.r() < ATTACK {
-                        let (hid, vid, focus) = (
-                            self.creatures[h].id,
-                            self.creatures[v].id,
-                            self.creatures[v].is_focus,
-                        );
+                        let (hid, vid, focus) = (self.creatures[h].id, self.creatures[v].id, self.creatures[v].is_focus);
                         self.creatures[v].alive = false;
                         self.creatures[h].full_until = now + DIGEST;
                         self.kills.push((hid, vid, now));
                         if focus {
-                            self.fatal = Some(Fatal {
-                                cause: FatalCause::Predator,
-                                minute: now,
-                            });
+                            self.fatal = Some(Fatal { cause: FatalCause::Predator, minute: now });
                         }
                         break;
                     }
@@ -184,29 +138,17 @@ impl PatchRun {
         }
     }
 
-    pub(in super::super) fn arrivals(&mut self) {
-        self.creatures
-            .retain(|c| c.alive || c.is_focus || c.known_as.is_some());
+    pub(super) fn arrivals(&mut self) {
+        self.creatures.retain(|c| c.alive || c.is_focus || c.known_as.is_some());
         let groups = self.groups.clone();
         for g in &groups {
-            let living = self
-                .creatures
-                .iter()
-                .filter(|c| {
-                    c.alive
-                        && !c.is_focus
-                        && c.known_as.is_none()
-                        && c.species == g.species
-                        && c.mind == g.mind
-                })
-                .count() as u32;
+            let living = self.creatures.iter().filter(|c| c.alive && !c.is_focus && c.known_as.is_none() && c.species == g.species && c.mind == g.mind).count() as u32;
             let short = g.count.saturating_sub(living);
             if short == 0 {
                 continue;
             }
             let rate = f64::from(short) * INFLOW;
-            let extra =
-                (rate.floor() as u32 + u32::from(self.r() < rate - rate.floor())).min(short);
+            let extra = (rate.floor() as u32 + u32::from(self.r() < rate - rate.floor())).min(short);
             for _ in 0..extra {
                 self.spawn(g);
             }
@@ -290,42 +232,27 @@ impl PatchRun {
             return Some(0.0);
         }
         let phase = self.day_phase(sky);
-        let base = sky
-            .lux(self.origin + self.minute)
-            .or(phase.map(|p| match p {
-                DayPhase::Day => 10_000.0,
-                DayPhase::Twilight => 3.4,
-                DayPhase::Night => 0.05,
-            }))?;
-        Some(
-            if phase == Some(DayPhase::Night) && self.people_here > 0 && self.lit_streets {
-                base.max(10.0)
-            } else {
-                base
-            },
-        )
+        let base = sky.lux(self.origin + self.minute).or(phase.map(|p| match p {
+            DayPhase::Day => 10_000.0,
+            DayPhase::Twilight => 3.4,
+            DayPhase::Night => 0.05,
+        }))?;
+        Some(if phase == Some(DayPhase::Night) && self.people_here > 0 && self.lit_streets { base.max(10.0) } else { base })
     }
 
-    pub(in super::super) fn blocked(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+    pub(super) fn blocked(&self, a: (f64, f64), b: (f64, f64)) -> bool {
         let d = math::hypot(b.0 - a.0, b.1 - a.1);
         let n = (d / CELL_M).floor() as usize;
         (1..n).any(|i| {
             let f = i as f64 / n as f64;
-            self.ground
-                .tile_at(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
-                == Some(Tile::House)
+            self.ground.tile_at(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f) == Some(Tile::House)
         })
     }
 
     /// How the focus senses a creature. \[NEW\] interim rule until the we-perception senses core is
     /// wired by the scene layer: sight range from light and size, hearing from a point source with
     /// spherical spreading and 45 dB wall loss against the background, vibration within 25 m.
-    pub(in super::super) fn sense(
-        &self,
-        me: &PatchCreature,
-        c: &PatchCreature,
-        lux: Option<f64>,
-    ) -> Option<(Via, bool)> {
+    pub(super) fn sense(&self, me: &PatchCreature, c: &PatchCreature, lux: Option<f64>) -> Option<(Via, bool)> {
         let d = math::hypot(c.x - me.x, c.y - me.y);
         let wall = self.blocked((me.x, me.y), (c.x, c.y));
         let size = c.size_m.unwrap_or(if c.mind { 1.7 } else { 0.5 });
@@ -343,19 +270,9 @@ impl PatchRun {
             }
         }
         if moving {
-            let src = if c.medium == Medium::Water {
-                60.0
-            } else {
-                55.0
-            };
+            let src = if c.medium == Medium::Water { 60.0 } else { 55.0 };
             let level = src - 20.0 * math::log10(d.max(1.0)) - if wall { 45.0 } else { 0.0 };
-            let bg = if self.people_here >= 100 {
-                60.0
-            } else if self.people_here >= 10 {
-                45.0
-            } else {
-                20.0
-            };
+            let bg = if self.people_here >= 100 { 60.0 } else if self.people_here >= 10 { 45.0 } else { 20.0 };
             if level >= bg {
                 return Some((Via::Heard, false));
             }
@@ -363,57 +280,32 @@ impl PatchRun {
         felt.then_some((Via::Felt, false))
     }
 
-    pub(in super::super) fn opaque_ref(&self, id: u32) -> u32 {
+    pub(super) fn opaque_ref(&self, id: u32) -> u32 {
         let who = self.body.person.map(|p| p.0).unwrap_or(0);
-        (stream(self.seed, D_PATCH)
-            .sub("ref")
-            .sub(self.key.as_str())
-            .sub(who)
-            .unit(u64::from(id))
-            * 4_294_967_296.0) as u32
+        (stream(self.seed, D_PATCH).sub("ref").sub(self.key.as_str()).sub(who).unit(u64::from(id)) * 4_294_967_296.0) as u32
     }
 
-    pub(in super::super) fn warmth(&self) -> u8 {
-        [-15.0, 0.0, 10.0, 18.0, 27.0, 35.0]
-            .iter()
-            .filter(|t| self.ground.t_c >= **t)
-            .count() as u8
+    pub(super) fn warmth(&self) -> u8 {
+        [-15.0, 0.0, 10.0, 18.0, 27.0, 35.0].iter().filter(|t| self.ground.t_c >= **t).count() as u8
     }
 
     /// The perception slice of the focus (pure). None when the body is dead.
     pub fn perceive(&self, sky: &dyn PatchSky) -> Option<PerceptionSlice> {
-        let me = self
-            .focus_index()
-            .map(|i| &self.creatures[i])
-            .filter(|c| c.alive)?;
+        let me = self.focus_index().map(|i| &self.creatures[i]).filter(|c| c.alive)?;
         let lux = self.light(sky);
         let (tx, ty) = cell_of(me.x, me.y)?;
         let mut sees: Vec<Sighting> = Vec::new();
         for c in self.creatures.iter().filter(|c| c.alive && !c.is_focus) {
-            let Some((via, face)) = self.sense(me, c, lux) else {
-                continue;
-            };
+            let Some((via, face)) = self.sense(me, c, lux) else { continue };
             let label = match (via, c.known_as) {
                 (Via::Seen, Some(p)) if face => Label::Named(p),
-                (Via::Seen, _) if !c.mind || c.species == me.species => {
-                    Label::Species(c.species.clone())
-                }
+                (Via::Seen, _) if !c.mind || c.species == me.species => Label::Species(c.species.clone()),
                 (Via::Seen, _) => Label::UnfamiliarMind,
                 _ => Label::Unclear,
             };
             let d = math::hypot(c.x - me.x, c.y - me.y);
-            let bearing = math::atan2(c.y - me.y, c.x - me.x)
-                .to_degrees()
-                .round()
-                .rem_euclid(360.0) as u16
-                % 360;
-            sees.push(Sighting {
-                r#ref: self.opaque_ref(c.id),
-                via,
-                dist_dm: (d * 10.0).round() as u32,
-                label,
-                bearing_deg: bearing,
-            });
+            let bearing = math::atan2(c.y - me.y, c.x - me.x).to_degrees().round().rem_euclid(360.0) as u16 % 360;
+            sees.push(Sighting { r#ref: self.opaque_ref(c.id), via, dist_dm: (d * 10.0).round() as u32, label, bearing_deg: bearing });
         }
         sees.sort_by_key(|s| (s.dist_dm, s.r#ref));
         let more = sees.len().saturating_sub(MAX_SEEN) as u32;
@@ -424,81 +316,30 @@ impl PatchRun {
             10..=99 => 2,
             _ => 3,
         };
-        Some(PerceptionSlice {
-            species: me.species.clone(),
-            age_years: me.age_y.floor() as u32,
-            ground: self.ground.tile(tx, ty),
-            biome: self.ground.biome[ty * GRID + tx],
-            medium: me.medium,
-            settlement: SettlementKind::of(self.people_here),
-            crowd,
-            warmth: self.warmth(),
-            phase: self.day_phase(sky),
-            lux,
-            sees,
-            more,
-        })
+        Some(PerceptionSlice { species: me.species.clone(), age_years: me.age_y.floor() as u32, ground: self.ground.tile(tx, ty), biome: self.ground.biome[ty * GRID + tx], medium: me.medium, settlement: SettlementKind::of(self.people_here), crowd, warmth: self.warmth(), phase: self.day_phase(sky), lux, sees, more })
     }
 
-    pub(in super::super) fn note(
-        &mut self,
-        out: &mut Vec<Observation>,
-        key: String,
-        value: String,
-        importance: f64,
-    ) {
+    pub(super) fn note(&mut self, out: &mut Vec<Observation>, key: String, value: String, importance: f64) {
         if self.noted.get(&key) != Some(&value) {
             self.noted.insert(key.clone(), value.clone());
-            out.push(Observation {
-                key,
-                value,
-                minute: self.origin + self.minute,
-                importance,
-            });
+            out.push(Observation { key, value, minute: self.origin + self.minute, importance });
         }
     }
 
     /// Memory rows of this minute: only values that differ from the last noted one (s10 4.7).
-    pub(in super::super) fn observe(&mut self, sky: &dyn PatchSky) -> Vec<Observation> {
+    pub(super) fn observe(&mut self, sky: &dyn PatchSky) -> Vec<Observation> {
         let mut out = Vec::new();
-        let Some(slice) = self.perceive(sky) else {
-            return out;
-        };
-        self.note(
-            &mut out,
-            "here.ground".to_string(),
-            format!("{:?}", slice.ground).to_lowercase(),
-            0.1,
-        );
-        self.note(
-            &mut out,
-            "here.settled".to_string(),
-            format!("{:?}", slice.settlement).to_lowercase(),
-            0.1,
-        );
-        self.note(
-            &mut out,
-            "here.warmth".to_string(),
-            slice.warmth.to_string(),
-            0.1,
-        );
+        let Some(slice) = self.perceive(sky) else { return out };
+        self.note(&mut out, "here.ground".to_string(), format!("{:?}", slice.ground).to_lowercase(), 0.1);
+        self.note(&mut out, "here.settled".to_string(), format!("{:?}", slice.settlement).to_lowercase(), 0.1);
+        self.note(&mut out, "here.warmth".to_string(), slice.warmth.to_string(), 0.1);
         if let Some(p) = slice.phase {
-            self.note(
-                &mut out,
-                "here.light".to_string(),
-                format!("{p:?}").to_lowercase(),
-                0.1,
-            );
+            self.note(&mut out, "here.light".to_string(), format!("{p:?}").to_lowercase(), 0.1);
         }
         let mut kinds = BTreeSet::new();
         for s in &slice.sees {
             match &s.label {
-                Label::Named(p) => self.note(
-                    &mut out,
-                    format!("contact.{}", p.0),
-                    "alive".to_string(),
-                    0.6,
-                ),
+                Label::Named(p) => self.note(&mut out, format!("contact.{}", p.0), "alive".to_string(), 0.6),
                 Label::UnfamiliarMind => {
                     kinds.insert("unfamiliar_mind".to_string());
                 }
@@ -512,21 +353,9 @@ impl PatchRun {
             self.note(&mut out, format!("seen.kind.{k}"), "seen".to_string(), 0.2);
         }
         // A dead known contact lying within sight.
-        let me = self
-            .focus_index()
-            .map(|i| (self.creatures[i].x, self.creatures[i].y));
+        let me = self.focus_index().map(|i| (self.creatures[i].x, self.creatures[i].y));
         if let (Some(me), Some(lux)) = (me, slice.lux) {
-            let dead: Vec<u64> = self
-                .creatures
-                .iter()
-                .filter(|c| !c.alive && !c.is_focus)
-                .filter(|c| {
-                    math::hypot(c.x - me.0, c.y - me.1) <= 30.0
-                        && lux >= 1.0
-                        && !self.blocked(me, (c.x, c.y))
-                })
-                .filter_map(|c| c.known_as.map(|p| p.0))
-                .collect();
+            let dead: Vec<u64> = self.creatures.iter().filter(|c| !c.alive && !c.is_focus).filter(|c| math::hypot(c.x - me.0, c.y - me.1) <= 30.0 && lux >= 1.0 && !self.blocked(me, (c.x, c.y))).filter_map(|c| c.known_as.map(|p| p.0)).collect();
             for p in dead {
                 self.note(&mut out, format!("contact.{p}"), "dead".to_string(), 0.9);
             }
@@ -538,24 +367,13 @@ impl PatchRun {
     /// Returns (creature id, species, age in years, years left).
     pub fn befriend(&mut self, r: u32, person: PersonId) -> SimResult<(u32, String, f64, f64)> {
         let now = self.minute;
-        let ids: Vec<(usize, u32)> = self
-            .creatures
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.alive && c.mind && !c.is_focus)
-            .map(|(i, c)| (i, c.id))
-            .collect();
-        let Some((i, _)) = ids.into_iter().find(|(_, id)| self.opaque_ref(*id) == r) else {
-            return Err(SimError::NotAllowed("patch.no_such"));
-        };
+        let ids: Vec<(usize, u32)> = self.creatures.iter().enumerate().filter(|(_, c)| c.alive && c.mind && !c.is_focus).map(|(i, c)| (i, c.id)).collect();
+        let Some((i, _)) = ids.into_iter().find(|(_, id)| self.opaque_ref(*id) == r) else { return Err(SimError::NotAllowed("patch.no_such")) };
         let c = &mut self.creatures[i];
         if c.known_as.is_none() {
             c.known_as = Some(person);
         }
-        let left = c
-            .dies_at
-            .map(|d| (d - now).max(0) as f64 / MIN_PER_YEAR)
-            .unwrap_or(0.0);
+        let left = c.dies_at.map(|d| (d - now).max(0) as f64 / MIN_PER_YEAR).unwrap_or(0.0);
         Ok((c.id, c.species.clone(), c.age_y, left))
     }
 
@@ -568,12 +386,7 @@ impl PatchRun {
 
     /// Dead known contacts, for world sync.
     pub fn fallen(&self) -> Vec<PersonId> {
-        let mut v: Vec<PersonId> = self
-            .creatures
-            .iter()
-            .filter(|c| !c.alive && !c.is_focus)
-            .filter_map(|c| c.known_as)
-            .collect();
+        let mut v: Vec<PersonId> = self.creatures.iter().filter(|c| !c.alive && !c.is_focus).filter_map(|c| c.known_as).collect();
         v.sort();
         v.dedup();
         v

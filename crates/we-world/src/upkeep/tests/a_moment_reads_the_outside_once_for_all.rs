@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(in super::super) fn a_fainted_beast_sinks_once() {
+pub(super) fn a_fainted_beast_sinks_once() {
     let (mut e, mut run, _, who) = duel(7);
     let beast = ActorId::Creature(we_core::id::CreatureId(9));
     let mut x = we_links::SceneActor::person(beast, Xy { x: 1.0, y: 1.0 });
@@ -30,10 +30,7 @@ pub(in super::super) fn a_fainted_beast_sinks_once() {
         sank += usize::from(has_row(&rows, Code::Under, beast));
         let f = run.scene.fight.as_ref().unwrap();
         let now = f.bodies[&beast].body.breath_held_s;
-        assert!(
-            now.is_some_and(|t| t > held),
-            "its breath clock runs on: {now:?}"
-        );
+        assert!(now.is_some_and(|t| t > held), "its breath clock runs on: {now:?}");
         held = now.unwrap();
         assert!(status(&run, beast, FightStatus::Under), "moment {i}");
     }
@@ -46,7 +43,7 @@ pub(in super::super) fn a_fainted_beast_sinks_once() {
 }
 
 #[test]
-pub(in super::super) fn a_death_in_the_fight_outlives_the_sync_with_a_living_body() {
+pub(super) fn a_death_in_the_fight_outlives_the_sync_with_a_living_body() {
     let (e, mut run, _, c) = duel(7);
     let ca = ActorId::Person(c);
     assert!(vit(&e, c).conscious());
@@ -64,7 +61,7 @@ pub(in super::super) fn a_death_in_the_fight_outlives_the_sync_with_a_living_bod
 }
 
 #[test]
-pub(in super::super) fn a_flight_opens_a_pursuit() {
+pub(super) fn a_flight_opens_a_pursuit() {
     let mut e = bare(7, 4, |c| c.auto_scenes = true);
     let p = people(&e);
     let id = open(
@@ -90,7 +87,7 @@ pub(in super::super) fn a_flight_opens_a_pursuit() {
 }
 
 #[test]
-pub(in super::super) fn the_day_plan_opens_the_scene_of_the_hour() {
+pub(super) fn the_day_plan_opens_the_scene_of_the_hour() {
     let mut e = bare(11, 6, |c| c.scene.max_second = 1);
     let p = people(&e);
     let plan = e.day_plan(p[0]);
@@ -120,7 +117,7 @@ pub(in super::super) fn the_day_plan_opens_the_scene_of_the_hour() {
 }
 
 #[test]
-pub(in super::super) fn day_scenes_run_from_the_master_loop() {
+pub(super) fn day_scenes_run_from_the_master_loop() {
     let mut e = bare(13, 3, |c| c.scene.day_scenes = true);
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
@@ -148,7 +145,7 @@ pub(in super::super) fn day_scenes_run_from_the_master_loop() {
 }
 
 #[test]
-pub(in super::super) fn a_controlled_death_stops_the_loop() {
+pub(super) fn a_controlled_death_stops_the_loop() {
     let mut e = bare(5, 3, |_| {});
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
@@ -162,7 +159,7 @@ pub(in super::super) fn a_controlled_death_stops_the_loop() {
 /// DECISIONS 25 in a world with a planet: every hour of a day the light outside is the one of
 /// the scene environment, by the same sky and the same cloud and fog.
 #[test]
-pub(in super::super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() {
+pub(super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() {
     let cfg = EngineConfig {
         cosmos_subdiv: 2,
         ..Default::default()
@@ -184,11 +181,7 @@ pub(in super::super) fn the_light_outside_is_the_light_of_the_scene_environment_
         let scene = sc.outside.as_ref().unwrap().lux;
         assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");
         // The wild patches (`we_sim::daily::SiteSky`) read it from the oracles of we-sim.
-        assert_eq!(
-            we_sim::sky::lux_at(&e.st, &e.or, site, at),
-            Some(scene),
-            "hour {h}"
-        );
+        assert_eq!(we_sim::sky::lux_at(&e.st, &e.or, site, at), Some(scene), "hour {h}");
     }
 }
 
@@ -196,12 +189,13 @@ pub(in super::super) fn the_light_outside_is_the_light_of_the_scene_environment_
 /// scene in two moments. Its building class is unknown, so the hazards link skips the harm of
 /// each (ARCHITECTURE.md principle 5) and meets the same gap twice.
 #[test]
-pub(in super::super) fn a_gap_of_a_link_is_logged_once() {
+pub(super) fn a_gap_of_a_link_is_logged_once() {
     use we_hazards::local::{HazardEvent, HazardKind, Site};
     let mut e = bare(62, 5, |_| {});
     let p = people(&e);
     let site = e.st.people.get(p[0]).unwrap().core.site;
-    e.st.sites.get_mut(site).unwrap().hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+    e.st.sites.get_mut(site).unwrap().hazard_site =
+        Some(Site::flat(we_planet::Biome::Grassland));
     // Moments of a minute: the second wave starts in the second moment.
     let id = open_with_step(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)], 60);
     let run = e.scenes.get_mut(&id).unwrap();
@@ -233,10 +227,7 @@ pub(in super::super) fn a_gap_of_a_link_is_logged_once() {
     e.advance(Span::minutes(1)).unwrap();
     assert_eq!(fired(&e), ["tsunami.test.0", "tsunami.test.1"], "moment 1");
     for q in [p[0], p[1]] {
-        assert!(
-            e.st.people.get(q).unwrap().core.alive,
-            "no harm without a class"
-        );
+        assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
     }
     e.advance(Span::minutes(20)).unwrap();
     assert!(!e.open_scenes().contains(&id), "at most 20 moments of 60 s");
@@ -257,7 +248,7 @@ pub(in super::super) fn a_gap_of_a_link_is_logged_once() {
 }
 
 #[test]
-pub(in super::super) fn a_far_skip_demotes_to_statistical() {
+pub(super) fn a_far_skip_demotes_to_statistical() {
     let mut e = bare(3, 2, |c| {
         c.skip_threshold_days = 1;
         c.far_threshold_years = 1;
@@ -292,20 +283,13 @@ pub(in super::super) fn a_far_skip_demotes_to_statistical() {
     assert_eq!(rollups, rolled_up);
     for at in rollups {
         assert!(from < at && at < e.st.now, "{at:?}");
-        assert_eq!(
-            at.saturating_add(Span::std_days(1)).year(),
-            at.year() + 1,
-            "{at:?}"
-        );
+        assert_eq!(at.saturating_add(Span::std_days(1)).year(), at.year() + 1, "{at:?}");
     }
-    assert!(
-        e.st.people.values().any(|p| p.core.alive),
-        "somebody lives at the end"
-    );
+    assert!(e.st.people.values().any(|p| p.core.alive), "somebody lives at the end");
 }
 
 #[test]
-pub(in super::super) fn a_second_leaves_when_his_shift_is_due() {
+pub(super) fn a_second_leaves_when_his_shift_is_due() {
     let mut e = bare(61, 4, |_| {});
     let p = people(&e);
     let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
@@ -335,19 +319,11 @@ pub(in super::super) fn a_second_leaves_when_his_shift_is_due() {
     // A leg that carries nobody keeps him here.
     lame_leg(&mut e, p[1]);
     assert!(e.schedule_leavers(&e.scenes[&id], at).is_empty());
-    let body =
-        e.st.people
-            .get_mut(p[1])
-            .and_then(|x| x.body.as_mut())
-            .unwrap();
+    let body = e.st.people.get_mut(p[1]).and_then(|x| x.body.as_mut()).unwrap();
     assert!(body.wounds.pop().is_some());
     // The place does not: a sound non-swimmer in deep water has the speed 0 too.
     let actor = ActorId::Person(p[1]);
-    let x = e
-        .scenes
-        .get_mut(&id)
-        .and_then(|r| r.scene.actors.get_mut(&actor))
-        .unwrap();
+    let x = e.scenes.get_mut(&id).and_then(|r| r.scene.actors.get_mut(&actor)).unwrap();
     x.walk_ms = Some(0.0);
     assert_eq!(e.schedule_leavers(&e.scenes[&id], at), leave);
     // Without the shift nobody leaves; the lead never leaves by schedule.
@@ -364,7 +340,7 @@ pub(in super::super) fn a_second_leaves_when_his_shift_is_due() {
 /// roads are walked in the outside of the scene, or in one reading of the site, and inside the
 /// shift no road is asked for.
 #[test]
-pub(in super::super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
+pub(super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
     use we_sim::oracles::{RoadOracle, WalkPace, WeatherOracle, WeatherSample};
@@ -429,28 +405,14 @@ pub(in super::super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() 
     let moment = |e: &Engine<we_core::record::MemStore>| {
         sky.0.store(0, Ordering::Relaxed);
         roads.0.store(0, Ordering::Relaxed);
-        let gone: BTreeSet<ActorId> = e
-            .schedule_leavers(&e.scenes[&id], at)
-            .into_iter()
-            .map(|(a, _)| a)
-            .collect();
-        (
-            gone,
-            sky.0.load(Ordering::Relaxed),
-            roads.0.load(Ordering::Relaxed),
-        )
+        let gone: BTreeSet<ActorId> =
+            e.schedule_leavers(&e.scenes[&id], at).into_iter().map(|(a, _)| a).collect();
+        (gone, sky.0.load(Ordering::Relaxed), roads.0.load(Ordering::Relaxed))
     };
     let both = BTreeSet::from(workers.map(ActorId::Person));
-    assert!(
-        e.scenes[&id].scene.outside.is_some(),
-        "the scene knows its outside"
-    );
+    assert!(e.scenes[&id].scene.outside.is_some(), "the scene knows its outside");
     shift_in(&mut e, 10);
-    assert_eq!(
-        moment(&e),
-        (both.clone(), 0, 2),
-        "10 minutes to the shift, 13 to walk"
-    );
+    assert_eq!(moment(&e), (both.clone(), 0, 2), "10 minutes to the shift, 13 to walk");
     shift_in(&mut e, 20);
     assert_eq!(moment(&e), (BTreeSet::new(), 0, 2), "time enough");
     // Without an outside point of the scene the site is read once, not once for each.

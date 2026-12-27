@@ -12,10 +12,7 @@ fn hash_vectors() {
     assert_eq!(format!("{:016x}", blake2b64(b"abc")), "d8bb14d833d59559");
     assert_eq!(format!("{:016x}", blake2b64(b"")), "e4a6a0577479b2b4");
     assert!(Hash128::from_hex("xyz").is_none());
-    assert_eq!(
-        serde_json::to_string(&h).unwrap(),
-        "\"cf4ab791c62b8d2b2109c90275287816\""
-    );
+    assert_eq!(serde_json::to_string(&h).unwrap(), "\"cf4ab791c62b8d2b2109c90275287816\"");
     assert_ne!(hash128_chain(Hash128::ZERO, b"x"), hash128(b"x"));
     let mut both = vec![0u8; 16];
     both.extend_from_slice(b"x");
@@ -31,36 +28,16 @@ fn canonical_ordering_and_numbers() {
         m: Option<u8>,
         big: Wide,
     }
-    let s = to_canon_string(&S {
-        z: 1,
-        a: 1.0,
-        m: None,
-        big: Wide(-(1i128 << 100)),
-    })
-    .unwrap();
-    assert_eq!(
-        s,
-        "{\"a\":1.0,\"big\":\"-1267650600228229401496703205376\",\"m\":null,\"z\":1}"
-    );
+    let s = to_canon_string(&S { z: 1, a: 1.0, m: None, big: Wide(-(1i128 << 100)) }).unwrap();
+    assert_eq!(s, "{\"a\":1.0,\"big\":\"-1267650600228229401496703205376\",\"m\":null,\"z\":1}");
     assert_eq!(to_canon_string(&-0.0f64).unwrap(), "0.0");
     assert_eq!(to_canon_string(&0.1f64).unwrap(), "0.1");
     assert_eq!(to_canon_string(&1e300f64).unwrap(), "1e+300");
     assert_eq!(to_canon_string(&f64::NAN), Err(CanonError::NonFinite));
-    assert_eq!(
-        to_canon_string(&vec![f64::INFINITY]),
-        Err(CanonError::NonFinite)
-    );
+    assert_eq!(to_canon_string(&vec![f64::INFINITY]), Err(CanonError::NonFinite));
     let v = json!({"b": [1, {"y": 2, "x": "é\n"}], "a": true});
-    assert_eq!(
-        to_canon_string(&v).unwrap(),
-        "{\"a\":true,\"b\":[1,{\"x\":\"é\\n\",\"y\":2}]}"
-    );
-    let m: BTreeMap<String, u8> = [
-        ("é".to_string(), 1),
-        ("z".to_string(), 2),
-        ("A".to_string(), 3),
-    ]
-    .into();
+    assert_eq!(to_canon_string(&v).unwrap(), "{\"a\":true,\"b\":[1,{\"x\":\"é\\n\",\"y\":2}]}");
+    let m: BTreeMap<String, u8> = [("é".to_string(), 1), ("z".to_string(), 2), ("A".to_string(), 3)].into();
     assert_eq!(to_canon_string(&m).unwrap(), "{\"A\":3,\"z\":2,\"é\":1}");
 }
 
@@ -75,21 +52,11 @@ fn round_trip() {
     }
     let xs = vec![E::Unit, E::New(3), E::Tup(1, 2), E::Str { x: 2.5 }];
     let b = to_canon_bytes(&xs).unwrap();
-    assert_eq!(
-        String::from_utf8(b.clone()).unwrap(),
-        "[\"Unit\",{\"New\":3},{\"Tup\":[1,2]},{\"Str\":{\"x\":2.5}}]"
-    );
+    assert_eq!(String::from_utf8(b.clone()).unwrap(), "[\"Unit\",{\"New\":3},{\"Tup\":[1,2]},{\"Str\":{\"x\":2.5}}]");
     let back: Vec<E> = from_json_bytes(&b).unwrap();
     assert_eq!(back, xs);
     assert_eq!(xs.fingerprint(), back.fingerprint());
-    for x in [
-        0.1,
-        1.0 / 3.0,
-        1e-310,
-        123_456_789.123_456_78,
-        f64::MAX,
-        f64::MIN_POSITIVE,
-    ] {
+    for x in [0.1, 1.0 / 3.0, 1e-310, 123_456_789.123_456_78, f64::MAX, f64::MIN_POSITIVE] {
         let s = to_canon_string(&x).unwrap();
         let y: f64 = serde_json::from_str(&s).unwrap();
         assert_eq!(x.to_bits(), y.to_bits(), "{s}");
@@ -105,16 +72,10 @@ fn i128_helpers() {
         #[serde(with = "u128_str")]
         y: u128,
     }
-    let p = P {
-        x: -(1 << 90),
-        y: 1 << 100,
-    };
+    let p = P { x: -(1 << 90), y: 1 << 100 };
     let s = serde_json::to_string(&p).unwrap();
     assert_eq!(serde_json::from_str::<P>(&s).unwrap(), p);
-    assert_eq!(
-        serde_json::from_str::<P>("{\"x\":5,\"y\":6}").unwrap(),
-        P { x: 5, y: 6 }
-    );
+    assert_eq!(serde_json::from_str::<P>("{\"x\":5,\"y\":6}").unwrap(), P { x: 5, y: 6 });
     assert_eq!(to_canon_string(&p).unwrap(), s.replace(' ', ""));
 }
 
@@ -168,10 +129,7 @@ fn struct_map_keys_need_the_marker() {
         a: u8,
     }
     let m: BTreeMap<Plain, u8> = [(Plain { a: 1 }, 2)].into();
-    assert!(
-        to_canon_bytes(&m).is_err(),
-        "unmarked struct keys are refused at write time"
-    );
+    assert!(to_canon_bytes(&m).is_err(), "unmarked struct keys are refused at write time");
     assert!(m.try_fingerprint().is_err());
 }
 
@@ -186,47 +144,19 @@ fn patch_ops() {
     let ok = apply(
         &mut doc,
         &[
-            PatchOp::Replace {
-                path: "/hp".into(),
-                value: json!(1),
-            },
-            PatchOp::Add {
-                path: "/list/-".into(),
-                value: json!(3),
-            },
-            PatchOp::Add {
-                path: "/list/0".into(),
-                value: json!(0),
-            },
-            PatchOp::Remove {
-                path: "/a~1b/~0".into(),
-            },
-            PatchOp::Test {
-                path: "/hp".into(),
-                value: json!(1.0),
-            },
+            PatchOp::Replace { path: "/hp".into(), value: json!(1) },
+            PatchOp::Add { path: "/list/-".into(), value: json!(3) },
+            PatchOp::Add { path: "/list/0".into(), value: json!(0) },
+            PatchOp::Remove { path: "/a~1b/~0".into() },
+            PatchOp::Test { path: "/hp".into(), value: json!(1.0) },
         ],
     )
     .unwrap();
     assert!(ok);
     assert_eq!(doc, json!({"hp": 1, "list": [0, 1, 2, 3], "a/b": {}}));
     // no-op patch reports unchanged
-    assert!(!apply(
-        &mut doc,
-        &[PatchOp::Test {
-            path: "/hp".into(),
-            value: json!(1)
-        }]
-    )
-    .unwrap());
-    assert!(!apply(
-        &mut doc,
-        &[PatchOp::Replace {
-            path: "/hp".into(),
-            value: json!(1)
-        }]
-    )
-    .unwrap());
+    assert!(!apply(&mut doc, &[PatchOp::Test { path: "/hp".into(), value: json!(1) }]).unwrap());
+    assert!(!apply(&mut doc, &[PatchOp::Replace { path: "/hp".into(), value: json!(1) }]).unwrap());
 }
 
 #[test]
@@ -235,127 +165,34 @@ fn patch_atomicity_and_errors() {
     let mut doc = orig.clone();
     let e = apply(
         &mut doc,
-        &[
-            PatchOp::Replace {
-                path: "/hp".into(),
-                value: json!(1),
-            },
-            PatchOp::Test {
-                path: "/hp".into(),
-                value: json!(99),
-            },
-        ],
+        &[PatchOp::Replace { path: "/hp".into(), value: json!(1) }, PatchOp::Test { path: "/hp".into(), value: json!(99) }],
     );
     assert_eq!(e, Err(PatchError::TestFailed("/hp".into())));
     assert_eq!(doc, orig);
     let e = apply(
         &mut doc,
-        &[
-            PatchOp::Add {
-                path: "/new".into(),
-                value: json!(1),
-            },
-            PatchOp::Add {
-                path: "/hp/x".into(),
-                value: json!(1),
-            },
-        ],
+        &[PatchOp::Add { path: "/new".into(), value: json!(1) }, PatchOp::Add { path: "/hp/x".into(), value: json!(1) }],
     );
     assert_eq!(e, Err(PatchError::NotContainer("/hp/x".into())));
     assert_eq!(doc, orig);
-    assert_eq!(
-        apply(
-            &mut doc,
-            &[PatchOp::Replace {
-                path: "".into(),
-                value: json!({})
-            }]
-        ),
-        Err(PatchError::RootReplace)
-    );
-    assert_eq!(
-        apply(
-            &mut doc,
-            &[PatchOp::Remove {
-                path: "/nope".into()
-            }]
-        ),
-        Err(PatchError::Missing("/nope".into()))
-    );
-    assert_eq!(
-        apply(
-            &mut doc,
-            &[PatchOp::Replace {
-                path: "/nope".into(),
-                value: json!(1)
-            }]
-        ),
-        Err(PatchError::Missing("/nope".into()))
-    );
-    assert_eq!(
-        apply(
-            &mut doc,
-            &[PatchOp::Add {
-                path: "hp".into(),
-                value: json!(1)
-            }]
-        ),
-        Err(PatchError::BadPath("hp".into()))
-    );
-    assert_eq!(
-        apply(&mut doc, &[]),
-        Err(PatchError::BadPath(String::new()))
-    );
+    assert_eq!(apply(&mut doc, &[PatchOp::Replace { path: "".into(), value: json!({}) }]), Err(PatchError::RootReplace));
+    assert_eq!(apply(&mut doc, &[PatchOp::Remove { path: "/nope".into() }]), Err(PatchError::Missing("/nope".into())));
+    assert_eq!(apply(&mut doc, &[PatchOp::Replace { path: "/nope".into(), value: json!(1) }]), Err(PatchError::Missing("/nope".into())));
+    assert_eq!(apply(&mut doc, &[PatchOp::Add { path: "hp".into(), value: json!(1) }]), Err(PatchError::BadPath("hp".into())));
+    assert_eq!(apply(&mut doc, &[]), Err(PatchError::BadPath(String::new())));
     let mut arr = json!({"l": [1]});
-    assert!(apply(
-        &mut arr,
-        &[PatchOp::Add {
-            path: "/l/01".into(),
-            value: json!(1)
-        }]
-    )
-    .is_err());
-    assert!(apply(
-        &mut arr,
-        &[PatchOp::Add {
-            path: "/l/2".into(),
-            value: json!(1)
-        }]
-    )
-    .is_err());
-    assert!(apply(
-        &mut arr,
-        &[PatchOp::Remove {
-            path: "/l/-".into()
-        }]
-    )
-    .is_err());
+    assert!(apply(&mut arr, &[PatchOp::Add { path: "/l/01".into(), value: json!(1) }]).is_err());
+    assert!(apply(&mut arr, &[PatchOp::Add { path: "/l/2".into(), value: json!(1) }]).is_err());
+    assert!(apply(&mut arr, &[PatchOp::Remove { path: "/l/-".into() }]).is_err());
 }
 
 #[test]
 fn patch_wire_format_is_strict() {
     let ok: PatchOp = serde_json::from_str("{\"op\":\"add\",\"path\":\"/a\",\"value\":1}").unwrap();
-    assert_eq!(
-        ok,
-        PatchOp::Add {
-            path: "/a".into(),
-            value: json!(1)
-        }
-    );
-    assert!(
-        serde_json::from_str::<PatchOp>("{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/b\"}")
-            .is_err()
-    );
-    assert!(
-        serde_json::from_str::<PatchOp>("{\"op\":\"copy\",\"from\":\"/a\",\"path\":\"/b\"}")
-            .is_err()
-    );
-    assert!(
-        serde_json::from_str::<PatchOp>("{\"op\":\"remove\",\"path\":\"/a\",\"value\":1}").is_err()
-    );
+    assert_eq!(ok, PatchOp::Add { path: "/a".into(), value: json!(1) });
+    assert!(serde_json::from_str::<PatchOp>("{\"op\":\"move\",\"from\":\"/a\",\"path\":\"/b\"}").is_err());
+    assert!(serde_json::from_str::<PatchOp>("{\"op\":\"copy\",\"from\":\"/a\",\"path\":\"/b\"}").is_err());
+    assert!(serde_json::from_str::<PatchOp>("{\"op\":\"remove\",\"path\":\"/a\",\"value\":1}").is_err());
     assert!(serde_json::from_str::<PatchOp>("{\"op\":\"add\",\"path\":\"/a\"}").is_err());
-    assert_eq!(
-        to_canon_string(&ok).unwrap(),
-        "{\"op\":\"add\",\"path\":\"/a\",\"value\":1}"
-    );
+    assert_eq!(to_canon_string(&ok).unwrap(), "{\"op\":\"add\",\"path\":\"/a\",\"value\":1}");
 }

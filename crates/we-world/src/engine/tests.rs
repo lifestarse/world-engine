@@ -14,8 +14,7 @@ const EVENT: &str = "only.x";
 fn with_hazard(seed: u64, after: i64, data: hz::HazardKind) -> Engine<MemStore> {
     let mut e = bare(seed, 4);
     let into_day = e.st.now.minute().0.rem_euclid(STD_DAY_MINUTES);
-    e.advance(Span::minutes(STD_DAY_MINUTES - into_day))
-        .expect("advance");
+    e.advance(Span::minutes(STD_DAY_MINUTES - into_day)).expect("advance");
     e.or.weather = Some(Arc::new(CalmDays));
     let (now, epoch) = (e.st.now, e.st.epoch);
     let s = e.st.sites.get_mut(e.info.home_site).expect("home site");
@@ -48,60 +47,28 @@ fn a_restored_world_meets_a_hazard_in_the_same_places() {
 
 /// The flood comes on the last of `days` days after the save point.
 fn same_places_after_a_rollback(days: i64) {
-    let flood = hz::HazardKind::Flood {
-        depth_m: 0.3,
-        rise_m_h: 0.1,
-        fast: false,
-        onset: true,
-        flow_ms: 0.0,
-    };
+    let flood = hz::HazardKind::Flood { depth_m: 0.3, rise_m_h: 0.1, fast: false, onset: true, flow_ms: 0.0 };
     let mut e = with_hazard(52, days - 1, flood);
     let (home_site, head) = (e.info.home_site, e.info.head.expect("head"));
-    let loner =
-        e.st.people
-            .iter()
-            .map(|(id, _)| id)
-            .find(|p| *p != head)
-            .expect("somebody else");
+    let loner = e.st.people.iter().map(|(id, _)| id).find(|p| *p != head).expect("somebody else");
     // Without an address he has a dwelling of his own.
     e.st.people.get_mut(loner).expect("loner").ext.address = None;
     e.refresh_places();
     let house = e.graphs[&home_site].home_of[&loner];
-    assert_eq!(
-        e.graphs[&home_site]
-            .home_of
-            .values()
-            .filter(|h| **h == house)
-            .count(),
-        1
-    );
+    assert_eq!(e.graphs[&home_site].home_of.values().filter(|h| **h == house).count(), 1);
     let now = e.st.now;
     we_sim::life::apply_deaths(&mut e.st, &[(loner, "fall".into())], now);
     let sp = e.save_point().expect("save point");
     let graphs = e.graphs.clone();
     // The days after the save point: the damaged places and the fingerprint at their end.
     let run = |e: &mut Engine<MemStore>| {
-        e.advance(Span::minutes(days * STD_DAY_MINUTES))
-            .expect("advance");
-        let hit: Vec<PlaceId> =
-            e.st.sites
-                .get(home_site)
-                .expect("home site")
-                .hazards
-                .damage
-                .keys()
-                .copied()
-                .collect();
+        e.advance(Span::minutes(days * STD_DAY_MINUTES)).expect("advance");
+        let hit: Vec<PlaceId> = e.st.sites.get(home_site).expect("home site").hazards.damage.keys().copied().collect();
         (hit, e.fingerprint().expect("fingerprint"))
     };
     let ran_on = run(&mut e);
     assert!(!ran_on.0.is_empty(), "{days} days: the flood came");
-    assert_eq!(
-        ran_on.0.contains(&house),
-        days == 1,
-        "{days} days: the empty house is flooded: {:?}",
-        ran_on.0
-    );
+    assert_eq!(ran_on.0.contains(&house), days == 1, "{days} days: the empty house is flooded: {:?}", ran_on.0);
     e.rollback(sp).expect("rollback");
     assert_eq!(e.graphs, graphs, "the graphs of the save point are back");
     assert_eq!(e.or.place_graph(home_site), Some(&graphs[&home_site].graph));
@@ -113,33 +80,19 @@ fn same_places_after_a_rollback(days: i64) {
 #[test]
 fn a_storm_of_a_long_skip_spares_who_was_on_the_street_when_it_began() {
     let skip = EngineConfig::bare().skip_threshold_days + 1;
-    let trees = hz::HazardKind::Storm {
-        gust_ms: 20.0,
-        level: 0,
-        trees: 1.0,
-        cover: 1.0,
-    };
+    let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
     let mut e = with_hazard(53, skip - 1, trees);
     let (site, who) = (e.info.home_site, e.info.head.expect("head"));
     let street = e.graphs[&site].street;
     assert!(put(&mut e.st, ActorId::Person(who), street));
-    e.advance(Span::minutes(skip * STD_DAY_MINUTES))
-        .expect("advance");
+    e.advance(Span::minutes(skip * STD_DAY_MINUTES)).expect("advance");
     let skipped = e.god().events_of::<WorldEvent>().expect("events");
-    assert!(skipped
-        .iter()
-        .any(|w| matches!(w, WorldEvent::LongSkip { .. })));
+    assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { .. })));
     let met = &e.st.sites.get(site).expect("home site").hazards.applied;
-    assert!(
-        met.get(EVENT).is_some_and(|p| p.contains(&who)),
-        "the storm came: {met:?}"
-    );
+    assert!(met.get(EVENT).is_some_and(|p| p.contains(&who)), "the storm came: {met:?}");
     let p = e.st.people.get(who).expect("head");
     assert!(p.core.alive);
-    assert!(
-        p.body.as_ref().expect("body").wounds.is_empty(),
-        "a tree fell on him"
-    );
+    assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
 }
 
 /// DECISIONS 63: a far skip makes the home site Statistical, and its last days are settled only when it is
@@ -148,12 +101,7 @@ fn a_storm_of_a_long_skip_spares_who_was_on_the_street_when_it_began() {
 #[test]
 fn a_storm_of_a_far_skip_spares_who_is_on_the_street_when_it_is_caught_up() {
     let days = EngineConfig::bare().far_threshold_years * MINUTES_PER_YEAR / STD_DAY_MINUTES + 2;
-    let trees = hz::HazardKind::Storm {
-        gust_ms: 20.0,
-        level: 0,
-        trees: 1.0,
-        cover: 1.0,
-    };
+    let trees = hz::HazardKind::Storm { gust_ms: 20.0, level: 0, trees: 1.0, cover: 1.0 };
     let mut e = with_hazard(54, days - 3, trees);
     // The storm is inside the days that are run one by one.
     e.or.cfg.max_catchup_days = 5;
@@ -162,38 +110,20 @@ fn a_storm_of_a_far_skip_spares_who_is_on_the_street_when_it_is_caught_up() {
     for pid in e.st.residents(site) {
         put(&mut e.st, ActorId::Person(pid), street);
     }
-    let target =
-        e.st.now
-            .saturating_add(Span::minutes(days * STD_DAY_MINUTES));
+    let target = e.st.now.saturating_add(Span::minutes(days * STD_DAY_MINUTES));
     e.long_skip(target).expect("skip");
     // `events_of` reads committed rows only.
     e.commit(false, false).expect("commit");
     let skipped = e.god().events_of::<WorldEvent>().expect("events");
-    assert!(skipped
-        .iter()
-        .any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
+    assert!(skipped.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })));
     assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active);
-    let met =
-        e.st.sites
-            .get(site)
-            .expect("home site")
-            .hazards
-            .applied
-            .get(EVENT)
-            .cloned()
-            .unwrap_or_default();
+    let met = e.st.sites.get(site).expect("home site").hazards.applied.get(EVENT).cloned().unwrap_or_default();
     assert!(!met.is_empty(), "the storm came");
     for who in met {
-        assert_eq!(
-            e.st.whereabouts.place_of(ActorId::Person(who)),
-            Some(street)
-        );
+        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(street));
         let p = e.st.people.get(who).expect("met the storm");
         assert!(p.core.alive);
-        assert!(
-            p.body.as_ref().expect("body").wounds.is_empty(),
-            "a tree fell on him"
-        );
+        assert!(p.body.as_ref().expect("body").wounds.is_empty(), "a tree fell on him");
     }
 }
 
@@ -217,25 +147,15 @@ fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
         serde_json::from_value(e.st.acts.family_state[&family].get().clone()).unwrap()
     };
     // At noon the field is sown; the act that did it dated the store.
-    let sown = Plot {
-        tilled: 1.0,
-        crop: Some("wheat".into()),
-        sown: 1.0,
-        ..Plot::default()
-    };
+    let sown = Plot { tilled: 1.0, crop: Some("wheat".into()), sown: 1.0, ..Plot::default() };
     let world = || {
         let mut e = bare(88, 4);
         let to_noon = (STD_DAY_MINUTES / 2 - e.st.now.minute().0).rem_euclid(STD_DAY_MINUTES);
         e.advance(Span::minutes(to_noon)).unwrap();
         let field = TargetRef::Place(e.graphs[&e.info.home_site].keys["field"]);
-        let mut store = LandStore {
-            last_day: Some(day(&e)),
-            ..LandStore::default()
-        };
+        let mut store = LandStore { last_day: Some(day(&e)), ..LandStore::default() };
         store.plots.insert(field.clone(), sown.clone());
-        e.st.acts
-            .family_state
-            .insert(family.clone(), SimpleValue::of(&store).unwrap());
+        e.st.acts.family_state.insert(family.clone(), SimpleValue::of(&store).unwrap());
         (e, field)
     };
     let ((mut skipped, field), (mut stepped, _)) = (world(), world());
@@ -266,9 +186,7 @@ fn a_snapshot_of_another_format_is_refused_by_its_format() {
     let mut old: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
     old["scenes"] = serde_json::json!([{ "id": 1 }]);
     let unreadable = serde_json::to_vec(&old).expect("bytes");
-    let err = Snapshot::decode(&unreadable)
-        .err()
-        .expect("a scene without its fields");
+    let err = Snapshot::decode(&unreadable).err().expect("a scene without its fields");
     assert!(matches!(err, SnapshotError::Decode(_)), "{err:?}");
     old["format"] = serde_json::json!(3);
     let old = serde_json::to_vec(&old).expect("bytes");
@@ -313,10 +231,7 @@ fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
     assert_eq!(e.st.now, midnight);
     let into_day = midnight.minute().0.rem_euclid(STD_DAY_MINUTES);
     let left = STD_DAY_MINUTES - into_day;
-    assert!(
-        into_day != 0 && left < 60,
-        "the site lies east of longitude 0: {into_day}"
-    );
+    assert!(into_day != 0 && left < 60, "the site lies east of longitude 0: {into_day}");
 
     // Every house burns in the daily pass of the day that ended, and the survivors panic.
     let ev = we_sim::wide::house_fires(&mut e.st, &e.or, site, ended, midnight, 1.0);
@@ -334,10 +249,7 @@ fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
         let old = std::mem::replace(&mut p.plan.busy_until, now);
         e.st.schedule_wake(*pid, Some(old));
     }
-    assert!(
-        e.graphs != e.graphs_of_state(),
-        "the burnt homes are still in the graphs"
-    );
+    assert!(e.graphs != e.graphs_of_state(), "the burnt homes are still in the graphs");
     let targets = |e: &Engine<MemStore>| -> Vec<Option<PlaceId>> {
         alive
             .iter()
@@ -346,10 +258,7 @@ fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
     };
     let sims = |e: &Engine<MemStore>| e.god().events_of::<SimEvent>().expect("events");
     let (saved, run_to) = (e.fingerprint().expect("fingerprint"), targets(&e));
-    assert!(
-        run_to.iter().any(Option::is_some),
-        "somebody has to get out"
-    );
+    assert!(run_to.iter().any(Option::is_some), "somebody has to get out");
 
     let sp = e.save_point().expect("save point");
     let mut again = Engine::open(e.record.store().clone(), None).expect("open");
@@ -362,10 +271,7 @@ fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
     e.advance(Span::minutes(60)).expect("advance");
     again.advance(Span::minutes(60)).expect("advance");
     assert_eq!(sims(&again), sims(&e));
-    assert_eq!(
-        again.fingerprint().expect("fingerprint"),
-        e.fingerprint().expect("fingerprint")
-    );
+    assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
     let fled = sims(&e)[before..]
         .iter()
         .any(|ev| matches!(ev, SimEvent::Action { verb, done: true, .. } if verb.as_str() == we_sim::action::FLEE));
@@ -393,7 +299,12 @@ impl we_sim::oracles::WeatherOracle for CalmDays {
         let hour = we_hazards::local::HazardHour::calm(15.0, 60.0);
         Some(vec![hour; hours as usize])
     }
-    fn month_climate(&self, _: f64, _: f64, _: Instant) -> Option<we_hazards::local::MonthClimate> {
+    fn month_climate(
+        &self,
+        _: f64,
+        _: f64,
+        _: Instant,
+    ) -> Option<we_hazards::local::MonthClimate> {
         Some(we_hazards::local::MonthClimate::default())
     }
 }
@@ -450,9 +361,7 @@ fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
 
     let skips = e.god().events_of::<WorldEvent>().expect("events");
     assert!(
-        skips
-            .iter()
-            .any(|w| matches!(w, WorldEvent::LongSkip { far: false, .. })),
+        skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: false, .. })),
         "the span runs as one long skip"
     );
     let evs = e.god().events_of::<SimEvent>().expect("events");
@@ -468,16 +377,8 @@ fn who_was_rehomed_in_a_long_skip_can_lose_the_next_home_in_it() {
             .filter(|ev| matches!(ev, SimEvent::Displaced { who, cause } if *who == pid && cause == "quake"))
             .count();
         assert_eq!(lost, 2, "{pid:?} loses the first home and the next one");
-        let last = p
-            .ext
-            .displaced
-            .as_ref()
-            .and_then(|d| d.home)
-            .expect("a lost home");
-        assert!(
-            !first.contains(&last),
-            "{pid:?}: the second quake found the ruin"
-        );
+        let last = p.ext.displaced.as_ref().and_then(|d| d.home).expect("a lost home");
+        assert!(!first.contains(&last), "{pid:?}: the second quake found the ruin");
     }
     assert!(survivors > 0, "somebody lives through both quakes");
 }
@@ -502,53 +403,33 @@ fn a_panic_inside_a_long_skip_is_not_fled_from_in_the_hours_before_it() {
             let back = e.st.now;
             assert_eq!(back, end, "{case}");
             let skips = e.god().events_of::<WorldEvent>().expect("events");
-            assert!(
-                skips
-                    .iter()
-                    .any(|w| matches!(w, WorldEvent::LongSkip { far: f, .. } if *f == far)),
-                "{case}"
-            );
-            assert_eq!(
-                e.st.sites.get(site).expect("home site").lod,
-                Lod::Active,
-                "{case}"
-            );
+            assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: f, .. } if *f == far)), "{case}");
+            assert_eq!(e.st.sites.get(site).expect("home site").lod, Lod::Active, "{case}");
             for pid in e.st.residents(site) {
                 let busy = e.st.people.get(pid).expect("resident").plan.busy_until;
-                assert!(
-                    busy >= back.minute().0,
-                    "{case}: {pid:?} would act again from {busy} on"
-                );
+                assert!(busy >= back.minute().0, "{case}: {pid:?} would act again from {busy} on");
             }
 
             e.advance(Span::minutes(600)).expect("advance");
             let mut acted = 0;
             for ev in e.god().events_of::<SimEvent>().expect("events") {
-                let SimEvent::Action {
-                    actor, verb, start, ..
-                } = ev
-                else {
+                let SimEvent::Action { actor, verb, start, .. } = ev else {
                     continue;
                 };
-                assert!(
-                    start >= back,
-                    "{case}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}"
-                );
+                assert!(start >= back, "{case}: {actor:?} starts {verb:?} at {start:?}, before the return at {back:?}");
                 acted += 1;
             }
             assert!(acted > 0, "{case}: life goes on");
             // The stored anchor: the fear itself has faded by now.
-            afraid +=
-                e.st.residents(site)
-                    .into_iter()
-                    .filter_map(|p| e.st.people.get(p))
-                    .filter(|p| p.mind.fear.v >= e.or.mind.morale.flee_threshold)
-                    .count();
+            afraid += e
+                .st
+                .residents(site)
+                .into_iter()
+                .filter_map(|p| e.st.people.get(p))
+                .filter(|p| p.mind.fear.v >= e.or.mind.morale.flee_threshold)
+                .count();
         }
-        assert!(
-            afraid > 0,
-            "{days} days: nobody panicked, the test shows nothing"
-        );
+        assert!(afraid > 0, "{days} days: nobody panicked, the test shows nothing");
     }
 }
 
@@ -576,11 +457,7 @@ fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
         .iter()
         .filter_map(|p| e.st.people.get(*p).and_then(|p| p.ext.home))
         .collect();
-    assert_eq!(
-        homes.len(),
-        people.len(),
-        "seed {seed}: a house for each of them"
-    );
+    assert_eq!(homes.len(), people.len(), "seed {seed}: a house for each of them");
     (e, people)
 }
 
@@ -596,22 +473,11 @@ fn a_rebuild_gives_a_new_home_without_a_movement() {
         let who = ActorId::Person(head);
         assert!(put(&mut e.st, who, old));
         let before = e.st.now;
-        let span = (
-            before.saturating_add(Span::minutes(-1)),
-            before.saturating_add(Span::std_days(2)),
-        );
+        let span = (before.saturating_add(Span::minutes(-1)), before.saturating_add(Span::std_days(2)));
         let moves = e.st.whereabouts.moves_between(who, span.0, span.1);
 
-        let used: BTreeSet<_> =
-            e.st.people
-                .iter()
-                .filter_map(|(_, p)| p.ext.address)
-                .collect();
-        let address =
-            e.st.people
-                .get(head)
-                .and_then(|p| p.ext.address)
-                .expect("address");
+        let used: BTreeSet<_> = e.st.people.iter().filter_map(|(_, p)| p.ext.address).collect();
+        let address = e.st.people.get(head).and_then(|p| p.ext.address).expect("address");
         let mut free = address;
         while used.contains(&free) {
             free.house += 1;
@@ -631,28 +497,13 @@ fn a_rebuild_gives_a_new_home_without_a_movement() {
         e.refresh_places();
 
         let new = e.graphs[&site].home_of[&head];
-        assert!(
-            new != old && e.graphs[&site].place(old).is_none(),
-            "twice {twice}: the old home is gone"
-        );
+        assert!(new != old && e.graphs[&site].place(old).is_none(), "twice {twice}: the old home is gone");
         let trail = &e.st.whereabouts;
         assert_eq!(trail.place_of(who), Some(new), "twice {twice}");
         let then = before.saturating_add(Span::minutes(100));
-        assert_eq!(
-            trail.spot_at(who, then),
-            Some(we_space::whereabouts::Spot::At(new)),
-            "twice {twice}"
-        );
-        assert_eq!(
-            trail.moves_between(who, span.0, span.1),
-            moves,
-            "twice {twice}: nobody moved"
-        );
-        assert_eq!(
-            e.st.people.get(head).and_then(|p| p.ext.home),
-            Some(new),
-            "twice {twice}"
-        );
+        assert_eq!(trail.spot_at(who, then), Some(we_space::whereabouts::Spot::At(new)), "twice {twice}");
+        assert_eq!(trail.moves_between(who, span.0, span.1), moves, "twice {twice}: nobody moved");
+        assert_eq!(e.st.people.get(head).and_then(|p| p.ext.home), Some(new), "twice {twice}");
     }
 }
 
@@ -660,4 +511,3 @@ mod a_link_gap_names_its_link;
 use a_link_gap_names_its_link::*;
 
 mod a_snapshot_of_the_old_act_state_is_refus;
-use a_snapshot_of_the_old_act_state_is_refus::*;

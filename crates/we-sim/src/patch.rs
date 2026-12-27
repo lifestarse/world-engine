@@ -128,9 +128,7 @@ pub enum PatchBiome {
 impl PatchBiome {
     pub const fn richness(self) -> f64 {
         match self {
-            PatchBiome::Ocean | PatchBiome::Lake | PatchBiome::Grassland | PatchBiome::Savanna => {
-                1.0
-            }
+            PatchBiome::Ocean | PatchBiome::Lake | PatchBiome::Grassland | PatchBiome::Savanna => 1.0,
             PatchBiome::SeaIce | PatchBiome::Alpine => 0.2,
             PatchBiome::IceSheet => 0.02,
             PatchBiome::Tundra => 0.3,
@@ -144,10 +142,7 @@ impl PatchBiome {
         }
     }
     pub const fn vegetated(self) -> bool {
-        !matches!(
-            self,
-            PatchBiome::IceSheet | PatchBiome::SeaIce | PatchBiome::Barren
-        )
+        !matches!(self, PatchBiome::IceSheet | PatchBiome::SeaIce | PatchBiome::Barren)
     }
 }
 
@@ -175,25 +170,12 @@ pub struct Eco {
 
 impl Eco {
     /// Planet-relative densities times the local share: `land_rel * NPP(local)/NPP(planet) * vegetated`.
-    pub fn of(
-        planet_p_mm: f64,
-        planet_t_c: f64,
-        local_p_mm: f64,
-        local_t_c: f64,
-        vegetated_share: f64,
-    ) -> Eco {
+    pub fn of(planet_p_mm: f64, planet_t_c: f64, local_p_mm: f64, local_t_c: f64, vegetated_share: f64) -> Eco {
         let np = npp_miami(planet_p_mm, planet_t_c);
         let land_rel = np / NPP_EARTH;
-        let local = if np > 0.0 {
-            npp_miami(local_p_mm, local_t_c) / np
-        } else {
-            0.0
-        };
+        let local = if np > 0.0 { npp_miami(local_p_mm, local_t_c) / np } else { 0.0 };
         let (wp, wl) = (water_rel(planet_t_c), water_rel(local_t_c));
-        Eco {
-            rich_land: land_rel * local * vegetated_share.clamp(0.0, 1.0),
-            rich_water: wp * (wl / wp),
-        }
+        Eco { rich_land: land_rel * local * vegetated_share.clamp(0.0, 1.0), rich_water: wp * (wl / wp) }
     }
 }
 
@@ -257,9 +239,7 @@ pub fn vegetated(b: PatchBiome) -> bool {
 pub fn planet_land_means(planet: &we_planet::Planet) -> Option<(f64, f64)> {
     let (mut a, mut p, mut t) = (0.0, 0.0, 0.0);
     for i in 0..planet.n_cells() {
-        let Ok(c) = planet.cell(i as u32) else {
-            continue;
-        };
+        let Ok(c) = planet.cell(i as u32) else { continue };
         if c.land && c.area_km2 > 0.0 && c.precip_mm.is_finite() && c.t_mean_c.is_finite() {
             a += c.area_km2;
             p += c.area_km2 * c.precip_mm;
@@ -273,10 +253,7 @@ impl PatchGround {
     /// The ground of a refined planet patch (s10 4.2: `planet.refine(lat, lon, street, 41)`). Rows run
     /// south to north (y = 0 is the southern edge), columns west to east. `t_c` is the mean of the
     /// samples, `lon_deg` the patch centre; `day_h` comes from the sky layer. Wrong size = error.
-    pub fn from_refined(
-        r: &we_planet::refine::RefinedPatch,
-        day_h: Option<f64>,
-    ) -> SimResult<PatchGround> {
+    pub fn from_refined(r: &we_planet::refine::RefinedPatch, day_h: Option<f64>) -> SimResult<PatchGround> {
         if r.samples.len() != GRID || r.samples.iter().any(|row| row.len() != GRID) {
             return Err(bad("ground", "the refined patch must be 41 x 41"));
         }
@@ -290,41 +267,21 @@ impl PatchGround {
                 t += s.s.t_mean_c;
             }
         }
-        let g = PatchGround {
-            tiles,
-            biome,
-            t_c: t / (GRID * GRID) as f64,
-            day_h,
-            lon_deg: r.lon,
-            real: true,
-        };
+        let g = PatchGround { tiles, biome, t_c: t / (GRID * GRID) as f64, day_h, lon_deg: r.lon, real: true };
         g.check()?;
         Ok(g)
     }
 
     /// Refines the planet at a point (street level, 41 samples) and converts it (s10 4.2).
-    pub fn of_planet(
-        planet: &we_planet::Planet,
-        lat: f64,
-        lon: f64,
-        day_h: Option<f64>,
-    ) -> SimResult<PatchGround> {
-        let r = planet
-            .refine(
-                lat,
-                lon,
-                we_planet::records::RefineLevel::Street,
-                GRID as u32,
-            )
-            .map_err(|e| bad("ground.refine", e.to_string()))?;
+    pub fn of_planet(planet: &we_planet::Planet, lat: f64, lon: f64, day_h: Option<f64>) -> SimResult<PatchGround> {
+        let r = planet.refine(lat, lon, we_planet::records::RefineLevel::Street, GRID as u32).map_err(|e| bad("ground.refine", e.to_string()))?;
         PatchGround::from_refined(&r, day_h)
     }
 
     /// Ecology inputs of this ground (s10 4.3): planet land means against the local precipitation
     /// and temperature of the refined samples, with the vegetated share of the tiles.
     pub fn eco_of(r: &we_planet::refine::RefinedPatch, planet_p_mm: f64, planet_t_c: f64) -> Eco {
-        let all: Vec<&we_planet::refine::Sample> =
-            r.samples.iter().flatten().map(|s| &s.s).collect();
+        let all: Vec<&we_planet::refine::Sample> = r.samples.iter().flatten().map(|s| &s.s).collect();
         let n = all.len().max(1) as f64;
         let p = all.iter().map(|s| s.precip_mm).sum::<f64>() / n;
         let t = all.iter().map(|s| s.t_mean_c).sum::<f64>() / n;
@@ -334,15 +291,9 @@ impl PatchGround {
 
     /// A uniform ground (not from the planet: `real = false`).
     pub fn flat(tile: Tile, biome: PatchBiome, t_c: f64) -> PatchGround {
-        PatchGround {
-            tiles: vec![tile; GRID * GRID],
-            biome: vec![biome; GRID * GRID],
-            t_c,
-            day_h: None,
-            lon_deg: 0.0,
-            real: false,
-        }
+        PatchGround { tiles: vec![tile; GRID * GRID], biome: vec![biome; GRID * GRID], t_c, day_h: None, lon_deg: 0.0, real: false }
     }
+
 }
 
 /// What a creature eats.
@@ -578,54 +529,12 @@ struct FaunaRow {
 
 /// Base fauna table (s10 4.2): densities Damuth 1981 (Earth mammals); speeds are design defaults \[unverified\].
 const FAUNA: [FaunaRow; 6] = [
-    FaunaRow {
-        name: "rodent",
-        per_km2: 300.0,
-        span_y: 2.0,
-        speed: 25.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "bird",
-        per_km2: 150.0,
-        span_y: 4.0,
-        speed: 120.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "ungulate",
-        per_km2: 6.0,
-        span_y: 15.0,
-        speed: 90.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "predator",
-        per_km2: 0.6,
-        span_y: 12.0,
-        speed: 110.0,
-        medium: Medium::Land,
-        eats: &["rodent", "ungulate", "sapient"],
-    },
-    FaunaRow {
-        name: "fish",
-        per_km2: 400.0,
-        span_y: 5.0,
-        speed: 40.0,
-        medium: Medium::Water,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "predatory_fish",
-        per_km2: 3.0,
-        span_y: 20.0,
-        speed: 100.0,
-        medium: Medium::Water,
-        eats: &["fish", "sapient"],
-    },
+    FaunaRow { name: "rodent", per_km2: 300.0, span_y: 2.0, speed: 25.0, medium: Medium::Land, eats: &[] },
+    FaunaRow { name: "bird", per_km2: 150.0, span_y: 4.0, speed: 120.0, medium: Medium::Land, eats: &[] },
+    FaunaRow { name: "ungulate", per_km2: 6.0, span_y: 15.0, speed: 90.0, medium: Medium::Land, eats: &[] },
+    FaunaRow { name: "predator", per_km2: 0.6, span_y: 12.0, speed: 110.0, medium: Medium::Land, eats: &["rodent", "ungulate", "sapient"] },
+    FaunaRow { name: "fish", per_km2: 400.0, span_y: 5.0, speed: 40.0, medium: Medium::Water, eats: &[] },
+    FaunaRow { name: "predatory_fish", per_km2: 3.0, span_y: 20.0, speed: 100.0, medium: Medium::Water, eats: &["fish", "sapient"] },
 ];
 
 #[cfg(test)]

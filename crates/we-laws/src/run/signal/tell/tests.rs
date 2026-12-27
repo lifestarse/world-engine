@@ -84,8 +84,7 @@ fn walker(sends: &Value) -> World {
     ]);
     let p = json!({"par": {"x": "0 m", "y": "0 m", "z": "0 m"}, "state": {"loud": "1"}});
     let q = json!({"par": {"y": "0 m", "z": "0 m", "vx": "1 m s^-1"}, "state": {"x": "0 m", "away": "0"}});
-    let hum =
-        json!({"sends": {"v": "1"}, "num": {"r1": "1 m"}, "feel": {"near": "v", "way": "r/r1"}});
+    let hum = json!({"sends": {"v": "1"}, "num": {"r1": "1 m"}, "feel": {"near": "v", "way": "r/r1"}});
     world(&hum, &laws, &p, &q)
 }
 
@@ -178,7 +177,8 @@ fn who_comes_fast_and_stops_ahead_of_a_slow_sender_hears_him_pass() {
 
 #[test]
 fn news_of_what_lasts_finds_a_walker_where_he_is_when_it_is_sent() {
-    let sounds = json!({"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]});
+    let sounds =
+        json!({"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]});
     let mut w = walker(&sounds);
     w.run_to(500_000).unwrap();
     w.set("t.p", "loud", &Quantity::plain(2.0)).unwrap();

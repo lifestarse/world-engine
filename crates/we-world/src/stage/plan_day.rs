@@ -76,9 +76,9 @@ pub fn scene_end(spec: &SceneSpec, cfg: &SceneConfig, f: &EndFacts) -> Option<En
                 Some(IntOrStr::Int(n)) => {
                     u64::try_from(*n).is_ok_and(|s| f.stopped_sides.contains(&s))
                 }
-                Some(IntOrStr::Str(s)) => {
-                    s.parse::<u64>().is_ok_and(|s| f.stopped_sides.contains(&s))
-                }
+                Some(IntOrStr::Str(s)) => s
+                    .parse::<u64>()
+                    .is_ok_and(|s| f.stopped_sides.contains(&s)),
             },
             EndKind::Parted | EndKind::Fled | EndKind::Won | EndKind::BothOut => {
                 f.fight_end == Some(r.kind)

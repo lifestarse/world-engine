@@ -24,11 +24,7 @@ fn tables_validate() {
 fn a_trace_row_with_an_unknown_life_does_not_load() {
     let load = |text: &str| serde_json::from_str::<BTreeMap<String, TrTrace>>(text);
     assert_eq!(load(TRACES_JSON).unwrap(), data().traces);
-    let row = |life: &str| {
-        load(&format!(
-            r#"{{"dust": {{"sense": "see", "fade": "wind", "life": "{life}"}}}}"#
-        ))
-    };
+    let row = |life: &str| load(&format!(r#"{{"dust": {{"sense": "see", "fade": "wind", "life": "{life}"}}}}"#));
     assert_eq!(trace_hours(&row("days").unwrap()["dust"].life), 72.0);
     assert_eq!(trace_hours(&row("season").unwrap()["dust"].life), 2160.0);
     for bad in ["day", "hour", "Days", ""] {
@@ -51,9 +47,7 @@ fn routing_and_plans() {
         assert!((total - 1.0).abs() < 1e-9, "{id}");
     }
     let haircut = plan(&Target::Own("tr.cut_hair_client".into()), 0).unwrap();
-    assert!(
-        matches!(&haircut[0], PlanStep::Ref { target: Target::Ref { family, .. }, .. } if family == "body_care")
-    );
+    assert!(matches!(&haircut[0], PlanStep::Ref { target: Target::Ref { family, .. }, .. } if family == "body_care"));
 }
 
 #[test]
@@ -78,10 +72,7 @@ fn mine_ore_makes_ore_and_qualifies_trespass() {
     let r = resolve(&fr, &f, Some(Degree::Success)).unwrap();
     assert_eq!(r.made.as_deref(), Some("ore"));
     assert!(r.quals.iter().any(|q| q.key == "trespass"));
-    assert!(r
-        .effects
-        .iter()
-        .any(|e| matches!(e, MatEffect::Symbolic { key, .. } if key == "a3.face")));
+    assert!(r.effects.iter().any(|e| matches!(e, MatEffect::Symbolic { key, .. } if key == "a3.face")));
     let a = conditions(&data().classes["tr.mine_ore"], &f);
     f.domains = Some(domains_of("miner"));
     let b = conditions(&data().classes["tr.mine_ore"], &f);
@@ -94,40 +85,16 @@ fn delegate_and_ref_results() {
     let r = resolve(&frame("tr.shift", BTreeMap::new(), None).unwrap(), &f, None).unwrap();
     assert_eq!(r.done, None);
     assert_eq!(r.reason.as_deref(), Some("delegate"));
-    let r = resolve(
-        &frame("craft:build", BTreeMap::new(), None).unwrap(),
-        &f,
-        None,
-    )
-    .unwrap();
+    let r = resolve(&frame("craft:build", BTreeMap::new(), None).unwrap(), &f, None).unwrap();
     assert_eq!(r.refs, vec!["craft:build".to_string()]);
     // A chain names its unrun steps, a chained trades class among them; the related classes of
     // the 'refs' column are no steps.
     let client = TargetRef::Actor(ActorId::Person(PersonId(2)));
-    let roles = BTreeMap::from([
-        ("patient".to_string(), client.clone()),
-        ("recipient".to_string(), client),
-    ]);
-    let r = resolve(
-        &frame("tr.shave_client", roles.clone(), None).unwrap(),
-        &f,
-        Some(Degree::Success),
-    )
-    .unwrap();
-    assert_eq!(
-        r.refs,
-        vec![
-            "body_care:shave_other".to_string(),
-            "tr.take_payment".to_string()
-        ]
-    );
+    let roles = BTreeMap::from([("patient".to_string(), client.clone()), ("recipient".to_string(), client)]);
+    let r = resolve(&frame("tr.shave_client", roles.clone(), None).unwrap(), &f, Some(Degree::Success)).unwrap();
+    assert_eq!(r.refs, vec!["body_care:shave_other".to_string(), "tr.take_payment".to_string()]);
     assert!(!data().classes["tr.take_payment"].refs.is_empty());
-    let r = resolve(
-        &frame("tr.take_payment", roles, None).unwrap(),
-        &f,
-        Some(Degree::Success),
-    )
-    .unwrap();
+    let r = resolve(&frame("tr.take_payment", roles, None).unwrap(), &f, Some(Degree::Success)).unwrap();
     assert!(r.refs.is_empty(), "{:?}", r.refs);
 }
 
@@ -148,22 +115,11 @@ fn full_onet_pack_loads_with_checksums_and_covers_every_row() {
     assert_eq!(tsv_rows(&raw).len(), DWA_ROWS);
     // every DWA's IWA parent exists
     for r in p.dwa.values() {
-        assert!(
-            p.iwa.contains_key(r.parent.as_deref().unwrap_or("")),
-            "{}",
-            r.key
-        );
+        assert!(p.iwa.contains_key(r.parent.as_deref().unwrap_or("")), "{}", r.key);
     }
     // refs into this crate's families name a real class
     let fams = crate::family::MaterialFamily::all().unwrap();
-    let ids: BTreeSet<String> = fams
-        .iter()
-        .flat_map(|f| {
-            we_acts::ActFamily::classes(f)
-                .iter()
-                .map(|c| c.id.to_string())
-        })
-        .collect();
+    let ids: BTreeSet<String> = fams.iter().flat_map(|f| we_acts::ActFamily::classes(f).iter().map(|c| c.id.to_string())).collect();
     let mut missing = Vec::new();
     for r in p.dwa.values().chain(p.iwa.values()) {
         if let Target::Ref { family, class } = &r.target {
@@ -183,13 +139,7 @@ fn full_onet_pack_loads_with_checksums_and_covers_every_row() {
     missing.dedup();
     assert!(missing.is_empty(), "{missing:?}");
     let cov = coverage(Some(&p));
-    assert_eq!(
-        cov.iter()
-            .filter(|(k, _)| k.starts_with("dwa:"))
-            .map(|(_, v)| v)
-            .sum::<usize>(),
-        DWA_ROWS
-    );
+    assert_eq!(cov.iter().filter(|(k, _)| k.starts_with("dwa:")).map(|(_, v)| v).sum::<usize>(), DWA_ROWS);
 }
 
 /// s12 6.2: every rule row explains rows (port of test_rules_explain_rows).
@@ -197,18 +147,10 @@ fn full_onet_pack_loads_with_checksums_and_covers_every_row() {
 fn rules_explain_rows() {
     let p = full();
     let bad = p.provenance();
-    assert!(
-        bad.is_empty(),
-        "{} mismatches, first: {:?}",
-        bad.len(),
-        &bad[..bad.len().min(5)]
-    );
+    assert!(bad.is_empty(), "{} mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(5)]);
     // and the tagger reproduces the table from the titles alone
     for r in p.dwa.values() {
-        let iwa = p
-            .iwa
-            .get(r.parent.as_deref().unwrap_or(""))
-            .map(|i| &i.target);
+        let iwa = p.iwa.get(r.parent.as_deref().unwrap_or("")).map(|i| &i.target);
         let t = p.tag(&r.title, iwa).unwrap();
         assert_eq!(t.how, r.how.clone().unwrap(), "{}", r.key);
         if t.how != "iwa" {
@@ -241,9 +183,7 @@ fn tampered_pack_is_refused() {
 #[test]
 fn tagger_on_new_titles() {
     let p = full();
-    let t = p
-        .tag("Operate forklifts to move pallets in a warehouse.", None)
-        .unwrap();
+    let t = p.tag("Operate forklifts to move pallets in a warehouse.", None).unwrap();
     assert_eq!(t.target, Target::Own("tr.operate_lift".into()));
     assert_eq!(t.req.tool, vec!["crane".to_string()]);
     let t = p.tag("Use explosives underground in mines.", None).unwrap();
@@ -284,16 +224,10 @@ fn fr(k: &str) -> TradesFrame {
 fn mine_needs_pick_and_mine() {
     let mut f = base();
     f.place = set(&["mine"]);
-    assert_eq!(
-        judge(&fr("tr.mine_ore"), &f).as_deref(),
-        Some("no_tool:pick")
-    );
+    assert_eq!(judge(&fr("tr.mine_ore"), &f).as_deref(), Some("no_tool:pick"));
     f.have = set(&["pick"]);
     f.place = set(&["room"]);
-    assert_eq!(
-        judge(&fr("tr.mine_ore"), &f).as_deref(),
-        Some("no_place:mine")
-    );
+    assert_eq!(judge(&fr("tr.mine_ore"), &f).as_deref(), Some("no_place:mine"));
     f.place = set(&["mine"]);
     assert_eq!(judge(&fr("tr.mine_ore"), &f), None);
 }
@@ -301,11 +235,7 @@ fn mine_needs_pick_and_mine() {
 #[test]
 fn dwa_without_world_thing_refuses_by_itself() {
     let p = full();
-    let row = p
-        .dwa
-        .values()
-        .find(|r| r.tool.iter().any(|t| t == "computer"))
-        .unwrap();
+    let row = p.dwa.values().find(|r| r.tool.iter().any(|t| t == "computer")).unwrap();
     let f = frame(&row.key, BTreeMap::new(), Some(&p)).unwrap();
     assert_eq!(judge(&f, &base()).as_deref(), Some("no_tool:computer"));
 }
@@ -323,10 +253,7 @@ fn unknown_species_body_and_mind() {
     assert_eq!(judge(&fr("tr.keep_ledger"), &f).as_deref(), Some("light"));
     f.flags.insert("light".into(), true);
     f.flags.insert("literate".into(), false);
-    assert_eq!(
-        judge(&fr("tr.keep_ledger"), &f).as_deref(),
-        Some("literate")
-    );
+    assert_eq!(judge(&fr("tr.keep_ledger"), &f).as_deref(), Some("literate"));
     let mut f = base();
     f.have = set(&["writing", "paper"]);
     f.hands_free = Some(0);
@@ -337,15 +264,9 @@ fn unknown_species_body_and_mind() {
 fn recipient_needed_and_seen() {
     let mut f = base();
     f.people = Some(vec![]);
-    assert_eq!(
-        judge(&fr("tr.assign_work"), &f).as_deref(),
-        Some("no_recipient")
-    );
+    assert_eq!(judge(&fr("tr.assign_work"), &f).as_deref(), Some("no_recipient"));
     let mut roles = BTreeMap::new();
-    roles.insert(
-        "recipient".to_string(),
-        TargetRef::Actor(ActorId::Person(PersonId(77))),
-    );
+    roles.insert("recipient".to_string(), TargetRef::Actor(ActorId::Person(PersonId(77))));
     let g = frame("tr.assign_work", roles, None).unwrap();
     assert_eq!(judge(&g, &base()).as_deref(), Some("recipient_unseen"));
     let mut roles = BTreeMap::new();
@@ -355,10 +276,7 @@ fn recipient_needed_and_seen() {
     // refusal without attempt costs nothing; after an attempt it costs time
     let mut f = base();
     f.people = Some(vec![]);
-    assert_eq!(
-        resolve(&fr("tr.assign_work"), &f, None).unwrap().minutes,
-        0.0
-    );
+    assert_eq!(resolve(&fr("tr.assign_work"), &f, None).unwrap().minutes, 0.0);
     let mut f = base();
     f.place = set(&["mine"]);
     assert!(resolve(&fr("tr.mine_ore"), &f, None).unwrap().minutes > 0.0);
@@ -367,11 +285,7 @@ fn recipient_needed_and_seen() {
 #[test]
 fn plans_contain_only_closed_primitives_or_refs() {
     let cat = we_acts::ActsCatalog::standard();
-    let prims: BTreeSet<String> = cat
-        .prims()
-        .iter()
-        .map(|p| p.prim.key().to_string())
-        .collect();
+    let prims: BTreeSet<String> = cat.prims().iter().map(|p| p.prim.key().to_string()).collect();
     for id in data().classes.keys() {
         for s in plan(&Target::Own(id.clone()), 0).unwrap() {
             match s {
@@ -381,33 +295,15 @@ fn plans_contain_only_closed_primitives_or_refs() {
         }
     }
     let steps = plan(&Target::Own("tr.cut_hair_client".into()), 0).unwrap();
-    assert!(
-        matches!(&steps[0], PlanStep::Ref { target, .. } if target.key() == "body_care:cut_hair")
-    );
-    assert!(steps
-        .iter()
-        .any(|s| matches!(s, PlanStep::Prim { prim, .. } if prim == "exchange")));
+    assert!(matches!(&steps[0], PlanStep::Ref { target, .. } if target.key() == "body_care:cut_hair"));
+    assert!(steps.iter().any(|s| matches!(s, PlanStep::Prim { prim, .. } if prim == "exchange")));
 }
 
 #[test]
 fn dwa_routed_to_a_sibling_is_a_ref() {
     let p = full();
-    let row = p
-        .dwa
-        .values()
-        .find(|r| {
-            r.target.key() == "food:cook"
-                && r.tool.is_empty()
-                && r.place.is_empty()
-                && r.material.is_empty()
-        })
-        .unwrap();
-    let r = resolve(
-        &frame(&row.key, BTreeMap::new(), Some(&p)).unwrap(),
-        &base(),
-        None,
-    )
-    .unwrap();
+    let row = p.dwa.values().find(|r| r.target.key() == "food:cook" && r.tool.is_empty() && r.place.is_empty() && r.material.is_empty()).unwrap();
+    let r = resolve(&frame(&row.key, BTreeMap::new(), Some(&p)).unwrap(), &base(), None).unwrap();
     assert_eq!(r.done, None);
     assert_eq!(r.refs, vec!["food:cook".to_string()]);
 }
@@ -451,10 +347,7 @@ fn every_degree_resolves_and_is_deterministic() {
     f.place = set(&["mine"]);
     let mut roles = BTreeMap::new();
     roles.insert("patient".to_string(), TargetRef::Place(PlaceId(1)));
-    f.visible
-        .as_mut()
-        .unwrap()
-        .insert(TargetRef::Place(PlaceId(1)));
+    f.visible.as_mut().unwrap().insert(TargetRef::Place(PlaceId(1)));
     let g = frame("tr.mine_ore", roles, None).unwrap();
     let mut grades = BTreeSet::new();
     for v in [-4i8, -3, -2, -1, 1, 2, 3] {
@@ -465,22 +358,13 @@ fn every_degree_resolves_and_is_deterministic() {
     assert!(grades.len() >= 3, "{grades:?}");
     let full_r = resolve(&g, &f, Some(Degree::Success)).unwrap();
     assert_eq!(full_r.made.as_deref(), Some("ore"));
-    assert!(full_r
-        .effects
-        .iter()
-        .any(|e| matches!(e, MatEffect::Trace { .. })));
+    assert!(full_r.effects.iter().any(|e| matches!(e, MatEffect::Trace { .. })));
     let fail = resolve(&g, &f, Some(Degree::from_value(-1).unwrap())).unwrap();
-    assert!(!fail
-        .effects
-        .iter()
-        .any(|e| matches!(e, MatEffect::Trace { .. })));
+    assert!(!fail.effects.iter().any(|e| matches!(e, MatEffect::Trace { .. })));
     let mut l = base();
     l.have = set(&["writing", "paper"]);
     let k = fr("tr.keep_ledger");
-    assert_eq!(
-        resolve(&k, &l, Some(Degree::Success)),
-        resolve(&k, &l, Some(Degree::Success))
-    );
+    assert_eq!(resolve(&k, &l, Some(Degree::Success)), resolve(&k, &l, Some(Degree::Success)));
 }
 
 #[test]

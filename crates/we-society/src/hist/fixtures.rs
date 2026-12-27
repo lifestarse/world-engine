@@ -26,10 +26,7 @@ fn base(n: usize, adj: Vec<Vec<(u32, f64, f64)>>, seed: u64, fill: Fill) -> Hist
 pub fn ring(n: usize, seed: u64, fill: Fill) -> HistInput {
     let adj = (0..n)
         .map(|p| {
-            let mut v = vec![
-                (((p + n - 1) % n) as u32, 8.0, 200.0),
-                (((p + 1) % n) as u32, 8.0, 200.0),
-            ];
+            let mut v = vec![(((p + n - 1) % n) as u32, 8.0, 200.0), (((p + 1) % n) as u32, 8.0, 200.0)];
             v.sort_by_key(|x| x.0);
             v.dedup_by_key(|x| x.0);
             v

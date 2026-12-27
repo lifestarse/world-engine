@@ -208,11 +208,7 @@ pub struct EditResult {
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum LedgerError {
     #[error("revision conflict on {entity}: expected {expected}, actual {actual}")]
-    Conflict {
-        entity: LedgerId,
-        expected: u64,
-        actual: u64,
-    },
+    Conflict { entity: LedgerId, expected: u64, actual: u64 },
     #[error("the past is sealed up to {0}")]
     Sealed(Instant),
     #[error("idempotency key {0:?} reused with different content")]
@@ -296,9 +292,7 @@ fn check_address_key(natural: &Natural, scope: Option<PlanetId>) -> Result<(), L
     match natural {
         Natural::List(xs) if xs.len() == 2 => match (&xs[0], &xs[1]) {
             (Natural::List(path), Natural::Int(n))
-                if *n >= 0
-                    && !path.is_empty()
-                    && path.iter().all(|p| matches!(p, Natural::Int(_))) =>
+                if *n >= 0 && !path.is_empty() && path.iter().all(|p| matches!(p, Natural::Int(_))) =>
             {
                 Ok(())
             }
@@ -310,9 +304,7 @@ fn check_address_key(natural: &Natural, scope: Option<PlanetId>) -> Result<(), L
 
 /// Address doc: keys subset of {name, note}; name a non-empty string. Formula fields can never be overridden.
 fn check_address_doc(doc: &Value) -> Result<(), LedgerError> {
-    let Value::Object(m) = doc else {
-        return Err(LedgerError::BadAddress);
-    };
+    let Value::Object(m) = doc else { return Err(LedgerError::BadAddress) };
     for (k, v) in m {
         match k.as_str() {
             "name" => {
@@ -379,10 +371,7 @@ impl LedgerState {
                 if seq > self.loaded {
                     self.loaded = seq;
                 }
-                self.rejected.push(RejectedRow {
-                    seq,
-                    error: e.clone(),
-                });
+                self.rejected.push(RejectedRow { seq, error: e.clone() });
                 Some(e)
             }
         }
@@ -449,9 +438,7 @@ impl LedgerState {
             if let Some(old) = r.merged {
                 let o = self.resolve(old);
                 if o == t {
-                    return Err(LedgerError::Malformed(
-                        "an entity cannot be merged into itself",
-                    ));
+                    return Err(LedgerError::Malformed("an entity cannot be merged into itself"));
                 }
                 let oe = self.entities.get(&o).ok_or(LedgerError::NoEntity(old))?;
                 if oe.kind != r.kind {
@@ -499,11 +486,7 @@ impl LedgerState {
         let eid = self.resolve(r.entity);
         let got = self.entities.get(&eid).ok_or(LedgerError::NoEntity(eid))?;
         if got.rev != r.expect {
-            return Err(LedgerError::Conflict {
-                entity: eid,
-                expected: r.expect,
-                actual: got.rev,
-            });
+            return Err(LedgerError::Conflict { entity: eid, expected: r.expect, actual: got.rev });
         }
         if r.at < got.at {
             return Err(LedgerError::NotMonotonic);
@@ -516,6 +499,7 @@ impl LedgerState {
         canon::to_canon_bytes(&doc).map_err(|_| LedgerError::BadDoc)?;
         Ok((eid, doc))
     }
+
 }
 
 /// A validated row ready to be added to the record, or the stored result of an idempotent repeat,

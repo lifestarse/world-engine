@@ -13,10 +13,7 @@ fn thing(n: u64) -> EntityId {
 }
 
 fn item(n: u64, spec: &str, owner: Option<ActorId>) -> ElItem {
-    ElItem {
-        owner,
-        ..ElItem::of(thing(n), spec, None, 1.0)
-    }
+    ElItem { owner, ..ElItem::of(thing(n), spec, None, 1.0) }
 }
 
 /// At a place of 'place_owner' with these things in the hands.
@@ -39,24 +36,9 @@ fn named(class: &str, role: &str, id: EntityId) -> ElFrame {
 fn offences(fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, Option<EntityId>)> {
     let r = judge(fr, f).unwrap();
     let o = outcome(fr, &r, Some(Degree::Success), f).unwrap();
-    let rows: Vec<&SocialQual> = o
-        .effects
-        .iter()
-        .filter_map(|e| {
-            if let MatEffect::Qual(q) = e {
-                Some(q)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(
-        rows.iter().map(|q| q.key.clone()).collect::<Vec<_>>(),
-        r.society
-    );
-    rows.into_iter()
-        .filter_map(|q| q.offence.map(|k| (k, q.victim.clone())))
-        .collect()
+    let rows: Vec<&SocialQual> = o.effects.iter().filter_map(|e| if let MatEffect::Qual(q) = e { Some(q) } else { None }).collect();
+    assert_eq!(rows.iter().map(|q| q.key.clone()).collect::<Vec<_>>(), r.society);
+    rows.into_iter().filter_map(|q| q.offence.map(|k| (k, q.victim.clone()))).collect()
 }
 
 fn against(kind: OffenceKind, who: ActorId) -> (OffenceKind, Option<EntityId>) {
@@ -66,10 +48,7 @@ fn against(kind: OffenceKind, who: ActorId) -> (OffenceKind, Option<EntityId>) {
 #[test]
 fn fire_wrongs_the_owner_of_what_burns() {
     let light = |spec: &str, owner: Option<ActorId>| {
-        let f = at_place(
-            None,
-            vec![item(1, "flint_steel", Some(ME)), item(2, spec, owner)],
-        );
+        let f = at_place(None, vec![item(1, "flint_steel", Some(ME)), item(2, spec, owner)]);
         let fr = named("set_fire", "patient", thing(2));
         let c = &data().classes["el.set_fire"];
         (core_offences(c, &bind(&fr, &f), &f), offences(&fr, &f))
@@ -78,31 +57,16 @@ fn fire_wrongs_the_owner_of_what_burns() {
         assert_eq!(light("torch", owner), (vec![], vec![]), "{owner:?}");
     }
     // The core has the arson of another's thing: here is only the damage.
-    assert_eq!(
-        light("firewood", Some(OTHER)),
-        (
-            vec![(OffenceKind::Arson, OTHER)],
-            vec![against(OffenceKind::Damaged, OTHER)]
-        )
-    );
+    assert_eq!(light("firewood", Some(OTHER)), (vec![(OffenceKind::Arson, OTHER)], vec![against(OffenceKind::Damaged, OTHER)]));
 
     // The core knows no owner of a place, so both are said here.
     let burn = |owner: Option<ActorId>| {
         let mut f = at_place(owner, vec![item(1, "flint_steel", Some(ME))]);
         // The stack that lies there.
         f.laid_fuel = true;
-        offences(
-            &named("set_fire", "patient", EntityId::Place(PlaceId(4))),
-            &f,
-        )
+        offences(&named("set_fire", "patient", EntityId::Place(PlaceId(4))), &f)
     };
-    assert_eq!(
-        burn(Some(OTHER)),
-        [
-            against(OffenceKind::Arson, OTHER),
-            against(OffenceKind::Damaged, OTHER)
-        ]
-    );
+    assert_eq!(burn(Some(OTHER)), [against(OffenceKind::Arson, OTHER), against(OffenceKind::Damaged, OTHER)]);
     assert_eq!(burn(Some(ME)), NONE);
     assert_eq!(burn(None), NONE);
 }
@@ -124,25 +88,16 @@ fn water_is_stolen_only_from_its_owner() {
     }
     assert_eq!(draw(None, ME, true), NONE);
     assert_eq!(draw(Some(ME), ME, true), NONE);
-    assert_eq!(
-        draw(Some(OTHER), ME, true),
-        [against(OffenceKind::Stole, OTHER)]
-    );
+    assert_eq!(draw(Some(OTHER), ME, true), [against(OffenceKind::Stole, OTHER)]);
     // His mug was taken too: the core has that theft, and one act robs him once.
     assert_eq!(draw(Some(OTHER), OTHER, true), NONE);
-    assert_eq!(
-        draw(Some(OTHER), THIRD, true),
-        [against(OffenceKind::Stole, OTHER)]
-    );
+    assert_eq!(draw(Some(OTHER), THIRD, true), [against(OffenceKind::Stole, OTHER)]);
 
     // Out of another's barrel, at a place of nobody.
     let mut f = at_place(None, vec![item(1, "mug", Some(ME))]);
     f.near.push(item(2, "barrel", Some(OTHER)));
     f.water_near = Some("well".into());
-    assert_eq!(
-        offences(&named("draw_water", "source", thing(2)), &f),
-        [against(OffenceKind::Stole, OTHER)]
-    );
+    assert_eq!(offences(&named("draw_water", "source", thing(2)), &f), [against(OffenceKind::Stole, OTHER)]);
 }
 
 #[test]
@@ -154,30 +109,17 @@ fn land_is_trespassed_on_only_when_it_is_anothers() {
     };
     assert_eq!(build(None), NONE);
     assert_eq!(build(Some(ME)), NONE);
-    assert_eq!(
-        build(Some(OTHER)),
-        [
-            against(OffenceKind::Trespassed, OTHER),
-            against(OffenceKind::Stole, OTHER)
-        ]
-    );
+    assert_eq!(build(Some(OTHER)), [against(OffenceKind::Trespassed, OTHER), against(OffenceKind::Stole, OTHER)]);
 
-    let shelter =
-        |owner: Option<ActorId>| offences(&ElFrame::new("shelter"), &at_place(owner, Vec::new()));
+    let shelter = |owner: Option<ActorId>| offences(&ElFrame::new("shelter"), &at_place(owner, Vec::new()));
     assert_eq!(shelter(Some(ME)), NONE);
-    assert_eq!(
-        shelter(Some(OTHER)),
-        [against(OffenceKind::Trespassed, OTHER)]
-    );
+    assert_eq!(shelter(Some(OTHER)), [against(OffenceKind::Trespassed, OTHER)]);
 
     // Two labels of one kind (water rights and land use) are one offence.
     let mut f = at_place(Some(OTHER), Vec::new());
     f.materials.insert("stones".into());
     f.water_near = Some("stream".into());
-    assert_eq!(
-        offences(&ElFrame::new("dam"), &f),
-        [against(OffenceKind::Trespassed, OTHER)]
-    );
+    assert_eq!(offences(&ElFrame::new("dam"), &f), [against(OffenceKind::Trespassed, OTHER)]);
 }
 
 /// The trespass is against the owner of the place he shelters in, not of the one he leaves.
@@ -189,12 +131,7 @@ fn shelter_elsewhere_trespasses_on_the_place_it_goes_to() {
         let fr = named("shelter", "destination", EntityId::Place(PlaceId(to)));
         (judge(&fr, &f).unwrap().society, offences(&fr, &f))
     };
-    let trespass = |who: ActorId| {
-        (
-            vec!["trespass".to_string()],
-            vec![against(OffenceKind::Trespassed, who)],
-        )
-    };
+    let trespass = |who: ActorId| (vec!["trespass".to_string()], vec![against(OffenceKind::Trespassed, who)]);
     // Out of another's home to his own, or to the street.
     assert_eq!(go(5, Some(OTHER), Some(ME)), (vec![], vec![]));
     assert_eq!(go(5, Some(OTHER), None), (vec![], vec![]));
@@ -215,20 +152,11 @@ fn shelter_elsewhere_is_capped_by_the_cover_of_the_place_it_goes_to() {
         let mut f = at_place(None, Vec::new());
         f.env.indoors = indoors;
         f.dest_cover = dest_cover;
-        judge(
-            &named("shelter", "destination", EntityId::Place(PlaceId(to))),
-            &f,
-        )
-        .unwrap()
-        .cap
+        judge(&named("shelter", "destination", EntityId::Place(PlaceId(to))), &f).unwrap().cap
     };
     assert_eq!(cap(5, false, Some(true)), None);
     assert_eq!(cap(5, true, Some(false)), Some(ElGrade::Partial));
-    assert_eq!(
-        cap(5, true, None),
-        Some(ElGrade::Partial),
-        "cover nobody has stated is not granted"
-    );
+    assert_eq!(cap(5, true, None), Some(ElGrade::Partial), "cover nobody has stated is not granted");
     // The place where he already is, named as the destination.
     assert_eq!(cap(4, true, None), None);
     assert_eq!(cap(4, false, None), Some(ElGrade::Partial));
@@ -239,10 +167,7 @@ fn only_another_person_is_insulted_by_the_water() {
     let pour = |on: ActorId| {
         let mut mug = item(1, "mug", Some(ME));
         mug.fill_water_kg = Some(0.3);
-        offences(
-            &named("pour", "destination", EntityId::Actor(on)),
-            &at_place(None, vec![mug]),
-        )
+        offences(&named("pour", "destination", EntityId::Actor(on)), &at_place(None, vec![mug]))
     };
     assert_eq!(pour(OTHER), [against(OffenceKind::Insulted, OTHER)]);
     assert_eq!(pour(ME), NONE);
@@ -263,11 +188,7 @@ fn every_offence_label_of_the_table_has_somebody_it_can_wrong() {
                 "trespass_if_owned" => "trespass",
                 o => o,
             };
-            assert_eq!(
-                wronged(label, &fr, &f).is_some(),
-                offence_of(label).is_some(),
-                "{id}: {label}"
-            );
+            assert_eq!(wronged(label, &fr, &f).is_some(), offence_of(label).is_some(), "{id}: {label}");
         }
     }
 }

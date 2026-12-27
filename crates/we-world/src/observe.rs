@@ -177,11 +177,7 @@ impl<S: EventStore> Engine<S> {
         let mut wounds: Vec<WoundView> = Vec::new();
         if let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) {
             let volume_l = b.blood_volume_l();
-            for w in b
-                .wounds
-                .iter()
-                .filter(|w| w.fits_schema() && w.healed < 1.0)
-            {
+            for w in b.wounds.iter().filter(|w| w.fits_schema() && w.healed < 1.0) {
                 wounds.extend(wound_view(w, volume_l)?);
             }
         }
@@ -267,11 +263,7 @@ impl<S: EventStore> Engine<S> {
             .traces
             .present(here, self.st.now)
             .into_iter()
-            .map(|t| TraceAt {
-                key: t.key,
-                channel: t.channel,
-                fresh: t.fresh,
-            })
+            .map(|t| TraceAt { key: t.key, channel: t.channel, fresh: t.fresh })
             .collect();
         // Most places have no trace: the senses are worked out only when there is one.
         if present.is_empty() {
@@ -387,24 +379,22 @@ impl<S: EventStore> Engine<S> {
     ) -> Result<KnowledgeView, ControlError> {
         let me = ActorId::Person(pid);
         let port = self.st.knowledge.port(me, self.st.now);
-        let mut view =
-            port.knowledge_view(
-                self.cfg.knowledge_limit,
-                &mut |slug: &str| match world_key(slug)? {
-                    HKey::Actor(a) if a == me => Some(EntityRef::Me),
-                    HKey::Actor(ActorId::Person(p)) => {
-                        let (who, name) = self.person_ref(s, pid, p);
-                        if let (EntityRef::Known(h), Some(n)) = (who, name) {
-                            names.insert(h, n);
-                        }
-                        Some(who)
+        let mut view = port.knowledge_view(self.cfg.knowledge_limit, &mut |slug: &str| {
+            match world_key(slug)? {
+                HKey::Actor(a) if a == me => Some(EntityRef::Me),
+                HKey::Actor(ActorId::Person(p)) => {
+                    let (who, name) = self.person_ref(s, pid, p);
+                    if let (EntityRef::Known(h), Some(n)) = (who, name) {
+                        names.insert(h, n);
                     }
-                    k @ HKey::Actor(ActorId::Creature(_)) => {
-                        Some(EntityRef::Stranger(Handle(s.handle(k))))
-                    }
-                    HKey::Item(_) | HKey::Place(_) => None,
-                },
-            );
+                    Some(who)
+                }
+                k @ HKey::Actor(ActorId::Creature(_)) => {
+                    Some(EntityRef::Stranger(Handle(s.handle(k))))
+                }
+                HKey::Item(_) | HKey::Place(_) => None,
+            }
+        });
         for f in &mut view.facts {
             if has_id_text(f.key.as_str()) {
                 f.key = TopicKey::new(handle_key(s, me, f.key.as_str()))
@@ -425,36 +415,24 @@ impl<S: EventStore> Engine<S> {
     /// \[NEW\] The place the person was at before `here`, by his trail of the last two days.
     fn came_from(&self, pid: PersonId, here: PlaceId) -> Option<PlaceId> {
         let (me, now, seen) = (ActorId::Person(pid), self.st.now, &self.st.whereabouts);
-        seen.moves_between(
-            me,
-            now.saturating_add(Span::std_days(-2)),
-            now.saturating_add(Span(1)),
-        )
-        .into_iter()
-        .rev()
-        .find_map(|t| match seen.spot_at(me, t.saturating_add(Span(-1))) {
-            Some(Spot::At(p)) if p != here => Some(p),
-            _ => None,
-        })
+        seen.moves_between(me, now.saturating_add(Span::std_days(-2)), now.saturating_add(Span(1)))
+            .into_iter()
+            .rev()
+            .find_map(|t| match seen.spot_at(me, t.saturating_add(Span(-1))) {
+                Some(Spot::At(p)) if p != here => Some(p),
+                _ => None,
+            })
     }
 
     /// \[NEW\] The places next to `here` in the order the menu offers them: his home, his workplace, the
     /// place he came from, then the others as the graph has them.
     fn ways_out(&self, pid: PersonId, g: &SiteGraph, here: PlaceId) -> Vec<PlaceId> {
-        let first = [
-            g.home_of.get(&pid).copied(),
-            g.work_of.get(&pid).copied(),
-            self.came_from(pid, here),
-        ];
+        let first = [g.home_of.get(&pid).copied(), g.work_of.get(&pid).copied(), self.came_from(pid, here)];
         let mut out: Vec<PlaceId> = g.neighbours(here).into_iter().map(|(to, _)| to).collect();
-        out.sort_by_key(|to| {
-            first
-                .iter()
-                .position(|p| *p == Some(*to))
-                .unwrap_or(first.len())
-        });
+        out.sort_by_key(|to| first.iter().position(|p| *p == Some(*to)).unwrap_or(first.len()));
         out
     }
+
 }
 
 #[cfg(test)]

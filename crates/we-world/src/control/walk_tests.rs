@@ -36,11 +36,7 @@ fn go_out(road_known: bool, change: impl FnOnce(&mut Engine<MemStore>, PersonId)
             l.length_m = Some(600.0);
         }
     }
-    let graphs = e
-        .graphs
-        .iter()
-        .map(|(k, g)| (*k, g.graph.clone()))
-        .collect();
+    let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
     e.or.roads = None;
     if road_known {
         e.or.roads = Some(Arc::new(GraphRoads {
@@ -81,11 +77,7 @@ fn go_out(road_known: bool, change: impl FnOnce(&mut Engine<MemStore>, PersonId)
     assert_eq!(acts.len(), 1, "{acts:?}");
     let to = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
     let (done, minutes) = acts[0];
-    assert_eq!(
-        to,
-        if done { exit } else { stood },
-        "he moves exactly when the act is done"
-    );
+    assert_eq!(to, if done { exit } else { stood }, "he moves exactly when the act is done");
     let gap = |code: &str, subject: &str| {
         e.st.gaps
             .seen()
@@ -147,11 +139,7 @@ fn the_go_move_takes_the_walkers_own_minutes_on_the_ground_of_the_moment() {
         let what = format!("age {age}, rain {rain_mm_h} mm/h");
         let road = w.road.expect("the road is known");
         assert!(w.done, "{what}");
-        assert_eq!(
-            i64::from(w.minutes),
-            (road.ceil() as i64).max(1),
-            "{what}: road {road}"
-        );
+        assert_eq!(i64::from(w.minutes), (road.ceil() as i64).max(1), "{what}: road {road}");
         assert_eq!(w.busy, i64::from(w.minutes), "{what}");
         w.minutes
     };
@@ -168,90 +156,61 @@ fn the_go_move_takes_the_walkers_own_minutes_on_the_ground_of_the_moment() {
 #[test]
 fn a_walk_records_the_undecided_mud_and_snow() {
     // (mud, snow) recorded.
-    let walk =
-        |air_c: f64, precip_mm_h: f64, mud_rain_mm: Option<f64>, roofed: bool, lame: bool| {
-            let w = go_out(true, |e, who| {
-                e.or.cfg.mud_rain_mm = mud_rain_mm;
-                let p = e.st.people.get_mut(who).unwrap();
-                let site = p.core.site;
-                if lame {
-                    p.body
-                        .as_mut()
-                        .unwrap()
-                        .wounds
-                        .push(we_body::types::Wound::new(
-                            WoundId(1),
-                            we_core::scale::BodyPart::LeftLeg,
-                            we_contracts::scales::WoundKind::Cut,
-                            5,
-                            0.0,
-                            e.st.now,
-                        ));
+    let walk = |air_c: f64,
+                precip_mm_h: f64,
+                mud_rain_mm: Option<f64>,
+                roofed: bool,
+                lame: bool| {
+        let w = go_out(true, |e, who| {
+            e.or.cfg.mud_rain_mm = mud_rain_mm;
+            let p = e.st.people.get_mut(who).unwrap();
+            let site = p.core.site;
+            if lame {
+                p.body.as_mut().unwrap().wounds.push(we_body::types::Wound::new(
+                    WoundId(1),
+                    we_core::scale::BodyPart::LeftLeg,
+                    we_contracts::scales::WoundKind::Cut,
+                    5,
+                    0.0,
+                    e.st.now,
+                ));
+            }
+            if roofed {
+                for p in &mut e.graphs.get_mut(&site).unwrap().graph.places {
+                    p.light = we_contracts::scales::Light::Indoor;
+                    p.medium = we_contracts::scales::PlaceMedium::Land;
                 }
-                if roofed {
-                    for p in &mut e.graphs.get_mut(&site).unwrap().graph.places {
-                        p.light = we_contracts::scales::Light::Indoor;
-                        p.medium = we_contracts::scales::PlaceMedium::Land;
-                    }
-                    let graphs = e
-                        .graphs
-                        .iter()
-                        .map(|(k, g)| (*k, g.graph.clone()))
-                        .collect();
-                    e.or.roads = Some(Arc::new(GraphRoads {
-                        graphs,
-                        opts: Default::default(),
-                    }));
-                }
-                e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
-                    air_c,
-                    rh: 0.6,
-                    wind_m_s: 2.0,
-                    cloud: 0.4,
-                    precip_mm_h,
-                    snow_mm_h: 0.0,
-                    fog: false,
-                })));
-            });
-            assert_eq!(w.done, !lame);
-            (w.mud_gap, w.snow_gap)
-        };
+                let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
+                e.or.roads = Some(Arc::new(GraphRoads {
+                    graphs,
+                    opts: Default::default(),
+                }));
+            }
+            e.or.weather = Some(Arc::new(crate::genesis::ConstWeather(WeatherSample {
+                air_c,
+                rh: 0.6,
+                wind_m_s: 2.0,
+                cloud: 0.4,
+                precip_mm_h,
+                snow_mm_h: 0.0,
+                fog: false,
+            })));
+        });
+        assert_eq!(w.done, !lame);
+        (w.mud_gap, w.snow_gap)
+    };
     let (mud, snow, neither) = ((true, false), (false, true), (false, false));
     assert_eq!(walk(16.0, 3.0, None, false, false), mud);
     assert_eq!(walk(16.0, 0.0, None, false, false), neither, "no rain");
-    assert_eq!(
-        walk(16.0, 3.0, Some(5.0), false, false),
-        neither,
-        "a decided threshold"
-    );
-    assert_eq!(
-        walk(16.0, 3.0, None, true, false),
-        neither,
-        "no open ground on the way"
-    );
+    assert_eq!(walk(16.0, 3.0, Some(5.0), false, false), neither, "a decided threshold");
+    assert_eq!(walk(16.0, 3.0, None, true, false), neither, "no open ground on the way");
     assert_eq!(walk(16.0, 3.0, None, false, true), neither, "nobody walked");
 
     assert_eq!(walk(-10.0, 0.0, None, false, false), snow);
-    assert_eq!(
-        walk(-10.0, 0.0, Some(5.0), false, false),
-        snow,
-        "a threshold of mud alone"
-    );
-    assert_eq!(
-        walk(-10.0, 3.0, None, false, false),
-        neither,
-        "the window shows the snow"
-    );
-    assert_eq!(
-        walk(-10.0, 0.0, None, true, false),
-        neither,
-        "no open ground on the way"
-    );
-    assert_eq!(
-        walk(-10.0, 0.0, None, false, true),
-        neither,
-        "nobody walked"
-    );
+    assert_eq!(walk(-10.0, 0.0, Some(5.0), false, false), snow, "a threshold of mud alone");
+    assert_eq!(walk(-10.0, 3.0, None, false, false), neither, "the window shows the snow");
+    assert_eq!(walk(-10.0, 0.0, None, true, false), neither, "no open ground on the way");
+    assert_eq!(walk(-10.0, 0.0, None, false, true), neither, "nobody walked");
 }
 
 /// A worse leg makes the way longer, and the worst one stops it.
@@ -281,11 +240,7 @@ fn a_road_nobody_knows_is_refused_and_told() {
     let w = go_out(false, |_, _| {});
     assert!(!w.done && w.road_gap);
     assert_eq!((w.minutes, w.busy), (1, 1), "the attempt costs the minute");
-    assert_eq!(
-        (w.view.feel, w.view.refusal),
-        (Feel::Refused, None),
-        "his body is sound"
-    );
+    assert_eq!((w.view.feel, w.view.refusal), (Feel::Refused, None), "his body is sound");
     assert!(!go_out(true, |_, _| {}).road_gap);
 }
 
@@ -304,15 +259,8 @@ fn who_cannot_walk_is_told_so_by_a_free_act() {
                 l.length_m = Some(600.0);
             }
         }
-        let graphs = e
-            .graphs
-            .iter()
-            .map(|(k, g)| (*k, g.graph.clone()))
-            .collect();
-        let roads = GraphRoads {
-            graphs,
-            opts: Default::default(),
-        };
+        let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
+        let roads = GraphRoads { graphs, opts: Default::default() };
         e.or.roads = None;
         if road_known {
             e.or.roads = Some(Arc::new(roads));
@@ -328,28 +276,16 @@ fn who_cannot_walk_is_told_so_by_a_free_act() {
         let exit = EntityRef::Place(Handle(h));
         let frame = we_contracts::control::Frame {
             class: we_contracts::keys::ClassId::new("climb").unwrap(),
-            roles: [(we_contracts::scales::Role::Destination, exit)]
-                .into_iter()
-                .collect(),
+            roles: [(we_contracts::scales::Role::Destination, exit)].into_iter().collect(),
             amount: None,
         };
-        e.submit(
-            c,
-            Intent {
-                choice: Choice::Free(frame),
-                ..Intent::wait()
-            },
-        )
-        .unwrap();
+        e.submit(c, Intent { choice: Choice::Free(frame), ..Intent::wait() }).unwrap();
         assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(here));
         let view = e.sessions[&c].inbox.results.last().unwrap();
         let told = e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP);
         (view.feel, view.refusal, told)
     };
-    assert_eq!(
-        climb(true, true),
-        (Feel::Refused, Some(RefuseReason::BodyPosture), false)
-    );
+    assert_eq!(climb(true, true), (Feel::Refused, Some(RefuseReason::BodyPosture), false));
     assert_eq!(climb(false, false), (Feel::Refused, None, true));
 }
 

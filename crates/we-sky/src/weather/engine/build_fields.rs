@@ -1,7 +1,7 @@
 use super::*;
 
 impl WeatherEngine {
-    pub(in super::super) fn build_site(&self, lat: f64, lon: f64, elev: Option<f64>) -> Site {
+    pub(super) fn build_site(&self, lat: f64, lon: f64, elev: Option<f64>) -> Site {
         let pl = &self.input.planet;
         let c = self.cmap.sample(lat, lon);
         let locked = self.cal.locked;
@@ -23,9 +23,7 @@ impl WeatherEngine {
         let sea = c.sea;
         let coarse = self.cmap.land_share(lat, lon);
         let p = c.precip;
-        let mut sigma_t = (0.45 + 2.6 * sinl * sinl)
-            * if sea { 0.55 } else { 1.0 }
-            * math::powf(press, -0.25).clamp(0.3, 1.6);
+        let mut sigma_t = (0.45 + 2.6 * sinl * sinl) * if sea { 0.55 } else { 1.0 } * math::powf(press, -0.25).clamp(0.3, 1.6);
         sigma_t = sigma_t.min(0.2 * tm / ANOMALY_BOUND);
         let sigma_p = 0.30 + 0.45 * math::exp(-p / 500.0);
         let hadley = (30.0 * math::powf(pl.rotation_h.abs() / 24.0, 0.33)).clamp(20.0, 85.0);
@@ -35,31 +33,19 @@ impl WeatherEngine {
             mon *= (4.0 * coarse * (1.0 - coarse) + 0.25 * coarse).clamp(0.0, 1.0);
             mon *= (pl.obliquity_deg / 15.0).clamp(0.0, 1.0);
             if !sea || coarse > 0.2 {
-                med = 0.55
-                    * math::exp(-math::powi((lat.abs() - 1.2 * hadley) / (0.2 * hadley), 2))
-                    * (1.0 - coarse);
+                med = 0.55 * math::exp(-math::powi((lat.abs() - 1.2 * hadley) / (0.2 * hadley), 2)) * (1.0 - coarse);
             }
         }
         let sgn = if lat >= 0.0 { 1.0 } else { -1.0 };
-        let a_p = if locked {
-            0.0
-        } else {
-            (sgn * (mon + 0.12 - med)).clamp(-0.9, 0.9)
-        };
-        let p_wet = if p > 0.0 {
-            0.03 + 0.55 * (1.0 - math::exp(-p / 900.0))
-        } else {
-            0.0
-        };
+        let a_p = if locked { 0.0 } else { (sgn * (mon + 0.12 - med)).clamp(-0.9, 0.9) };
+        let p_wet = if p > 0.0 { 0.03 + 0.55 * (1.0 - math::exp(-p / 900.0)) } else { 0.0 };
         let rh = if p <= 0.0 {
             (0.05f64 + 0.1 * if sea { 1.0 } else { 0.0 }).clamp(0.01, 0.2)
         } else {
-            (0.32 + 0.42 * (1.0 - math::exp(-p / 700.0)) + if sea { 0.14 } else { 0.0 })
-                .clamp(0.08, 0.92)
+            (0.32 + 0.42 * (1.0 - math::exp(-p / 700.0)) + if sea { 0.14 } else { 0.0 }).clamp(0.08, 0.92)
         };
         let rot_f = math::sqrt(self.cal.solar_h.unwrap_or(24.0) / 24.0).clamp(0.4, 5.0);
-        let mut a_d =
-            if sea { 0.6 } else { 6.0 } * rot_f * math::powf(press, -0.37).clamp(0.05, 25.0);
+        let mut a_d = if sea { 0.6 } else { 6.0 } * rot_f * math::powf(press, -0.37).clamp(0.05, 25.0);
         if locked {
             a_d = 0.0;
         }
@@ -68,20 +54,9 @@ impl WeatherEngine {
         let (u, v) = self.prevailing(&c, lat, lon, hadley);
         let lapse_m = (lapse * 1e-3).max(1e-5);
         let t_sea = (c.tm + lapse_m * c.h).max(30.0);
-        let p_s = ph::pressure_at_height_hpa(
-            1013.25 * pl.pressure_bar,
-            h,
-            pl.gravity_g,
-            t_sea,
-            lapse_m,
-            Some(0.72 * t_sea),
-        );
+        let p_s = ph::pressure_at_height_hpa(1013.25 * pl.pressure_bar, h, pl.gravity_g, t_sea, lapse_m, Some(0.72 * t_sea));
         let t_limit = ph::saturation_temp_k(p_s);
-        let ecc_k = if locked {
-            0.0
-        } else {
-            tm * pl.eccentricity / 2.0 * if sea { ECC_SEA_DAMPING } else { 1.0 }
-        };
+        let ecc_k = if locked { 0.0 } else { tm * pl.eccentricity / 2.0 * if sea { ECC_SEA_DAMPING } else { 1.0 } };
         let t_top = tm + a.abs() + b.abs() + ecc_k.abs() + ANOMALY_BOUND * sigma_t + a_slow;
         Site {
             lat,
@@ -115,13 +90,7 @@ impl WeatherEngine {
         }
     }
 
-    pub(in super::super) fn prevailing(
-        &self,
-        c: &crate::weather::climate::CellSample,
-        lat: f64,
-        lon: f64,
-        hadley: f64,
-    ) -> (f64, f64) {
+    pub(super) fn prevailing(&self, c: &crate::weather::climate::CellSample, lat: f64, lon: f64, hadley: f64) -> (f64, f64) {
         let pl = &self.input.planet;
         let press = pl.pressure_bar.clamp(0.01, 5.0);
         let base = if c.sea { 5.5 } else { 3.5 } * math::powf(press, -0.2);
@@ -157,16 +126,16 @@ impl WeatherEngine {
 
     // ------------------------------------------------------------------------------------ temperature
 
-    pub(in super::super) fn theta(&self, t: f64, lag: f64) -> f64 {
+    pub(super) fn theta(&self, t: f64, lag: f64) -> f64 {
         2.0 * PI * (t / self.cal.year_h - 0.25) - lag
     }
 
     /// Mean anomaly of the orbit at weather hour t ([NEW] eccentric term).
-    pub(in super::super) fn mean_anomaly(&self, t: f64) -> f64 {
+    pub(super) fn mean_anomaly(&self, t: f64) -> f64 {
         self.m_eq + TAU * t / self.cal.year_h
     }
 
-    pub(in super::super) fn norm_mean(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+    pub(super) fn norm_mean(&self, s: &Site, t0: f64, t1: f64) -> f64 {
         let mid = 0.5 * (t0 + t1);
         let half = 0.5 * (t1 - t0);
         let w = TAU / self.cal.year_h;
@@ -184,10 +153,8 @@ impl WeatherEngine {
         val
     }
 
-    pub(in super::super) fn slow_diurnal(&self, s: &Site, t0: f64, t1: f64) -> f64 {
-        let Some(sh) = self.cal.solar_h else {
-            return 0.0;
-        };
+    pub(super) fn slow_diurnal(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+        let Some(sh) = self.cal.solar_h else { return 0.0 };
         if self.cal.fast_day || s.a_slow == 0.0 {
             return 0.0;
         }
@@ -197,19 +164,17 @@ impl WeatherEngine {
         s.a_slow * sinc(w * half) * math::cos(w * 0.5 * (t0 + t1) + phase)
     }
 
-    pub(in super::super) fn anomaly_mean(&self, s: &Site, t0: f64, t1: f64) -> f64 {
-        s.sigma_t
-            * (0.92 * self.f_temp.mean(s.x, t0, t1) - 0.40 * self.f_precip.mean(s.x, t0, t1)
-                + 1.25 * self.f_block.mean(s.x, t0, t1))
+    pub(super) fn anomaly_mean(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+        s.sigma_t * (0.92 * self.f_temp.mean(s.x, t0, t1) - 0.40 * self.f_precip.mean(s.x, t0, t1) + 1.25 * self.f_block.mean(s.x, t0, t1))
     }
 
-    pub(in super::super) fn temp_mean_k(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+    pub(super) fn temp_mean_k(&self, s: &Site, t0: f64, t1: f64) -> f64 {
         self.norm_mean(s, t0, t1) + self.anomaly_mean(s, t0, t1) + self.slow_diurnal(s, t0, t1)
     }
 
     // ------------------------------------------------------------------------------------ precipitation
 
-    pub(in super::super) fn precip_norm(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+    pub(super) fn precip_norm(&self, s: &Site, t0: f64, t1: f64) -> f64 {
         if s.precip_y <= 0.0 {
             return 0.0;
         }
@@ -220,7 +185,7 @@ impl WeatherEngine {
         s.precip_y / EARTH_YEAR_H * (t1 - t0) * (1.0 + s.a_p * cosv)
     }
 
-    pub(in super::super) fn precip_month(&self, s: &Site, t0: f64, t1: f64) -> f64 {
+    pub(super) fn precip_month(&self, s: &Site, t0: f64, t1: f64) -> f64 {
         let norm = self.precip_norm(s, t0, t1);
         if norm <= 0.0 {
             return 0.0;
@@ -235,13 +200,13 @@ impl WeatherEngine {
         total
     }
 
-    pub(in super::super) fn spi3(&self, s: &Site, t1: f64) -> f64 {
+    pub(super) fn spi3(&self, s: &Site, t1: f64) -> f64 {
         self.f_precip.mean(s.x, t1 - 3.0 * self.cal.month_h, t1) / math::sqrt(self.v3)
     }
 
     // ------------------------------------------------------------------------------------ storms
 
-    pub(in super::super) fn born_on(&self, day: i64) -> Arc<Vec<Storm>> {
+    pub(super) fn born_on(&self, day: i64) -> Arc<Vec<Storm>> {
         if let Some(v) = self.lock().born.get(&day) {
             return Arc::clone(v);
         }
@@ -250,7 +215,7 @@ impl WeatherEngine {
         v
     }
 
-    pub(in super::super) fn active_at(&self, t: f64) -> Vec<(ActiveStorm, Arc<Vec<Storm>>, usize)> {
+    pub(super) fn active_at(&self, t: f64) -> Vec<(ActiveStorm, Arc<Vec<Storm>>, usize)> {
         let mut out = Vec::new();
         for day in self.storms.birth_days_for(t) {
             let born = self.born_on(day);
@@ -264,7 +229,7 @@ impl WeatherEngine {
     }
 
     /// Active storms at storm sample index k, shared across sites. Identical to active_at(k * sample_h).
-    pub(in super::super) fn active_sample(&self, k: i64) -> ActiveSet {
+    pub(super) fn active_sample(&self, k: i64) -> ActiveSet {
         if let Some(v) = self.lock().active.get(&k) {
             return Arc::clone(v);
         }
@@ -273,14 +238,13 @@ impl WeatherEngine {
         v
     }
 
-    pub(in super::super) fn sample(&self, s: &Site, k: i64) -> StormEffect {
+    pub(super) fn sample(&self, s: &Site, k: i64) -> StormEffect {
         let key = (Self::key_of(s), k);
         if let Some(v) = self.lock().samples.get(&key) {
             return *v;
         }
         let act = self.active_sample(k);
-        let pairs: Vec<(ActiveStorm, &Storm)> =
-            act.iter().map(|(a, v, i)| (a.clone(), &v[*i])).collect();
+        let pairs: Vec<(ActiveStorm, &Storm)> = act.iter().map(|(a, v, i)| (a.clone(), &v[*i])).collect();
         let v = storms::effect(&pairs, s.x, s.east, s.north);
         self.lock().samples.insert(key, v);
         v
@@ -294,18 +258,14 @@ impl WeatherEngine {
     /// Storms active at weather hour t, sorted by id.
     pub fn storms_at(&self, t_h: f64) -> SkyResult<Vec<StormListing>> {
         let t = fin(t_h, "t_h")?;
-        let mut rows: Vec<StormListing> = self
-            .active_at(t)
-            .iter()
-            .map(|(a, v, i)| storms::listing_row(a, &v[*i]))
-            .collect();
+        let mut rows: Vec<StormListing> = self.active_at(t).iter().map(|(a, v, i)| storms::listing_row(a, &v[*i])).collect();
         rows.sort_by_key(|r| r.id);
         Ok(rows)
     }
 
     // ------------------------------------------------------------------------------------ month core
 
-    pub(in super::super) fn month_core(&self, s: &Site, month: i64) -> Arc<MonthCore> {
+    pub(super) fn month_core(&self, s: &Site, month: i64) -> Arc<MonthCore> {
         let key = (Self::key_of(s), month);
         if let Some(v) = self.lock().months.get(&key) {
             return Arc::clone(v);
@@ -315,7 +275,7 @@ impl WeatherEngine {
         v
     }
 
-    pub(in super::super) fn build_month_core(&self, s: &Site, month: i64) -> MonthCore {
+    pub(super) fn build_month_core(&self, s: &Site, month: i64) -> MonthCore {
         let d0 = self.cal.month_start(month);
         let d1 = self.cal.month_start(month + 1);
         let n = (d1 - d0).max(1) as usize;
@@ -335,20 +295,13 @@ impl WeatherEngine {
             let sum_t: f64 = smp.iter().map(|v| v.d_t).sum();
             let sum_r: f64 = smp.iter().map(|v| v.rain_mm_h).sum();
             raw.push((sum_t - 0.5 * (smp[0].d_t + smp[ns as usize].d_t)) / nsf);
-            rains.push(
-                ((sum_r - 0.5 * (smp[0].rain_mm_h + smp[ns as usize].rain_mm_h)) / nsf - 0.22)
-                    .max(0.0),
-            );
+            rains.push(((sum_r - 0.5 * (smp[0].rain_mm_h + smp[ns as usize].rain_mm_h)) / nsf - 0.22).max(0.0));
             gs.push(self.f_wet.value(s.x, a + 0.5 * dh));
         }
         let mean_raw = mean(&raw);
-        let bumps: Vec<f64> = (0..n)
-            .map(|i| math::sin(PI * (i as f64 + 0.5) / n as f64))
-            .collect();
+        let bumps: Vec<f64> = (0..n).map(|i| math::sin(PI * (i as f64 + 0.5) / n as f64)).collect();
         let bm = mean(&bumps);
-        let mut smooth: Vec<f64> = (0..n)
-            .map(|i| temps[i] - mean_raw * bumps[i] / bm)
-            .collect();
+        let mut smooth: Vec<f64> = (0..n).map(|i| temps[i] - mean_raw * bumps[i] / bm).collect();
         let mut tbar: Vec<f64> = (0..n).map(|i| smooth[i] + raw[i]).collect();
         let low = tbar.iter().copied().fold(f64::INFINITY, f64::min);
         if low < s.t_floor_k {
@@ -360,63 +313,35 @@ impl WeatherEngine {
         let p_norm = self.precip_norm(s, t0, t1);
         let ratio = if p_norm > 0.0 { total / p_norm } else { 0.0 };
         let pw = if p_norm > 0.0 {
-            (s.p_wet
-                * math::sqrt(ratio.max(0.0))
-                * (p_norm / (s.precip_y / EARTH_YEAR_H * (t1 - t0)).max(1e-12)))
-            .clamp(0.005, 0.92)
+            (s.p_wet * math::sqrt(ratio.max(0.0)) * (p_norm / (s.precip_y / EARTH_YEAR_H * (t1 - t0)).max(1e-12))).clamp(0.005, 0.92)
         } else {
             0.0
         };
-        let thr = if pw > 0.0 {
-            math::norm_inv(1.0 - pw)
-        } else {
-            9.0
-        };
+        let thr = if pw > 0.0 { math::norm_inv(1.0 - pw) } else { 9.0 };
         let mut conv: Vec<f64> = gs.iter().map(|g| (g - thr).max(0.0)).collect();
-        let allowed: Vec<bool> = (0..n)
-            .map(|i| s.phase_free || tbar[i] < s.t_limit_k)
-            .collect();
-        let mut weights: Vec<f64> = (0..n)
-            .map(|i| {
-                if allowed[i] {
-                    conv[i] + 1.2 * rains[i]
-                } else {
-                    0.0
-                }
-            })
-            .collect();
+        let allowed: Vec<bool> = (0..n).map(|i| s.phase_free || tbar[i] < s.t_limit_k).collect();
+        let mut weights: Vec<f64> = (0..n).map(|i| if allowed[i] { conv[i] + 1.2 * rains[i] } else { 0.0 }).collect();
         let mut sw: f64 = weights.iter().sum();
         if total > 0.0 && sw <= 0.0 {
-            let best = (0..n)
-                .filter(|&i| allowed[i])
-                .max_by(|&i, &j| gs[i].total_cmp(&gs[j]).then(j.cmp(&i)));
+            let best = (0..n).filter(|&i| allowed[i]).max_by(|&i, &j| gs[i].total_cmp(&gs[j]).then(j.cmp(&i)));
             if let Some(b) = best {
                 weights[b] = 1.0;
                 conv[b] = 1.0;
                 sw = 1.0;
             }
         }
-        let precip: Vec<f64> = weights
-            .iter()
-            .map(|w| if sw > 0.0 { total * w / sw } else { 0.0 })
-            .collect();
-        MonthCore {
-            d0,
-            tbar,
-            smooth,
-            precip,
-            conv,
-        }
+        let precip: Vec<f64> = weights.iter().map(|w| if sw > 0.0 { total * w / sw } else { 0.0 }).collect();
+        MonthCore { d0, tbar, smooth, precip, conv }
     }
 
     // ------------------------------------------------------------------------------------ days and hours
 
-    pub(in super::super) fn smooth_day(&self, s: &Site, day: i64) -> f64 {
+    pub(super) fn smooth_day(&self, s: &Site, day: i64) -> f64 {
         let mc = self.month_core(s, self.cal.month_of_day(day));
         mc.smooth[(day - mc.d0) as usize]
     }
 
-    pub(in super::super) fn day_base(&self, s: &Site, day: i64) -> (f64, f64, f64) {
+    pub(super) fn day_base(&self, s: &Site, day: i64) -> (f64, f64, f64) {
         let key = (Self::key_of(s), day);
         if let Some(v) = self.lock().bases.get(&key) {
             return *v;
@@ -424,31 +349,20 @@ impl WeatherEngine {
         let mc = self.month_core(s, self.cal.month_of_day(day));
         let i = (day - mc.d0) as usize;
         let ns = i64::from(self.cal.samples_per_day);
-        let mean_cl = (0..ns)
-            .map(|j| self.sample(s, day * ns + j).cloud)
-            .sum::<f64>()
-            / ns as f64;
+        let mean_cl = (0..ns).map(|j| self.sample(s, day * ns + j).cloud).sum::<f64>() / ns as f64;
         let cloud0 = (0.12 + 0.75 * s.rh * s.rh + 0.10 * mc.conv[i].min(2.0)).clamp(0.02, 0.95);
         let p_day = mc.precip[i];
-        let wet = if p_day > 0.0 {
-            p_day / (p_day + 3.0)
-        } else {
-            0.0
-        };
+        let wet = if p_day > 0.0 { p_day / (p_day + 3.0) } else { 0.0 };
         let rh_day = (s.rh + 0.12 * wet + 0.25 * mean_cl - 0.04).clamp(0.03, 0.97);
         let es = ph::es_hpa(mc.tbar[i] - 273.15);
-        let e_day = if self.cmap.wet {
-            rh_day * es
-        } else {
-            0.15 * es
-        };
+        let e_day = if self.cmap.wet { rh_day * es } else { 0.15 * es };
         let amp = 1.0 - 0.6 * (cloud0 + mean_cl).clamp(0.0, 1.0);
         let v = (e_day, cloud0, amp);
         self.lock().bases.insert(key, v);
         v
     }
 
-    pub(in super::super) fn phase_at(&self, s: &Site, moment: f64) -> f64 {
+    pub(super) fn phase_at(&self, s: &Site, moment: f64) -> f64 {
         match self.cal.solar_phase(moment, s.lon) {
             Some(p) => p,
             None => pymod(moment / f64::from(self.cal.day_h) + s.lon / 360.0, 1.0),
@@ -456,33 +370,25 @@ impl WeatherEngine {
     }
 
     /// Declination at weather hour t (shared astronomy; eccentric orbits use the true longitude).
-    pub(in super::super) fn declination(&self, t: f64) -> f64 {
+    pub(super) fn declination(&self, t: f64) -> f64 {
         let pl = &self.input.planet;
         let frac = pymod(t / self.cal.year_h, 1.0);
-        let (lam, _) = crate::astro::solar_longitude_at_year_fraction(
-            frac,
-            pl.eccentricity,
-            math::to_rad(pl.perihelion_deg),
-        );
+        let (lam, _) = crate::astro::solar_longitude_at_year_fraction(frac, pl.eccentricity, math::to_rad(pl.perihelion_deg));
         crate::astro::declination(math::to_rad(pl.obliquity_deg), lam)
     }
 
-    pub(in super::super) fn across(f: &DayFields, n: usize, x: f64) -> f64 {
+    pub(super) fn across(f: &DayFields, n: usize, x: f64) -> f64 {
         let pick = |b: &(f64, f64, f64)| match n {
             0 => b.0,
             1 => b.1,
             _ => b.2,
         };
         let base = pick(&f.base);
-        let other = if x < 0.0 {
-            pick(&f.before)
-        } else {
-            pick(&f.after)
-        };
+        let other = if x < 0.0 { pick(&f.before) } else { pick(&f.after) };
         base + x.abs() * (other - base)
     }
 
-    pub(in super::super) fn fields(&self, s: &Site, day: i64) -> Arc<DayFields> {
+    pub(super) fn fields(&self, s: &Site, day: i64) -> Arc<DayFields> {
         let key = (Self::key_of(s), day);
         if let Some(v) = self.lock().fields.get(&key) {
             return Arc::clone(v);
@@ -492,7 +398,7 @@ impl WeatherEngine {
         v
     }
 
-    pub(in super::super) fn build_fields(&self, s: &Site, day: i64) -> DayFields {
+    pub(super) fn build_fields(&self, s: &Site, day: i64) -> DayFields {
         let month = self.cal.month_of_day(day);
         let mc = self.month_core(s, month);
         let i = (day - mc.d0) as usize;
@@ -539,11 +445,7 @@ impl WeatherEngine {
             let mut val = mix(a.d_t, b.d_t) + left + xi * (delta + curve * (1.0 - xi)) - mid_t;
             if self.cal.fast_day && !self.cal.locked {
                 let force = ph::diurnal_forcing(s.lat, self.declination(t)) / DIURNAL_REF;
-                val += s.a_d
-                    * Self::across(&f, 2, xi - 0.5)
-                    * force.min(1.25)
-                    * self.cal.hour_avg
-                    * math::cos(TAU * (frac - 0.625));
+                val += s.a_d * Self::across(&f, 2, xi - 0.5) * force.min(1.25) * self.cal.hour_avg * math::cos(TAU * (frac - 0.625));
             } else if !self.cal.locked {
                 val += self.slow_diurnal(s, t - 0.5, t + 0.5);
             }
@@ -577,32 +479,15 @@ impl WeatherEngine {
             }
         }
         let top = f.rate.iter().copied().fold(0.0, f64::max);
-        let kept: Vec<f64> = f
-            .rate
-            .iter()
-            .map(|&r| {
-                if top > 0.0 && r >= 0.4 * top {
-                    (r / top) * (r / top)
-                } else {
-                    0.0
-                }
-            })
-            .collect();
+        let kept: Vec<f64> = f.rate.iter().map(|&r| if top > 0.0 && r >= 0.4 * top { (r / top) * (r / top) } else { 0.0 }).collect();
         let sr: f64 = kept.iter().sum();
-        let mut rain: Vec<f64> = kept
-            .iter()
-            .map(|r| if sr > 0.0 { p_day * r / sr } else { 0.0 })
-            .collect();
+        let mut rain: Vec<f64> = kept.iter().map(|r| if sr > 0.0 { p_day * r / sr } else { 0.0 }).collect();
         if p_day > 0.0 && sr <= 0.0 {
             if s.phase_free {
                 rain = vec![p_day / dh; d];
             } else {
-                let cold = (0..d)
-                    .min_by(|&x, &y| temps[x].total_cmp(&temps[y]).then(x.cmp(&y)))
-                    .unwrap_or(0);
-                rain = (0..d)
-                    .map(|n| if n == cold { p_day } else { 0.0 })
-                    .collect();
+                let cold = (0..d).min_by(|&x, &y| temps[x].total_cmp(&temps[y]).then(x.cmp(&y))).unwrap_or(0);
+                rain = (0..d).map(|n| if n == cold { p_day } else { 0.0 }).collect();
             }
         }
         f.temps = temps;

@@ -14,23 +14,12 @@ pub fn offer(x: &TFacts) -> Vec<OfferRow> {
             TOffer::Employs => x.recipient.as_ref().is_some_and(|r| r.employed),
             TOffer::Authority => x.authority == Some(true) && target.is_some(),
             TOffer::Grieved => x.grieved,
-            TOffer::KinOrClose => x
-                .recipient
-                .as_ref()
-                .is_some_and(|r| r.kin || r.close >= WELCOME_CLOSE),
+            TOffer::KinOrClose => x.recipient.as_ref().is_some_and(|r| r.kin || r.close >= WELCOME_CLOSE),
         };
         if !ok {
             continue;
         }
-        let f = TFrame::new(
-            *cls,
-            me,
-            if c.needs.contains(&TNeed::Recipient) || c.offer != TOffer::PendingToMe {
-                target
-            } else {
-                None
-            },
-        );
+        let f = TFrame::new(*cls, me, if c.needs.contains(&TNeed::Recipient) || c.offer != TOffer::PendingToMe { target } else { None });
         if judge(&f, x).ok() {
             let score = match c.offer {
                 TOffer::PendingToMe => 5,
@@ -38,11 +27,7 @@ pub fn offer(x: &TFacts) -> Vec<OfferRow> {
                 TOffer::KinOrClose => 2,
                 _ => 1,
             };
-            rows.push(OfferRow {
-                cls: format!("{FAMILY}.{}", cls.key()),
-                target: f.recipient.map(Ent::Actor),
-                score,
-            });
+            rows.push(OfferRow { cls: format!("{FAMILY}.{}", cls.key()), target: f.recipient.map(Ent::Actor), score });
         }
     }
     sort_offers(&mut rows);

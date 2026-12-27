@@ -25,13 +25,7 @@ pub fn sight_path_m(stems_ha: f64, understory_m: f64) -> f64 {
 
 /// Append the wild places around a site (s09 3.1.9): a forest for forest biomes plus a field. Nothing for
 /// ocean, sea ice, lake, ice sheet. Linked from 'front' by Road links of GRID CELL_M / 2 = 205 m.
-pub fn add_wild_places(
-    m: &mut SiteMap,
-    biome: &BiomeKey,
-    cover: f64,
-    front: PlaceId,
-    cfg: &SpaceConfig,
-) -> Vec<PlaceId> {
+pub fn add_wild_places(m: &mut SiteMap, biome: &BiomeKey, cover: f64, front: PlaceId, cfg: &SpaceConfig) -> Vec<PlaceId> {
     let b = biome.as_str();
     if b.is_empty() || matches!(b, "ocean" | "sea_ice" | "lake" | "ice_sheet") {
         return vec![];
@@ -74,11 +68,7 @@ pub fn add_wild_places(
 
 impl Default for PathOpts {
     fn default() -> Self {
-        PathOpts {
-            windows: false,
-            street_unknown_m: mean_city_trip_m(0),
-            other_unknown_m: CELL_M,
-        }
+        PathOpts { windows: false, street_unknown_m: mean_city_trip_m(0), other_unknown_m: CELL_M }
     }
 }
 
@@ -93,10 +83,7 @@ impl PathOpts {
 }
 
 /// Adjacency: neighbour -> (weight, link index), parallel links keep the strictly shorter.
-pub fn adjacency(
-    g: &PlaceGraph,
-    o: &PathOpts,
-) -> BTreeMap<PlaceId, BTreeMap<PlaceId, (f64, usize)>> {
+pub fn adjacency(g: &PlaceGraph, o: &PathOpts) -> BTreeMap<PlaceId, BTreeMap<PlaceId, (f64, usize)>> {
     let mut adj: BTreeMap<PlaceId, BTreeMap<PlaceId, (f64, usize)>> = BTreeMap::new();
     for p in &g.places {
         adj.entry(p.id).or_default();
@@ -130,11 +117,7 @@ pub fn link_between(g: &PlaceGraph, a: PlaceId, b: PlaceId) -> Option<&Link> {
     g.links
         .iter()
         .filter(|l| (l.a == a && l.b == b) || (l.a == b && l.b == a))
-        .min_by(|x, y| {
-            x.length_m
-                .unwrap_or(0.0)
-                .total_cmp(&y.length_m.unwrap_or(0.0))
-        })
+        .min_by(|x, y| x.length_m.unwrap_or(0.0).total_cmp(&y.length_m.unwrap_or(0.0)))
 }
 
 impl PartialEq for W {
@@ -175,14 +158,7 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
     let ix = |p: PlaceId| ids.binary_search(&p).ok();
     let (ai, bi) = (ix(a)?, ix(b)?);
     // Neighbours by index, in neighbour-id order: (place index, weight, link index).
-    let nbrs: Vec<Vec<(usize, f64, usize)>> = adj
-        .values()
-        .map(|m| {
-            m.iter()
-                .filter_map(|(q, (w, li))| Some((ix(*q)?, *w, *li)))
-                .collect()
-        })
-        .collect();
+    let nbrs: Vec<Vec<(usize, f64, usize)>> = adj.values().map(|m| m.iter().filter_map(|(q, (w, li))| Some((ix(*q)?, *w, *li))).collect()).collect();
 
     #[derive(Copy, Clone)]
     struct Lab {
@@ -209,16 +185,9 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
     // Heap entry: Reverse((weight, hops)), place index, label version.
     type Entry = (Reverse<(W, usize)>, Reverse<usize>, u32);
     let mut heap: BinaryHeap<Entry> = BinaryHeap::new();
-    lab[ai] = Some(Lab {
-        w: 0.0,
-        hops: 0,
-        pred: None,
-        ver: 0,
-    });
+    lab[ai] = Some(Lab { w: 0.0, hops: 0, pred: None, ver: 0 });
     heap.push((Reverse((W(0.0), 0)), Reverse(ai), 0));
-    let live = |lab: &[Option<Lab>], done: &[bool], x: usize, ver: u32| {
-        !done[x] && lab[x].is_some_and(|l| l.ver == ver)
-    };
+    let live = |lab: &[Option<Lab>], done: &[bool], x: usize, ver: u32| !done[x] && lab[x].is_some_and(|l| l.ver == ver);
     loop {
         // The least live (weight, hops) group; within it the least place sequence.
         let mut group: Vec<(usize, u32)> = Vec::new();
@@ -281,20 +250,13 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
                         Ordering::Less => true,
                         Ordering::Greater => false,
                         // Same length: both sequences end in q, so compare the predecessors' sequences.
-                        Ordering::Equal => old
-                            .pred
-                            .is_some_and(|(op, _)| seq_of(&lab, p) < seq_of(&lab, op)),
+                        Ordering::Equal => old.pred.is_some_and(|(op, _)| seq_of(&lab, p) < seq_of(&lab, op)),
                     },
                 },
             };
             if better {
                 let ver = lab[q].map_or(0, |l| l.ver.wrapping_add(1));
-                lab[q] = Some(Lab {
-                    w: cw,
-                    hops: ch,
-                    pred: Some((p, li)),
-                    ver,
-                });
+                lab[q] = Some(Lab { w: cw, hops: ch, pred: Some((p, li)), ver });
                 heap.push((Reverse((W(cw), ch)), Reverse(q), ver));
             }
         }
@@ -304,22 +266,12 @@ pub fn path(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<
 /// \[NEW\] The accepted place with the shortest way from `from` (which counts itself, at 0 m); of places
 /// equally far the lowest id. Weights as in `path`. None = `from` is no place of the graph, or no
 /// accepted place can be reached.
-pub fn nearest_where(
-    g: &PlaceGraph,
-    from: PlaceId,
-    o: &PathOpts,
-    accept: impl Fn(&Place) -> bool,
-) -> Option<PlaceId> {
+pub fn nearest_where(g: &PlaceGraph, from: PlaceId, o: &PathOpts, accept: impl Fn(&Place) -> bool) -> Option<PlaceId> {
     use core::cmp::Reverse;
     use std::collections::BinaryHeap;
 
     g.place(from).ok()?;
-    let accepted: BTreeSet<PlaceId> = g
-        .places
-        .iter()
-        .filter(|p| accept(p))
-        .map(|p| p.id)
-        .collect();
+    let accepted: BTreeSet<PlaceId> = g.places.iter().filter(|p| accept(p)).map(|p| p.id).collect();
     let adj = adjacency(g, o);
     let mut dist: BTreeMap<PlaceId, W> = BTreeMap::from([(from, W(0.0))]);
     let mut done: BTreeSet<PlaceId> = BTreeSet::new();
@@ -349,12 +301,7 @@ pub fn nearest_where(
 
 /// The full-label reference search path() replaced (kept to prove the order is unchanged).
 #[cfg(test)]
-pub(crate) fn path_reference(
-    g: &PlaceGraph,
-    a: PlaceId,
-    b: PlaceId,
-    o: &PathOpts,
-) -> Option<Vec<usize>> {
+pub(crate) fn path_reference(g: &PlaceGraph, a: PlaceId, b: PlaceId, o: &PathOpts) -> Option<Vec<usize>> {
     if a == b {
         return Some(vec![]);
     }
@@ -408,12 +355,7 @@ pub(crate) fn path_reference(
 
 /// Places of a kind, sorted by id.
 pub fn places_of_kind(g: &PlaceGraph, k: PlaceKind) -> Vec<PlaceId> {
-    let mut v: Vec<PlaceId> = g
-        .places
-        .iter()
-        .filter(|p| p.kind == k)
-        .map(|p| p.id)
-        .collect();
+    let mut v: Vec<PlaceId> = g.places.iter().filter(|p| p.kind == k).map(|p| p.id).collect();
     v.sort();
     v
 }
@@ -434,23 +376,15 @@ pub fn set_door_state(g: &mut PlaceGraph, d: DoorId, s: DoorState) -> bool {
 pub fn place_of_address(m: &SiteMap, addr: &Address) -> Option<PlaceId> {
     let base = addr.base_key();
     if addr.flat.is_some() {
-        return ["hall", "room0"]
-            .iter()
-            .find_map(|r| m.get(&format!("{base}.{r}")));
+        return ["hall", "room0"].iter().find_map(|r| m.get(&format!("{base}.{r}")));
     }
-    ["stairs", "hall", "yard", "room0"]
-        .iter()
-        .find_map(|r| m.get(&format!("{base}.{r}")))
+    ["stairs", "hall", "yard", "room0"].iter().find_map(|r| m.get(&format!("{base}.{r}")))
 }
 
 /// Whether the place's door on a link can be passed (an opening or an open door).
 pub fn can_pass(g: &PlaceGraph, l: &Link) -> bool {
     match l.door_id {
         None => true,
-        Some(d) => g
-            .doors
-            .iter()
-            .find(|x| x.id == d)
-            .is_none_or(Door::passable),
+        Some(d) => g.doors.iter().find(|x| x.id == d).is_none_or(Door::passable),
     }
 }

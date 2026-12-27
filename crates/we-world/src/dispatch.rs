@@ -4,11 +4,11 @@ mod elements;
 mod elements_typed;
 mod residue;
 mod social;
+mod typed;
 #[cfg(test)]
 mod tests_elements;
 #[cfg(test)]
 mod tests_typed;
-mod typed;
 
 pub use elements::{ActFire, ElementStore, HeldWater};
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
@@ -23,17 +23,15 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{
-    ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound,
-};
+use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
 use we_contracts::scales::{EntityKind, Feel, RefuseReason};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
-use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
+use we_core::record::EventStore;
 use we_sim::oracles::RoadTime;
 
 /// Priority of the families when several could take an act (w2 3.14 `ORDER`).
@@ -75,11 +73,7 @@ impl FamilyRegistry {
     pub fn seeded(seed: we_core::id::WorldSeed) -> Result<FamilyRegistry, String> {
         let mut reg = FamilyRegistry::standard()?;
         let root = we_core::rng::Stream::root(seed);
-        reg.material = reg
-            .material
-            .into_iter()
-            .map(|m| m.with_root(root))
-            .collect();
+        reg.material = reg.material.into_iter().map(|m| m.with_root(root)).collect();
         Ok(reg)
     }
 
@@ -162,10 +156,7 @@ impl ActsSetup {
     pub fn load_states(&self, store: &we_acts::ActsStore) {
         for m in &self.registry.material {
             let id = we_acts::ActFamily::id(m);
-            we_acts::ActFamily::load_state(
-                m,
-                store.family_state.get(&id).unwrap_or(&SimpleValue::NULL),
-            );
+            we_acts::ActFamily::load_state(m, store.family_state.get(&id).unwrap_or(&SimpleValue::NULL));
         }
     }
 
@@ -180,11 +171,7 @@ impl ActsSetup {
     /// The family state faults of the adapters since the last call (a stored state that did not
     /// decode, a state that did not encode), one line each; taken.
     pub fn state_faults(&self) -> Vec<String> {
-        self.registry
-            .material
-            .iter()
-            .filter_map(MaterialFamily::take_state_fault)
-            .collect()
+        self.registry.material.iter().filter_map(MaterialFamily::take_state_fault).collect()
     }
 
     /// What the adapters keep that the snapshot does not hold: staged facts, undrained
@@ -316,12 +303,7 @@ impl<S: EventStore> Engine<S> {
     ///
     /// `gone`: the things the person no longer has, though their records still name him
     /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
-    fn act_facts_without(
-        &mut self,
-        person: PersonId,
-        cat: &ActsCatalog,
-        gone: &BTreeSet<ItemId>,
-    ) -> we_acts::Facts {
+    fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut act: ActFacts = we_acts::human_facts();
         act.species = self.species_caps_of(person);
@@ -354,9 +336,7 @@ impl<S: EventStore> Engine<S> {
             let caps = b.caps(&ctx, p);
             act.body.manual = 1.0 / caps.fine.max(p.cfg.manual_floor);
             // What he can lift (s12 craft): that of an able human by his strength. A heavier thing is refused.
-            act.body.lift_kg = Some(
-                we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0),
-            );
+            act.body.lift_kg = Some(we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0));
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -408,7 +388,9 @@ impl<S: EventStore> Engine<S> {
             // about 3 lx, a lit room 100 lx and more).
             // Unknown light is not enough light (gaps are never guessed); the caller records the gap.
             act.place.lux_ok = lux.is_some_and(|l| l >= LUX_OK);
-            if let Some(w) = we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now) {
+            if let Some(w) =
+                we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now)
+            {
                 // Rain that wets the ground (s11 3.11 WASH): snow washes no trace away, nor does the
                 // trace of rain the planet's split leaves in every snowfall.
                 act.place.rain = !act.place.indoors && we_sim::sky::wetting_rain(&w) > 0.0;
@@ -433,15 +415,7 @@ impl<S: EventStore> Engine<S> {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
-                match thing_facts(
-                    cat,
-                    it,
-                    self.open_state(&TargetRef::Item(it.id)),
-                    self.st.attached.contains(&it.id),
-                    actor,
-                    held,
-                    true,
-                ) {
+                match thing_facts(cat, it, self.open_state(&TargetRef::Item(it.id)), self.st.attached.contains(&it.id), actor, held, true) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                     }
@@ -457,11 +431,7 @@ impl<S: EventStore> Engine<S> {
         let mut gripped = in_hands.into_iter().map(TargetRef::Item);
         let mut slots = Vec::with_capacity(3);
         act.body.free_hands = 0;
-        for (kind, lost) in hands
-            .into_iter()
-            .zip(lost)
-            .take(usize::from(act.species.hands))
-        {
+        for (kind, lost) in hands.into_iter().zip(lost).take(usize::from(act.species.hands)) {
             let state = if lost {
                 SlotUse::Lost
             } else {
@@ -487,6 +457,7 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
         self.act_facts_without(person, cat, &BTreeSet::new())
     }
+
 }
 
 /// The acts that are nothing but a way to another place.

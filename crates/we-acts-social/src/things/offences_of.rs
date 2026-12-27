@@ -1,33 +1,22 @@
 use super::*;
 
-pub(in super::super) fn key_for(x: &XFacts, target: &Ent) -> Option<Option<ItemId>> {
+pub(super) fn key_for(x: &XFacts, target: &Ent) -> Option<Option<ItemId>> {
     if let Ent::Door(d) = target {
         if x.keys.contains(d) {
             return Some(None);
         }
     }
-    x.items
-        .iter()
-        .find(|(i, it)| x.carried(**i) && it.key_for.as_ref() == Some(target))
-        .map(|(i, _)| Some(*i))
+    x.items.iter().find(|(i, it)| x.carried(**i) && it.key_for.as_ref() == Some(target)).map(|(i, _)| Some(*i))
 }
 
-pub(in super::super) fn open_cash_debt(x: &XFacts, me: ActorId, to: Option<ActorId>) -> u32 {
-    x.debts
-        .iter()
-        .filter(|d| d.debtor == me && d.good.is_none() && to.is_none_or(|t| d.creditor == t))
-        .map(|d| d.amount)
-        .sum()
+pub(super) fn open_cash_debt(x: &XFacts, me: ActorId, to: Option<ActorId>) -> u32 {
+    x.debts.iter().filter(|d| d.debtor == me && d.good.is_none() && to.is_none_or(|t| d.creditor == t)).map(|d| d.amount).sum()
 }
 
-pub(in super::super) fn sharers(f: &XFrame, x: &XFacts) -> Vec<ActorId> {
+pub(super) fn sharers(f: &XFrame, x: &XFacts) -> Vec<ActorId> {
     let mut v = vec![x.actor];
     if f.recipient.is_empty() {
-        v.extend(
-            x.present
-                .iter()
-                .filter(|p| **p != x.actor && !x.asleep.contains(p)),
-        );
+        v.extend(x.present.iter().filter(|p| **p != x.actor && !x.asleep.contains(p)));
     } else {
         v.extend(f.recipient.iter().copied());
     }
@@ -40,30 +29,22 @@ pub(in super::super) fn sharers(f: &XFrame, x: &XFacts) -> Vec<ActorId> {
 // Check, offences, cost (s13 6.3.4 - 6.3.6)
 // ---------------------------------------------------------------------------------------------
 
-pub(in super::super) fn dark(x: &XFacts) -> bool {
+pub(super) fn dark(x: &XFacts) -> bool {
     x.lux.is_some_and(|l| l < 1.0)
 }
 
-pub(in super::super) fn watched(x: &XFacts) -> bool {
+pub(super) fn watched(x: &XFacts) -> bool {
     x.watchers.iter().any(|w| w.sees && w.id != x.actor)
 }
 
 /// The check of an act; the chosen manner (pick, cut) is returned, never written into the frame.
 pub fn check_of(f: &XFrame, x: &XFacts, manner: &mut Option<XManner>) -> Option<XCheck> {
     let items: Vec<&XItem> = f.items().iter().filter_map(|i| x.items.get(i)).collect();
-    let plain = |s: SkillId, d: Difficulty| {
-        Some(XCheck {
-            spec: CheckSpec::plain(s, d),
-            contest: false,
-        })
-    };
+    let plain = |s: SkillId, d: Difficulty| Some(XCheck { spec: CheckSpec::plain(s, d), contest: false });
     match f.cls {
         XCls::Unlock => {
             if *manner == Some(XManner::Pick) {
-                plain(
-                    SkillId::LOCKPICKING,
-                    Difficulty::Hard.harder(i32::from(dark(x))),
-                )
+                plain(SkillId::LOCKPICKING, Difficulty::Hard.harder(i32::from(dark(x))))
             } else {
                 None
             }
@@ -74,68 +55,31 @@ pub fn check_of(f: &XFrame, x: &XFacts, manner: &mut Option<XManner>) -> Option<
                 *manner = Some(XManner::Cut);
                 return None;
             }
-            let knot = f
-                .items()
-                .iter()
-                .filter_map(|i| x.store.tied.get(i))
-                .map(|t| t.knot)
-                .max()
-                .unwrap_or(1);
-            (knot >= 2).then(|| XCheck {
-                spec: CheckSpec::plain(
-                    SkillId::CRAFT,
-                    Difficulty::Easy.harder(i32::from(knot) - 1),
-                ),
-                contest: false,
-            })
+            let knot = f.items().iter().filter_map(|i| x.store.tied.get(i)).map(|t| t.knot).max().unwrap_or(1);
+            (knot >= 2).then(|| XCheck { spec: CheckSpec::plain(SkillId::CRAFT, Difficulty::Easy.harder(i32::from(knot) - 1)), contest: false })
         }
         XCls::Tie => plain(SkillId::CRAFT, Difficulty::Easy),
         XCls::Break => {
             let it = items.first()?;
             let base = break_spec(&it.spec).unwrap_or_else(|| break_difficulty(it.kind));
-            let tool = x.items.iter().any(|(i, t)| {
-                x.carried(*i)
-                    && matches!(t.kind, ItemKind::Tool | ItemKind::Weapon)
-                    && !f.items().contains(i)
-            });
-            plain(
-                SkillId::ATHLETICS,
-                base.harder(size_steps(it.size) - i32::from(tool)),
-            )
+            let tool = x.items.iter().any(|(i, t)| x.carried(*i) && matches!(t.kind, ItemKind::Tool | ItemKind::Weapon) && !f.items().contains(i));
+            plain(SkillId::ATHLETICS, base.harder(size_steps(it.size) - i32::from(tool)))
         }
         XCls::Hide | XCls::Appropriate => {
             let d = Difficulty::Average.harder(i32::from(dark(x)));
-            Some(XCheck {
-                spec: CheckSpec::plain(SkillId::STEALTH, d),
-                contest: watched(x),
-            })
+            Some(XCheck { spec: CheckSpec::plain(SkillId::STEALTH, d), contest: watched(x) })
         }
-        XCls::Steal => Some(XCheck {
-            spec: CheckSpec::plain(SkillId::STEALTH, Difficulty::Average),
-            contest: true,
-        }),
+        XCls::Steal => Some(XCheck { spec: CheckSpec::plain(SkillId::STEALTH, Difficulty::Average), contest: true }),
         XCls::Search | XCls::Find => {
             let on_person = f.patient.iter().any(|e| matches!(e, XEnt::Person(_)));
-            let hidden = f.cls == XCls::Search
-                || f.items()
-                    .iter()
-                    .any(|i| x.items.get(i).is_some_and(|it| it.hidden));
-            hidden.then(|| XCheck {
-                spec: CheckSpec::plain(
-                    SkillId::ATTENTION,
-                    Difficulty::Average.harder(i32::from(dark(x)) - i32::from(on_person)),
-                ),
-                contest: false,
-            })
+            let hidden = f.cls == XCls::Search || f.items().iter().any(|i| x.items.get(i).is_some_and(|it| it.hidden));
+            hidden.then(|| XCheck { spec: CheckSpec::plain(SkillId::ATTENTION, Difficulty::Average.harder(i32::from(dark(x)) - i32::from(on_person))), contest: false })
         }
         XCls::Haggle => {
             let mut s = CheckSpec::plain(SkillId::PERSUASION, Difficulty::Average);
             s.versus = Some(SkillId::PERSUASION);
             s.opponent = the_other(f);
-            Some(XCheck {
-                spec: s,
-                contest: true,
-            })
+            Some(XCheck { spec: s, contest: true })
         }
         _ => None,
     }
@@ -147,13 +91,7 @@ pub fn offences_of(f: &XFrame, x: &XFacts, v: &XVerdict) -> Vec<LawEvent> {
     let items: Vec<&XItem> = f.items().iter().filter_map(|i| x.items.get(i)).collect();
     let owner_other = items.iter().find_map(|it| it.owner.filter(|o| *o != me));
     let victim_of = |it: Option<&&XItem>| -> Option<Ent> {
-        it.and_then(|it| {
-            it.owner
-                .or_else(|| x.holder_person(it))
-                .filter(|o| *o != me)
-        })
-        .map(Ent::Actor)
-        .or(match &f.source {
+        it.and_then(|it| it.owner.or_else(|| x.holder_person(it)).filter(|o| *o != me)).map(Ent::Actor).or(match &f.source {
             Some(XEnt::Person(a)) => Some(Ent::Actor(*a)),
             _ => None,
         })
@@ -217,10 +155,7 @@ pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> Result<(f64, 
     if v.refusal.as_ref().is_some_and(|r| !r.attempt) {
         return Ok((0.0, c.met));
     }
-    let door_inside = f
-        .patient
-        .iter()
-        .any(|e| matches!(e, XEnt::Door(d) if x.doors.get(d).is_some_and(|dd| dd.inside)));
+    let door_inside = f.patient.iter().any(|e| matches!(e, XEnt::Door(d) if x.doors.get(d).is_some_and(|dd| dd.inside)));
     let act = match (c.timing, f.cls) {
         (_, XCls::Unlock) if v.manner == Some(XManner::Pick) => None,
         (Some(_), XCls::Lock | XCls::Unlock) if door_inside => Some(TimedAct::Bolt),
@@ -239,9 +174,7 @@ pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> Result<(f64, 
     if f.cls == XCls::Untie && v.manner == Some(XManner::Cut) {
         base = 3.0;
     }
-    if f.cls == XCls::Weigh
-        && matches!(&f.instrument, Some(XEnt::Item(i)) if x.items.get(i).is_some_and(|it| it.tags.contains("scales")))
-    {
+    if f.cls == XCls::Weigh && matches!(&f.instrument, Some(XEnt::Item(i)) if x.items.get(i).is_some_and(|it| it.tags.contains("scales"))) {
         base = 20.0;
     }
     let n = match f.cls {
@@ -251,38 +184,18 @@ pub fn cost(f: &XFrame, x: &XFacts, v: &XVerdict, failed: bool) -> Result<(f64, 
         _ => 1.0,
     };
     let each = match act {
-        Some(a) => x
-            .timing
-            .get(timing_key(a))
-            .copied()
-            .ok_or_else(|| Gap::new("timing", &[timing_key(a)]))?,
-        None => {
-            base * if x.manual.is_finite() {
-                x.manual.max(1.0)
-            } else {
-                1.0
-            }
-        }
+        Some(a) => x.timing.get(timing_key(a)).copied().ok_or_else(|| Gap::new("timing", &[timing_key(a)]))?,
+        None => base * if x.manual.is_finite() { x.manual.max(1.0) } else { 1.0 },
     };
     let mut s = each * n;
     if failed {
         s *= 0.5;
     }
-    let heavy = f
-        .items()
-        .iter()
-        .any(|i| x.items.get(i).is_some_and(|it| it.mass_kg >= HEAVY_KG));
-    Ok((
-        r2(s),
-        if heavy && c.met == Met::Hands {
-            Met::Lifting
-        } else {
-            c.met
-        },
-    ))
+    let heavy = f.items().iter().any(|i| x.items.get(i).is_some_and(|it| it.mass_kg >= HEAVY_KG));
+    Ok((r2(s), if heavy && c.met == Met::Hands { Met::Lifting } else { c.met }))
 }
 
-pub(in super::super) fn search_share(d: i8) -> f64 {
+pub(super) fn search_share(d: i8) -> f64 {
     match d {
         3 | 2 => 1.0,
         1 => 0.75,

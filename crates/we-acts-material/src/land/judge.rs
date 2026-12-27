@@ -3,10 +3,7 @@ use super::*;
 /// judge(frame, facts, store) (s12 3.6.2): the first failure wins.
 pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, FamRefusal> {
     let d = data();
-    let c = d
-        .classes
-        .get(&fr.class)
-        .ok_or_else(|| refuse("not_understood"))?;
+    let c = d.classes.get(&fr.class).ok_or_else(|| refuse("not_understood"))?;
     let a = &f.actor;
     // body
     if !a.alive || !a.conscious || a.asleep {
@@ -30,10 +27,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             return Err(refuse("weak_grip"));
         }
     }
-    if b.can.as_ref().is_some_and(|x| !a.can.contains(x))
-        || b.diet.as_ref().is_some_and(|x| a.diet.as_ref() != Some(x))
-        || b.behave.as_ref().is_some_and(|x| !a.behave.contains(x))
-    {
+    if b.can.as_ref().is_some_and(|x| !a.can.contains(x)) || b.diet.as_ref().is_some_and(|x| a.diet.as_ref() != Some(x)) || b.behave.as_ref().is_some_and(|x| !a.behave.contains(x)) {
         return Err(refuse("species_cannot"));
     }
     if b.stand && ["lying", "sitting", "kneeling"].contains(&a.posture.as_str()) {
@@ -52,11 +46,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     }
     let mut owner = None;
     let crop_kind: Option<String> = match &patient {
-        LaRef::Plot(p) => store
-            .plots
-            .get(p)
-            .and_then(|x| x.crop.clone())
-            .and_then(|k| d.crops.crops.get(&k).map(|c| c.kind.clone())),
+        LaRef::Plot(p) => store.plots.get(p).and_then(|x| x.crop.clone()).and_then(|k| d.crops.crops.get(&k).map(|c| c.kind.clone())),
         _ => None,
     };
     // tool
@@ -70,40 +60,25 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             }
         } else {
             let mut items: Vec<&LaItem> = f.items().collect();
-            items.sort_by(|x, y| {
-                (Some(&x.id) != fr.material.as_ref())
-                    .cmp(&(Some(&y.id) != fr.material.as_ref()))
-                    .then_with(|| x.id.cmp(&y.id))
-            });
+            items.sort_by(|x, y| (Some(&x.id) != fr.material.as_ref()).cmp(&(Some(&y.id) != fr.material.as_ref())).then_with(|| x.id.cmp(&y.id)));
             let found = items.into_iter().find(|i| {
-                i.tags().contains(&m.tag)
-                    && (m.tag != "seed"
-                        || m.how.as_ref().is_none_or(|how| {
-                            i.crop_id()
-                                .and_then(|cr| d.crops.crops.get(&cr))
-                                .is_some_and(|cr| &cr.how == how)
-                        }))
+                i.tags().contains(&m.tag) && (m.tag != "seed" || m.how.as_ref().is_none_or(|how| i.crop_id().and_then(|cr| d.crops.crops.get(&cr)).is_some_and(|cr| &cr.how == how)))
             });
             match found {
                 Some(i) => material = Some(i.id.clone()),
                 None if m.optional => {}
-                None => {
-                    return Err(refuse(match m.tag.as_str() {
-                        "seed" => "no_seed",
-                        "feed" => "no_feed",
-                        _ => "no_tool",
-                    }))
-                }
+                None => return Err(refuse(match m.tag.as_str() {
+                    "seed" => "no_seed",
+                    "feed" => "no_feed",
+                    _ => "no_tool",
+                })),
             }
         }
     }
     // place
     let pl = &f.place;
     let pn = &c.place;
-    if !pn.medium.is_empty()
-        && !pn.medium.contains(&pl.medium)
-        && !(pn.needs.as_deref() == Some("water") && pl.water_near)
-    {
+    if !pn.medium.is_empty() && !pn.medium.contains(&pl.medium) && !(pn.needs.as_deref() == Some("water") && pl.water_near) {
         return Err(refuse("wrong_medium"));
     }
     match pn.needs.as_deref() {
@@ -111,9 +86,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         Some("trees") if pl.trees == 0 => return Err(refuse("no_trees")),
         Some("grass") => {
             let g = &d.forage.grass;
-            if (!pl.biome.as_ref().is_some_and(|b| g.biomes.contains(b)) && !pl.grass)
-                || pl.t_c < g.t_min
-            {
+            if (!pl.biome.as_ref().is_some_and(|b| g.biomes.contains(b)) && !pl.grass) || pl.t_c < g.t_min {
                 return Err(refuse("no_grass"));
             }
         }
@@ -132,19 +105,11 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     }
     if let Some(s) = &pl.surface {
         if pn.surface_not.contains(s) {
-            return Err(refuse(if pl.soil && (s == "snow" || s == "ice") {
-                "frozen_ground"
-            } else {
-                "bad_surface"
-            }));
+            return Err(refuse(if pl.soil && (s == "snow" || s == "ice") { "frozen_ground" } else { "bad_surface" }));
         }
     }
     if pn.air_min_c.is_some_and(|m| pl.t_c < m) {
-        return Err(refuse(if pn.needs.as_deref() == Some("soil") {
-            "frozen_ground"
-        } else {
-            "too_cold"
-        }));
+        return Err(refuse(if pn.needs.as_deref() == Some("soil") { "frozen_ground" } else { "too_cold" }));
     }
     // patient state
     let n = &c.need;
@@ -165,10 +130,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 return Err(refuse("not_tilled"));
             }
             if n.crop == Some(false) && plot.crop.is_some() {
-                let seed_crop = material
-                    .as_ref()
-                    .and_then(|m| f.item(m))
-                    .and_then(LaItem::crop_id);
+                let seed_crop = material.as_ref().and_then(|m| f.item(m)).and_then(LaItem::crop_id);
                 if plot.sown >= 0.999 {
                     return Err(refuse("already_sown"));
                 }
@@ -212,16 +174,12 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.tamable == Some(true) && sp.is_none_or(|s| s.tame_sessions == 0) {
                 return Err(refuse("not_tamable"));
             }
-            if n.lactating == Some(true)
-                && (!cr.lactating || sp.is_none_or(|s| s.milk_kg_per_kg_day <= 0.0))
-            {
+            if n.lactating == Some(true) && (!cr.lactating || sp.is_none_or(|s| s.milk_kg_per_kg_day <= 0.0)) {
                 return Err(refuse("not_lactating"));
             }
             if n.wool == Some(true) {
                 let regrow = sp.and_then(|s| s.wool_regrow_days).unwrap_or(365.0);
-                if sp.is_none_or(|s| s.wool_kg_per_kg <= 0.0)
-                    || rec.wool_day.is_some_and(|w| ((f.day - w) as f64) < regrow)
-                {
+                if sp.is_none_or(|s| s.wool_kg_per_kg <= 0.0) || rec.wool_day.is_some_and(|w| ((f.day - w) as f64) < regrow) {
                     return Err(refuse("no_wool"));
                 }
             }
@@ -248,28 +206,20 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             }
             if c.op == "hunt" {
                 if let Some(t) = &tool {
-                    if t.alt.range_m.is_some_and(|r| {
-                        cr.dist_m > r.max(d.beasts.species.get(&cr.sp).map_or(0.0, |s| s.flee_m))
-                    }) {
+                    if t.alt.range_m.is_some_and(|r| cr.dist_m > r.max(d.beasts.species.get(&cr.sp).map_or(0.0, |s| s.flee_m))) {
                         return Err(refuse("out_of_reach"));
                     }
                 }
             }
         }
         LaRef::Herd(ids) => {
-            if ids
-                .iter()
-                .all(|i| creature_state(f, store, i).is_none_or(|(c, r)| !c.alive || r.dead))
-            {
+            if ids.iter().all(|i| creature_state(f, store, i).is_none_or(|(c, r)| !c.alive || r.dead)) {
                 return Err(refuse("not_alive"));
             }
             if n.tame == Some(true) && !ids.iter().any(|i| store.rec(i).tamed) {
                 return Err(refuse("not_tame"));
             }
-            owner = ids
-                .first()
-                .and_then(|i| creature_state(f, store, i))
-                .and_then(|(_, r)| r.owner);
+            owner = ids.first().and_then(|i| creature_state(f, store, i)).and_then(|(_, r)| r.owner);
         }
         LaRef::Carcass(k) => {
             let cc = store.carcass.get(k).ok_or_else(|| refuse("no_patient"))?;
@@ -278,13 +228,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             }
             owner = cc.owner;
         }
-        LaRef::Trap(k) => {
-            owner = store
-                .traps
-                .get(k)
-                .ok_or_else(|| refuse("no_patient"))?
-                .owner
-        }
+        LaRef::Trap(k) => owner = store.traps.get(k).ok_or_else(|| refuse("no_patient"))?.owner,
         LaRef::Lot(k) => {
             owner = store.lots.get(k).ok_or_else(|| refuse("no_patient"))?.owner;
             // The lot is the record of the grain; what is threshed are the sheaves themselves.
@@ -306,25 +250,8 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         })
     });
     let quality = tool.as_ref().map_or(0.0, |t| {
-        t.alt
-            .quality
-            .or_else(|| t.item.as_ref().and_then(|i| f.item(i)).map(LaItem::quality))
-            .unwrap_or(if t.item.is_none() && hand_tag(&t.alt.tag) {
-                data().tools.hands.quality
-            } else {
-                0.0
-            })
+        t.alt.quality.or_else(|| t.item.as_ref().and_then(|i| f.item(i)).map(LaItem::quality)).unwrap_or(if t.item.is_none() && hand_tag(&t.alt.tag) { data().tools.hands.quality } else { 0.0 })
     });
     let check = check_spec(c, &patient, f, store, quality);
-    Ok(LaRuling {
-        class: fr.class.clone(),
-        op: c.op.clone(),
-        patient,
-        owner,
-        tool,
-        material,
-        check,
-        quality,
-        offence,
-    })
+    Ok(LaRuling { class: fr.class.clone(), op: c.op.clone(), patient, owner, tool, material, check, quality, offence })
 }

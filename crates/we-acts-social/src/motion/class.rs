@@ -34,7 +34,7 @@ impl MTrace {
     }
 }
 
-pub(in super::super) fn mbase(cls: MCls) -> MClass {
+pub(super) fn mbase(cls: MCls) -> MClass {
     MClass {
         cls,
         delegate: &[],
@@ -83,12 +83,7 @@ pub fn class(cls: MCls) -> MClass {
     let mut c = mbase(cls);
     match cls {
         C::Walk => {
-            c.delegate = &[
-                (DelKey::Place, S::SceneGraph, "go"),
-                (DelKey::WorldPlace, S::Travel, "travel"),
-                (DelKey::Toward, S::Body, "approach"),
-                (DelKey::Away, S::Body, "retreat"),
-            ];
+            c.delegate = &[(DelKey::Place, S::SceneGraph, "go"), (DelKey::WorldPlace, S::Travel, "travel"), (DelKey::Toward, S::Body, "approach"), (DelKey::Away, S::Body, "retreat")];
             c.legs = true;
             c.land = Some(true);
             c.pace = PaceKind::Loco;
@@ -109,11 +104,7 @@ pub fn class(cls: MCls) -> MClass {
             c.verbnet = "run-51.3.2";
         }
         C::Approach | C::Retreat => {
-            c.delegate = if cls == C::Approach {
-                &[(DelKey::Any, S::Body, "approach")]
-            } else {
-                &[(DelKey::Any, S::Body, "retreat")]
-            };
+            c.delegate = if cls == C::Approach { &[(DelKey::Any, S::Body, "approach")] } else { &[(DelKey::Any, S::Body, "retreat")] };
             c.legs = true;
             c.land = Some(true);
             c.pace = PaceKind::Loco;
@@ -126,11 +117,7 @@ pub fn class(cls: MCls) -> MClass {
             c.verbnet = "vehicle-51.4.1";
         }
         C::Swim | C::Dive => {
-            c.delegate = if cls == C::Swim {
-                &[(DelKey::Any, S::Body, "swim")]
-            } else {
-                &[(DelKey::Any, S::Body, "dive")]
-            };
+            c.delegate = if cls == C::Swim { &[(DelKey::Any, S::Body, "swim")] } else { &[(DelKey::Any, S::Body, "dive")] };
             c.land = Some(false);
             c.ability = Some(Ability::Swim);
             c.met = Met::Swim;
@@ -168,17 +155,9 @@ pub fn class(cls: MCls) -> MClass {
                 C::Turn => &[(DelKey::Any, S::Body, "turn")],
                 _ => &[(DelKey::Any, S::Body, "crouch")],
             };
-            c.trace = if cls == C::Sidestep {
-                Some(MTrace::Scuffs)
-            } else {
-                None
-            };
+            c.trace = if cls == C::Sidestep { Some(MTrace::Scuffs) } else { None };
             c.loud = if cls == C::Sidestep { 1 } else { 0 };
-            c.prims = if cls == C::Sidestep {
-                &[Prim::MoveSelf]
-            } else {
-                &[Prim::Posture]
-            };
+            c.prims = if cls == C::Sidestep { &[Prim::MoveSelf] } else { &[Prim::Posture] };
             c.verbnet = "body_internal_motion-49";
         }
         C::Crawl => {
@@ -216,11 +195,7 @@ pub fn class(cls: MCls) -> MClass {
             }
             c.pace = PaceKind::Climb;
             // Carry-up proxies (Compendium 2011 #15535 rock climbing 8.0 MET).
-            c.met = if cls == C::Climb {
-                Met::CarryUp11
-            } else {
-                Met::CarryUp7
-            };
+            c.met = if cls == C::Climb { Met::CarryUp11 } else { Met::CarryUp7 };
             c.skill = Some(SkillId::CLIMBING);
             c.diff_by = Some(DiffBy::ClimbSurface);
             c.trace = Some(MTrace::Scuffs);
@@ -269,11 +244,7 @@ pub fn class(cls: MCls) -> MClass {
                 c.delegate = &[(DelKey::Person, S::Body, "push")];
             }
             c.met = Met::Drag;
-            c.trace = Some(if cls == C::Roll {
-                MTrace::RollTrack
-            } else {
-                MTrace::DragFurrow
-            });
+            c.trace = Some(if cls == C::Roll { MTrace::RollTrack } else { MTrace::DragFurrow });
             c.process = true;
             c.loud = 2;
             c.prims = &[Prim::Grasp, Prim::ExertForce, Prim::MoveSelf, Prim::Release];
@@ -414,8 +385,7 @@ pub fn class(cls: MCls) -> MClass {
 
 /// Delegated-only classes.
 pub fn is_delegated(c: MCls) -> bool {
-    class(c).pace == PaceKind::Delegate
-        || matches!(c, MCls::Walk | MCls::Run | MCls::Approach | MCls::Retreat)
+    class(c).pace == PaceKind::Delegate || matches!(c, MCls::Walk | MCls::Run | MCls::Approach | MCls::Retreat)
 }
 
 impl MActor {
@@ -444,12 +414,7 @@ impl MActor {
             abilities: [Ability::Run, Ability::Swim].into_iter().collect(),
             holds_oar: false,
             fly_ms: None,
-            speeds: Speeds {
-                walk: Some(1.4),
-                run: Some(2.7),
-                crawl: Some(0.5),
-                sprint: Some(7.0),
-            },
+            speeds: Speeds { walk: Some(1.4), run: Some(2.7), crawl: Some(0.5), sprint: Some(7.0) },
             max_force_n: Some(400.0),
             carry_limit_kg: Some(40.0),
         }
@@ -458,46 +423,13 @@ impl MActor {
 
 impl Default for MPlace {
     fn default() -> Self {
-        MPlace {
-            land: true,
-            indoors: false,
-            surface: MSurface::Soil,
-            slope_deg: 0.0,
-            footing: MFooting::Good,
-            lux: Some(1000.0),
-            wind_ms: 0.0,
-            rain_mm_h: 0.0,
-            water: MWater::default(),
-            room_m: 20.0,
-            id: None,
-            xy: None,
-        }
+        MPlace { land: true, indoors: false, surface: MSurface::Soil, slope_deg: 0.0, footing: MFooting::Good, lux: Some(1000.0), wind_ms: 0.0, rain_mm_h: 0.0, water: MWater::default(), room_m: 20.0, id: None, xy: None }
     }
 }
 
 impl PEnt {
     pub fn new(kind: EntKind, id: Ent) -> PEnt {
-        PEnt {
-            kind,
-            id,
-            seen: true,
-            dist_m: None,
-            mass_kg: None,
-            tags: BTreeSet::new(),
-            height_m: None,
-            gap_m: None,
-            owner: None,
-            temper: None,
-            walk_ms: None,
-            run_ms: None,
-            depth_m: None,
-            crossing_m: None,
-            flow_ms: None,
-            in_water: false,
-            holder: None,
-            draft: None,
-            boat_ms: None,
-        }
+        PEnt { kind, id, seen: true, dist_m: None, mass_kg: None, tags: BTreeSet::new(), height_m: None, gap_m: None, owner: None, temper: None, walk_ms: None, run_ms: None, depth_m: None, crossing_m: None, flow_ms: None, in_water: false, holder: None, draft: None, boat_ms: None }
     }
 
     #[must_use]
@@ -518,22 +450,14 @@ impl PEnt {
         self
     }
 
-    pub(in super::super) fn has_any(&self, tags: &[&str]) -> bool {
+    pub(super) fn has_any(&self, tags: &[&str]) -> bool {
         tags.iter().any(|t| self.tags.contains(*t))
     }
 }
 
 impl MFacts {
     pub fn new(actor: MActor) -> MFacts {
-        MFacts {
-            actor,
-            place: MPlace::default(),
-            ents: BTreeMap::new(),
-            step_s: 6.0,
-            g: Some(G0),
-            in_scene: true,
-            process: None,
-        }
+        MFacts { actor, place: MPlace::default(), ents: BTreeMap::new(), step_s: 6.0, g: Some(G0), in_scene: true, process: None }
     }
 
     pub fn with(mut self, e: PEnt) -> MFacts {
@@ -541,24 +465,14 @@ impl MFacts {
         self
     }
 
-    pub(in super::super) fn get(&self, e: &Option<Ent>) -> Option<&PEnt> {
+    pub(super) fn get(&self, e: &Option<Ent>) -> Option<&PEnt> {
         e.as_ref().and_then(|e| self.ents.get(e)).filter(|p| p.seen)
     }
 }
 
 impl MFrame {
     pub fn new(cls: MCls, actor: ActorId) -> MFrame {
-        MFrame {
-            cls,
-            actor,
-            patient: None,
-            instrument: None,
-            source: None,
-            destination: None,
-            place: None,
-            manner: None,
-            amount: None,
-        }
+        MFrame { cls, actor, patient: None, instrument: None, source: None, destination: None, place: None, manner: None, amount: None }
     }
 
     #[must_use]

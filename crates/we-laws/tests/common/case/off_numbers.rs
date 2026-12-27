@@ -1,12 +1,12 @@
 use super::*;
 
-pub(in super::super) fn is_energy(unit: &str) -> bool {
+pub(super) fn is_energy(unit: &str) -> bool {
     matches!(unit, "J" | "kg m^2 s^-2")
 }
 
 /// The rounding of f64 in the largest energy of a case, J. A store that got 3e15 J and gave them away in two parts keeps some
 /// tenths of a joule or owes them, whoever adds them up.
-pub(in super::super) fn rounding(rows: &[Value], own: &Value) -> f64 {
+pub(super) fn rounding(rows: &[Value], own: &Value) -> f64 {
     let rows = rows.iter().filter(|v| is_energy(text(&v["unit"])));
     let values = rows.flat_map(|v| [&v["normal"], &v["tight"]]);
     let accounts = [&own["normal"], &own["tight"]].into_iter();
@@ -19,7 +19,7 @@ pub(in super::super) fn rounding(rows: &[Value], own: &Value) -> f64 {
 
 /// The largest distance from `aim` that `bands` of accounts.json gives at this instant; 0 if it says nothing. Without `r_m` it is that of
 /// `<node>.<word>`, with it that of `<carrier>.<word>` so far from the sender.
-pub(in super::super) fn band(own: &Value, at: Ms, name: &str, r_m: Option<f64>, aim: f64) -> f64 {
+pub(super) fn band(own: &Value, at: Ms, name: &str, r_m: Option<f64>, aim: f64) -> f64 {
     let bands = list(own, "bands").iter().filter(|b| {
         let whose = if r_m.is_some() { "carrier" } else { "node" };
         let whose = b.get(whose).map(text);
@@ -35,7 +35,7 @@ pub(in super::super) fn band(own: &Value, at: Ms, name: &str, r_m: Option<f64>, 
 }
 
 /// Are two lines of `by_hand` about the same thing?
-pub(in super::super) fn same_thing(a: &Value, b: &Value) -> bool {
+pub(super) fn same_thing(a: &Value, b: &Value) -> bool {
     let keys = [
         "event", "nth", "events", "at_ms", "node", "carrier", "r_m", "word",
     ];
@@ -44,7 +44,7 @@ pub(in super::super) fn same_thing(a: &Value, b: &Value) -> bool {
 
 /// A word `gets.<carrier>.<felt>` of a node where no law reads that carrier. The prototype keeps such a word, and it stays 0; here there
 /// is none.
-pub(in super::super) fn hears_not(world: &World, node: &str, word: &str) -> bool {
+pub(super) fn hears_not(world: &World, node: &str, word: &str) -> bool {
     let carrier = word.strip_prefix("gets.").and_then(|w| w.split_once('.'));
     let heard = world.places().nodes.get(node).map(|n| &n.gets);
     match (carrier, heard) {
@@ -54,19 +54,14 @@ pub(in super::super) fn hears_not(world: &World, node: &str, word: &str) -> bool
 }
 
 /// Was nothing sent in either run?
-pub(in super::super) fn is_silent(row: &Value) -> bool {
+pub(super) fn is_silent(row: &Value) -> bool {
     let sent = [&row["sent"], &row["tight"]["sent"]].into_iter();
     let mut sent = sent.filter_map(Value::as_object).flatten();
     sent.all(|(_, x)| number(x) == 0.0)
 }
 
 /// What is sent and felt, by the rule of [`Told::near`] with a [`band`]. None: nothing is, all of it is 0.
-pub(in super::super) fn off_numbers(
-    own: &Value,
-    tight: bool,
-    row: &Value,
-    seen: Option<&Seen>,
-) -> Vec<String> {
+pub(super) fn off_numbers(own: &Value, tight: bool, row: &Value, seen: Option<&Seen>) -> Vec<String> {
     let mut out = Vec::new();
     let (at, r_m, carrier) = (
         ms(&row["at_ms"]),
@@ -108,7 +103,7 @@ pub(in super::super) fn off_numbers(
 
 /// How long a signal is on its way to a distance in m, worked out apart from the kernel: the integral of dr / speed by the rule of Simpson over
 /// 4000 equal parts of ln r. On the first mm the speed is that at its end. None: somewhere it does not go on.
-pub(in super::super) fn finer_delay_ms(book: &Book, seen: &Seen, r_m: f64) -> Option<f64> {
+pub(super) fn finer_delay_ms(book: &Book, seen: &Seen, r_m: f64) -> Option<f64> {
     const PARTS: u32 = 4000;
     let wave = Wave::of(book, book.carriers.get(&seen.carrier)?).unwrap()?;
     // What is sent, r, and no direction: whoever hangs on one is told by a gap.
@@ -138,21 +133,21 @@ pub(in super::super) fn finer_delay_ms(book: &Book, seen: &Seen, r_m: f64) -> Op
 
 impl Told {
     /// A row of `values`, or what accounts.json says `instead` of it.
-    pub(in super::super) fn of_row(v: &Value, own: &Value) -> Told {
+    pub(super) fn of_row(v: &Value, own: &Value) -> Told {
         let mut instead = list(&own["instead"], "values").iter();
         let same = |i: &&Value| ["at_ms", "node", "word"].iter().all(|k| i[*k] == v[*k]);
         let row = instead.find(same).unwrap_or(v);
         Told::of(&row["normal"], &row["tight"])
     }
 
-    pub(in super::super) fn of(normal: &Value, tight: &Value) -> Told {
+    pub(super) fn of(normal: &Value, tight: &Value) -> Told {
         Told {
             normal: normal.as_f64(),
             tight: tight.as_f64(),
         }
     }
 
-    pub(in super::super) fn of_side(&self, tight: bool) -> Option<f64> {
+    pub(super) fn of_side(&self, tight: bool) -> Option<f64> {
         if tight {
             self.tight
         } else {
@@ -184,19 +179,13 @@ impl Told {
     ///
     /// [`NEARLY_EMPTY`] came later. The runs of 78 cases that were kept, and six new ones of people.relay_mirror, were compared again with it: no
     /// reading is outside that was inside before, and the readings with a smaller distance than before use at most 0.57 of it.
-    pub(in super::super) fn allowed(
-        &self,
-        tight: bool,
-        share: f64,
-        most: f64,
-        unit: &str,
-    ) -> (f64, f64) {
+    pub(super) fn allowed(&self, tight: bool, share: f64, most: f64, unit: &str) -> (f64, f64) {
         let (aim, off) = self.near(tight, share, most);
         (aim, off + least(unit))
     }
 
     /// The same without [`least`]: what is sent and felt can be very small.
-    pub(in super::super) fn near(&self, tight: bool, share: f64, most: f64) -> (f64, f64) {
+    pub(super) fn near(&self, tight: bool, share: f64, most: f64) -> (f64, f64) {
         let aim = self.tight.or(self.normal).unwrap();
         let tol = if tight { TIGHT } else { World::TOLERANCE };
         let floor = tol * (3e-3 * aim.abs() + 1e-3 * most);
@@ -208,7 +197,7 @@ impl Told {
     }
 
     /// How far the normal run was from the tight one, as a share.
-    pub(in super::super) fn share(&self) -> f64 {
+    pub(super) fn share(&self) -> f64 {
         match (self.normal, self.tight) {
             (Some(n), Some(t)) if t != 0.0 => ((n - t) / t).abs(),
             _ => 0.0,
@@ -216,13 +205,13 @@ impl Told {
     }
 }
 
-pub(in super::super) fn beyond(x: f64, aim: f64, allowed: f64) -> bool {
+pub(super) fn beyond(x: f64, aim: f64, allowed: f64) -> bool {
     let off = (x - aim).abs();
     off > allowed || off.is_nan()
 }
 
 /// The name of a run in the files.
-pub(in super::super) fn side(tight: bool) -> &'static str {
+pub(super) fn side(tight: bool) -> &'static str {
     if tight {
         "tight"
     } else {
@@ -231,12 +220,12 @@ pub(in super::super) fn side(tight: bool) -> &'static str {
 }
 
 /// The events that happened; one that was due and could not be done is told by a gap.
-pub(in super::super) fn done(run: &Run) -> impl Iterator<Item = &Event> + '_ {
+pub(super) fn done(run: &Run) -> impl Iterator<Item = &Event> + '_ {
     run.events.iter().filter(|e| e.done)
 }
 
 /// The instants of events by law and node. Events of one instant may stand in another order in the prototype.
-pub(in super::super) fn by_place<'a>(
+pub(super) fn by_place<'a>(
     events: impl Iterator<Item = (&'a str, &'a str, Ms)>,
 ) -> BTreeMap<(&'a str, &'a str), Vec<Ms>> {
     let mut out: BTreeMap<(&str, &str), Vec<Ms>> = BTreeMap::new();
@@ -247,7 +236,7 @@ pub(in super::super) fn by_place<'a>(
 }
 
 /// The nodes in a key, that of the letter `a` first: `law@a>b>c/link:reaction`.
-pub(in super::super) fn nodes_of<'a>(law: &str, key: &'a str) -> Vec<&'a str> {
+pub(super) fn nodes_of<'a>(law: &str, key: &'a str) -> Vec<&'a str> {
     let places = key.strip_prefix(law).and_then(|k| k.strip_prefix('@'));
     let places = places.unwrap_or(key);
     let end = places.find(['/', ':']).unwrap_or(places.len());
@@ -256,12 +245,12 @@ pub(in super::super) fn nodes_of<'a>(law: &str, key: &'a str) -> Vec<&'a str> {
 
 /// Does `lack` name the word that the prototype missed? For `most` and `least` over nobody the prototype missed each `b.` in it;
 /// here it is said in words: `most: no neighbour has b.x`.
-pub(in super::super) fn says(lack: &str, word: &str) -> bool {
+pub(super) fn says(lack: &str, word: &str) -> bool {
     lack == word || (word.starts_with("b.") && lack.contains(": no neighbour"))
 }
 
 /// The shipped library with the book of a case, and what the checker says of its pushes.
-pub(in super::super) fn book_of(
+pub(super) fn book_of(
     book: &Value,
     places: &[Value],
     shuffle: Option<u64>,
@@ -292,7 +281,7 @@ pub(in super::super) fn book_of(
 /// The prototype read a word that the book does not describe as a plain number; this build refuses it. The case gives each
 /// of them a value in the thing, and that has the unit. Then the motions are left out whose place, speed or inertia
 /// still has no word: no thing of the case has it, so nothing can move that way.
-pub(in super::super) fn words_of_the_case(book: &mut Value, places: &[Value]) {
+pub(super) fn words_of_the_case(book: &mut Value, places: &[Value]) {
     let fields: BTreeSet<String> = list(book, "fields")
         .iter()
         .map(|f| text(f).to_string())
@@ -324,7 +313,7 @@ pub(in super::super) fn words_of_the_case(book: &mut Value, places: &[Value]) {
 }
 
 /// A limit of a state written as a bare number has the unit of the state; this build wants it said.
-pub(in super::super) fn limits_with_units(thing: &mut Value) {
+pub(super) fn limits_with_units(thing: &mut Value) {
     let nodes = thing.get_mut("nodes").and_then(Value::as_object_mut);
     let nodes = nodes.into_iter().flat_map(|n| n.values_mut());
     let states = nodes.filter_map(|n| n.get_mut("state").and_then(Value::as_object_mut));
@@ -339,35 +328,35 @@ pub(in super::super) fn limits_with_units(thing: &mut Value) {
 }
 
 /// The nodes and links of a thing.
-pub(in super::super) fn parts(thing: &Value) -> Vec<&Value> {
+pub(super) fn parts(thing: &Value) -> Vec<&Value> {
     let nodes = thing["nodes"].as_object();
     let nodes = nodes.into_iter().flat_map(|n| n.values());
     nodes.chain(list(thing, "links")).collect()
 }
 
 /// The unit behind the number: `"3 m"`, `{"value": "3 m", ...}`; "1" without one.
-pub(in super::super) fn unit_of(v: &Value) -> &str {
+pub(super) fn unit_of(v: &Value) -> &str {
     let v = v.get("value").unwrap_or(v);
     let unit = v.as_str().and_then(|t| t.trim().split_once(' '));
     unit.map_or("1", |(_, unit)| unit.trim())
 }
 
 /// The list under a key, or the value itself under an empty one; empty if there is none.
-pub(in super::super) fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+pub(super) fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     let v = if key.is_empty() { v } else { &v[key] };
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-pub(in super::super) fn text(v: &Value) -> &str {
+pub(super) fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_else(|| panic!("no text: {v}"))
 }
 
-pub(in super::super) fn number(v: &Value) -> f64 {
+pub(super) fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("no number: {v}"))
 }
 
 /// A whole number; Python wrote some of them as 1800000.0.
-pub(in super::super) fn ms(v: &Value) -> Ms {
+pub(super) fn ms(v: &Value) -> Ms {
     v.as_i64().unwrap_or_else(|| {
         let x = number(v);
         assert_eq!(x.fract(), 0.0, "no whole number: {v}");

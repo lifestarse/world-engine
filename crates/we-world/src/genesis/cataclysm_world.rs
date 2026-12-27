@@ -32,12 +32,7 @@ impl MapPolity {
             return hit.clone();
         }
         let got = self.world().and_then(|w| {
-            let counts = self.society.genesis_counts(
-                &w,
-                &self.spec,
-                CosmicYear(self.home_year),
-                CosmicYear(year as f64),
-            )?;
+            let counts = self.society.genesis_counts(&w, &self.spec, CosmicYear(self.home_year), CosmicYear(year as f64))?;
             Ok(Arc::new(counts))
         });
         while cache.len() >= MAP_CACHE {
@@ -52,22 +47,13 @@ impl MapPolity {
 }
 
 impl MapPolity {
-    pub(in super::super) fn world(&self) -> Result<SocietyWorld<'_>, PolityUnavailable> {
-        let biosphere = self
-            .model
-            .biosphere
-            .as_ref()
-            .ok_or(PolityUnavailable::NoBiosphere)?;
-        Ok(SocietyWorld {
-            planet: &*self.model.surface,
-            conditions: &self.model.conditions,
-            biosphere,
-            tech: &self.tech,
-        })
+    pub(super) fn world(&self) -> Result<SocietyWorld<'_>, PolityUnavailable> {
+        let biosphere = self.model.biosphere.as_ref().ok_or(PolityUnavailable::NoBiosphere)?;
+        Ok(SocietyWorld { planet: &*self.model.surface, conditions: &self.model.conditions, biosphere, tech: &self.tech })
     }
 
     /// Refuses the years before the home year.
-    pub(in super::super) fn since_home(&self, year: i64) -> Result<(), PolityUnavailable> {
+    pub(super) fn since_home(&self, year: i64) -> Result<(), PolityUnavailable> {
         if year < self.home_year.floor() as i64 {
             return Err(PolityUnavailable::BeforeHome);
         }
@@ -76,23 +62,14 @@ impl MapPolity {
 
     /// Asks the polity simulator, run to `year`, which is not before the home year. It runs only forward, so
     /// a year before the last asked one starts it anew.
-    pub(in super::super) fn in_year<T>(
-        &self,
-        year: i64,
-        ask: impl FnOnce(&dyn PolityQuery) -> Result<T, PolityUnavailable>,
-    ) -> Result<T, PolityUnavailable> {
+    pub(super) fn in_year<T>(&self, year: i64, ask: impl FnOnce(&dyn PolityQuery) -> Result<T, PolityUnavailable>) -> Result<T, PolityUnavailable> {
         let mut run = lock(&self.run);
-        if run
-            .as_ref()
-            .is_some_and(|r| r.as_ref().is_ok_and(|w| w.year() > year))
-        {
+        if run.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|w| w.year() > year)) {
             *run = None;
         }
         let built = run.get_or_insert_with(|| {
             let w = self.world()?;
-            Ok(self
-                .society
-                .genesis_polity(&w, &self.spec, CosmicYear(self.home_year))?)
+            Ok(self.society.genesis_polity(&w, &self.spec, CosmicYear(self.home_year))?)
         });
         let w = built.as_mut().map_err(|why| why.clone())?;
         if w.year() < year {
@@ -102,17 +79,8 @@ impl MapPolity {
     }
 
     /// The facts of map country `polity` in `year`, from the polity simulator run to that year.
-    pub(in super::super) fn facts_from_sim(
-        &self,
-        map: &GenesisCounts,
-        polity: PolityId,
-        year: i64,
-    ) -> Result<PolityFacts, PolityUnavailable> {
-        let c = map
-            .countries
-            .iter()
-            .find(|c| c.country_id == polity)
-            .ok_or(PolityUnavailable::NotOnMap)?;
+    pub(super) fn facts_from_sim(&self, map: &GenesisCounts, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+        let c = map.countries.iter().find(|c| c.country_id == polity).ok_or(PolityUnavailable::NotOnMap)?;
         self.in_year(year, |w| {
             let state_of = |k: &CountryCount| w.state_of(k.capital);
             let card = w.state_card(state_of(c).ok_or(PolityUnavailable::NoState)?)?;
@@ -136,7 +104,7 @@ impl MapPolity {
     }
 }
 
-pub(in super::super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match m.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
@@ -146,32 +114,20 @@ pub(in super::super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl PolityOracle for MapPolity {
     fn facts(&self, polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
         self.since_home(year)?;
-        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year)
-            .facts
-            .get(&polity)
-        {
+        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year).facts.get(&polity) {
             return hit.clone();
         }
-        let got = self
-            .counts_at(year)
-            .and_then(|map| self.facts_from_sim(&map, polity, year));
-        YearAnswers::of(&mut lock(&self.answers), year)
-            .facts
-            .insert(polity, got.clone());
+        let got = self.counts_at(year).and_then(|map| self.facts_from_sim(&map, polity, year));
+        YearAnswers::of(&mut lock(&self.answers), year).facts.insert(polity, got.clone());
         got
     }
     fn site_guard(&self, site: SiteId, year: i64) -> Result<u64, PolityUnavailable> {
         self.since_home(year)?;
-        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year)
-            .guards
-            .get(&site)
-        {
+        if let Some(hit) = YearAnswers::of(&mut lock(&self.answers), year).guards.get(&site) {
             return hit.clone();
         }
         let got = self.in_year(year, |w| Ok(w.settlement_guard(site)?));
-        YearAnswers::of(&mut lock(&self.answers), year)
-            .guards
-            .insert(site, got.clone());
+        YearAnswers::of(&mut lock(&self.answers), year).guards.insert(site, got.clone());
         got
     }
     fn site_polity(&self, site: SiteId, year: i64) -> Result<Option<PolityId>, PolityUnavailable> {
@@ -181,13 +137,7 @@ impl PolityOracle for MapPolity {
     /// A place the map of the year counts nobody in is empty.
     fn site_people(&self, site: SiteId, year: i64) -> Result<Option<u64>, PolityUnavailable> {
         self.since_home(year)?;
-        Ok(Some(
-            self.counts_at(year)?
-                .people
-                .get(&site)
-                .copied()
-                .unwrap_or(0),
-        ))
+        Ok(Some(self.counts_at(year)?.people.get(&site).copied().unwrap_or(0)))
     }
 }
 
@@ -293,7 +243,7 @@ pub fn region_population(
 /// through the typed adapter of we-hazards (requests/we-world.md 8), its regions peopled from the
 /// genesis map (REQ-COSMOS-10), and the tech epochs of the society's timeline under `world_tech`,
 /// the `WorldConfig.tech` (`Society::genesis_tech`, stubs:S16). What cannot be filled is a gap.
-pub(in super::super) fn cataclysm_world(
+pub(super) fn cataclysm_world(
     seed: WorldSeed,
     spec: &GenesisSpec,
     world_tech: &TechConfig,
@@ -326,12 +276,7 @@ pub(in super::super) fn cataclysm_world(
         (Some(soc), Some(bio)) => {
             let from = d.year.floor() as i64;
             let end = from + TECH_HORIZON_YEARS;
-            let world = SocietyWorld {
-                planet: &*model.surface,
-                conditions: &model.conditions,
-                biosphere: bio,
-                tech: world_tech,
-            };
+            let world = SocietyWorld { planet: &*model.surface, conditions: &model.conditions, biosphere: bio, tech: world_tech };
             soc.genesis_tech(&world, spec, CosmicYear(d.year), end)
                 .map_err(|e| e.to_string())
                 .and_then(|(at, steps)| tech_epochs(epoch, at, &steps, end))
@@ -413,7 +358,7 @@ pub fn oracles(
     (or, gaps)
 }
 
-pub(in super::super) fn relation_of(key: &str) -> Relation {
+pub(super) fn relation_of(key: &str) -> Relation {
     match key {
         "mother" => Relation::Mother,
         "father" => Relation::Father,
@@ -435,7 +380,7 @@ pub(in super::super) fn relation_of(key: &str) -> Relation {
     }
 }
 
-pub(in super::super) fn add(
+pub(super) fn add(
     st: &mut WorldState,
     or: &WorldOracles,
     init: PersonInit,
@@ -450,15 +395,11 @@ pub(in super::super) fn add(
 
 /// Site reasons of the home settlement in the map lore. The society engine records reasons for
 /// every settlement of the map, so a home missing there is a broken map, not a site without tags.
-pub fn home_reasons(
-    lore: &MapLore,
-    home: SiteId,
-) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
-    lore.site_reasons.get(&home).cloned().ok_or_else(|| {
-        GenesisError::Sim(format!(
-            "home settlement {home:?} has no site reasons in the map lore"
-        ))
-    })
+pub fn home_reasons(lore: &MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
+    lore.site_reasons
+        .get(&home)
+        .cloned()
+        .ok_or_else(|| GenesisError::Sim(format!("home settlement {home:?} has no site reasons in the map lore")))
 }
 
 /// A head age from `u` in [0, 1): the inverse of the linear-falling density on
@@ -507,7 +448,7 @@ impl Roster {
     }
 
     /// What the natural keys of this generation start with; the household number follows.
-    pub(in super::super) fn key_prefix(&self) -> String {
+    pub(super) fn key_prefix(&self) -> String {
         match self.epoch.generation {
             0 => "genesis.hh.".to_string(),
             g => format!("gen.{g}.hh."),
@@ -515,7 +456,7 @@ impl Roster {
     }
 
     /// The draws of household `k` of this generation.
-    pub(in super::super) fn stream(&self, k: u32) -> we_core::rng::Stream {
+    pub(super) fn stream(&self, k: u32) -> we_core::rng::Stream {
         let s = we_core::rng::Stream::root(self.seed).domain(DOMAIN_GENESIS);
         match self.epoch.generation {
             0 => s.sub(k),

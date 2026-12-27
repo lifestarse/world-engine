@@ -87,20 +87,12 @@ impl<'de> Deserialize<'de> for AttackLedger {
         let wires: Vec<AttackWire> = Vec::deserialize(d)?;
         let mut out = AttackLedger::new();
         for w in wires {
-            let rec = AttackRecord {
-                core: w.core,
-                digest: w.digest,
-            };
+            let rec = AttackRecord { core: w.core, digest: w.digest };
             if !rec.verify() {
-                return Err(D::Error::custom(
-                    "attack ledger: record digest does not match its content",
-                ));
+                return Err(D::Error::custom("attack ledger: record digest does not match its content"));
             }
-            if rec.core.id != AttackId::derive((rec.core.key, rec.core.attacker, rec.core.defender))
-            {
-                return Err(D::Error::custom(
-                    "attack ledger: record id does not match its exchange",
-                ));
+            if rec.core.id != AttackId::derive((rec.core.key, rec.core.attacker, rec.core.defender)) {
+                return Err(D::Error::custom("attack ledger: record id does not match its exchange"));
             }
             if out.records.insert(rec.core.id, rec).is_some() {
                 return Err(D::Error::custom("attack ledger: duplicate attack id"));
@@ -110,7 +102,7 @@ impl<'de> Deserialize<'de> for AttackLedger {
     }
 }
 
-pub(in super::super) fn exchange_key(rec: &AttackRecord) -> RollKey {
+pub(super) fn exchange_key(rec: &AttackRecord) -> RollKey {
     RollKey::new(("damage", rec.core.attacker, rec.core.defender)).sub(rec.core.key)
 }
 
@@ -199,13 +191,7 @@ impl Judge {
                 degree: rec.degree(),
                 armor: &rec.core.armor,
             };
-            let c = damage_calc(
-                &self.rules,
-                &inp,
-                src.d100(&k.sub("dmg")),
-                src.d100(&k.sub("vessel")),
-                src.d100(&k.sub("vital")),
-            );
+            let c = damage_calc(&self.rules, &inp, src.d100(&k.sub("dmg")), src.d100(&k.sub("vessel")), src.d100(&k.sub("vital")));
             core.energy_j = c.energy_j;
             core.net_j = c.net_j;
             core.absorbed_j = c.absorbed_j;
@@ -225,11 +211,7 @@ impl Judge {
                     part: STRIKER_PART,
                     kind: DamageKind::Blunt,
                     severity: c.striker_severity,
-                    bleed_ml_min: wound_bleed_ml_min(
-                        c.striker_severity,
-                        DamageKind::Blunt,
-                        STRIKER_PART,
-                    ),
+                    bleed_ml_min: wound_bleed_ml_min(c.striker_severity, DamageKind::Blunt, STRIKER_PART),
                     age_s: 0.0,
                 });
             }
@@ -244,11 +226,7 @@ impl Judge {
     /// depend on the other die, so at each spread face the result takes at most four values (pass/fail
     /// of each), weighted by the product of the two pass shares.
     pub fn expected_damage(&self, inp: &DamageInput<'_>) -> ExpectedDamage {
-        let mut out = ExpectedDamage {
-            mean_energy_j: 0.0,
-            mean_net_j: 0.0,
-            severity_p: [0.0; 6],
-        };
+        let mut out = ExpectedDamage { mean_energy_j: 0.0, mean_net_j: 0.0, severity_p: [0.0; 6] };
         for s in 1..=100u8 {
             for (c, p) in self.spread_outcomes(inp, s) {
                 out.mean_energy_j += p * c.energy_j / 100.0;
@@ -263,22 +241,14 @@ impl Judge {
     /// faces. Face 1 is the "pass" representative and face 100 the "fail" one; the pass count of a die is
     /// read where its outcome matters (where it does not matter anywhere, its weights cannot change the
     /// result).
-    pub(in super::super) fn spread_outcomes(
-        &self,
-        inp: &DamageInput<'_>,
-        s: u8,
-    ) -> [(DamageCalc, f64); 4] {
+    pub(super) fn spread_outcomes(&self, inp: &DamageInput<'_>, s: u8) -> [(DamageCalc, f64); 4] {
         let calc = |e: u8, v: u8| damage_calc(&self.rules, inp, s, e, v);
         let count = |f: &dyn Fn(u8) -> DamageCalc| -> Option<usize> {
             let (pass, fail) = (f(1), f(100));
             (pass != fail).then(|| (1..=100u8).filter(|&x| f(x) == pass).count())
         };
-        let ke = count(&|x| calc(x, 1))
-            .or_else(|| count(&|x| calc(x, 100)))
-            .unwrap_or(0);
-        let kv = count(&|x| calc(1, x))
-            .or_else(|| count(&|x| calc(100, x)))
-            .unwrap_or(0);
+        let ke = count(&|x| calc(x, 1)).or_else(|| count(&|x| calc(x, 100))).unwrap_or(0);
+        let kv = count(&|x| calc(1, x)).or_else(|| count(&|x| calc(100, x))).unwrap_or(0);
         let (pe, pv) = (ke as f64 / 100.0, kv as f64 / 100.0);
         [
             (calc(1, 1), pe * pv),
@@ -297,20 +267,13 @@ pub fn apply_damage(defender: &Actor, dmg: &DamageRecord) -> Result<Actor, Check
     if dmg.core.defender != defender.id {
         return Err(CheckError::Mismatch("defender"));
     }
-    let Some(w) = &dmg.core.wound else {
-        return Ok(defender.clone());
-    };
+    let Some(w) = &dmg.core.wound else { return Ok(defender.clone()) };
     if defender.wounds.iter().any(|x| x.id == w.id) {
         return Ok(defender.clone());
     }
     let mut out = defender.clone();
     out.wounds.push(w.clone());
-    if w.severity >= 3
-        && matches!(
-            w.part,
-            BodyPart::LeftLeg | BodyPart::RightLeg | BodyPart::Head
-        )
-    {
+    if w.severity >= 3 && matches!(w.part, BodyPart::LeftLeg | BodyPart::RightLeg | BodyPart::Head) {
         out = add_condition(&out, Condition::Prone, None, 1)?;
     }
     Ok(out)
@@ -382,22 +345,11 @@ pub fn roll_initiative(actors: &[&Actor], src: &DiceSource, key: &RollKey) -> Ve
         .iter()
         .map(|a| {
             let d = src.d100(&key.sub(("init", a.id)));
-            let time_ms = REF_REACTION_MS / capacities(a).reaction.max(0.01)
-                + (f64::from(d) - 50.5) * INITIATIVE_MS_PER_POINT;
-            InitiativeRow {
-                id: a.id,
-                time_ms,
-                die: d,
-                can_act: can_act(a),
-            }
+            let time_ms = REF_REACTION_MS / capacities(a).reaction.max(0.01) + (f64::from(d) - 50.5) * INITIATIVE_MS_PER_POINT;
+            InitiativeRow { id: a.id, time_ms, die: d, can_act: can_act(a) }
         })
         .collect();
-    rows.sort_by(|a, b| {
-        (!a.can_act)
-            .cmp(&!b.can_act)
-            .then(a.time_ms.total_cmp(&b.time_ms))
-            .then(a.id.cmp(&b.id))
-    });
+    rows.sort_by(|a, b| (!a.can_act).cmp(&!b.can_act).then(a.time_ms.total_cmp(&b.time_ms)).then(a.id.cmp(&b.id)));
     rows
 }
 
@@ -406,19 +358,9 @@ pub fn roll_initiative(actors: &[&Actor], src: &DiceSource, key: &RollKey) -> Ve
 pub fn start_turn(actor: &Actor, round_s: f64) -> Result<Turn, CheckError> {
     let r = non_negative(round_s, "round_s")?;
     if !can_act(actor) || actor.exhausted_level() >= EXHAUSTED_MAX {
-        return Ok(Turn {
-            actor: actor.id,
-            action: 0,
-            reaction: 0,
-            move_m: 0.0,
-        });
+        return Ok(Turn { actor: actor.id, action: 0, reaction: 0, move_m: 0.0 });
     }
-    Ok(Turn {
-        actor: actor.id,
-        action: 1,
-        reaction: 1,
-        move_m: math::round_to(effective_speed(actor) * r, 3),
-    })
+    Ok(Turn { actor: actor.id, action: 1, reaction: 1, move_m: math::round_to(effective_speed(actor) * r, 3) })
 }
 
 /// Spend from a turn; error when the budget is short. Actions and reactions spend whole units.
@@ -434,15 +376,9 @@ pub fn spend(turn: &Turn, what: Budget, amount: f64) -> Result<Turn, CheckError>
         }
         Budget::Action | Budget::Reaction => {
             if amount.fract() != 0.0 {
-                return Err(
-                    InvalidInput::new("amount", InvalidReason::Other("whole units")).into(),
-                );
+                return Err(InvalidInput::new("amount", InvalidReason::Other("whole units")).into());
             }
-            let have = if what == Budget::Action {
-                &mut out.action
-            } else {
-                &mut out.reaction
-            };
+            let have = if what == Budget::Action { &mut out.action } else { &mut out.reaction };
             if f64::from(*have) < amount {
                 return Err(CheckError::NotEnough(what));
             }
@@ -452,7 +388,7 @@ pub fn spend(turn: &Turn, what: Budget, amount: f64) -> Result<Turn, CheckError>
     Ok(out)
 }
 
-pub(in super::super) fn has_working_leg(actor: &Actor) -> bool {
+pub(super) fn has_working_leg(actor: &Actor) -> bool {
     let f = part_factors_of(actor);
     f[BodyPart::LeftLeg as usize].max(f[BodyPart::RightLeg as usize]) > 0.0
 }
@@ -472,11 +408,7 @@ pub fn stand_up(actor: &Actor, turn: &Turn, round_s: f64) -> Result<(Actor, Turn
     let upright = remove_condition(actor, Condition::Prone);
     let full = effective_speed(&upright) * r;
     let prone_full = effective_speed(actor) * r;
-    let left = if prone_full > 0.0 {
-        math::clamp(turn.move_m / prone_full, 0.0, 1.0)
-    } else {
-        0.0
-    };
+    let left = if prone_full > 0.0 { math::clamp(turn.move_m / prone_full, 0.0, 1.0) } else { 0.0 };
     let mut t = turn.clone();
     t.move_m = math::round_to((left * full - full / 2.0).max(0.0), 3);
     Ok((upright, t))

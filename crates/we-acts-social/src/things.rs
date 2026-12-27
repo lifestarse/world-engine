@@ -69,9 +69,7 @@ pub fn break_difficulty(k: ItemKind) -> Difficulty {
     match k {
         ItemKind::Food | ItemKind::Text => Difficulty::Routine,
         ItemKind::Light => Difficulty::Easy,
-        ItemKind::Clothing | ItemKind::Container | ItemKind::Misc | ItemKind::Float => {
-            Difficulty::Average
-        }
+        ItemKind::Clothing | ItemKind::Container | ItemKind::Misc | ItemKind::Float => Difficulty::Average,
         ItemKind::Rope | ItemKind::Tool | ItemKind::Weapon => Difficulty::Hard,
         ItemKind::Shield => Difficulty::VeryHard,
         ItemKind::Money | ItemKind::Armor => Difficulty::Extreme,
@@ -97,12 +95,7 @@ pub fn size_steps(s: Option<ItemSize>) -> i32 {
 /// Container specs by spec name (properties.json container table; in Rust they belong on the item
 /// definition, this is the fallback).
 pub fn container_spec(spec: &str) -> ContainerSpec {
-    let c = |holds, openable, lockable, starts_open| ContainerSpec {
-        holds,
-        openable,
-        lockable,
-        starts_open,
-    };
+    let c = |holds, openable, lockable, starts_open| ContainerSpec { holds, openable, lockable, starts_open };
     use ItemSize as S;
     match spec {
         "chest" => c(S::Medium, true, true, false),

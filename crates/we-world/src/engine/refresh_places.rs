@@ -142,10 +142,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Records gaps in the world, each once, and logs the new ones.
     pub(crate) fn report_gaps(&mut self, gaps: impl IntoIterator<Item = we_core::gap::Gap>) {
-        let evs: Vec<SimEvent> = gaps
-            .into_iter()
-            .filter_map(|g| self.st.report_gap(g))
-            .collect();
+        let evs: Vec<SimEvent> = gaps.into_iter().filter_map(|g| self.st.report_gap(g)).collect();
         self.log_sim(evs);
     }
 
@@ -172,11 +169,7 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    pub(in super::super) fn commit_rows(
-        &mut self,
-        snapshot: bool,
-        keep: bool,
-    ) -> Result<EventSeq, EngineError> {
+    pub(super) fn commit_rows(&mut self, snapshot: bool, keep: bool) -> Result<EventSeq, EngineError> {
         let due = snapshot || self.rows_since_snapshot >= self.cfg.snapshot_every_rows;
         let snap = if due {
             Some(SnapshotWrite {
@@ -204,9 +197,7 @@ impl<S: EventStore> Engine<S> {
         if self.read_only {
             return Ok(());
         }
-        self.commit(false, false)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Refuses an input while the engine is degraded: first retries the failed commit; the input
@@ -215,9 +206,7 @@ impl<S: EventStore> Engine<S> {
         if self.degraded.is_none() {
             return Ok(());
         }
-        self.commit(false, false)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Why the engine refuses inputs: the error of the last failed journal commit, until a
@@ -229,7 +218,7 @@ impl<S: EventStore> Engine<S> {
     // ---- place graphs -------------------------------------------------------------------------
 
     /// The place graphs of the sites with materialised people, as the state has them now.
-    pub(in super::super) fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
+    pub(super) fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
             if p.core.alive {
@@ -250,7 +239,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Takes `graphs` into use, also as the road oracle (requests/we-sim.md item 28).
-    pub(in super::super) fn use_graphs(&mut self, graphs: BTreeMap<SiteId, SiteGraph>) {
+    pub(super) fn use_graphs(&mut self, graphs: BTreeMap<SiteId, SiteGraph>) {
         let roads = we_sim::oracles::GraphRoads {
             graphs: graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect(),
             opts: Default::default(),
@@ -281,12 +270,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         for (pid, at, home) in moves {
-            let Some(g) = self
-                .st
-                .people
-                .get(pid)
-                .and_then(|p| graphs.get(&p.core.site))
-            else {
+            let Some(g) = self.st.people.get(pid).and_then(|p| graphs.get(&p.core.site)) else {
                 continue;
             };
             // The home of the graph used until now: `ext.home` names a later one after two losses.
@@ -303,12 +287,7 @@ impl<S: EventStore> Engine<S> {
             if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
             }
-            if let Some(job) = self
-                .st
-                .people
-                .get_mut(pid)
-                .and_then(|p| p.econ.job.as_mut())
-            {
+            if let Some(job) = self.st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut()) {
                 if job.place.is_none() {
                     job.place = g.work_of.get(&pid).copied();
                 }
@@ -375,12 +354,7 @@ impl<S: EventStore> Engine<S> {
         let back: Vec<SiteId> = plan
             .iter()
             .map(|(site, _)| *site)
-            .filter(|site| {
-                self.st
-                    .sites
-                    .get(*site)
-                    .is_some_and(|s| s.lod == Lod::Statistical)
-            })
+            .filter(|site| self.st.sites.get(*site).is_some_and(|s| s.lod == Lod::Statistical))
             .collect();
         for (site, lod) in plan {
             self.set_lod(site, lod);
@@ -401,10 +375,7 @@ impl<S: EventStore> Engine<S> {
     /// pass applies every day the ledger is behind to whoever lives there by then. A skip that ends
     /// before the next local midnight leaves no missed day to do that in time. A ledger that was never
     /// stepped starts with the day of its first pass and has nothing to catch up.
-    pub(in super::super) fn hazards_to_cursor(
-        &mut self,
-        sites: &[SiteId],
-    ) -> Vec<(Instant, SimEvent)> {
+    pub(super) fn hazards_to_cursor(&mut self, sites: &[SiteId]) -> Vec<(Instant, SimEvent)> {
         let mut out = Vec::new();
         for site in sites {
             let Some(s) = self.st.sites.get(*site) else {
@@ -423,7 +394,7 @@ impl<S: EventStore> Engine<S> {
 
     /// \[NEW\] (goldens:G6, DECISIONS 60) The return from a far skip: a new generation of residents fills the
     /// home settlement around those who still live there. The deaths of the skip must be settled.
-    pub(in super::super) fn next_generation(&mut self) {
+    pub(super) fn next_generation(&mut self) {
         let epoch = genesis::next_epoch(self.roster.epoch, &self.st, self.roster.site, self.st.now);
         let planned = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, epoch);
         self.take_generation(epoch.generation, planned);
@@ -432,17 +403,10 @@ impl<S: EventStore> Engine<S> {
     /// Takes a planned generation into use. One that cannot be planned is a gap in the log: the roster
     /// stays that of the generation before, of which only those are still materialised whose life span has
     /// not ended, so nobody dead comes back and the settlement may stay empty.
-    pub(in super::super) fn take_generation(
-        &mut self,
-        generation: u32,
-        planned: Result<genesis::Roster, GenesisError>,
-    ) {
+    pub(super) fn take_generation(&mut self, generation: u32, planned: Result<genesis::Roster, GenesisError>) {
         match planned {
             Ok(roster) => self.roster = roster,
-            Err(e) => self.gap(
-                "world.residents.generation",
-                format!("generation {generation}: {e}"),
-            ),
+            Err(e) => self.gap("world.residents.generation", format!("generation {generation}: {e}")),
         }
     }
 
@@ -467,20 +431,10 @@ impl<S: EventStore> Engine<S> {
         let mut events = Vec::new();
         let mut new = BTreeSet::new();
         for i in self.roster.near(&anchors) {
-            match genesis::materialise_household(
-                &mut self.st,
-                &self.or,
-                &self.roster,
-                i,
-                now,
-                &mut events,
-            ) {
+            match genesis::materialise_household(&mut self.st, &self.or, &self.roster, i, now, &mut events) {
                 Ok(ids) => new.extend(ids),
                 Err(e) => {
-                    if let Some(g) = self
-                        .st
-                        .gap("world.residents.materialise", format!("household {i}:{e}"))
-                    {
+                    if let Some(g) = self.st.gap("world.residents.materialise", format!("household {i}:{e}")) {
                         events.push(g);
                     }
                 }

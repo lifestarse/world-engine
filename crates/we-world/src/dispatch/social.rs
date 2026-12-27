@@ -32,9 +32,7 @@ use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
 use we_acts_social::common::{Ent, MoodAxis, Outcome, RollCtx, SocEffect};
 use we_acts_social::contract::{effect_source, lower_one};
-use we_acts_social::family::{
-    lower_act, lower_trace, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE,
-};
+use we_acts_social::family::{lower_act, lower_trace, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE};
 use we_acts_social::paf::{self, EKind, FxWhat, PafClass, PafFacts, PafFrame};
 use we_acts_social::staging::Staged as SocStaged;
 use we_contracts::actions::TargetRef;
@@ -77,36 +75,16 @@ pub(super) fn fx_mood(key: &str, delta: &str) -> Option<(MoodAxis, i32)> {
 fn lower_soc(e: &SocEffect) -> Option<Vec<Effect>> {
     match e {
         // A tie to oneself is no tie (the contract refuses it).
-        SocEffect::Tie {
-            who: Ent::Actor(a),
-            toward,
-            ..
-        } if a == toward => None,
+        SocEffect::Tie { who: Ent::Actor(a), toward, .. } if a == toward => None,
         // An owner given up with no new one (a new owner went with the pipeline's owner change).
-        SocEffect::Mood { .. } | SocEffect::Tie { .. } | SocEffect::Owner { to: None, .. } => {
-            lower_one(e)
-        }
+        SocEffect::Mood { .. } | SocEffect::Tie { .. } | SocEffect::Owner { to: None, .. } => lower_one(e),
         // Hidden and shown again; how well it is hidden has no field in the item record.
-        SocEffect::State {
-            who: Ent::Item(_),
-            key,
-            vals,
-            ..
-        } if key == "hidden" && vals.is_empty() => lower_one(e),
+        SocEffect::State { who: Ent::Item(_), key, vals, .. } if key == "hidden" && vals.is_empty() => lower_one(e),
         // What the pipeline's bare `Learn` cannot say: the fields of a fact, who told it.
         SocEffect::Known { .. } => lower_one(e),
-        SocEffect::Fx {
-            who,
-            what,
-            key,
-            delta,
-        } if what == FxWhat::Mood.key() => {
+        SocEffect::Fx { who, what, key, delta } if what == FxWhat::Mood.key() => {
             let (axis, delta) = fx_mood(key, delta)?;
-            lower_one(&SocEffect::Mood {
-                who: who.clone(),
-                axis,
-                delta,
-            })
+            lower_one(&SocEffect::Mood { who: who.clone(), axis, delta })
         }
         _ => None,
     }
@@ -121,10 +99,7 @@ fn other_party(s: &SocStaged, af: &ActFrame) -> Option<PersonId> {
         }
     }
     let me = s.actor().person();
-    [Role::Patient, Role::Recipient]
-        .into_iter()
-        .filter_map(|r| person_of(&role_of(af, r)?))
-        .find(|p| Some(*p) != me)
+    [Role::Patient, Role::Recipient].into_iter().filter_map(|r| person_of(&role_of(af, r)?)).find(|p| Some(*p) != me)
 }
 
 fn role_of(af: &ActFrame, r: Role) -> Option<TargetRef> {
@@ -196,14 +171,7 @@ impl<S: EventStore> Engine<S> {
         let actor = ActorId::Person(person);
         let me = TargetRef::Actor(actor);
         let state = self.open_state(&me).cloned();
-        let myself = super::role_entity(
-            &self.acts.catalog,
-            actor,
-            EntityKind::Myself,
-            &me,
-            state,
-            None,
-        );
+        let myself = super::role_entity(&self.acts.catalog, actor, EntityKind::Myself, &me, state, None);
         facts.entities.entry(me).or_insert(myself);
         let staged = match typed {
             Ok(s) => s,
@@ -214,7 +182,9 @@ impl<S: EventStore> Engine<S> {
         };
         let target = other_party(&staged, af);
         match fam.stage(staged) {
-            Ok(_) => Staged::Social { idx, target },
+            Ok(_) => {
+                Staged::Social { idx, target }
+            }
             Err(e) => {
                 self.gap("world.acts.stage", e);
                 Staged::No
@@ -236,34 +206,15 @@ impl<S: EventStore> Engine<S> {
             PAF => {
                 let (f, x) = self.paf_typed(person, cls, af, facts, step_s)?;
                 let n = we_acts_material::route::next_act_n(&self.st.acts);
-                let roll = RollCtx::new(
-                    PAF,
-                    cls,
-                    ActorId::Person(person),
-                    f.patient.clone(),
-                    self.st.now.total_ms(),
-                    n,
-                );
+                let roll = RollCtx::new(PAF, cls, ActorId::Person(person), f.patient.clone(), self.st.now.total_ms(), n);
                 Ok(SocStaged::Paf { f, x, roll })
             }
-            VIOLENCE => Err(format!(
-                "{family}.{cls}: the body sheets, armour and weapons of both sides are not staged"
-            )),
-            MOTION => Err(format!(
-                "{family}.{cls}: the geometry, footing and obstacles of a place are not modelled"
-            )),
-            KNOWLEDGE => Err(format!(
-                "{family}.{cls}: the beliefs and literacy of hearers are not staged"
-            )),
-            THINGS => Err(format!(
-                "{family}.{cls}: the doors, keys, containers and goods records are not staged"
-            )),
-            TALK => Err(format!(
-                "{family}.{cls}: the hearers' ties, language and pending offers are not staged"
-            )),
-            other => Err(format!(
-                "{other}.{cls}: typed facts of this family are not built"
-            )),
+            VIOLENCE => Err(format!("{family}.{cls}: the body sheets, armour and weapons of both sides are not staged")),
+            MOTION => Err(format!("{family}.{cls}: the geometry, footing and obstacles of a place are not modelled")),
+            KNOWLEDGE => Err(format!("{family}.{cls}: the beliefs and literacy of hearers are not staged")),
+            THINGS => Err(format!("{family}.{cls}: the doors, keys, containers and goods records are not staged")),
+            TALK => Err(format!("{family}.{cls}: the hearers' ties, language and pending offers are not staged")),
+            other => Err(format!("{other}.{cls}: typed facts of this family are not built")),
         }
     }
 
@@ -281,9 +232,7 @@ impl<S: EventStore> Engine<S> {
         step_s: Option<f64>,
     ) -> Result<(PafFrame, PafFacts), NotStaged> {
         let Some(class) = paf::class(cls) else {
-            return Err(format!(
-                "{PAF}.{cls}: not a class of the play/art/faith table"
-            ));
+            return Err(format!("{PAF}.{cls}: not a class of the play/art/faith table"));
         };
         let me = ActorId::Person(person);
         let mut f = PafFrame::new(cls, me);
@@ -294,22 +243,12 @@ impl<S: EventStore> Engine<S> {
         f.destination = role_of(af, Role::Destination);
         f.recipient = match role_of(af, Role::Recipient) {
             Some(TargetRef::Actor(a)) => Some(a),
-            Some(other) => {
-                return Err(format!(
-                    "{PAF}.{cls}: the recipient {other:?} is not an actor"
-                ))
-            }
+            Some(other) => return Err(format!("{PAF}.{cls}: the recipient {other:?} is not an actor")),
             None => None,
         };
         let have = abilities(&facts.species);
         let mut x = PafFacts {
-            caps: Some(
-                paf::Caps::ALL
-                    .iter()
-                    .copied()
-                    .filter(|c| have.contains(c.key()))
-                    .collect(),
-            ),
+            caps: Some(paf::Caps::ALL.iter().copied().filter(|c| have.contains(c.key())).collect()),
             flags: self.known_flags(person, facts),
             hands_free: Some(usable_hands(af, facts)),
             visible: Some(Self::visible_of(facts)),
@@ -333,10 +272,7 @@ impl<S: EventStore> Engine<S> {
                 (EntityKind::Person | EntityKind::Myself, _) => EKind::Person,
                 (EntityKind::Beast, _) => EKind::Beast,
                 (EntityKind::Place, _) => EKind::Place,
-                (
-                    EntityKind::Thing | EntityKind::Substance | EntityKind::Part | EntityKind::Text,
-                    _,
-                ) => EKind::Thing,
+                (EntityKind::Thing | EntityKind::Substance | EntityKind::Part | EntityKind::Text, _) => EKind::Thing,
             };
             x.kinds.insert(id.clone(), kind);
             if let Some(o) = e.owner {
@@ -357,9 +293,7 @@ impl<S: EventStore> Engine<S> {
         // So does a dead patient of an act that needs a partner and is done to nobody: there the
         // patient is only another name of the partner. Any other act keeps him (a burial).
         if class.patient == paf::PatientKind::None && class.needs.iter().any(|n| n == "partner") {
-            f.patient = f
-                .patient
-                .filter(|e| !matches!(e, Ent::Actor(a) if !self.lives(*a)));
+            f.patient = f.patient.filter(|e| !matches!(e, Ent::Actor(a) if !self.lives(*a)));
         }
         Ok((f, x))
     }
@@ -369,19 +303,9 @@ impl<S: EventStore> Engine<S> {
     /// act that cannot be done alone (s13 8.3.4 "partner") and names nobody is done with the
     /// people who attend. Any other act that names nobody has no known partner (None), and who
     /// is around only watches.
-    fn partners_of(
-        &self,
-        class: &PafClass,
-        f: &PafFrame,
-        attending: Option<&[ActorId]>,
-    ) -> Option<Vec<ActorId>> {
+    fn partners_of(&self, class: &PafClass, f: &PafFrame, attending: Option<&[ActorId]>) -> Option<Vec<ActorId>> {
         let patient = f.patient.as_ref().and_then(person_of).map(ActorId::Person);
-        let mut named: Vec<ActorId> = f
-            .recipient
-            .into_iter()
-            .chain(patient)
-            .filter(|a| *a != f.actor)
-            .collect();
+        let mut named: Vec<ActorId> = f.recipient.into_iter().chain(patient).filter(|a| *a != f.actor).collect();
         if !named.is_empty() {
             named.dedup();
             named.retain(|a| self.lives(*a));
@@ -396,8 +320,7 @@ impl<S: EventStore> Engine<S> {
     /// Whether an actor is alive as far as the world knows: a person by his record, a beast at a
     /// place is taken to be.
     fn lives(&self, a: ActorId) -> bool {
-        a.person()
-            .is_none_or(|p| self.st.people.get(p).is_some_and(|q| q.core.alive))
+        a.person().is_none_or(|p| self.st.people.get(p).is_some_and(|q| q.core.alive))
     }
 
     /// Whether somebody at the place can watch or join in: alive, conscious and not asleep. A
@@ -412,37 +335,20 @@ impl<S: EventStore> Engine<S> {
     /// After the attempt of a staged social act: drops a staging the pipeline refused before the
     /// outcome hook, with the gap of an act nobody timed (DECISIONS 64), and routes the typed outcome
     /// to the world's stores. `target`: the other party (`Staged::Social`).
-    pub(crate) fn settle_social(
-        &mut self,
-        fam: &SocialFamily,
-        actor: ActorId,
-        target: Option<PersonId>,
-        cls: &ClassId,
-        report: &AttemptReport,
-        at: Instant,
-    ) {
+    pub(crate) fn settle_social(&mut self, fam: &SocialFamily, actor: ActorId, target: Option<PersonId>, cls: &ClassId, report: &AttemptReport, at: Instant) {
         // Left over when the pipeline refused the act before the outcome hook.
         let left = fam.unstage(actor, cls);
         if let Some(g) = left.as_ref().and_then(SocStaged::gap) {
-            self.gap(
-                "world.acts.social",
-                format!("{}:gap:{}", cls.as_str(), g.what),
-            );
+            self.gap("world.acts.social", format!("{}:gap:{}", cls.as_str(), g.what));
         }
         let Some(run) = fam.take_outcome(actor, cls) else {
             if report.ledger.ok && left.is_some() {
-                self.gap(
-                    "world.acts.social",
-                    format!("{}: the staged outcome was not run", cls.as_str()),
-                );
+                self.gap("world.acts.social", format!("{}: the staged outcome was not run", cls.as_str()));
             }
             return;
         };
         if let Some(d) = &run.delegate {
-            self.gap(
-                "world.acts.social",
-                format!("{}:delegate:{d}", cls.as_str()),
-            );
+            self.gap("world.acts.social", format!("{}:delegate:{d}", cls.as_str()));
         }
         let Some(o) = run.outcome else { return };
         let target = target.map(|p| Ent::Actor(ActorId::Person(p)));
@@ -452,73 +358,36 @@ impl<S: EventStore> Engine<S> {
 
     /// The parts of a typed social outcome, each to its owner. `going`: the act became a process
     /// and is not done yet.
-    fn settle_outcome(
-        &mut self,
-        cls: &ClassId,
-        o: &Outcome,
-        src: Option<&EffectSource>,
-        going: bool,
-        at: Instant,
-    ) {
+    fn settle_outcome(&mut self, cls: &ClassId, o: &Outcome, src: Option<&EffectSource>, going: bool, at: Instant) {
         if going {
             // The world has no queue for them yet (requests/we-acts-social.md 12).
             for e in o.effects.iter().filter(|e| !in_pipeline(e)) {
-                self.gap(
-                    "world.acts.social",
-                    format!("{}:going:{}", cls.as_str(), soc_kind(e)),
-                );
+                self.gap("world.acts.social", format!("{}:going:{}", cls.as_str(), soc_kind(e)));
             }
         } else {
             self.apply_soc(cls, &o.effects, src, at);
         }
         // The outcome hook laid every trace with a valid key.
         for t in o.traces.iter().filter(|t| lower_trace(t).is_none()) {
-            self.gap(
-                "world.acts.social",
-                format!("{}:trace:{}", cls.as_str(), t.kind),
-            );
+            self.gap("world.acts.social", format!("{}:trace:{}", cls.as_str(), t.kind));
         }
         for l in &o.law {
             match (l.actor.person(), l.victim.as_ref().and_then(person_of)) {
                 (Some(a), v) if v != Some(a) => {
-                    self.apply_soc_effects(
-                        cls,
-                        &[Effect::Offence {
-                            kind: l.kind.kind(),
-                            actor: a,
-                            victim: v,
-                        }],
-                        src,
-                        at,
-                    );
+                    self.apply_soc_effects(cls, &[Effect::Offence { kind: l.kind.kind(), actor: a, victim: v }], src, at);
                 }
-                _ => self.gap(
-                    "world.acts.social",
-                    format!("{}:law:{}", cls.as_str(), l.kind.key()),
-                ),
+                _ => self.gap("world.acts.social", format!("{}:law:{}", cls.as_str(), l.kind.key())),
             }
         }
         if let Some(p) = &o.process {
-            self.gap(
-                "world.acts.social",
-                format!("{}:process:{}", cls.as_str(), p.cls),
-            );
+            self.gap("world.acts.social", format!("{}:process:{}", cls.as_str(), p.cls));
         }
         for g in &o.gaps {
-            self.gap(
-                "world.acts.social",
-                format!("{}:gap:{}", cls.as_str(), g.what),
-            );
+            self.gap("world.acts.social", format!("{}:gap:{}", cls.as_str(), g.what));
         }
     }
 
-    fn apply_soc_effects(
-        &mut self,
-        cls: &ClassId,
-        fx: &[Effect],
-        src: Option<&EffectSource>,
-        at: Instant,
-    ) {
+    fn apply_soc_effects(&mut self, cls: &ClassId, fx: &[Effect], src: Option<&EffectSource>, at: Instant) {
         match we_sim::apply_effects(&mut self.st, &self.or, fx, src, at) {
             Ok(ev) => {
                 self.log_sim(ev);
@@ -530,24 +399,14 @@ impl<S: EventStore> Engine<S> {
 
     /// The rows of one typed social outcome, to their owners. The mind's rows are one batch: s07
     /// 3.3 gives one memory per person and act, weighed by the summed deltas.
-    pub(crate) fn apply_soc(
-        &mut self,
-        cls: &ClassId,
-        rows: &[SocEffect],
-        src: Option<&EffectSource>,
-        at: Instant,
-    ) {
+    pub(crate) fn apply_soc(&mut self, cls: &ClassId, rows: &[SocEffect], src: Option<&EffectSource>, at: Instant) {
         let mut mind = Vec::new();
         for e in rows.iter().filter(|e| !in_pipeline(e)) {
             let Some(fx) = lower_soc(e) else {
-                self.gap(
-                    "world.acts.social",
-                    format!("{}:{}", cls.as_str(), soc_kind(e)),
-                );
+                self.gap("world.acts.social", format!("{}:{}", cls.as_str(), soc_kind(e)));
                 continue;
             };
-            let (own, other): (Vec<Effect>, Vec<Effect>) =
-                fx.into_iter().partition(|x| x.owner() == StoreOwner::Mind);
+            let (own, other): (Vec<Effect>, Vec<Effect>) = fx.into_iter().partition(|x| x.owner() == StoreOwner::Mind);
             mind.extend(own);
             if !other.is_empty() {
                 self.apply_soc_effects(cls, &other, src, at);

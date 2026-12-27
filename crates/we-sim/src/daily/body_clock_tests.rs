@@ -6,21 +6,12 @@ use we_core::id::ActorId;
 use we_core::time::Span;
 
 fn body(st: &WorldState, pid: PersonId) -> &Body {
-    st.people
-        .get(pid)
-        .and_then(|p| p.body.as_ref())
-        .expect("a body")
+    st.people.get(pid).and_then(|p| p.body.as_ref()).expect("a body")
 }
 
 /// The daily tick of the bodies of site a at the midnight `at`, as the pipeline runs it.
 fn tick(st: &mut WorldState, or: &WorldOracles, at: Instant) {
-    let day = st
-        .sites
-        .get(site_a())
-        .expect("a site")
-        .clock(st.epoch)
-        .local(at)
-        .day;
+    let day = st.sites.get(site_a()).expect("a site").clock(st.epoch).local(at).day;
     DailySystem::Bodies.run(st, or, site_a(), day, at);
 }
 
@@ -41,10 +32,7 @@ fn a_sleep_begins_when_he_goes_to_bed() {
     assert!(out.done, "{:?}", out.verdict);
     let b = body(&st, me);
     let anchor = &b.needs.sleep;
-    assert!(
-        anchor.asleep && (anchor.since - bed.minute().0 as f64).abs() < 1e-3,
-        "{anchor:?}"
-    );
+    assert!(anchor.asleep && (anchor.since - bed.minute().0 as f64).abs() < 1e-3, "{anchor:?}");
     let p = st.people.get(me).expect("me");
     assert_eq!(p.cursor, bed);
     assert_eq!(p.ext.woke, bed.minute().0 + i64::from(out.cost.minutes));
@@ -62,16 +50,11 @@ fn a_drink_enters_the_blood_when_it_is_drunk() {
     let or = oracles(true);
     let (mut st, me) = evening(&or);
     let mut drink = req(me, "drink_alcohol");
-    drink.args = we_contracts::simple::SimpleValue::of(&serde_json::json!({"ethanol_g": 60.0}))
-        .expect("args");
+    drink.args = we_contracts::simple::SimpleValue::of(&serde_json::json!({"ethanol_g": 60.0})).expect("args");
     let at = st.now;
     let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &drink, None);
     assert!(out.done, "{:?}", out.verdict);
-    assert_eq!(
-        st.people.get(me).expect("me").cursor,
-        at,
-        "the body stands at the first sip"
-    );
+    assert_eq!(st.people.get(me).expect("me").cursor, at, "the body stands at the first sip");
     catch_up_person(&mut st, &or, me, at.saturating_add(Span::hours(1)));
     assert!(body(&st, me).intox.bac_g_l > 0.0);
 }
@@ -93,8 +76,7 @@ fn an_idle_person_is_brought_up_fed_and_slept_once_a_day() {
         }
         let night = clock.day_start(LocalDay(today + 3));
         if acted {
-            st.people.get_mut(me).expect("me").ext.onscreen =
-                Some(night.saturating_add(Span::hours(10)));
+            st.people.get_mut(me).expect("me").ext.onscreen = Some(night.saturating_add(Span::hours(10)));
         }
         for h in stops {
             catch_up_person(&mut st, &or, me, night.saturating_add(Span::hours(*h)));
@@ -108,18 +90,12 @@ fn an_idle_person_is_brought_up_fed_and_slept_once_a_day() {
     // One night, from midnight.
     let one_night = |st: &WorldState, me: PersonId, night: Instant| {
         let s = &body(st, me).needs.sleep;
-        assert!(
-            s.asleep && (s.since - night.total_ms() as f64 / 60_000.0).abs() < 1e-3,
-            "{s:?}"
-        );
+        assert!(s.asleep && (s.since - night.total_ms() as f64 / 60_000.0).abs() < 1e-3, "{s:?}");
     };
     for stops in [&[21][..], &[12, 21][..]] {
         let (mut st, me, night) = lived(false, stops);
         let v = view(&st, me);
-        assert!(
-            !v.asleep && v.sleep_level == 0 && v.water_level == 0,
-            "{stops:?}: {v:?}"
-        );
+        assert!(!v.asleep && v.sleep_level == 0 && v.water_level == 0, "{stops:?}: {v:?}");
         one_night(&st, me, night);
         // Nor does the tick that ends the day give a second one.
         tick(&mut st, &or, night.saturating_add(Span::hours(24)));
@@ -127,10 +103,7 @@ fn an_idle_person_is_brought_up_fed_and_slept_once_a_day() {
     }
     let (st, me, night) = lived(true, &[21]);
     assert!(view(&st, me).water_level > 0, "nobody gave him to drink");
-    assert!(
-        (body(&st, me).needs.sleep.since - night.total_ms() as f64 / 60_000.0).abs() > 1.0,
-        "nor put him to bed"
-    );
+    assert!((body(&st, me).needs.sleep.since - night.total_ms() as f64 / 60_000.0).abs() > 1.0, "nor put him to bed");
 }
 
 /// Who is driven by a controller is asked at the instant he is brought up to, and at midnight after a
@@ -148,28 +121,16 @@ fn a_driven_person_is_awake_when_he_is_asked() {
             tick(&mut st, &or, midnight(n));
         }
         if driven {
-            st.set_control(
-                me,
-                ControlKind::External(we_contracts::keys::ControllerId(1)),
-            )
-            .expect("me");
+            st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
         }
         catch_up_person(&mut st, &or, me, midnight(3).saturating_add(Span::hours(6)));
         assert_eq!(body(&st, me).asleep(), !driven);
         let s = &body(&st, me).needs.sleep;
-        assert!(
-            s.asleep && (s.since - midnight(3).total_ms() as f64 / 60_000.0).abs() < 1e-3,
-            "he slept that night: {s:?}"
-        );
+        assert!(s.asleep && (s.since - midnight(3).total_ms() as f64 / 60_000.0).abs() < 1e-3, "he slept that night: {s:?}");
         // A tick that finds him in the evening, up since before the last midnight, puts a driven person
         // to bed only until its end.
         if driven {
-            catch_up_person(
-                &mut st,
-                &or,
-                me,
-                midnight(3).saturating_add(Span::hours(20)),
-            );
+            catch_up_person(&mut st, &or, me, midnight(3).saturating_add(Span::hours(20)));
             let p = st.people.get_mut(me).expect("me");
             let b = p.body.as_mut().expect("a body");
             b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min() - 21.0 * 60.0, 0.2);
@@ -181,10 +142,7 @@ fn a_driven_person_is_awake_when_he_is_asked() {
 }
 
 /// Three days lived by the daily ticks: the world, one person, and the minute `m` after the last.
-fn after_three_days(
-    seed: u64,
-    or: &WorldOracles,
-) -> (WorldState, PersonId, impl Fn(i64) -> Instant) {
+fn after_three_days(seed: u64, or: &WorldOracles) -> (WorldState, PersonId, impl Fn(i64) -> Instant) {
     let (mut st, ids) = world(seed, or);
     let clock = st.sites.get(site_a()).expect("a site").clock(st.epoch);
     let today = clock.local(st.now).day.0;
@@ -197,13 +155,7 @@ fn after_three_days(
 
 /// He waits from minute `from` to minute `to`, `step` minutes at a time, with the daily tick at every
 /// midnight, and is awake whenever he is asked.
-fn waits(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    me: PersonId,
-    at: &dyn Fn(i64) -> Instant,
-    (from, to, step): (i64, i64, i64),
-) {
+fn waits(st: &mut WorldState, or: &WorldOracles, me: PersonId, at: &dyn Fn(i64) -> Instant, (from, to, step): (i64, i64, i64)) {
     let mut m = from;
     while m < to {
         let next = (m + step).min(to);
@@ -212,38 +164,25 @@ fn waits(
         }
         m = next;
         bring_to_decision(st, or, me, at(m));
-        assert!(
-            !body(st, me).asleep(),
-            "asked asleep at minute {m}, waiting {step}"
-        );
+        assert!(!body(st, me).asleep(), "asked asleep at minute {m}, waiting {step}");
     }
 }
 
 fn sleep_level(st: &WorldState, or: &WorldOracles, me: PersonId) -> u8 {
     let b = body(st, me);
-    b.needs_view(&st.step_ctx(me, b.now()), &or.body)
-        .sleep_level
+    b.needs_view(&st.step_ctx(me, b.now()), &or.body).sleep_level
 }
 
 fn slept_min(st: &WorldState, me: PersonId) -> f64 {
     let s = &body(st, me).needs.sleep;
-    if s.asleep {
-        s.until - s.since
-    } else {
-        0.0
-    }
+    if s.asleep { s.until - s.since } else { 0.0 }
 }
 
 /// He is busy to the minute his sleep ends in.
 fn asked_when_awake(st: &WorldState, me: PersonId) {
     let p = st.people.get(me).expect("me");
     let over = p.plan.busy_until as f64 - body(st, me).needs.sleep.until;
-    assert!(
-        (-1e-3..1.0 + 1e-3).contains(&over),
-        "busy until {}: {:?}",
-        p.plan.busy_until,
-        body(st, me).needs.sleep
-    );
+    assert!((-1e-3..1.0 + 1e-3).contains(&over), "busy until {}: {:?}", p.plan.busy_until, body(st, me).needs.sleep);
 }
 
 /// Who only waits, half an hour or an hour at a time, sleeps his whole night between the times he
@@ -253,25 +192,12 @@ fn who_waits_in_short_steps_sleeps_his_whole_night() {
     let or = oracles(true);
     for step in [30, 45, 60] {
         let (mut st, me, at) = after_three_days(48, &or);
-        st.set_control(
-            me,
-            ControlKind::External(we_contracts::keys::ControllerId(1)),
-        )
-        .expect("me");
+        st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
         for day in 0..4 {
             for half in [(0, 720), (720, 1440)] {
-                waits(
-                    &mut st,
-                    &or,
-                    me,
-                    &at,
-                    (day * 1440 + half.0, day * 1440 + half.1, step),
-                );
+                waits(&mut st, &or, me, &at, (day * 1440 + half.0, day * 1440 + half.1, step));
                 let slept = slept_min(&st, me);
-                assert!(
-                    (slept - 480.0).abs() < 1e-3,
-                    "day {day}, waiting {step}: {slept}"
-                );
+                assert!((slept - 480.0).abs() < 1e-3, "day {day}, waiting {step}: {slept}");
                 assert_eq!(sleep_level(&st, &or, me), 0, "day {day}, waiting {step}");
             }
         }
@@ -283,37 +209,15 @@ fn who_waits_in_short_steps_sleeps_his_whole_night() {
 fn a_night_slept_on_keeps_the_pressure() {
     let or = oracles(true);
     let (mut st, me, _) = after_three_days(49, &or);
-    let b = st
-        .people
-        .get_mut(me)
-        .and_then(|p| p.body.as_mut())
-        .expect("a body");
+    let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
     let now = b.now_min();
     let s = we_body::needs::s_wake(we_body::needs::s_sleep(0.6, 100.0), 30.0);
-    b.needs.sleep = we_body::needs::SleepAnchor {
-        asleep: true,
-        since: now - 130.0,
-        s0: 0.6,
-        until: now - 30.0,
-        q: None,
-    };
+    b.needs.sleep = we_body::needs::SleepAnchor { asleep: true, since: now - 130.0, s0: 0.6, until: now - 30.0, q: None };
     assert!((slept_past(b, now - 131.0) - 100.0).abs() < 1e-6);
     assert_eq!(slept_past(b, now - 30.0), 0.0, "a sleep of the day before");
-    assert!(sleep_on(
-        b,
-        100.0,
-        50.0,
-        &StepCtx {
-            day_min: 1440.0,
-            local_min: 0.0
-        },
-        &mut Vec::new()
-    ));
+    assert!(sleep_on(b, 100.0, 50.0, &StepCtx { day_min: 1440.0, local_min: 0.0 }, &mut Vec::new()));
     let anchor = &b.needs.sleep;
-    assert!(
-        b.asleep() && (anchor.until - anchor.since - 150.0).abs() < 1e-6,
-        "{anchor:?}"
-    );
+    assert!(b.asleep() && (anchor.until - anchor.since - 150.0).abs() < 1e-6, "{anchor:?}");
     assert!((anchor.s_at(now) - s).abs() < 1e-9);
     assert!((anchor.s_at(now + 50.0) - we_body::needs::s_sleep(s, 50.0)).abs() < 1e-9);
 }
@@ -324,25 +228,14 @@ fn a_night_slept_on_keeps_the_pressure() {
 fn a_missed_night_is_slept_when_he_lives_off_screen_again() {
     let or = oracles(true);
     let (mut st, me, at) = after_three_days(50, &or);
-    st.set_control(
-        me,
-        ControlKind::External(we_contracts::keys::ControllerId(1)),
-    )
-    .expect("me");
+    st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
     waits(&mut st, &or, me, &at, (0, 481, 481));
     assert!((slept_min(&st, me) - 480.0).abs() < 1e-3);
     st.people.get_mut(me).expect("me").ext.onscreen = Some(at(481));
     waits(&mut st, &or, me, &at, (481, 1440 + 481, 30));
-    assert!(
-        body(&st, me).needs.sleep.until < at(1440).minute().0 as f64,
-        "nobody put him to bed"
-    );
+    assert!(body(&st, me).needs.sleep.until < at(1440).minute().0 as f64, "nobody put him to bed");
     waits(&mut st, &or, me, &at, (1440 + 481, 1440 + 1081, 30));
-    assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
-        "{:?}",
-        body(&st, me).needs.sleep
-    );
+    assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
     assert_eq!(sleep_level(&st, &or, me), 0);
 }
 
@@ -361,11 +254,7 @@ fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
         let mut init = crate::state::PersonInit::new("fresh", site_a());
         init.age = Some(30.0);
         let (me, _) = st.add_person(&or, init).expect("a person");
-        st.set_control(
-            me,
-            ControlKind::External(we_contracts::keys::ControllerId(1)),
-        )
-        .expect("me");
+        st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
         assert_eq!(st.people.get(me).expect("me").cursor, st.now);
         (st, me, move |m: i64| night.saturating_add(Span::minutes(m)))
     };
@@ -374,34 +263,20 @@ fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
         for (from, to) in [(720, 1380), (1380, 1440)] {
             waits(&mut st, &or, me, &at, (from, to, step));
             let s = &body(&st, me).needs.sleep;
-            assert!(
-                !s.asleep && (s.since - at(420).total_ms() as f64 / 60_000.0).abs() < 1e-3,
-                "minute {to}, waiting {step}: {s:?}"
-            );
+            assert!(!s.asleep && (s.since - at(420).total_ms() as f64 / 60_000.0).abs() < 1e-3, "minute {to}, waiting {step}: {s:?}");
         }
         waits(&mut st, &or, me, &at, (1440, 1440 + 720, step));
-        assert!(
-            (slept_min(&st, me) - 480.0).abs() < 1e-3,
-            "waiting {step}: {:?}",
-            body(&st, me).needs.sleep
-        );
+        assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
 
         let (mut st, me, at) = fresh(3);
         waits(&mut st, &or, me, &at, (180, 780, step));
-        assert!(
-            (slept_min(&st, me) - 480.0).abs() < 1e-3,
-            "waiting {step}: {:?}",
-            body(&st, me).needs.sleep
-        );
+        assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "waiting {step}: {:?}", body(&st, me).needs.sleep);
     }
     // One wait from noon till two in the morning: he has slept since midnight, to a minute before.
     let (mut st, me, at) = fresh(12);
     waits(&mut st, &or, me, &at, (720, 1440 + 120, 840));
     let s = &body(&st, me).needs.sleep;
-    assert!(
-        (s.since - at(1440).total_ms() as f64 / 60_000.0).abs() < 1e-3,
-        "{s:?}"
-    );
+    assert!((s.since - at(1440).total_ms() as f64 / 60_000.0).abs() < 1e-3, "{s:?}");
     assert!((slept_min(&st, me) - 119.0).abs() < 1e-3, "{s:?}");
 }
 
@@ -417,11 +292,7 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
         bring_to_decision(&mut st, &or, me, at(180));
         assert!(body(&st, me).asleep(), "nobody drives him");
         if driven {
-            st.set_control(
-                me,
-                ControlKind::External(we_contracts::keys::ControllerId(1)),
-            )
-            .expect("me");
+            st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
         }
         let p = st.people.get_mut(me).expect("me");
         p.plan.busy_until = at(busy).minute().0;
@@ -432,27 +303,16 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
     };
     for (busy, chosen, driven) in [(480, 0, true), (0, 480, true), (0, 0, false)] {
         let (st, me, _) = taken(busy, chosen, driven);
-        assert!(
-            body(&st, me).asleep(),
-            "busy {busy}, chosen {chosen}, driven {driven}"
-        );
+        assert!(body(&st, me).asleep(), "busy {busy}, chosen {chosen}, driven {driven}");
         if driven {
             asked_when_awake(&st, me);
         }
     }
     let (mut st, me, at) = taken(180, 0, true);
     assert!(!body(&st, me).asleep());
-    assert!(
-        (slept_min(&st, me) - 180.0).abs() < 1e-3,
-        "{:?}",
-        body(&st, me).needs.sleep
-    );
+    assert!((slept_min(&st, me) - 180.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
     waits(&mut st, &or, me, &at, (180, 720, 30));
-    assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
-        "{:?}",
-        body(&st, me).needs.sleep
-    );
+    assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
 }
 
 /// The end of a sleep that the rounding of the body's clock puts just after the minute he is asked in is
@@ -461,25 +321,11 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
 fn the_rounding_of_a_sleep_holds_nobody() {
     let or = oracles(true);
     let (mut st, me, at) = after_three_days(53, &or);
-    st.set_control(
-        me,
-        ControlKind::External(we_contracts::keys::ControllerId(1)),
-    )
-    .expect("me");
+    st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
     waits(&mut st, &or, me, &at, (0, 481, 481));
-    let b = st
-        .people
-        .get_mut(me)
-        .and_then(|p| p.body.as_mut())
-        .expect("a body");
+    let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
     let now = b.now_min();
-    b.needs.sleep = we_body::needs::SleepAnchor {
-        asleep: true,
-        since: now - 480.0,
-        s0: 0.5,
-        until: now + 1e-6,
-        q: None,
-    };
+    b.needs.sleep = we_body::needs::SleepAnchor { asleep: true, since: now - 480.0, s0: 0.5, until: now + 1e-6, q: None };
     assert!(b.asleep());
     let busy = st.people.get(me).expect("me").plan.busy_until;
     bring_to_decision(&mut st, &or, me, at(481));
@@ -497,22 +343,14 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
     // He has lived a night, and acts from the morning on.
     let acting = || {
         let (mut st, me, at) = after_three_days(53, &or);
-        st.set_control(
-            me,
-            ControlKind::External(we_contracts::keys::ControllerId(1)),
-        )
-        .expect("me");
+        st.set_control(me, ControlKind::External(we_contracts::keys::ControllerId(1))).expect("me");
         waits(&mut st, &or, me, &at, (0, 481, 481));
         st.people.get_mut(me).expect("me").ext.onscreen = Some(at(481));
         (st, me, at)
     };
 
     let (mut st, me, at) = acting();
-    let b = st
-        .people
-        .get_mut(me)
-        .and_then(|p| p.body.as_mut())
-        .expect("a body");
+    let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
     // Lying, with a pressure that puts him to sleep in more than every second hour.
     b.posture = we_contracts::scales::Posture::LieDown;
     b.needs.sleep = we_body::needs::SleepAnchor::awake(b.now_min(), 0.99);
@@ -523,10 +361,7 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
         bring_to_decision(&mut st, &or, me, at(m));
     }
     let doze = body(&st, me).needs.sleep.clone();
-    assert!(
-        (doze.since - at(m).minute().0 as f64).abs() < 1e-3,
-        "asleep since this minute: {doze:?}"
-    );
+    assert!((doze.since - at(m).minute().0 as f64).abs() < 1e-3, "asleep since this minute: {doze:?}");
     for later in [0, 60, 240] {
         bring_to_decision(&mut st, &or, me, at(m + later));
         assert!(body(&st, me).asleep(), "{later} minutes on");
@@ -535,20 +370,12 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
     }
     bring_to_decision(&mut st, &or, me, at(m + 481));
     assert!(!body(&st, me).asleep());
-    assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
-        "{:?}",
-        body(&st, me).needs.sleep
-    );
+    assert!((slept_min(&st, me) - 480.0).abs() < 1e-3, "{:?}", body(&st, me).needs.sleep);
 
     // Dozed off in a scene that let him go at this instant.
     let (mut st, me, at) = acting();
     let ctx = st.step_ctx(me, at(481));
-    let b = st
-        .people
-        .get_mut(me)
-        .and_then(|p| p.body.as_mut())
-        .expect("a body");
+    let b = st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body");
     b.fall_asleep(None, None, &ctx, &mut Vec::new());
     for m in [481, 541] {
         bring_to_decision(&mut st, &or, me, at(m));
@@ -573,11 +400,7 @@ fn a_body_at_the_instant_loses_no_logged_effort() {
 
 #[test]
 fn the_effort_past_the_span_is_kept_for_the_next_step() {
-    let mut ext = crate::state::PlanExt {
-        met_min: 4800,
-        met_cover_min: 480,
-        ..Default::default()
-    };
+    let mut ext = crate::state::PlanExt { met_min: 4800, met_cover_min: 480, ..Default::default() };
     assert_eq!(take_met(&mut ext, 120.0), Some(1.0));
     assert_eq!((ext.met_min, ext.met_cover_min), (3600, 360));
     // The rest of the night and then rest.
@@ -590,20 +413,9 @@ fn the_effort_past_the_span_is_kept_for_the_next_step() {
 fn a_new_wound_takes_no_id_in_use() {
     let or = oracles(false);
     let (mut st, ids) = world(43, &or);
-    let b = st
-        .people
-        .get_mut(ids[3])
-        .and_then(|p| p.body.as_mut())
-        .expect("a body");
+    let b = st.people.get_mut(ids[3]).and_then(|p| p.body.as_mut()).expect("a body");
     b.wounds.clear();
-    let cut = WoundSpec {
-        id: None,
-        part: Some(we_core::scale::BodyPart::LeftArm),
-        kind: WoundKind::Cut,
-        severity: 1,
-        bleed_ml_min: 0.0,
-        dirty_water: false,
-    };
+    let cut = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftArm), kind: WoundKind::Cut, severity: 1, bleed_ml_min: 0.0, dirty_water: false };
     assert!(wound_body(b, &cut) && wound_body(b, &cut));
     let second = b.wounds[1].id;
     b.wounds.remove(0);
@@ -616,16 +428,9 @@ fn a_new_wound_takes_no_id_in_use() {
     assert_eq!(b.wounds.len(), 3);
 }
 
-fn known(
-    st: &WorldState,
-    pid: PersonId,
-    key: &str,
-    at: Instant,
-) -> Option<we_perception::knowledge::Value> {
+fn known(st: &WorldState, pid: PersonId, key: &str, at: Instant) -> Option<we_perception::knowledge::Value> {
     let fact = we_contracts::keys::FactId::new(key).expect("a fact key");
-    st.knowledge
-        .belief(ActorId::Person(pid), &fact, at)
-        .map(|b| b.value)
+    st.knowledge.belief(ActorId::Person(pid), &fact, at).map(|b| b.value)
 }
 
 /// Nobody forgets where he lives and what he does while he lives so, and he learns of a change
@@ -642,14 +447,7 @@ fn who_lives_his_life_does_not_forget_it() {
     let address = p.ext.address.as_ref().expect("a home").to_string();
     let job = p.core.occupation.clone().expect("a trade");
     let home = we_contracts::keys::FactId::new("home.address").expect("key");
-    st.knowledge
-        .learn(
-            who,
-            Learn::new(home, Value::text(address.clone()), start)
-                .with_conf(SEED_CONF)
-                .with_imp(0.85),
-        )
-        .expect("seeded");
+    st.knowledge.learn(who, Learn::new(home, Value::text(address.clone()), start).with_conf(SEED_CONF).with_imp(0.85)).expect("seeded");
     let day = |n: i64| start.saturating_add(Span::std_days(n));
     let mut last = 0;
     while last < 20 * 365 {
@@ -657,9 +455,7 @@ fn who_lives_his_life_does_not_forget_it() {
         assert!(own_life(&mut st, site_a(), day(last)).is_empty());
         st.knowledge.forget_tick(day(last), None);
     }
-    let same = |st: &WorldState, key: &str, want: &str, n: i64| {
-        known(st, me, key, day(n)).is_some_and(|v| v.same(&Value::text(want)))
-    };
+    let same = |st: &WorldState, key: &str, want: &str, n: i64| known(st, me, key, day(n)).is_some_and(|v| v.same(&Value::text(want)));
     assert!(same(&st, "home.address", &address, last));
     assert!(same(&st, "work.occupation", &job, last));
     // Another trade is known the day it is lived.
@@ -667,25 +463,17 @@ fn who_lives_his_life_does_not_forget_it() {
     own_life(&mut st, site_a(), day(last + 1));
     assert!(same(&st, "work.occupation", "miller", last + 1));
     // The former one, rehearsed for twenty years, does not come back the day after.
-    assert!(
-        same(&st, "work.occupation", "miller", last + 2)
-            && same(&st, "work.occupation", "miller", last + 20)
-    );
+    assert!(same(&st, "work.occupation", "miller", last + 2) && same(&st, "work.occupation", "miller", last + 20));
     for n in 2..=61 {
         own_life(&mut st, site_a(), day(last + n));
     }
     let trade = we_contracts::keys::FactId::new("work.occupation").expect("key");
-    let learnt = st.knowledge.memory(who).expect("a mind").records[&trade]
-        .iter()
-        .filter(|r| r.value.same(&Value::text("miller")))
-        .count();
+    let learnt = st.knowledge.memory(who).expect("a mind").records[&trade].iter().filter(|r| r.value.same(&Value::text("miller"))).count();
     assert_eq!(learnt, 1, "learnt once, then only kept up");
     // After twenty years nobody simulated, one day brings the present value back.
     let late = last + 20 * 365;
     own_life(&mut st, site_a(), day(late));
-    assert!(
-        same(&st, "home.address", &address, late) && same(&st, "work.occupation", "miller", late)
-    );
+    assert!(same(&st, "home.address", &address, late) && same(&st, "work.occupation", "miller", late));
 }
 
 /// Who was never told his address by the seeding does not begin to know it here.

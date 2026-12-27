@@ -17,15 +17,7 @@ impl Ledger {
 
     pub(crate) fn mind(&self, a: ActorId) -> Option<Mind<'_>> {
         let mem = self.minds.get(&a)?;
-        Some(Mind {
-            actor: a,
-            mem,
-            tl: Timeline::of(&mem.gaps),
-            cfg: &self.cfg,
-            forget: self.stream(D_FORGET),
-            distort: self.stream(D_DISTORT),
-            shape: self.stream(D_SHAPE),
-        })
+        Some(Mind { actor: a, mem, tl: Timeline::of(&mem.gaps), cfg: &self.cfg, forget: self.stream(D_FORGET), distort: self.stream(D_DISTORT), shape: self.stream(D_SHAPE) })
     }
 
     /// Set the optional opaque self card shown in the knower's views.
@@ -44,9 +36,7 @@ impl Ledger {
 
     /// s08 3.1.4 `check_alive`: the start instant itself is alive, the end instant is alive.
     pub fn check_alive(&self, a: ActorId, t: Instant) -> KResult<()> {
-        let Some(mem) = self.minds.get(&a) else {
-            return Ok(());
-        };
+        let Some(mem) = self.minds.get(&a) else { return Ok(()) };
         for g in mem.gaps.iter().rev() {
             if t <= g.start {
                 continue;
@@ -71,12 +61,8 @@ impl Ledger {
     /// s08 3.1.1.
     pub fn learn(&mut self, a: ActorId, l: Learn) -> KResult<RecordId> {
         match l.source {
-            MemorySource::Heard | MemorySource::Lie if l.from.is_none() => {
-                return Err(KnowledgeError::Source("heard or lie needs a teller"))
-            }
-            MemorySource::Inferred if l.because.is_empty() => {
-                return Err(KnowledgeError::Source("inferred needs bases"))
-            }
+            MemorySource::Heard | MemorySource::Lie if l.from.is_none() => return Err(KnowledgeError::Source("heard or lie needs a teller")),
+            MemorySource::Inferred if l.because.is_empty() => return Err(KnowledgeError::Source("inferred needs bases")),
             _ => {}
         }
         if !(l.conf.is_finite() && (0.0..=1.0).contains(&l.conf)) {
@@ -104,10 +90,7 @@ impl Ledger {
             }
         }
         let value = l.value.clone().normalized();
-        let alts = l
-            .alts
-            .clone()
-            .map(|v| v.into_iter().map(Value::normalized).collect::<Vec<_>>());
+        let alts = l.alts.clone().map(|v| v.into_iter().map(Value::normalized).collect::<Vec<_>>());
         let gist = l.gist.clone().map(Value::normalized);
         let id = record_id(a, &l, &value, &because, &alts, &gist);
         if let Some(bucket) = self.minds.get(&a).and_then(|m| m.records.get(&l.fact)) {
@@ -125,23 +108,7 @@ impl Ledger {
                 return Ok(rid);
             }
         }
-        let rec = Record {
-            id: id.clone(),
-            fact: l.fact.clone(),
-            value,
-            t: l.t,
-            source: l.source,
-            from: l.from,
-            because,
-            conf: l.conf,
-            imp: l.imp,
-            alts,
-            gist,
-            rehearsals: Vec::new(),
-            repeats: Vec::new(),
-            supersedes: l.supersedes,
-            cold: false,
-        };
+        let rec = Record { id: id.clone(), fact: l.fact.clone(), value, t: l.t, source: l.source, from: l.from, because, conf: l.conf, imp: l.imp, alts, gist, rehearsals: Vec::new(), repeats: Vec::new(), supersedes: l.supersedes, cold: false };
         let mem = self.minds.entry(a).or_default();
         let bucket = mem.records.entry(l.fact).or_default();
         let pos = bucket.partition_point(|r| (r.t, &r.id) < (rec.t, &rec.id));
@@ -159,14 +126,7 @@ impl Ledger {
     /// while that record is still alive at it, otherwise it starts a new record. Explicit
     /// rehearsals of class members are kept and given to every rebuilt record they postdate.
     /// Returns None when the class is empty (plain insert), else the id of the record holding `l.t`.
-    pub(in super::super) fn merge_seen(
-        &mut self,
-        a: ActorId,
-        l: &Learn,
-        value: &Value,
-        alts: &Option<Vec<Value>>,
-        gist: &Option<Value>,
-    ) -> Option<RecordId> {
+    pub(super) fn merge_seen(&mut self, a: ActorId, l: &Learn, value: &Value, alts: &Option<Vec<Value>>, gist: &Option<Value>) -> Option<RecordId> {
         let member = |r: &Record| {
             r.source == MemorySource::Seen
                 && r.value.same(value)
@@ -182,20 +142,13 @@ impl Ledger {
         if !bucket.iter().any(&member) {
             return None;
         }
-        if let Some(r) = bucket
-            .iter()
-            .find(|r| member(r) && (r.t == l.t || r.repeats.contains(&l.t)))
-        {
+        if let Some(r) = bucket.iter().find(|r| member(r) && (r.t == l.t || r.repeats.contains(&l.t))) {
             return Some(r.id.clone());
         }
         let mut class: Vec<Record> = Vec::new();
         let mut keep: Vec<Record> = Vec::new();
         for r in bucket.drain(..) {
-            if member(&r) {
-                class.push(r)
-            } else {
-                keep.push(r)
-            }
+            if member(&r) { class.push(r) } else { keep.push(r) }
         }
         *bucket = keep;
         let mut times: Vec<Instant> = vec![l.t];
@@ -203,12 +156,7 @@ impl Ledger {
         for r in &class {
             times.push(r.t);
             times.extend(r.repeats.iter().copied());
-            explicit.extend(
-                r.rehearsals
-                    .iter()
-                    .copied()
-                    .filter(|x| !r.repeats.contains(x)),
-            );
+            explicit.extend(r.rehearsals.iter().copied().filter(|x| !r.repeats.contains(x)));
         }
         times.sort();
         times.dedup();
@@ -218,23 +166,7 @@ impl Ledger {
             let mut ll = l.clone();
             ll.t = t;
             let id = record_id(a, &ll, value, &[], alts, gist);
-            Record {
-                id,
-                fact: l.fact.clone(),
-                value: value.clone(),
-                t,
-                source: MemorySource::Seen,
-                from: Provenance::None,
-                because: Vec::new(),
-                conf: l.conf,
-                imp: l.imp,
-                alts: alts.clone(),
-                gist: gist.clone(),
-                rehearsals: explicit.iter().copied().filter(|x| *x > t).collect(),
-                repeats: Vec::new(),
-                supersedes: None,
-                cold: false,
-            }
+            Record { id, fact: l.fact.clone(), value: value.clone(), t, source: MemorySource::Seen, from: Provenance::None, because: Vec::new(), conf: l.conf, imp: l.imp, alts: alts.clone(), gist: gist.clone(), rehearsals: explicit.iter().copied().filter(|x| *x > t).collect(), repeats: Vec::new(), supersedes: None, cold: false }
         };
         let mut built: Vec<Record> = Vec::new();
         let mut cur = base_of(times[0]);
@@ -251,10 +183,7 @@ impl Ledger {
             }
         }
         built.push(cur);
-        let rid = built
-            .iter()
-            .find(|r| r.t == l.t || r.repeats.contains(&l.t))
-            .map(|r| r.id.clone());
+        let rid = built.iter().find(|r| r.t == l.t || r.repeats.contains(&l.t)).map(|r| r.id.clone());
         let mem = self.minds.get_mut(&a)?;
         let bucket = mem.records.get_mut(&l.fact)?;
         for rec in built {
@@ -268,29 +197,9 @@ impl Ledger {
 
     /// `believe`: Inferred when bases are given, else Guess.
     #[allow(clippy::too_many_arguments)]
-    pub fn believe(
-        &mut self,
-        a: ActorId,
-        fact: FactId,
-        value: Value,
-        t: Instant,
-        because: Vec<FactId>,
-        conf: f64,
-        imp: f64,
-    ) -> KResult<RecordId> {
-        let src = if because.is_empty() {
-            MemorySource::Guess
-        } else {
-            MemorySource::Inferred
-        };
-        self.learn(
-            a,
-            Learn::new(fact, value, t)
-                .with_source(src)
-                .with_because(because)
-                .with_conf(conf)
-                .with_imp(imp),
-        )
+    pub fn believe(&mut self, a: ActorId, fact: FactId, value: Value, t: Instant, because: Vec<FactId>, conf: f64, imp: f64) -> KResult<RecordId> {
+        let src = if because.is_empty() { MemorySource::Guess } else { MemorySource::Inferred };
+        self.learn(a, Learn::new(fact, value, t).with_source(src).with_because(because).with_conf(conf).with_imp(imp))
     }
 
     /// s08 3.1.2. A rehearsal after the forgetting moment has no effect.
@@ -311,14 +220,9 @@ impl Ledger {
             return Ok(false);
         }
         self.advance(t);
-        let Some(m) = self.mind(a) else {
-            return Ok(false);
-        };
+        let Some(m) = self.mind(a) else { return Ok(false) };
         let bucket = m.mem.records.get(fact).map(Vec::as_slice).unwrap_or(&[]);
-        Ok(bucket
-            .iter()
-            .filter(|r| touched.contains(&r.id))
-            .any(|r| m.alive_at(r, t)))
+        Ok(bucket.iter().filter(|r| touched.contains(&r.id)).any(|r| m.alive_at(r, t)))
     }
 
     /// \[NEW\] A rehearsal of the memory the actor goes by: only the record his belief stands on. What it
@@ -326,17 +230,8 @@ impl Ledger {
     /// one. False when he holds no belief about the fact, or this instant is already in the record.
     pub fn rehearse_held(&mut self, a: ActorId, fact: &FactId, t: Instant) -> KResult<bool> {
         self.check_alive(a, t)?;
-        let Some(held) = self.belief(a, fact, t).map(|b| b.record.id) else {
-            return Ok(false);
-        };
-        let Some(rec) = self
-            .minds
-            .get_mut(&a)
-            .and_then(|m| m.records.get_mut(fact))
-            .and_then(|b| b.iter_mut().find(|r| r.id == held))
-        else {
-            return Ok(false);
-        };
+        let Some(held) = self.belief(a, fact, t).map(|b| b.record.id) else { return Ok(false) };
+        let Some(rec) = self.minds.get_mut(&a).and_then(|m| m.records.get_mut(fact)).and_then(|b| b.iter_mut().find(|r| r.id == held)) else { return Ok(false) };
         if rec.t >= t || rec.rehearsals.contains(&t) {
             return Ok(false);
         }
@@ -360,10 +255,7 @@ impl Ledger {
         if mem.records.values().flatten().any(|r| r.t > t) {
             return Err(KnowledgeError::Gap("records after the suspension start"));
         }
-        mem.gaps.push(Suspension {
-            start: t,
-            end: None,
-        });
+        mem.gaps.push(Suspension { start: t, end: None });
         for r in mem.records.values_mut().flatten() {
             r.cold = false;
         }
@@ -374,14 +266,8 @@ impl Ledger {
 
     /// s08 3.1.4 `resume`.
     pub fn resume(&mut self, a: ActorId, t: Instant) -> KResult<()> {
-        let mem = self
-            .minds
-            .get_mut(&a)
-            .ok_or(KnowledgeError::Gap("no open suspension"))?;
-        let last = mem
-            .gaps
-            .last_mut()
-            .ok_or(KnowledgeError::Gap("no open suspension"))?;
+        let mem = self.minds.get_mut(&a).ok_or(KnowledgeError::Gap("no open suspension"))?;
+        let last = mem.gaps.last_mut().ok_or(KnowledgeError::Gap("no open suspension"))?;
         if last.end.is_some() {
             return Err(KnowledgeError::Gap("no open suspension"));
         }
@@ -415,39 +301,20 @@ impl Ledger {
 
     /// Every belief of an actor at t, by fact.
     pub fn beliefs(&self, a: ActorId, t: Instant) -> BTreeMap<FactId, Belief> {
-        let Some(m) = self.mind(a) else {
-            return BTreeMap::new();
-        };
-        m.mem
-            .records
-            .keys()
-            .filter_map(|f| m.belief(f, t).map(|b| (f.clone(), b)))
-            .collect()
+        let Some(m) = self.mind(a) else { return BTreeMap::new() };
+        m.mem.records.keys().filter_map(|f| m.belief(f, t).map(|b| (f.clone(), b))).collect()
     }
 
     /// s08 3.3.1 `all_items`, engine-side and unbounded (bug B4): sorted by (-(0.6 imp + 0.4 R), fact).
     pub fn ranked(&self, a: ActorId, t: Instant) -> Vec<Ranked> {
-        let Some(m) = self.mind(a) else {
-            return Vec::new();
-        };
-        let beliefs: BTreeMap<FactId, Belief> = m
-            .mem
-            .records
-            .keys()
-            .filter_map(|f| m.belief(f, t).map(|b| (f.clone(), b)))
-            .collect();
+        let Some(m) = self.mind(a) else { return Vec::new() };
+        let beliefs: BTreeMap<FactId, Belief> = m.mem.records.keys().filter_map(|f| m.belief(f, t).map(|b| (f.clone(), b))).collect();
         let sub_now = m.tl.sub_ms(t);
         let mut out: Vec<(f64, Ranked)> = beliefs
             .iter()
             .map(|(f, b)| {
                 let score = -(0.6 * b.record.imp + 0.4 * b.r);
-                let because: Vec<FactId> = b
-                    .record
-                    .because
-                    .iter()
-                    .filter(|x| beliefs.contains_key(*x))
-                    .cloned()
-                    .collect();
+                let because: Vec<FactId> = b.record.because.iter().filter(|x| beliefs.contains_key(*x)).cloned().collect();
                 let age_ms = (sub_now - m.tl.sub_ms(b.record.t)).max(0);
                 let item = ViewItem {
                     fact: f.clone(),
@@ -458,19 +325,10 @@ impl Ledger {
                     confidence: math::round_to(b.eff, 3),
                     age_years: math::round_to(age_ms as f64 / MS_PER_YEAR, 2),
                 };
-                (
-                    score,
-                    Ranked {
-                        item,
-                        belief: b.clone(),
-                    },
-                )
+                (score, Ranked { item, belief: b.clone() })
             })
             .collect();
-        out.sort_by(|x, y| {
-            x.0.total_cmp(&y.0)
-                .then_with(|| x.1.item.fact.cmp(&y.1.item.fact))
-        });
+        out.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.item.fact.cmp(&y.1.item.fact)));
         out.into_iter().map(|(_, r)| r).collect()
     }
 
@@ -490,17 +348,12 @@ impl Ledger {
 
     /// Whether any record of the fact learned at or before t exists (alive or not).
     pub fn ever_learned(&self, a: ActorId, fact: &FactId, t: Instant) -> bool {
-        self.minds
-            .get(&a)
-            .and_then(|m| m.records.get(fact))
-            .is_some_and(|b| b.iter().any(|r| r.t <= t))
+        self.minds.get(&a).and_then(|m| m.records.get(fact)).is_some_and(|b| b.iter().any(|r| r.t <= t))
     }
 
     /// s08 3.3.3 (engine side: distinguishes Forgotten).
     pub fn can_assert(&self, a: ActorId, fact: &str, value: Option<&Value>, t: Instant) -> Verdict {
-        let Ok(fid) = FactId::new(fact) else {
-            return Verdict::BadClaim;
-        };
+        let Ok(fid) = FactId::new(fact) else { return Verdict::BadClaim };
         if value.is_some_and(|v| !v.is_finite()) {
             return Verdict::BadClaim;
         }
@@ -524,12 +377,10 @@ impl Ledger {
         claims
             .iter()
             .enumerate()
-            .filter_map(
-                |(i, c)| match self.can_assert(a, &c.fact, c.value.as_ref(), t) {
-                    Verdict::Ok => None,
-                    v => Some((i, v)),
-                },
-            )
+            .filter_map(|(i, c)| match self.can_assert(a, &c.fact, c.value.as_ref(), t) {
+                Verdict::Ok => None,
+                v => Some((i, v)),
+            })
             .collect()
     }
 
@@ -543,20 +394,14 @@ impl Ledger {
             }
             let Some(m) = self.mind(*a) else { continue };
             for (f, bucket) in &mem.records {
-                let dead: Vec<RecordId> = bucket
-                    .iter()
-                    .filter(|r| !r.cold && r.t <= t && !m.alive_at(r, t))
-                    .map(|r| r.id.clone())
-                    .collect();
+                let dead: Vec<RecordId> = bucket.iter().filter(|r| !r.cold && r.t <= t && !m.alive_at(r, t)).map(|r| r.id.clone()).collect();
                 plan.push((*a, f.clone(), dead));
             }
         }
         let mut gone = Vec::new();
         let mut marked: BTreeSet<ActorId> = BTreeSet::new();
         for (a, f, dead) in plan {
-            let Some(mem) = self.minds.get_mut(&a) else {
-                continue;
-            };
+            let Some(mem) = self.minds.get_mut(&a) else { continue };
             marked.insert(a);
             if let Some(bucket) = mem.records.get_mut(&f) {
                 for r in bucket.iter_mut() {
@@ -587,14 +432,7 @@ impl Ledger {
     }
 }
 
-pub(in super::super) fn record_id(
-    a: ActorId,
-    l: &Learn,
-    value: &Value,
-    because: &[FactId],
-    alts: &Option<Vec<Value>>,
-    gist: &Option<Value>,
-) -> RecordId {
+pub(super) fn record_id(a: ActorId, l: &Learn, value: &Value, because: &[FactId], alts: &Option<Vec<Value>>, gist: &Option<Value>) -> RecordId {
     let j = |x: &dyn erased::Ser| x.json();
     let parts: Vec<serde_json::Value> = vec![
         j(&a),
@@ -606,12 +444,8 @@ pub(in super::super) fn record_id(
         j(&because.to_vec()),
         j(&l.conf),
         j(&l.imp),
-        alts.as_ref()
-            .map(|v| serde_json::Value::Array(v.iter().map(Value::to_json).collect()))
-            .unwrap_or(serde_json::Value::Null),
-        gist.as_ref()
-            .map(Value::to_json)
-            .unwrap_or(serde_json::Value::Null),
+        alts.as_ref().map(|v| serde_json::Value::Array(v.iter().map(Value::to_json).collect())).unwrap_or(serde_json::Value::Null),
+        gist.as_ref().map(Value::to_json).unwrap_or(serde_json::Value::Null),
         j(&l.supersedes),
     ];
     let bytes = we_core::canon::to_canon_bytes(&parts).unwrap_or_default();
@@ -625,23 +459,8 @@ impl From<Ledger> for LedgerSnapshot {
             seed: l.seed,
             config: l.cfg,
             now: l.now,
-            truth: l
-                .truth
-                .into_iter()
-                .map(|(f, v)| {
-                    (
-                        f,
-                        v.into_iter()
-                            .map(|(t, value)| TruthPoint { t, value })
-                            .collect(),
-                    )
-                })
-                .collect(),
-            minds: l
-                .minds
-                .into_iter()
-                .map(|(actor, memory)| MindEntry { actor, memory })
-                .collect(),
+            truth: l.truth.into_iter().map(|(f, v)| (f, v.into_iter().map(|(t, value)| TruthPoint { t, value }).collect())).collect(),
+            minds: l.minds.into_iter().map(|(actor, memory)| MindEntry { actor, memory }).collect(),
             evidence: l.evidence.into_values().collect(),
             experiments: l.experiments,
             observables: l.observables,
@@ -669,10 +488,7 @@ impl TryFrom<LedgerSnapshot> for Ledger {
                 b.sort_by(|x, y| (x.t, &x.id).cmp(&(y.t, &y.id)));
             }
             if l.minds.insert(m.actor, mem).is_some() {
-                return Err(KnowledgeError::Row(format!(
-                    "duplicate knower {:?}",
-                    m.actor
-                )));
+                return Err(KnowledgeError::Row(format!("duplicate knower {:?}", m.actor)));
             }
         }
         for ev in s.evidence {

@@ -10,10 +10,7 @@
 //! and the plan works with another role ("burn the letter", "carry the pot"), the patient is that
 //! thing ('work_on_patient').
 
-use super::{
-    data, dig_tool, flame_method, has_bail, ice_tool, shelter_method, ElFacts, ElFire, ElFrame,
-    ElItem,
-};
+use super::{data, dig_tool, flame_method, has_bail, ice_tool, shelter_method, ElFacts, ElFire, ElFrame, ElItem};
 use we_contracts::actions::EntityId;
 
 struct Binder<'a> {
@@ -32,8 +29,7 @@ impl<'a> Binder<'a> {
     /// The first free thing with the first of the tags that has one; held things before near ones.
     fn item(&self, tags: &[&str]) -> Option<&'a ElItem> {
         let f = self.f;
-        tags.iter()
-            .find_map(|t| f.all().find(|i| i.has(t) && self.free(i)))
+        tags.iter().find_map(|t| f.all().find(|i| i.has(t) && self.free(i)))
     }
 
     /// The free vessel with the most room for water: by the tags in their order, held before near. One
@@ -42,27 +38,20 @@ impl<'a> Binder<'a> {
         let f = self.f;
         let most = |items: &'a [ElItem], t: &str| {
             let mut best: Option<&'a ElItem> = None;
-            for i in items
-                .iter()
-                .filter(|i| i.has(t) && room_kg(i) > 0.0 && self.free(i))
-            {
+            for i in items.iter().filter(|i| i.has(t) && room_kg(i) > 0.0 && self.free(i)) {
                 if best.is_none_or(|b| room_kg(i) > room_kg(b)) {
                     best = Some(i);
                 }
             }
             best
         };
-        tags.iter()
-            .find_map(|t| most(&f.held, t).or_else(|| most(&f.near, t)))
-            .or_else(|| self.item(tags))
+        tags.iter().find_map(|t| most(&f.held, t).or_else(|| most(&f.near, t))).or_else(|| self.item(tags))
     }
 
     /// What to warm: a thing to heat, else water in its vessel, else an empty vessel.
     fn to_heat(&self) -> Option<&'a ElItem> {
         let f = self.f;
-        self.item(&["heatable", "food"])
-            .or_else(|| f.all().find(|i| i.water() && self.free(i)))
-            .or_else(|| self.item(&["container"]))
+        self.item(&["heatable", "food"]).or_else(|| f.all().find(|i| i.water() && self.free(i))).or_else(|| self.item(&["container"]))
     }
 
     /// The first free held thing that is water or holds it.
@@ -78,13 +67,8 @@ impl<'a> Binder<'a> {
         match flame_method(f)? {
             "flame_at_hand" => {
                 let reach = data().world.thresholds.fire_reach_m;
-                let light = f
-                    .held
-                    .iter()
-                    .find(|i| i.lit && i.has("light") && self.free(i));
-                light
-                    .map(|i| &i.id)
-                    .or_else(|| nearest(f, |x| x.lit && within(x, reach)).map(|x| &x.id))
+                let light = f.held.iter().find(|i| i.lit && i.has("light") && self.free(i));
+                light.map(|i| &i.id).or_else(|| nearest(f, |x| x.lit && within(x, reach)).map(|x| &x.id))
             }
             "igniter" => self.item(&["igniter"]).map(|i| &i.id),
             _ => None,
@@ -94,35 +78,27 @@ impl<'a> Binder<'a> {
     /// Wood to burn, which is no tinder.
     fn wood(&self) -> Option<&'a ElItem> {
         let f = self.f;
-        f.all()
-            .find(|i| i.burns() && !i.has("tinder") && self.free(i))
+        f.all().find(|i| i.burns() && !i.has("tinder") && self.free(i))
     }
 
     /// Fuel to burn; tinder (paper, letters) only when there is nothing else.
     fn fuel(&self) -> Option<&'a ElItem> {
         let f = self.f;
-        self.wood()
-            .or_else(|| f.all().find(|i| i.burns() && self.free(i)))
+        self.wood().or_else(|| f.all().find(|i| i.burns() && self.free(i)))
     }
 
     /// A cover to smother a fire with; clothes on the body are not taken off for it unasked. The key call
     /// names it to the port ('cover').
     fn smother(&self) -> Option<&'a ElItem> {
         let f = self.f;
-        ["smother", "smother_tool"]
-            .iter()
-            .find_map(|t| f.all().find(|i| i.has(t) && !i.worn && self.free(i)))
+        ["smother", "smother_tool"].iter().find_map(|t| f.all().find(|i| i.has(t) && !i.worn && self.free(i)))
     }
 
     /// The vessel of a drain: the largest one held (the one 'cost' counts the dips of), else one near.
     fn bail(&self) -> Option<&'a ElItem> {
         let f = self.f;
         let mut best: Option<&'a ElItem> = None;
-        for i in f
-            .held
-            .iter()
-            .filter(|i| (i.has("bail") || i.has("container")) && self.free(i))
-        {
+        for i in f.held.iter().filter(|i| (i.has("bail") || i.has("container")) && self.free(i)) {
             if best.is_none_or(|b| i.dip_kg() > b.dip_kg()) {
                 best = Some(i);
             }
@@ -132,10 +108,7 @@ impl<'a> Binder<'a> {
 
     fn fill(&mut self, role: &str, id: Option<&EntityId>) {
         if let Some(id) = id {
-            self.fr
-                .roles
-                .entry(role.to_string())
-                .or_insert_with(|| id.clone());
+            self.fr.roles.entry(role.to_string()).or_insert_with(|| id.clone());
         }
     }
 
@@ -148,12 +121,7 @@ impl<'a> Binder<'a> {
     /// named one will not do: the judge refuses it ('fit'). A fire is not a thing to burn or carry.
     fn work_on_patient(&mut self, role: &str) {
         let f = self.f;
-        let named = self
-            .fr
-            .roles
-            .get("patient")
-            .filter(|p| matches!(p, EntityId::Item(_)) && !f.fires.iter().any(|x| x.id == **p))
-            .cloned();
+        let named = self.fr.roles.get("patient").filter(|p| matches!(p, EntityId::Item(_)) && !f.fires.iter().any(|x| x.id == **p)).cloned();
         self.fill(role, named.as_ref());
     }
 
@@ -162,20 +130,11 @@ impl<'a> Binder<'a> {
     fn boil(&mut self) {
         let f = self.f;
         // "boil the kettle": the thing named as the patient is the vessel.
-        let named = self
-            .fr
-            .roles
-            .get("patient")
-            .and_then(|p| f.all().find(|i| i.id == *p && i.has("fireproof")));
-        let filled = f
-            .held
-            .iter()
-            .find(|i| i.has("fireproof") && i.water() && self.free(i));
+        let named = self.fr.roles.get("patient").and_then(|p| f.all().find(|i| i.id == *p && i.has("fireproof")));
+        let filled = f.held.iter().find(|i| i.has("fireproof") && i.water() && self.free(i));
         let vessel = named.or(filled).or_else(|| self.roomy(&["fireproof"]));
         self.fill_item("instrument", vessel);
-        let Some(vessel) = self.fr.roles.get("instrument").cloned() else {
-            return;
-        };
+        let Some(vessel) = self.fr.roles.get("instrument").cloned() else { return };
         let holds = f.held.iter().any(|i| i.id == vessel && i.water());
         let other = if holds { None } else { self.water() };
         self.fill("patient", Some(other.map_or(&vessel, |i| &i.id)));
@@ -184,8 +143,7 @@ impl<'a> Binder<'a> {
 
 /// kg of water a vessel still takes; a thing without a capacity takes none.
 fn room_kg(i: &ElItem) -> f64 {
-    i.cap_kg
-        .map_or(0.0, |cap| cap - i.fill_water_kg.unwrap_or(0.0))
+    i.cap_kg.map_or(0.0, |cap| cap - i.fill_water_kg.unwrap_or(0.0))
 }
 
 fn within(x: &ElFire, m: f64) -> bool {
@@ -198,10 +156,7 @@ fn dist(x: &ElFire) -> f64 {
 }
 
 fn nearest(f: &ElFacts, ok: impl Fn(&ElFire) -> bool) -> Option<&ElFire> {
-    f.fires
-        .iter()
-        .filter(|x| ok(x))
-        .min_by(|a, b| dist(a).total_cmp(&dist(b)))
+    f.fires.iter().filter(|x| ok(x)).min_by(|a, b| dist(a).total_cmp(&dist(b)))
 }
 
 /// The fire of 'fire_lit_reach' and 'fire_lit_near': the nearest lit one within 'reach_m', or any
@@ -216,20 +171,14 @@ fn lit_fire(f: &ElFacts, reach_m: f64) -> Option<&EntityId> {
 fn burning_fire(f: &ElFacts) -> Option<&EntityId> {
     let reach = data().world.thresholds.fire_reach_m;
     let rank = |x: &ElFire| (!within(x, reach), !x.lit);
-    f.fires
-        .iter()
-        .filter(|x| x.lit || x.smoulder)
-        .min_by(|a, b| rank(a).cmp(&rank(b)).then(dist(a).total_cmp(&dist(b))))
-        .map(|x| &x.id)
+    f.fires.iter().filter(|x| x.lit || x.smoulder).min_by(|a, b| rank(a).cmp(&rank(b)).then(dist(a).total_cmp(&dist(b)))).map(|x| &x.id)
 }
 
 /// The frame with its open roles bound to the things at hand. 'judge', 'plan_of', 'cost' and 'outcome'
 /// all work on this frame; binding a bound frame again changes nothing.
 pub fn bind(fr: &ElFrame, f: &ElFacts) -> ElFrame {
     let mut b = Binder { f, fr: fr.clone() };
-    let Some(c) = data().classes.get(&fr.class) else {
-        return b.fr;
-    };
+    let Some(c) = data().classes.get(&fr.class) else { return b.fr };
     let t = &data().world.thresholds;
     match c.key.as_str() {
         "el.kindle" => {
@@ -250,18 +199,11 @@ pub fn bind(fr: &ElFrame, f: &ElFacts) -> ElFrame {
         "el.fan" => b.fill("patient", burning_fire(f)),
         "el.carry_fire" => {
             b.fill("patient", burning_fire(f));
-            b.fill_item(
-                "instrument",
-                b.item(&["coal_carrier", "fireproof", "torch"]),
-            );
+            b.fill_item("instrument", b.item(&["coal_carrier", "fireproof", "torch"]));
         }
         "el.extinguish" => {
             b.fill("patient", burning_fire(f));
-            let with = if f.water_held() {
-                b.water()
-            } else {
-                b.smother()
-            };
+            let with = if f.water_held() { b.water() } else { b.smother() };
             b.fill_item("instrument", with);
         }
         // What to set on fire is the actor's choice: the patient is not guessed.
@@ -275,52 +217,32 @@ pub fn bind(fr: &ElFrame, f: &ElFacts) -> ElFrame {
         "el.dry" => {
             b.fill_item("patient", b.item(&["wet"]));
             // Without a lit fire this near the judge takes the port of the open air.
-            b.fill(
-                "source",
-                nearest(f, |x| x.lit && within(x, t.warm_reach_m)).map(|x| &x.id),
-            );
+            b.fill("source", nearest(f, |x| x.lit && within(x, t.warm_reach_m)).map(|x| &x.id));
         }
         "el.boil" => {
             b.boil();
             b.fill("source", lit_fire(f, t.fire_reach_m));
         }
-        "el.light" => b.fill_item(
-            "instrument",
-            f.held.iter().find(|i| i.lit && i.has("light")),
-        ),
-        "el.draw_water" => b.fill_item(
-            "destination",
-            b.roomy(&["water_holder", "container", "sheet"]),
-        ),
+        "el.light" => b.fill_item("instrument", f.held.iter().find(|i| i.lit && i.has("light"))),
+        "el.draw_water" => b.fill_item("destination", b.roomy(&["water_holder", "container", "sheet"])),
         "el.carry_water" | "el.pour" => {
             b.work_on_patient("instrument");
             b.fill_item("instrument", b.water());
         }
-        "el.dig_ditch" | "el.dig_pit" => {
-            b.fill_item("instrument", dig_tool(f).and_then(|t| b.item(&[t])))
-        }
+        "el.dig_ditch" | "el.dig_pit" => b.fill_item("instrument", dig_tool(f).and_then(|t| b.item(&[t]))),
         "el.drain" => {
-            let with = if has_bail(f) {
-                b.bail()
-            } else {
-                dig_tool(f).and_then(|t| b.item(&[t]))
-            };
+            let with = if has_bail(f) { b.bail() } else { dig_tool(f).and_then(|t| b.item(&[t])) };
             b.fill_item("instrument", with);
         }
         "el.break_ice" => b.fill_item("instrument", ice_tool(f).and_then(|t| b.item(&[t]))),
         "el.melt_snow" => {
-            b.fill_item(
-                "patient",
-                f.held.iter().find(|i| i.spec == "snow" || i.spec == "ice"),
-            );
+            b.fill_item("patient", f.held.iter().find(|i| i.spec == "snow" || i.spec == "ice"));
             b.fill_item("instrument", b.roomy(&["fireproof"]));
             b.fill("source", lit_fire(f, t.fire_reach_m));
         }
         "el.build_shelter" => {
             b.fill_item("instrument", b.item(&["blade"]));
-            let tag = shelter_method(fr, f)
-                .and_then(|k| data().world.shelter_kinds.get(&k))
-                .and_then(|k| k.needs_tag.as_deref());
+            let tag = shelter_method(fr, f).and_then(|k| data().world.shelter_kinds.get(&k)).and_then(|k| k.needs_tag.as_deref());
             b.fill_item("material", tag.and_then(|t| b.item(&[t])));
         }
         // el.dam, el.shelter and el.wallow take only the place and the actor.
@@ -367,19 +289,13 @@ mod tests {
 
     fn by_a_fire(held: Vec<ElItem>) -> ElFacts {
         let mut f = holding(held);
-        f.fires.push(ElFire {
-            id: thing(90),
-            lit: true,
-            smoulder: false,
-            dist_m: Some(1.0),
-        });
+        f.fires.push(ElFire { id: thing(90), lit: true, smoulder: false, dist_m: Some(1.0) });
         f
     }
 
     fn named(class: &str, roles: &[(&str, EntityId)]) -> ElFrame {
         let mut fr = ElFrame::new(class);
-        fr.roles
-            .extend(roles.iter().map(|(r, id)| (r.to_string(), id.clone())));
+        fr.roles.extend(roles.iter().map(|(r, id)| (r.to_string(), id.clone())));
         fr
     }
 
@@ -392,58 +308,25 @@ mod tests {
     /// The call of the first step 'prim' of an act that succeeds.
     fn call(fr: &ElFrame, f: &ElFacts, prim: &str) -> PortCall {
         let r = judge(fr, f).unwrap();
-        outcome(fr, &r, Some(Degree::Success), f)
-            .unwrap()
-            .port_calls
-            .into_iter()
-            .find(|c| c.primitive == prim)
-            .unwrap()
+        outcome(fr, &r, Some(Degree::Success), f).unwrap().port_calls.into_iter().find(|c| c.primitive == prim).unwrap()
     }
 
     #[test]
     fn the_thing_named_as_patient_is_the_one_that_burns() {
-        let f = holding(vec![
-            item(1, "letter"),
-            item(2, "firewood"),
-            item(3, "flint_steel"),
-            item(4, "torch"),
-        ]);
+        let f = holding(vec![item(1, "letter"), item(2, "firewood"), item(3, "flint_steel"), item(4, "torch")]);
         for n in [1, 4] {
             let ignite = call(&named("kindle", &[("patient", thing(n))]), &f, "ignite");
-            assert_eq!(
-                (&ignite.roles["patient"], &ignite.roles["instrument"]),
-                (&thing(n), &thing(3))
-            );
+            assert_eq!((&ignite.roles["patient"], &ignite.roles["instrument"]), (&thing(n), &thing(3)));
         }
         // A named material is kept beside the named patient.
-        assert_eq!(
-            bound(
-                &named("kindle", &[("patient", thing(1)), ("material", thing(2))]),
-                &f,
-                "material"
-            ),
-            Some(thing(2))
-        );
+        assert_eq!(bound(&named("kindle", &[("patient", thing(1)), ("material", thing(2))]), &f, "material"), Some(thing(2)));
 
         let g = by_a_fire(vec![item(1, "letter"), item(2, "firewood")]);
         let feed = call(&named("feed", &[("patient", thing(1))]), &g, "place");
-        assert_eq!(
-            (&feed.roles["patient"], &feed.roles["destination"]),
-            (&thing(1), &thing(90))
-        );
+        assert_eq!((&feed.roles["patient"], &feed.roles["destination"]), (&thing(1), &thing(90)));
         // The fire itself is not its own fuel, by whatever name it goes.
-        assert_eq!(
-            bound(&named("feed", &[("patient", thing(90))]), &g, "material"),
-            Some(thing(2))
-        );
-        assert_eq!(
-            bound(
-                &named("feed", &[("patient", EntityId::Place(PlaceId(4)))]),
-                &g,
-                "material"
-            ),
-            Some(thing(2))
-        );
+        assert_eq!(bound(&named("feed", &[("patient", thing(90))]), &g, "material"), Some(thing(2)));
+        assert_eq!(bound(&named("feed", &[("patient", EntityId::Place(PlaceId(4)))]), &g, "material"), Some(thing(2)));
     }
 
     /// A stack that lies ready (a kindle that did not catch) burns by itself: a letter is not laid on it
@@ -455,56 +338,27 @@ mod tests {
         for held in [vec![flint()], vec![flint(), item(2, "letter")]] {
             let mut f = holding(held);
             f.laid_fuel = true;
-            assert_eq!(
-                (
-                    bound(&kindle, &f, "material"),
-                    bound(&kindle, &f, "patient")
-                ),
-                (None, None)
-            );
+            assert_eq!((bound(&kindle, &f, "material"), bound(&kindle, &f, "patient")), (None, None));
             let ignite = call(&kindle, &f, "ignite");
-            assert_eq!(
-                (ignite.roles.get("patient"), &ignite.roles["instrument"]),
-                (None, &thing(1))
-            );
+            assert_eq!((ignite.roles.get("patient"), &ignite.roles["instrument"]), (None, &thing(1)));
         }
         let mut f = holding(vec![flint(), item(2, "letter"), item(3, "firewood")]);
         f.laid_fuel = true;
         assert_eq!(call(&kindle, &f, "ignite").roles["patient"], thing(3));
         // The letter named is burnt with it.
-        assert_eq!(
-            call(&named("kindle", &[("patient", thing(2))]), &f, "ignite").roles["patient"],
-            thing(2)
-        );
+        assert_eq!(call(&named("kindle", &[("patient", thing(2))]), &f, "ignite").roles["patient"], thing(2));
         // Without the stack there is nothing to light.
-        assert_eq!(
-            judge(&kindle, &holding(vec![flint()])).unwrap_err().code,
-            "no_fuel"
-        );
+        assert_eq!(judge(&kindle, &holding(vec![flint()])).unwrap_err().code, "no_fuel");
     }
 
     #[test]
     fn the_vessel_named_as_patient_is_carried_and_poured() {
         let home = EntityId::Place(PlaceId(8));
         // Alone, and with another filled vessel before it.
-        for held in [
-            vec![vessel(2, "small_pot", 1.5, 1.0)],
-            vec![
-                vessel(1, "flask", 0.75, 0.5),
-                vessel(2, "small_pot", 1.5, 1.0),
-            ],
-        ] {
+        for held in [vec![vessel(2, "small_pot", 1.5, 1.0)], vec![vessel(1, "flask", 0.75, 0.5), vessel(2, "small_pot", 1.5, 1.0)]] {
             let f = holding(held);
-            let to = |class: &str| {
-                named(
-                    class,
-                    &[("patient", thing(2)), ("destination", home.clone())],
-                )
-            };
-            assert_eq!(
-                call(&to("carry_water"), &f, "carry").roles["patient"],
-                thing(2)
-            );
+            let to = |class: &str| named(class, &[("patient", thing(2)), ("destination", home.clone())]);
+            assert_eq!(call(&to("carry_water"), &f, "carry").roles["patient"], thing(2));
             assert_eq!(call(&to("pour"), &f, "pour").roles["source"], thing(2));
         }
     }
@@ -512,11 +366,7 @@ mod tests {
     #[test]
     fn water_is_drawn_into_the_vessel_with_the_most_room() {
         let draw = ElFrame::new("draw_water");
-        let mut f = holding(vec![
-            vessel(1, "flask", 0.75, 0.75),
-            vessel(2, "mug", 0.3, 0.0),
-            vessel(3, "bucket", 10.0, 0.0),
-        ]);
+        let mut f = holding(vec![vessel(1, "flask", 0.75, 0.75), vessel(2, "mug", 0.3, 0.0), vessel(3, "bucket", 10.0, 0.0)]);
         f.env.rain_mm = 5.0;
         assert_eq!(call(&draw, &f, "place").roles["destination"], thing(3));
         // Held before near, but an empty one that lies near before a full one in the hand.
@@ -542,19 +392,13 @@ mod tests {
         assert_eq!(call(&quench, &f, "extinguish").roles.get("cover"), None);
         f.near.push(item(3, "blanket"));
         let put_out = call(&quench, &f, "extinguish");
-        assert_eq!(
-            (&put_out.roles["patient"], put_out.roles.get("cover")),
-            (&thing(90), Some(&thing(3)))
-        );
+        assert_eq!((&put_out.roles["patient"], put_out.roles.get("cover")), (&thing(90), Some(&thing(3))));
     }
 
     #[test]
     fn a_filled_kettle_is_heated_before_an_empty_flask() {
         let heat = ElFrame::new("heat_thing");
-        let mut f = by_a_fire(vec![
-            vessel(1, "flask", 0.75, 0.0),
-            vessel(2, "kettle", 1.5, 1.0),
-        ]);
+        let mut f = by_a_fire(vec![vessel(1, "flask", 0.75, 0.0), vessel(2, "kettle", 1.5, 1.0)]);
         assert_eq!(call(&heat, &f, "heat").roles["patient"], thing(2));
         f.held.push(item(3, "portion"));
         assert_eq!(bound(&heat, &f, "patient"), Some(thing(3)));
@@ -565,40 +409,14 @@ mod tests {
     /// The vessel bound is one the port can fill: a full one and one of unknown capacity are not.
     #[test]
     fn snow_and_poured_over_water_go_into_a_vessel_with_room() {
-        let f = by_a_fire(vec![
-            vessel(1, "mug", 0.3, 0.3),
-            item(2, "clay_pot"),
-            vessel(3, "small_pot", 1.5, 0.5),
-            item(4, "snow"),
-        ]);
-        assert_eq!(
-            bound(&ElFrame::new("melt_snow"), &f, "instrument"),
-            Some(thing(3))
-        );
-        assert_eq!(
-            bound(
-                &named("melt_snow", &[("instrument", thing(1))]),
-                &f,
-                "instrument"
-            ),
-            Some(thing(1))
-        );
+        let f = by_a_fire(vec![vessel(1, "mug", 0.3, 0.3), item(2, "clay_pot"), vessel(3, "small_pot", 1.5, 0.5), item(4, "snow")]);
+        assert_eq!(bound(&ElFrame::new("melt_snow"), &f, "instrument"), Some(thing(3)));
+        assert_eq!(bound(&named("melt_snow", &[("instrument", thing(1))]), &f, "instrument"), Some(thing(1)));
 
-        let g = by_a_fire(vec![
-            item(2, "clay_pot"),
-            vessel(5, "mug", 0.3, 0.0),
-            vessel(6, "small_pot", 1.5, 0.0),
-            vessel(7, "flask", 0.75, 0.7),
-        ]);
+        let g = by_a_fire(vec![item(2, "clay_pot"), vessel(5, "mug", 0.3, 0.0), vessel(6, "small_pot", 1.5, 0.0), vessel(7, "flask", 0.75, 0.7)]);
         let b = bind(&ElFrame::new("boil"), &g);
-        assert_eq!(
-            (&b.roles["instrument"], &b.roles["patient"]),
-            (&thing(6), &thing(7))
-        );
+        assert_eq!((&b.roles["instrument"], &b.roles["patient"]), (&thing(6), &thing(7)));
         let b = bind(&named("boil", &[("instrument", thing(5))]), &g);
-        assert_eq!(
-            (&b.roles["instrument"], &b.roles["patient"]),
-            (&thing(5), &thing(7))
-        );
+        assert_eq!((&b.roles["instrument"], &b.roles["patient"]), (&thing(5), &thing(7)));
     }
 }

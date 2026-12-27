@@ -2,7 +2,7 @@ use super::*;
 
 impl Case {
     /// `wrong`: the laws whose instants the prototype gets wrong.
-    pub(in super::super) fn compare_events(
+    pub(super) fn compare_events(
         &self,
         run: &Run,
         tight: bool,
@@ -61,13 +61,7 @@ impl Case {
 
     /// What is felt at a distance of everybody who sends, by carrier and sender. A row of the prototype in which nothing was sent (all values
     /// are 0, in both runs) is no signal here and is left out.
-    pub(in super::super) fn compare_signals(
-        &self,
-        run: &Run,
-        tight: bool,
-        own: &Value,
-        out: &mut Vec<String>,
-    ) {
+    pub(super) fn compare_signals(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let rows = list(&self.row["expected"], "signals").iter();
         let rows: Vec<&Value> = rows.filter(|row| !is_silent(row)).collect();
         for (at, r_m, seen) in &run.seen {
@@ -113,13 +107,7 @@ impl Case {
     /// * A pulse is that of the same event of its law, counted from the start; how far the event may be off is compared with the events.
     /// * The time on the way must be `delay_exact_ms`, rounded up, within 1 ms (the short `delay_ms` is a fault of the prototype). Where that is
     ///   not given, the speed hangs on the distance: then it must be [`finer_delay_ms`].
-    pub(in super::super) fn off_signal(
-        &self,
-        row: &Value,
-        s: &Seen,
-        run: &Run,
-        tight: bool,
-    ) -> Vec<String> {
+    pub(super) fn off_signal(&self, row: &Value, s: &Seen, run: &Run, tight: bool) -> Vec<String> {
         let mut out = Vec::new();
         match (row["sent_at_ms"].as_i64(), s.sent_at_ms) {
             (None, None) => {}
@@ -172,7 +160,7 @@ impl Case {
     }
 
     /// Which laws act, and what the others lack. Both do not hang on the tolerance.
-    pub(in super::super) fn compare_laws(&self, run: &Run, out: &mut Vec<String>) {
+    pub(super) fn compare_laws(&self, run: &Run, out: &mut Vec<String>) {
         let expected = &self.row["expected"];
         let warnings = list(expected, "warnings").iter();
         let warnings: BTreeSet<String> = warnings.map(|w| text(w).to_string()).collect();
@@ -244,13 +232,7 @@ impl Case {
     /// The prototype knows no gap `unpaid`. Those are compared with the laws that accounts.json names, one gap for each. Nor does it know those that
     /// begin with [`ONLY_LOOKED_AT`]; whether one comes hangs on how the steps lie, so they are left out. All others are compared with the
     /// prototype.
-    pub(in super::super) fn compare_gaps(
-        &self,
-        run: &Run,
-        tight: bool,
-        own: &Value,
-        out: &mut Vec<String>,
-    ) {
+    pub(super) fn compare_gaps(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let unpaid = run.last.gaps().filter(|g| g.note.sort == "unpaid");
         let unpaid: Vec<&str> = unpaid
             .filter_map(|g| Some(g.note.at.split_once('@')?.0))
@@ -283,13 +265,7 @@ impl Case {
     }
 
     /// States of links and the account of the outside.
-    pub(in super::super) fn compare_rest(
-        &self,
-        run: &Run,
-        tight: bool,
-        own: &Value,
-        out: &mut Vec<String>,
-    ) {
+    pub(super) fn compare_rest(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let links = self.row["expected"]["link_states_at_end"][side(tight)].as_object();
         for (name, want) in links.into_iter().flatten() {
             let (link, state) = name.rsplit_once('.').unwrap();
@@ -348,7 +324,7 @@ impl Case {
 
 /// How many times the distance between the two runs of the prototype a run may be off the tight one: a normal run may
 /// be somewhat worse than that of the prototype, a tight one must be nearer to it than that by far.
-pub(in super::super) fn times(tight: bool) -> f64 {
+pub(super) fn times(tight: bool) -> f64 {
     if tight {
         0.5
     } else {
@@ -357,12 +333,12 @@ pub(in super::super) fn times(tight: bool) -> f64 {
 }
 
 /// How far the switching of an `unsteady` case may drift until this instant: a thousandth of the time.
-pub(in super::super) fn drift(at: Ms) -> Ms {
+pub(super) fn drift(at: Ms) -> Ms {
     at / 1000
 }
 
 /// The smallest distance that is told apart, by the unit: what is less is rounding, whatever the tolerance. Some cases weigh 1e-15 kg.
-pub(in super::super) fn least(unit: &str) -> f64 {
+pub(super) fn least(unit: &str) -> f64 {
     match unit {
         "K" => 1e-6,
         "kg" => 1e-16,

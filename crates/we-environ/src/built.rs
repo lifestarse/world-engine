@@ -7,27 +7,19 @@
 //! regressions (built_hours) where they apply and from marked \[NEW\] estimates elsewhere.
 
 use crate::built_hours::{self as bh, Stone, Worker};
-use crate::dwelling::{
-    build_dwelling, AreaKey, DwellingClimate, HousingClass, RoofMat, WallMat, ROOM_MIN_M2,
-};
-use crate::materials::{
-    self, bar_bend_n, is_wood, part_life_y, peg_double_shear_n, withdrawal_n, Exposure,
-    FastenerLaw, NAIL_SIZES, PEG_D_M, PEG_G_MIN,
-};
+use crate::materials::{self, bar_bend_n, is_wood, part_life_y, peg_double_shear_n, withdrawal_n, Exposure, FastenerLaw, NAIL_SIZES, PEG_D_M, PEG_G_MIN};
+use crate::dwelling::{build_dwelling, AreaKey, DwellingClimate, HousingClass, RoofMat, WallMat, ROOM_MIN_M2};
 use crate::stock::hearth_kind;
 use crate::water::pk;
-use serde::{Deserialize, Serialize};
-use we_checks::body_ref::{anthro, BodyAttr};
 use we_contracts::genesis::TechTier;
-use we_contracts::keys::{MaterialKey, PropKey};
-use we_contracts::scales::{FastenerKind, LifeSource};
 use we_contracts::scales::{HearthKind, Market, PriceGood};
 use we_contracts::simple::{SimpleMap, SimpleValue};
-use we_contracts::space::{
-    Built, BuiltChoice, BuiltFacts, BuiltResult, DoorSpec, Dropped, Fastener, Materials, OpenRange,
-    PartSpec,
-};
 use we_core::math;
+use serde::{Deserialize, Serialize};
+use we_checks::body_ref::{anthro, BodyAttr};
+use we_contracts::keys::{MaterialKey, PropKey};
+use we_contracts::scales::{FastenerKind, LifeSource};
+use we_contracts::space::{Built, BuiltChoice, BuiltFacts, BuiltResult, DoorSpec, Dropped, Fastener, Materials, OpenRange, PartSpec};
 use we_core::time::JULIAN_YEAR_S;
 use we_core::units::G0;
 
@@ -65,8 +57,7 @@ pub fn resident_horizon_y(ages: &[f64]) -> f64 {
 
 /// Diameter of the largest log the adults can carry, m: rho pi D^2/4 L = M.
 pub fn log_diameter_m(mass_kg: f64, rho: f64, length_m: f64) -> Option<f64> {
-    (mass_kg > 0.0 && rho > 0.0 && length_m > 0.0)
-        .then(|| math::sqrt(4.0 * mass_kg / (math::PI * rho * length_m)))
+    (mass_kg > 0.0 && rho > 0.0 && length_m > 0.0).then(|| math::sqrt(4.0 * mass_kg / (math::PI * rho * length_m)))
 }
 
 /// How boards are made.
@@ -125,30 +116,15 @@ impl Way {
         match self {
             Way::Split => {
                 let parts = math::powi(2.0, num as i32);
-                Cut {
-                    num,
-                    t_m: math::PI * d / parts,
-                    b_m: d / 2.0,
-                    per_log: parts as u32,
-                }
+                Cut { num, t_m: math::PI * d / parts, b_m: d / 2.0, per_log: parts as u32 }
             }
             Way::Hew => {
                 let t = d / math::SQRT_2;
-                Cut {
-                    num: 1,
-                    t_m: t,
-                    b_m: t,
-                    per_log: 1,
-                }
+                Cut { num: 1, t_m: t, b_m: t, per_log: 1 }
             }
             Way::Saw => {
                 let t = d / f64::from(num);
-                Cut {
-                    num,
-                    t_m: t,
-                    b_m: math::sqrt(d * d - t * t),
-                    per_log: 1,
-                }
+                Cut { num, t_m: t, b_m: math::sqrt(d * d - t * t), per_log: 1 }
             }
         }
     }
@@ -277,31 +253,19 @@ impl DoorVariant {
             FastenerKind::Peg => "peg",
             _ => "nail",
         };
-        let way = if self.bought {
-            "bought"
-        } else {
-            self.way.key()
-        };
+        let way = if self.bought { "bought" } else { self.way.key() };
         (
             format!("{}|{}|{}", self.mat, way, self.num),
             self.mat.clone(),
             format!("{}|{}", self.mat, way),
-            format!(
-                "{}|{}|{}",
-                self.mat,
-                fk,
-                self.peg_wood.as_deref().unwrap_or("")
-            ),
+            format!("{}|{}|{}", self.mat, fk, self.peg_wood.as_deref().unwrap_or("")),
         )
     }
 }
 
 fn drop(dropped: &mut Vec<Dropped>, what: &str, why: &'static str) {
     if let Ok(w) = PropKey::new(what) {
-        dropped.push(Dropped {
-            what: w,
-            why: pk(why),
-        });
+        dropped.push(Dropped { what: w, why: pk(why) });
     }
 }
 
@@ -363,27 +327,15 @@ struct Site {
 
 impl Site {
     fn has(&self, names: &[&str], hard: u8) -> bool {
-        self.caps
-            .iter()
-            .any(|(c, h)| names.contains(&c.as_str()) && *h >= hard)
+        self.caps.iter().any(|(c, h)| names.contains(&c.as_str()) && *h >= hard)
     }
 }
 
 /// The tech tier the facts show: the highest tier whose key is part of a tech node (\"iron_smelting\" -> Iron);
 /// none named -> Iron when iron is in reach (market), else Neolithic \[NEW\].
 pub fn tier_of_facts(facts: &BuiltFacts) -> TechTier {
-    let named = TechTier::ALL
-        .iter()
-        .rev()
-        .copied()
-        .find(|t| facts.tech.iter().any(|n| n.as_str().contains(t.key())));
-    named.unwrap_or_else(|| {
-        if has_market(facts) {
-            TechTier::Iron
-        } else {
-            TechTier::Neolithic
-        }
-    })
+    let named = TechTier::ALL.iter().rev().copied().find(|t| facts.tech.iter().any(|n| n.as_str().contains(t.key())));
+    named.unwrap_or_else(|| if has_market(facts) { TechTier::Iron } else { TechTier::Neolithic })
 }
 
 fn has_market(facts: &BuiltFacts) -> bool {
@@ -392,11 +344,7 @@ fn has_market(facts: &BuiltFacts) -> bool {
 
 /// Metal working in reach: a metal tech node, or a market to buy blades and nails \[NEW\].
 pub fn has_metal(facts: &BuiltFacts) -> bool {
-    has_market(facts)
-        || facts
-            .tech
-            .iter()
-            .any(|t| METAL_WORDS.iter().any(|w| t.as_str().contains(w)))
+    has_market(facts) || facts.tech.iter().any(|t| METAL_WORDS.iter().any(|w| t.as_str().contains(w)))
 }
 
 /// Temperature difference of the cold time, K: door_in unknown; t_cold, else t_mean when below the base.
@@ -407,9 +355,7 @@ pub fn cold_dt_k(kind: &str, c: &we_contracts::space::Climate) -> Option<f64> {
     if let Some(t) = c.t_cold_c.filter(|t| t.is_finite()) {
         return Some((HEATING_BASE_C - t).max(0.0));
     }
-    c.t_mean_c
-        .filter(|t| t.is_finite() && *t < HEATING_BASE_C)
-        .map(|t| HEATING_BASE_C - t)
+    c.t_mean_c.filter(|t| t.is_finite() && *t < HEATING_BASE_C).map(|t| HEATING_BASE_C - t)
 }
 
 /// One fastener option for a board: the fastener and, for pegs, the peg wood.
@@ -436,68 +382,29 @@ fn lam_of(m: &dyn Materials, w: &str, g: f64) -> Option<(f64, f64)> {
 
 impl EnvironBuilt {
     fn site(&self, kind: &str, facts: &BuiltFacts, dropped: &mut Vec<Dropped>) -> Option<Site> {
-        let exposure = if kind == "door_in" {
-            Exposure::Sheltered
-        } else {
-            Exposure::Above
-        };
+        let exposure = if kind == "door_in" { Exposure::Sheltered } else { Exposure::Above };
         let ages: Vec<f64> = facts.bodies.iter().map(|b| b.age_y).collect();
         if facts.bodies.is_empty() {
             drop(dropped, "bodies", "missing");
             return None;
         }
-        let workers: Vec<Worker> = facts
-            .bodies
-            .iter()
-            .filter(|b| b.age_y >= ADULT_AGE_Y)
-            .map(|b| Worker {
-                age_y: b.age_y,
-                kg: b.kg,
-            })
-            .collect();
+        let workers: Vec<Worker> = facts.bodies.iter().filter(|b| b.age_y >= ADULT_AGE_Y).map(|b| Worker { age_y: b.age_y, kg: b.kg }).collect();
         // step 1: push = the max force of any resident; log = the adults' carry limits summed; hang = the
         // strongest adult's force / g
-        let push = facts
-            .bodies
-            .iter()
-            .map(|b| body_force_n(b.age_y, b.kg))
-            .fold(0.0, f64::max);
+        let push = facts.bodies.iter().map(|b| body_force_n(b.age_y, b.kg)).fold(0.0, f64::max);
         let log_kg: f64 = workers.iter().map(|w| carry_limit_kg(w.age_y, w.kg)).sum();
-        let hang_kg = workers
-            .iter()
-            .map(|w| body_force_n(w.age_y, w.kg) / G0)
-            .fold(0.0, f64::max);
+        let hang_kg = workers.iter().map(|w| body_force_n(w.age_y, w.kg) / G0).fold(0.0, f64::max);
         if !(push > 0.0 && log_kg > 0.0) {
             drop(dropped, "bodies", "no_adult");
             return None;
         }
-        let tallest = facts
-            .bodies
-            .iter()
-            .map(|b| b.m)
-            .filter(|m| *m > 0.0)
-            .fold(0.0, f64::max);
-        let tallest = if tallest > 0.0 {
-            tallest
-        } else {
-            anthro::ADULT_HEIGHT_M
-        };
+        let tallest = facts.bodies.iter().map(|b| b.m).filter(|m| *m > 0.0).fold(0.0, f64::max);
+        let tallest = if tallest > 0.0 { tallest } else { anthro::ADULT_HEIGHT_M };
         let (width, height) = if kind == "window" {
             // the shutter of the dwelling's room window (s09 3.2 window rule) [NEW: Python sizes 1 m2]
             let climate = DwellingClimate::from_contract(&facts.climate, facts.slope_deg);
-            let b = build_dwelling(
-                HousingClass::House,
-                tier_of_facts(facts),
-                &climate,
-                facts.bodies.len().max(1) as u32,
-                None,
-                tallest,
-            );
-            match b
-                .windows
-                .get(&AreaKey::Room)
-                .filter(|w| w.area_m2 > 0.0 && w.height_m > 0.0)
-            {
+            let b = build_dwelling(HousingClass::House, tier_of_facts(facts), &climate, facts.bodies.len().max(1) as u32, None, tallest);
+            match b.windows.get(&AreaKey::Room).filter(|w| w.area_m2 > 0.0 && w.height_m > 0.0) {
                 Some(w) => (w.area_m2 / w.height_m, w.height_m),
                 None => {
                     drop(dropped, "window", "no_window");
@@ -506,81 +413,25 @@ impl EnvironBuilt {
             }
         } else {
             // spec: width = max shoulder width, height = max stature, no clearance
-            let w = facts
-                .bodies
-                .iter()
-                .map(|b| {
-                    anthro::shoulder_width_m(if b.m > 0.0 {
-                        b.m
-                    } else {
-                        anthro::ADULT_HEIGHT_M
-                    })
-                })
-                .fold(0.0, f64::max);
+            let w = facts.bodies.iter().map(|b| anthro::shoulder_width_m(if b.m > 0.0 { b.m } else { anthro::ADULT_HEIGHT_M })).fold(0.0, f64::max);
             (w, tallest)
         };
-        let woods: Vec<String> = facts
-            .raw
-            .iter()
-            .filter(|(k, v)| **v && is_wood(k.as_str()))
-            .map(|(k, _)| k.as_str().to_string())
-            .collect();
-        let caps: Vec<(String, u8)> = facts
-            .tools
-            .iter()
-            .map(|t| (t.capability.as_str().to_string(), t.hardness))
-            .collect();
+        let woods: Vec<String> = facts.raw.iter().filter(|(k, v)| **v && is_wood(k.as_str())).map(|(k, _)| k.as_str().to_string()).collect();
+        let caps: Vec<(String, u8)> = facts.tools.iter().map(|t| (t.capability.as_str().to_string(), t.hardness)).collect();
         let metal = has_metal(facts);
         let nails = metal && caps.iter().any(|(c, _)| NAIL_TOOLS.contains(&c.as_str()));
-        let pegs = caps
-            .iter()
-            .any(|(c, h)| PEG_TOOLS.contains(&c.as_str()) && *h >= WOOD_HARD);
+        let pegs = caps.iter().any(|(c, h)| PEG_TOOLS.contains(&c.as_str()) && *h >= WOOD_HARD);
         let year_ratio = facts.year_s.map_or(1.0, |ys| JULIAN_YEAR_S / ys);
         let dt_k = cold_dt_k(kind, &facts.climate);
-        let craft = if facts
-            .crafts
-            .iter()
-            .any(|c| WOOD_CRAFTS.contains(&c.as_str()))
-        {
-            CRAFT_FACTOR
-        } else {
-            1.0
-        };
-        let slope_deg = facts
-            .slope_deg
-            .filter(|s| (0.0..=90.0).contains(s))
-            .unwrap_or(0.0);
-        Some(Site {
-            exposure,
-            ages,
-            workers,
-            push,
-            log_kg,
-            hang_kg,
-            width,
-            height,
-            woods,
-            caps,
-            metal,
-            nails,
-            pegs,
-            year_ratio,
-            dt_k,
-            craft,
-            slope_deg,
-        })
+        let craft = if facts.crafts.iter().any(|c| WOOD_CRAFTS.contains(&c.as_str())) { CRAFT_FACTOR } else { 1.0 };
+        let slope_deg = facts.slope_deg.filter(|s| (0.0..=90.0).contains(s)).unwrap_or(0.0);
+        Some(Site { exposure, ages, workers, push, log_kg, hang_kg, width, height, woods, caps, metal, nails, pegs, year_ratio, dt_k, craft, slope_deg })
     }
 
     /// Life of a part of wood 'w' in world years and its source.
     fn life(&self, s: &Site, w: &str) -> (OpenRange, LifeSource) {
         match part_life_y(w, s.exposure) {
-            Some((lo, hi)) => (
-                OpenRange {
-                    lo: lo * s.year_ratio,
-                    hi: hi.map(|h| h * s.year_ratio),
-                },
-                LifeSource::Source,
-            ),
+            Some((lo, hi)) => (OpenRange { lo: lo * s.year_ratio, hi: hi.map(|h| h * s.year_ratio) }, LifeSource::Source),
             None => {
                 let r = resident_horizon_y(&s.ages) * s.year_ratio;
                 (OpenRange::closed(r, r), LifeSource::Resident)
@@ -596,59 +447,31 @@ impl EnvironBuilt {
         let m: &dyn Materials = materials::table();
         let mut out = Vec::new();
         if s.nails || !own {
-            let mut fits: Vec<(f64, f64)> = NAIL_SIZES
-                .iter()
-                .filter(|(_, l, _)| *l > t && *l <= 2.0 * t)
-                .map(|(_, l, d)| (*l, *d))
-                .collect();
+            let mut fits: Vec<(f64, f64)> = NAIL_SIZES.iter().filter(|(_, l, _)| *l > t && *l <= 2.0 * t).map(|(_, l, d)| (*l, *d)).collect();
             if fits.is_empty() {
-                fits = NAIL_SIZES
-                    .iter()
-                    .filter(|(_, l, _)| *l > t && *l <= t + LEDGER_M)
-                    .map(|(_, l, d)| (*l, *d))
-                    .collect();
+                fits = NAIL_SIZES.iter().filter(|(_, l, _)| *l > t && *l <= t + LEDGER_M).map(|(_, l, d)| (*l, *d)).collect();
             }
             for (l, d) in fits {
-                if let Some(wd) = withdrawal_n(FastenerLaw::Nail, g, d, l - t).filter(|x| *x > 0.0)
-                {
+                if let Some(wd) = withdrawal_n(FastenerLaw::Nail, g, d, l - t).filter(|x| *x > 0.0) {
                     let n = (s.push / wd).ceil().max(1.0) as u32;
-                    out.push(FastOpt {
-                        f: Fastener {
-                            kind: FastenerKind::Nail,
-                            n,
-                            d_m: d,
-                            l_m: l,
-                        },
-                        peg_wood: None,
-                        one: (wd, wd),
-                    });
+                    out.push(FastOpt { f: Fastener { kind: FastenerKind::Nail, n, d_m: d, l_m: l }, peg_wood: None, one: (wd, wd) });
                 }
             }
         }
         if own && s.pegs {
             for pw in &s.woods {
-                let Some(gp) = materials::mid(m, pw, "g").filter(|x| *x >= PEG_G_MIN) else {
-                    continue;
-                };
+                let Some(gp) = materials::mid(m, pw, "g").filter(|x| *x >= PEG_G_MIN) else { continue };
                 for d in PEG_D_M {
                     if let Some(z) = peg_double_shear_n(d, gp, g).filter(|z| z.0 > 0.0) {
                         let n = (s.push / z.0).ceil().max(1.0) as u32;
-                        out.push(FastOpt {
-                            f: Fastener {
-                                kind: FastenerKind::Peg,
-                                n,
-                                d_m: d,
-                                l_m: 2.0 * t,
-                            },
-                            peg_wood: Some(pw.clone()),
-                            one: z,
-                        });
+                        out.push(FastOpt { f: Fastener { kind: FastenerKind::Peg, n, d_m: d, l_m: 2.0 * t }, peg_wood: Some(pw.clone()), one: z });
                     }
                 }
             }
         }
         out
     }
+
 }
 
 /// Tool capabilities that work stone (chisel class; the Pegoretti rates are for iron tools only).

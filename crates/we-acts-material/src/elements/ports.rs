@@ -139,22 +139,10 @@ pub fn key_primitive(port: &str, cls: &str) -> Option<&'static str> {
         "water.carry" => "carry",
         "water.pour" => "pour",
         "water.dam" => "assemble",
-        "water.dig" | "water.drain" => {
-            if cls == "el.drain" {
-                "pour"
-            } else {
-                "dig"
-            }
-        }
+        "water.dig" | "water.drain" => if cls == "el.drain" { "pour" } else { "dig" },
         "water.break_ice" => "break",
         "water.wallow" => "wet",
-        "hazard.shelter" => {
-            if cls == "el.build_shelter" {
-                "assemble"
-            } else {
-                "move_self"
-            }
-        }
+        "hazard.shelter" => if cls == "el.build_shelter" { "assemble" } else { "move_self" },
         _ => return None,
     })
 }
@@ -166,34 +154,16 @@ pub fn is_key_step(c: &PortCall) -> Option<bool> {
     Some(c.primitive == key || (c.port == "water.drain" && c.primitive == "dig"))
 }
 
-fn eff(
-    who: &str,
-    what: &str,
-    key: &str,
-    delta: impl Into<String>,
-) -> (String, String, String, String) {
-    (
-        who.to_string(),
-        what.to_string(),
-        key.to_string(),
-        delta.into(),
-    )
+fn eff(who: &str, what: &str, key: &str, delta: impl Into<String>) -> (String, String, String, String) {
+    (who.to_string(), what.to_string(), key.to_string(), delta.into())
 }
 
 fn ok(effects: Vec<(String, String, String, String)>) -> PortReply {
-    PortReply {
-        ok: true,
-        effects,
-        ..PortReply::default()
-    }
+    PortReply { ok: true, effects, ..PortReply::default() }
 }
 
 fn fail(reason: &str) -> PortReply {
-    PortReply {
-        ok: false,
-        reason: Some(reason.into()),
-        ..PortReply::default()
-    }
+    PortReply { ok: false, reason: Some(reason.into()), ..PortReply::default() }
 }
 
 /// The key of the place of a call: works, holes, shelters and fires of the place's own fuel.
@@ -217,10 +187,7 @@ fn share(c: &PortCall) -> f64 {
 
 impl LocalPorts {
     pub fn new(air_c: f64) -> LocalPorts {
-        LocalPorts {
-            air_c,
-            ..LocalPorts::default()
-        }
+        LocalPorts { air_c, ..LocalPorts::default() }
     }
 
     fn role(c: &PortCall, names: &[&str]) -> Option<String> {
@@ -237,10 +204,7 @@ impl LocalPorts {
         if self.fires.contains_key(&here) {
             return here;
         }
-        let mut burning = self
-            .fires
-            .iter()
-            .filter(|(_, f)| f.burning() || f.fuel_kg > 0.0);
+        let mut burning = self.fires.iter().filter(|(_, f)| f.burning() || f.fuel_kg > 0.0);
         match (burning.next(), burning.next()) {
             (Some((k, _)), None) => k.clone(),
             _ => here,
@@ -275,9 +239,7 @@ impl LocalPorts {
 
     fn heat(&mut self, c: &PortCall) -> PortReply {
         let src = self.fire_key(c, &["instrument", "source"]);
-        let Some(fire) = self.fires.get(&src).cloned() else {
-            return fail("no_fire");
-        };
+        let Some(fire) = self.fires.get(&src).cloned() else { return fail("no_fire") };
         if !fire.burning() {
             return fail("fire_out");
         }
@@ -286,11 +248,7 @@ impl LocalPorts {
         let target = Self::role(c, &["patient"]).unwrap_or_else(|| format!("{}.pot", here(c)));
         let t0 = self.temp(&target);
         let boil = ph.boil_c_sea_level;
-        let water_kg = self
-            .water_l
-            .get(&target)
-            .copied()
-            .map(|l| l * ph.water_kg_l);
+        let water_kg = self.water_l.get(&target).copied().map(|l| l * ph.water_kg_l);
         let mut out = Vec::new();
         if c.cls == "el.melt_snow" {
             // Snow at air temperature (at most 0) is warmed to 0 and melted; the melt water is kept.
@@ -298,24 +256,12 @@ impl LocalPorts {
             let ts = self.air_c.min(0.0);
             let need = snow * (ph.ice_c_j_kg_k * (0.0 - ts) + ph.fusion_j_kg);
             let secs = c.seconds.unwrap_or(need / p_w.max(1e-9));
-            let melted = if need <= 0.0 {
-                snow
-            } else {
-                (p_w * secs / need).min(1.0) * snow
-            };
+            let melted = if need <= 0.0 { snow } else { (p_w * secs / need).min(1.0) * snow };
             let l = melted / ph.water_kg_l;
             *self.water_l.entry(target.clone()).or_insert(0.0) += l;
             self.temp_c.insert(target.clone(), 0.0);
             out.push(eff(&target, "water", "ml", format!("+{:.0}", l * 1000.0)));
-            return PortReply {
-                seconds: Some(secs),
-                state: Some(if melted >= snow {
-                    "melted".into()
-                } else {
-                    "melting".into()
-                }),
-                ..ok(out)
-            };
+            return PortReply { seconds: Some(secs), state: Some(if melted >= snow { "melted".into() } else { "melting".into() }), ..ok(out) };
         }
         let g = share(c);
         if g <= 0.0 {
@@ -352,11 +298,7 @@ impl LocalPorts {
         if state == "boiling" && to_boil {
             out.push(eff(&target, "water", "boiled", "true"));
         }
-        PortReply {
-            seconds: Some(secs),
-            state: Some(state.into()),
-            ..ok(out)
-        }
+        PortReply { seconds: Some(secs), state: Some(state.into()), ..ok(out) }
     }
 
     fn handle(&mut self, c: &PortCall) -> PortReply {
@@ -367,52 +309,26 @@ impl LocalPorts {
                 if g <= 0.0 {
                     return fail("no_catch");
                 }
-                let base = if c.port == "fire.set" {
-                    SET_FIRE_FUEL_KG
-                } else {
-                    DEFAULT_FUEL_KG
-                };
+                let base = if c.port == "fire.set" { SET_FIRE_FUEL_KG } else { DEFAULT_FUEL_KG };
                 let f = self.fires.entry(site.clone()).or_default();
                 f.fuel_kg += c.amount.unwrap_or(base);
                 f.lit = g >= 1.0;
                 f.smoulder = g < 1.0;
                 self.wet.remove(&site);
-                ok(vec![eff(
-                    &site,
-                    "fire",
-                    "state",
-                    if f.lit { "lit" } else { "smoulder" },
-                )])
+                ok(vec![eff(&site, "fire", "state", if f.lit { "lit" } else { "smoulder" })])
             }
             "fire.feed" => {
                 let site = self.fire_key(c, &["destination"]);
-                let Some(f) = self.fires.get_mut(&site) else {
-                    return fail("no_fire");
-                };
+                let Some(f) = self.fires.get_mut(&site) else { return fail("no_fire") };
                 f.fuel_kg += c.amount.unwrap_or(DEFAULT_FUEL_KG) * g;
                 if !f.lit && !f.smoulder {
-                    return PortReply {
-                        state: Some("laid".into()),
-                        ..ok(vec![eff(
-                            &site,
-                            "fire",
-                            "fuel_kg",
-                            format!("{:.2}", f.fuel_kg),
-                        )])
-                    };
+                    return PortReply { state: Some("laid".into()), ..ok(vec![eff(&site, "fire", "fuel_kg", format!("{:.2}", f.fuel_kg))]) };
                 }
-                ok(vec![eff(
-                    &site,
-                    "fire",
-                    "fuel_kg",
-                    format!("{:.2}", f.fuel_kg),
-                )])
+                ok(vec![eff(&site, "fire", "fuel_kg", format!("{:.2}", f.fuel_kg))])
             }
             "fire.fan" => {
                 let site = self.fire_key(c, &["patient"]);
-                let Some(f) = self.fires.get_mut(&site) else {
-                    return fail("no_fire");
-                };
+                let Some(f) = self.fires.get_mut(&site) else { return fail("no_fire") };
                 if f.fuel_kg <= 0.0 {
                     return fail("no_fuel");
                 }
@@ -420,20 +336,12 @@ impl LocalPorts {
                     f.lit = true;
                     f.smoulder = false;
                 }
-                ok(vec![eff(
-                    &site,
-                    "fire",
-                    "state",
-                    if f.lit { "lit" } else { "smoulder" },
-                )])
+                ok(vec![eff(&site, "fire", "state", if f.lit { "lit" } else { "smoulder" })])
             }
             "fire.carry" => {
                 let from = self.fire_key(c, &["source"]);
-                let to = Self::role(c, &["destination"])
-                    .unwrap_or_else(|| format!("{}.carried", doer(c)));
-                if Self::role(c, &["source"]).is_some()
-                    && !self.fires.get(&from).is_some_and(FireRec::burning)
-                {
+                let to = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.carried", doer(c)));
+                if Self::role(c, &["source"]).is_some() && !self.fires.get(&from).is_some_and(FireRec::burning) {
                     return fail("fire_out");
                 }
                 if g <= 0.0 {
@@ -449,9 +357,7 @@ impl LocalPorts {
             }
             "fire.quench" => {
                 let site = self.fire_key(c, &["patient"]);
-                let Some(f) = self.fires.get_mut(&site) else {
-                    return fail("no_fire");
-                };
+                let Some(f) = self.fires.get_mut(&site) else { return fail("no_fire") };
                 if g >= 1.0 {
                     f.lit = false;
                     f.smoulder = false;
@@ -464,22 +370,12 @@ impl LocalPorts {
                 if c.manner.as_deref() != Some("smother") {
                     self.wet.insert(site.clone());
                 }
-                ok(vec![eff(
-                    &site,
-                    "fire",
-                    "state",
-                    if f.smoulder { "smoulder" } else { "out" },
-                )])
+                ok(vec![eff(&site, "fire", "state", if f.smoulder { "smoulder" } else { "out" })])
             }
             "fire.warm" => {
                 let site = self.fire_key(c, &["source", "destination"]);
                 match self.fires.get(&site) {
-                    Some(f) if f.burning() => ok(vec![eff(
-                        &doer(c),
-                        "heat",
-                        "source_w",
-                        format!("{:.0}", f.power_w() * g),
-                    )]),
+                    Some(f) if f.burning() => ok(vec![eff(&doer(c), "heat", "source_w", format!("{:.0}", f.power_w() * g))]),
                     _ => fail("no_fire"),
                 }
             }
@@ -496,10 +392,7 @@ impl LocalPorts {
                     self.wet.remove(&target);
                     ok(vec![eff(&target, "thing", "wet", "false")])
                 } else {
-                    PortReply {
-                        state: Some("damp".into()),
-                        ..ok(vec![eff(&target, "thing", "wet", "damp")])
-                    }
+                    PortReply { state: Some("damp".into()), ..ok(vec![eff(&target, "thing", "wet", "damp")]) }
                 }
             }
             "fire.light" => {
@@ -511,23 +404,15 @@ impl LocalPorts {
                 ok(vec![eff(&l, "light", "raised", "true")])
             }
             "water.draw" => {
-                let dest =
-                    Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
+                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
                 let l = c.amount.unwrap_or(DEFAULT_SCOOP_L) * g;
                 *self.water_l.entry(dest.clone()).or_insert(0.0) += l;
-                ok(vec![eff(
-                    &dest,
-                    "water",
-                    "ml",
-                    format!("+{:.0}", l * 1000.0),
-                )])
+                ok(vec![eff(&dest, "water", "ml", format!("+{:.0}", l * 1000.0))])
             }
             "water.carry" => ok(Vec::new()),
             "water.pour" => {
-                let src =
-                    Self::role(c, &["source"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
-                let dest = Self::role(c, &["destination"])
-                    .unwrap_or_else(|| format!("{}.ground", here(c)));
+                let src = Self::role(c, &["source"]).unwrap_or_else(|| format!("{}.hands", doer(c)));
+                let dest = Self::role(c, &["destination"]).unwrap_or_else(|| format!("{}.ground", here(c)));
                 let have = self.water_l.get(&src).copied().unwrap_or(0.0);
                 if have <= 0.0 {
                     return fail("empty");
@@ -545,12 +430,7 @@ impl LocalPorts {
                         f.lit = false;
                         f.smoulder = f.fuel_kg > 0.0;
                     }
-                    out.push(eff(
-                        &dest,
-                        "fire",
-                        "state",
-                        if f.smoulder { "smoulder" } else { "out" },
-                    ));
+                    out.push(eff(&dest, "fire", "state", if f.smoulder { "smoulder" } else { "out" }));
                 }
                 if self.water_l.contains_key(&dest) {
                     *self.water_l.get_mut(&dest).expect("present") += poured;
@@ -561,8 +441,7 @@ impl LocalPorts {
                 ok(out)
             }
             "water.dam" | "water.dig" | "water.drain" => {
-                let place =
-                    Self::role(c, &["patient", "place", "destination"]).unwrap_or_else(|| here(c));
+                let place = Self::role(c, &["patient", "place", "destination"]).unwrap_or_else(|| here(c));
                 let secs = c.seconds.unwrap_or(3600.0);
                 let m3 = DIG_M3_H * secs / 3600.0 * g;
                 let w = self.works.entry(place.clone()).or_default();
@@ -584,10 +463,7 @@ impl LocalPorts {
                         ("ditch_m3", w.ditch_m3)
                     }
                 };
-                PortReply {
-                    seconds: Some(secs),
-                    ..ok(vec![eff(&place, "earth", key, format!("{v:.3}"))])
-                }
+                PortReply { seconds: Some(secs), ..ok(vec![eff(&place, "earth", key, format!("{v:.3}"))]) }
             }
             "water.break_ice" => {
                 if g <= 0.0 {
@@ -611,20 +487,10 @@ impl LocalPorts {
                     }
                     let q = self.shelters.entry(place.clone()).or_insert(0.0);
                     *q = q.max(g);
-                    ok(vec![eff(
-                        &place,
-                        "shelter",
-                        "quality",
-                        format!("{:.2}", *q),
-                    )])
+                    ok(vec![eff(&place, "shelter", "quality", format!("{:.2}", *q))])
                 } else {
                     let q = self.shelters.get(&place).copied().unwrap_or(0.5 * g);
-                    ok(vec![eff(
-                        &doer(c),
-                        "hazard",
-                        "sheltered",
-                        format!("{q:.2}"),
-                    )])
+                    ok(vec![eff(&doer(c), "hazard", "sheltered", format!("{q:.2}"))])
                 }
             }
             _ => fail("no_port"),

@@ -519,7 +519,5 @@ const STOPS: [Ms; 14] = [
 ];
 
 mod who_goes_by_hears_somebody_who_was_put_i;
-use who_goes_by_hears_somebody_who_was_put_i::*;
 
 mod crowd;
-use crowd::*;

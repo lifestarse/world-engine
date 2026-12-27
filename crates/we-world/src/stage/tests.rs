@@ -170,10 +170,7 @@ fn urge_is_weighted_and_clamped() {
     };
     assert!((speech_urge(&hurt, &w) - 0.30).abs() < 1e-12);
     // The damping grows with the run of own lines to the same addressee.
-    let run3 = UrgeIn {
-        ping_pong: 3,
-        ..hurt
-    };
+    let run3 = UrgeIn { ping_pong: 3, ..hurt };
     assert!((speech_urge(&run3, &w) - 0.20).abs() < 1e-12);
     assert_eq!(
         speech_urge(
@@ -349,15 +346,9 @@ fn end_rules() {
 fn near_duplicates_follow_the_repeat_rules() {
     assert!(near_duplicate("I do not know.", "i do not KNOW"));
     // Head of two words, three words each.
-    assert!(near_duplicate(
-        "Hold the line brothers",
-        "Hold the gate now"
-    ));
+    assert!(near_duplicate("Hold the line brothers", "Hold the gate now"));
     // One word edit.
-    assert!(near_duplicate(
-        "keep the line, brothers",
-        "keep line, brothers"
-    ));
+    assert!(near_duplicate("keep the line, brothers", "keep line, brothers"));
     assert!(!near_duplicate("Where is the well", "Who owns the mill"));
     assert!(!near_duplicate("", "anything"));
     // Symmetric.
@@ -386,38 +377,14 @@ fn end_rule_args_and_own_gates() {
     // Idle uses its arg, not the config's idle_moments (4).
     s.ends = vec![rule(EndKind::Idle, Some(IntOrStr::Int(2)), 0)];
     assert_eq!(
-        scene_end(
-            &s,
-            &cfg,
-            &EndFacts {
-                idle: 2,
-                ..live.clone()
-            }
-        ),
+        scene_end(&s, &cfg, &EndFacts { idle: 2, ..live.clone() }),
         Some(EndKind::Idle)
     );
-    assert_eq!(
-        scene_end(
-            &s,
-            &cfg,
-            &EndFacts {
-                idle: 1,
-                ..live.clone()
-            }
-        ),
-        None
-    );
+    assert_eq!(scene_end(&s, &cfg, &EndFacts { idle: 1, ..live.clone() }), None);
     // A moments rule is a limit and is never gated.
     s.ends = vec![rule(EndKind::Moments, Some(IntOrStr::Int(2)), 9)];
     assert_eq!(
-        scene_end(
-            &s,
-            &cfg,
-            &EndFacts {
-                moments: 2,
-                ..live.clone()
-            }
-        ),
+        scene_end(&s, &cfg, &EndFacts { moments: 2, ..live.clone() }),
         Some(EndKind::Moments)
     );
     // A rule is gated only by its own min_moments (cfg.min_moments = 3 does not apply).
@@ -432,17 +399,7 @@ fn end_rule_args_and_own_gates() {
     assert_eq!(scene_end(&s, &cfg, &ev), None);
     // Left without arg: only the lead counts; seconds gone do not end the scene.
     s.ends = vec![rule(EndKind::Left, None, 0)];
-    assert_eq!(
-        scene_end(
-            &s,
-            &cfg,
-            &EndFacts {
-                present: 1,
-                ..live.clone()
-            }
-        ),
-        None
-    );
+    assert_eq!(scene_end(&s, &cfg, &EndFacts { present: 1, ..live.clone() }), None);
     // Left with an arg: that person.
     s.ends = vec![rule(EndKind::Left, Some(IntOrStr::Str("p2".into())), 0)];
     assert_eq!(scene_end(&s, &cfg, &live), None);
@@ -459,11 +416,7 @@ fn end_rule_args_and_own_gates() {
     );
     // Objective and side rules match their args.
     s.ends = vec![
-        rule(
-            EndKind::ObjectiveDone,
-            Some(IntOrStr::Str("caught".into())),
-            0,
-        ),
+        rule(EndKind::ObjectiveDone, Some(IntOrStr::Str("caught".into())), 0),
         rule(EndKind::SideStopped, Some(IntOrStr::Int(2)), 0),
     ];
     let lost = EndFacts {
@@ -566,12 +519,7 @@ fn day_plan_covers_the_day_and_inserts_meal_and_rest_at_place_changes() {
     let kinds: Vec<BlockKind> = plan.iter().map(|p| p.kind).collect();
     assert_eq!(
         kinds,
-        vec![
-            BlockKind::Sleep,
-            BlockKind::Meal,
-            BlockKind::Road,
-            BlockKind::Work
-        ]
+        vec![BlockKind::Sleep, BlockKind::Meal, BlockKind::Road, BlockKind::Work]
     );
     assert_eq!((plan[1].start_min, plan[1].minutes), (420, 30));
     assert_eq!((plan[2].start_min, plan[2].minutes), (450, 65));
@@ -586,12 +534,7 @@ fn day_plan_covers_the_day_and_inserts_meal_and_rest_at_place_changes() {
     let kinds: Vec<BlockKind> = plan.iter().map(|p| p.kind).collect();
     assert_eq!(
         kinds,
-        vec![
-            BlockKind::Sleep,
-            BlockKind::Work,
-            BlockKind::Home,
-            BlockKind::Home
-        ]
+        vec![BlockKind::Sleep, BlockKind::Work, BlockKind::Home, BlockKind::Home]
     );
     // Not hungry, not tired: nothing inserted.
     assert_eq!(plan_day(7, &blocks, 0.1, 0.1, &cfg).len(), 5);

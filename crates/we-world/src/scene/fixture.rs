@@ -6,7 +6,11 @@ use we_core::id::WorldSeed;
 use we_core::record::MemStore;
 
 /// A bare world of `persons` people, its configuration changed by `f`.
-pub(crate) fn bare(seed: u64, persons: u32, f: impl FnOnce(&mut EngineConfig)) -> Engine<MemStore> {
+pub(crate) fn bare(
+    seed: u64,
+    persons: u32,
+    f: impl FnOnce(&mut EngineConfig),
+) -> Engine<MemStore> {
     let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
     s.persons = persons;
     let mut cfg = EngineConfig::bare();

@@ -1,11 +1,11 @@
 use super::*;
 use crate::observe::fixture::engine_with_a_failing_scene;
+use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
 use crate::unreadable::Unreadable;
 use std::cell::Cell;
 use we_core::canon::{self, Versions};
 use we_core::id::ActorId;
 use we_core::record::{Head, MemStore, Record, Row, SnapshotWrite, StoreError};
-use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
 use we_world::engine::SNAPSHOT_FORMAT;
 use we_world::{EngineConfig, WorldEvent};
 
@@ -170,10 +170,7 @@ fn a_session_that_ends_after_a_decision_has_named_the_scene_it_stopped() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(
-        lines,
-        [json!({"id": null, "ok": true, "failed": [val(&want)]})]
-    );
+    assert_eq!(lines, [json!({"id": null, "ok": true, "failed": [val(&want)]})]);
     assert!(s.engine_mut().take_failures().is_empty());
 }
 
@@ -384,41 +381,20 @@ fn rollback_over_the_protocol_names_a_save_point_of_another_build() {
     let other_names = "5a".repeat(16);
     let older = SNAPSHOT_FORMAT - 1;
     let cases = [
-        (
-            "names_generator",
-            json!(other_names),
-            "names_generator",
-            other_names.clone(),
-        ),
-        (
-            "format",
-            json!(older),
-            "version_mismatch",
-            format!("snapshot format {older}"),
-        ),
+        ("names_generator", json!(other_names), "names_generator", other_names.clone()),
+        ("format", json!(older), "version_mismatch", format!("snapshot format {older}")),
     ];
     for (key, value, code, named) in cases {
         // The save point is the genesis snapshot with one stamp changed; the current snapshot
         // stays one of this build, so the world itself opens.
         let mut record = Record::open(server(6, false).into_engine().into_store()).unwrap();
-        let current = record
-            .load_snapshot()
-            .unwrap()
-            .expect("genesis writes a snapshot");
+        let current = record.load_snapshot().unwrap().expect("genesis writes a snapshot");
         let mut snap: Value = serde_json::from_slice(&current).unwrap();
         assert_ne!(snap[key], value, "{key}: the stamp is changed");
         snap[key] = value;
         let bytes = canon::to_canon_bytes(&snap).unwrap();
-        let seq = record
-            .commit(Some(SnapshotWrite { bytes, keep: true }))
-            .unwrap()
-            .seq;
-        record
-            .commit(Some(SnapshotWrite {
-                bytes: current,
-                keep: false,
-            }))
-            .unwrap();
+        let seq = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq;
+        record.commit(Some(SnapshotWrite { bytes: current, keep: false })).unwrap();
         let e = Engine::open(record.into_store(), None).unwrap();
         let mut s = Server::new(e, false);
 
@@ -531,25 +507,14 @@ fn a_refused_rollback_keeps_who_was_waiting() {
 fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
     // The decision of the one who stays, who is asked after it, and the deferrals he chose.
     for (last, asked, deferred) in [
-        (
-            json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}),
-            json!([1, 2]),
-            0,
-        ),
-        (
-            json!({"op": "wait", "controller": 2, "span_ms": 60_000}),
-            json!([1, 2]),
-            0,
-        ),
+        (json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}), json!([1, 2]), 0),
+        (json!({"op": "wait", "controller": 2, "span_ms": 60_000}), json!([1, 2]), 0),
         (json!({"op": "defer", "controller": 2}), json!([1]), 1),
     ] {
         let mut s = server(6, true);
         let cast: Vec<ActorId> = s
             .engine()
-            .candidates(&BodyFilter {
-                limit: 2,
-                ..BodyFilter::default()
-            })
+            .candidates(&BodyFilter { limit: 2, ..BodyFilter::default() })
             .into_iter()
             .map(|c| ActorId::Person(c.person))
             .collect();
@@ -560,10 +525,8 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
             let c = ask(&mut s, json!({"op": "attach", "person": who}));
             assert_eq!(c["controller"], i + 1, "{c}");
         }
-        let roles: Vec<Value> = cast
-            .iter()
-            .map(|a| json!({"actor": val(a), "tier": "lead"}))
-            .collect();
+        let roles: Vec<Value> =
+            cast.iter().map(|a| json!({"actor": val(a), "tier": "lead"})).collect();
         let spec = json!({
             "key": "t.pair",
             "kind": "daily",
@@ -580,14 +543,9 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
 
         let obs = ask(&mut s, json!({"op": "observe", "controller": 1}));
         let menu = obs["observation"]["menu"].as_array().expect("a menu");
-        let exit = menu
-            .iter()
-            .find(|m| m["verb"] == "leave" && !m["target"].is_null());
+        let exit = menu.iter().find(|m| m["verb"] == "leave" && !m["target"].is_null());
         let exit = exit.expect("an exit")["id"].clone();
-        ask(
-            &mut s,
-            json!({"op": "submit", "controller": 1, "intent": {"choice": {"move": exit}}}),
-        );
+        ask(&mut s, json!({"op": "submit", "controller": 1, "intent": {"choice": {"move": exit}}}));
         ask(&mut s, last.clone());
         let outside = place_of(&s, cast[0]);
         assert!(outside.is_some_and(|p| p != place), "{last}: he left");

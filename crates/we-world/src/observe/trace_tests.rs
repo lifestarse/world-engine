@@ -50,11 +50,7 @@ fn leave(
 
 fn keys(e: &mut Engine<MemStore>, c: ControllerId) -> Vec<String> {
     let obs = e.observe(c).unwrap();
-    obs.place
-        .traces
-        .iter()
-        .map(|t| t.key.as_str().to_string())
-        .collect()
+    obs.place.traces.iter().map(|t| t.key.as_str().to_string()).collect()
 }
 
 /// A trace elsewhere, a trace whose life is over and a trace not yet left are not at hand; the
@@ -67,31 +63,14 @@ fn a_trace_elsewhere_or_expired_is_not_perceived() {
     assert_ne!(next, here);
     let now = e.st.now;
     let lay = |e: &mut Engine<MemStore>, place: PlaceId, at| {
-        leave(
-            e,
-            place,
-            TraceKind::Debris,
-            Channel::Sight,
-            "lock_scratches",
-            other,
-            at,
-        );
+        leave(e, place, TraceKind::Debris, Channel::Sight, "lock_scratches", other, at);
     };
     lay(&mut e, next, now);
-    assert!(
-        e.observe(c).unwrap().place.traces.is_empty(),
-        "another place"
-    );
+    assert!(e.observe(c).unwrap().place.traces.is_empty(), "another place");
     lay(&mut e, here, now - Span::hours(1));
-    assert!(
-        e.observe(c).unwrap().place.traces.is_empty(),
-        "its life is over"
-    );
+    assert!(e.observe(c).unwrap().place.traces.is_empty(), "its life is over");
     lay(&mut e, here, now + Span::hours(1));
-    assert!(
-        e.observe(c).unwrap().place.traces.is_empty(),
-        "not yet left"
-    );
+    assert!(e.observe(c).unwrap().place.traces.is_empty(), "not yet left");
     lay(&mut e, here, now);
     let obs = e.observe(c).unwrap();
     let keys: Vec<&str> = obs.place.traces.iter().map(|t| t.key.as_str()).collect();
@@ -107,42 +86,10 @@ fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
     let now = e.st.now;
     let old = now - Span::minutes(50);
     let (sight, smell) = (Channel::Sight, Channel::Smell);
-    leave(
-        &mut e,
-        here,
-        TraceKind::Debris,
-        sight,
-        "lock_scratches",
-        other,
-        old,
-    );
-    leave(
-        &mut e,
-        here,
-        TraceKind::Debris,
-        sight,
-        "lock_scratches",
-        other,
-        now,
-    );
-    leave(
-        &mut e,
-        here,
-        TraceKind::Smell,
-        smell,
-        "smoke_smell",
-        other,
-        old,
-    );
-    leave(
-        &mut e,
-        PlaceId(77),
-        TraceKind::Ash,
-        sight,
-        "pyre_ash",
-        other,
-        now,
-    );
+    leave(&mut e, here, TraceKind::Debris, sight, "lock_scratches", other, old);
+    leave(&mut e, here, TraceKind::Debris, sight, "lock_scratches", other, now);
+    leave(&mut e, here, TraceKind::Smell, smell, "smoke_smell", other, old);
+    leave(&mut e, PlaceId(77), TraceKind::Ash, sight, "pyre_ash", other, now);
 
     let seen = |key: &str, channel, fresh| TraceView {
         key: TraceKey::new(key).unwrap(),
@@ -154,10 +101,7 @@ fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
     // Two scratches of one key are one entry, the freshest; the ash of another place is not here.
     assert_eq!(
         obs.place.traces,
-        vec![
-            seen("lock_scratches", Channel::Sight, Band3::High),
-            smell.clone()
-        ]
+        vec![seen("lock_scratches", Channel::Sight, Band3::High), smell.clone()]
     );
     assert!(obs.boundary_leaks(ObservationDetail::Coarse).is_empty());
 
@@ -188,33 +132,9 @@ fn a_trace_left_at_the_place_is_perceived_by_its_exact_key() {
 fn a_trace_is_perceived_by_its_own_sense() {
     let (mut e, c, _, other, here) = watched();
     let now = e.st.now;
-    leave(
-        &mut e,
-        here,
-        TraceKind::Other,
-        Channel::Smell,
-        "excrement",
-        other,
-        now,
-    );
-    leave(
-        &mut e,
-        here,
-        TraceKind::Smell,
-        Channel::Sight,
-        "steam",
-        other,
-        now,
-    );
-    leave(
-        &mut e,
-        here,
-        TraceKind::Other,
-        Channel::Touch,
-        "draft",
-        other,
-        now,
-    );
+    leave(&mut e, here, TraceKind::Other, Channel::Smell, "excrement", other, now);
+    leave(&mut e, here, TraceKind::Smell, Channel::Sight, "steam", other, now);
+    leave(&mut e, here, TraceKind::Other, Channel::Touch, "draft", other, now);
     let seen = |key: &str, channel| TraceView {
         key: TraceKey::new(key).unwrap(),
         channel,
@@ -225,11 +145,7 @@ fn a_trace_is_perceived_by_its_own_sense() {
     let draught = seen("draft", Channel::Touch);
     assert_eq!(
         e.observe(c).unwrap().place.traces,
-        vec![
-            seen("steam", Channel::Sight),
-            stink.clone(),
-            draught.clone()
-        ]
+        vec![seen("steam", Channel::Sight), stink.clone(), draught.clone()]
     );
     e.or.bare_lux = Some(0.0);
     assert_eq!(e.observe(c).unwrap().place.traces, vec![stink, draught]);
@@ -273,24 +189,8 @@ fn a_trace_is_seen_by_the_light_at_the_place() {
     assert_eq!(e.graphs[&site].place(home).unwrap().light, Light::Window);
     assert_eq!(e.graphs[&site].place(street).unwrap().light, Light::Outdoor);
     let now = e.st.now;
-    leave(
-        &mut e,
-        home,
-        TraceKind::Debris,
-        Channel::Sight,
-        "lock_scratches",
-        other,
-        now,
-    );
-    leave(
-        &mut e,
-        street,
-        TraceKind::Debris,
-        Channel::Sight,
-        "rope_bits",
-        other,
-        now,
-    );
+    leave(&mut e, home, TraceKind::Debris, Channel::Sight, "lock_scratches", other, now);
+    leave(&mut e, street, TraceKind::Debris, Channel::Sight, "rope_bits", other, now);
     let place_mut = |e: &mut Engine<MemStore>, id: PlaceId, light: Light, sky: Option<f64>| {
         let g = e.graphs.get_mut(&site).unwrap();
         let p = g.graph.places.iter_mut().find(|p| p.id == id).unwrap();
@@ -335,10 +235,7 @@ fn a_trace_is_seen_by_the_light_at_the_place() {
     e.or.bare_lux = Some(1_000.0);
     assert!((e.lux_at(site, Some(home)).unwrap() - 1_000.0 * DF_INNER).abs() < 1e-9);
     assert_eq!(e.act_lux(who), e.lux_at(site, Some(home)));
-    assert!(
-        !e.act_facts(who, &acts.catalog).place.lux_ok,
-        "too dark for hand work"
-    );
+    assert!(!e.act_facts(who, &acts.catalog).place.lux_ok, "too dark for hand work");
 }
 
 /// DECISIONS 25 in a world with a planet: on a moonlit night the observation, the acts and the
@@ -380,27 +277,14 @@ fn a_moonlit_night_is_as_light_for_the_observation_as_for_the_scene() {
 
     for (place, light) in [(street, Light::Outdoor), (home, Light::Window)] {
         assert_eq!(e.graphs[&site].place(place).unwrap().light, light);
-        let mut sc =
-            we_links::scene::Scene::new(e.seed, "t.moon", SceneKind::Daily, place, at, 6.0, 10.0);
+        let mut sc = we_links::scene::Scene::new(e.seed, "t.moon", SceneKind::Daily, place, at, 6.0, 10.0);
         sc.light = light;
-        e.refresh_env(
-            &mut sc,
-            site,
-            false,
-            &mut crate::upkeep::EnvCache::default(),
-            at,
-        );
+        e.refresh_env(&mut sc, site, false, &mut crate::upkeep::EnvCache::default(), at);
         let scene = sc.lux().unwrap();
         let seen = e.lux_at(site, Some(place)).unwrap();
-        assert!(
-            (seen - scene).abs() < 1e-12,
-            "{light:?}: {seen} lx, the scene has {scene} lx"
-        );
+        assert!((seen - scene).abs() < 1e-12, "{light:?}: {seen} lx, the scene has {scene} lx");
     }
-    assert!(
-        e.lux_of(site, at).unwrap() > 0.01,
-        "the moon lights the night"
-    );
+    assert!(e.lux_of(site, at).unwrap() > 0.01, "the moon lights the night");
 }
 
 /// DECISIONS 25: an unconscious or dead person perceives no trace. The senses know only sleep,
@@ -409,24 +293,8 @@ fn a_moonlit_night_is_as_light_for_the_observation_as_for_the_scene() {
 fn the_unconscious_and_the_dead_perceive_no_trace() {
     let (mut e, c, who, other, here) = watched();
     let now = e.st.now;
-    leave(
-        &mut e,
-        here,
-        TraceKind::Debris,
-        Channel::Sight,
-        "lock_scratches",
-        other,
-        now,
-    );
-    leave(
-        &mut e,
-        here,
-        TraceKind::Smell,
-        Channel::Smell,
-        "smoke_smell",
-        other,
-        now,
-    );
+    leave(&mut e, here, TraceKind::Debris, Channel::Sight, "lock_scratches", other, now);
+    leave(&mut e, here, TraceKind::Smell, Channel::Smell, "smoke_smell", other, now);
     let both = ["lock_scratches", "smoke_smell"];
     assert_eq!(keys(&mut e, c), both);
     let awake = e.st.people.get(who).unwrap().body.clone().unwrap();

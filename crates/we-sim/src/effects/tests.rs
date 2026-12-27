@@ -15,38 +15,19 @@ fn key(k: &str) -> StateKey {
 /// One person and one whole loaf at `PLACE`.
 fn world(or: &WorldOracles) -> (WorldState, PersonId, ItemId) {
     let now = Instant::at_minute(10_000);
-    let site = SiteId {
-        cell: CellId(7),
-        nth: 0,
-    };
+    let site = SiteId { cell: CellId(7), nth: 0 };
     let mut st = WorldState::new(WorldSeed(6), now);
     st.add_site(SiteState::new(site, 45.0, 10.0, now));
     let mut init = PersonInit::new("p0".to_string(), site);
     init.age = Some(30.0);
     let who = st.add_person(or, init).expect("person").0;
-    let at = ItemAt::Place {
-        slot: PlaceSlot::Place,
-        holder: PLACE,
-        pos: None,
-    };
-    let loaf = st.items.create(
-        &mut st.ids,
-        ItemKind::Food,
-        SpecKey::new("bread").expect("key"),
-        0.5,
-        ItemSize::Small,
-        at,
-        None,
-    );
+    let at = ItemAt::Place { slot: PlaceSlot::Place, holder: PLACE, pos: None };
+    let loaf = st.items.create(&mut st.ids, ItemKind::Food, SpecKey::new("bread").expect("key"), 0.5, ItemSize::Small, at, None);
     (st, who, loaf)
 }
 
 fn open(item: ItemId, from: Option<&str>, to: &str) -> Effect {
-    Effect::EntityState {
-        entity: EntityId::Item(item),
-        from: from.map(key),
-        to: key(to),
-    }
+    Effect::EntityState { entity: EntityId::Item(item), from: from.map(key), to: key(to) }
 }
 
 /// Only what is taken in sets the clock of the last meal and drink: what an act spends, or a row of nothing,
@@ -61,8 +42,7 @@ fn a_need_that_is_spent_is_no_meal_and_no_drink() {
         for need in [NeedKey::Hunger, NeedKey::Thirst] {
             let ext = &mut st.people.get_mut(who).expect("person").ext;
             (ext.last_meal, ext.last_drink) = (then, then);
-            apply_effects(&mut st, &or, &[Effect::Need { who, need, delta }], None, at)
-                .expect("applied");
+            apply_effects(&mut st, &or, &[Effect::Need { who, need, delta }], None, at).expect("applied");
             let ext = &st.people.get(who).expect("person").ext;
             let want = match need {
                 NeedKey::Hunger if taken => (now, then),
@@ -75,47 +55,19 @@ fn a_need_that_is_spent_is_no_meal_and_no_drink() {
 }
 
 fn state_of(st: &WorldState, item: ItemId) -> Option<&str> {
-    st.entity_states
-        .get(&EntityId::Item(item))
-        .map(|k| k.as_str())
+    st.entity_states.get(&EntityId::Item(item)).map(|k| k.as_str())
 }
 
 /// A going long act of `who`, half worked, that found the loaf `cut` and will leave it cooked.
 fn cooking(st: &mut WorldState, who: PersonId, loaf: ItemId) -> ProcessId {
     let me = ActorId::Person(who);
-    let frame = we_contracts::acts::ActFrame {
-        cls: ClassId::new("cook").expect("key"),
-        lemma: None,
-        roles: BTreeMap::new(),
-        unbound: vec![],
-        source: we_contracts::scales::FrameSource::Free,
-    };
+    let frame = we_contracts::acts::ActFrame { cls: ClassId::new("cook").expect("key"), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
     let effects = vec![
-        we_acts::ActEffect::StateChange {
-            entity: EntityId::Item(loaf),
-            from: Some(key("cut")),
-            to: key("cooked"),
-        },
-        we_acts::ActEffect::SkillUsed {
-            who: me,
-            skill: SkillId::CRAFT,
-        },
+        we_acts::ActEffect::StateChange { entity: EntityId::Item(loaf), from: Some(key("cut")), to: key("cooked") },
+        we_acts::ActEffect::SkillUsed { who: me, skill: SkillId::CRAFT },
     ];
     let at = st.now;
-    let id = st.acts.start_process(
-        &mut st.ids,
-        me,
-        we_acts::Plan {
-            frame,
-            steps: vec![],
-        },
-        90.0,
-        Some(PLACE),
-        effects,
-        we_acts::FamilyId::core(),
-        we_contracts::simple::SimpleValue::NULL,
-        at,
-    );
+    let id = st.acts.start_process(&mut st.ids, me, we_acts::Plan { frame, steps: vec![] }, 90.0, Some(PLACE), effects, we_acts::FamilyId::core(), we_contracts::simple::SimpleValue::NULL, at);
     st.acts.processes.get_mut(&id).expect("going").done_s = 45.0;
     id
 }
@@ -131,9 +83,7 @@ fn stop(st: &mut WorldState, or: &WorldOracles, id: ProcessId) -> Vec<Effect> {
 }
 
 fn marked(st: &WorldState, who: PersonId) -> bool {
-    st.people
-        .get(who)
-        .is_some_and(|p| p.mind.marks.contains(&SkillId::CRAFT))
+    st.people.get(who).is_some_and(|p| p.mind.marks.contains(&SkillId::CRAFT))
 }
 
 #[test]
@@ -144,33 +94,15 @@ fn a_going_long_act_is_not_stopped_by_an_effect() {
     apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
     let id = cooking(&mut st, who, loaf);
     let why = we_contracts::actions::CodeKey::new("t.stop").expect("key");
-    let op = Effect::Process {
-        op: ProcessOp::Interrupt { id, why },
-    };
+    let op = Effect::Process { op: ProcessOp::Interrupt { id, why } };
     assert!(apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).is_err());
-    assert_eq!(
-        st.acts.processes.get(&id).map(|p| p.state),
-        Some(we_acts::ProcState::Going)
-    );
-    assert_eq!(
-        (state_of(&st, loaf), marked(&st, who)),
-        (Some("cut"), false),
-        "a refused batch writes nothing"
-    );
+    assert_eq!(st.acts.processes.get(&id).map(|p| p.state), Some(we_acts::ProcState::Going));
+    assert_eq!((state_of(&st, loaf), marked(&st, who)), (Some("cut"), false), "a refused batch writes nothing");
     // Once the acts store has stopped it, the op is its report and changes nothing by itself.
     st.acts.interrupt(id, at, None).expect("going");
     let ev = apply_effects(&mut st, &or, std::slice::from_ref(&op), None, at).expect("report");
-    assert_eq!(
-        ev,
-        vec![SimEvent::Applied {
-            owner: "acts".to_string(),
-            effect: Box::new(op)
-        }]
-    );
-    assert_eq!(
-        (state_of(&st, loaf), marked(&st, who)),
-        (Some("cut"), false)
-    );
+    assert_eq!(ev, vec![SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(op) }]);
+    assert_eq!((state_of(&st, loaf), marked(&st, who)), (Some("cut"), false));
 }
 
 #[test]
@@ -180,33 +112,9 @@ fn two_open_states_of_one_thing_in_one_batch_are_judged_in_order() {
     let at = st.now;
     apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
     // The second change of a batch expects what the first one left, not what was stored.
-    assert!(apply_effects(
-        &mut st,
-        &or,
-        &[
-            open(loaf, Some("cut"), "cooked"),
-            open(loaf, Some("cut"), "coated")
-        ],
-        None,
-        at
-    )
-    .is_err());
-    assert_eq!(
-        state_of(&st, loaf),
-        Some("cut"),
-        "a refused batch writes nothing"
-    );
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            open(loaf, Some("cut"), "cooked"),
-            open(loaf, Some("cooked"), "coated"),
-        ],
-        None,
-        at,
-    )
-    .expect("cooked, then coated");
+    assert!(apply_effects(&mut st, &or, &[open(loaf, Some("cut"), "cooked"), open(loaf, Some("cut"), "coated")], None, at).is_err());
+    assert_eq!(state_of(&st, loaf), Some("cut"), "a refused batch writes nothing");
+    apply_effects(&mut st, &or, &[open(loaf, Some("cut"), "cooked"), open(loaf, Some("cooked"), "coated")], None, at).expect("cooked, then coated");
     assert_eq!(state_of(&st, loaf), Some("coated"));
 }
 
@@ -218,27 +126,12 @@ fn a_long_act_stopped_after_its_thing_changed_keeps_its_skill_mark() {
     apply_effects(&mut st, &or, &[open(loaf, None, "cut")], None, at).expect("cut");
     let id = cooking(&mut st, who, loaf);
     // Another wets the loaf meanwhile: it is no longer in the state the cook found it in.
-    apply_effects(
-        &mut st,
-        &or,
-        &[Effect::ItemState {
-            item: loaf,
-            from: None,
-            to: ItemState::Wet,
-        }],
-        None,
-        at,
-    )
-    .expect("wet");
+    apply_effects(&mut st, &or, &[Effect::ItemState { item: loaf, from: None, to: ItemState::Wet }], None, at).expect("wet");
     assert_eq!(state_of(&st, loaf), None);
     assert!(!marked(&st, who));
     assert_eq!(stop(&mut st, &or, id), vec![]);
     assert_eq!(state_of(&st, loaf), Some("half"));
-    assert_eq!(
-        st.items.get(loaf).map(|i| i.state),
-        Some(ItemState::Wet),
-        "an open state does not dry the thing"
-    );
+    assert_eq!(st.items.get(loaf).map(|i| i.state), Some(ItemState::Wet), "an open state does not dry the thing");
     assert!(marked(&st, who));
 }
 
@@ -249,31 +142,14 @@ fn a_state_effect_ends_the_known_amount_of_water() {
     let or = WorldOracles::bare();
     let (mut st, _, loaf) = world(&or);
     let at = st.now;
-    let record = |to| Effect::ItemState {
-        item: loaf,
-        from: None,
-        to,
-    };
+    let record = |to| Effect::ItemState { item: loaf, from: None, to };
     let water = |st: &WorldState| st.items.get(loaf).map(|i| (i.state, i.soak));
     let wet_with = |st: &mut WorldState, kg: f64| {
         let it = st.items.get_mut(loaf).expect("loaf");
         (it.state, it.soak) = (ItemState::Wet, Some(kg));
     };
     wet_with(&mut st, 0.3);
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            Effect::ItemHidden {
-                item: loaf,
-                hidden: true,
-            },
-            open(loaf, None, "cut"),
-        ],
-        None,
-        at,
-    )
-    .expect("hidden, cut");
+    apply_effects(&mut st, &or, &[Effect::ItemHidden { item: loaf, hidden: true }, open(loaf, None, "cut")], None, at).expect("hidden, cut");
     assert_eq!(water(&st), Some((ItemState::Wet, Some(0.3))));
     apply_effects(&mut st, &or, &[record(ItemState::Whole)], None, at).expect("dry");
     assert_eq!(water(&st), Some((ItemState::Whole, None)));
@@ -290,11 +166,7 @@ fn a_long_act_stopped_after_its_thing_is_gone_loses_only_that_change() {
     let (mut st, who, loaf) = world(&or);
     let id = cooking(&mut st, who, loaf);
     st.remove_item(loaf);
-    assert_eq!(
-        stop(&mut st, &or, id),
-        vec![open(loaf, Some("cut"), "half")],
-        "the lost change is reported"
-    );
+    assert_eq!(stop(&mut st, &or, id), vec![open(loaf, Some("cut"), "half")], "the lost change is reported");
     assert_eq!(state_of(&st, loaf), None);
     assert!(marked(&st, who));
 }
@@ -304,52 +176,20 @@ fn late_effects_expect_the_states_of_now() {
     let or = WorldOracles::bare();
     let (mut st, _, loaf) = world(&or);
     let at = st.now;
-    let record = |from, to| Effect::ItemState {
-        item: loaf,
-        from,
-        to,
-    };
-    let hearth = |from: Option<&str>, to: &str| Effect::PlaceState {
-        place: PLACE,
-        from: from.map(key),
-        to: key(to),
-    };
+    let record = |from, to| Effect::ItemState { item: loaf, from, to };
+    let hearth = |from: Option<&str>, to: &str| Effect::PlaceState { place: PLACE, from: from.map(key), to: key(to) };
     apply_effects(&mut st, &or, &[hearth(None, "swept")], None, at).expect("swept");
     // Every `from` is stale; the chain inside the batch is kept, and the result is applicable.
-    let late = [
-        open(loaf, Some("cut"), "cooked"),
-        open(loaf, Some("cooked"), "coated"),
-        record(Some(ItemState::Lit), ItemState::Wet),
-        open(loaf, Some("coated"), "half"),
-        hearth(Some("dirty"), "half"),
-    ];
+    let late = [open(loaf, Some("cut"), "cooked"), open(loaf, Some("cooked"), "coated"), record(Some(ItemState::Lit), ItemState::Wet), open(loaf, Some("coated"), "half"), hearth(Some("dirty"), "half")];
     let (kept, left_out) = settle_late(&st, &late);
-    assert_eq!(
-        kept,
-        vec![
-            open(loaf, None, "cooked"),
-            open(loaf, Some("cooked"), "coated"),
-            record(Some(ItemState::Whole), ItemState::Wet),
-            open(loaf, None, "half"),
-            hearth(Some("swept"), "half")
-        ]
-    );
+    assert_eq!(kept, vec![open(loaf, None, "cooked"), open(loaf, Some("cooked"), "coated"), record(Some(ItemState::Whole), ItemState::Wet), open(loaf, None, "half"), hearth(Some("swept"), "half")]);
     assert_eq!(left_out, vec![]);
     apply_effects(&mut st, &or, &kept, None, at).expect("applicable");
     // Of a thing used up, only what was to happen to it is left out.
     st.remove_item(loaf);
-    let late = [
-        record(None, ItemState::Broken),
-        hearth(Some("dirty"), "swept"),
-    ];
+    let late = [record(None, ItemState::Broken), hearth(Some("dirty"), "swept")];
     let (kept, left_out) = settle_late(&st, &late);
-    assert_eq!(
-        (kept, left_out),
-        (
-            vec![hearth(Some("half"), "swept")],
-            vec![record(None, ItemState::Broken)]
-        )
-    );
+    assert_eq!((kept, left_out), (vec![hearth(Some("half"), "swept")], vec![record(None, ItemState::Broken)]));
 }
 
 #[test]
@@ -358,32 +198,10 @@ fn a_thing_used_up_by_one_late_act_makes_no_second_product() {
     let (mut st, who, loaf) = world(&or);
     let at = st.now;
     let by = ActorId::Person(who);
-    let thing = |spec: &str, from: Vec<ItemId>| Effect::ItemMade {
-        spec: ThingSpec {
-            spec: SpecKey::new(spec).expect("key"),
-            kind: ItemKind::Misc,
-            mass_kg: 0.5,
-            from,
-            state: ItemState::Whole,
-        },
-        by,
-        at: PLACE,
-    };
+    let thing = |spec: &str, from: Vec<ItemId>| Effect::ItemMade { spec: ThingSpec { spec: SpecKey::new(spec).expect("key"), kind: ItemKind::Misc, mass_kg: 0.5, from, state: ItemState::Whole }, by, at: PLACE };
     apply_effects(&mut st, &or, &[thing("rag", vec![])], None, at).expect("rag");
-    let rag = st
-        .items
-        .at_place(PLACE)
-        .iter()
-        .map(|i| i.id)
-        .find(|i| *i != loaf)
-        .expect("rag");
-    let kg = |st: &WorldState| {
-        st.items
-            .at_place(PLACE)
-            .iter()
-            .map(|i| i.mass_kg)
-            .sum::<f64>()
-    };
+    let rag = st.items.at_place(PLACE).iter().map(|i| i.id).find(|i| *i != loaf).expect("rag");
+    let kg = |st: &WorldState| st.items.at_place(PLACE).iter().map(|i| i.mass_kg).sum::<f64>();
     assert_eq!(kg(&st), 1.0);
     // Two acts planned a product of the same loaf; both contracts were lowered while it was there.
     let (first, second) = (thing("rag", vec![loaf]), thing("rag", vec![loaf, rag]));
@@ -398,10 +216,7 @@ fn a_thing_used_up_by_one_late_act_makes_no_second_product() {
     assert_eq!(kg(&st), 1.0, "nothing is made of nothing");
     // The same inside one batch: the rag is still in the store, only the first product uses it up.
     let one = thing("rag", vec![rag]);
-    assert_eq!(
-        settle_late(&st, &[one.clone(), one.clone()]),
-        (vec![one.clone()], vec![one])
-    );
+    assert_eq!(settle_late(&st, &[one.clone(), one.clone()]), (vec![one.clone()], vec![one]));
 }
 
 /// A late taking needs the thing at hand: what is left out takes everything else that was to happen to
@@ -410,10 +225,7 @@ fn a_thing_used_up_by_one_late_act_makes_no_second_product() {
 fn a_late_act_takes_nothing_from_another_place() {
     let or = WorldOracles::bare();
     let (mut st, who, cloak) = world(&or);
-    let site = SiteId {
-        cell: CellId(7),
-        nth: 0,
-    };
+    let site = SiteId { cell: CellId(7), nth: 0 };
     let mut init = PersonInit::new("p1".to_string(), site);
     init.age = Some(30.0);
     let other = ActorId::Person(st.add_person(&or, init).expect("person").0);
@@ -423,34 +235,12 @@ fn a_late_act_takes_nothing_from_another_place() {
         st.whereabouts.remove(a);
         st.whereabouts.place(a, place, None, None).expect("place");
     };
-    let hand = |holder| ItemAt::Person {
-        slot: PersonSlot::Hand,
-        holder,
-    };
-    let lying = |holder| ItemAt::Place {
-        slot: PlaceSlot::Place,
-        holder,
-        pos: None,
-    };
-    let take = Effect::ItemMoved {
-        item: cloak,
-        to: hand(me),
-    };
-    let owned = Effect::ItemOwner {
-        item: cloak,
-        to: Some(me),
-    };
-    let mark = Effect::Skill {
-        who,
-        skill: SkillId::CRAFT,
-        mark: true,
-    };
-    let late = [
-        take.clone(),
-        open(cloak, None, "worn"),
-        mark.clone(),
-        owned.clone(),
-    ];
+    let hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
+    let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
+    let take = Effect::ItemMoved { item: cloak, to: hand(me) };
+    let owned = Effect::ItemOwner { item: cloak, to: Some(me) };
+    let mark = Effect::Skill { who, skill: SkillId::CRAFT, mark: true };
+    let late = [take.clone(), open(cloak, None, "worn"), mark.clone(), owned.clone()];
     put(&mut st, me, PLACE);
     for (other_at, at, taken) in [
         (PLACE, hand(other), true),
@@ -466,36 +256,17 @@ fn a_late_act_takes_nothing_from_another_place() {
         if taken {
             assert_eq!((kept, left_out), (late.to_vec(), vec![]), "{at:?}");
         } else {
-            assert_eq!(
-                (kept, left_out),
-                (
-                    vec![mark.clone()],
-                    vec![take.clone(), open(cloak, None, "worn"), owned.clone()]
-                ),
-                "{at:?}"
-            );
+            assert_eq!((kept, left_out), (vec![mark.clone()], vec![take.clone(), open(cloak, None, "worn"), owned.clone()]), "{at:?}");
         }
     }
     // Where the batch itself takes him counts; whoever is nowhere has nothing at hand.
     st.items.get_mut(cloak).expect("cloak").at = lying(away);
-    let go = Effect::Move {
-        who: me,
-        to: we_contracts::effect::Location {
-            place: away,
-            pos: None,
-        },
-    };
-    assert_eq!(
-        settle_late(&st, &[go.clone(), take.clone()]),
-        (vec![go, take.clone()], vec![])
-    );
+    let go = Effect::Move { who: me, to: we_contracts::effect::Location { place: away, pos: None } };
+    assert_eq!(settle_late(&st, &[go.clone(), take.clone()]), (vec![go, take.clone()], vec![]));
     st.items.get_mut(cloak).expect("cloak").at = hand(other);
     st.whereabouts.remove(me);
     st.whereabouts.remove(other);
-    assert_eq!(
-        settle_late(&st, std::slice::from_ref(&take)),
-        (vec![], vec![take])
-    );
+    assert_eq!(settle_late(&st, std::slice::from_ref(&take)), (vec![], vec![take]));
 }
 
 #[test]
@@ -503,63 +274,19 @@ fn an_attached_thing_stays_attached_until_it_is_detached() {
     let or = WorldOracles::bare();
     let (mut st, _, rope) = world(&or);
     let at = st.now;
-    let record = |to| Effect::ItemState {
-        item: rope,
-        from: None,
-        to,
-    };
+    let record = |to| Effect::ItemState { item: rope, from: None, to };
     apply_effects(&mut st, &or, &[open(rope, None, "attached")], None, at).expect("attach");
     assert!(st.attached.contains(&rope));
     // Its condition changes on its own, through the open keys and through the record.
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            open(rope, None, "cut"),
-            record(ItemState::Wet),
-            record(ItemState::Whole),
-            open(rope, None, "moved"),
-        ],
-        None,
-        at,
-    )
-    .expect("cut, wet, dry, pulled");
+    apply_effects(&mut st, &or, &[open(rope, None, "cut"), record(ItemState::Wet), record(ItemState::Whole), open(rope, None, "moved")], None, at).expect("cut, wet, dry, pulled");
     assert!(st.attached.contains(&rope));
     // A plan names the join as the state its earlier step left.
-    assert!(apply_effects(
-        &mut st,
-        &or,
-        &[open(rope, Some("detached"), "cut")],
-        None,
-        at
-    )
-    .is_err());
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            open(rope, Some("moved"), "detached"),
-            open(rope, Some("detached"), "cut"),
-        ],
-        None,
-        at,
-    )
-    .expect("detach");
+    assert!(apply_effects(&mut st, &or, &[open(rope, Some("detached"), "cut")], None, at).is_err());
+    apply_effects(&mut st, &or, &[open(rope, Some("moved"), "detached"), open(rope, Some("detached"), "cut")], None, at).expect("detach");
     assert!(!st.attached.contains(&rope));
     assert_eq!(state_of(&st, rope), Some("cut"));
     // What is attached to mend a broken thing is part of the mended thing.
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            record(ItemState::Broken),
-            open(rope, None, "attached"),
-            record(ItemState::Whole),
-        ],
-        None,
-        at,
-    )
-    .expect("mend");
+    apply_effects(&mut st, &or, &[record(ItemState::Broken), open(rope, None, "attached"), record(ItemState::Whole)], None, at).expect("mend");
     assert!(!st.attached.contains(&rope));
 }
 
@@ -574,70 +301,20 @@ fn worn_is_the_slot_of_the_item() {
     let (wear, undress) = (open(cloak, None, "worn"), open(cloak, None, "off"));
     // Nobody has it: it cannot be put on, and a late act leaves that out.
     assert!(apply_effects(&mut st, &or, std::slice::from_ref(&wear), None, at).is_err());
-    assert_eq!(
-        settle_late(&st, std::slice::from_ref(&wear)),
-        (vec![], vec![wear.clone()])
-    );
+    assert_eq!(settle_late(&st, std::slice::from_ref(&wear)), (vec![], vec![wear.clone()]));
     // Taken in hand and put on in one batch, then wetted and dried: still worn.
-    let take = Effect::ItemMoved {
-        item: cloak,
-        to: on(PersonSlot::Hand),
-    };
-    apply_effects(
-        &mut st,
-        &or,
-        &[take, wear.clone(), open(cloak, Some("worn"), "coated")],
-        None,
-        at,
-    )
-    .expect("wear");
-    assert_eq!(
-        (at_of(&st), state_of(&st, cloak)),
-        (Some(on(PersonSlot::Worn)), Some("coated"))
-    );
+    let take = Effect::ItemMoved { item: cloak, to: on(PersonSlot::Hand) };
+    apply_effects(&mut st, &or, &[take, wear.clone(), open(cloak, Some("worn"), "coated")], None, at).expect("wear");
+    assert_eq!((at_of(&st), state_of(&st, cloak)), (Some(on(PersonSlot::Worn)), Some("coated")));
     for to in [ItemState::Wet, ItemState::Whole] {
-        apply_effects(
-            &mut st,
-            &or,
-            &[Effect::ItemState {
-                item: cloak,
-                from: None,
-                to,
-            }],
-            None,
-            at,
-        )
-        .expect("wet, dry");
+        apply_effects(&mut st, &or, &[Effect::ItemState { item: cloak, from: None, to }], None, at).expect("wet, dry");
     }
-    assert_eq!(
-        (at_of(&st), state_of(&st, cloak)),
-        (Some(on(PersonSlot::Worn)), None)
-    );
+    assert_eq!((at_of(&st), state_of(&st, cloak)), (Some(on(PersonSlot::Worn)), None));
     apply_effects(&mut st, &or, std::slice::from_ref(&undress), None, at).expect("undress");
-    assert_eq!(
-        (at_of(&st), state_of(&st, cloak)),
-        (Some(on(PersonSlot::Hand)), None)
-    );
+    assert_eq!((at_of(&st), state_of(&st, cloak)), (Some(on(PersonSlot::Hand)), None));
     // Put on again and laid down: nothing says it is worn any more.
-    let floor = ItemAt::Place {
-        slot: PlaceSlot::Place,
-        holder: PLACE,
-        pos: None,
-    };
-    apply_effects(
-        &mut st,
-        &or,
-        &[
-            wear,
-            Effect::ItemMoved {
-                item: cloak,
-                to: floor.clone(),
-            },
-        ],
-        None,
-        at,
-    )
-    .expect("wear, drop");
+    let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: PLACE, pos: None };
+    apply_effects(&mut st, &or, &[wear, Effect::ItemMoved { item: cloak, to: floor.clone() }], None, at).expect("wear, drop");
     assert!(apply_effects(&mut st, &or, &[open(cloak, Some("worn"), "cut")], None, at).is_err());
     assert_eq!((at_of(&st), state_of(&st, cloak)), (Some(floor), None));
 }

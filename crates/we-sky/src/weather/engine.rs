@@ -10,10 +10,7 @@ use crate::weather::climate::{wrap_lon, ClimateColumns, ClimateMap};
 use crate::weather::noise::Waves;
 use crate::weather::physics as ph;
 use crate::weather::planet::{CalendarInfo, PlanetParams, WeatherCalendar};
-use crate::weather::storms::{
-    self, limit_season, season_lag, season_terms, ActiveStorm, Front, Storm, StormCatalog,
-    StormEffect, StormKind, StormListing,
-};
+use crate::weather::storms::{self, season_lag, season_terms, limit_season, ActiveStorm, Front, Storm, StormCatalog, StormEffect, StormKind, StormListing};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -50,18 +47,10 @@ pub struct WeatherPoint {
 
 impl WeatherPoint {
     pub fn new(lat_deg: f64, lon_deg: f64) -> WeatherPoint {
-        WeatherPoint {
-            lat_deg,
-            lon_deg,
-            elevation_m: None,
-        }
+        WeatherPoint { lat_deg, lon_deg, elevation_m: None }
     }
     pub fn at(lat_deg: f64, lon_deg: f64, elevation_m: f64) -> WeatherPoint {
-        WeatherPoint {
-            lat_deg,
-            lon_deg,
-            elevation_m: Some(elevation_m),
-        }
+        WeatherPoint { lat_deg, lon_deg, elevation_m: Some(elevation_m) }
     }
 }
 
@@ -350,11 +339,7 @@ pub struct WeatherEngine {
 
 impl core::fmt::Debug for WeatherEngine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("WeatherEngine")
-            .field("seed", &self.seed)
-            .field("hash", &self.hash)
-            .field("cells", &self.cmap.n)
-            .finish()
+        f.debug_struct("WeatherEngine").field("seed", &self.seed).field("hash", &self.hash).field("cells", &self.cmap.n).finish()
     }
 }
 
@@ -367,9 +352,7 @@ fn floor_block(vals: &[f64], centre: f64, low: f64, floor: f64) -> Vec<f64> {
     let span = centre - low;
     if centre > floor && span > 1e-12 && span.is_finite() {
         let k = (centre - floor) / span;
-        vals.iter()
-            .map(|v| (centre + k * (v - centre)).max(floor))
-            .collect()
+        vals.iter().map(|v| (centre + k * (v - centre)).max(floor)).collect()
     } else {
         vals.iter().map(|v| v.max(floor)).collect()
     }
@@ -381,19 +364,12 @@ fn mean(xs: &[f64]) -> f64 {
 
 impl WeatherEngine {
     /// Build from climate columns, planet parameters and the weather stream.
-    pub fn new(
-        climate: ClimateColumns,
-        planet: PlanetParams,
-        seed: Stream,
-    ) -> SkyResult<WeatherEngine> {
+    pub fn new(climate: ClimateColumns, planet: PlanetParams, seed: Stream) -> SkyResult<WeatherEngine> {
         planet.validate()?;
         let cmap = ClimateMap::new(&climate)?;
         let cal = WeatherCalendar::new(&planet);
         let y = planet.year_h;
-        let low = (
-            (0.2 * y).max(2.0 * cal.month_h),
-            (30.0 * y).max(40.0 * cal.month_h),
-        );
+        let low = ((0.2 * y).max(2.0 * cal.month_h), (30.0 * y).max(40.0 * cal.month_h));
         let f_temp = Waves::new(seed, "temp", 12, (1.2, 3.0), low);
         let f_precip = Waves::new(seed, "precip", 12, (1.2, 3.0), low);
         let f_block = Waves::new(seed, "block", 10, (2.0, 5.0), (120.0, 960.0));
@@ -402,25 +378,8 @@ impl WeatherEngine {
         let storms = StormCatalog::new(&cmap, &planet, seed, cal.day_h, cal.month_h, cal.locked);
         let input = WeatherInput { climate, planet };
         let hash = input.fingerprint();
-        let m_eq = crate::astro::mean_from_true(
-            -math::to_rad(input.planet.perihelion_deg),
-            input.planet.eccentricity,
-        );
-        Ok(WeatherEngine {
-            seed,
-            input,
-            cmap,
-            cal,
-            f_temp,
-            f_precip,
-            f_block,
-            f_wet,
-            v3,
-            storms,
-            hash,
-            m_eq,
-            caches: Mutex::new(Caches::new()),
-        })
+        let m_eq = crate::astro::mean_from_true(-math::to_rad(input.planet.perihelion_deg), input.planet.eccentricity);
+        Ok(WeatherEngine { seed, input, cmap, cal, f_temp, f_precip, f_block, f_wet, v3, storms, hash, m_eq, caches: Mutex::new(Caches::new()) })
     }
 
     pub fn planet(&self) -> &PlanetParams {
@@ -465,11 +424,7 @@ impl WeatherEngine {
     fn canon(&self, p: WeatherPoint) -> SkyResult<(f64, f64, Option<f64>)> {
         let lat = within(p.lat_deg, -90.0, 90.0, "lat_deg")?;
         let lon = fin(p.lon_deg, "lon_deg")?;
-        let lon = if lat.abs() == 90.0 {
-            0.0
-        } else {
-            wrap_lon(lon)
-        };
+        let lon = if lat.abs() == 90.0 { 0.0 } else { wrap_lon(lon) };
         let elev = match p.elevation_m {
             Some(e) => {
                 let r = self.input.planet.radius_km * 1000.0;
@@ -495,6 +450,7 @@ impl WeatherEngine {
     fn key_of(s: &Site) -> SiteKey {
         (s.lat.to_bits(), s.lon.to_bits(), Some(s.h_m.to_bits()))
     }
+
 }
 
 mod build_fields;

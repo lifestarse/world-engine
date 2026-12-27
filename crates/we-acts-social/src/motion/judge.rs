@@ -45,9 +45,7 @@ pub fn delegate_of(f: &MFrame, x: &MFacts) -> Option<Delegate> {
         }
     }
     if let Some(d) = find(DelKey::PickUp) {
-        if x.get(&f.patient).is_some_and(|p| {
-            p.kind == EntKind::Thing && p.mass_kg.is_some_and(|m| m <= x.actor.one_hand_kg)
-        }) {
+        if x.get(&f.patient).is_some_and(|p| p.kind == EntKind::Thing && p.mass_kg.is_some_and(|m| m <= x.actor.one_hand_kg)) {
             return Some(mk(d, f.patient.clone()));
         }
     }
@@ -63,10 +61,7 @@ pub fn delegate_of(f: &MFrame, x: &MFacts) -> Option<Delegate> {
         }
     }
     if c.pace == PaceKind::Delegate || f.cls == MCls::Walk {
-        if let Some(d) = find(DelKey::Toward)
-            .or_else(|| find(DelKey::WorldPlace))
-            .or_else(|| find(DelKey::Place))
-        {
+        if let Some(d) = find(DelKey::Toward).or_else(|| find(DelKey::WorldPlace)).or_else(|| find(DelKey::Place)) {
             return Some(mk(d, target));
         }
     }
@@ -89,36 +84,25 @@ impl ReasonKey for MReason {
         match self {
             R::Unconscious | R::Asleep => RefuseReason::BodyDown,
             R::SpeciesCannot => RefuseReason::SpeciesCannot,
-            R::NoLegs | R::Lying | R::AlreadyRiding | R::NotRiding | R::NotHigh => {
-                RefuseReason::BodyPosture
-            }
+            R::NoLegs | R::Lying | R::AlreadyRiding | R::NotRiding | R::NotHigh => RefuseReason::BodyPosture,
             R::NoHands | R::HandsBusy => RefuseReason::BodyNoHands,
             R::NotVisible => RefuseReason::ThingNotSeen,
             R::Unclear | R::SelfTarget => RefuseReason::Unclear,
-            R::Nothing | R::NoTarget | R::NoBeast | R::NoBoat | R::NoCart | R::NoTeam => {
-                RefuseReason::ThingNone
-            }
-            R::WontRoll | R::NothingToGrip | R::NoSail | R::BeastTooSmall => {
-                RefuseReason::ThingUnfit
-            }
+            R::Nothing | R::NoTarget | R::NoBeast | R::NoBoat | R::NoCart | R::NoTeam => RefuseReason::ThingNone,
+            R::WontRoll | R::NothingToGrip | R::NoSail | R::BeastTooSmall => RefuseReason::ThingUnfit,
             R::Nowhere | R::NotThere | R::CantReach => RefuseReason::ThingNoReach,
-            R::BoatOnLand
-            | R::WrongMediumWater
-            | R::WrongMediumLand
-            | R::NoFord
-            | R::TooDeep
-            | R::NoWind => RefuseReason::PlaceMedium,
+            R::BoatOnLand | R::WrongMediumWater | R::WrongMediumLand | R::NoFord | R::TooDeep | R::NoWind => RefuseReason::PlaceMedium,
             R::CantMove | R::CantLift => RefuseReason::BodyWeak,
         }
     }
 }
 
-pub(in super::super) fn rf(r: MReason, attempt: bool) -> Result<(), Refusal<MReason>> {
+pub(super) fn rf(r: MReason, attempt: bool) -> Result<(), Refusal<MReason>> {
     Err(Refusal::new(r, attempt))
 }
 
 /// Allowed entity kinds of a role in a class.
-pub(in super::super) fn allowed(cls: MCls, role: Role) -> &'static [EntKind] {
+pub(super) fn allowed(cls: MCls, role: Role) -> &'static [EntKind] {
     use EntKind as E;
     match (cls, role) {
         (MCls::Mount | MCls::Ride, Role::Instrument) => &[E::Beast],
@@ -133,17 +117,12 @@ pub(in super::super) fn allowed(cls: MCls, role: Role) -> &'static [EntKind] {
     }
 }
 
-pub(in super::super) fn vehicle_of<'a>(f: &MFrame, x: &'a MFacts, tag: &str) -> Option<&'a PEnt> {
-    x.get(&f.instrument)
-        .filter(|e| e.tags.contains(tag))
-        .or_else(|| x.get(&x.actor.aboard).filter(|e| e.tags.contains(tag)))
+pub(super) fn vehicle_of<'a>(f: &MFrame, x: &'a MFacts, tag: &str) -> Option<&'a PEnt> {
+    x.get(&f.instrument).filter(|e| e.tags.contains(tag)).or_else(|| x.get(&x.actor.aboard).filter(|e| e.tags.contains(tag)))
 }
 
-pub(in super::super) fn ford_zone<'a>(f: &MFrame, x: &'a MFacts) -> Option<&'a PEnt> {
-    [&f.place, &f.destination]
-        .into_iter()
-        .filter_map(|r| x.get(r))
-        .find(|e| e.kind == EntKind::Zone && e.depth_m.is_some_and(|d| d > 0.0))
+pub(super) fn ford_zone<'a>(f: &MFrame, x: &'a MFacts) -> Option<&'a PEnt> {
+    [&f.place, &f.destination].into_iter().filter_map(|r| x.get(r)).find(|e| e.kind == EntKind::Zone && e.depth_m.is_some_and(|d| d > 0.0))
 }
 
 /// Judge a frame: Ok or a refusal with its attempt flag. Society never refuses (see society_flags).
@@ -191,13 +170,7 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
         return rf(MReason::NotHigh, false);
     }
     // Roles: perceived and of an allowed kind.
-    for (role, r) in [
-        (Role::Patient, &f.patient),
-        (Role::Instrument, &f.instrument),
-        (Role::Source, &f.source),
-        (Role::Destination, &f.destination),
-        (Role::Place, &f.place),
-    ] {
+    for (role, r) in [(Role::Patient, &f.patient), (Role::Instrument, &f.instrument), (Role::Source, &f.source), (Role::Destination, &f.destination), (Role::Place, &f.place)] {
         if let Some(e) = r {
             match x.ents.get(e) {
                 Some(p) if p.seen => {
@@ -211,14 +184,7 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
     }
     let patient = x.get(&f.patient);
     if c.patient && patient.is_none() {
-        let r = if matches!(
-            f.cls,
-            MCls::Drag | MCls::Roll | MCls::Push | MCls::Lift | MCls::Load | MCls::Unload
-        ) {
-            MReason::Nothing
-        } else {
-            MReason::NoTarget
-        };
+        let r = if matches!(f.cls, MCls::Drag | MCls::Roll | MCls::Push | MCls::Lift | MCls::Load | MCls::Unload) { MReason::Nothing } else { MReason::NoTarget };
         return rf(r, false);
     }
     if f.patient == Some(Ent::Actor(a.id)) {
@@ -236,9 +202,7 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
     if !c.dest_tags_any.is_empty() {
         match x.get(&f.destination) {
             None => return rf(MReason::Nowhere, false),
-            Some(d) if !d.has_any(c.dest_tags_any) && d.kind != EntKind::Beast => {
-                return rf(MReason::Nowhere, true)
-            }
+            Some(d) if !d.has_any(c.dest_tags_any) && d.kind != EntKind::Beast => return rf(MReason::Nowhere, true),
             _ => {}
         }
     }
@@ -249,9 +213,7 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
         return rf(MReason::CantReach, true);
     }
     if c.mount {
-        let Some(b) = x.get(&f.instrument).filter(|b| b.kind == EntKind::Beast) else {
-            return rf(MReason::NoBeast, false);
-        };
+        let Some(b) = x.get(&f.instrument).filter(|b| b.kind == EntKind::Beast) else { return rf(MReason::NoBeast, false) };
         if b.dist_m.unwrap_or(0.0) > LEAD_REACH_M {
             return rf(MReason::CantReach, true);
         }
@@ -261,16 +223,7 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
         }
     }
     if let Some(tag) = c.vehicle {
-        let Some(v) = vehicle_of(f, x, tag) else {
-            return rf(
-                if tag == "boat" {
-                    MReason::NoBoat
-                } else {
-                    MReason::NoCart
-                },
-                false,
-            );
-        };
+        let Some(v) = vehicle_of(f, x, tag) else { return rf(if tag == "boat" { MReason::NoBoat } else { MReason::NoCart }, false) };
         if c.draft && v.draft.is_none() {
             return rf(MReason::NoTeam, true);
         }
@@ -285,20 +238,11 @@ pub fn judge(f: &MFrame, x: &MFacts) -> Result<(), Refusal<MReason>> {
     if let Some(need_land) = c.land {
         let exempt = (f.cls == MCls::Ford && !here_land) || a.riding.is_some();
         if need_land != here_land && !exempt {
-            return rf(
-                if need_land {
-                    MReason::WrongMediumWater
-                } else {
-                    MReason::WrongMediumLand
-                },
-                false,
-            );
+            return rf(if need_land { MReason::WrongMediumWater } else { MReason::WrongMediumLand }, false);
         }
     }
     if c.water_path {
-        let Some(z) = ford_zone(f, x) else {
-            return rf(MReason::NoFord, false);
-        };
+        let Some(z) = ford_zone(f, x) else { return rf(MReason::NoFord, false) };
         if z.depth_m.unwrap_or(0.0) >= a.wade_max_m {
             return rf(MReason::TooDeep, true);
         }
@@ -330,16 +274,9 @@ pub fn check_spec(f: &MFrame, x: &MFacts, jump: Option<&JumpCalc>) -> Option<Che
     if let Some(by) = c.diff_by {
         d = match by {
             DiffBy::ClimbSurface => {
-                let t = if f.cls == MCls::ClimbDown {
-                    x.get(&f.destination).or(x.get(&f.source))
-                } else {
-                    target
-                };
-                let base = t
-                    .and_then(|t| CLIMB_TAGS.iter().find(|(k, _, _)| t.tags.contains(*k)))
-                    .map_or(Difficulty::Average, |r| r.2);
-                let wet = matches!(x.place.surface, MSurface::Ice | MSurface::Snow)
-                    || x.place.rain_mm_h > 0.0;
+                let t = if f.cls == MCls::ClimbDown { x.get(&f.destination).or(x.get(&f.source)) } else { target };
+                let base = t.and_then(|t| CLIMB_TAGS.iter().find(|(k, _, _)| t.tags.contains(*k))).map_or(Difficulty::Average, |r| r.2);
+                let wet = matches!(x.place.surface, MSurface::Ice | MSurface::Snow) || x.place.rain_mm_h > 0.0;
                 base.harder(i32::from(wet))
             }
             DiffBy::JumpMargin => match jump.map(|j| j.margin) {
@@ -361,10 +298,7 @@ pub fn check_spec(f: &MFrame, x: &MFacts, jump: Option<&JumpCalc>) -> Option<Che
                 } else {
                     Difficulty::VeryHard
                 };
-                base.harder(i32::from(matches!(
-                    x.place.footing,
-                    MFooting::Poor | MFooting::Ice
-                )))
+                base.harder(i32::from(matches!(x.place.footing, MFooting::Poor | MFooting::Ice)))
             }
             DiffBy::WaterFlow => {
                 let v = x.place.water.flow_ms;
@@ -390,11 +324,7 @@ pub fn check_spec(f: &MFrame, x: &MFacts, jump: Option<&JumpCalc>) -> Option<Che
                 }
             }
             DiffBy::MountTemper => {
-                let beast = if f.cls == MCls::Lead {
-                    x.get(&f.patient)
-                } else {
-                    x.get(&f.instrument).or_else(|| x.get(&x.actor.riding))
-                };
+                let beast = if f.cls == MCls::Lead { x.get(&f.patient) } else { x.get(&f.instrument).or_else(|| x.get(&x.actor.riding)) };
                 match beast {
                     Some(b) if b.kind == EntKind::Person => Difficulty::Routine,
                     Some(b) => match b.temper {
@@ -414,14 +344,10 @@ pub fn check_spec(f: &MFrame, x: &MFacts, jump: Option<&JumpCalc>) -> Option<Che
     if x.place.lux.is_some_and(|l| l < 1.0) && f.cls != MCls::Sneak {
         extra += 1;
     }
-    if f.cls == MCls::Sneak && matches!(x.place.surface, MSurface::Snow | MSurface::Ice)
-        || (f.cls == MCls::Sneak && !x.place.land)
-    {
+    if f.cls == MCls::Sneak && matches!(x.place.surface, MSurface::Snow | MSurface::Ice) || (f.cls == MCls::Sneak && !x.place.land) {
         extra += 1;
     }
-    if matches!(f.cls, MCls::Climb | MCls::Jump | MCls::ClimbDown)
-        && x.actor.load_kg > 0.25 * x.actor.mass_kg
-    {
+    if matches!(f.cls, MCls::Climb | MCls::Jump | MCls::ClimbDown) && x.actor.load_kg > 0.25 * x.actor.mass_kg {
         extra += 1;
     }
     Some(CheckSpec::plain(skill, d.harder(extra)))
@@ -440,14 +366,7 @@ pub fn push_power_w(mass_kg: f64) -> f64 {
     PUSH_MET * VO2_PER_MET * mass_kg / 1000.0 * O2_KJ_PER_L * 1000.0 / 60.0 * GROSS_EFF
 }
 
-pub(in super::super) fn pace_move(
-    f: &MFrame,
-    x: &MFacts,
-    c: &MClass,
-    speed: f64,
-    metres: Option<f64>,
-    out: &mut MCost,
-) {
+pub(super) fn pace_move(f: &MFrame, x: &MFacts, c: &MClass, speed: f64, metres: Option<f64>, out: &mut MCost) {
     if speed <= 0.0 || !speed.is_finite() {
         out.refuse = Some(MReason::NoLegs);
         out.seconds = Some(x.step_s);
@@ -472,7 +391,7 @@ pub(in super::super) fn pace_move(
     }
 }
 
-pub(in super::super) fn body_params() -> &'static BodyParams {
+pub(super) fn body_params() -> &'static BodyParams {
     static P: std::sync::OnceLock<BodyParams> = std::sync::OnceLock::new();
     P.get_or_init(BodyParams::default)
 }
@@ -505,11 +424,11 @@ pub fn mover_view(a: &MActor) -> MoverView {
 }
 
 /// Rise over run of the place slope (signed, uphill positive).
-pub(in super::super) fn slope_of(x: &MFacts) -> f64 {
+pub(super) fn slope_of(x: &MFacts) -> f64 {
     math::tan(x.place.slope_deg.to_radians())
 }
 
-pub(in super::super) fn force_move(x: &MFacts, kg: f64, coef: f64, out: &mut MCost) -> Option<f64> {
+pub(super) fn force_move(x: &MFacts, kg: f64, coef: f64, out: &mut MCost) -> Option<f64> {
     // s13 invariant 7: unset planet gravity is a Gap, as for jump and vehicles.
     let Some(g) = x.g else {
         out.gap = Some(Gap::new("planet", &["g"]));

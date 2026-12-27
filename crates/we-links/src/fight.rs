@@ -28,9 +28,7 @@ use we_fight::resolve::{FightError, MomentResult};
 use we_mind::mind::morale::{fear_intensity, MoraleEventKind, PerceivedMoraleEvent};
 
 /// How far a fighter is down.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Down {
     Senseless,
     Dead,
@@ -50,11 +48,7 @@ pub struct MoraleScene {
     pub config: Option<we_mind::config::MoraleConfig>,
     /// The fighters senseless or dead at the end of the last fight moment (at the opening before the
     /// first one). Who is further down when the next moment is resolved fell outside the fight.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
     pub down: BTreeMap<ActorId, Down>,
     /// Who fell, fainted or died in the last fight moment only after its fear phase (`MomentResult.fell_late`),
     /// or bled out of his senses in it, of which the fight has no row: their side fears it in the next one.
@@ -64,19 +58,14 @@ pub struct MoraleScene {
 
 impl MoraleScene {
     pub fn is_empty(&self) -> bool {
-        self.stress.is_empty()
-            && self.config.is_none()
-            && self.down.is_empty()
-            && self.fell_late.is_empty()
+        self.stress.is_empty() && self.config.is_none() && self.down.is_empty() && self.fell_late.is_empty()
     }
 }
 
 /// Which fighters are down now, by the scene actor (the world body, a hazard) or by the fight
 /// (`senseless`). What becomes of one who left the scene, nobody here sees.
 fn down_now(s: &Scene) -> BTreeMap<ActorId, Down> {
-    let Some(f) = s.fight.as_ref() else {
-        return BTreeMap::new();
-    };
+    let Some(f) = s.fight.as_ref() else { return BTreeMap::new() };
     let down = |a: ActorId| {
         let x = s.actors.get(&a)?;
         if f.has_status(a, FightStatus::Dead) || f.has_status(a, FightStatus::Drowned) || !x.alive {
@@ -87,29 +76,19 @@ fn down_now(s: &Scene) -> BTreeMap<ActorId, Down> {
             None
         }
     };
-    f.sides
-        .keys()
-        .filter_map(|a| down(*a).map(|d| (*a, d)))
-        .collect()
+    f.sides.keys().filter_map(|a| down(*a).map(|d| (*a, d))).collect()
 }
 
 /// Who is further down now than he was before.
 fn new_falls(was: &BTreeMap<ActorId, Down>, now: &BTreeMap<ActorId, Down>) -> BTreeSet<ActorId> {
-    now.iter()
-        .filter(|(a, d)| was.get(a).is_none_or(|w| w < d))
-        .map(|(a, _)| *a)
-        .collect()
+    now.iter().filter(|(a, d)| was.get(a).is_none_or(|w| w < d)).map(|(a, _)| *a).collect()
 }
 
 /// Loads the morale inputs of the scene's persons from the world (scene start of the fight link):
 /// each person's stress now and the world's morale config. Without oracles the default mind
 /// config is used with the gap 'fight.morale.no_config' (a config the host set is kept).
 pub fn load_morale(s: &mut Scene, w: &crate::registry::LinkWorld<'_>) {
-    let people: Vec<(ActorId, we_core::id::PersonId)> = s
-        .actors
-        .keys()
-        .filter_map(|a| a.person().map(|p| (*a, p)))
-        .collect();
+    let people: Vec<(ActorId, we_core::id::PersonId)> = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, p))).collect();
     if people.is_empty() {
         return;
     }
@@ -128,9 +107,7 @@ pub fn load_morale(s: &mut Scene, w: &crate::registry::LinkWorld<'_>) {
     };
     for (a, p) in people {
         if let Some(x) = w.state.people.get(p) {
-            s.morale
-                .stress
-                .insert(a, x.mind.stress_at(s.minute, &mind.mood));
+            s.morale.stress.insert(a, x.mind.stress_at(s.minute, &mind.mood));
         }
     }
 }
@@ -149,38 +126,20 @@ impl SceneWater {
     pub(crate) fn of(s: &Scene) -> SceneWater {
         // the whole arena is water of the env depth (no water map in the scene) // [NEW]
         // a current whose direction nobody knows has a speed and no vector: the fight tells the gap
-        let all = s
-            .env
-            .as_ref()
-            .and_then(|e| e.water.as_ref())
-            .filter(|w| w.depth_m > 0.0)
-            .map(|w| {
-                let (flow_m_s, undirected_ms) = match w.flow_to {
-                    Some(to) => (Xy::new(0.0, 0.0).step(to, w.flow_ms), None),
-                    None => (Xy::new(0.0, 0.0), Some(w.flow_ms).filter(|ms| *ms > 0.0)),
-                };
-                FightWater {
-                    depth_m: w.depth_m,
-                    flow_m_s,
-                    undirected_ms,
-                }
-            });
-        SceneWater {
-            zones: s.space.water.clone(),
-            all,
-        }
+        let all = s.env.as_ref().and_then(|e| e.water.as_ref()).filter(|w| w.depth_m > 0.0).map(|w| {
+            let (flow_m_s, undirected_ms) = match w.flow_to {
+                Some(to) => (Xy::new(0.0, 0.0).step(to, w.flow_ms), None),
+                None => (Xy::new(0.0, 0.0), Some(w.flow_ms).filter(|ms| *ms > 0.0)),
+            };
+            FightWater { depth_m: w.depth_m, flow_m_s, undirected_ms }
+        });
+        SceneWater { zones: s.space.water.clone(), all }
     }
     /// The deepest water at a point; None = dry ground.
     pub fn at(&self, p: Xy) -> Option<FightWater> {
-        let zone = crate::space::deepest_zone(&self.zones, p).map(|z| FightWater {
-            depth_m: z.depth_m,
-            flow_m_s: Xy::new(0.0, 0.0),
-            undirected_ms: None,
-        });
+        let zone = crate::space::deepest_zone(&self.zones, p).map(|z| FightWater { depth_m: z.depth_m, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
         // of equal depths the last one wins: the env water, which knows its flow
-        zone.into_iter()
-            .chain(self.all.clone())
-            .max_by(|a, b| a.depth_m.total_cmp(&b.depth_m))
+        zone.into_iter().chain(self.all.clone()).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m))
     }
 }
 
@@ -243,12 +202,7 @@ impl ScenePorts {
         kernel.round_s = s.step_s;
         kernel.judge = crate::fear::judge(s.config.rules);
         // one owner of a head under water and of the blood: the world body where there is one (w3 3.15)
-        let embodied: BTreeSet<ActorId> = s
-            .actors
-            .values()
-            .filter(|a| a.world_body)
-            .map(|a| a.id)
-            .collect();
+        let embodied: BTreeSet<ActorId> = s.actors.values().filter(|a| a.world_body).map(|a| a.id).collect();
         kernel.water_breath_elsewhere = embodied.clone();
         kernel.blood_elsewhere = embodied;
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
@@ -256,9 +210,7 @@ impl ScenePorts {
             let Some(b) = &a.beast else { continue };
             for k in &b.weapons {
                 if kernel.catalog.weapon(k.as_str()).is_err() {
-                    if let Some(w) =
-                        crate::creatures::natural_weapon_of(k.as_str(), a.sheet.mass_kg, a.id)
-                    {
+                    if let Some(w) = crate::creatures::natural_weapon_of(k.as_str(), a.sheet.mass_kg, a.id) {
                         kernel.catalog.weapons.insert(w.name.clone(), w);
                     }
                 }
@@ -271,17 +223,10 @@ impl ScenePorts {
         }
         let fear = s.actors.values().map(|a| (a.id, a.fear)).collect();
         let shift = s.society.fear.clone();
-        let cohesion = s
-            .actors
-            .values()
-            .filter_map(|a| a.group.map(|g| (a.id, crate::social::cohesion_of(s, g))))
-            .collect();
+        let cohesion = s.actors.values().filter_map(|a| a.group.map(|g| (a.id, crate::social::cohesion_of(s, g)))).collect();
         let mut extras: BTreeMap<ActorId, Vec<MoraleEventKind>> = BTreeMap::new();
         for a in &s.space.exposed {
-            extras
-                .entry(*a)
-                .or_default()
-                .push(MoraleEventKind::EnemyRear);
+            extras.entry(*a).or_default().push(MoraleEventKind::EnemyRear);
         }
         for (a, list) in &s.space.form.threats {
             let e = extras.entry(*a).or_default();
@@ -293,145 +238,49 @@ impl ScenePorts {
             }
         }
         for (a, (count, of)) in &s.space.fleeing_seen {
-            extras
-                .entry(*a)
-                .or_default()
-                .push(MoraleEventKind::NeighborsFleeing {
-                    count: *count,
-                    of: Some(*of),
-                });
+            extras.entry(*a).or_default().push(MoraleEventKind::NeighborsFleeing { count: *count, of: Some(*of) });
         }
         let fell = new_falls(&s.morale.down, &down_now(s));
-        let wounds_before = s
-            .fight
-            .as_ref()
-            .map(|f| f.bodies.iter().map(|(a, b)| (*a, b.wounds.len())).collect())
-            .unwrap_or_default();
-        let traits = s
-            .actors
-            .keys()
-            .filter_map(|a| {
-                a.person()
-                    .map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))
-            })
-            .collect();
+        let wounds_before = s.fight.as_ref().map(|f| f.bodies.iter().map(|(a, b)| (*a, b.wounds.len())).collect()).unwrap_or_default();
+        let traits = s.actors.keys().filter_map(|a| a.person().map(|p| (*a, we_mind::mind::traits::traits_of(s.seed, p)))).collect();
         let stress = s.morale.stress.clone();
         let morale = s.morale.config.clone().unwrap_or_default();
         let mut armor_kg: BTreeMap<ActorId, f64> = BTreeMap::new();
-        for i in s
-            .items
-            .values()
-            .filter(|i| i.worn && i.kind == ItemKind::Armor)
-        {
+        for i in s.items.values().filter(|i| i.worn && i.kind == ItemKind::Armor) {
             if let Some(h) = i.holder {
                 *armor_kg.entry(h).or_insert(0.0) += i.mass_kg.max(0.0);
             }
         }
-        let at = s
-            .actors
-            .values()
-            .filter_map(|a| a.pos.map(|p| (a.id, p)))
-            .collect();
-        let swim_ms = s
-            .actors
-            .values()
-            .filter_map(|a| a.swim_ms.map(|v| (a.id, v)))
-            .collect();
-        let movers = s
-            .actors
-            .values()
-            .filter_map(|a| a.mover.clone().map(|m| (a.id, m)))
-            .collect();
+        let at = s.actors.values().filter_map(|a| a.pos.map(|p| (a.id, p))).collect();
+        let swim_ms = s.actors.values().filter_map(|a| a.swim_ms.map(|v| (a.id, v))).collect();
+        let movers = s.actors.values().filter_map(|a| a.mover.clone().map(|m| (a.id, m))).collect();
         // a sheet the checks refuse has no share: `move_speed_m_s` names its gap
-        let sheet_share = s
-            .actors
-            .values()
-            .filter_map(|a| {
-                we_fight::kernel::actor_of(&a.sheet)
-                    .ok()
-                    .map(|x| (a.id, speed_share(&x)))
-            })
-            .collect();
-        ScenePorts {
-            kernel,
-            fear,
-            shift,
-            cohesion,
-            extras,
-            fell,
-            fell_late: s.morale.fell_late.clone(),
-            wounds_before,
-            lux: s.lux(),
-            lethality: s.config.self_wound_lethality,
-            traits,
-            stress,
-            morale,
-            gaps: RefCell::default(),
-            ground: fight_ground(s),
-            water: SceneWater::of(s),
-            at,
-            swim_ms,
-            movers,
-            sheet_share,
-            armor_kg,
-            body: crate::body::params(),
-        }
+        let sheet_share = s.actors.values().filter_map(|a| we_fight::kernel::actor_of(&a.sheet).ok().map(|x| (a.id, speed_share(&x)))).collect();
+        ScenePorts { kernel, fear, shift, cohesion, extras, fell, fell_late: s.morale.fell_late.clone(), wounds_before, lux: s.lux(), lethality: s.config.self_wound_lethality, traits, stress, morale, gaps: RefCell::default(), ground: fight_ground(s), water: SceneWater::of(s), at, swim_ms, movers, sheet_share, armor_kg, body: crate::body::params() }
     }
 
     /// What frightens a person fighter this moment (w2 3.11), each kind once.
-    fn morale_events(
-        &self,
-        state: &FightState,
-        actor: ActorId,
-        sheet: &ActorSheet,
-        events: &[FightEvent],
-    ) -> Vec<MoraleEventKind> {
+    fn morale_events(&self, state: &FightState, actor: ActorId, sheet: &ActorSheet, events: &[FightEvent]) -> Vec<MoraleEventKind> {
         let my = state.sides.get(&actor);
         let mut ev: Vec<MoraleEventKind> = Vec::new();
-        let allies: BTreeSet<ActorId> = state
-            .sides
-            .iter()
-            .filter(|(a, sd)| **a != actor && Some(*sd) == my)
-            .map(|(a, _)| *a)
-            .collect();
-        let fell: BTreeSet<ActorId> = we_fight::kernel::fallen(events)
-            .into_iter()
-            .chain(self.fell.iter().chain(&self.fell_late).copied())
-            .filter(|a| allies.contains(a))
-            .collect();
+        let allies: BTreeSet<ActorId> = state.sides.iter().filter(|(a, sd)| **a != actor && Some(*sd) == my).map(|(a, _)| *a).collect();
+        let fell: BTreeSet<ActorId> = we_fight::kernel::fallen(events).into_iter().chain(self.fell.iter().chain(&self.fell_late).copied()).filter(|a| allies.contains(a)).collect();
         if !fell.is_empty() {
-            ev.push(MoraleEventKind::OwnFellNear {
-                count: fell.len() as u32,
-                of: Some(allies.len() as u32),
-            });
+            ev.push(MoraleEventKind::OwnFellNear { count: fell.len() as u32, of: Some(allies.len() as u32) });
         }
-        if self
-            .lux
-            .is_some_and(|l| we_checks::resolve::light_modifier(l) < 0.0)
-        {
+        if self.lux.is_some_and(|l| we_checks::resolve::light_modifier(l) < 0.0) {
             ev.push(MoraleEventKind::Dark);
         }
-        if state
-            .arena
-            .pos
-            .get(&actor)
-            .and_then(|p| self.water.at(*p))
-            .is_some()
-        {
+        if state.arena.pos.get(&actor).and_then(|p| self.water.at(*p)).is_some() {
             ev.push(MoraleEventKind::Water);
         }
         let before = self.wounds_before.get(&actor).copied().unwrap_or(0);
-        if let Some(lethality) =
-            crate::body::worst_new_lethality(sheet, before, &self.lethality).filter(|l| *l > 0.0)
-        {
+        if let Some(lethality) = crate::body::worst_new_lethality(sheet, before, &self.lethality).filter(|l| *l > 0.0) {
             ev.push(MoraleEventKind::SelfWounded { lethality });
         }
         if let Some(x) = self.extras.get(&actor) {
             for k in x {
-                if !ev
-                    .iter()
-                    .any(|e| std::mem::discriminant(e) == std::mem::discriminant(k))
-                {
+                if !ev.iter().any(|e| std::mem::discriminant(e) == std::mem::discriminant(k)) {
                     ev.push(k.clone());
                 }
             }
@@ -443,23 +292,13 @@ impl ScenePorts {
     /// Fear the scene holds stays in force and the gap is kept in `gaps`. Without held fear, or
     /// when the fight itself has the actor in a panic worse than the held fear, the answer is the
     /// gap, and the resolver leaves the fight's own state of the actor as it is.
-    fn unmade_fear_check(
-        &self,
-        state: &FightState,
-        actor: ActorId,
-        gap: Gap,
-    ) -> Known<MoraleResult> {
+    fn unmade_fear_check(&self, state: &FightState, actor: ActorId, gap: Gap) -> Known<MoraleResult> {
         let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
-        if held == FearState::Steady
-            || (held < FearState::Panic && state.has_status(actor, FightStatus::Panic))
-        {
+        if held == FearState::Steady || (held < FearState::Panic && state.has_status(actor, FightStatus::Panic)) {
             return Known::Gap(gap);
         }
         self.gaps.borrow_mut().push(gap);
-        Known::Value(MoraleResult {
-            effect: held,
-            until_s: None,
-        })
+        Known::Value(MoraleResult { effect: held, until_s: None })
     }
 }
 
@@ -485,19 +324,11 @@ pub(crate) enum SaveRefused {
 
 /// The composure save (p6 3.15) of a sheet at a fear intensity 0..100, under the check rules of `judge`, on
 /// the dice of `root` under `key`: the fear it leaves, or why there is no answer.
-pub(crate) fn composure_save(
-    judge: &we_checks::Judge,
-    sheet: &ActorSheet,
-    x: f64,
-    root: Stream,
-    key: &we_checks::dice::RollKey,
-) -> Result<FearState, SaveRefused> {
+pub(crate) fn composure_save(judge: &we_checks::Judge, sheet: &ActorSheet, x: f64, root: Stream, key: &we_checks::dice::RollKey) -> Result<FearState, SaveRefused> {
     use we_checks::saves::SaveEffect;
     let actor = we_fight::kernel::actor_of(sheet).map_err(SaveRefused::Sheet)?;
     let src = we_checks::dice::DiceSource::from_root(root, we_checks::dice::DiceScope::Scene);
-    let r = judge
-        .save_fear(&actor, x, &src, key)
-        .map_err(SaveRefused::Save)?;
+    let r = judge.save_fear(&actor, x, &src, key).map_err(SaveRefused::Save)?;
     Ok(match r.effect {
         SaveEffect::Panic => FearState::Panic,
         SaveEffect::Shaken => FearState::Shaken,

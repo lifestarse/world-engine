@@ -51,12 +51,7 @@ fn check_key_stable_and_distinct() {
 
 #[test]
 fn offer_deterministic() {
-    let x = MFacts::new(MActor::human(p(1))).with(
-        PEnt::new(EntKind::Thing, Ent::Item(ItemId(3)))
-            .at(1.0)
-            .mass(20.0)
-            .tag("barrel"),
-    );
+    let x = MFacts::new(MActor::human(p(1))).with(PEnt::new(EntKind::Thing, Ent::Item(ItemId(3))).at(1.0).mass(20.0).tag("barrel"));
     assert_eq!(offer(&x), offer(&x));
 }
 
@@ -65,8 +60,5 @@ fn run_deterministic() {
     let x = MFacts::new(MActor::human(p(1)));
     let f = MFrame::new(MCls::Crouch, p(1));
     let phys = FixedPhysics::degree(Degree::Success);
-    assert_eq!(
-        run(&f, &x, &phys, &rc("motion", "crouch")),
-        run(&f, &x, &phys, &rc("motion", "crouch"))
-    );
+    assert_eq!(run(&f, &x, &phys, &rc("motion", "crouch")), run(&f, &x, &phys, &rc("motion", "crouch")));
 }

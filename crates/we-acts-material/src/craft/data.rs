@@ -342,26 +342,12 @@ pub struct CraftData {
 }
 
 impl CraftData {
-    pub fn parse(
-        actions: &str,
-        materials: &str,
-        things: &str,
-        recipes: &str,
-    ) -> Result<CraftData, String> {
-        let actions: ActionsFile =
-            serde_json::from_str(actions).map_err(|e| format!("craft actions: {e}"))?;
-        let materials: MaterialsFile =
-            serde_json::from_str(materials).map_err(|e| format!("craft materials: {e}"))?;
-        let things: ThingsFile =
-            serde_json::from_str(things).map_err(|e| format!("craft things: {e}"))?;
-        let recipes: RecipesFile =
-            serde_json::from_str(recipes).map_err(|e| format!("craft recipes: {e}"))?;
-        Ok(CraftData {
-            actions,
-            materials: materials.materials,
-            things,
-            recipes: recipes.recipes,
-        })
+    pub fn parse(actions: &str, materials: &str, things: &str, recipes: &str) -> Result<CraftData, String> {
+        let actions: ActionsFile = serde_json::from_str(actions).map_err(|e| format!("craft actions: {e}"))?;
+        let materials: MaterialsFile = serde_json::from_str(materials).map_err(|e| format!("craft materials: {e}"))?;
+        let things: ThingsFile = serde_json::from_str(things).map_err(|e| format!("craft things: {e}"))?;
+        let recipes: RecipesFile = serde_json::from_str(recipes).map_err(|e| format!("craft recipes: {e}"))?;
+        Ok(CraftData { actions, materials: materials.materials, things, recipes: recipes.recipes })
     }
 
     /// Referential integrity of the tables.
@@ -443,10 +429,7 @@ impl CraftData {
             }
             match &r.from {
                 Some(f) => {
-                    if !self.things.things.contains_key(f)
-                        && !self.materials.contains_key(f)
-                        && !self.recipes.contains_key(f)
-                    {
+                    if !self.things.things.contains_key(f) && !self.materials.contains_key(f) && !self.recipes.contains_key(f) {
                         e.push(format!("recipe {k}: unknown from {f}"));
                     }
                     if r.yield_.is_none() {
@@ -461,12 +444,7 @@ impl CraftData {
             }
         }
         for (m, w) in &self.things.part_word {
-            if !self.materials.contains_key(m)
-                || !self.things.things.contains_key(w)
-                    && !self.recipes.contains_key(w)
-                    && w != "offcuts"
-                    && w != "patch"
-            {
+            if !self.materials.contains_key(m) || !self.things.things.contains_key(w) && !self.recipes.contains_key(w) && w != "offcuts" && w != "patch" {
                 e.push(format!("part word {m}->{w} unknown"));
             }
         }
@@ -479,9 +457,7 @@ static DATA: OnceLock<Result<CraftData, String>> = OnceLock::new();
 /// The embedded tables.
 #[allow(clippy::panic)]
 pub fn data() -> &'static CraftData {
-    match DATA
-        .get_or_init(|| CraftData::parse(ACTIONS_JSON, MATERIALS_JSON, THINGS_JSON, RECIPES_JSON))
-    {
+    match DATA.get_or_init(|| CraftData::parse(ACTIONS_JSON, MATERIALS_JSON, THINGS_JSON, RECIPES_JSON)) {
         Ok(d) => d,
         Err(e) => panic!("embedded craft tables are invalid: {e}"),
     }

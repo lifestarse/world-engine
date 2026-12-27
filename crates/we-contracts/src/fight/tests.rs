@@ -8,33 +8,11 @@ fn p(n: u64) -> ActorId {
 
 #[test]
 fn fight_end_rules() {
-    let end = FightEnd {
-        holder: Some(SideId(1)),
-        reason: FightEndReason::Fled,
-        side_stopped: true,
-        losses: Losses::default(),
-        carried: vec![],
-    };
+    let end = FightEnd { holder: Some(SideId(1)), reason: FightEndReason::Fled, side_stopped: true, losses: Losses::default(), carried: vec![] };
     assert!(end.check().is_ok());
-    assert!(FightEnd {
-        holder: None,
-        ..end.clone()
-    }
-    .check()
-    .is_err());
-    assert!(FightEnd {
-        reason: FightEndReason::Parted,
-        ..end.clone()
-    }
-    .check()
-    .is_err());
-    assert!(FightEnd {
-        holder: None,
-        reason: FightEndReason::BothOut,
-        ..end.clone()
-    }
-    .check()
-    .is_ok());
+    assert!(FightEnd { holder: None, ..end.clone() }.check().is_err());
+    assert!(FightEnd { reason: FightEndReason::Parted, ..end.clone() }.check().is_err());
+    assert!(FightEnd { holder: None, reason: FightEndReason::BothOut, ..end.clone() }.check().is_ok());
     assert_eq!(EndKind::of_fight(FightEndReason::Won), EndKind::Won);
     let o = FightOutcome::End(end);
     let back: FightOutcome = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
@@ -43,24 +21,8 @@ fn fight_end_rules() {
 
 #[test]
 fn gear_and_events() {
-    assert!(StrikeGear {
-        weapon: WeaponKey::new("fist").unwrap(),
-        item: None,
-        defense: Some(Defense::Dodge),
-        defense_item: Some(ItemId(1))
-    }
-    .check()
-    .is_err());
-    let ev = FightEvent {
-        code: crate::actions::CodeKey::new("hit").unwrap(),
-        actor: Some(p(1)),
-        target: None,
-        forced: false,
-        part: Some(BodyPart::Head),
-        sound: None,
-        moment: 2,
-        data: SimpleValue::int(5),
-    };
+    assert!(StrikeGear { weapon: WeaponKey::new("fist").unwrap(), item: None, defense: Some(Defense::Dodge), defense_item: Some(ItemId(1)) }.check().is_err());
+    let ev = FightEvent { code: crate::actions::CodeKey::new("hit").unwrap(), actor: Some(p(1)), target: None, forced: false, part: Some(BodyPart::Head), sound: None, moment: 2, data: SimpleValue::int(5) };
     assert!(ev.public().data.is_null());
     assert_eq!(parse_fight_event(&serde_json::to_string(&ev).unwrap()), ev);
     assert_eq!(RelRaw::FlankL.side(), RelSide::Flank);
@@ -69,30 +31,10 @@ fn gear_and_events() {
 
 #[test]
 fn body_state_rides_on_the_sheet() {
-    let mut sh = ActorSheet {
-        actor: p(1),
-        age_years: 30.0,
-        mass_kg: 70.0,
-        height_m: 1.75,
-        sex: None,
-        conditions: BTreeMap::new(),
-        wounds: vec![],
-        blood_lost_l: 0.0,
-        skills: BTreeMap::new(),
-        body: BodyState::default(),
-    };
+    let mut sh = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
     // a resting body writes no body field (old sheets parse unchanged)
     assert!(!to_json(&sh).unwrap().contains("\"body\""));
-    sh.body = BodyState {
-        core_c: Some(34.5),
-        shiver_reserve: Some(0.4),
-        immersed_s: Some(0.0),
-        breath_held_s: Some(12.0),
-        hands_numb_at_s: None,
-        aspirated: true,
-        choke_out_s: None,
-        sank_unconscious: true,
-    };
+    sh.body = BodyState { core_c: Some(34.5), shiver_reserve: Some(0.4), immersed_s: Some(0.0), breath_held_s: Some(12.0), hands_numb_at_s: None, aspirated: true, choke_out_s: None, sank_unconscious: true };
     assert!(sh.check().is_ok());
     let back: ActorSheet = parse(&to_json(&sh).unwrap()).unwrap();
     assert_eq!(back, sh);
@@ -103,47 +45,21 @@ fn body_state_rides_on_the_sheet() {
     assert!(sh.check().is_err());
     sh.body.breath_held_s = None;
     // a core past the death lines never crosses them, so a value no living body has is refused
-    for (core, ok) in [
-        (5.0, false),
-        (10.0, true),
-        (46.0, true),
-        (60.0, false),
-        (f64::NAN, false),
-    ] {
+    for (core, ok) in [(5.0, false), (10.0, true), (46.0, true), (60.0, false), (f64::NAN, false)] {
         sh.body.core_c = Some(core);
         assert_eq!(sh.check().is_ok(), ok, "core {core}");
     }
     let pe = PlaceEnv::default();
     assert_eq!((pe.posture, pe.airway), (Posture::Stand, Airway::Open));
-    assert_eq!(
-        BodyEnvEventKind::from_key("surfaced"),
-        Some(BodyEnvEventKind::Surfaced)
-    );
+    assert_eq!(BodyEnvEventKind::from_key("surfaced"), Some(BodyEnvEventKind::Surfaced));
 }
 
 #[test]
 fn combatant_info_carries_hunger_diet_and_species_card() {
-    let eats: BTreeSet<DietItem> = [DietItem::Sapient, DietItem::Species(SpeciesId(7))]
-        .into_iter()
-        .collect();
-    let shark = CombatantInfo {
-        kind: CombatantKind::Beast,
-        width_m: None,
-        species: Some(SpeciesId(9)),
-        natural_weapons: vec![],
-        buoyancy_n: None,
-        hungry: true,
-        eats,
-        species_card: Some(SpeciesCard {
-            run: false,
-            swim: true,
-        }),
-    };
+    let eats: BTreeSet<DietItem> = [DietItem::Sapient, DietItem::Species(SpeciesId(7))].into_iter().collect();
+    let shark = CombatantInfo { kind: CombatantKind::Beast, width_m: None, species: Some(SpeciesId(9)), natural_weapons: vec![], buoyancy_n: None, hungry: true, eats, species_card: Some(SpeciesCard { run: false, swim: true }) };
     let j = serde_json::to_string(&shark).unwrap();
-    assert!(
-        j.contains(r#""species_card":{"run":false,"swim":true}"#),
-        "{j}"
-    );
+    assert!(j.contains(r#""species_card":{"run":false,"swim":true}"#), "{j}");
     assert_eq!(serde_json::from_str::<CombatantInfo>(&j).unwrap(), shark);
     // a record written before these fields reads as not hungry, no diet, no card, and is written back unchanged
     let old = r#"{"kind":"beast"}"#;
@@ -158,28 +74,12 @@ fn combatant_info_carries_hunger_diet_and_species_card() {
 
 #[test]
 fn weapon_record_range_makes_it_ranged() {
-    let bow = WeaponRecord {
-        key: WeaponKey::new("bow").unwrap(),
-        skill: SkillId::ARCHERY,
-        mass_kg: 0.06,
-        speed_m_s: 55.0,
-        contact_cm2: 0.3,
-        reach_m: 220.0,
-        range_m: Some(60.0),
-        kind: WoundKind::Pierce,
-    };
+    let bow = WeaponRecord { key: WeaponKey::new("bow").unwrap(), skill: SkillId::ARCHERY, mass_kg: 0.06, speed_m_s: 55.0, contact_cm2: 0.3, reach_m: 220.0, range_m: Some(60.0), kind: WoundKind::Pierce };
     let j = serde_json::to_string(&bow).unwrap();
     let back: WeaponRecord = serde_json::from_str(&j).unwrap();
     assert_eq!(back, bow);
     assert!(back.is_ranged());
-    let club = WeaponRecord {
-        key: WeaponKey::new("club").unwrap(),
-        skill: SkillId::MELEE,
-        reach_m: 1.0,
-        range_m: None,
-        kind: WoundKind::Blunt,
-        ..bow
-    };
+    let club = WeaponRecord { key: WeaponKey::new("club").unwrap(), skill: SkillId::MELEE, reach_m: 1.0, range_m: None, kind: WoundKind::Blunt, ..bow };
     let j = serde_json::to_string(&club).unwrap();
     assert!(!j.contains("range_m"), "{j}");
     let back: WeaponRecord = serde_json::from_str(&j).unwrap();
@@ -189,31 +89,12 @@ fn weapon_record_range_makes_it_ranged() {
 
 #[test]
 fn aid_result_carries_the_degree_of_the_check() {
-    let sheet = ActorSheet {
-        actor: p(1),
-        age_years: 30.0,
-        mass_kg: 70.0,
-        height_m: 1.75,
-        sex: None,
-        conditions: BTreeMap::new(),
-        wounds: vec![],
-        blood_lost_l: 0.0,
-        skills: BTreeMap::new(),
-        body: BodyState::default(),
-    };
-    let rolled = AidResult {
-        done: true,
-        sheet,
-        reason: None,
-        degree: Some(Degree::Great),
-    };
+    let sheet = ActorSheet { actor: p(1), age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
+    let rolled = AidResult { done: true, sheet, reason: None, degree: Some(Degree::Great) };
     let j = serde_json::to_string(&rolled).unwrap();
     assert!(j.contains(r#""degree":"great""#), "{j}");
     assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), rolled);
-    let unrolled = AidResult {
-        degree: None,
-        ..rolled
-    };
+    let unrolled = AidResult { degree: None, ..rolled };
     let j = serde_json::to_string(&unrolled).unwrap();
     assert!(!j.contains("degree"), "{j}");
     assert_eq!(serde_json::from_str::<AidResult>(&j).unwrap(), unrolled);
@@ -225,23 +106,10 @@ fn parse_fight_event(s: &str) -> FightEvent {
 
 #[test]
 fn state_queries() {
-    let sheet = |a| ActorSheet {
-        actor: a,
-        age_years: 30.0,
-        mass_kg: 70.0,
-        height_m: 1.75,
-        sex: None,
-        conditions: BTreeMap::new(),
-        wounds: vec![],
-        blood_lost_l: 0.0,
-        skills: BTreeMap::new(),
-        body: BodyState::default(),
-    };
+    let sheet = |a| ActorSheet { actor: a, age_years: 30.0, mass_kg: 70.0, height_m: 1.75, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: BodyState::default() };
     let mut st = FightState {
         arena: FightArena::default(),
-        bodies: [(p(1), sheet(p(1))), (p(2), sheet(p(2)))]
-            .into_iter()
-            .collect(),
+        bodies: [(p(1), sheet(p(1))), (p(2), sheet(p(2)))].into_iter().collect(),
         info: BTreeMap::new(),
         sides: [(p(1), SideId(1)), (p(2), SideId(2))].into_iter().collect(),
         gear: BTreeMap::new(),
@@ -250,14 +118,7 @@ fn state_queries() {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv {
-            lux: 100.0,
-            footing: Footing::Good,
-            situation: None,
-            body: BodyEnv::default(),
-            blow_db: None,
-            ambient_db: None,
-        },
+        env: FightEnv { lux: 100.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),
@@ -273,59 +134,24 @@ fn state_queries() {
     let back: FightState = parse(&to_json(&st).unwrap()).unwrap();
     assert_eq!(back, st);
     // the sound levels of the fight are numbers when they are given
-    for (blow, ambient, ok) in [
-        (Some(80.0), Some(30.0), true),
-        (Some(f64::NAN), None, false),
-        (None, Some(f64::INFINITY), false),
-    ] {
+    for (blow, ambient, ok) in [(Some(80.0), Some(30.0), true), (Some(f64::NAN), None, false), (None, Some(f64::INFINITY), false)] {
         let mut loud = st.clone();
         (loud.env.blow_db, loud.env.ambient_db) = (blow, ambient);
-        assert_eq!(
-            loud.check().is_ok(),
-            ok,
-            "blow {blow:?}, ambient {ambient:?}"
-        );
+        assert_eq!(loud.check().is_ok(), ok, "blow {blow:?}, ambient {ambient:?}");
     }
     // the body environment of the fight keeps its own contract: rh is a share, depth and flow are not negative
-    let water = BodyEnv {
-        air_c: Some(35.0),
-        rh: Some(0.4),
-        depth_m: Some(0.0),
-        flow_ms: Some(0.0),
-        ..BodyEnv::default()
-    };
+    let water = BodyEnv { air_c: Some(35.0), rh: Some(0.4), depth_m: Some(0.0), flow_ms: Some(0.0), ..BodyEnv::default() };
     for (body, ok) in [
         (water.clone(), true),
-        (
-            BodyEnv {
-                rh: Some(40.0),
-                ..water.clone()
-            },
-            false,
-        ),
-        (
-            BodyEnv {
-                flow_ms: Some(-2.0),
-                ..water.clone()
-            },
-            false,
-        ),
-        (
-            BodyEnv {
-                depth_m: Some(f64::NAN),
-                ..water.clone()
-            },
-            false,
-        ),
+        (BodyEnv { rh: Some(40.0), ..water.clone() }, false),
+        (BodyEnv { flow_ms: Some(-2.0), ..water.clone() }, false),
+        (BodyEnv { depth_m: Some(f64::NAN), ..water.clone() }, false),
     ] {
         let mut around = st.clone();
         around.env.body = body.clone();
         assert_eq!(around.check().is_ok(), ok, "{body:?}");
     }
-    let f = Formation {
-        ranks: vec![vec![p(1), p(2)], vec![p(3)]],
-        facing: Compass::new(0.0),
-    };
+    let f = Formation { ranks: vec![vec![p(1), p(2)], vec![p(3)]], facing: Compass::new(0.0) };
     assert_eq!(f.behind(p(1)), Some(p(3)));
     assert_eq!(f.behind(p(2)), Some(p(3)));
     assert_eq!(f.behind(p(3)), None);

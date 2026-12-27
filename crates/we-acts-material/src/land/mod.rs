@@ -8,9 +8,9 @@
 
 pub mod data;
 pub mod ops;
+pub mod tick;
 #[cfg(test)]
 mod tests;
-pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
 pub use ops::{run_step, StepEnv, StepResult};
@@ -28,13 +28,9 @@ pub const TRY_S: f64 = 20.0;
 /// Default plot area: a quarter hectare.
 pub const PLOT_M2: f64 = 2500.0;
 /// Ops whose speed follows walking speed.
-pub const WALK_OPS: &[&str] = &[
-    "till", "sow", "water", "herd", "lead", "hunt", "gather", "graze",
-];
+pub const WALK_OPS: &[&str] = &["till", "sow", "water", "herd", "lead", "hunt", "gather", "graze"];
 /// Ops whose place-kind patient makes the place owner the victim.
-pub const PLACE_OPS: &[&str] = &[
-    "till", "sow", "weed", "water", "gather", "fell", "hunt", "trap_set", "fish",
-];
+pub const PLACE_OPS: &[&str] = &["till", "sow", "weed", "water", "gather", "fell", "hunt", "trap_set", "fish"];
 
 /// What an act is done to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -76,15 +72,7 @@ impl LaRef {
         }
     }
     fn place_kind(&self) -> bool {
-        matches!(
-            self,
-            LaRef::Plot(_)
-                | LaRef::Tree(..)
-                | LaRef::Forage(..)
-                | LaRef::Water(_)
-                | LaRef::Tracks(_)
-                | LaRef::Place(_)
-        )
+        matches!(self, LaRef::Plot(_) | LaRef::Tree(..) | LaRef::Forage(..) | LaRef::Water(_) | LaRef::Tracks(_) | LaRef::Place(_))
     }
 }
 
@@ -157,19 +145,7 @@ impl LaActor {
         if behave.iter().any(|b| b == "dig") {
             can.insert("dig".to_string());
         }
-        LaActor {
-            human: false,
-            hands: 0,
-            free_hands: 0,
-            grip: 0.0,
-            grip_kg: 0.0,
-            diet,
-            behave,
-            can,
-            kg,
-            sp: Some(sp.into()),
-            ..LaActor::human(id)
-        }
+        LaActor { human: false, hands: 0, free_hands: 0, grip: 0.0, grip_kg: 0.0, diet, behave, can, kg, sp: Some(sp.into()), ..LaActor::human(id) }
     }
 }
 
@@ -190,30 +166,15 @@ pub struct LaItem {
 
 impl LaItem {
     pub fn new(id: EntityId, spec: &str, kg: f64) -> LaItem {
-        LaItem {
-            id,
-            spec: spec.into(),
-            kind: None,
-            kg,
-            crop: None,
-            in_hand: true,
-            broken: false,
-        }
+        LaItem { id, spec: spec.into(), kind: None, kg, crop: None, in_hand: true, broken: false }
     }
     /// Tags: tool row, item kind, seed items, fodder. What the thing is, whole or broken;
     /// what it can do as a tool is in `tool_tags`.
     pub fn tags(&self) -> BTreeSet<String> {
         let d = data();
-        let mut t: BTreeSet<String> = d
-            .tools
-            .tools
-            .get(&self.spec)
-            .map(|x| x.tags.iter().cloned().collect())
-            .unwrap_or_default();
+        let mut t: BTreeSet<String> = d.tools.tools.get(&self.spec).map(|x| x.tags.iter().cloned().collect()).unwrap_or_default();
         match self.kind.as_deref() {
-            Some("rope") => {
-                t.extend(["bind", "lead", "snare_cord", "harness_poor"].map(String::from))
-            }
+            Some("rope") => t.extend(["bind", "lead", "snare_cord", "harness_poor"].map(String::from)),
             Some("food") => {
                 t.insert("feed".into());
             }
@@ -243,11 +204,7 @@ impl LaItem {
         if self.broken {
             return 0.0;
         }
-        data()
-            .tools
-            .tools
-            .get(&self.spec)
-            .map_or(0.0, |t| t.quality)
+        data().tools.tools.get(&self.spec).map_or(0.0, |t| t.quality)
     }
     /// Litres it holds as a vessel: None when it is broken or no vessel.
     pub fn cap_l(&self) -> Option<f64> {
@@ -257,13 +214,7 @@ impl LaItem {
         data().tools.tools.get(&self.spec).and_then(|t| t.cap_l)
     }
     pub fn crop_id(&self) -> Option<String> {
-        self.crop.clone().or_else(|| {
-            data()
-                .crops
-                .crops
-                .contains_key(&self.spec)
-                .then(|| self.spec.clone())
-        })
+        self.crop.clone().or_else(|| data().crops.crops.contains_key(&self.spec).then(|| self.spec.clone()))
     }
 }
 
@@ -307,25 +258,7 @@ pub struct LaPlace {
 
 impl LaPlace {
     pub fn field(id: EntityId) -> LaPlace {
-        LaPlace {
-            id,
-            owner: None,
-            medium: "land".into(),
-            soil: true,
-            trees: 0,
-            grass: true,
-            water: false,
-            water_near: false,
-            biome: Some("grassland".into()),
-            t_c: 15.0,
-            rain_mm: 0.0,
-            snow_mm: 0.0,
-            surface: None,
-            lux: 10_000.0,
-            richness: 1.0,
-            wet_days: 0,
-            fish_density: 400.0,
-        }
+        LaPlace { id, owner: None, medium: "land".into(), soil: true, trees: 0, grass: true, water: false, water_near: false, biome: Some("grassland".into()), t_c: 15.0, rain_mm: 0.0, snow_mm: 0.0, surface: None, lux: 10_000.0, richness: 1.0, wet_days: 0, fish_density: 400.0 }
     }
 }
 
@@ -346,17 +279,7 @@ pub struct LaFacts {
 
 impl LaFacts {
     pub fn new(actor: LaActor, place: LaPlace) -> LaFacts {
-        LaFacts {
-            actor,
-            held: Vec::new(),
-            near: Vec::new(),
-            creatures: Vec::new(),
-            persons: Vec::new(),
-            place,
-            consent: BTreeSet::new(),
-            now_min: 0,
-            day: 0,
-        }
+        LaFacts { actor, held: Vec::new(), near: Vec::new(), creatures: Vec::new(), persons: Vec::new(), place, consent: BTreeSet::new(), now_min: 0, day: 0 }
     }
     pub fn creature(&self, id: &EntityId) -> Option<&LaCreature> {
         self.creatures.iter().find(|c| &c.id == id)
@@ -393,22 +316,7 @@ pub struct Plot {
 
 impl Default for Plot {
     fn default() -> Plot {
-        Plot {
-            area_m2: PLOT_M2,
-            tilled: 0.0,
-            crop: None,
-            sown: 0.0,
-            density: 0.0,
-            gdd: 0.0,
-            ripe: false,
-            weeds: 0.0,
-            moisture: 0.5,
-            loss: 0.0,
-            cut: 0.0,
-            owner: None,
-            watered: false,
-            sown_day: None,
-        }
+        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false, sown_day: None }
     }
 }
 
@@ -573,6 +481,7 @@ impl LandStore {
     pub fn hide(&mut self, place: &EntityId, thing: EntityId) {
         self.hidden.entry(place.clone()).or_default().insert(thing);
     }
+
 }
 
 /// A typed land intent.

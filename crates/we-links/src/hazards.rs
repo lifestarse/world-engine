@@ -16,16 +16,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::perception::{Percept, PerceptSource, WhatKey};
-use we_contracts::scales::{
-    BearingKey, Channel, FearState, HearLevel, Light, PerceptFlag, PerceptLevel, SightLevel,
-    SmellLevel, VibrationLevel,
-};
+use we_contracts::scales::{BearingKey, Channel, FearState, HearLevel, Light, PerceptFlag, PerceptLevel, SightLevel, SmellLevel, VibrationLevel};
 use we_core::id::{ActorId, PersonId};
-use we_hazards::local::{
-    self as hz, CueBearing, CueKind, HarmOutcome, HazardCue, HazardEvent, HazardHour, HazardKind,
-    HazardLedger, MonthClimate, OutsideWeather, PlaceInfo, PlaceView, SettlementCtx, WeatherSource,
-    WorldDay,
-};
+use we_hazards::local::{self as hz, CueBearing, CueKind, HarmOutcome, HazardCue, HazardEvent, HazardHour, HazardKind, HazardLedger, MonthClimate, OutsideWeather, PlaceInfo, PlaceView, SettlementCtx, WeatherSource, WorldDay};
 use we_mind::events::MindEvent;
 
 /// Outdoor place kinds (w2 3.6); a place with outdoor light counts too.
@@ -153,46 +146,27 @@ pub fn outdoor(s: &Scene) -> bool {
 }
 
 fn place_view(s: &Scene) -> PlaceView {
-    PlaceView {
-        place: Some(s.place),
-        indoor: !outdoor(s),
-        window: s.light == Light::Window,
-    }
+    PlaceView { place: Some(s.place), indoor: !outdoor(s), window: s.light == Light::Window }
 }
 
 /// Does it thunder in an hour the current moment touches (w2 3.6 "thunder this hour"): the hourly
 /// rows of the scene's local day, on the ledger clock. A minute outside that day has no row.
 fn thunder_now(s: &Scene) -> bool {
-    let (Some(x), Some(settle)) = (&s.hazards.weather, s.hazards.settle) else {
-        return false;
-    };
+    let (Some(x), Some(settle)) = (&s.hazards.weather, s.hazards.settle) else { return false };
     let (m0, m1) = window(s);
     let midnight = x.day * settle.day_min;
     let (from, to) = ((m0 - midnight).max(0), (m1 - midnight).min(settle.day_min));
-    from < to
-        && (0i64..)
-            .step_by(60)
-            .zip(&x.hours)
-            .any(|(h, row)| row.thunder && h < to && h + 60 > from)
+    from < to && (0i64..).step_by(60).zip(&x.hours).any(|(h, row)| row.thunder && h < to && h + 60 > from)
 }
 
 fn outside_weather(s: &Scene) -> OutsideWeather {
     let e = s.outside.as_ref().or(s.env.as_ref());
-    OutsideWeather {
-        thunder: thunder_now(s),
-        wind_ms: e.map_or(0.0, |e| e.wind_ms),
-        wind_from_deg: e.map_or(0.0, |e| e.wind_from.deg()),
-        daylight: e.is_none_or(|e| e.is_day),
-    }
+    OutsideWeather { thunder: thunder_now(s), wind_ms: e.map_or(0.0, |e| e.wind_ms), wind_from_deg: e.map_or(0.0, |e| e.wind_from.deg()), daylight: e.is_none_or(|e| e.is_day) }
 }
 
 /// Events of the scene's ledger overlapping the ledger minutes [m0, m1) (w2 4 hazards::events_between).
 pub fn events_between(s: &Scene, m0: i64, m1: i64) -> Vec<HazardEvent> {
-    s.hazards
-        .ledger
-        .as_ref()
-        .map(|l| hz::events_between(l, m0, m1).into_iter().cloned().collect())
-        .unwrap_or_default()
+    s.hazards.ledger.as_ref().map(|l| hz::events_between(l, m0, m1).into_iter().cloned().collect()).unwrap_or_default()
 }
 
 fn level_of(c: &HazardCue) -> PerceptLevel {
@@ -242,20 +216,11 @@ pub fn cue_code(k: CueKind) -> &'static str {
 /// The cues of the current moment (w2 3.6 perceive) plus the \[NEW\] precursors of the lead window.
 /// A quake vibration is a threat while it shakes; standing damage is shown at moment 0 only.
 pub fn cues(s: &Scene) -> Vec<HazardCue> {
-    let Some(l) = s.hazards.ledger.as_ref() else {
-        return vec![];
-    };
+    let Some(l) = s.hazards.ledger.as_ref() else { return vec![] };
     let w = window(s);
     let mut out = hz::scene_cues(l, w, &place_view(s), &outside_weather(s));
     for c in out.iter_mut() {
-        if matches!(
-            c.cue,
-            CueKind::Quake
-                | CueKind::Landslide
-                | CueKind::Avalanche
-                | CueKind::Mudflow
-                | CueKind::Eruption
-        ) {
+        if matches!(c.cue, CueKind::Quake | CueKind::Landslide | CueKind::Avalanche | CueKind::Mudflow | CueKind::Eruption) {
             c.threat = true;
         }
     }
@@ -274,21 +239,8 @@ pub fn cues(s: &Scene) -> Vec<HazardCue> {
                 HazardKind::WildfireReach { .. } => CueKind::SmokeSmell,
                 _ => continue,
             };
-            let channel = if k == CueKind::SmokeSmell {
-                Channel::Smell
-            } else {
-                Channel::Hearing
-            };
-            out.push(HazardCue {
-                cue: k,
-                channel,
-                level: hz::CueLevel::Noise,
-                bearing: CueBearing::Ahead,
-                threat: false,
-                event: Some(e.id.clone()),
-                strength: None,
-                damage: None,
-            });
+            let channel = if k == CueKind::SmokeSmell { Channel::Smell } else { Channel::Hearing };
+            out.push(HazardCue { cue: k, channel, level: hz::CueLevel::Noise, bearing: CueBearing::Ahead, threat: false, event: Some(e.id.clone()), strength: None, damage: None });
         }
     }
     out
@@ -301,18 +253,12 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
     if list.is_empty() {
         return;
     }
-    for a in s
-        .actors
-        .values()
-        .filter(|a| a.alive && !a.unconscious && a.pos.is_some())
-    {
+    for a in s.actors.values().filter(|a| a.alive && !a.unconscious && a.pos.is_some()) {
         for c in &list {
             if a.asleep && !(c.threat || c.channel == Channel::Vibration) {
                 continue;
             }
-            let Ok(w) = WhatKey::new(cue_code(c.cue)) else {
-                continue;
-            };
+            let Ok(w) = WhatKey::new(cue_code(c.cue)) else { continue };
             let mut flags = Vec::new();
             if c.threat {
                 flags.push(PerceptFlag::Threat);
@@ -326,17 +272,7 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
                     what.push(lv);
                 }
             }
-            p.entry(a.id).or_default().push(Percept {
-                src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32),
-                level: level_of(c),
-                bearing: bearing_of(c.bearing),
-                what,
-                traits: vec![],
-                flags,
-                strength: 1.0,
-                dist_m: None,
-                place: None,
-            });
+            p.entry(a.id).or_default().push(Percept { src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32), level: level_of(c), bearing: bearing_of(c.bearing), what, traits: vec![], flags, strength: 1.0, dist_m: None, place: None });
         }
     }
 }
@@ -372,31 +308,17 @@ pub fn hazard_cause(c: &DeathCause) -> Option<hz::DeathCause> {
 /// each degree once.
 fn fire_frights(s: &mut Scene) {
     let start = s.start.minute().0 + s.hazards.ledger_off_min;
-    let lit = s.fire.fire_ok
-        && s.hazards
-            .ledger
-            .as_ref()
-            .is_some_and(|l| hz::burning_at(l, s.place, start));
+    let lit = s.fire.fire_ok && s.hazards.ledger.as_ref().is_some_and(|l| hz::burning_at(l, s.place, start));
     if !lit {
         return;
     }
     let minute = s.minute;
     let mut worse: Vec<(u8, HazardFright)> = Vec::new();
     for (a, degree) in s.fire.degree.iter().filter(|(_, d)| **d >= 2) {
-        let (Some(person), Some(x)) = (a.person(), s.actor(*a)) else {
-            continue;
-        };
+        let (Some(person), Some(x)) = (a.person(), s.actor(*a)) else { continue };
         if s.hazards.burnt.get(&person).is_none_or(|d| d < degree) {
             let fear = fear::intensity(&Threat::Fire { degree: *degree }, x.height_m());
-            worse.push((
-                *degree,
-                HazardFright {
-                    person,
-                    minute,
-                    fear,
-                    panic: x.fear == FearState::Panic,
-                },
-            ));
+            worse.push((*degree, HazardFright { person, minute, fear, panic: x.fear == FearState::Panic }));
         }
     }
     for (degree, f) in worse {
@@ -416,30 +338,17 @@ fn fire_frights(s: &mut Scene) {
 pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     fire_frights(s);
     let mut out = Vec::new();
-    let Some(mut ledger) = s.hazards.ledger.take() else {
-        return out;
-    };
+    let Some(mut ledger) = s.hazards.ledger.take() else { return out };
     let w = window(s);
     let starting: Vec<HazardEvent> = hz::events_between(&ledger, w.0, w.1)
         .into_iter()
         .filter(|e| e.near && e.start >= w.0 && e.start < w.1 && !s.hazards.fired.contains(&e.id))
-        .filter(|e| {
-            !matches!(
-                e.data,
-                HazardKind::Thunder { .. }
-                    | HazardKind::Drought { .. }
-                    | HazardKind::DroughtEnd { .. }
-                    | HazardKind::Wildfire { .. }
-                    | HazardKind::VolcanoSigns { .. }
-            )
-        })
+        .filter(|e| !matches!(e.data, HazardKind::Thunder { .. } | HazardKind::Drought { .. } | HazardKind::DroughtEnd { .. } | HazardKind::Wildfire { .. } | HazardKind::VolcanoSigns { .. }))
         .cloned()
         .collect();
     if starting.is_empty() {
         // thunder harms without a public line; nothing else starts
-        let thunder = hz::events_between(&ledger, w.0, w.1)
-            .into_iter()
-            .any(|e| e.near && e.start >= w.0 && matches!(e.data, HazardKind::Thunder { .. }));
+        let thunder = hz::events_between(&ledger, w.0, w.1).into_iter().any(|e| e.near && e.start >= w.0 && matches!(e.data, HazardKind::Thunder { .. }));
         if !thunder {
             s.hazards.ledger = Some(ledger);
             return out;
@@ -447,27 +356,13 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     }
     for e in &starting {
         s.hazards.fired.insert(e.id.clone());
-        out.push(SceneEvent::new(
-            SceneEventKind::Hazard {
-                kind: e.data.code().to_string(),
-                event: e.id.clone(),
-            },
-            None,
-            s.moment,
-        ));
+        out.push(SceneEvent::new(SceneEventKind::Hazard { kind: e.data.code().to_string(), event: e.id.clone() }, None, s.moment));
     }
     let mut actors: Vec<hz::SceneActor> = Vec::new();
     let mut no_person = 0usize;
     for a in s.actors.values().filter(|a| a.alive && a.pos.is_some()) {
         match a.id.person() {
-            Some(p) => actors.push(hz::SceneActor {
-                person: p,
-                place: Some(s.place),
-                height_m: a.height_m(),
-                mass_kg: a.sheet.mass_kg,
-                alive: true,
-                threat: 0.0,
-            }),
+            Some(p) => actors.push(hz::SceneActor { person: p, place: Some(s.place), height_m: a.height_m(), mass_kg: a.sheet.mass_kg, alive: true, threat: 0.0 }),
             None => no_person += 1,
         }
     }
@@ -479,9 +374,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     // event, place and person), the simulated settlement disc and the local day length.
     let (Some(site_id), Some(site)) = (s.site, s.hazards.site.clone()) else {
         // the subject of the gap of scene start, so one missing input is one row
-        let about = s
-            .site
-            .map_or_else(|| "None".to_string(), |x| format!("{x:?}"));
+        let about = s.site.map_or_else(|| "None".to_string(), |x| format!("{x:?}"));
         s.gap(LinkId::Hazards, "hazards.no_site", about);
         s.hazards.ledger = Some(ledger);
         return out;
@@ -491,10 +384,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         None => {
             // a site set by the host without the settlement figures: one-resident disc, 24 h day
             s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
-            SceneSettle {
-                settle_km: we_sim::hazards::sim_footprint_km(1),
-                day_min: 1440,
-            }
+            SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(1), day_min: 1440 }
         }
     };
     let tables = hz::tables_for(&site, settle.day_min as f64);
@@ -502,85 +392,34 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     let params = hz::HazardParams::default();
     let Some((class, roof)) = s.hazards.building else {
         // the site's facts were set by the host without the building: no class to resolve with
-        s.gap(
-            LinkId::Hazards,
-            "hazards.no_building",
-            format!("{:?}", s.place),
-        );
+        s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
         s.hazards.ledger = Some(ledger);
         return out;
     };
     // The settlement graph of the daily step with the scene place as it is now: a slide or a strike
     // that lands on another place does nothing here. The scene place stays in the building the graph has
     // it in, since a roof strike picks buildings. A place the graph does not know is one more place.
-    let home = s
-        .hazards
-        .homes
-        .iter()
-        .find(|p| p.id == s.place)
-        .and_then(|p| p.home);
+    let home = s.hazards.homes.iter().find(|p| p.id == s.place).and_then(|p| p.home);
     let ground_burns = match s.place_kind {
         Some(kind) => hz::ground_burns(kind),
         None => {
             // a scene set by the host without its place kind; only a wildfire front outdoors reads the ground
-            if outdoor(s)
-                && starting
-                    .iter()
-                    .any(|e| matches!(e.data, HazardKind::WildfireReach { .. }))
-            {
-                s.gap(
-                    LinkId::Hazards,
-                    "hazards.no_place_kind",
-                    format!("{:?}", s.place),
-                );
+            if outdoor(s) && starting.iter().any(|e| matches!(e.data, HazardKind::WildfireReach { .. })) {
+                s.gap(LinkId::Hazards, "hazards.no_place_kind", format!("{:?}", s.place));
             }
             false
         }
     };
-    let here = PlaceInfo {
-        id: s.place,
-        indoor: !outdoor(s),
-        home,
-        ground_burns,
-        class,
-        roof,
-    };
-    let places: Vec<PlaceInfo> = s
-        .hazards
-        .homes
-        .iter()
-        .copied()
-        .filter(|p| p.id != s.place)
-        .chain([here])
-        .collect();
-    let none = SceneWeather {
-        day: 0,
-        hours: vec![],
-        month: MonthClimate::default(),
-    };
+    let here = PlaceInfo { id: s.place, indoor: !outdoor(s), home, ground_burns, class, roof };
+    let places: Vec<PlaceInfo> = s.hazards.homes.iter().copied().filter(|p| p.id != s.place).chain([here]).collect();
+    let none = SceneWeather { day: 0, hours: vec![], month: MonthClimate::default() };
     let weather = s.hazards.weather.clone().unwrap_or(none);
-    let ctx = SettlementCtx {
-        site: &site,
-        tables: &tables,
-        weather: &weather,
-        day_min: settle.day_min,
-        settle_km: settle.settle_km,
-        tech: s.tech,
-        places: &places,
-        people: &[],
-        hearths: &[],
-        dice: &dice,
-        params: &params,
-    };
+    let ctx = SettlementCtx { site: &site, tables: &tables, weather: &weather, day_min: settle.day_min, settle_km: settle.settle_km, tech: s.tech, places: &places, people: &[], hearths: &[], dice: &dice, params: &params };
     // One event at a time, in the order of the ledger: `SceneActor.threat` is the highest threat of
     // the events it is resolved for, and each event frightens by its own (w2 3.6), from its own start.
     // Who was settled (`applied`) and who is dead carries over from one to the next. An event that
     // started before this moment strikes nobody now, so it is no threat of this moment either.
-    let events: Vec<HazardEvent> = hz::events_between(&ledger, w.0, w.1)
-        .into_iter()
-        .filter(|e| e.start >= w.0)
-        .cloned()
-        .collect();
+    let events: Vec<HazardEvent> = hz::events_between(&ledger, w.0, w.1).into_iter().filter(|e| e.start >= w.0).cloned().collect();
     let kept = std::mem::take(&mut ledger.events);
     let mut fx = Vec::new();
     let mut threats: BTreeMap<(&str, PersonId), f64> = BTreeMap::new();
@@ -615,20 +454,10 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         let who = ActorId::from(a.person);
         for e in &starting {
             let threat = match e.data {
-                HazardKind::Flood {
-                    depth_m, flow_ms, ..
-                } => Threat::Water { depth_m, flow_ms },
-                _ => Threat::Strike {
-                    lethality: threats[&(e.id.as_str(), a.person)],
-                },
+                HazardKind::Flood { depth_m, flow_ms, .. } => Threat::Water { depth_m, flow_ms },
+                _ => Threat::Strike { lethality: threats[&(e.id.as_str(), a.person)] },
             };
-            if let Some(ev) = fear::check(
-                s,
-                who,
-                &threat,
-                0.0,
-                ("fear", who, "hazard", e.id.as_str(), u64::from(s.moment)),
-            ) {
+            if let Some(ev) = fear::check(s, who, &threat, 0.0, ("fear", who, "hazard", e.id.as_str(), u64::from(s.moment))) {
                 out.push(ev);
                 caught.entry((a.person, struck(e.start))).or_insert(0.0);
             }
@@ -637,24 +466,14 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
     for f in fx {
         let who = ActorId::from(f.person);
         if f.outcome != HarmOutcome::Fled {
-            s.hazards
-                .applied
-                .entry(f.event.clone())
-                .or_default()
-                .insert(f.person);
+            s.hazards.applied.entry(f.event.clone()).or_default().insert(f.person);
         }
         match f.outcome {
             HarmOutcome::Death(c) => {
                 if let Some(x) = s.actor_mut(who) {
                     x.alive = false;
                 }
-                out.push(SceneEvent::new(
-                    SceneEventKind::Death {
-                        cause: death_cause(c),
-                    },
-                    Some(who),
-                    s.moment,
-                ));
+                out.push(SceneEvent::new(SceneEventKind::Death { cause: death_cause(c) }, Some(who), s.moment));
             }
             HarmOutcome::Wounds(ws) => {
                 let felt = caught.entry((f.person, struck(f.minute))).or_insert(0.0);
@@ -664,10 +483,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
                     }
                     // the body takes the id of the sheet's row, so an aid of the wound reaches it there
                     let id = Some(hazard_wound_id(who, f.event.as_str(), k as u64));
-                    s.effects.push(Effect::Wound {
-                        who,
-                        wound: WoundSpec { id, ..wound },
-                    });
+                    s.effects.push(Effect::Wound { who, wound: WoundSpec { id, ..wound } });
                 }
             }
             // A flight costs nothing here and is left to the daily step (see above), which decides from the
@@ -676,15 +492,8 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         }
     }
     for ((person, minute), fear) in caught {
-        let panic = s
-            .actor(ActorId::from(person))
-            .is_some_and(|a| a.fear == FearState::Panic);
-        s.hazards.frights.push(HazardFright {
-            person,
-            minute,
-            fear,
-            panic,
-        });
+        let panic = s.actor(ActorId::from(person)).is_some_and(|a| a.fear == FearState::Panic);
+        s.hazards.frights.push(HazardFright { person, minute, fear, panic });
     }
     s.hazards.ledger = Some(ledger);
     out
@@ -706,20 +515,14 @@ pub fn leave(s: &mut Scene, w: &mut LinkWorld<'_>, who: ActorId) {
 /// of the site, where the daily step skips them. The scene's own ledger keeps it, so who comes back
 /// into the scene is not struck again either.
 fn fold_applied(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
-    let Some(st) = s.site.and_then(|site| w.state.sites.get_mut(site)) else {
-        return;
-    };
+    let Some(st) = s.site.and_then(|site| w.state.sites.get_mut(site)) else { return };
     for (id, people) in s.hazards.applied.iter_mut() {
         let settled: BTreeSet<PersonId> = match who {
             Some(p) => people.take(&p).into_iter().collect(),
             None => std::mem::take(people),
         };
         if !settled.is_empty() {
-            st.hazards
-                .applied
-                .entry(id.clone())
-                .or_default()
-                .extend(settled);
+            st.hazards.applied.entry(id.clone()).or_default().extend(settled);
         }
     }
     s.hazards.applied.retain(|_, people| !people.is_empty());
@@ -734,10 +537,7 @@ fn fold_applied(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
 /// rolled here. Fear no stronger than what the person still has changes nothing; a raise is
 /// reported in `HazardScene.raised`.
 fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
-    let (frights, stay): (Vec<HazardFright>, Vec<HazardFright>) =
-        std::mem::take(&mut s.hazards.frights)
-            .into_iter()
-            .partition(|f| who.is_none_or(|p| p == f.person));
+    let (frights, stay): (Vec<HazardFright>, Vec<HazardFright>) = std::mem::take(&mut s.hazards.frights).into_iter().partition(|f| who.is_none_or(|p| p == f.person));
     s.hazards.frights = stay;
     if frights.is_empty() {
         return;
@@ -751,9 +551,7 @@ fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
     let now = s.minute;
     let mut left: BTreeMap<PersonId, f64> = BTreeMap::new();
     for f in frights {
-        let (alive, panicked) = s
-            .actor(ActorId::from(f.person))
-            .map_or((true, f.panic), |a| (a.alive, a.fear == FearState::Panic));
+        let (alive, panicked) = s.actor(ActorId::from(f.person)).map_or((true, f.panic), |a| (a.alive, a.fear == FearState::Panic));
         if !alive {
             continue;
         }
@@ -768,17 +566,9 @@ fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
         *x = x.max(we_mind::mind::morale::calm(felt, now - f.minute, morale));
     }
     for (pid, x) in left {
-        let Some(p) = w.state.people.get_mut(pid).filter(|p| p.core.alive) else {
-            continue;
-        };
+        let Some(p) = w.state.people.get_mut(pid).filter(|p| p.core.alive) else { continue };
         if x > p.mind.fear.at(now, morale) {
-            s.hazards.raised.push(we_mind::effects::raise_fear(
-                &mut p.mind,
-                pid,
-                now,
-                x,
-                &or.mind,
-            ));
+            s.hazards.raised.push(we_mind::effects::raise_fear(&mut p.mind, pid, now, x, &or.mind));
         }
     }
 }
@@ -787,12 +577,7 @@ fn store_fear(s: &mut Scene, w: &mut LinkWorld<'_>, who: Option<PersonId>) {
 /// same id, so a repeated resolve never doubles it). The scene's sheet and the wound effect for the
 /// world's body both use it.
 pub fn hazard_wound_id(a: ActorId, event: &str, k: u64) -> we_contracts::keys::WoundId {
-    we_contracts::keys::WoundId(
-        we_core::rng::Stream::root(we_core::id::WorldSeed(0))
-            .sub(("hazard_wound", a, event, k))
-            .u64("id")
-            >> 1,
-    )
+    we_contracts::keys::WoundId(we_core::rng::Stream::root(we_core::id::WorldSeed(0)).sub(("hazard_wound", a, event, k)).u64("id") >> 1)
 }
 
 /// \[NEW\] A hazard wound also lands on the scene's sheet at once (w2 3.6 says only "harm with the
@@ -800,41 +585,21 @@ pub fn hazard_wound_id(a: ActorId, event: &str, k: u64) -> we_contracts::keys::W
 /// new wounds and the fight see it within the same scene. A wound with an invalid severity
 /// (above SEVERITY_MAX) or a non-finite / negative bleeding is skipped with the gap
 /// 'hazards.wound_invalid' (w2 6: "schema-invalid wound skipped").
-pub fn put_wound(
-    s: &mut Scene,
-    who: ActorId,
-    event: &str,
-    k: u64,
-    w: &we_contracts::effect::WoundSpec,
-) -> bool {
-    if w.severity > we_contracts::body::SEVERITY_MAX
-        || !w.bleed_ml_min.is_finite()
-        || w.bleed_ml_min < 0.0
-    {
+pub fn put_wound(s: &mut Scene, who: ActorId, event: &str, k: u64, w: &we_contracts::effect::WoundSpec) -> bool {
+    if w.severity > we_contracts::body::SEVERITY_MAX || !w.bleed_ml_min.is_finite() || w.bleed_ml_min < 0.0 {
         s.gap(LinkId::Hazards, "hazards.wound_invalid", event);
         return false;
     }
     let id = hazard_wound_id(who, event, k);
     let minute = s.minute;
-    let Some(x) = s.actor_mut(who) else {
-        return false;
-    };
+    let Some(x) = s.actor_mut(who) else { return false };
     if x.sheet.wounds.iter().any(|o| o.id == id) {
         return false;
     }
-    let mut wound = we_contracts::body::Wound::new(
-        id,
-        w.part,
-        w.kind,
-        w.severity,
-        we_core::time::Instant::at_minute(minute),
-    );
+    let mut wound = we_contracts::body::Wound::new(id, w.part, w.kind, w.severity, we_core::time::Instant::at_minute(minute));
     wound.bleed_ml_min = w.bleed_ml_min;
     wound.dirty_water = w.dirty_water;
-    wound.extra.insert(
-        "hazard".to_string(),
-        we_contracts::simple::SimpleValue::text(event),
-    );
+    wound.extra.insert("hazard".to_string(), we_contracts::simple::SimpleValue::text(event));
     x.sheet.wounds.push(wound);
     true
 }
@@ -856,16 +621,8 @@ fn wound_fear(s: &mut Scene, who: ActorId, w: &we_contracts::effect::WoundSpec) 
     };
     // a wound without a part lands on the chest, as in the world body (`we_sim::daily::wound_body`)
     let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
-    let row = we_body::types::Wound::new(
-        we_contracts::keys::WoundId(0),
-        part,
-        w.kind,
-        w.severity,
-        w.bleed_ml_min,
-        we_core::time::Instant::at_minute(s.minute),
-    );
-    let lethality =
-        we_body::bleeding::wound_lethality(&row, we_checks::body_ref::blood_volume_l(&body));
+    let row = we_body::types::Wound::new(we_contracts::keys::WoundId(0), part, w.kind, w.severity, w.bleed_ml_min, we_core::time::Instant::at_minute(s.minute));
+    let lethality = we_body::bleeding::wound_lethality(&row, we_checks::body_ref::blood_volume_l(&body));
     we_mind::mind::morale::round3(fear::intensity(&Threat::Strike { lethality }, height_m))
 }
 
@@ -880,49 +637,24 @@ fn port_at(s: &mut Scene, _a: ActorId, _c: &PortCall) -> PortReply {
     }
     if let Some(l) = s.hazards.ledger.as_ref() {
         // A row whose fire is out before the window is not burning (spec-body-env:SPEC5-02).
-        r = r.with(
-            "burning",
-            if hz::burning_at(l, s.place, w.0) {
-                1.0
-            } else {
-                0.0
-            },
-        );
-        r = r.with(
-            "damage",
-            hz::damage_of(l, s.place).map_or(0.0, |d| f64::from(d.level)),
-        );
+        r = r.with("burning", if hz::burning_at(l, s.place, w.0) { 1.0 } else { 0.0 });
+        r = r.with("damage", hz::damage_of(l, s.place).map_or(0.0, |d| f64::from(d.level)));
     }
     r.with("active", n)
 }
 
 /// World queries of w2 4 over the world state.
-pub fn damage_of(
-    w: &LinkWorld<'_>,
-    site: we_core::id::SiteId,
-    place: we_core::id::PlaceId,
-) -> Option<hz::PlaceDamage> {
+pub fn damage_of(w: &LinkWorld<'_>, site: we_core::id::SiteId, place: we_core::id::PlaceId) -> Option<hz::PlaceDamage> {
     hz::damage_of(&w.state.sites.get(site)?.hazards, place)
 }
 /// Places of a settlement on fire at ledger minute `at` (`SiteState::ledger_minute` of the instant
 /// asked about; a burnt-out row is not listed).
-pub fn place_fires(
-    w: &LinkWorld<'_>,
-    site: we_core::id::SiteId,
-    at: i64,
-) -> BTreeMap<we_core::id::PlaceId, hz::BurningPlace> {
-    w.state
-        .sites
-        .get(site)
-        .map(|s| hz::place_fires(&s.hazards, at))
-        .unwrap_or_default()
+pub fn place_fires(w: &LinkWorld<'_>, site: we_core::id::SiteId, at: i64) -> BTreeMap<we_core::id::PlaceId, hz::BurningPlace> {
+    w.state.sites.get(site).map(|s| hz::place_fires(&s.hazards, at)).unwrap_or_default()
 }
 /// Price factor of a good at a settlement (1.0 without a shock).
 pub fn price_factor(w: &LinkWorld<'_>, site: we_core::id::SiteId, good: hz::Good) -> f64 {
-    w.state
-        .sites
-        .get(site)
-        .map_or(1.0, |s| hz::price_factor(&s.hazards, good))
+    w.state.sites.get(site).map_or(1.0, |s| hz::price_factor(&s.hazards, good))
 }
 
 /// The hazards link.
@@ -960,44 +692,20 @@ impl Link for HazardsLink {
         if let Some(f) = &site_facts {
             // the building of the scene place is its row of the graph; a place that is nobody's home
             // has the housing of the site
-            let homes = we_sim::hazards::home_places(
-                w.state,
-                w.oracles.and_then(|o| o.place_graph(site)),
-                site,
-                st.tech,
-                f,
-            );
-            let own = homes
-                .iter()
-                .find(|p| p.id == s.place)
-                .map(|p| (p.class, p.roof));
-            s.hazards.building =
-                Some(own.unwrap_or_else(|| we_sim::hazards::building_class(st.tech, f, st.urban)));
+            let homes = we_sim::hazards::home_places(w.state, w.oracles.and_then(|o| o.place_graph(site)), site, st.tech, f);
+            let own = homes.iter().find(|p| p.id == s.place).map(|p| (p.class, p.roof));
+            s.hazards.building = Some(own.unwrap_or_else(|| we_sim::hazards::building_class(st.tech, f, st.urban)));
             s.hazards.homes = homes;
         }
         s.hazards.site = site_facts;
-        s.hazards.settle = Some(SceneSettle {
-            settle_km: we_sim::hazards::sim_footprint_km(w.state.residents(site).len()),
-            day_min: i64::from(day_min),
-        });
+        s.hazards.settle = Some(SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(w.state.residents(site).len()), day_min: i64::from(day_min) });
         let day = clock.local(s.start).day;
         let hours = day_min.div_ceil(60).max(1);
         let start = clock.day_start(day);
         let wx = w.oracles.and_then(|o| o.weather.as_ref());
-        let rows = wx.and_then(|x| {
-            Some((
-                x.hazard_hours(lat, lon, start, hours)?,
-                x.month_climate(lat, lon, start)?,
-            ))
-        });
+        let rows = wx.and_then(|x| Some((x.hazard_hours(lat, lon, start, hours)?, x.month_climate(lat, lon, start)?)));
         match rows {
-            Some((h, month)) if !h.is_empty() => {
-                s.hazards.weather = Some(SceneWeather {
-                    day: day.0,
-                    hours: h,
-                    month,
-                })
-            }
+            Some((h, month)) if !h.is_empty() => s.hazards.weather = Some(SceneWeather { day: day.0, hours: h, month }),
             _ => s.gap(LinkId::Hazards, "hazards.no_weather", format!("{site:?}")),
         }
         Ok(())
@@ -1011,12 +719,7 @@ impl Link for HazardsLink {
     }
     /// Who this scene settled an event for goes back into the world's ledger (the daily step skips
     /// them), the fear of the threatened into their minds.
-    fn scene_end(
-        &self,
-        s: &mut Scene,
-        w: &mut LinkWorld<'_>,
-        _l: Option<&we_contracts::scene::SceneLog>,
-    ) -> LinkResult<()> {
+    fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, _l: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
         store_fear(s, w, None);
         fold_applied(s, w, None);
         Ok(())

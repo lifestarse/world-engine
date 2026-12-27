@@ -4,14 +4,15 @@ impl<S: EventStore> Engine<S> {
     /// The order in which the present actors of a moment act (w3 3.12 step 1) on the decisions
     /// taken for them. One reading of the outside serves all their acts, and there is none when no
     /// act is timed or the scene has a point of its own.
-    pub(in super::super) fn moment_order(
+    pub(super) fn moment_order(
         &self,
         run: &SceneRun,
         decided: &BTreeMap<ActorId, crate::control::Pending>,
         at: Instant,
     ) -> Vec<ActorId> {
-        let outside =
-            LazyCell::new(|| we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at));
+        let outside = LazyCell::new(|| {
+            we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
+        });
         let rows: Vec<(ActorId, f64, f64)> = run
             .scene
             .present()
@@ -32,7 +33,7 @@ impl<S: EventStore> Engine<S> {
     /// line, and no louder than his body lets him. Who has no breath for the first word, or cannot
     /// speak for another reason (the link refuses with `NoWords` and hands no speech over), says
     /// nothing, so nobody is addressed.
-    pub(in super::super) fn apply_link(
+    pub(super) fn apply_link(
         &mut self,
         run: &mut SceneRun,
         id: SceneId,
@@ -92,9 +93,11 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let refused = !res.done && res.feel == Some(Feel::Refused);
-        let feel = res
-            .feel
-            .unwrap_or(if res.done { Feel::Done } else { Feel::Refused });
+        let feel = res.feel.unwrap_or(if res.done {
+            Feel::Done
+        } else {
+            Feel::Refused
+        });
         if let Some(kind) = res.public {
             let ev = SceneEvent::new(kind, Some(a), run.scene.moment).on(res.target);
             deeds.push(run.scene.emit(ev));
@@ -148,9 +151,14 @@ impl<S: EventStore> Engine<S> {
         };
         let ground = ground_in(&run.scene, b, outside);
         let reaction_ms = self.reaction_of(a, at);
-        let Some(t) =
-            we_links::timing::PersonTiming::new(&self.st, &self.or, a, at, &ground, reaction_ms)
-        else {
+        let Some(t) = we_links::timing::PersonTiming::new(
+            &self.st,
+            &self.or,
+            a,
+            at,
+            &ground,
+            reaction_ms,
+        ) else {
             return 0.0;
         };
         // Not the port method: an act he cannot do is resolved last, not first.
@@ -168,7 +176,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Reaction time of an actor for the resolve order, ms (w3 3.12 step 1): 240 / reaction
     /// capacity of the body; no body -> last.
-    pub(in super::super) fn reaction_of(&self, a: ActorId, at: Instant) -> f64 {
+    pub(super) fn reaction_of(&self, a: ActorId, at: Instant) -> f64 {
         let Some(pid) = a.person() else {
             return f64::INFINITY;
         };
@@ -182,7 +190,7 @@ impl<S: EventStore> Engine<S> {
     /// Tie shifts of the perceived deeds of a moment (w3 3.12.5): one appraisal per perceiving
     /// person in his role; the actor is who the perceiver saw (the true actor: perception of the
     /// fight does not misattribute deeds). \[NEW\] no base ties (NoBases).
-    pub(in super::super) fn tie_shifts(
+    pub(super) fn tie_shifts(
         &mut self,
         id: SceneId,
         rows: &[moment::FightRow],
@@ -225,7 +233,7 @@ impl<S: EventStore> Engine<S> {
     /// Wakes the bodies of those the perceive point of the moment at `at` woke (w2 3.10), before the
     /// decisions are asked for: acts, menus and reaction times read the body. What the
     /// controllers felt or heard of it joins the inbox of the decision they now owe.
-    pub(in super::super) fn wake_before_inputs(
+    pub(super) fn wake_before_inputs(
         &mut self,
         id: SceneId,
         woken: &[(ActorId, we_body::types::Cause)],
@@ -254,7 +262,7 @@ impl<S: EventStore> Engine<S> {
     /// does not wake from a sound or a touch. The end of the sleep that was broken off holds nobody
     /// any longer: who is woken is free from that minute on, once the scene lets him go
     /// (DECISIONS.md 35).
-    pub(in super::super) fn wake_bodies(
+    pub(super) fn wake_bodies(
         &mut self,
         run: &SceneRun,
         id: SceneId,
@@ -301,11 +309,7 @@ impl<S: EventStore> Engine<S> {
     /// The outside of the site of a scene at `at`, for the bodies of its cast (`body_env_in`). It samples
     /// the terrain and the sun: it is read only for a scene without a point of its own, which is the only
     /// one that takes it.
-    pub(in super::super) fn outside_of_bodies(
-        &self,
-        run: &SceneRun,
-        at: Instant,
-    ) -> we_contracts::body::BodyEnv {
+    pub(super) fn outside_of_bodies(&self, run: &SceneRun, at: Instant) -> we_contracts::body::BodyEnv {
         match run.scene.env {
             Some(_) => we_contracts::body::BodyEnv::default(),
             None => we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at),
@@ -320,7 +324,7 @@ impl<S: EventStore> Engine<S> {
     /// at the open and at an admission, `cast_to_moment` before the moment): what the moment did to
     /// them, a wound or a faint, runs for this moment only. Holds in water, doze, the scene copy of the
     /// body.
-    pub(in super::super) fn body_tick(
+    pub(super) fn body_tick(
         &mut self,
         run: &mut SceneRun,
         id: SceneId,
@@ -368,10 +372,13 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             for (holder, rec) in moves {
-                let swim_hold = rec.verb.as_deref().is_some_and(|v| {
-                    matches!(v, "hold_on_water" | "tow_to_shore")
-                        && moment::swim_of_verb(v).is_some()
-                });
+                let swim_hold = rec
+                    .verb
+                    .as_deref()
+                    .is_some_and(|v| {
+                        matches!(v, "hold_on_water" | "tow_to_shore")
+                            && moment::swim_of_verb(v).is_some()
+                    });
                 if let (true, Target::Actor(t)) = (swim_hold, &rec.target) {
                     holds.entry(*holder).or_insert(*t);
                 }
@@ -401,15 +408,8 @@ impl<S: EventStore> Engine<S> {
                     let (hp, tp) = (holder.person()?, target.person()?);
                     let mut other = self.st.people.get_mut(tp)?.body.take()?;
                     let r = match self.st.people.get_mut(hp).and_then(|p| p.body.as_mut()) {
-                        Some(hb) => {
-                            we_body::care::hold_in_water(hb, &mut other, 0.0, 1000.0, &params)
-                        }
-                        None => we_body::care::HoldResult {
-                            held: false,
-                            mode: None,
-                            fail: Some(we_body::care::HoldFail::HolderCannotAct),
-                            need_n: 0.0,
-                        },
+                        Some(hb) => we_body::care::hold_in_water(hb, &mut other, 0.0, 1000.0, &params),
+                        None => we_body::care::HoldResult { held: false, mode: None, fail: Some(we_body::care::HoldFail::HolderCannotAct), need_n: 0.0 },
                     };
                     if let Some(p) = self.st.people.get_mut(tp) {
                         p.body = Some(other);

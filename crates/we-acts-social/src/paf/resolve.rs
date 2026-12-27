@@ -2,16 +2,12 @@ use super::*;
 
 pub fn topic_skill(topic: &str) -> Option<SkillId> {
     let t = topic.to_lowercase();
-    TOPIC_SKILL
-        .iter()
-        .filter(|(s, _)| t.contains(s))
-        .max_by_key(|(s, _)| (s.len(), std::cmp::Reverse(*s)))
-        .map(|(_, k)| *k)
+    TOPIC_SKILL.iter().filter(|(s, _)| t.contains(s)).max_by_key(|(s, _)| (s.len(), std::cmp::Reverse(*s))).map(|(_, k)| *k)
 }
 
 /// Whom the act is done with or against: first of partners, recipient, patient (kind other) other than the
 /// actor.
-pub(in super::super) fn partner_of(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
+pub(super) fn partner_of(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
     let mut cand: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     cand.extend(f.recipient);
     if c.patient == PatientKind::Other {
@@ -27,34 +23,19 @@ pub(in super::super) fn partner_of(c: &PafClass, f: &PafFrame, x: &PafFacts) -> 
 pub fn opponent(c: &PafClass, f: &PafFrame, x: &PafFacts) -> Option<ActorId> {
     partner_of(c, f, x).or_else(|| {
         let shown = c.needs.iter().any(|n| n == "audience");
-        x.audience
-            .iter()
-            .filter(|_| shown)
-            .flatten()
-            .copied()
-            .find(|a| *a != f.actor)
+        x.audience.iter().filter(|_| shown).flatten().copied().find(|a| *a != f.actor)
     })
 }
 
 pub fn check_of(c: &PafClass, f: &PafFrame, x: &PafFacts, conds: &BTreeSet<String>) -> PCheck {
-    let skill = if c.topic_skill {
-        f.topic.as_deref().and_then(topic_skill).or(c.skill)
-    } else {
-        c.skill
-    };
-    let Some(skill) = skill else {
-        return PCheck::None;
-    };
+    let skill = if c.topic_skill { f.topic.as_deref().and_then(topic_skill).or(c.skill) } else { c.skill };
+    let Some(skill) = skill else { return PCheck::None };
     let harder = c.harder.iter().filter(|h| conds.contains(*h)).count() as i32;
     let easier = c.easier.iter().filter(|h| conds.contains(*h)).count() as i32;
     let mut spec = CheckSpec::plain(skill, c.diff.harder(harder - easier));
     if c.versus.is_some() || c.topic_skill {
         if let Some(o) = opponent(c, f, x) {
-            spec.versus = Some(if c.topic_skill {
-                skill
-            } else {
-                c.versus.unwrap_or(skill)
-            });
+            spec.versus = Some(if c.topic_skill { skill } else { c.versus.unwrap_or(skill) });
             spec.opponent = Some(o);
             return PCheck::Opposed(spec);
         }
@@ -71,35 +52,20 @@ pub fn cost(c: &PafClass, f: &PafFrame, x: &PafFacts, variant: Option<&str>) -> 
     let (typ, lo, hi) = v.and_then(|v| v.work_min).unwrap_or(c.work_min);
     let met = v.and_then(|v| v.met).unwrap_or(c.met);
     let fixed = match c.duration {
-        Some(DurationKey::FastDays) => x
-            .customs
-            .as_ref()
-            .map(|cu| f64::from(cu.fast_days) * x.day_min),
-        Some(DurationKey::MourningDays) => x
-            .customs
-            .as_ref()
-            .map(|cu| f64::from(cu.mourning_days) * x.day_min),
-        Some(DurationKey::WalkDestination) => x
-            .dest_km
-            .map(|km| km / (WALK_KMH * WALK_H_PER_DAY) * x.day_min),
+        Some(DurationKey::FastDays) => x.customs.as_ref().map(|cu| f64::from(cu.fast_days) * x.day_min),
+        Some(DurationKey::MourningDays) => x.customs.as_ref().map(|cu| f64::from(cu.mourning_days) * x.day_min),
+        Some(DurationKey::WalkDestination) => x.dest_km.map(|km| km / (WALK_KMH * WALK_H_PER_DAY) * x.day_min),
         None => None,
     };
     let minutes = match fixed {
         Some(m) => m.clamp(lo, hi),
         None => {
-            let inst_opt = v
-                .map(|v| &v.instrument_opt)
-                .filter(|o| !o.is_empty())
-                .unwrap_or(&c.instrument_opt);
+            let inst_opt = v.map(|v| &v.instrument_opt).filter(|o| !o.is_empty()).unwrap_or(&c.instrument_opt);
             let mut helpers = 0;
-            if !inst_opt.is_empty() && (f.instrument.is_some() || x.has_any(inst_opt) == Some(true))
-            {
+            if !inst_opt.is_empty() && (f.instrument.is_some() || x.has_any(inst_opt) == Some(true)) {
                 helpers += 1;
             }
-            let partner = f.recipient.is_some()
-                || x.partners
-                    .as_ref()
-                    .is_some_and(|p| p.iter().any(|a| *a != f.actor));
+            let partner = f.recipient.is_some() || x.partners.as_ref().is_some_and(|p| p.iter().any(|a| *a != f.actor));
             if partner && c.easier.iter().any(|e| e == "partner") {
                 helpers += 1;
             }
@@ -111,12 +77,7 @@ pub fn cost(c: &PafClass, f: &PafFrame, x: &PafFacts, variant: Option<&str>) -> 
         }
     };
     let minutes = r2(minutes);
-    Some(PCost {
-        minutes,
-        met,
-        process: c.process_always || minutes > x.step_min,
-        passive: c.passive,
-    })
+    Some(PCost { minutes, met, process: c.process_always || minutes > x.step_min, passive: c.passive })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -147,7 +108,7 @@ pub fn grade_of(c: &PafClass, degree: Option<i8>, won: Option<bool>, custom_hit:
     }
 }
 
-pub(in super::super) fn full(c: &PafClass, custom_hit: bool) -> Grade {
+pub(super) fn full(c: &PafClass, custom_hit: bool) -> Grade {
     if custom_hit && c.fx.contains_key(&Grade::FullCustom) {
         Grade::FullCustom
     } else {
@@ -168,7 +129,7 @@ pub fn fx_rows(c: &PafClass, g: Grade) -> &[FxRow] {
     fb.and_then(|g| c.fx.get(&g)).map_or(&[], Vec::as_slice)
 }
 
-pub(in super::super) fn offence_of(s: &str) -> Option<Offence> {
+pub(super) fn offence_of(s: &str) -> Option<Offence> {
     Some(match s {
         "struck" => Offence::Struck,
         "stole" => Offence::Stole,
@@ -180,105 +141,44 @@ pub(in super::super) fn offence_of(s: &str) -> Option<Offence> {
 }
 
 /// Qualifications of an act per the society table.
-pub fn society_of(
-    c: &PafClass,
-    f: &PafFrame,
-    x: &PafFacts,
-    state: Option<CustomState>,
-) -> Vec<PQual> {
+pub fn society_of(c: &PafClass, f: &PafFrame, x: &PafFacts, state: Option<CustomState>) -> Vec<PQual> {
     let me = f.actor;
-    let owned_other = |e: &Option<Ent>| {
-        e.as_ref()
-            .and_then(|e| x.owners.get(e))
-            .is_some_and(|o| *o != me)
-    };
-    let public = x
-        .audience
-        .as_ref()
-        .is_some_and(|a| a.iter().any(|w| *w != me));
+    let owned_other = |e: &Option<Ent>| e.as_ref().and_then(|e| x.owners.get(e)).is_some_and(|o| *o != me);
+    let public = x.audience.as_ref().is_some_and(|a| a.iter().any(|w| *w != me));
     let hears = x.flags.get("hears").copied().unwrap_or(true);
     let mut out = Vec::new();
     for key in &c.society {
-        let Some(row) = society_table().get(key) else {
-            continue;
-        };
+        let Some(row) = society_table().get(key) else { continue };
         let (hit, victim): (bool, Option<Ent>) = match row.when.as_str() {
             w if w.starts_with("law_bans:") => (x.bans.contains(&w["law_bans:".len()..]), None),
-            "patient_no_consent" => (
-                x.flag_false("patient_consent") && f.patient.is_some() && !f.patient_is_self(),
-                f.patient.clone(),
-            ),
-            "patient_owned_other" => (
-                owned_other(&f.patient),
-                f.patient
-                    .as_ref()
-                    .and_then(|p| x.owners.get(p))
-                    .map(|o| Ent::Actor(*o)),
-            ),
-            "material_owned_other" => (
-                owned_other(&f.material),
-                f.material
-                    .as_ref()
-                    .and_then(|p| x.owners.get(p))
-                    .map(|o| Ent::Actor(*o)),
-            ),
+            "patient_no_consent" => (x.flag_false("patient_consent") && f.patient.is_some() && !f.patient_is_self(), f.patient.clone()),
+            "patient_owned_other" => (owned_other(&f.patient), f.patient.as_ref().and_then(|p| x.owners.get(p)).map(|o| Ent::Actor(*o))),
+            "material_owned_other" => (owned_other(&f.material), f.material.as_ref().and_then(|p| x.owners.get(p)).map(|o| Ent::Actor(*o))),
             "patient_hears" => (f.patient.is_some() && hears, f.patient.clone()),
             "recipient_hears" => (f.recipient.is_some() && hears, f.recipient.map(Ent::Actor)),
             "custom_strange_public" => (state == Some(CustomState::Strange) && public, None),
             "officiant_missing_public" => (x.flag_false("officiant") && public, None),
             "place_owned_other" => {
                 let pl = x.place_id.map(Ent::Place);
-                (
-                    owned_other(&pl),
-                    pl.as_ref()
-                        .and_then(|p| x.owners.get(p))
-                        .map(|o| Ent::Actor(*o)),
-                )
+                (owned_other(&pl), pl.as_ref().and_then(|p| x.owners.get(p)).map(|o| Ent::Actor(*o)))
             }
             "destination_closed" => (x.flag_true("destination_closed"), f.destination.clone()),
             _ => (false, None),
         };
         if hit {
-            let event = row
-                .offence
-                .as_deref()
-                .and_then(offence_of)
-                .map(|o| LawEvent::new(o, me, victim));
-            out.push(PQual {
-                key: key.clone(),
-                event,
-            });
+            let event = row.offence.as_deref().and_then(offence_of).map(|o| LawEvent::new(o, me, victim));
+            out.push(PQual { key: key.clone(), event });
         }
     }
     out
 }
 
 impl PResult {
-    pub(in super::super) fn refused(r: PReason, minutes: f64) -> PResult {
-        PResult {
-            done: Some(false),
-            reason: Some(r),
-            delegate: None,
-            grade: None,
-            variant: None,
-            custom: None,
-            minutes,
-            process: false,
-            passive: false,
-            met: None,
-            degree: None,
-            won: None,
-            omen: None,
-            plan: Vec::new(),
-            conditions: BTreeSet::new(),
-            effects: Vec::new(),
-            traces: Vec::new(),
-            quals: Vec::new(),
-            gaps: Vec::new(),
-        }
+    pub(super) fn refused(r: PReason, minutes: f64) -> PResult {
+        PResult { done: Some(false), reason: Some(r), delegate: None, grade: None, variant: None, custom: None, minutes, process: false, passive: false, met: None, degree: None, won: None, omen: None, plan: Vec::new(), conditions: BTreeSet::new(), effects: Vec::new(), traces: Vec::new(), quals: Vec::new(), gaps: Vec::new() }
     }
 
-    pub(in super::super) fn gap(g: Gap) -> PResult {
+    pub(super) fn gap(g: Gap) -> PResult {
         let mut r = PResult::refused(PReason::Unknown, 0.0);
         r.reason = None;
         r.gaps = vec![g];
@@ -288,16 +188,11 @@ impl PResult {
 
 /// Resolve an act: judge, roll through the physics port, graded fx.
 pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> PResult {
-    let Some(c) = class(&f.cls) else {
-        return PResult::refused(PReason::Unknown, 0.0);
-    };
+    let Some(c) = class(&f.cls) else { return PResult::refused(PReason::Unknown, 0.0) };
     if let Some(r) = judge(f, x) {
         let m = if r.no_attempt() { 0.0 } else { c.work_min.1 };
         let mut out = PResult::refused(r, m);
-        out.effects.push(SocEffect::Time {
-            who: f.actor,
-            seconds: m * 60.0,
-        });
+        out.effects.push(SocEffect::Time { who: f.actor, seconds: m * 60.0 });
         return out;
     }
     if let Some(d) = &c.delegate {
@@ -310,9 +205,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     let variant = variant_of(c, f, x);
     let state = state_of(c, f, x, variant.as_deref());
     let conds = conditions(c, f, x, state);
-    let Some(pc) = cost(c, f, x, variant.as_deref()) else {
-        return PResult::refused(PReason::Tempo, 0.0);
-    };
+    let Some(pc) = cost(c, f, x, variant.as_deref()) else { return PResult::refused(PReason::Tempo, 0.0) };
     let check = check_of(c, f, x, &conds);
     let opp = opponent(c, f, x);
     // s13 invariant 7: a missing skill sheet is a Gap, never a guessed roll.
@@ -337,12 +230,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     };
     // Contest classes with fx win/lose grade by the contest; others ignore 'won'.
     let has_wl = c.fx.contains_key(&Grade::Win) || c.fx.contains_key(&Grade::Lose);
-    let grade = grade_of(
-        c,
-        degree,
-        won.filter(|_| has_wl),
-        state == Some(CustomState::Known),
-    );
+    let grade = grade_of(c, degree, won.filter(|_| has_wl), state == Some(CustomState::Known));
     let me = Ent::Actor(f.actor);
     let mut partners: Vec<ActorId> = x.partners.clone().unwrap_or_default();
     partners.extend(f.recipient);
@@ -351,21 +239,13 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     partners.sort();
     partners.dedup();
     let audience: Vec<ActorId> = {
-        let mut a: Vec<ActorId> = x
-            .audience
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|w| *w != f.actor && !partners.contains(w))
-            .collect();
+        let mut a: Vec<ActorId> = x.audience.clone().unwrap_or_default().into_iter().filter(|w| *w != f.actor && !partners.contains(w)).collect();
         a.sort();
         a.dedup();
         a
     };
     let omen = if c.custom == Some(CustomKey::Divination) {
-        let h = x
-            .omen
-            .unwrap_or_else(|| u64::from(phys.die(&rc.key("omen"), 1_000_000)));
+        let h = x.omen.unwrap_or_else(|| u64::from(phys.die(&rc.key("omen"), 1_000_000)));
         Some(omen_of(h, degree.unwrap_or(2)).to_string())
     } else {
         None
@@ -376,10 +256,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
         None => None,
     };
     let role_ent = |r: PRole| f.role(r, x);
-    let mut eff = vec![SocEffect::Time {
-        who: f.actor,
-        seconds: pc.minutes * 60.0,
-    }];
+    let mut eff = vec![SocEffect::Time { who: f.actor, seconds: pc.minutes * 60.0 }];
     for row in fx_rows(c, grade) {
         let whos: Vec<Ent> = match row.who {
             FxWho::Actor => vec![me.clone()],
@@ -399,9 +276,7 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
             "topic" => f.topic.clone().unwrap_or_default(),
             "winner" => winner.as_ref().map(ent_key).unwrap_or_default(),
             d => match PRole::from_key(d) {
-                Some(r) if r != PRole::Actor => {
-                    role_ent(r).map_or_else(|| d.to_string(), |e| ent_key(&e))
-                }
+                Some(r) if r != PRole::Actor => role_ent(r).map_or_else(|| d.to_string(), |e| ent_key(&e)),
                 _ => d.to_string(),
             },
         };
@@ -410,32 +285,14 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
                 // The stake goes into the winner's hand. It becomes his only when it was a contestant's (the
                 // actor's or any partner's) or nobody's to lose: a third person's thing changes hands but
                 // keeps its owner (DECISIONS.md 27).
-                let Some(Ent::Actor(a)) = &winner else {
-                    continue;
-                };
-                eff.push(SocEffect::Item {
-                    item: w.clone(),
-                    from: None,
-                    to: Ent::Actor(*a),
-                    slot: Some("hand".into()),
-                });
-                if x.owners
-                    .get(&w)
-                    .is_none_or(|o| *o == f.actor || partners.contains(o))
-                {
-                    eff.push(SocEffect::Owner {
-                        item: w,
-                        to: Some(*a),
-                    });
+                let Some(Ent::Actor(a)) = &winner else { continue };
+                eff.push(SocEffect::Item { item: w.clone(), from: None, to: Ent::Actor(*a), slot: Some("hand".into()) });
+                if x.owners.get(&w).is_none_or(|o| *o == f.actor || partners.contains(o)) {
+                    eff.push(SocEffect::Owner { item: w, to: Some(*a) });
                 }
                 continue;
             }
-            eff.push(SocEffect::Fx {
-                who: w,
-                what: row.what.key().to_string(),
-                key: row.key.clone(),
-                delta: delta.clone(),
-            });
+            eff.push(SocEffect::Fx { who: w, what: row.what.key().to_string(), key: row.key.clone(), delta: delta.clone() });
         }
     }
     let done = !matches!(grade, Grade::Fail | Grade::Lose);
@@ -443,52 +300,25 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
     if done || grade == Grade::Spoil {
         for (role, n) in &c.uses {
             if let Some(e) = role_ent(*role) {
-                eff.push(SocEffect::Fx {
-                    who: e,
-                    what: "used".into(),
-                    key: role.key().into(),
-                    delta: n.to_string(),
-                });
+                eff.push(SocEffect::Fx { who: e, what: "used".into(), key: role.key().into(), delta: n.to_string() });
             }
         }
     }
     if let Some(m) = &c.made {
         if matches!(grade, Grade::Full | Grade::FullCustom | Grade::Part) {
-            eff.push(SocEffect::Made {
-                by: f.actor,
-                spec: m.clone(),
-                on: None,
-                vals: vals(vec![("grade", Val::Text(grade.key().into()))]),
-            });
+            eff.push(SocEffect::Made { by: f.actor, spec: m.clone(), on: None, vals: vals(vec![("grade", Val::Text(grade.key().into()))]) });
         }
     }
     if let Some(s) = c.skill {
-        eff.push(SocEffect::SkillUsed {
-            who: f.actor,
-            skill: s,
-        });
+        eff.push(SocEffect::SkillUsed { who: f.actor, skill: s });
     }
     let mut traces = Vec::new();
     if grade != Grade::Fail {
-        let tlist = variant
-            .as_ref()
-            .and_then(|n| c.variants.get(n))
-            .and_then(|v| v.traces.clone())
-            .unwrap_or_else(|| c.traces.clone());
+        let tlist = variant.as_ref().and_then(|n| c.variants.get(n)).and_then(|v| v.traces.clone()).unwrap_or_else(|| c.traces.clone());
         for t in tlist {
             // s13 invariant 7: a trace the table does not know is a Gap, never a guessed life.
-            let Ok(fade_min) = trace_life_min(&t) else {
-                return PResult::gap(Gap::new("trace_table", &[t.as_str()]));
-            };
-            traces.push(Trace {
-                place: x.place_id,
-                kind: t,
-                on: None,
-                by: f.actor,
-                fade_min,
-                strength: 0.5,
-                meaning: None,
-            });
+            let Ok(fade_min) = trace_life_min(&t) else { return PResult::gap(Gap::new("trace_table", &[t.as_str()])) };
+            traces.push(Trace { place: x.place_id, kind: t, on: None, by: f.actor, fade_min, strength: 0.5, meaning: None });
         }
     }
     let quals = society_of(c, f, x, state);
@@ -522,11 +352,7 @@ pub fn offer_rows(cues: &BTreeSet<String>, x: &PafFacts) -> Vec<OfferRow> {
         .filter(|c| c.delegate.is_none() && caps_ok(c, x))
         .filter_map(|c| {
             let hits = c.cues.iter().filter(|q| cues.contains(*q)).count() as i32;
-            (hits > 0).then(|| OfferRow {
-                cls: c.id(),
-                target: None,
-                score: hits,
-            })
+            (hits > 0).then(|| OfferRow { cls: c.id(), target: None, score: hits })
         })
         .collect();
     sort_offers(&mut rows);

@@ -25,11 +25,7 @@ fn spec(e: &Engine<MemStore>, kind: SceneKind, cast: &[(PersonId, Option<u64>)])
     SceneSpec {
         key: SceneKey::new("t.scene").unwrap(),
         kind,
-        place: e
-            .st
-            .whereabouts
-            .place_of(ActorId::Person(cast[0].0))
-            .unwrap(),
+        place: e.st.whereabouts.place_of(ActorId::Person(cast[0].0)).unwrap(),
         start: e.st.now,
         step: SceneSpec::default_step(kind),
         cast: cast
@@ -94,10 +90,7 @@ fn fight_moment(
     // their slots. So the places are given after that, while the moment waits for decisions.
     e.run_scenes().unwrap();
     let run = e.scenes.get_mut(&id).unwrap();
-    assert!(
-        run.ready && run.scene.moment == 0,
-        "moment 0 waits for its decisions"
-    );
+    assert!(run.ready && run.scene.moment == 0, "moment 0 waits for its decisions");
     let sc = &mut run.scene;
     assert!(sc.space.form.built, "the sides have formed up");
     // The comrades stand together and the enemy in the corner: no clash drowns the words.
@@ -152,11 +145,7 @@ fn world_events(e: &mut Engine<MemStore>) -> Vec<WorldEvent> {
 fn a_group_address_is_heard_and_seen_in_the_world() {
     let (e, id, [speaker, ..], [_, listener, _]) = hearten(|_, _| {});
     let run = &e.scenes[&id];
-    assert!(
-        run.codes.iter().any(|c| c == "addressed"),
-        "{:?}",
-        run.codes
-    );
+    assert!(run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
     let seen: Vec<&SceneEvent> = run
         .scene
         .events
@@ -164,10 +153,7 @@ fn a_group_address_is_heard_and_seen_in_the_world() {
         .filter(|ev| matches!(ev.kind, SceneEventKind::Addressed { .. }))
         .collect();
     assert_eq!(seen.len(), 1, "logged once");
-    assert_eq!(
-        (seen[0].actor, &seen[0].target),
-        (Some(speaker), &Target::All)
-    );
+    assert_eq!((seen[0].actor, &seen[0].target), (Some(speaker), &Target::All));
     // The comrade hears the words, and the links know who spoke and how loud.
     let heard = &e.sessions[&listener].inbox.heard;
     let item = heard
@@ -177,10 +163,7 @@ fn a_group_address_is_heard_and_seen_in_the_world() {
     assert_eq!(item.item.level, HearLevel::Words);
     assert_eq!(item.item.act, Some(SpeechAct::Statement));
     assert_eq!(item.item.volume, Some(Volume::Loud));
-    assert_eq!(
-        run.scene.perception.spoke.get(&speaker),
-        Some(&Volume::Loud)
-    );
+    assert_eq!(run.scene.perception.spoke.get(&speaker), Some(&Volume::Loud));
     assert_eq!(run.spoke_last, [speaker]);
 }
 
@@ -193,11 +176,7 @@ fn who_has_no_breath_addresses_nobody() {
         b.airway = we_body::types::AirwayState::Held;
     });
     let run = &e.scenes[&id];
-    assert!(
-        !run.codes.iter().any(|c| c == "addressed"),
-        "{:?}",
-        run.codes
-    );
+    assert!(!run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
     assert!(run.scene.society.fear.is_empty() && run.scene.society.refusals.is_empty());
     let heard = &e.sessions[&listener].inbox.heard;
     assert!(heard.iter().all(|h| h.from != Some(speaker)));
@@ -294,18 +273,12 @@ fn who_cannot_speak_keeps_his_own_words_to_himself() {
         },
     );
     let run = &e.scenes[&id];
-    assert!(
-        !run.codes.iter().any(|c| c == "addressed"),
-        "{:?}",
-        run.codes
-    );
+    assert!(!run.codes.iter().any(|c| c == "addressed"), "{:?}", run.codes);
     assert!(!asked(&run.scene));
     assert!(run.spoke_last.is_empty() && run.scene.perception.spoke.is_empty());
     assert_eq!(heard_from(&e, listener, speaker), None);
     let evs = world_events(&mut e);
-    assert!(!evs
-        .iter()
-        .any(|w| matches!(w, WorldEvent::Utterance { .. })));
+    assert!(!evs.iter().any(|w| matches!(w, WorldEvent::Utterance { .. })));
     assert!(evs.iter().any(|w| matches!(
         w,
         WorldEvent::MoveFailed { actor, cause, .. } if *actor == speaker && cause == "no_words"
@@ -318,11 +291,7 @@ fn a_touch_is_felt_by_the_person_next_to_him() {
     let (mut e, p) = world(61, 4);
     let ca = e.attach(p[0], ControlMode::External).unwrap();
     let cb = e.attach(p[1], ControlMode::External).unwrap();
-    let sp = spec(
-        &e,
-        SceneKind::Daily,
-        &[(p[0], None), (p[1], None), (p[2], None)],
-    );
+    let sp = spec(&e, SceneKind::Daily, &[(p[0], None), (p[1], None), (p[2], None)]);
     let id = e.open_scene(sp).unwrap();
     let sc = stage_of(&mut e);
     let mid = sc.side_m / 2.0;
@@ -400,13 +369,7 @@ fn a_house_set_on_fire_is_reported_once() {
 fn a_person_let_in_brings_pain_and_needs_like_the_cast() {
     let (mut e, p) = world(61, 4);
     for who in [p[0], p[1]] {
-        e.st.people
-            .get_mut(who)
-            .unwrap()
-            .body
-            .as_mut()
-            .unwrap()
-            .pain = 50.0;
+        e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().pain = 50.0;
     }
     let sp = spec(&e, SceneKind::Daily, &[(p[0], None)]);
     let id = e.open_scene(sp).unwrap();
@@ -463,11 +426,7 @@ fn a_species_missing_from_the_biosphere_is_a_gap_of_the_world_once() {
     let sp = spec(&e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
     let id = e.open_scene(sp).unwrap();
     e.admit(id, p[2]).unwrap();
-    let hands = |who: PersonId| {
-        e.scenes[&id].scene.actors[&ActorId::Person(who)]
-            .hands
-            .len()
-    };
+    let hands = |who: PersonId| e.scenes[&id].scene.actors[&ActorId::Person(who)].hands.len();
     assert_eq!([p[0], p[1], p[2]].map(hands), [2, 2, 2]);
     e.save_point().unwrap();
     let gaps: Vec<GapReported> = e.god().events_of().unwrap();
@@ -490,10 +449,7 @@ fn a_scene_has_the_check_rules_of_its_world() {
         let who = e.candidates(&BodyFilter::default())[0].person;
         let sp = spec(&e, SceneKind::Daily, &[(who, None)]);
         let id = e.open_scene(sp).unwrap();
-        assert_eq!(
-            e.scenes[&id].scene.config.rules, want,
-            "parity {python_parity}"
-        );
+        assert_eq!(e.scenes[&id].scene.config.rules, want, "parity {python_parity}");
     }
 }
 

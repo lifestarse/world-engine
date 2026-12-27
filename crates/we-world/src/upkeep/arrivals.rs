@@ -38,11 +38,7 @@ impl<S: EventStore> Engine<S> {
             if b.blood.lost_l.is_finite() {
                 new.blood_lost_l = b.blood.lost_l.max(0.0);
             }
-            new.wounds = b
-                .wounds
-                .iter()
-                .map(we_contracts::body::Wound::from)
-                .collect();
+            new.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
             new.conditions = faint::merge_conditions(
                 faint::body_conditions(&fresh, b.vit.loc_cause.is_some()),
                 &old.conditions,
@@ -228,19 +224,21 @@ impl<S: EventStore> Engine<S> {
         let nv = b.needs_view(&ctx, &self.or.body);
         let view = we_contracts::perception::SensesBodyView {
             bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-            pain: Some(b.pain)
-                .filter(|x| x.is_finite())
-                .map(we_body::pain::pain01),
+            pain: Some(b.pain).filter(|x| x.is_finite()).map(we_body::pain::pain01),
             arousal: Some(0.0),
             asleep: Some(b.asleep()),
             age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
             fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
             // A wound has a part, not a side of the head: no eye is reported on its own.
             part_functions: Some(sense_functions(&b.wounds)),
-            submerged: Some(b.water.in_water && b.water.head == we_body::types::HeadPos::Under),
+            submerged: Some(
+                b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
+            ),
             // w3 3.6.3: the shock of the blood-loss share alone (class 2 begins at the 0.15 of
             // the kernel's vital_status), not the cold shock.
-            shock: Some(we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2),
+            shock: Some(
+                we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2,
+            ),
             ..Default::default()
         };
         we_perception::senses::observer::senses_of(

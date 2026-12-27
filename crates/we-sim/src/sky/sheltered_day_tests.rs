@@ -14,11 +14,7 @@ fn iso7730_pmv(ta: f64, vel: f64, rh: f64, met: f64, clo: f64) -> f64 {
     let icl = 0.155 * clo;
     let m = met * 58.15;
     let mw = m;
-    let fcl = if icl <= 0.078 {
-        1.0 + 1.29 * icl
-    } else {
-        1.05 + 0.645 * icl
-    };
+    let fcl = if icl <= 0.078 { 1.0 + 1.29 * icl } else { 1.05 + 0.645 * icl };
     let hcf = 12.1 * vel.sqrt();
     let (taa, tra) = (ta + 273.0, tr + 273.0);
     let tcla = taa + (35.5 - ta) / (3.5 * icl + 0.1);
@@ -74,105 +70,37 @@ struct Lived {
 fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
     let or = crate::oracles::WorldOracles::bare();
     let params = BodyParams::default();
-    let ctx = StepCtx {
-        day_min: 1440.0,
-        local_min: 0.0,
-    };
+    let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
     let seed = we_core::id::WorldSeed(0);
     let pid = PersonId(1);
-    let prof = we_body::profile::make_profile(
-        seed,
-        pid,
-        30.0,
-        Some(we_contracts::scales::Sex::Male),
-        None,
-        false,
-        &we_body::profile::PopulationParams::default(),
-        &[],
-        &params,
-    )
-    .expect("profile");
-    let mut b = Body::new(
-        we_core::id::ActorId::Person(pid),
-        seed,
-        prof,
-        Instant::at_minute(0),
-        &ctx,
-        &params,
-    )
-    .expect("body");
+    let prof = we_body::profile::make_profile(seed, pid, 30.0, Some(we_contracts::scales::Sex::Male), None, false, &we_body::profile::PopulationParams::default(), &[], &params).expect("profile");
+    let mut b = Body::new(we_core::id::ActorId::Person(pid), seed, prof, Instant::at_minute(0), &ctx, &params).expect("body");
     b.clothing.clo = clo;
     b.clothing.worn = clo > 0.0;
-    let (mut th, mut cl) = (
-        ThermalState::default(),
-        Clothing {
-            clo,
-            worn: clo > 0.0,
-            ..Clothing::default()
-        },
-    );
-    let inp = ThermalIn {
-        in_water: false,
-        air_c: env.air_c,
-        water_c: None,
-        wind: env.wind_m_s.unwrap_or(0.0),
-        rh: env.rh,
-        heat_w_m2: 0.0,
-        met: 1.0,
-        extra_heat_w: 0.0,
-        t_set: 37.0,
-        heat_loss: 1.0,
-        endurance: 1.0,
-    };
+    let (mut th, mut cl) = (ThermalState::default(), Clothing { clo, worn: clo > 0.0, ..Clothing::default() });
+    let inp = ThermalIn { in_water: false, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0 };
     let mut sweat_ml = 0.0;
     for _ in 0..days {
         let mut sink = Vec::new();
         crate::daily::ration(&mut b, &or.cfg, &params, 1440.0, None);
         b.fall_asleep(None, None, &ctx, &mut sink);
         for _ in 0..24 {
-            b.step(
-                3600.0,
-                env,
-                &BodyAction::default(),
-                &ctx,
-                &params,
-                &mut sink,
-            );
+            b.step(3600.0, env, &BodyAction::default(), &ctx, &params, &mut sink);
             sweat_ml += step_thermal(&mut th, &mut cl, &b.phys, 3600.0, &inp, &params).sweat_ml;
             if !b.vit.alive {
-                return Lived {
-                    alive: false,
-                    core_c: b.thermal.core_c,
-                    sweat_l_day: sweat_ml / 1000.0 / f64::from(days),
-                };
+                return Lived { alive: false, core_c: b.thermal.core_c, sweat_l_day: sweat_ml / 1000.0 / f64::from(days) };
             }
         }
     }
-    Lived {
-        alive: true,
-        core_c: b.thermal.core_c,
-        sweat_l_day: sweat_ml / 1000.0 / f64::from(days),
-    }
+    Lived { alive: true, core_c: b.thermal.core_c, sweat_l_day: sweat_ml / 1000.0 / f64::from(days) }
 }
 
 fn room_env(air_c: f64, rh: f64) -> BodyEnv {
-    BodyEnv {
-        air_c: Some(air_c),
-        rh: Some(rh),
-        wind_m_s: Some(INDOOR_WIND_M_S),
-        depth_m: Some(0.0),
-        ..BodyEnv::default()
-    }
+    BodyEnv { air_c: Some(air_c), rh: Some(rh), wind_m_s: Some(INDOOR_WIND_M_S), depth_m: Some(0.0), ..BodyEnv::default() }
 }
 
 fn outside_env(air_c: f64, wind: f64) -> BodyEnv {
-    BodyEnv {
-        air_c: Some(air_c),
-        rh: Some(0.8),
-        wind_m_s: Some(wind),
-        depth_m: Some(0.0),
-        ..BodyEnv::default()
-    }
+    BodyEnv { air_c: Some(air_c), rh: Some(0.8), wind_m_s: Some(wind), depth_m: Some(0.0), ..BodyEnv::default() }
 }
 
 /// The PMV code reproduces the ISO 7730:2005 Annex D Table D.1 first row (22 C air and
@@ -193,49 +121,25 @@ fn the_iso7730_reference_is_the_standard() {
 #[test]
 fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat() {
     let mut iso_sweat = Vec::new();
-    for (air, rh) in [
-        (HEARTH_C, 0.2),
-        (HEARTH_C, 0.5),
-        (HEARTH_C, 0.8),
-        (21.0, 0.5),
-    ] {
+    for (air, rh) in [(HEARTH_C, 0.2), (HEARTH_C, 0.5), (HEARTH_C, 0.8), (21.0, 0.5)] {
         let env = room_env(air, rh);
         let ours = dress_clo(air, 1.0, INDOOR_WIND_M_S);
         let a = live(&env, ours, 3);
-        assert!(
-            a.alive && (a.core_c - 37.0).abs() < 1e-6 && a.sweat_l_day == 0.0,
-            "dress_clo {ours} clo at {air} C rh {rh}: {a:?}"
-        );
+        assert!(a.alive && (a.core_c - 37.0).abs() < 1e-6 && a.sweat_l_day == 0.0, "dress_clo {ours} clo at {air} C rh {rh}: {a:?}");
         let iso = iso7730_clo(air, INDOOR_WIND_M_S, rh, 1.0);
         let b = live(&env, iso, 3);
-        eprintln!(
-            "{air} C rh {rh}: dress_clo {ours:.3} clo -> {a:?}; ISO 7730 {iso:.3} clo -> {b:?}"
-        );
+        eprintln!("{air} C rh {rh}: dress_clo {ours:.3} clo -> {a:?}; ISO 7730 {iso:.3} clo -> {b:?}");
         iso_sweat.push((air, rh, iso, b));
     }
     // Measured (DECISIONS.md 21): ISO 7730 asks 2.6-3.0 clo at 14 C and 1.4 clo at 21 C at rest;
     // the s06 body sweats 1.3 (14 C, rh 0.2) to 5.9 (14 C, rh 0.8) litres a day in them.
     for (air, rh, iso, b) in &iso_sweat {
-        let want = if *air == HEARTH_C {
-            2.5..=3.1
-        } else {
-            1.3..=1.6
-        };
+        let want = if *air == HEARTH_C { 2.5..=3.1 } else { 1.3..=1.6 };
         assert!(want.contains(iso), "ISO 7730 clo at {air} C rh {rh}: {iso}");
-        assert!(
-            b.sweat_l_day > 1.0,
-            "ISO 7730 clothing at {air} C rh {rh}: {b:?}"
-        );
+        assert!(b.sweat_l_day > 1.0, "ISO 7730 clothing at {air} C rh {rh}: {b:?}");
     }
-    let humid = iso_sweat
-        .iter()
-        .find(|r| r.0 == HEARTH_C && r.1 == 0.8)
-        .map(|r| &r.3)
-        .expect("row");
-    assert!(
-        humid.sweat_l_day > 5.0,
-        "ISO 7730 at 14 C rh 0.8: {humid:?}"
-    );
+    let humid = iso_sweat.iter().find(|r| r.0 == HEARTH_C && r.1 == 0.8).map(|r| &r.3).expect("row");
+    assert!(humid.sweat_l_day > 5.0, "ISO 7730 at 14 C rh 0.8: {humid:?}");
 }
 
 /// DECISIONS.md 21 (b): w1 3.15 step 2 / 3.27 literally give the daily body tick the one
@@ -248,13 +152,6 @@ fn the_literal_outside_sample_kills_in_winter_and_the_sheltered_day_does_not() {
     assert!(!m10.alive, "outside at -10 C in 2 clo: {m10:?}");
     let m40 = live(&outside_env(-40.0, 4.0), CLO_MAX, 3);
     assert!(!m40.alive, "outside at -40 C in {CLO_MAX} clo: {m40:?}");
-    let room = live(
-        &room_env(HEARTH_C, 0.2),
-        dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S),
-        3,
-    );
-    assert!(
-        room.alive && (room.core_c - 37.0).abs() < 1e-6 && room.sweat_l_day == 0.0,
-        "sheltered: {room:?}"
-    );
+    let room = live(&room_env(HEARTH_C, 0.2), dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S), 3);
+    assert!(room.alive && (room.core_c - 37.0).abs() < 1e-6 && room.sweat_l_day == 0.0, "sheltered: {room:?}");
 }

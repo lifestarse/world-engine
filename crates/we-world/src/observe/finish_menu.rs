@@ -4,7 +4,7 @@ impl<S: EventStore> Engine<S> {
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
     /// keeps the best rows, always keeps one retreat row and (\[NEW\]) the first `ways` leave rows, and
     /// always ends with Wait.
-    pub(in super::super) fn finish_menu(
+    pub(super) fn finish_menu(
         &self,
         s: &mut Session,
         kind: SceneKind,
@@ -46,17 +46,16 @@ impl<S: EventStore> Engine<S> {
             // A way out is never cut: one retreat row and the first leave rows survive the cap.
             let mut retreats = 1;
             let mut leaves = ways.min(cap.saturating_sub(1).max(1));
-            let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) =
-                drafts.into_iter().partition(|d| {
-                    let left = match d.class {
-                        MoveClass::Retreat => &mut retreats,
-                        MoveClass::Leave => &mut leaves,
-                        _ => return false,
-                    };
-                    let keep = *left > 0;
-                    *left -= usize::from(keep);
-                    keep
-                });
+            let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) = drafts.into_iter().partition(|d| {
+                let left = match d.class {
+                    MoveClass::Retreat => &mut retreats,
+                    MoveClass::Leave => &mut leaves,
+                    _ => return false,
+                };
+                let keep = *left > 0;
+                *left -= usize::from(keep);
+                keep
+            });
             rest.truncate(cap.saturating_sub(kept.len()));
             kept.extend(rest);
             drafts = kept;
@@ -121,9 +120,7 @@ impl<S: EventStore> Engine<S> {
     /// `build_observation` must not change the world.
     pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
         let person = self.sessions.get(&c).map(|s| s.person);
-        let site = person
-            .and_then(|p| self.st.people.get(p))
-            .map(|p| p.core.site);
+        let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
         if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
             self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
         }

@@ -3,7 +3,7 @@ use super::*;
 impl<S: EventStore> Engine<S> {
     /// Body events as perceived (w3 3.12.6): each is logged with who saw it; the subject and the
     /// hearers get it in the inbox.
-    pub(in super::super) fn tell_body_events(
+    pub(super) fn tell_body_events(
         &mut self,
         id: SceneId,
         cast: &[ActorId],
@@ -68,7 +68,7 @@ impl<S: EventStore> Engine<S> {
 
     /// The ambient beat of a scene (w3 3.17, 8.8): at most one, from the keys of the spec that
     /// fit the setting; every present person hears it as a sound.
-    pub(in super::super) fn maybe_beat(
+    pub(super) fn maybe_beat(
         &mut self,
         run: &mut SceneRun,
         id: SceneId,
@@ -130,7 +130,7 @@ impl<S: EventStore> Engine<S> {
     /// People awake at `at` in the places linked to the scene place, not in the scene. Their bodies
     /// stand at their last daily step, so their sleep is asked of the instant, read on the clock of each
     /// body (`Person::body_min`), not of the minute the body stands at.
-    pub(in super::super) fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
+    pub(super) fn awake_next_door(&self, run: &SceneRun, at: Instant) -> u32 {
         self.graphs.get(&run.site).map_or(0, |g| {
             g.neighbours(run.spec.place)
                 .into_iter()
@@ -348,12 +348,7 @@ impl<S: EventStore> Engine<S> {
     /// What the body of `a` makes of words meant at `volume` (w3 3.11, we-body speech budget): the
     /// syllables he can say in `seconds`, and the volume he reaches, `<= budget.max_volume`. Who has
     /// no voice or no body has 0 syllables.
-    pub(in super::super) fn voice(
-        &self,
-        a: ActorId,
-        seconds: f64,
-        volume: Volume,
-    ) -> (u32, Volume) {
+    pub(super) fn voice(&self, a: ActorId, seconds: f64, volume: Volume) -> (u32, Volume) {
         let budget = a.person().and_then(|pid| {
             let b = self.st.people.get(pid)?.body.as_ref()?;
             let ctx = self.st.step_ctx(pid, self.st.now);
@@ -371,7 +366,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Gives a person back to the world layer at `to` (or where they were).
-    pub(in super::super) fn release(&mut self, a: ActorId, to: Option<PlaceId>, at: Instant) {
+    pub(super) fn release(&mut self, a: ActorId, to: Option<PlaceId>, at: Instant) {
         let Some(pid) = a.person() else { return };
         if let Some(to) = to {
             crate::engine::put(&mut self.st, a, to);
@@ -390,13 +385,7 @@ impl<S: EventStore> Engine<S> {
     /// before the end of the scene must not settle again. Their captivity goes to the world with them
     /// (`society::leave`). The fight of the scene has to know before (`fight::leave`), of everybody who
     /// leaves in the moment at once. The world acts for them from here on.
-    pub(in super::super) fn leave_scene(
-        &mut self,
-        s: &mut Scene,
-        a: ActorId,
-        to: Option<PlaceId>,
-        at: Instant,
-    ) {
+    pub(super) fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
         {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
@@ -414,7 +403,7 @@ impl<S: EventStore> Engine<S> {
     /// ran on until the evening would hide it from every decision. The fear need not come from the
     /// scene: a person can bring it into the scene, and nothing interrupts them while the scene
     /// holds them. So call it after `release`, with everybody released.
-    pub(in super::super) fn act_on_fear(
+    pub(super) fn act_on_fear(
         &mut self,
         s: &mut Scene,
         released: impl IntoIterator<Item = PersonId>,
@@ -442,7 +431,7 @@ impl<S: EventStore> Engine<S> {
         self.close_scene(id, SCENE_FAILED, None)
     }
 
-    pub(in super::super) fn note_failure(&mut self, id: SceneId, e: &we_links::LinkError) {
+    pub(super) fn note_failure(&mut self, id: SceneId, e: &we_links::LinkError) {
         self.emit(WorldEvent::SceneFailed {
             scene: id,
             link: e.link,

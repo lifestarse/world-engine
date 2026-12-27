@@ -75,10 +75,7 @@ fn a_person_enters_a_scene_with_the_stored_fear() {
     let spec = daily(&mut e, place, &cast, 60);
     let id = e.open_scene(spec).unwrap();
     let fear = |p: PersonId| e.scenes[&id].scene.actors[&ActorId::Person(p)].fear;
-    assert_eq!(
-        (fear(scared), fear(calm)),
-        (FearState::Panic, FearState::Steady)
-    );
+    assert_eq!((fear(scared), fear(calm)), (FearState::Panic, FearState::Steady));
     assert_eq!(e.observe(c).unwrap().me.fear, FearState::Panic);
 }
 
@@ -131,15 +128,8 @@ fn an_admitted_person_does_not_fear_old_wounds() {
     let now = e.st.now;
     let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
     let id = e.open_scene(spec).unwrap();
-    let wound =
-        we_body::types::Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Crush, 4, 0.0, now);
-    e.st.people
-        .get_mut(admitted)
-        .unwrap()
-        .body
-        .as_mut()
-        .unwrap()
-        .wounds = vec![wound];
+    let wound = we_body::types::Wound::new(WoundId(1), BodyPart::LeftLeg, WoundKind::Crush, 4, 0.0, now);
+    e.st.people.get_mut(admitted).unwrap().body.as_mut().unwrap().wounds = vec![wound];
     e.admit(id, admitted).unwrap();
     let a = ActorId::Person(admitted);
     let s = &mut e.scenes.get_mut(&id).unwrap().scene;
@@ -161,20 +151,12 @@ fn a_refused_skill_sheet_is_told_for_the_cast_and_the_admitted() {
     let place = e.st.whereabouts.place_of(ActorId::Person(cast)).unwrap();
     let odd = SkillId(40);
     for who in [cast, admitted] {
-        e.st.people
-            .get_mut(who)
-            .unwrap()
-            .mind
-            .learned
-            .insert(odd, 5);
+        e.st.people.get_mut(who).unwrap().mind.learned.insert(odd, 5);
     }
     let refused = |r: Result<(), SceneError>, who: PersonId| {
         let why = we_mind::MindError::UnknownSkill(odd);
         let want = we_links::population::ActorError::Skills(who, why);
-        assert!(
-            matches!(&r, Err(SceneError::Actor(got)) if *got == want),
-            "{who:?}: {r:?}"
-        );
+        assert!(matches!(&r, Err(SceneError::Actor(got)) if *got == want), "{who:?}: {r:?}");
     };
     let spec = daily(&mut e, place, &[(cast, CastTier::Lead)], 60);
     refused(e.open_scene(spec).map(|_| ()), cast);
@@ -202,45 +184,20 @@ fn a_holder_who_flees_is_told_that_the_move_failed() {
             role.side = Some(we_contracts::keys::SideId(side));
         }
         let id = e.open_scene(spec).unwrap();
-        assert_eq!(
-            e.run_until_decision(Span::minutes(1)).unwrap().stopped,
-            StopReason::NeedDecision
-        );
-        e.scenes
-            .get_mut(&id)
-            .unwrap()
-            .scene
-            .society
-            .holding
-            .insert(me, true);
+        assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
+        e.scenes.get_mut(&id).unwrap().scene.society.holding.insert(me, true);
         let menu = e.observe(c).unwrap().menu;
-        let flee = menu
-            .iter()
-            .find(|x| x.verb.as_str() == "flee")
-            .expect("flee is offered")
-            .id;
+        let flee = menu.iter().find(|x| x.verb.as_str() == "flee").expect("flee is offered").id;
         assert!(e.submit(c, Intent::pick(flee)).unwrap().is_empty());
-        assert_eq!(
-            e.run_until_decision(Span::minutes(1)).unwrap().stopped,
-            StopReason::NeedDecision
-        );
+        assert_eq!(e.run_until_decision(Span::minutes(1)).unwrap().stopped, StopReason::NeedDecision);
         let s = &e.scenes[&id].scene;
         // The fight can frighten him into a panic, which breaks the hold.
-        if s.fight
-            .as_ref()
-            .unwrap()
-            .has_status(me, we_contracts::scales::FightStatus::Panic)
-        {
+        if s.fight.as_ref().unwrap().has_status(me, we_contracts::scales::FightStatus::Panic) {
             continue;
         }
         assert!(s.actors[&me].pos.is_some(), "seed {seed}: he stands");
         let results = e.observe(c).unwrap().results;
-        assert!(
-            results
-                .iter()
-                .any(|r| r.verb.as_str() == "flee" && r.feel == Feel::Stopped),
-            "seed {seed}: {results:?}"
-        );
+        assert!(results.iter().any(|r| r.verb.as_str() == "flee" && r.feel == Feel::Stopped), "seed {seed}: {results:?}");
         let evs = e.god().events_of::<WorldEvent>().unwrap();
         let failed = evs.iter().any(|w| matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if *actor == me && cause == "holds_ground"));
         assert!(failed, "seed {seed}: no MoveFailed");
@@ -275,13 +232,9 @@ fn flights(e: &Engine<MemStore>, who: PersonId) -> Vec<i64> {
     let evs = e.god().events_of::<SimEvent>().unwrap();
     evs.iter()
         .filter_map(|ev| match ev {
-            SimEvent::Action {
-                actor,
-                verb,
-                done: true,
-                start,
-                ..
-            } if *actor == ActorId::Person(who) && verb.as_str() == we_sim::action::FLEE => {
+            SimEvent::Action { actor, verb, done: true, start, .. }
+                if *actor == ActorId::Person(who) && verb.as_str() == we_sim::action::FLEE =>
+            {
                 Some(start.minute().0)
             }
             _ => None,
@@ -311,27 +264,14 @@ fn a_panic_of_a_scene_breaks_off_the_plan_and_the_person_flees() {
     for q in [p[0], p[1]] {
         e.busy(q, 480);
     }
-    let spec = daily(
-        &mut e,
-        street,
-        &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)],
-        6,
-    );
+    let spec = daily(&mut e, street, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 6);
     let id = e.open_scene(spec).unwrap();
     threaten(&mut e, id, p[0]);
     e.advance(Span::minutes(2)).unwrap();
     assert!(!e.open_scenes().contains(&id), "5 moments of 6 s are over");
-    assert_eq!(
-        flights(&e, p[0]),
-        vec![m],
-        "flees at the minute the scene ended"
-    );
+    assert_eq!(flights(&e, p[0]), vec![m], "flees at the minute the scene ended");
     assert_eq!(e.st.whereabouts.place_of(ActorId::Person(p[0])), Some(home));
-    assert_eq!(
-        fear_rows(&e, p[0]),
-        1,
-        "the rise of the fear is logged once"
-    );
+    assert_eq!(fear_rows(&e, p[0]), 1, "the rise of the fear is logged once");
     assert_eq!(flights(&e, p[1]), Vec::<i64>::new());
     assert_eq!(busy_until(&e, p[1]), m + 480, "a calm person goes on");
     assert_eq!(fear_rows(&e, p[1]), 0);
@@ -370,13 +310,7 @@ fn a_household_fire_breaks_off_the_plan_when_the_scene_ends() {
     let mut e = bare(62, 5);
     let site = e.info.home_site;
     let now = e.st.now;
-    let day =
-        e.st.sites
-            .get(site)
-            .unwrap()
-            .clock(e.st.epoch)
-            .local(now)
-            .day;
+    let day = e.st.sites.get(site).unwrap().clock(e.st.epoch).local(now).day;
     // The same fires on a copy of the world: the scene is that of a person who survives them.
     let mut burnt = e.st.clone();
     we_sim::wide::house_fires(&mut burnt, &e.or, site, day, now, 1.0);
@@ -396,19 +330,12 @@ fn a_household_fire_breaks_off_the_plan_when_the_scene_ends() {
     panic_outside_the_scene(&mut e, who);
     we_sim::hazards::break_off(&mut e.st, &e.or, now, &[who]);
     assert_eq!(busy_until(&e, who), m + 480, "the scene holds the person");
-    assert!(
-        e.scenes[&id].scene.hazards.frights.is_empty(),
-        "no hazard of the scene"
-    );
+    assert!(e.scenes[&id].scene.hazards.frights.is_empty(), "no hazard of the scene");
     let out = we_sim::action::flee_target(&e.st, &e.or, who, now);
     assert!(out.is_some_and(|p| p != home), "out of the burnt house");
     e.advance(Span::minutes(2)).unwrap();
     assert!(!e.open_scenes().contains(&id), "at most 5 moments of 6 s");
-    assert_eq!(
-        flights(&e, who),
-        vec![m],
-        "flees at the minute the scene ended"
-    );
+    assert_eq!(flights(&e, who), vec![m], "flees at the minute the scene ended");
 }
 
 /// spec-mind-perc:F4: the same for who leaves a scene that goes on. Who stays is still held.
@@ -483,11 +410,7 @@ fn who_leaves_the_scene_takes_the_fear_along() {
     assert_eq!(left, vec![ActorId::Person(stays)]);
     assert_eq!(fear_of(&e, scheduled, m), 100.0, "left by schedule");
     assert_eq!(fear_of(&e, chooses, m), 100.0, "left by choice");
-    assert_eq!(
-        fear_of(&e, stays, m),
-        0.0,
-        "still in the scene: stored at its end"
-    );
+    assert_eq!(fear_of(&e, stays, m), 0.0, "still in the scene: stored at its end");
     assert_eq!(busy_until(&e, scheduled), m, "the old action is broken off");
     e.detach(c).unwrap();
     e.advance(Span::minutes(1)).unwrap();
@@ -512,7 +435,12 @@ impl we_sim::oracles::WeatherOracle for CalmDays {
         let hour = we_hazards::local::HazardHour::calm(15.0, 60.0);
         Some(vec![hour; hours as usize])
     }
-    fn month_climate(&self, _: f64, _: f64, _: Instant) -> Option<we_hazards::local::MonthClimate> {
+    fn month_climate(
+        &self,
+        _: f64,
+        _: f64,
+        _: Instant,
+    ) -> Option<we_hazards::local::MonthClimate> {
         Some(we_hazards::local::MonthClimate::default())
     }
 }
@@ -532,9 +460,7 @@ fn who_left_the_scene_is_not_struck_again_at_midnight() {
     let ss = e.st.sites.get_mut(site).unwrap();
     ss.hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
     let today = ss.clock(epoch).local(now).day;
-    let midnight = ss
-        .clock(epoch)
-        .day_start(we_core::time::LocalDay(today.0 + 1));
+    let midnight = ss.clock(epoch).day_start(we_core::time::LocalDay(today.0 + 1));
     let start = ss.ledger_minute(epoch, now);
     let wave = "tsunami.test";
     ss.hazards.events.push(HazardEvent {
@@ -556,11 +482,7 @@ fn who_left_the_scene_is_not_struck_again_at_midnight() {
     let id = e.open_scene(spec).unwrap();
     let mut run = e.scenes.remove(&id).unwrap();
     we_links::hazards::harm_step(&mut run.scene);
-    assert_eq!(
-        run.scene.hazards.applied[wave].len(),
-        2,
-        "struck in the scene"
-    );
+    assert_eq!(run.scene.hazards.applied[wave].len(), 2, "struck in the scene");
     e.leave_scene(&mut run.scene, ActorId::Person(leaves), None, now);
     e.scenes.insert(id, run);
     assert_eq!(
@@ -568,15 +490,8 @@ fn who_left_the_scene_is_not_struck_again_at_midnight() {
         BTreeSet::from([leaves]),
         "who stays is recorded at the end"
     );
-    assert!(
-        fear_of(&e, leaves, now.minute().0) > 0.0,
-        "took the fear along"
-    );
-    assert_eq!(
-        fear_of(&e, leaves, midnight.minute().0),
-        0.0,
-        "calm by midnight"
-    );
+    assert!(fear_of(&e, leaves, now.minute().0) > 0.0, "took the fear along");
+    assert_eq!(fear_of(&e, leaves, midnight.minute().0), 0.0, "calm by midnight");
 
     e.or.weather = Some(std::sync::Arc::new(CalmDays));
     let evs = we_sim::hazards::local_day(&mut e.st, &e.or, site, today, midnight);
@@ -587,10 +502,7 @@ fn who_left_the_scene_is_not_struck_again_at_midnight() {
             _ => None,
         })
         .collect();
-    assert!(
-        scared.contains(&elsewhere),
-        "the pass settles the wave: {evs:?}"
-    );
+    assert!(scared.contains(&elsewhere), "the pass settles the wave: {evs:?}");
     assert!(!scared.contains(&leaves), "settled in the scene already");
     assert!(!scared.contains(&stays), "still held by the scene");
 }
@@ -611,7 +523,11 @@ impl Link for Notes {
         }
         Ok(())
     }
-    fn resolve(&self, s: &mut Scene, _m: &Moves) -> Result<Vec<we_links::SceneEvent>, String> {
+    fn resolve(
+        &self,
+        s: &mut Scene,
+        _m: &Moves,
+    ) -> Result<Vec<we_links::SceneEvent>, String> {
         s.gap(self.id(), "test.resolve", "door");
         Ok(Vec::new())
     }
@@ -635,12 +551,7 @@ fn noting(fails: Option<Point>) -> (Engine<MemStore>, SceneSpec) {
     e.set_links(Box::leak(Box::new(reg)));
     let p = people(&e);
     let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
-    let spec = daily(
-        &mut e,
-        place,
-        &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)],
-        60,
-    );
+    let spec = daily(&mut e, place, &[(p[0], CastTier::Lead), (p[1], CastTier::Lead)], 60);
     (e, spec)
 }
 
@@ -665,10 +576,7 @@ fn a_gap_of_a_moment_is_logged_while_the_scene_is_open() {
     let id = e.open_scene(spec).unwrap();
     e.advance(Span::minutes(1)).unwrap();
     assert!(e.open_scenes().contains(&id));
-    assert_eq!(
-        link_gaps(&e),
-        vec![gap_row("test.resolve", "Perception: door")]
-    );
+    assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
 }
 
 /// The cursor over the gaps of the links is not saved: a restored run goes through all of them
@@ -686,10 +594,7 @@ fn a_restored_scene_does_not_log_its_gaps_again() {
     assert_eq!((back.diag_logged, back.scene.diag.len()), (0, rows));
     e.scenes.insert(id, back);
     e.advance(Span::minutes(1)).unwrap();
-    assert_eq!(
-        link_gaps(&e),
-        vec![gap_row("test.resolve", "Perception: door")]
-    );
+    assert_eq!(link_gaps(&e), vec![gap_row("test.resolve", "Perception: door")]);
 }
 
 /// The deaths in the event log: who and of what.
@@ -743,7 +648,8 @@ fn a_hazard_death_in_a_scene_keeps_its_cause() {
     let p = people(&e);
     let site = e.st.people.get(p[0]).unwrap().core.site;
     let place = e.graphs[&site].home_of[&p[0]];
-    e.st.sites.get_mut(site).unwrap().hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+    e.st.sites.get_mut(site).unwrap().hazard_site =
+        Some(Site::flat(we_planet::Biome::Grassland));
     let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
     let spec = daily(&mut e, place, &cast, 60);
     let id = e.open_scene(spec).unwrap();
@@ -801,11 +707,8 @@ fn a_press_reaches_the_wound_a_hazard_gave_in_the_scene() {
         });
         let decide = |e: &mut Engine<MemStore>, kind: MenuKind| {
             for c in ctrl {
-                e.sessions.get_mut(&c).unwrap().pending = Some(crate::control::Pending {
-                    kind: kind.clone(),
-                    say: None,
-                    to: None,
-                });
+                e.sessions.get_mut(&c).unwrap().pending =
+                    Some(crate::control::Pending { kind: kind.clone(), say: None, to: None });
             }
         };
         decide(&mut e, MenuKind::Wait);
@@ -814,29 +717,12 @@ fn a_press_reaches_the_wound_a_hazard_gave_in_the_scene() {
             continue;
         };
         for (a, x) in &run.scene.actors {
-            let body =
-                e.st.people
-                    .get(a.person().unwrap())
-                    .unwrap()
-                    .body
-                    .as_ref()
-                    .unwrap();
-            for w in x
-                .sheet
-                .wounds
-                .iter()
-                .filter(|w| w.extra.contains_key("hazard"))
-            {
-                assert!(
-                    body.wounds.iter().any(|o| o.id == w.id),
-                    "quake {k}: {a:?}, {w:?}"
-                );
+            let body = e.st.people.get(a.person().unwrap()).unwrap().body.as_ref().unwrap();
+            for w in x.sheet.wounds.iter().filter(|w| w.extra.contains_key("hazard")) {
+                assert!(body.wounds.iter().any(|o| o.id == w.id), "quake {k}: {a:?}, {w:?}");
             }
         }
-        let press = MenuKind::Link {
-            action: ActionId::PressWound,
-            target: Target::Myself,
-        };
+        let press = MenuKind::Link { action: ActionId::PressWound, target: Target::Myself };
         decide(&mut e, press);
         e.resolve_moment(id).unwrap();
         e.commit(false, false).unwrap();
@@ -852,23 +738,11 @@ fn a_press_reaches_the_wound_a_hazard_gave_in_the_scene() {
                     SimEvent::Routed { effect, .. } => (false, effect),
                     _ => return None,
                 };
-                matches!(
-                    *effect,
-                    Effect::Aid {
-                        kind: AidKind::Press,
-                        ..
-                    }
-                )
-                .then_some(taken)
+                matches!(*effect, Effect::Aid { kind: AidKind::Press, .. }).then_some(taken)
             })
             .collect();
         assert!(taken.iter().all(|x| *x), "quake {k}: {taken:?}");
-        assert!(
-            e.st.gaps
-                .seen()
-                .all(|(c, _)| c.as_str() != "sim.effects.aid"),
-            "quake {k}"
-        );
+        assert!(e.st.gaps.seen().all(|(c, _)| c.as_str() != "sim.effects.aid"), "quake {k}");
         pressed += usize::from(!taken.is_empty());
     }
     assert!(pressed > 0, "nobody could press a wound of the quake");
@@ -884,7 +758,8 @@ fn who_dies_in_the_moment_of_leaving_stays_there() {
     let (other, chooses) = (p[0], p[1]);
     let site = e.st.people.get(other).unwrap().core.site;
     let place = e.graphs[&site].home_of[&other];
-    e.st.sites.get_mut(site).unwrap().hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
+    e.st.sites.get_mut(site).unwrap().hazard_site =
+        Some(Site::flat(we_planet::Biome::Grassland));
     let c = e.attach(chooses, ControlMode::External).unwrap();
     let cast = [(other, CastTier::Lead), (chooses, CastTier::Second)];
     let spec = daily(&mut e, place, &cast, 60);
@@ -902,10 +777,7 @@ fn who_dies_in_the_moment_of_leaving_stays_there() {
         .id;
     let issues = e.submit(c, Intent::pick(leave)).unwrap();
     assert!(issues.is_empty(), "the choice is taken: {issues:?}");
-    assert!(
-        !e.st.people.get(chooses).unwrap().core.alive,
-        "killed by the wave"
-    );
+    assert!(!e.st.people.get(chooses).unwrap().core.alive, "killed by the wave");
     let me = ActorId::Person(chooses);
     let left: Vec<(Option<PlaceId>, LeftReason)> = e
         .god()
@@ -913,9 +785,9 @@ fn who_dies_in_the_moment_of_leaving_stays_there() {
         .unwrap()
         .into_iter()
         .filter_map(|w| match w {
-            WorldEvent::ActorLeft {
-                actor, to, reason, ..
-            } if actor == me => Some((to, reason)),
+            WorldEvent::ActorLeft { actor, to, reason, .. } if actor == me => {
+                Some((to, reason))
+            }
             _ => None,
         })
         .collect();
@@ -953,17 +825,10 @@ fn a_death_in_a_fight_keeps_the_cause_of_the_fight() {
     }
     let sheet = &mut s.actors.get_mut(&held).unwrap().sheet;
     for k in [cond::GRABBED, cond::PRONE, cond::FAINTED] {
-        let on = SheetCondition {
-            level: 1,
-            until_s: None,
-        };
+        let on = SheetCondition { level: 1, until_s: None };
         sheet.conditions.insert(ConditionKey::new(k).unwrap(), on);
     }
-    let grab = Grab {
-        target: held,
-        what: GrabWhat::Body,
-        item: None,
-    };
+    let grab = Grab { target: held, what: GrabWhat::Body, item: None };
     s.fight.as_mut().unwrap().grabbed.insert(holder, grab);
     e.sessions.get_mut(&c).unwrap().pending = Some(crate::control::Pending {
         kind: MenuKind::Fight {
@@ -1012,8 +877,5 @@ fn a_gap_of_a_scene_that_did_not_start_is_logged() {
     assert!(matches!(e.open_scene(spec), Err(SceneError::Link(_))));
     e.advance(Span::minutes(1)).unwrap();
     assert!(e.open_scenes().is_empty());
-    assert_eq!(
-        link_gaps(&e),
-        vec![gap_row("test.start", "Perception: door")]
-    );
+    assert_eq!(link_gaps(&e), vec![gap_row("test.start", "Perception: door")]);
 }

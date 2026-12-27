@@ -28,31 +28,19 @@ impl CraftGrade {
     }
 }
 
-pub(in super::super) fn small_use(t: &CraftThing, kg_base: f64) -> f64 {
+pub(super) fn small_use(t: &CraftThing, kg_base: f64) -> f64 {
     t.mass_kg.min(0.01_f64.max(0.05 * kg_base))
 }
 
-pub(in super::super) fn part_effects(
-    e: &mut Vec<MatEffect>,
-    p: &CraftThing,
-    share: f64,
-    quality: &str,
-    place: Option<EntityId>,
-) {
+pub(super) fn part_effects(e: &mut Vec<MatEffect>, p: &CraftThing, share: f64, quality: &str, place: Option<EntityId>) {
     let d = data();
     let total: f64 = p.parts.values().sum();
-    e.push(MatEffect::Consumed {
-        thing: p.id.clone(),
-        kg: None,
-        count: None,
-    });
+    e.push(MatEffect::Consumed { thing: p.id.clone(), kg: None, count: None });
     if total <= 0.0 {
         return;
     }
     for (mat, kg_part) in &p.parts {
-        let Some(word) = d.things.part_word.get(mat) else {
-            continue;
-        };
+        let Some(word) = d.things.part_word.get(mat) else { continue };
         let kg = p.mass_kg * kg_part / total * share;
         if kg >= d.actions.tempo.part_min_kg {
             let mut m = MadeThing::new(word, kg);
@@ -65,32 +53,19 @@ pub(in super::super) fn part_effects(
 }
 
 /// outcome(ruling, degree) (s12 3.3.2): the effects of one roll.
-pub fn outcome(
-    r: &CraftRuling,
-    degree: Degree,
-    facts: &CraftFacts,
-) -> (CraftGrade, Vec<MatEffect>) {
+pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGrade, Vec<MatEffect>) {
     let d = data();
     let g = CraftGrade::of(degree);
     let me = facts.actor.id;
-    let Some(c) = d.actions.classes.get(&r.class) else {
-        return (g, Vec::new());
-    };
+    let Some(c) = d.actions.classes.get(&r.class) else { return (g, Vec::new()) };
     let mut e: Vec<MatEffect> = Vec::new();
     if matches!(g, CraftGrade::Impossible | CraftGrade::Partial) {
         return (g, e);
     }
-    e.push(MatEffect::Time {
-        who: me,
-        seconds: r.seconds,
-    });
+    e.push(MatEffect::Time { who: me, seconds: r.seconds });
     let patient = r.patient.as_ref().and_then(|p| facts.thing(p));
     let recipe = r.recipe.as_ref().and_then(|k| d.recipes.get(k));
-    let quality = if g == CraftGrade::Great {
-        "fine"
-    } else {
-        "plain"
-    };
+    let quality = if g == CraftGrade::Great { "fine" } else { "plain" };
     let place = facts.place.id.clone();
     let substance = r.substance.as_ref().and_then(|s| facts.thing(s));
     let thread = r.thread.as_ref().and_then(|s| facts.thing(s));
@@ -100,11 +75,7 @@ pub fn outcome(
             EffectKind::Make => {
                 let mut used = 0.0;
                 for (id, kg) in &r.inputs {
-                    e.push(MatEffect::Consumed {
-                        thing: id.clone(),
-                        kg: Some(*kg),
-                        count: None,
-                    });
+                    e.push(MatEffect::Consumed { thing: id.clone(), kg: Some(*kg), count: None });
                     used += kg;
                 }
                 if let Some(rc) = recipe {
@@ -112,80 +83,39 @@ pub fn outcome(
                     let mass = rc.mass_kg.unwrap_or(0.0);
                     let mut m = MadeThing::new(rc.spec.as_deref().unwrap_or(&key), mass);
                     m.count = r.amount;
-                    let mat = if rc.mat_from_input {
-                        r.inputs
-                            .first()
-                            .and_then(|(i, _)| facts.thing(i))
-                            .map(|t| t.mat.clone())
-                    } else {
-                        None
-                    };
-                    m.tags = vec![
-                        format!("kind:{}", rc.kind),
-                        format!("size:{}", rc.size),
-                        format!("quality:{quality}"),
-                    ];
+                    let mat = if rc.mat_from_input { r.inputs.first().and_then(|(i, _)| facts.thing(i)).map(|t| t.mat.clone()) } else { None };
+                    m.tags = vec![format!("kind:{}", rc.kind), format!("size:{}", rc.size), format!("quality:{quality}")];
                     if let Some(mat) = mat {
                         m.tags.push(format!("mat:{mat}"));
                     }
-                    if d.things
-                        .things
-                        .get(&key)
-                        .is_some_and(|t| t.form == "ware_raw")
-                        || key.starts_with("raw_")
-                    {
+                    if d.things.things.get(&key).is_some_and(|t| t.form == "ware_raw") || key.starts_with("raw_") {
                         m.tags.push("mark:raw".into());
                     }
-                    m.at = if rc.at.as_deref() == Some("place") {
-                        place.clone()
-                    } else {
-                        None
-                    };
+                    m.at = if rc.at.as_deref() == Some("place") { place.clone() } else { None };
                     m.from = r.inputs.iter().map(|(i, _)| i.clone()).collect();
                     m.owner = Some(me);
                     e.push(MatEffect::Made(m));
                     if let Some(t) = &c.trace {
                         let kg = (used - mass * f64::from(r.amount)).max(0.0);
-                        e.push(MatEffect::Trace {
-                            place: place.clone(),
-                            kind: t.clone(),
-                            sense: Sense::Sight,
-                            fade_h: TRACE_BASE_H * (1.0 + kg),
-                            by: me,
-                        });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H * (1.0 + kg), by: me });
                     }
                 }
                 if let Some(s) = substance {
-                    e.push(MatEffect::Consumed {
-                        thing: s.id.clone(),
-                        kg: Some(small_use(s, patient_kg)),
-                        count: None,
-                    });
+                    e.push(MatEffect::Consumed { thing: s.id.clone(), kg: Some(small_use(s, patient_kg)), count: None });
                 }
             }
             EffectKind::Transform => {
                 if let (Some(p), Some(rc)) = (patient, recipe) {
-                    e.push(MatEffect::Consumed {
-                        thing: p.id.clone(),
-                        kg: None,
-                        count: None,
-                    });
+                    e.push(MatEffect::Consumed { thing: p.id.clone(), kg: None, count: None });
                     let key = r.recipe.clone().unwrap_or_default();
-                    let mut m = MadeThing::new(
-                        rc.spec.as_deref().unwrap_or(&key),
-                        p.mass_kg * rc.yield_.unwrap_or(1.0),
-                    );
+                    let mut m = MadeThing::new(rc.spec.as_deref().unwrap_or(&key), p.mass_kg * rc.yield_.unwrap_or(1.0));
                     m.tags = vec![format!("kind:{}", rc.kind), format!("quality:{quality}")];
                     m.at = if p.in_hand { None } else { place.clone() };
                     m.from = vec![p.id.clone()];
                     m.owner = p.owner.or(Some(me));
                     e.push(MatEffect::Made(m));
                     if let Some(s) = substance {
-                        e.push(MatEffect::Consumed {
-                            thing: s.id.clone(),
-                            kg: Some(small_use(s, p.mass_kg)),
-                            count: None,
-                        });
+                        e.push(MatEffect::Consumed { thing: s.id.clone(), kg: Some(small_use(s, p.mass_kg)), count: None });
                     }
                 }
             }
@@ -193,66 +123,32 @@ pub fn outcome(
                 if let Some(p) = patient {
                     let lost = p.mass_kg * c.waste.unwrap_or(0.02);
                     let half = (p.mass_kg - lost) / 2.0;
-                    e.push(MatEffect::Num {
-                        entity: p.id.clone(),
-                        key: "mass_kg".into(),
-                        value: half,
-                    });
+                    e.push(MatEffect::Num { entity: p.id.clone(), key: "mass_kg".into(), value: half });
                     let mut m = MadeThing::new(&p.word, half);
-                    m.tags = std::iter::once(format!("mat:{}", p.mat))
-                        .chain(p.marks.iter().map(|k| format!("mark:{k}")))
-                        .collect();
+                    m.tags = std::iter::once(format!("mat:{}", p.mat)).chain(p.marks.iter().map(|k| format!("mark:{k}"))).collect();
                     m.from = vec![p.id.clone()];
                     m.owner = p.owner;
                     e.push(MatEffect::Made(m));
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace {
-                            place: place.clone(),
-                            kind: t.clone(),
-                            sense: Sense::Sight,
-                            fade_h: TRACE_BASE_H * (1.0 + lost),
-                            by: me,
-                        });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H * (1.0 + lost), by: me });
                     }
                 }
             }
             EffectKind::Mark => {
                 if let Some(p) = patient {
                     let mark = c.mark.clone().unwrap_or_else(|| r.class.clone());
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: format!("mark:{mark}"),
-                        value: quality.into(),
-                    });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: format!("mark:{mark}"), value: quality.into() });
                     if let Some(w) = c.waste {
-                        e.push(MatEffect::Num {
-                            entity: p.id.clone(),
-                            key: "mass_kg".into(),
-                            value: p.mass_kg * (1.0 - w),
-                        });
+                        e.push(MatEffect::Num { entity: p.id.clone(), key: "mass_kg".into(), value: p.mass_kg * (1.0 - w) });
                     }
                     if r.class == "dye" {
-                        e.push(MatEffect::State {
-                            entity: p.id.clone(),
-                            key: "state".into(),
-                            value: "wet".into(),
-                        });
+                        e.push(MatEffect::State { entity: p.id.clone(), key: "state".into(), value: "wet".into() });
                     }
                     if let Some(s) = substance {
-                        e.push(MatEffect::Consumed {
-                            thing: s.id.clone(),
-                            kg: Some(small_use(s, p.mass_kg)),
-                            count: None,
-                        });
+                        e.push(MatEffect::Consumed { thing: s.id.clone(), kg: Some(small_use(s, p.mass_kg)), count: None });
                     }
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace {
-                            place: place.clone(),
-                            kind: t.clone(),
-                            sense: Sense::Sight,
-                            fade_h: TRACE_BASE_H,
-                            by: me,
-                        });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H, by: me });
                     }
                 }
             }
@@ -260,54 +156,24 @@ pub fn outcome(
                 if let Some(p) = patient {
                     let mark = c.mark.clone().unwrap_or_else(|| "sewn".into());
                     let with = r.second.as_ref().map(ent_key).unwrap_or_default();
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: format!("mark:{mark}"),
-                        value: format!("with:{with}"),
-                    });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: format!("mark:{mark}"), value: format!("with:{with}") });
                     if let Some(s) = &r.second {
-                        e.push(MatEffect::State {
-                            entity: s.clone(),
-                            key: format!("mark:{mark}"),
-                            value: format!("with:{}", ent_key(&p.id)),
-                        });
+                        e.push(MatEffect::State { entity: s.clone(), key: format!("mark:{mark}"), value: format!("with:{}", ent_key(&p.id)) });
                     }
                     for t in thread.into_iter().chain(substance) {
-                        e.push(MatEffect::Consumed {
-                            thing: t.id.clone(),
-                            kg: Some(small_use(t, p.mass_kg)),
-                            count: None,
-                        });
+                        e.push(MatEffect::Consumed { thing: t.id.clone(), kg: Some(small_use(t, p.mass_kg)), count: None });
                     }
                 }
             }
             EffectKind::Repair => {
                 if let Some(p) = patient {
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: "state".into(),
-                        value: "whole".into(),
-                    });
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: "mark:mended".into(),
-                        value: quality.into(),
-                    });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: "state".into(), value: "whole".into() });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: "mark:mended".into(), value: quality.into() });
                     for t in thread.into_iter().chain(substance) {
-                        e.push(MatEffect::Consumed {
-                            thing: t.id.clone(),
-                            kg: Some(small_use(t, p.mass_kg)),
-                            count: None,
-                        });
+                        e.push(MatEffect::Consumed { thing: t.id.clone(), kg: Some(small_use(t, p.mass_kg)), count: None });
                     }
                     if let Some(t) = &c.trace {
-                        e.push(MatEffect::Trace {
-                            place: place.clone(),
-                            kind: t.clone(),
-                            sense: Sense::Sight,
-                            fade_h: TRACE_BASE_H,
-                            by: me,
-                        });
+                        e.push(MatEffect::Trace { place: place.clone(), kind: t.clone(), sense: Sense::Sight, fade_h: TRACE_BASE_H, by: me });
                     }
                 }
             }
@@ -321,11 +187,7 @@ pub fn outcome(
         match r.effect {
             EffectKind::Make => {
                 for (id, kg) in &r.inputs {
-                    e.push(MatEffect::Consumed {
-                        thing: id.clone(),
-                        kg: Some(kg * SPOIL_SHARE),
-                        count: None,
-                    });
+                    e.push(MatEffect::Consumed { thing: id.clone(), kg: Some(kg * SPOIL_SHARE), count: None });
                 }
             }
             EffectKind::Dismantle => {
@@ -335,28 +197,14 @@ pub fn outcome(
             }
             _ => {
                 if let Some(p) = patient {
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: "state".into(),
-                        value: "broken".into(),
-                    });
-                    e.push(MatEffect::State {
-                        entity: p.id.clone(),
-                        key: "mark:spoiled".into(),
-                        value: String::new(),
-                    });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: "state".into(), value: "broken".into() });
+                    e.push(MatEffect::State { entity: p.id.clone(), key: "mark:spoiled".into(), value: String::new() });
                 }
             }
         }
         if g == CraftGrade::Wounded {
             if let Some(inj) = &c.injury {
-                e.push(MatEffect::Wound {
-                    who: EntityId::Actor(me),
-                    kind: inj.clone(),
-                    part: "hand".into(),
-                    sev: 1,
-                    cause: r.class.clone(),
-                });
+                e.push(MatEffect::Wound { who: EntityId::Actor(me), kind: inj.clone(), part: "hand".into(), sev: 1, cause: r.class.clone() });
             }
         }
     }
@@ -368,15 +216,7 @@ pub fn outcome(
 
 impl CraftProcess {
     pub fn start(r: CraftRuling) -> CraftProcess {
-        CraftProcess {
-            need_s: r.seconds,
-            passive_s: r.passive_s,
-            ruling: r,
-            done_s: 0.0,
-            waited_s: 0.0,
-            phase: ProcPhase::Active,
-            rolls: 0,
-        }
+        CraftProcess { need_s: r.seconds, passive_s: r.passive_s, ruling: r, done_s: 0.0, waited_s: 0.0, phase: ProcPhase::Active, rolls: 0 }
     }
 
     /// work(dt): returns the seconds spent.
@@ -407,11 +247,7 @@ impl CraftProcess {
             self.extend();
             return;
         }
-        self.phase = if g.good() && self.passive_s > 0.0 {
-            ProcPhase::Waiting
-        } else {
-            ProcPhase::Done
-        };
+        self.phase = if g.good() && self.passive_s > 0.0 { ProcPhase::Waiting } else { ProcPhase::Done };
         self.rolls += 1;
     }
 
@@ -448,10 +284,7 @@ pub fn offer(facts: &CraftFacts, procs: &[CraftProcess], n: usize) -> Vec<CraftO
             out.push(CraftOption { rank, frame: f });
         }
     };
-    for p in procs
-        .iter()
-        .filter(|p| matches!(p.phase, ProcPhase::Active | ProcPhase::Paused))
-    {
+    for p in procs.iter().filter(|p| matches!(p.phase, ProcPhase::Active | ProcPhase::Paused)) {
         let mut f = CraftFrame::class(&p.ruling.class);
         f.product = p.ruling.recipe.clone();
         f.patient = p.ruling.patient.clone();

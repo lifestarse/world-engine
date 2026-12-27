@@ -112,10 +112,11 @@ fn remove_partial(dir: &Path, existed: bool) {
 /// A failed genesis leaves no half-made save behind (the directory is restored to its state
 /// before: absent or empty).
 pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
-    let dir: &Path =
-        a.dir.as_deref().or(a.out.as_deref()).ok_or_else(|| {
-            CliError::usage("dir", "give the save directory (positional or --out)")
-        })?;
+    let dir: &Path = a
+        .dir
+        .as_deref()
+        .or(a.out.as_deref())
+        .ok_or_else(|| CliError::usage("dir", "give the save directory (positional or --out)"))?;
     let cfg = config_from(&base_config(a.bare), a.config.as_deref())?;
     let spec = genesis_from(a.genesis.as_deref(), a.persons)?;
     let data = match &a.data_dir {
@@ -217,10 +218,7 @@ impl RunEnd {
 /// result object listing them.
 pub(crate) fn with_stopped_scenes(mut err: CliError, failed: &[SceneFailure]) -> CliError {
     if !failed.is_empty() {
-        err.detail.push_str(&format!(
-            "; scenes stopped by a link error: {}",
-            val(failed)
-        ));
+        err.detail.push_str(&format!("; scenes stopped by a link error: {}", val(failed)));
     }
     err
 }
@@ -282,11 +280,7 @@ fn advance_to<S: EventStore>(
         let before = e.now();
         let rest = target.since(before);
         let span = slice.map_or(rest, |s| rest.min(s));
-        let r = if no_defer {
-            e.run_until_decision(span)?
-        } else {
-            e.advance(span)?
-        };
+        let r = if no_defer { e.run_until_decision(span)? } else { e.advance(span)? };
         calls += 1;
         events += r.events;
         deferred += r.deferred;
@@ -348,10 +342,7 @@ pub fn refuse_world_keys(
     } else {
         Err(CliError::usage(
             "config",
-            format!(
-                "a saved world cannot change its genesis keys: {}",
-                bad.join(", ")
-            ),
+            format!("a saved world cannot change its genesis keys: {}", bad.join(", ")),
         ))
     }
 }
@@ -381,9 +372,7 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let mut e = open_engine(store, over)?;
     let target = end.target(e.now())?;
     let quiet = a.quiet;
-    let slice = a
-        .live
-        .then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
+    let slice = a.live.then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
     let v = run_to(&mut e, target, a.no_defer, slice, |line| {
         if quiet {
             Ok(())
@@ -769,12 +758,12 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
     match &a.what {
         LawsWhat::Try { file } => {
-            let refuse =
-                |why: String| CliError::usage("contact", format!("{}: {why}", file.display()));
+            let refuse = |why: String| {
+                CliError::usage("contact", format!("{}: {why}", file.display()))
+            };
             // Read from the text and not from a JSON value: a key given twice is refused.
             let text = std::fs::read_to_string(file).map_err(|e| refuse(e.to_string()))?;
-            let input: ContactTry =
-                we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
+            let input: ContactTry = we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
             let out = we_world::laws::try_contact(&LawSet::default(), &input)
                 .map_err(|e| refuse(e.to_string()))?;
             Ok(Outcome::value(

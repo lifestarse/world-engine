@@ -5,7 +5,7 @@ use crate::codes::{Code, ForcedVerb};
 use crate::controller::{choose_moves, DefaultController, FightController};
 use crate::ctx::{Cx, FightCtx};
 use crate::kernel::KernelPorts;
-use crate::ops::{apply, ck, cond, Op};
+use crate::ops::{apply, cond, ck, Op};
 use crate::outcome::outcome;
 use crate::resolve::{resolve_moment, MomentResult};
 use crate::stub::{fight_state, sheet, StubPorts};
@@ -27,50 +27,24 @@ fn p(n: u64) -> ActorId {
 
 /// A cut on the left arm of a fighter, bleeding 40 ml/min.
 fn cut_arm(st: &mut FightState, a: ActorId) {
-    let mut w = we_contracts::body::Wound::new(
-        WoundId(1),
-        Some(BodyPart::LeftArm),
-        WoundKind::Cut,
-        2,
-        we_core::time::Instant::at_minute(0),
-    );
+    let mut w = we_contracts::body::Wound::new(WoundId(1), Some(BodyPart::LeftArm), WoundKind::Cut, 2, we_core::time::Instant::at_minute(0));
     w.bleed_ml_min = 40.0;
     st.bodies.get_mut(&a).unwrap().wounds.push(w);
 }
 
 /// `fight_state` of persons at points (x, y) on sides.
 fn state(rows: &[(u64, f64, f64, u64)]) -> FightState {
-    fight_state(
-        &rows
-            .iter()
-            .map(|(n, x, y, s)| (p(*n), Xy::new(*x, *y), SideId(*s)))
-            .collect::<Vec<_>>(),
-    )
+    fight_state(&rows.iter().map(|(n, x, y, s)| (p(*n), Xy::new(*x, *y), SideId(*s))).collect::<Vec<_>>())
 }
 
 /// The place of a body-environment step with nothing but the body env.
 fn pe(e: &BodyEnv) -> PlaceEnv {
-    PlaceEnv {
-        body_env: e.clone(),
-        ..PlaceEnv::default()
-    }
+    PlaceEnv { body_env: e.clone(), ..PlaceEnv::default() }
 }
 
 fn place(st: &mut FightState, z: u64, x: f64, y: f64, r: f64, kind: FightPlaceKind) -> ZoneId {
     let id = ZoneId(z);
-    st.arena.places.insert(
-        id,
-        FightPlace {
-            pos: Xy::new(x, y),
-            r_m: r,
-            kind,
-            beyond: None,
-            drop_m: None,
-            line: None,
-            line_side: None,
-            surface: None,
-        },
-    );
+    st.arena.places.insert(id, FightPlace { pos: Xy::new(x, y), r_m: r, kind, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
     id
 }
 
@@ -81,15 +55,7 @@ fn with_r(mut st: FightState) -> FightState {
 }
 
 fn mv(a: ActorId, k: MoveKind, t: Option<TargetRef>, kind: TargetKind) -> (ActorId, Move) {
-    (
-        a,
-        Move {
-            actor: a,
-            key: k.move_key(),
-            target: t,
-            target_kind: kind,
-        },
-    )
+    (a, Move { actor: a, key: k.move_key(), target: t, target_kind: kind })
 }
 
 fn at(a: ActorId) -> Option<TargetRef> {
@@ -100,28 +66,16 @@ fn ctx<'a>() -> FightCtx<'a> {
     FightCtx::new(Stream::root(WorldSeed(7)), 3.0)
 }
 
-fn run(
-    st: &FightState,
-    moves: Vec<(ActorId, Move)>,
-    ports: &StubPorts,
-    c: &FightCtx<'_>,
-) -> MomentResult {
+fn run(st: &FightState, moves: Vec<(ActorId, Move)>, ports: &StubPorts, c: &FightCtx<'_>) -> MomentResult {
     resolve_moment(st, &moves.into_iter().collect(), c, ports).expect("resolves")
 }
 
 fn has(r: &MomentResult, code: Code, actor: Option<ActorId>) -> usize {
-    r.events
-        .iter()
-        .filter(|e| e.code.as_str() == code.key() && (actor.is_none() || e.actor == actor))
-        .count()
+    r.events.iter().filter(|e| e.code.as_str() == code.key() && (actor.is_none() || e.actor == actor)).count()
 }
 
 fn cx<'a>(ports: &'a StubPorts, c: &'a FightCtx<'a>, m: u32) -> Cx<'a> {
-    Cx {
-        p: ports,
-        ctx: c,
-        m,
-    }
+    Cx { p: ports, ctx: c, m }
 }
 
 #[test]
@@ -131,27 +85,13 @@ fn mutual_rear_strikes_both_land() {
     ports.sectors.insert((p(1), p(2)), RelRaw::Rear);
     ports.sectors.insert((p(2), p(1)), RelRaw::Rear);
     let c = ctx();
-    let r = run(
-        &st,
-        vec![
-            mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy),
-            mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy),
-        ],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy), mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy)], &ports, &c);
     assert_eq!(r.state.bodies[&p(1)].wounds.len(), 1);
     assert_eq!(r.state.bodies[&p(2)].wounds.len(), 1);
     assert_eq!(r.state.moment, 1);
     assert_eq!(r.state.time_s, 3.0);
     assert_eq!(has(&r, Code::Hit, None), 2);
-    assert_eq!(
-        r.effects
-            .iter()
-            .filter(|e| matches!(e, Effect::Wound { .. }))
-            .count(),
-        2
-    );
+    assert_eq!(r.effects.iter().filter(|e| matches!(e, Effect::Wound { .. })).count(), 2);
     // rear, unnoticed: no defense, aware false
     let hit = r.events.iter().find(|e| e.code.as_str() == "hit").unwrap();
     assert_eq!(hit.data.get()["aware"], serde_json::json!(false));
@@ -162,29 +102,10 @@ fn mutual_rear_strikes_both_land() {
 #[test]
 fn a_wound_effect_carries_the_id_of_the_wound_on_the_sheet() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    let ports = StubPorts {
-        sectors: [((p(2), p(1)), RelRaw::Rear)].into(),
-        ..StubPorts::default()
-    };
-    let r = run(
-        &st,
-        vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)],
-        &ports,
-        &ctx(),
-    );
-    let on_sheet: Vec<Option<WoundId>> = r.state.bodies[&p(2)]
-        .wounds
-        .iter()
-        .map(|w| Some(w.id))
-        .collect();
-    let sent: Vec<Option<WoundId>> = r
-        .effects
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Wound { who, wound } if *who == p(2) => Some(wound.id),
-            _ => None,
-        })
-        .collect();
+    let ports = StubPorts { sectors: [((p(2), p(1)), RelRaw::Rear)].into(), ..StubPorts::default() };
+    let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &ctx());
+    let on_sheet: Vec<Option<WoundId>> = r.state.bodies[&p(2)].wounds.iter().map(|w| Some(w.id)).collect();
+    let sent: Vec<Option<WoundId>> = r.effects.iter().filter_map(|e| match e { Effect::Wound { who, wound } if *who == p(2) => Some(wound.id), _ => None }).collect();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent, on_sheet);
 }
@@ -192,21 +113,10 @@ fn a_wound_effect_carries_the_id_of_the_wound_on_the_sheet() {
 #[test]
 fn unconscious_chooser_no_hit() {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    st.bodies.get_mut(&p(1)).unwrap().conditions.insert(
-        ck("ko"),
-        SheetCondition {
-            level: 1,
-            until_s: None,
-        },
-    );
+    st.bodies.get_mut(&p(1)).unwrap().conditions.insert(ck("ko"), SheetCondition { level: 1, until_s: None });
     let ports = StubPorts::default();
     let c = ctx();
-    let r = run(
-        &st,
-        vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &c);
     assert_eq!(has(&r, Code::Chosen, Some(p(1))), 1);
     assert_eq!(has(&r, Code::Forced, Some(p(1))), 1);
     assert_eq!(has(&r, Code::Hit, None), 0);
@@ -220,15 +130,7 @@ fn two_on_one_place() {
     let ports = StubPorts::default();
     let c = ctx();
     let t = Some(TargetRef::Zone(z));
-    let r = run(
-        &st,
-        vec![
-            mv(p(1), MoveKind::Step, t.clone(), TargetKind::Place),
-            mv(p(2), MoveKind::Step, t, TargetKind::Place),
-        ],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Step, t.clone(), TargetKind::Place), mv(p(2), MoveKind::Step, t, TargetKind::Place)], &ports, &c);
     assert_eq!(has(&r, Code::Step, None), 1);
     assert_eq!(has(&r, Code::StepLost, None), 1);
 }
@@ -238,11 +140,7 @@ fn same_seed_same_result_and_order_free() {
     let st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2), (3, 0.0, 0.6, 1)]);
     let ports = StubPorts::default();
     let c = ctx();
-    let a = vec![
-        mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy),
-        mv(p(2), MoveKind::Strike, at(p(3)), TargetKind::Enemy),
-        mv(p(3), MoveKind::Hold, None, TargetKind::None),
-    ];
+    let a = vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy), mv(p(2), MoveKind::Strike, at(p(3)), TargetKind::Enemy), mv(p(3), MoveKind::Hold, None, TargetKind::None)];
     let mut b = a.clone();
     b.reverse();
     let r1 = run(&st, a, &ports, &c);
@@ -255,33 +153,13 @@ fn fear_panic_forces_flee_next_moment() {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 5.0, 0.0, 2)]);
     place(&mut st, 1, -100.0, 0.0, 1.0, FightPlaceKind::Exit);
     let mut ports = StubPorts::default();
-    ports.morale.insert(
-        p(1),
-        MoraleResult {
-            effect: FearState::Panic,
-            until_s: Some(9.0),
-        },
-    );
+    ports.morale.insert(p(1), MoraleResult { effect: FearState::Panic, until_s: Some(9.0) });
     let c = ctx();
-    let r = run(
-        &st,
-        vec![mv(p(1), MoveKind::Hold, None, TargetKind::None)],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Hold, None, TargetKind::None)], &ports, &c);
     assert_eq!(has(&r, Code::Panic, Some(p(1))), 1);
     assert!(r.state.has_status(p(1), FightStatus::Panic));
-    let r2 = run(
-        &r.state,
-        vec![mv(p(1), MoveKind::Hold, None, TargetKind::None)],
-        &ports,
-        &c,
-    );
-    let f = r2
-        .events
-        .iter()
-        .find(|e| e.code.as_str() == "forced" && e.actor == Some(p(1)))
-        .expect("forced flee");
+    let r2 = run(&r.state, vec![mv(p(1), MoveKind::Hold, None, TargetKind::None)], &ports, &c);
+    let f = r2.events.iter().find(|e| e.code.as_str() == "forced" && e.actor == Some(p(1))).expect("forced flee");
     assert_eq!(f.data.get()["verb"], serde_json::json!("flee"));
     assert!(r2.state.arena.pos[&p(1)].x < 0.0, "ran toward the exit");
 }
@@ -293,23 +171,10 @@ fn escape_rule_matrix() {
     let ports = StubPorts::default();
     let blind = |_: ActorId, _: ActorId| false;
     let seen = |_: ActorId, _: ActorId| true;
-    let flee = mv(
-        p(1),
-        MoveKind::Flee,
-        Some(TargetRef::Zone(exit)),
-        TargetKind::Place,
-    );
+    let flee = mv(p(1), MoveKind::Flee, Some(TargetRef::Zone(exit)), TargetKind::Place);
     // chased -> never fled
     let c = ctx().with_percepts(&blind);
-    let r = run(
-        &st,
-        vec![
-            flee.clone(),
-            mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy),
-        ],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![flee.clone(), mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy)], &ports, &c);
     assert!(!r.state.has_status(p(1), FightStatus::Fled));
     // unchased and unseen -> fled in the first moment, but not Out (exit far)
     let r = run(&st, vec![flee.clone()], &ports, &c);
@@ -323,9 +188,7 @@ fn escape_rule_matrix() {
     let mut st2 = st.clone();
     st2.arena.places.get_mut(&exit).unwrap().pos = Xy::new(-5.0, 0.0);
     let r = run(&st2, vec![flee], &ports, &c2);
-    assert!(
-        r.state.has_status(p(1), FightStatus::Fled) && r.state.has_status(p(1), FightStatus::Out)
-    );
+    assert!(r.state.has_status(p(1), FightStatus::Fled) && r.state.has_status(p(1), FightStatus::Out));
     // the leaver was in reach of p2 -> a free strike
     assert_eq!(has(&r, Code::FreeStrike, Some(p(2))), 1);
 }
@@ -336,23 +199,12 @@ fn escape_rule_without_percepts_uses_attention() {
     let exit = place(&mut st, 1, -200.0, 0.0, 1.0, FightPlaceKind::Exit);
     let mut ports = StubPorts::default();
     let c = ctx();
-    let flee = mv(
-        p(1),
-        MoveKind::Flee,
-        Some(TargetRef::Zone(exit)),
-        TargetKind::Place,
-    );
+    let flee = mv(p(1), MoveKind::Flee, Some(TargetRef::Zone(exit)), TargetKind::Place);
     let r = run(&st, vec![flee.clone()], &ports, &c);
-    assert!(
-        !r.state.has_status(p(1), FightStatus::Fled),
-        "seen by attention"
-    );
+    assert!(!r.state.has_status(p(1), FightStatus::Fled), "seen by attention");
     ports.sectors.insert((p(2), p(1)), RelRaw::Rear);
     let r = run(&st, vec![flee], &ports, &c);
-    assert!(
-        r.state.has_status(p(1), FightStatus::Fled),
-        "behind the enemy: unseen"
-    );
+    assert!(r.state.has_status(p(1), FightStatus::Fled), "behind the enemy: unseen");
     assert_eq!(has(&r, Code::Gap, None), 0);
 }
 
@@ -372,14 +224,7 @@ fn strike_cases() {
     assert_eq!(out.last().unwrap().code(), Some(Code::Dodged));
     // no reaction left -> hit
     let mut b = BTreeMap::new();
-    b.insert(
-        p(2),
-        TurnBudget {
-            action: 1,
-            reaction: 0,
-            move_m: 1.0,
-        },
-    );
+    b.insert(p(2), TurnBudget { action: 1, reaction: 0, move_m: 1.0 });
     let out = crate::strike::strike(&cxx, &st, p(1), p(2), &mut b, false);
     assert_eq!(out[0].code(), Some(Code::Hit));
     // percept predicate overrides attention: unseen in front -> no defense
@@ -394,18 +239,7 @@ fn strike_cases() {
     assert_eq!(out, again);
     // a sword in hand gives a parry
     let mut st3 = st.clone();
-    st3.items.insert(
-        ItemId(5),
-        FightItem {
-            kind: FightItemKind::Weapon,
-            weapon: Some(WeaponKey::new("sword").unwrap()),
-            mass_kg: 2.0,
-            width_m: None,
-            pos: None,
-            wet_mass_kg: None,
-            consumed: true,
-        },
-    );
+    st3.items.insert(ItemId(5), FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("sword").unwrap()), mass_kg: 2.0, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
     st3.gear.get_mut(&p(2)).unwrap().hands[0] = Some(ItemId(5));
     let out = crate::strike::strike(&cxx, &st3, p(1), p(2), &mut BTreeMap::new(), false);
     assert_eq!(out.last().unwrap().code(), Some(Code::Parried));
@@ -413,21 +247,10 @@ fn strike_cases() {
 
 #[test]
 fn shove_three_on_one() {
-    let st = state(&[
-        (1, -0.5, 0.0, 1),
-        (2, -0.5, 0.3, 1),
-        (3, -0.5, -0.3, 1),
-        (9, 0.0, 0.0, 2),
-    ]);
-    let ports = StubPorts {
-        fixed_roll: Some(1),
-        ..StubPorts::default()
-    };
+    let st = state(&[(1, -0.5, 0.0, 1), (2, -0.5, 0.3, 1), (3, -0.5, -0.3, 1), (9, 0.0, 0.0, 2)]);
+    let ports = StubPorts { fixed_roll: Some(1), ..StubPorts::default() };
     let c = ctx();
-    let moves: Vec<_> = [1, 2, 3]
-        .iter()
-        .map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy))
-        .collect();
+    let moves: Vec<_> = [1, 2, 3].iter().map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy)).collect();
     let r = run(&st, moves.clone(), &ports, &c);
     let x = r.state.arena.pos[&p(9)].x;
     let fa = 3.0 * 41.0 * crate::stub::G;
@@ -443,52 +266,27 @@ fn shove_three_on_one() {
     let st1 = state(&[(1, -0.5, 0.0, 1), (9, 0.0, 0.0, 2)]);
     let mut weak = StubPorts::default();
     weak.grip_kg.insert(p(1), 30.0);
-    let r = run(
-        &st1,
-        vec![mv(p(1), MoveKind::Shove, at(p(9)), TargetKind::Enemy)],
-        &weak,
-        &c,
-    );
+    let r = run(&st1, vec![mv(p(1), MoveKind::Shove, at(p(9)), TargetKind::Enemy)], &weak, &c);
     assert_eq!(has(&r, Code::PushHeld, None), 1);
     assert_eq!(r.state.arena.pos[&p(9)], Xy::new(0.0, 0.0));
 }
 
 #[test]
 fn shove_into_water_and_off_edge() {
-    let mut st = state(&[
-        (1, -0.5, 0.0, 1),
-        (2, -0.5, 0.3, 1),
-        (3, -0.5, -0.3, 1),
-        (9, 0.0, 0.0, 2),
-    ]);
+    let mut st = state(&[(1, -0.5, 0.0, 1), (2, -0.5, 0.3, 1), (3, -0.5, -0.3, 1), (9, 0.0, 0.0, 2)]);
     place(&mut st, 1, 5.7, 0.0, 3.0, FightPlaceKind::Water);
-    let ports = StubPorts {
-        fixed_roll: Some(1),
-        water_x_min: Some(3.0),
-        ..StubPorts::default()
-    };
+    let ports = StubPorts { fixed_roll: Some(1), water_x_min: Some(3.0), ..StubPorts::default() };
     let c = ctx();
-    let moves: Vec<_> = [1, 2, 3]
-        .iter()
-        .map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy))
-        .collect();
+    let moves: Vec<_> = [1, 2, 3].iter().map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy)).collect();
     let r = run(&st, moves.clone(), &ports, &c);
     assert_eq!(has(&r, Code::IntoWater, Some(p(9))), 1);
     assert!(r.state.has_status(p(9), FightStatus::Under));
     // edge with a drop
-    let mut st2 = state(&[
-        (1, -0.5, 0.0, 1),
-        (2, -0.5, 0.3, 1),
-        (3, -0.5, -0.3, 1),
-        (9, 0.0, 0.0, 2),
-    ]);
+    let mut st2 = state(&[(1, -0.5, 0.0, 1), (2, -0.5, 0.3, 1), (3, -0.5, -0.3, 1), (9, 0.0, 0.0, 2)]);
     let z = place(&mut st2, 2, 5.7, 0.0, 3.0, FightPlaceKind::Edge);
     st2.arena.places.get_mut(&z).unwrap().drop_m = Some(4.0);
     st2.arena.places.get_mut(&z).unwrap().beyond = Some(Xy::new(12.0, 0.0));
-    let ports2 = StubPorts {
-        fixed_roll: Some(1),
-        ..StubPorts::default()
-    };
+    let ports2 = StubPorts { fixed_roll: Some(1), ..StubPorts::default() };
     let r = run(&st2, moves, &ports2, &c);
     assert_eq!(has(&r, Code::OffEdge, Some(p(9))), 1);
     assert_eq!(r.state.arena.pos[&p(9)], Xy::new(12.0, 0.0));
@@ -500,33 +298,18 @@ fn shove_into_water_and_off_edge() {
 /// surface, and a place without one lands on dry ground.
 #[test]
 fn edge_fall_lands_on_the_place_surface() {
-    let moves: Vec<_> = [1, 2, 3]
-        .iter()
-        .map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy))
-        .collect();
-    let ports = StubPorts {
-        fixed_roll: Some(1),
-        ..StubPorts::default()
-    };
+    let moves: Vec<_> = [1, 2, 3].iter().map(|n| mv(p(*n), MoveKind::Shove, at(p(9)), TargetKind::Enemy)).collect();
+    let ports = StubPorts { fixed_roll: Some(1), ..StubPorts::default() };
     let c = ctx();
     let landed_on = |surface: Option<Surface>| {
-        let mut st = state(&[
-            (1, -0.5, 0.0, 1),
-            (2, -0.5, 0.3, 1),
-            (3, -0.5, -0.3, 1),
-            (9, 0.0, 0.0, 2),
-        ]);
+        let mut st = state(&[(1, -0.5, 0.0, 1), (2, -0.5, 0.3, 1), (3, -0.5, -0.3, 1), (9, 0.0, 0.0, 2)]);
         let z = place(&mut st, 2, 5.7, 0.0, 3.0, FightPlaceKind::Edge);
         let pl = st.arena.places.get_mut(&z).unwrap();
         pl.drop_m = Some(4.0);
         pl.beyond = Some(Xy::new(12.0, 0.0));
         pl.surface = surface;
         let r = run(&st, moves.clone(), &ports, &c);
-        let e = r
-            .events
-            .iter()
-            .find(|e| e.code.as_str() == "off_edge")
-            .expect("off edge");
+        let e = r.events.iter().find(|e| e.code.as_str() == "off_edge").expect("off edge");
         e.data.get()["surface"].clone()
     };
     assert_eq!(landed_on(Some(Surface::Snow)), serde_json::json!("snow"));
@@ -543,16 +326,9 @@ fn hold_and_cover() {
     let out = crate::defense::hold(&cxx, &st, p(3), &mut b);
     assert_eq!(b[&p(3)].reaction, 2);
     assert_eq!(b[&p(3)].action, 0);
-    assert!(out[0]
-        .ops
-        .contains(&Op::Status(p(3), FightStatus::Holding, true)));
+    assert!(out[0].ops.contains(&Op::Status(p(3), FightStatus::Holding, true)));
     // cover: e(0,0) c(2,1) w(2,0) -> c to y = 0, x < 2
-    let r = run(
-        &st,
-        vec![mv(p(2), MoveKind::Cover, at(p(3)), TargetKind::AllyUp)],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(2), MoveKind::Cover, at(p(3)), TargetKind::AllyUp)], &ports, &c);
     let pc = r.state.arena.pos[&p(2)];
     assert!(pc.y.abs() < 1e-9 && pc.x < 2.0, "{pc:?}");
     assert_eq!(r.state.covers.get(&p(3)), Some(&p(2)));
@@ -560,78 +336,34 @@ fn hold_and_cover() {
     let mut st3 = r.state.clone();
     st3.arena.pos.insert(p(1), Xy::new(1.4, 0.0));
     let blow = mv(p(1), MoveKind::Strike, at(p(3)), TargetKind::Enemy);
-    let struck = |r: &MomentResult| {
-        r.events
-            .iter()
-            .find(|e| e.code.as_str() == Code::Dodged.key() && e.actor == Some(p(1)))
-            .expect("a dodged blow")
-            .target
-            .clone()
-    };
+    let struck = |r: &MomentResult| r.events.iter().find(|e| e.code.as_str() == Code::Dodged.key() && e.actor == Some(p(1))).expect("a dodged blow").target.clone();
     // a cover lives one moment: not renewed, it is gone and the blow goes to the ward
     let r2 = run(&st3, vec![blow.clone()], &ports, &c);
     assert_eq!(has(&r2, Code::CoverTaken, None), 0);
     assert_eq!(struck(&r2), at(p(3)));
     assert!(r2.state.covers.is_empty(), "{:?}", r2.state.covers);
     // renewed, the cover takes the blow in the same moment (share 1)
-    let r3 = run(
-        &st3,
-        vec![
-            blow,
-            mv(p(2), MoveKind::Cover, at(p(3)), TargetKind::AllyUp),
-        ],
-        &ports,
-        &c,
-    );
+    let r3 = run(&st3, vec![blow, mv(p(2), MoveKind::Cover, at(p(3)), TargetKind::AllyUp)], &ports, &c);
     assert_eq!(has(&r3, Code::CoverTaken, Some(p(2))), 1);
     assert_eq!(struck(&r3), at(p(2)));
     // the strike itself against a standing cover, the coverer without a reaction
     let cxx = cx(&ports, &c, 1);
     let mut nb = BTreeMap::new();
-    nb.insert(
-        p(2),
-        TurnBudget {
-            action: 1,
-            reaction: 0,
-            move_m: 0.0,
-        },
-    );
+    nb.insert(p(2), TurnBudget { action: 1, reaction: 0, move_m: 0.0 });
     let out = crate::strike::strike(&cxx, &st3, p(1), p(3), &mut nb, false);
     assert_eq!(out[0].code(), Some(Code::CoverTaken));
 }
 
 #[test]
 fn rescue_drag_and_aid() {
-    let mut st = state(&[
-        (1, 2.0, 0.5, 1),
-        (2, 2.0, -0.5, 1),
-        (3, 2.0, 0.0, 1),
-        (9, 40.0, 0.0, 2),
-    ]);
-    st.bodies.get_mut(&p(3)).unwrap().conditions.insert(
-        ck(cond::PRONE),
-        SheetCondition {
-            level: 1,
-            until_s: None,
-        },
-    );
+    let mut st = state(&[(1, 2.0, 0.5, 1), (2, 2.0, -0.5, 1), (3, 2.0, 0.0, 1), (9, 40.0, 0.0, 2)]);
+    st.bodies.get_mut(&p(3)).unwrap().conditions.insert(ck(cond::PRONE), SheetCondition { level: 1, until_s: None });
     place(&mut st, 1, 0.0, 0.0, 0.5, FightPlaceKind::Ground);
-    let ports = StubPorts {
-        water_x_min: Some(1.0),
-        ..StubPorts::default()
-    };
+    let ports = StubPorts { water_x_min: Some(1.0), ..StubPorts::default() };
     let c = ctx();
-    let moves = vec![
-        mv(p(1), MoveKind::Drag, at(p(3)), TargetKind::AllyDown),
-        mv(p(2), MoveKind::Drag, at(p(3)), TargetKind::AllyDown),
-    ];
+    let moves = vec![mv(p(1), MoveKind::Drag, at(p(3)), TargetKind::AllyDown), mv(p(2), MoveKind::Drag, at(p(3)), TargetKind::AllyDown)];
     let r = run(&st, moves, &ports, &c);
-    assert_eq!(
-        has(&r, Code::Dragged, None),
-        1,
-        "{:?}",
-        r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>()
-    );
+    assert_eq!(has(&r, Code::Dragged, None), 1, "{:?}", r.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
     assert_eq!(r.state.arena.pos[&p(3)], Xy::new(0.0, 0.0));
     assert_eq!(r.state.carried.len(), 2);
     // three carriers -> three assist/redundant events
@@ -639,56 +371,22 @@ fn rescue_drag_and_aid() {
     st3.bodies.insert(p(4), sheet(p(4)));
     st3.sides.insert(p(4), SideId(1));
     st3.arena.pos.insert(p(4), Xy::new(2.5, 0.0));
-    st3.gear.insert(
-        p(4),
-        Gear {
-            hands: vec![None, None],
-            worn: vec![],
-            carried: vec![],
-        },
-    );
-    let moves: Vec<_> = [1, 2, 4]
-        .iter()
-        .map(|n| mv(p(*n), MoveKind::Drag, at(p(3)), TargetKind::AllyDown))
-        .collect();
+    st3.gear.insert(p(4), Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+    let moves: Vec<_> = [1, 2, 4].iter().map(|n| mv(p(*n), MoveKind::Drag, at(p(3)), TargetKind::AllyDown)).collect();
     let r = run(&st3, moves, &ports, &c);
-    assert_eq!(
-        has(&r, Code::DragAssist, None) + has(&r, Code::DragRedundant, None),
-        3
-    );
+    assert_eq!(has(&r, Code::DragAssist, None) + has(&r, Code::DragRedundant, None), 3);
     // a far carrier fails
     let cxx = cx(&ports, &c, 0);
     let out = crate::rescue::drag(&cxx, &st, &[p(9)], p(3), ZoneId(1), &mut BTreeMap::new());
     assert_eq!(out[0].code(), Some(Code::DragFailed));
     // bandage needs the item; the consumed bandage disappears onto the wound
-    let r = run(
-        &st,
-        vec![mv(p(1), MoveKind::Bandage, at(p(3)), TargetKind::AllyDown)],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Bandage, at(p(3)), TargetKind::AllyDown)], &ports, &c);
     assert_eq!(has(&r, Code::NoOption, Some(p(1))), 1);
     let mut st4 = st.clone();
-    st4.items.insert(
-        ItemId(1),
-        FightItem {
-            kind: FightItemKind::Bandage,
-            weapon: None,
-            mass_kg: 0.1,
-            width_m: None,
-            pos: None,
-            wet_mass_kg: None,
-            consumed: true,
-        },
-    );
+    st4.items.insert(ItemId(1), FightItem { kind: FightItemKind::Bandage, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
     st4.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(1));
     cut_arm(&mut st4, p(3));
-    let r = run(
-        &st4,
-        vec![mv(p(1), MoveKind::Bandage, at(p(3)), TargetKind::AllyDown)],
-        &ports,
-        &c,
-    );
+    let r = run(&st4, vec![mv(p(1), MoveKind::Bandage, at(p(3)), TargetKind::AllyDown)], &ports, &c);
     assert_eq!(has(&r, Code::Aided, Some(p(1))), 1);
     assert!(!r.state.items.contains_key(&ItemId(1)));
 }
@@ -696,108 +394,30 @@ fn rescue_drag_and_aid() {
 #[test]
 fn grapple_cases() {
     let mut st = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    st.items.insert(
-        ItemId(7),
-        FightItem {
-            kind: FightItemKind::Thing,
-            weapon: None,
-            mass_kg: 1.0,
-            width_m: None,
-            pos: Some(Xy::new(0.3, 0.0)),
-            wet_mass_kg: None,
-            consumed: true,
-        },
-    );
+    st.items.insert(ItemId(7), FightItem { kind: FightItemKind::Thing, weapon: None, mass_kg: 1.0, width_m: None, pos: Some(Xy::new(0.3, 0.0)), wet_mass_kg: None, consumed: true });
     let ports = StubPorts::default();
     let c = ctx();
-    let r = run(
-        &st,
-        vec![mv(
-            p(1),
-            MoveKind::Grab,
-            Some(TargetRef::Item(ItemId(7))),
-            TargetKind::Item,
-        )],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Grab, Some(TargetRef::Item(ItemId(7))), TargetKind::Item)], &ports, &c);
     assert!(r.state.gear[&p(1)].hands.contains(&Some(ItemId(7))));
     assert!(r.state.items[&ItemId(7)].pos.is_none());
     // wrest it back
-    let r2 = run(
-        &r.state,
-        vec![mv(
-            p(2),
-            MoveKind::Wrest,
-            Some(TargetRef::Item(ItemId(7))),
-            TargetKind::Item,
-        )],
-        &ports,
-        &c,
-    );
-    assert!(
-        r2.state.gear[&p(2)].hands.contains(&Some(ItemId(7))),
-        "{:?}",
-        r2.events
-            .iter()
-            .map(|e| e.code.as_str())
-            .collect::<Vec<_>>()
-    );
+    let r2 = run(&r.state, vec![mv(p(2), MoveKind::Wrest, Some(TargetRef::Item(ItemId(7))), TargetKind::Item)], &ports, &c);
+    assert!(r2.state.gear[&p(2)].hands.contains(&Some(ItemId(7))), "{:?}", r2.events.iter().map(|e| e.code.as_str()).collect::<Vec<_>>());
     // helpless body grabbed without contest
     let mut st2 = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    st2.bodies.get_mut(&p(2)).unwrap().conditions.insert(
-        ck("ko"),
-        SheetCondition {
-            level: 1,
-            until_s: None,
-        },
-    );
-    let r = run(
-        &st2,
-        vec![mv(p(1), MoveKind::Grab, at(p(2)), TargetKind::Enemy)],
-        &ports,
-        &c,
-    );
+    st2.bodies.get_mut(&p(2)).unwrap().conditions.insert(ck("ko"), SheetCondition { level: 1, until_s: None });
+    let r = run(&st2, vec![mv(p(1), MoveKind::Grab, at(p(2)), TargetKind::Enemy)], &ports, &c);
     assert_eq!(r.state.grabbed.get(&p(1)).map(|g| g.target), Some(p(2)));
-    assert!(r.effects.contains(&Effect::Grab {
-        who: p(1),
-        target: p(2),
-        on: true
-    }));
-    assert!(
-        r.state.has_status(p(2), FightStatus::Grabbed),
-        "a body hold sets FightStatus::Grabbed"
-    );
+    assert!(r.effects.contains(&Effect::Grab { who: p(1), target: p(2), on: true }));
+    assert!(r.state.has_status(p(2), FightStatus::Grabbed), "a body hold sets FightStatus::Grabbed");
     let mut released = r.state.clone();
     apply(&mut released, &[Op::Release(p(1), p(2))], &ports);
-    assert!(
-        !released.has_status(p(2), FightStatus::Grabbed),
-        "the last hold ends the Grabbed status"
-    );
+    assert!(!released.has_status(p(2), FightStatus::Grabbed), "the last hold ends the Grabbed status");
     // escape from an unconscious holder -> released
     let mut st3 = state(&[(1, 0.0, 0.0, 1), (2, 0.5, 0.0, 2)]);
-    st3.grabbed.insert(
-        p(1),
-        Grab {
-            target: p(2),
-            what: GrabWhat::Body,
-            item: None,
-        },
-    );
-    st3.bodies.get_mut(&p(2)).unwrap().conditions.insert(
-        ck(cond::GRABBED),
-        SheetCondition {
-            level: 1,
-            until_s: None,
-        },
-    );
-    st3.bodies.get_mut(&p(1)).unwrap().conditions.insert(
-        ck("ko"),
-        SheetCondition {
-            level: 1,
-            until_s: None,
-        },
-    );
+    st3.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+    st3.bodies.get_mut(&p(2)).unwrap().conditions.insert(ck(cond::GRABBED), SheetCondition { level: 1, until_s: None });
+    st3.bodies.get_mut(&p(1)).unwrap().conditions.insert(ck("ko"), SheetCondition { level: 1, until_s: None });
     let r = run(&st3, vec![], &ports, &c);
     assert!(r.state.grabbed.is_empty());
     assert_eq!(has(&r, Code::Released, Some(p(2))), 1);
@@ -816,12 +436,7 @@ fn fainted_side_stops() {
     ports.shock.insert(p(2), ShockEffect::Faint);
     ports.sectors.insert((p(2), p(1)), RelRaw::Rear);
     let c = ctx();
-    let r = run(
-        &st,
-        vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)],
-        &ports,
-        &c,
-    );
+    let r = run(&st, vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)], &ports, &c);
     assert_eq!(has(&r, Code::Fainted, Some(p(2))), 1);
     let cxx = cx(&ports, &c, 1);
     assert!(!crate::predicates::able(&cxx, &r.state, p(2)));
@@ -834,11 +449,7 @@ fn fainted_side_stops() {
     }
     // the faint becomes a forced collapse next moment
     let r2 = run(&r.state, vec![], &ports, &c);
-    let f = r2
-        .events
-        .iter()
-        .find(|e| e.code.as_str() == "forced")
-        .unwrap();
+    let f = r2.events.iter().find(|e| e.code.as_str() == "forced").unwrap();
     assert_eq!(f.data.get()["verb"], serde_json::json!("collapse"));
 }
 
@@ -894,18 +505,8 @@ impl FightPorts for MoraleProbe {
         species_can(&self, info: &CombatantInfo, action: &we_contracts::keys::MoveKey, age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>);
         natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;
     }
-    fn morale(
-        &self,
-        state: &FightState,
-        actor: ActorId,
-        events: &[FightEvent],
-        rng: Stream,
-    ) -> we_core::gap::Known<MoraleResult> {
-        self.calls.borrow_mut().push(MoraleCall {
-            actor,
-            key: rng.key(),
-            codes: events.iter().map(|e| e.code.as_str().to_string()).collect(),
-        });
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> we_core::gap::Known<MoraleResult> {
+        self.calls.borrow_mut().push(MoraleCall { actor, key: rng.key(), codes: events.iter().map(|e| e.code.as_str().to_string()).collect() });
         self.inner.morale(state, actor, events, rng)
     }
 }
@@ -913,9 +514,7 @@ impl FightPorts for MoraleProbe {
 mod props;
 
 mod beast_hunger_and_diet_come_from_the_figh;
-use beast_hunger_and_diet_come_from_the_figh::*;
 
 mod kernel_choke_faint_wake_and_death;
 
 mod a_loud_rear_blow_is_noticed_and_a_silent;
-use a_loud_rear_blow_is_noticed_and_a_silent::*;

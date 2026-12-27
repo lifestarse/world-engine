@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(in super::super) fn every_class_routes_to_one_family() {
+pub(super) fn every_class_routes_to_one_family() {
     let reg = FamilyRegistry::standard().unwrap();
     let cat = reg.catalog().unwrap();
     let mut n = 0;

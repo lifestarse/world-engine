@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(in super::super) fn a_head_wound_lowers_the_sight_for_the_seating() {
+pub(super) fn a_head_wound_lowers_the_sight_for_the_seating() {
     use we_core::scale::BodyPart;
     let mut e = bare(7, 4, |_| {});
     let p = people(&e);
@@ -63,21 +63,14 @@ pub(in super::super) fn a_head_wound_lowers_the_sight_for_the_seating() {
 /// The seating takes its acuity from the same senses the observation uses: a drunk sees worse,
 /// a sleeper sees nothing, and without a body both are unknown.
 #[test]
-pub(in super::super) fn the_seat_sight_is_the_sight_of_the_persons_senses() {
+pub(super) fn the_seat_sight_is_the_sight_of_the_persons_senses() {
     let mut e = bare(61, 2, |_| {});
     let p = people(&e)[0];
     let sober = e.person_senses(p).unwrap();
     assert!(sober.sight > 0.0 && sober.smell > 0.0);
     assert_eq!(e.seat_sight(p), Some(sober.sight));
 
-    e.st.people
-        .get_mut(p)
-        .unwrap()
-        .body
-        .as_mut()
-        .unwrap()
-        .intox
-        .bac_g_l = 2.0;
+    e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().intox.bac_g_l = 2.0;
     let drunk = e.seat_sight(p).unwrap();
     assert!(drunk < sober.sight, "{drunk} < {}", sober.sight);
 
@@ -95,7 +88,7 @@ pub(in super::super) fn the_seat_sight_is_the_sight_of_the_persons_senses() {
 /// A head wound takes the eyes and ears by its severity (s06 3.12: 4 leaves a fifth, 5 nothing),
 /// for the seating and for the traces alike; a wound elsewhere takes neither.
 #[test]
-pub(in super::super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
+pub(super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
     use we_body::types::Wound;
     use we_contracts::scales::{Channel, WoundKind};
     use we_core::id::WoundId;
@@ -117,13 +110,7 @@ pub(in super::super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_
 
     let mut wounded = |part: BodyPart, severity: u8| {
         let w = Wound::new(WoundId(1), part, WoundKind::Blunt, severity, 0.0, now);
-        e.st.people
-            .get_mut(p)
-            .unwrap()
-            .body
-            .as_mut()
-            .unwrap()
-            .wounds = vec![w];
+        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().wounds = vec![w];
         let s = e.person_senses(p).unwrap();
         assert_eq!(e.seat_sight(p), Some(s.sight));
         s
@@ -146,8 +133,7 @@ pub(in super::super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_
 /// w3 3.6.3: a person in blood-loss shock sees half as sharply and hears 10 dB worse, for the
 /// seating and for the traces alike; a loss below the shock share takes neither.
 #[test]
-pub(in super::super) fn blood_loss_shock_halves_the_sight_and_dulls_the_hearing_of_the_persons_senses(
-) {
+pub(super) fn blood_loss_shock_halves_the_sight_and_dulls_the_hearing_of_the_persons_senses() {
     use we_perception::senses::observer::{SHOCK_LOSS_DB, SHOCK_SIGHT};
     let mut e = bare(61, 2, |_| {});
     let p = people(&e)[0];
@@ -183,7 +169,7 @@ pub(in super::super) fn blood_loss_shock_halves_the_sight_and_dulls_the_hearing_
 /// s08 3.9: with the head under water nothing is smelled and the acuity is a tenth. The mouth in
 /// the water is not the head under it, and out of the water the head position says nothing.
 #[test]
-pub(in super::super) fn a_head_under_water_smells_nothing_and_sees_a_tenth() {
+pub(super) fn a_head_under_water_smells_nothing_and_sees_a_tenth() {
     use we_body::types::HeadPos;
     use we_contracts::scales::Channel;
     use we_perception::senses::{perceive_traces, TraceAt};
@@ -220,7 +206,7 @@ pub(in super::super) fn a_head_under_water_smells_nothing_and_sees_a_tenth() {
 }
 
 #[test]
-pub(in super::super) fn a_fight_faint_reaches_the_body_and_the_sheet() {
+pub(super) fn a_fight_faint_reaches_the_body_and_the_sheet() {
     let mut e = bare(7, 4, |_| {});
     let p = people(&e);
     let id = open(
@@ -301,7 +287,7 @@ pub(in super::super) fn a_fight_faint_reaches_the_body_and_the_sheet() {
 /// A fight scene of two persons at arm's length, taken out of the engine. The scene has no
 /// light reading, so nobody makes a fear save for the dark and the moves given are the moves
 /// made.
-pub(in super::super) fn duel(seed: u64) -> (Engine<MemStore>, SceneRun, PersonId, PersonId) {
+pub(super) fn duel(seed: u64) -> (Engine<MemStore>, SceneRun, PersonId, PersonId) {
     let mut e = bare(seed, 4, |_| {});
     let p = people(&e);
     let id = open(
@@ -327,7 +313,7 @@ pub(in super::super) fn duel(seed: u64) -> (Engine<MemStore>, SceneRun, PersonId
 
 /// One fight moment as the stage runs it: the fight, its faint rows to the bodies, the step of
 /// `who`'s body in `env`, the sync. Returns the rows of the fight.
-pub(in super::super) fn fight_moment(
+pub(super) fn fight_moment(
     e: &mut Engine<MemStore>,
     run: &mut SceneRun,
     moves: &we_links::Moves,
@@ -368,7 +354,7 @@ pub(in super::super) fn fight_moment(
     rows
 }
 
-pub(in super::super) fn step_body(
+pub(super) fn step_body(
     e: &mut Engine<MemStore>,
     run: &SceneRun,
     who: PersonId,
@@ -386,7 +372,7 @@ pub(in super::super) fn step_body(
     b.step(seconds, env, &act, &ctx, &params, &mut Vec::new());
 }
 
-pub(in super::super) fn land() -> we_contracts::body::BodyEnv {
+pub(super) fn land() -> we_contracts::body::BodyEnv {
     we_contracts::body::BodyEnv {
         air_c: Some(20.0),
         rh: Some(0.5),
@@ -395,21 +381,21 @@ pub(in super::super) fn land() -> we_contracts::body::BodyEnv {
     }
 }
 
-pub(in super::super) fn vit(e: &Engine<MemStore>, p: PersonId) -> &we_body::types::Vitals {
+pub(super) fn vit(e: &Engine<MemStore>, p: PersonId) -> &we_body::types::Vitals {
     &e.st.people.get(p).unwrap().body.as_ref().unwrap().vit
 }
 
-pub(in super::super) fn status(run: &SceneRun, a: ActorId, s: FightStatus) -> bool {
+pub(super) fn status(run: &SceneRun, a: ActorId, s: FightStatus) -> bool {
     run.scene.fight.as_ref().unwrap().has_status(a, s)
 }
 
-pub(in super::super) fn has_row(rows: &[FightRow], code: Code, a: ActorId) -> bool {
+pub(super) fn has_row(rows: &[FightRow], code: Code, a: ActorId) -> bool {
     rows.iter()
         .any(|r| r.code == code.key() && r.actor == Some(a))
 }
 
 /// The holder keeps a body hold on the captive, who lies.
-pub(in super::super) fn choke_moves(h: ActorId, c: ActorId) -> we_links::Moves {
+pub(super) fn choke_moves(h: ActorId, c: ActorId) -> we_links::Moves {
     let keep = we_links::MoveRec {
         fight: Some("keep".into()),
         target: we_links::Target::Actor(c),

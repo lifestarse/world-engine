@@ -29,12 +29,10 @@
 //! ```
 
 use crate::actor::{
-    add_condition, can_act, capacities, is_limb, part_factors_of, remove_condition, Actor,
-    Condition, DamageKind, Wound, EXHAUSTED_MAX,
+    add_condition, can_act, capacities, is_limb, part_factors_of, remove_condition, Actor, Condition, DamageKind, Wound,
+    EXHAUSTED_MAX,
 };
-use crate::body_ref::{
-    blood_volume_l, hit_shares, Body, REF_MASS_KG, REF_REACTION_MS, REF_SPRINT_M_S,
-};
+use crate::body_ref::{blood_volume_l, hit_shares, Body, REF_MASS_KG, REF_REACTION_MS, REF_SPRINT_M_S};
 use crate::dice::{DiceSource, RollKey};
 use crate::error::{finite, non_negative, CheckError};
 use crate::ids::{AttackId, WoundId, WoundIds};
@@ -74,14 +72,7 @@ pub const BLEED_ML_MIN: [f64; 6] = [0.0, 0.0, 3.0, 15.0, 60.0, 800.0];
 /// Bleeding factor by kind (Blunt, Cut, Pierce).
 pub const BLEED_KIND: [f64; 3] = [0.15, 1.0, 0.7];
 /// Clotting time constant by severity, s; None = never clots.
-pub const CLOT_TAU_S: [Option<f64>; 6] = [
-    Some(1.0),
-    Some(120.0),
-    Some(300.0),
-    Some(900.0),
-    Some(1200.0),
-    None,
-];
+pub const CLOT_TAU_S: [Option<f64>; 6] = [Some(1.0), Some(120.0), Some(300.0), Some(900.0), Some(1200.0), None];
 /// Pressing a wound multiplies its bleeding (owner).
 pub const PRESS_FACTOR: f64 = 0.2;
 /// Bandage floor for severity 5 (owner).
@@ -211,16 +202,11 @@ impl Weapon {
         non_negative(self.contact_cm2, "weapon.contact_cm2")?;
         non_negative(self.drag_per_m, "weapon.drag_per_m")?;
         finite(self.quality, "weapon.quality")?;
-        for v in [self.reach_m, self.range_m, self.max_range_m]
-            .into_iter()
-            .flatten()
-        {
+        for v in [self.reach_m, self.range_m, self.max_range_m].into_iter().flatten() {
             non_negative(v, "weapon.range")?;
         }
         if self.range_m == Some(0.0) {
-            return Err(
-                InvalidInput::new("weapon.range_m", InvalidReason::Other("must be > 0")).into(),
-            );
+            return Err(InvalidInput::new("weapon.range_m", InvalidReason::Other("must be > 0")).into());
         }
         Ok(())
     }
@@ -229,14 +215,7 @@ impl Weapon {
         self.fingerprint()
     }
     #[allow(clippy::too_many_arguments)]
-    fn melee(
-        name: &str,
-        kind: DamageKind,
-        mass: f64,
-        speed: f64,
-        contact: f64,
-        reach: f64,
-    ) -> Weapon {
+    fn melee(name: &str, kind: DamageKind, mass: f64, speed: f64, contact: f64, reach: f64) -> Weapon {
         Weapon {
             name: name.into(),
             skill: SkillId::MELEE,
@@ -254,16 +233,7 @@ impl Weapon {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn missile(
-        name: &str,
-        skill: SkillId,
-        mass: f64,
-        speed: f64,
-        contact: f64,
-        range: f64,
-        max: f64,
-        drag: f64,
-    ) -> Weapon {
+    fn missile(name: &str, skill: SkillId, mass: f64, speed: f64, contact: f64, range: f64, max: f64, drag: f64) -> Weapon {
         Weapon {
             name: name.into(),
             skill,
@@ -307,20 +277,8 @@ impl ArmorLayer {
         }
         Ok(())
     }
-    fn new(
-        name: &str,
-        parts: &[BodyPart],
-        cut: f64,
-        pierce: f64,
-        blunt: f64,
-        rigid: bool,
-    ) -> ArmorLayer {
-        ArmorLayer {
-            name: name.into(),
-            parts: parts.iter().copied().collect(),
-            absorb_j: [blunt, cut, pierce],
-            rigid,
-        }
+    fn new(name: &str, parts: &[BodyPart], cut: f64, pierce: f64, blunt: f64, rigid: bool) -> ArmorLayer {
+        ArmorLayer { name: name.into(), parts: parts.iter().copied().collect(), absorb_j: [blunt, cut, pierce], rigid }
     }
 }
 
@@ -356,26 +314,8 @@ impl Catalog {
             Weapon::melee("axe", Cut, 1.2, 12.0, 2.4, 1.5),
             Weapon::melee("mace", Blunt, 1.5, 12.0, 4.0, 1.3),
             Weapon::melee("shield_bash", Blunt, 7.5, 4.62, 15.0, 0.7),
-            Weapon::missile(
-                "longbow_arrow",
-                SkillId::ARCHERY,
-                0.06,
-                55.0,
-                0.5,
-                60.0,
-                220.0,
-                0.0012,
-            ),
-            Weapon::missile(
-                "pistol_9mm",
-                SkillId::FIREARMS,
-                0.008,
-                360.0,
-                0.64,
-                25.0,
-                200.0,
-                0.0024,
-            ),
+            Weapon::missile("longbow_arrow", SkillId::ARCHERY, 0.06, 55.0, 0.5, 60.0, 220.0, 0.0012),
+            Weapon::missile("pistol_9mm", SkillId::FIREARMS, 0.008, 360.0, 0.64, 25.0, 200.0, 0.0024),
         ];
         let torso = [Chest, Abdomen];
         let arms_torso = [Chest, Abdomen, LeftArm, RightArm];
@@ -393,18 +333,15 @@ impl Catalog {
         }
     }
     pub fn weapon(&self, name: &str) -> Result<&Weapon, CheckError> {
-        self.weapons
-            .get(name)
-            .ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
+        self.weapons.get(name).ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
     }
+
 }
 
 // ------------------------------------------------------------------------------------------ attack
 
 /// Defence chosen by the defender (the reaction is spent by the caller's turn bookkeeping).
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Defense {
     #[default]

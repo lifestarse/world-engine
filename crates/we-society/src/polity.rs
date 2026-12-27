@@ -73,10 +73,7 @@ pub fn price_index(demand: f64, have: f64) -> f64 {
 /// Money above it is spent on public works (+0.005 stability).
 pub const TREASURY_YEARS: f64 = 10.0;
 /// Figure traits (B.5 figures).
-pub const TRAITS: [&str; 12] = [
-    "cautious", "bold", "greedy", "pious", "cruel", "just", "vain", "patient", "shrewd", "loyal",
-    "sickly", "learned",
-];
+pub const TRAITS: [&str; 12] = ["cautious", "bold", "greedy", "pious", "cruel", "just", "vain", "patient", "shrewd", "loyal", "sickly", "learned"];
 
 // ---------------------------------------------------------------- enums
 
@@ -94,15 +91,7 @@ pub enum Gov {
 }
 
 impl Gov {
-    pub const ALL: [Gov; 7] = [
-        Gov::Chiefdom,
-        Gov::Monarchy,
-        Gov::Theocracy,
-        Gov::Oligarchy,
-        Gov::Republic,
-        Gov::Junta,
-        Gov::Confederation,
-    ];
+    pub const ALL: [Gov; 7] = [Gov::Chiefdom, Gov::Monarchy, Gov::Theocracy, Gov::Oligarchy, Gov::Republic, Gov::Junta, Gov::Confederation];
     /// Succession law by government (B.1).
     pub fn succession(self) -> Succession {
         match self {
@@ -144,14 +133,7 @@ pub enum FactionKind {
 }
 
 impl FactionKind {
-    pub const ALL: [FactionKind; 6] = [
-        FactionKind::Court,
-        FactionKind::Landholders,
-        FactionKind::Clergy,
-        FactionKind::Merchants,
-        FactionKind::Army,
-        FactionKind::Commons,
-    ];
+    pub const ALL: [FactionKind; 6] = [FactionKind::Court, FactionKind::Landholders, FactionKind::Clergy, FactionKind::Merchants, FactionKind::Army, FactionKind::Commons];
 }
 
 /// ROLES (non-ruler figures) of B.1, plus the ruler and heirs.
@@ -299,23 +281,11 @@ pub use we_contracts::polity::LedgerRow;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
-    DeclareWar {
-        target: u32,
-    },
-    OfferTreaty {
-        target: u32,
-        kind: TreatyKind,
-        years: u32,
-    },
-    SetTax {
-        rate: f64,
-    },
-    NameHeir {
-        figure: u32,
-    },
-    MakePeace {
-        target: u32,
-    },
+    DeclareWar { target: u32 },
+    OfferTreaty { target: u32, kind: TreatyKind, years: u32 },
+    SetTax { rate: f64 },
+    NameHeir { figure: u32 },
+    MakePeace { target: u32 },
 }
 
 /// Fixed parameters of one simulation (everything but the geography).
@@ -351,22 +321,8 @@ impl SimConfig {
             radius_km: s.radius_km,
             pos: geo.sites.iter().map(|x| s.xyz[x.cell as usize]).collect(),
             lat: geo.sites.iter().map(|x| s.lat[x.cell as usize]).collect(),
-            res: geo
-                .sites
-                .iter()
-                .map(|x| {
-                    let c = x.cell as usize;
-                    [s.salt[c], s.iron[c], s.coal[c], s.copper[c]]
-                })
-                .collect(),
-            res_more: geo
-                .sites
-                .iter()
-                .map(|x| {
-                    let c = x.cell as usize;
-                    [s.tin[c], s.fertile[c], s.fresh[c]]
-                })
-                .collect(),
+            res: geo.sites.iter().map(|x| { let c = x.cell as usize; [s.salt[c], s.iron[c], s.coal[c], s.copper[c]] }).collect(),
+            res_more: geo.sites.iter().map(|x| { let c = x.cell as usize; [s.tin[c], s.fertile[c], s.fresh[c]] }).collect(),
         }
     }
 }
@@ -490,26 +446,8 @@ impl PolitySim {
         let np = geo.provs.len();
         let ns = geo.sites.len();
         PolitySim {
-            st: PolityState {
-                version: POLITY_VERSION,
-                year,
-                states: vec![],
-                wars: vec![],
-                treaties: vec![],
-                own: vec![None; np],
-                t: vec![0.0; ns],
-                figures: vec![],
-                next_house: 0,
-                decisions: BTreeMap::new(),
-                market: vec![1.0; np],
-                imports: vec![0.0; np],
-                goods: vec![[1.0; GOODS]; np],
-            },
-            log: Journal {
-                events: vec![],
-                own_log: (0..np).map(|_| vec![(year, None)]).collect(),
-                ledger: BTreeMap::new(),
-            },
+            st: PolityState { version: POLITY_VERSION, year, states: vec![], wars: vec![], treaties: vec![], own: vec![None; np], t: vec![0.0; ns], figures: vec![], next_house: 0, decisions: BTreeMap::new(), market: vec![1.0; np], imports: vec![0.0; np], goods: vec![[1.0; GOODS]; np] },
+            log: Journal { events: vec![], own_log: (0..np).map(|_| vec![(year, None)]).collect(), ledger: BTreeMap::new() },
             geo,
             cfg,
         }
@@ -525,41 +463,19 @@ impl PolitySim {
         }
         let t = sim.tech();
         let reach_days = t.reach_km / t.kmd * sim.cfg.comm;
-        let mut rank: Vec<(f64, u32)> = geo
-            .provs
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.k > 0.0)
-            .map(|(i, p)| (p.k * (0.4 + unit(kg, e_prov(i as u32), 1)), i as u32))
-            .collect();
+        let mut rank: Vec<(f64, u32)> = geo.provs.iter().enumerate().filter(|(_, p)| p.k > 0.0).map(|(i, p)| (p.k * (0.4 + unit(kg, e_prov(i as u32), 1)), i as u32)).collect();
         rank.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut picked: Vec<u32> = Vec::new();
         for (_, p) in &rank {
             let m = geo.provs[*p as usize].main as usize;
-            if picked
-                .iter()
-                .all(|q| sim.gc_km(m, geo.provs[*q as usize].main as usize) >= 0.8 * t.reach_km)
-            {
+            if picked.iter().all(|q| sim.gc_km(m, geo.provs[*q as usize].main as usize) >= 0.8 * t.reach_km) {
                 picked.push(*p);
             }
         }
-        let keep = ((rank.len() as f64 * GENESIS_SHARE[sim.cfg.tier.index().min(6)]).ceil()
-            as usize)
-            .max(1)
-            .min(picked.len());
+        let keep = ((rank.len() as f64 * GENESIS_SHARE[sim.cfg.tier.index().min(6)]).ceil() as usize).max(1).min(picked.len());
         picked.truncate(keep);
-        let sources: Vec<(u32, u32)> = picked
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (*p, i as u32))
-            .collect();
-        let (_, label, _) =
-            crate::geo::dijkstra(geo.provs.len(), &sources, reach_days, &|p,
-                                                                          out: &mut Vec<
-                (u32, f64),
-            >| {
-                out.extend(geo.padj[p].iter().copied())
-            });
+        let sources: Vec<(u32, u32)> = picked.iter().enumerate().map(|(i, p)| (*p, i as u32)).collect();
+        let (_, label, _) = crate::geo::dijkstra(geo.provs.len(), &sources, reach_days, &|p, out: &mut Vec<(u32, f64)>| out.extend(geo.padj[p].iter().copied()));
         let mut groups: Vec<Vec<u32>> = vec![vec![]; picked.len()];
         for (p, l) in label.iter().enumerate() {
             if *l >= 0 && geo.provs[p].k > 0.0 {
@@ -570,15 +486,7 @@ impl PolitySim {
             if !g.is_empty() {
                 let id = sim.make_state(&g, picked[i], None, true);
                 sim.st.states[id as usize].cap_since = year - CAPITAL_RAMP_YEARS;
-                sim.event(
-                    PKind::StateFounded,
-                    Scope::State,
-                    Some(id),
-                    None,
-                    Some(picked[i]),
-                    None,
-                    vec![],
-                );
+                sim.event(PKind::StateFounded, Scope::State, Some(id), None, Some(picked[i]), None, vec![]);
             }
         }
         sim
@@ -587,14 +495,7 @@ impl PolitySim {
     /// Start from an ownership map (for example the part A history at the same year): 'owners[p]' is any
     /// label (states are made per distinct label, capital = the largest-K province of the label unless
     /// 'capitals' names one); 'people' (per settlement) seeds T, else genesis T.
-    pub fn from_owners(
-        geo: Arc<PolityGeo>,
-        cfg: SimConfig,
-        year: Year,
-        owners: &[Option<u32>],
-        capitals: &BTreeMap<u32, u32>,
-        people: Option<&[f64]>,
-    ) -> PolitySim {
+    pub fn from_owners(geo: Arc<PolityGeo>, cfg: SimConfig, year: Year, owners: &[Option<u32>], capitals: &BTreeMap<u32, u32>, people: Option<&[f64]>) -> PolitySim {
         let mut sim = PolitySim::empty(geo, cfg, year);
         let geo = sim.geo.clone();
         let kg = sim.key("genesis");
@@ -615,24 +516,15 @@ impl PolitySim {
             let comps = sim.components(&g);
             let want = capitals.get(&label).copied().filter(|c| g.contains(c));
             for comp in comps {
-                let cap = want
-                    .filter(|c| comp.contains(c))
-                    .unwrap_or_else(|| sim.best_k(&comp));
+                let cap = want.filter(|c| comp.contains(c)).unwrap_or_else(|| sim.best_k(&comp));
                 let id = sim.make_state(&comp, cap, None, true);
                 sim.st.states[id as usize].cap_since = year - CAPITAL_RAMP_YEARS;
-                sim.event(
-                    PKind::StateFounded,
-                    Scope::State,
-                    Some(id),
-                    None,
-                    Some(cap),
-                    None,
-                    vec![PCause::Value(f64::from(label))],
-                );
+                sim.event(PKind::StateFounded, Scope::State, Some(id), None, Some(cap), None, vec![PCause::Value(f64::from(label))]);
             }
         }
         sim
     }
+
 }
 
 #[cfg(test)]

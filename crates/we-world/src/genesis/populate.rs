@@ -4,11 +4,7 @@ impl Roster {
     /// \[NEW\] The draws of household `k` with `left` persons still to place: a working head,
     /// usually a partner, children and sometimes a parent of the head. Every draw is keyed by the
     /// generation and the household number, so the same seed gives the same people.
-    pub(in super::super) fn draw(
-        &self,
-        k: u32,
-        left: u32,
-    ) -> Result<Vec<PersonInit>, GenesisError> {
+    pub(super) fn draw(&self, k: u32, left: u32) -> Result<Vec<PersonInit>, GenesisError> {
         let site = self.site;
         let species = self.species;
         // F.5 weighted pick over the job rows of the place (the same weights `Household::draw`
@@ -17,12 +13,9 @@ impl Roster {
         let job = |u: f64| -> Result<String, GenesisError> {
             we_society::household::weighted(&rows, u)
                 .map(str::to_string)
-                .ok_or_else(|| {
-                    GenesisError::Sim(format!("no household job at tech tier {}", self.tier))
-                })
+                .ok_or_else(|| GenesisError::Sim(format!("no household job at tech tier {}", self.tier)))
         };
-        let children_work =
-            usize::from(self.tier) < we_contracts::genesis::TechTier::Industrial.index();
+        let children_work = usize::from(self.tier) < we_contracts::genesis::TechTier::Industrial.index();
         let s = self.stream(k);
         let key = format!("{}{k}", self.key_prefix());
         let mut out = Vec::new();
@@ -46,8 +39,7 @@ impl Roster {
         out.push(init);
         left -= 1;
         if left > 0 && s.unit("partnered") < HH_PARTNERED {
-            let age =
-                (head_age + 10.0 * (s.unit("partner_age") - 0.5)).clamp(MOTHER_FIRST, HH_MAX_AGE);
+            let age = (head_age + 10.0 * (s.unit("partner_age") - 0.5)).clamp(MOTHER_FIRST, HH_MAX_AGE);
             let mut init = PersonInit::new(format!("{key}.partner"), site);
             init.relation = Some(if head_sex == Sex::Male {
                 Relation::Wife
@@ -62,11 +54,7 @@ impl Roster {
             out.push(init);
             left -= 1;
             // Children at home: born inside the mother's fertile window and not yet grown.
-            let mother_age = if head_sex == Sex::Female {
-                head_age
-            } else {
-                age
-            };
+            let mother_age = if head_sex == Sex::Female { head_age } else { age };
             let lo = (mother_age - MOTHER_LAST).max(0.0);
             let hi = (mother_age - MOTHER_FIRST).min(CHILD_LEAVES);
             let kids = if hi - lo > 0.5 {
@@ -111,12 +99,10 @@ impl Roster {
 
 /// Persons of the genesis household (the head and the kin of the home record): the roster
 /// starts after them.
-pub(in super::super) fn genesis_household(st: &WorldState) -> u32 {
+pub(super) fn genesis_household(st: &WorldState) -> u32 {
     st.people
         .iter()
-        .filter(|(_, p)| {
-            p.core.natural == "genesis.head" || p.core.natural.starts_with("genesis.kin.")
-        })
+        .filter(|(_, p)| p.core.natural == "genesis.head" || p.core.natural.starts_with("genesis.kin."))
         .count() as u32
 }
 
@@ -154,21 +140,13 @@ pub fn home_place(spec: &GenesisSpec, d: &Derived) -> Result<(SiteId, JobPlace),
 /// Generation 0 of the resident roster: the residents of the first instant, after the genesis
 /// household in `st`.
 pub fn first_epoch(d: &Derived, st: &WorldState) -> RosterEpoch {
-    RosterEpoch {
-        generation: 0,
-        at: d.start(),
-        base: genesis_household(st),
-    }
+    RosterEpoch { generation: 0, at: d.start(), base: genesis_household(st) }
 }
 
 /// \[NEW\] (goldens:G6) The generation after `prev`: it fills `site` at `now` around the residents
 /// still living there. Everybody who has died by `now` must be settled as dead in `st` already.
 pub fn next_epoch(prev: RosterEpoch, st: &WorldState, site: SiteId, now: Instant) -> RosterEpoch {
-    RosterEpoch {
-        generation: prev.generation + 1,
-        at: now,
-        base: st.residents(site).len() as u32,
-    }
+    RosterEpoch { generation: prev.generation + 1, at: now, base: st.residents(site).len() as u32 }
 }
 
 /// The resident roster of a world (see [`Roster`]) in `epoch`: the home settlement and its job place
@@ -179,13 +157,7 @@ pub fn next_epoch(prev: RosterEpoch, st: &WorldState, site: SiteId, now: Instant
 /// into another size rank, a later generation should draw from the job rows of its own year; nothing
 /// moves the tech tier of a site after genesis yet (`SiteState.tech`), so the roster does not pretend
 /// to know it.
-pub fn roster(
-    seed: WorldSeed,
-    spec: &GenesisSpec,
-    cfg: &EngineConfig,
-    d: &Derived,
-    epoch: RosterEpoch,
-) -> Result<Roster, GenesisError> {
+pub fn roster(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig, d: &Derived, epoch: RosterEpoch) -> Result<Roster, GenesisError> {
     let (site, place) = home_place(spec, d)?;
     let want = spec.persons.clamp(1, cfg.max_genesis_persons.max(1));
     Roster::plan(seed, site, d.species, &place, epoch, want)
@@ -204,8 +176,7 @@ pub fn materialise_household(
     events: &mut Vec<SimEvent>,
 ) -> Result<Vec<PersonId>, GenesisError> {
     let start = roster.epoch.at;
-    let elapsed_y =
-        now.since(start).as_minutes_floor().max(0) as f64 / we_core::time::MINUTES_PER_YEAR as f64;
+    let elapsed_y = now.since(start).as_minutes_floor().max(0) as f64 / we_core::time::MINUTES_PER_YEAR as f64;
     let mut head: Option<PersonId> = None;
     let mut added = Vec::new();
     for (n, mut init) in roster.members(i)?.into_iter().enumerate() {
@@ -246,21 +217,14 @@ pub fn materialise_household(
 /// language of the settlement. The map's fallback names ("N" + id digits, used when the map could
 /// not name a person without a sex) are replaced too. A person the generator cannot name keeps what
 /// he has and is reported as a gap (`we_sim::vital::NAME_GAP`).
-pub(in super::super) fn name_people(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    ids: &BTreeSet<PersonId>,
-    events: &mut Vec<SimEvent>,
-) {
+pub(super) fn name_people(st: &mut WorldState, or: &WorldOracles, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let todo: Vec<(PersonId, SiteId, Sex)> = st
         .people
         .iter()
         .filter(|(id, _)| ids.contains(id))
         .filter(|(_, p)| match p.core.name.as_deref() {
             None => true,
-            Some(n) => {
-                n.len() > 1 && n.starts_with('N') && n[1..].bytes().all(|b| b.is_ascii_digit())
-            }
+            Some(n) => n.len() > 1 && n.starts_with('N') && n[1..].bytes().all(|b| b.is_ascii_digit()),
         })
         .filter_map(|(id, p)| p.core.sex.map(|s| (id, p.core.site, s)))
         .collect();
@@ -275,14 +239,7 @@ pub(in super::super) fn name_people(
 
 /// A row of the autobiographical seeding (s08 3.21) for any genesis person: seen, with the
 /// confidence of the seeding table (`SEED_CONF`) and the importance `imp` of the row.
-pub(in super::super) fn learn(
-    st: &mut WorldState,
-    who: PersonId,
-    key: &str,
-    value: String,
-    imp: f64,
-    events: &mut Vec<SimEvent>,
-) {
+pub(super) fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String, imp: f64, events: &mut Vec<SimEvent>) {
     let Ok(fact) = FactId::new(key) else { return };
     let at = st.now;
     if let Err(e) = st.knowledge.learn(
@@ -296,7 +253,7 @@ pub(in super::super) fn learn(
 }
 
 /// Radius of the planet in km (Earth's in a bare world), for the gravity model of origins.
-pub(in super::super) fn radius_km(d: &Derived) -> f64 {
+pub(super) fn radius_km(d: &Derived) -> f64 {
     d.model
         .as_ref()
         .map_or(we_core::units::R_EARTH_M / 1000.0, |m| {
@@ -305,11 +262,7 @@ pub(in super::super) fn radius_km(d: &Derived) -> f64 {
 }
 
 /// Origins (w1 3.17) and the carried items of the listed persons, in id order.
-pub(in super::super) fn origins_and_gear(
-    st: &mut WorldState,
-    ids: &BTreeSet<PersonId>,
-    radius_km: f64,
-) {
+pub(super) fn origins_and_gear(st: &mut WorldState, ids: &BTreeSet<PersonId>, radius_km: f64) {
     for pid in ids {
         let origin = we_sim::origin::assign(st, *pid, radius_km);
         if let (Some(o), Some(p)) = (origin, st.people.get_mut(*pid)) {
@@ -323,11 +276,7 @@ pub(in super::super) fn origins_and_gear(
 
 /// What a person knows from the start: the rows `home.city`, `home.address` and `work.occupation`
 /// of s08 3.21, under the keys and importances of `first_life_rows`.
-pub(in super::super) fn starting_knowledge(
-    st: &mut WorldState,
-    ids: &BTreeSet<PersonId>,
-    events: &mut Vec<SimEvent>,
-) {
+pub(super) fn starting_knowledge(st: &mut WorldState, ids: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     for pid in ids {
         let Some(p) = st.people.get(*pid) else {
             continue;
@@ -350,13 +299,7 @@ pub(in super::super) fn starting_knowledge(
 /// \[NEW\] Completes residents materialised after genesis (w1 8.5) the way genesis completes its
 /// persons: names, homes (nobody who already lives somewhere moves), origins, items, languages,
 /// literacy and the starting knowledge. Only the new persons are touched.
-pub fn settle_new(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    d: &Derived,
-    new: &BTreeSet<PersonId>,
-    events: &mut Vec<SimEvent>,
-) {
+pub fn settle_new(st: &mut WorldState, or: &WorldOracles, d: &Derived, new: &BTreeSet<PersonId>, events: &mut Vec<SimEvent>) {
     let now = st.now;
     name_people(st, or, new, events);
     events.extend(we_sim::homes::assign_new(st, new));
@@ -397,14 +340,9 @@ pub fn populate(
             // [NEW] w1 8.9: the reference income of a settlement. The home income is the only local figure; it
             // holds in every settlement of the home country, and in another country as much of that
             // country's money (F.5). The money is drawn per country id (0 = none), as for the home.
-            let bio = model
-                .biosphere
-                .as_ref()
-                .ok_or_else(|| GenesisError::Sim("the home planet has no biosphere".into()))?;
+            let bio = model.biosphere.as_ref().ok_or_else(|| GenesisError::Sim("the home planet has no biosphere".into()))?;
             let money_seed = polity_seed(&model.conditions, bio);
-            let money_of = |country: Option<PolityId>| {
-                CountryMoney::of(money_seed, country.map_or(0, |c| c.0))
-            };
+            let money_of = |country: Option<PolityId>| CountryMoney::of(money_seed, country.map_or(0, |c| c.0));
             let home_money = money_of(map.settlement(home.city_id).and_then(|s| s.country_id));
             let site_of = |id: SiteId, lod: Lod| -> Option<SiteState> {
                 let s = map.settlements.iter().find(|s| s.settlement_id == id)?;
@@ -419,8 +357,7 @@ pub fn populate(
                 site.name_lang = d.prov_lang.get(s.province_id.0 as usize).copied();
                 site.urban = s.urban > s.rural;
                 if home.monthly_income.0 > 0 {
-                    site.ref_income =
-                        Money(home_money.income_in(home.monthly_income.0, money_of(s.country_id)));
+                    site.ref_income = Money(home_money.income_in(home.monthly_income.0, money_of(s.country_id)));
                 }
                 Some(site)
             };
@@ -476,11 +413,7 @@ pub fn populate(
             let head = add(&mut st, or, init, &mut events)?;
             // The colleague and the boss work where the head does (DECISIONS 52), whatever their own trade:
             // the place graph has one workplace per occupation, so they get the head's here.
-            let head_work = crate::places::place_id(
-                seed,
-                home.city_id,
-                &crate::places::work_key(home.occupation.as_str()),
-            );
+            let head_work = crate::places::place_id(seed, home.city_id, &crate::places::work_key(home.occupation.as_str()));
             for k in &home.people {
                 let rel = k.relation.as_str();
                 if matches!(rel, "head" | "self" | "me") {

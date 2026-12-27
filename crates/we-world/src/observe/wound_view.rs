@@ -3,7 +3,7 @@ use super::*;
 /// A wound as its bearer feels it (w3 3.6.8, 8.9): its tier on the shared scale of s01 3.8 from the
 /// severity and the lethality of this wound alone (the shock class belongs to the whole body), and
 /// whether it bleeds. None when the wound has no tier: there is nothing to feel.
-pub(in super::super) fn wound_view(
+pub(super) fn wound_view(
     w: &we_body::types::Wound,
     blood_volume_l: f64,
 ) -> Result<Option<WoundView>, ControlError> {

@@ -152,15 +152,7 @@ impl<S: EventStore> Engine<S> {
             .find(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(
-                &model,
-                &sky.wx,
-                (lat, lon),
-                at,
-                sky.view.flux_ratio,
-                height,
-                c,
-            )
+            self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, height, c)
         } else {
             None
         };
@@ -230,15 +222,7 @@ impl<S: EventStore> Engine<S> {
                 return None;
             }
         };
-        let water = self.water_of(
-            &model,
-            &sky.wx,
-            (lat, lon),
-            at,
-            sky.view.flux_ratio,
-            DEFAULT_HEIGHT_M,
-            &mut EnvCache::default(),
-        );
+        let water = self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, DEFAULT_HEIGHT_M, &mut EnvCache::default());
         water?.temp_c
     }
 
@@ -514,6 +498,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
     }
+
 }
 
 #[cfg(test)]

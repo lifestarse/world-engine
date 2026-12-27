@@ -14,13 +14,11 @@
 use crate::common::*;
 use std::collections::BTreeMap;
 use we_acts::outcome::MoveTo;
-use we_acts::{
-    ActEffect, ActFamily, ActRuling, ClassDef, Facts, FamilyId, Plan, Prim, StepBind, StepTemplate,
-};
+use we_acts::{ActEffect, ActFamily, ActRuling, ClassDef, FamilyId, Facts, Plan, Prim, StepBind, StepTemplate};
 use we_contracts::acts::RoleFill;
-use we_contracts::effect::OffenceKind;
 use we_contracts::effect::TraceKind;
 use we_contracts::keys::{ClassId, TraceKey};
+use we_contracts::effect::OffenceKind;
 use we_contracts::scales::{Channel, RefuseReason, Role};
 use we_core::scale::{Degree, Difficulty, SkillId};
 use we_core::time::Span;
@@ -65,21 +63,7 @@ pub struct ClassMeta {
 
 impl ClassMeta {
     fn new(skill: Option<SkillId>, difficulty: Difficulty, seconds: f64, met: Met) -> ClassMeta {
-        ClassMeta {
-            skill,
-            difficulty,
-            seconds,
-            met: Some(met.value()),
-            hands: 0,
-            speech: false,
-            beast_form: true,
-            traces: Vec::new(),
-            fine: false,
-            keep_owner: false,
-            to_actor: false,
-            sells: false,
-            on_foot: false,
-        }
+        ClassMeta { skill, difficulty, seconds, met: Some(met.value()), hands: 0, speech: false, beast_form: true, traces: Vec::new(), fine: false, keep_owner: false, to_actor: false, sells: false, on_foot: false }
     }
 }
 
@@ -99,18 +83,9 @@ fn fam_id(s: &str) -> FamilyId {
 }
 
 fn plan_of(prims: &[Prim]) -> Vec<StepTemplate> {
-    let mut v: Vec<StepTemplate> = prims
-        .iter()
-        .map(|p| StepTemplate {
-            prim: *p,
-            bind: StepBind::AllKnown,
-        })
-        .collect();
+    let mut v: Vec<StepTemplate> = prims.iter().map(|p| StepTemplate { prim: *p, bind: StepBind::AllKnown }).collect();
     if v.is_empty() {
-        v.push(StepTemplate {
-            prim: Prim::KeepDoing,
-            bind: StepBind::AllKnown,
-        });
+        v.push(StepTemplate { prim: Prim::KeepDoing, bind: StepBind::AllKnown });
     }
     v
 }
@@ -134,21 +109,7 @@ pub fn trace_kind(k: &str) -> TraceKind {
         TraceKind::Hole
     } else if has(&["dug"]) {
         TraceKind::Dug
-    } else if has(&[
-        "debris",
-        "crumbs",
-        "ends",
-        "stems",
-        "litter",
-        "left",
-        "cairn",
-        "marker",
-        "leftovers",
-        "disorder",
-        "bits",
-        "scratch",
-        "arrow",
-    ]) {
+    } else if has(&["debris", "crumbs", "ends", "stems", "litter", "left", "cairn", "marker", "leftovers", "disorder", "bits", "scratch", "arrow"]) {
         TraceKind::Debris
     } else {
         TraceKind::Other
@@ -178,10 +139,7 @@ fn life_of_minutes(m: f64) -> Option<Span> {
 
 /// One trace of a class; a key that is no 'TraceKey' fails the family build.
 fn class_trace(key: &str, fade_min: f64) -> Result<(TraceKey, Option<Span>), String> {
-    Ok((
-        TraceKey::new(key).map_err(|e| e.to_string())?,
-        life_of_minutes(fade_min),
-    ))
+    Ok((TraceKey::new(key).map_err(|e| e.to_string())?, life_of_minutes(fade_min)))
 }
 
 /// Whether a class that hands a thing over leaves its owner as he was (s13 6.3.7 'keep_owner': hand over,
@@ -204,26 +162,14 @@ fn role_entity(plan: &Plan, r: Role) -> Option<&Ent> {
 /// person as the seller (the goods of a shop are not in the generic facts), 'Patient' when the thing is
 /// not a named seller's. The generic facts tell the owner of a thing and not who holds it, so "the seller
 /// has it" is read as "it is his".
-fn purchase<'p>(
-    plan: &'p Plan,
-    facts: &Facts,
-    me: Option<we_core::id::ActorId>,
-) -> Result<&'p Ent, Role> {
-    let sellers: Vec<_> = [Role::Recipient, Role::Source]
-        .into_iter()
-        .filter_map(|r| role_entity(plan, r)?.actor())
-        .filter(|a| Some(*a) != me)
-        .collect();
+fn purchase<'p>(plan: &'p Plan, facts: &Facts, me: Option<we_core::id::ActorId>) -> Result<&'p Ent, Role> {
+    let sellers: Vec<_> = [Role::Recipient, Role::Source].into_iter().filter_map(|r| role_entity(plan, r)?.actor()).filter(|a| Some(*a) != me).collect();
     if sellers.is_empty() {
         return Err(Role::Recipient);
     }
     let thing = role_entity(plan, Role::Patient).ok_or(Role::Patient)?;
     let owner = facts.entity(thing).and_then(|e| e.owner);
-    if owner.is_some_and(|o| sellers.contains(&o)) {
-        Ok(thing)
-    } else {
-        Err(Role::Patient)
-    }
+    if owner.is_some_and(|o| sellers.contains(&o)) { Ok(thing) } else { Err(Role::Patient) }
 }
 
 /// The theft in a class-table sale (s13 6.3.5, 'things::offences_of'): the actor sells a thing that is
@@ -232,12 +178,8 @@ fn theft_by_sale(plan: &Plan, facts: &Facts) -> Option<we_acts::Offence> {
     let thing = facts.entity(role_entity(plan, Role::Patient)?)?;
     let owner = thing.owner.filter(|_| !thing.mine)?;
     let buyer = role_entity(plan, Role::Recipient).and_then(Ent::actor);
-    let fair =
-        facts.myself() == Some(owner) || buyer == Some(owner) || facts.consent.contains(&owner);
-    (!fair).then_some(we_acts::Offence {
-        kind: OffenceKind::Stole,
-        victim: owner,
-    })
+    let fair = facts.myself() == Some(owner) || buyer == Some(owner) || facts.consent.contains(&owner);
+    (!fair).then_some(we_acts::Offence { kind: OffenceKind::Stole, victim: owner })
 }
 
 /// Things-and-exchange class primitives.
@@ -271,42 +213,17 @@ fn knowledge_prims(c: &crate::knowledge::KClass) -> Vec<Prim> {
 }
 
 impl SocialFamily {
-    fn build(
-        id: &str,
-        rows: Vec<(
-            String,
-            Vec<Prim>,
-            ClassMeta,
-            bool,
-            Vec<u32>,
-            Option<OffenceKind>,
-        )>,
-    ) -> Result<SocialFamily, String> {
+    fn build(id: &str, rows: Vec<(String, Vec<Prim>, ClassMeta, bool, Vec<u32>, Option<OffenceKind>)>) -> Result<SocialFamily, String> {
         let fid = fam_id(id);
         let mut classes = Vec::new();
         let mut meta = BTreeMap::new();
         for (name, prims, m, durative, atus, offence) in rows {
             let cid = format!("{id}.{name}");
             let class_id = ClassId::new(cid.as_str()).map_err(|e| format!("{cid}: {e:?}"))?;
-            classes.push(ClassDef {
-                id: class_id.clone(),
-                family: fid.clone(),
-                vn_ref: None,
-                plan: plan_of(&prims),
-                work: 1.0,
-                durative,
-                atus,
-                needs: Vec::new(),
-                contact_offence: offence,
-            });
+            classes.push(ClassDef { id: class_id.clone(), family: fid.clone(), vn_ref: None, plan: plan_of(&prims), work: 1.0, durative, atus, needs: Vec::new(), contact_offence: offence });
             meta.insert(class_id, m);
         }
-        Ok(SocialFamily {
-            id: fid,
-            classes,
-            meta,
-            stage: Default::default(),
-        })
+        Ok(SocialFamily { id: fid, classes, meta, stage: Default::default() })
     }
 
     /// The violence family.
@@ -320,14 +237,7 @@ impl SocialFamily {
                 let mut m = ClassMeta::new(k.check.skill, k.check.difficulty, 0.0, k.met);
                 m.hands = 1;
                 let offence = k.offence.map(Offence::kind);
-                (
-                    c.key().to_string(),
-                    prims,
-                    m,
-                    k.process,
-                    Vec::new(),
-                    offence,
-                )
+                (c.key().to_string(), prims, m, k.process, Vec::new(), offence)
             })
             .collect();
         Self::build(VIOLENCE, rows)
@@ -340,25 +250,10 @@ impl SocialFamily {
             .iter()
             .map(|c| {
                 let k = class(*c);
-                let mut m = ClassMeta::new(
-                    k.skill,
-                    k.difficulty.unwrap_or(Difficulty::Average),
-                    0.0,
-                    k.met,
-                );
+                let mut m = ClassMeta::new(k.skill, k.difficulty.unwrap_or(Difficulty::Average), 0.0, k.met);
                 m.hands = k.hands;
-                m.on_foot = matches!(
-                    c,
-                    MCls::Walk | MCls::Travel | MCls::Approach | MCls::Retreat | MCls::Carry
-                );
-                (
-                    c.key().to_string(),
-                    k.prims.to_vec(),
-                    m,
-                    k.process,
-                    Vec::new(),
-                    None,
-                )
+                m.on_foot = matches!(c, MCls::Walk | MCls::Travel | MCls::Approach | MCls::Retreat | MCls::Carry);
+                (c.key().to_string(), k.prims.to_vec(), m, k.process, Vec::new(), None)
             })
             .collect();
         Self::build(MOTION, rows)
@@ -379,19 +274,8 @@ impl SocialFamily {
                 let mut m = ClassMeta::new(skill, diff, k.work_s, met_of(&k, skill));
                 m.beast_form = k.beast;
                 // The generic facts name no surface: the mark fades as on an unknown one.
-                m.traces = k
-                    .mark
-                    .into_iter()
-                    .map(|t| class_trace(t, TRACE_DEFAULT_FADE_MIN))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((
-                    c.key().to_string(),
-                    knowledge_prims(&k),
-                    m,
-                    false,
-                    Vec::new(),
-                    None,
-                ))
+                m.traces = k.mark.into_iter().map(|t| class_trace(t, TRACE_DEFAULT_FADE_MIN)).collect::<Result<Vec<_>, _>>()?;
+                Ok((c.key().to_string(), knowledge_prims(&k), m, false, Vec::new(), None))
             })
             .collect::<Result<Vec<_>, String>>()?;
         Self::build(KNOWLEDGE, rows)
@@ -409,18 +293,11 @@ impl SocialFamily {
             .map(|c| {
                 let k = class(*c);
                 let secs = match k.timing {
-                    Some(act) => we_body::timing::timed_seconds(act, &adult, &params)
-                        .ok_or_else(|| format!("{THINGS}.{}: no seconds of {act:?}", c.key()))?,
+                    Some(act) => we_body::timing::timed_seconds(act, &adult, &params).ok_or_else(|| format!("{THINGS}.{}: no seconds of {act:?}", c.key()))?,
                     None => k.base_s,
                 };
                 let mut m = ClassMeta::new(None, Difficulty::Average, secs, k.met);
-                m.hands = if k.pre.contains(&XPre::Hands2) {
-                    2
-                } else if k.pre.contains(&XPre::Grasp) {
-                    1
-                } else {
-                    0
-                };
+                m.hands = if k.pre.contains(&XPre::Hands2) { 2 } else if k.pre.contains(&XPre::Grasp) { 1 } else { 0 };
                 m.fine = k.pre.contains(&XPre::Fine);
                 m.speech = k.pre.contains(&XPre::Speech);
                 m.beast_form = !k.pre.contains(&XPre::Trade);
@@ -428,14 +305,7 @@ impl SocialFamily {
                 m.to_actor = matches!(c, XCls::Buy);
                 m.sells = matches!(c, XCls::Sell);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
-                Ok((
-                    c.key().to_string(),
-                    things_prims(*c).to_vec(),
-                    m,
-                    false,
-                    Vec::new(),
-                    offence,
-                ))
+                Ok((c.key().to_string(), things_prims(*c).to_vec(), m, false, Vec::new(), offence))
             })
             .collect::<Result<Vec<_>, String>>()?;
         Self::build(THINGS, rows)
@@ -450,29 +320,16 @@ impl SocialFamily {
                 let k = class(*c);
                 let (skill, diff) = match k.check {
                     TalkCheck::Skill(s, d) | TalkCheck::Opposed(s, _, d) => (Some(s), d),
-                    TalkCheck::Persuade(_) | TalkCheck::Consent => {
-                        (Some(SkillId::PERSUASION), Difficulty::Average)
-                    }
+                    TalkCheck::Persuade(_) | TalkCheck::Consent => (Some(SkillId::PERSUASION), Difficulty::Average),
                     _ => (None, Difficulty::Average),
                 };
                 let mut m = ClassMeta::new(skill, diff, k.work_s, k.met);
                 m.speech = wordy(&k) || k.delegate.is_some_and(|(v, _)| v == "say");
                 m.beast_form = k.beast.is_some();
                 m.hands = u8::from(k.needs.contains(&TNeed::Hands));
-                m.traces = k
-                    .trace
-                    .into_iter()
-                    .map(|(t, _)| class_trace(t, trace_fade_min(t)))
-                    .collect::<Result<Vec<_>, _>>()?;
+                m.traces = k.trace.into_iter().map(|(t, _)| class_trace(t, trace_fade_min(t))).collect::<Result<Vec<_>, _>>()?;
                 // ATUS 120101 socialising and communicating [unverified: section-level code].
-                Ok((
-                    c.key().to_string(),
-                    k.plan.to_vec(),
-                    m,
-                    false,
-                    vec![120101],
-                    k.offence.map(Offence::kind),
-                ))
+                Ok((c.key().to_string(), k.plan.to_vec(), m, false, vec![120101], k.offence.map(Offence::kind)))
             })
             .collect::<Result<Vec<_>, String>>()?;
         let mut f = Self::build(TALK, rows)?;
@@ -482,10 +339,7 @@ impl SocialFamily {
             if c.plan.iter().any(|s| s.prim == Prim::BodyContact) {
                 c.plan.retain(|s| s.prim != Prim::Release);
                 for s in c.plan.iter_mut().filter(|s| s.prim == Prim::BodyContact) {
-                    s.bind = StepBind::Explicit(vec![
-                        (Role::Patient, Role::Recipient),
-                        (Role::Patient, Role::Patient),
-                    ]);
+                    s.bind = StepBind::Explicit(vec![(Role::Patient, Role::Recipient), (Role::Patient, Role::Patient)]);
                 }
             }
         }
@@ -508,23 +362,14 @@ impl SocialFamily {
                 let mut m = ClassMeta::new(c.skill, c.diff, c.work_min.0 * 60.0, c.met);
                 m.hands = match c.needs.iter().any(|n| n == "hands2") {
                     true => 2,
-                    false => {
-                        u8::from(c.species == Caps::Hands || c.needs.iter().any(|n| n == "hands1"))
-                    }
+                    false => u8::from(c.species == Caps::Hands || c.needs.iter().any(|n| n == "hands1")),
                 };
                 m.speech = matches!(c.species, Caps::Speech);
                 m.beast_form = matches!(c.species, Caps::Any);
-                m.traces = c
-                    .traces
-                    .iter()
-                    .map(|t| trace_life_min(t).and_then(|life| class_trace(t, life)))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| format!("{}: {e}", c.name))?;
+                m.traces = c.traces.iter().map(|t| trace_life_min(t).and_then(|life| class_trace(t, life))).collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", c.name))?;
                 for (vn, v) in &c.variants {
                     for t in v.traces.iter().flatten() {
-                        trace_life_min(t)
-                            .and_then(|life| class_trace(t, life))
-                            .map_err(|e| format!("{}/{vn}: {e}", c.name))?;
+                        trace_life_min(t).and_then(|life| class_trace(t, life)).map_err(|e| format!("{}/{vn}: {e}", c.name))?;
                     }
                 }
                 let prims: Vec<Prim> = c.plan.iter().map(|s| s.prim).collect();
@@ -537,14 +382,7 @@ impl SocialFamily {
 
     /// All six families.
     pub fn all() -> Result<Vec<SocialFamily>, String> {
-        Ok(vec![
-            Self::violence()?,
-            Self::motion()?,
-            Self::knowledge()?,
-            Self::things()?,
-            Self::talk()?,
-            Self::play_art_faith()?,
-        ])
+        Ok(vec![Self::violence()?, Self::motion()?, Self::knowledge()?, Self::things()?, Self::talk()?, Self::play_art_faith()?])
     }
 
     /// Class metadata.
@@ -556,11 +394,7 @@ impl SocialFamily {
     /// workaround). The staged act must belong to this family and name one of its classes.
     pub fn stage(&self, s: crate::staging::Staged) -> Result<ClassId, String> {
         if s.family() != self.id.as_str() {
-            return Err(format!(
-                "staged {} act on the {} family",
-                s.family(),
-                self.id.as_str()
-            ));
+            return Err(format!("staged {} act on the {} family", s.family(), self.id.as_str()));
         }
         let c = s.class_id().ok_or_else(|| "bad class id".to_string())?;
         if !self.meta.contains_key(&c) {
@@ -570,20 +404,12 @@ impl SocialFamily {
     }
 
     /// [NEW] Drop a staged act (the world cancelled it).
-    pub fn unstage(
-        &self,
-        actor: we_core::id::ActorId,
-        c: &ClassId,
-    ) -> Option<crate::staging::Staged> {
+    pub fn unstage(&self, actor: we_core::id::ActorId, c: &ClassId) -> Option<crate::staging::Staged> {
         self.stage.remove(actor, c)
     }
 
     /// [NEW] The staged act of an actor, if any.
-    pub fn staged(
-        &self,
-        actor: we_core::id::ActorId,
-        c: &ClassId,
-    ) -> Option<crate::staging::Staged> {
+    pub fn staged(&self, actor: we_core::id::ActorId, c: &ClassId) -> Option<crate::staging::Staged> {
         self.stage.get(actor, c)
     }
 
@@ -598,20 +424,13 @@ impl SocialFamily {
     }
 
     /// [NEW] The typed run the outcome hook produced for a staged act (taken once).
-    pub fn take_outcome(
-        &self,
-        actor: we_core::id::ActorId,
-        c: &ClassId,
-    ) -> Option<crate::staging::StagedRun> {
+    pub fn take_outcome(&self, actor: we_core::id::ActorId, c: &ClassId) -> Option<crate::staging::StagedRun> {
         self.stage.take(actor, c)
     }
 }
 
 /// Register the families in a pipeline.
-pub fn register_all<'a>(
-    fs: &mut we_acts::Families<'a>,
-    fams: &'a [SocialFamily],
-) -> Result<(), String> {
+pub fn register_all<'a>(fs: &mut we_acts::Families<'a>, fams: &'a [SocialFamily]) -> Result<(), String> {
     for f in fams {
         fs.register(f).map_err(|e| format!("{e:?}"))?;
     }
@@ -634,17 +453,10 @@ impl ActFamily for SocialFamily {
         }
         // The steps do not read every role (play_art_faith.contest: the recipient). A name that resolved to
         // nothing is not seen and never replaced (s11 PY-BUG-4), whichever role it was given for.
-        if let Some(u) = plan
-            .frame
-            .unbound
-            .iter()
-            .find(|u| u.role.is_none_or(Role::takes_entity))
-        {
+        if let Some(u) = plan.frame.unbound.iter().find(|u| u.role.is_none_or(Role::takes_entity)) {
             return Some(ActRuling::refuse(RefuseReason::ThingNotSeen, u.role));
         }
-        let staged = facts
-            .myself()
-            .and_then(|me| self.stage.get(me, &plan.frame.cls));
+        let staged = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls));
         if let Some(r) = staged.as_ref().and_then(|s| s.refusal()) {
             let mut out = ActRuling::refuse(r.coarse, r.role);
             out.attempt = r.attempt;
@@ -681,48 +493,31 @@ impl ActFamily for SocialFamily {
         }
         // A staged sale carries the offences of the typed engine.
         if m.sells && staged.is_none() {
-            r.quals
-                .extend(theft_by_sale(plan, facts).filter(|o| !core.quals.contains(o)));
+            r.quals.extend(theft_by_sale(plan, facts).filter(|o| !core.quals.contains(o)));
         }
         Some(r)
     }
     fn cost_extra(&self, plan: &Plan, facts: &Facts, base_s: f64) -> f64 {
-        let Some(m) = self.meta.get(&plan.frame.cls) else {
-            return base_s;
-        };
-        if let Some((s, _)) = facts
-            .myself()
-            .and_then(|me| self.stage.get(me, &plan.frame.cls))
-            .and_then(|s| s.price())
-        {
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return base_s };
+        if let Some((s, _)) = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.price()) {
             return s;
         }
         if m.seconds > 0.0 {
             // Fine work (a key in a lock) is hand work, also in a class that names no grasp.
-            let manual = if m.hands > 0 || m.fine {
-                facts.manual_factor()
-            } else {
-                1.0
-            };
+            let manual = if m.hands > 0 || m.fine { facts.manual_factor() } else { 1.0 };
             m.seconds * manual / facts.tempo()
         } else {
             base_s
         }
     }
     fn met_extra(&self, plan: &Plan, facts: &Facts, base: Option<f64>) -> Option<f64> {
-        if let Some(met) = facts
-            .myself()
-            .and_then(|me| self.stage.get(me, &plan.frame.cls))
-            .and_then(|s| s.met_value())
-        {
+        if let Some(met) = facts.myself().and_then(|me| self.stage.get(me, &plan.frame.cls)).and_then(|s| s.met_value()) {
             return Some(met);
         }
         self.meta.get(&plan.frame.cls).and_then(|m| m.met).or(base)
     }
     fn difficulty_shift(&self, plan: &Plan, facts: &Facts) -> i8 {
-        let Some(m) = self.meta.get(&plan.frame.cls) else {
-            return 0;
-        };
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return 0 };
         if m.skill.is_none() {
             return 0;
         }
@@ -743,18 +538,8 @@ impl ActFamily for SocialFamily {
         }
         s
     }
-    fn outcome_extra(
-        &self,
-        plan: &Plan,
-        degree: Degree,
-        facts: &Facts,
-        actor: we_core::id::ActorId,
-        _n: u64,
-        out: &mut Vec<ActEffect>,
-    ) {
-        let Some(m) = self.meta.get(&plan.frame.cls) else {
-            return;
-        };
+    fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, actor: we_core::id::ActorId, _n: u64, out: &mut Vec<ActEffect>) {
+        let Some(m) = self.meta.get(&plan.frame.cls) else { return };
         if m.keep_owner {
             // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
             out.retain(|e| !matches!(e, ActEffect::OwnerChange { .. }));
@@ -774,13 +559,8 @@ impl ActFamily for SocialFamily {
                 // A trace whose key is no TraceKey stays in the typed outcome only ('take_outcome'); the
                 // world finds it there by the same 'lower_trace' and records the gap.
                 for t in &o.traces {
-                    let Some(mut a) = lower_trace(t) else {
-                        continue;
-                    };
-                    if let ActEffect::Trace {
-                        place: p @ None, ..
-                    } = &mut a
-                    {
+                    let Some(mut a) = lower_trace(t) else { continue };
+                    if let ActEffect::Trace { place: p @ None, .. } = &mut a {
                         *p = facts.place.id;
                     }
                     out.push(a);
@@ -793,25 +573,12 @@ impl ActFamily for SocialFamily {
             // 'judge_extra' refuses a purchase that is none; without that ruling it still moves nothing.
             if m.to_actor {
                 if let Ok(thing) = purchase(plan, facts, Some(actor)) {
-                    out.push(ActEffect::MoveEntity {
-                        entity: thing.clone(),
-                        to: MoveTo::WithActor(actor),
-                    });
-                    out.push(ActEffect::OwnerChange {
-                        entity: thing.clone(),
-                        to: Ent::Actor(actor),
-                    });
+                    out.push(ActEffect::MoveEntity { entity: thing.clone(), to: MoveTo::WithActor(actor) });
+                    out.push(ActEffect::OwnerChange { entity: thing.clone(), to: Ent::Actor(actor) });
                 }
             }
             for (t, life) in &m.traces {
-                out.push(ActEffect::Trace {
-                    place: facts.place.id,
-                    kind: trace_kind(t.as_str()),
-                    key: t.clone(),
-                    channel: trace_channel(t.as_str()),
-                    by: actor,
-                    life: *life,
-                });
+                out.push(ActEffect::Trace { place: facts.place.id, kind: trace_kind(t.as_str()), key: t.clone(), channel: trace_channel(t.as_str()), by: actor, life: *life });
             }
         }
     }
@@ -820,14 +587,7 @@ impl ActFamily for SocialFamily {
 /// Lower a family trace, keeping its exact key; None when the key is no valid 'TraceKey'.
 pub fn lower_trace(t: &Trace) -> Option<ActEffect> {
     let key = TraceKey::new(t.kind.as_str()).ok()?;
-    Some(ActEffect::Trace {
-        place: t.place,
-        kind: trace_kind(&t.kind),
-        key,
-        channel: trace_channel(&t.kind),
-        by: t.by,
-        life: life_of_minutes(t.fade_min),
-    })
+    Some(ActEffect::Trace { place: t.place, kind: trace_kind(&t.kind), key, channel: trace_channel(&t.kind), by: t.by, life: life_of_minutes(t.fade_min) })
 }
 
 /// [NEW] Lower a typed journal row to the act pipeline's effect where one exists, for the staged
@@ -849,53 +609,14 @@ pub fn lower_act(e: &SocEffect) -> Option<ActEffect> {
     use we_acts::outcome::KnowRef;
     use we_contracts::scales::MemorySource;
     Some(match e {
-        SocEffect::Posture { who, to } => ActEffect::Posture {
-            who: *who,
-            to: Some(*to),
-        },
-        SocEffect::SkillUsed { who, skill } => ActEffect::SkillUsed {
-            who: *who,
-            skill: *skill,
-        },
-        SocEffect::State {
-            who: Ent::Actor(_), ..
-        } => return None,
-        SocEffect::State {
-            who: Ent::Item(_),
-            key,
-            ..
-        } if key == "hidden" => return None,
-        SocEffect::State {
-            who,
-            key,
-            on: true,
-            vals,
-        } if vals.is_empty() => ActEffect::StateChange {
-            entity: who.clone(),
-            from: None,
-            to: we_contracts::keys::StateKey::new(key.clone()).ok()?,
-        },
-        SocEffect::Item {
-            item: item @ Ent::Item(_),
-            to: to @ Ent::Actor(_),
-            slot,
-            ..
-        } if matches!(slot.as_deref(), None | Some("hand")) => ActEffect::MoveEntity {
-            entity: item.clone(),
-            to: MoveTo::At(to.clone()),
-        },
-        SocEffect::Owner { item, to: Some(a) } => ActEffect::OwnerChange {
-            entity: item.clone(),
-            to: Ent::Actor(*a),
-        },
-        SocEffect::Known { who, key, vals }
-            if vals.is_empty() && known_source(key, vals) == MemorySource::Seen =>
-        {
-            ActEffect::Learn {
-                who: *who,
-                about: KnowRef::Topic(key.clone()),
-            }
-        }
+        SocEffect::Posture { who, to } => ActEffect::Posture { who: *who, to: Some(*to) },
+        SocEffect::SkillUsed { who, skill } => ActEffect::SkillUsed { who: *who, skill: *skill },
+        SocEffect::State { who: Ent::Actor(_), .. } => return None,
+        SocEffect::State { who: Ent::Item(_), key, .. } if key == "hidden" => return None,
+        SocEffect::State { who, key, on: true, vals } if vals.is_empty() => ActEffect::StateChange { entity: who.clone(), from: None, to: we_contracts::keys::StateKey::new(key.clone()).ok()? },
+        SocEffect::Item { item: item @ Ent::Item(_), to: to @ Ent::Actor(_), slot, .. } if matches!(slot.as_deref(), None | Some("hand")) => ActEffect::MoveEntity { entity: item.clone(), to: MoveTo::At(to.clone()) },
+        SocEffect::Owner { item, to: Some(a) } => ActEffect::OwnerChange { entity: item.clone(), to: Ent::Actor(*a) },
+        SocEffect::Known { who, key, vals } if vals.is_empty() && known_source(key, vals) == MemorySource::Seen => ActEffect::Learn { who: *who, about: KnowRef::Topic(key.clone()) },
         _ => return None,
     })
 }

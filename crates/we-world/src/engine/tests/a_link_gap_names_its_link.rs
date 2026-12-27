@@ -3,7 +3,7 @@ use super::*;
 /// Who moved since the last standard midnight lives at the new home from the first day of a long
 /// skip, folded days included: brothers who moved in with the head eat from his purse in the fold.
 #[test]
-pub(in super::super) fn a_fold_starts_with_the_homes_of_its_first_day() {
+pub(super) fn a_fold_starts_with_the_homes_of_its_first_day() {
     let run = |refreshed: bool| {
         let (mut e, people) = penniless_brothers(74);
         e.or.cfg.max_catchup_days = 40;
@@ -13,10 +13,7 @@ pub(in super::super) fn a_fold_starts_with_the_homes_of_its_first_day() {
         for pid in kin {
             e.st.people.get_mut(*pid).expect("brother").ext.address = address;
         }
-        assert!(
-            e.graphs != e.graphs_of_state(),
-            "the graphs still have the old homes"
-        );
+        assert!(e.graphs != e.graphs_of_state(), "the graphs still have the old homes");
         if refreshed {
             e.refresh_places();
         }
@@ -44,7 +41,7 @@ pub(in super::super) fn a_fold_starts_with_the_homes_of_its_first_day() {
 /// roof (`ext.home`, which only a rebuilt graph moves off the ruins), so they eat from the day
 /// after the quake on.
 #[test]
-pub(in super::super) fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
+pub(super) fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
     let mut fed = 0;
     for seed in 74..78 {
         let (mut e, people) = penniless_brothers(seed);
@@ -62,37 +59,25 @@ pub(in super::super) fn the_place_graphs_follow_the_homes_inside_a_long_skip() {
             let days: Vec<(i64, u32)> = evs
                 .iter()
                 .filter_map(|ev| match ev {
-                    SimEvent::Background {
-                        who, day, meals, ..
-                    } if *who == pid => Some((day.0, *meals)),
+                    SimEvent::Background { who, day, meals, .. } if *who == pid => Some((day.0, *meals)),
                     _ => None,
                 })
                 .collect();
-            assert!(
-                days.iter().any(|(d, _)| *d <= quake) && days.iter().any(|(d, _)| *d > quake),
-                "{days:?}"
-            );
+            assert!(days.iter().any(|(d, _)| *d <= quake) && days.iter().any(|(d, _)| *d > quake), "{days:?}");
             for (day, meals) in days {
-                assert_eq!(
-                    meals > 0,
-                    day > quake,
-                    "seed {seed}: {pid:?} on day {day}, quake on day {quake}"
-                );
+                assert_eq!(meals > 0, day > quake, "seed {seed}: {pid:?} on day {day}, quake on day {quake}");
             }
             fed += 1;
         }
     }
-    assert!(
-        fed > 0,
-        "a head and a brother live through one of the quakes"
-    );
+    assert!(fed > 0, "a head and a brother live through one of the quakes");
 }
 
 /// goldens:G6: a far skip outlives everybody. At its end a new generation lives in the home settlement,
 /// and it did not live the days before it came: the missed days of the last year are settled first. The
 /// generation belongs to the save: a snapshot, a replay and a rollback bring back the right one.
 #[test]
-pub(in super::super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
+pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
     let mut e = bare(74, 20);
     let home = e.info.home_site;
     let first = e.roster.epoch;
@@ -100,19 +85,10 @@ pub(in super::super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keep
     let sp = e.save_point().expect("save point");
     let young = e.fingerprint().expect("fingerprint");
 
-    let back =
-        e.st.now
-            .saturating_add(Span::years(1000).expect("1000 years"));
+    let back = e.st.now.saturating_add(Span::years(1000).expect("1000 years"));
     e.advance(back.since(e.st.now)).expect("skip");
     assert_eq!(e.st.now, back);
-    assert_eq!(
-        e.roster.epoch,
-        genesis::RosterEpoch {
-            generation: 1,
-            at: back,
-            base: 0
-        }
-    );
+    assert_eq!(e.roster.epoch, genesis::RosterEpoch { generation: 1, at: back, base: 0 });
     let living: BTreeSet<PersonId> = e.st.residents(home).into_iter().collect();
     assert!(!living.is_empty(), "somebody lives in the settlement");
     for pid in &living {
@@ -121,10 +97,7 @@ pub(in super::super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keep
     }
     let s = e.st.sites.get(home).expect("home site");
     assert_eq!(s.lod, Lod::Active);
-    assert!(
-        back.since(s.daily_done) < Span::std_days(1),
-        "no missed day is left for the newcomers"
-    );
+    assert!(back.since(s.daily_done) < Span::std_days(1), "no missed day is left for the newcomers");
 
     // The tail of the log is replayed, the skip included; then the same from a snapshot.
     let fp = e.fingerprint().expect("fingerprint");
@@ -138,17 +111,10 @@ pub(in super::super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keep
 
     e.advance(Span::hours(1)).expect("advance");
     again.advance(Span::hours(1)).expect("advance");
-    assert_eq!(
-        again.fingerprint().expect("fingerprint"),
-        e.fingerprint().expect("fingerprint")
-    );
-    let lived =
-        |ev: &SimEvent| matches!(ev, SimEvent::Background { who, .. } if living.contains(who));
+    assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
+    let lived = |ev: &SimEvent| matches!(ev, SimEvent::Background { who, .. } if living.contains(who));
     let evs = e.god().events_of::<SimEvent>().expect("events");
-    assert!(
-        !evs.iter().any(lived),
-        "a newcomer lived days before it came"
-    );
+    assert!(!evs.iter().any(lived), "a newcomer lived days before it came");
 
     e.rollback(sp).expect("rollback");
     assert_eq!(e.roster.epoch, first);
@@ -159,8 +125,7 @@ pub(in super::super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keep
 /// no missed day. The local hazards before that midnight are settled all the same before the new
 /// generation comes: they hit those who still live there, and no newcomer at the next daily pass.
 #[test]
-pub(in super::super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a_far_skip(
-) {
+pub(super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a_far_skip() {
     for years in [7, 1000] {
         let mut e = bare(74, 20);
         let home = e.info.home_site;
@@ -182,64 +147,34 @@ pub(in super::super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_mid
         e.advance(back.since(e.st.now)).expect("skip");
         assert_eq!(e.st.now, back);
         let skips = e.god().events_of::<WorldEvent>().expect("events");
-        assert!(
-            skips
-                .iter()
-                .any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })),
-            "{years} years"
-        );
+        assert!(skips.iter().any(|w| matches!(w, WorldEvent::LongSkip { far: true, .. })), "{years} years");
 
         let s = e.st.sites.get(home).expect("home site");
-        assert_eq!(
-            s.daily_done, midnight,
-            "{years} years: no missed day after the yearly step"
-        );
+        assert_eq!(s.daily_done, midnight, "{years} years: no missed day after the yearly step");
         assert_eq!(s.hazards.state.day, Some(hit_day), "{years} years");
         assert!(s.hazards.done.contains(&quake), "{years} years");
-        let newcomers: Vec<PersonId> =
-            e.st.residents(home)
-                .into_iter()
-                .filter(|p| {
-                    e.st.people
-                        .get(*p)
-                        .expect("resident")
-                        .core
-                        .natural
-                        .starts_with("gen.1.")
-                })
-                .collect();
+        let newcomers: Vec<PersonId> = e
+            .st
+            .residents(home)
+            .into_iter()
+            .filter(|p| e.st.people.get(*p).expect("resident").core.natural.starts_with("gen.1."))
+            .collect();
 
         // Over the next local midnight, the first daily pass the newcomers live through.
         let next = clock.day_start(we_core::time::LocalDay(last.0 + 1));
-        e.advance(next.since(back) + Span::minutes(1))
-            .expect("advance");
+        e.advance(next.since(back) + Span::minutes(1)).expect("advance");
         let s = e.st.sites.get(home).expect("home site");
         assert_eq!(s.hazards.state.day, Some(last.0), "{years} years");
         let met = s.hazards.applied.get(&quake).cloned().unwrap_or_default();
         for pid in &newcomers {
-            assert!(
-                !met.contains(pid),
-                "{years} years: {pid:?} met a quake from before it came"
-            );
-            let lost =
-                e.st.people
-                    .get(*pid)
-                    .expect("newcomer")
-                    .ext
-                    .displaced
-                    .as_ref();
-            assert!(
-                lost.is_none_or(|d| d.cause != "quake"),
-                "{years} years: {pid:?} lost a home to it"
-            );
+            assert!(!met.contains(pid), "{years} years: {pid:?} met a quake from before it came");
+            let lost = e.st.people.get(*pid).expect("newcomer").ext.displaced.as_ref();
+            assert!(lost.is_none_or(|d| d.cause != "quake"), "{years} years: {pid:?} lost a home to it");
         }
         if years == 1000 {
             assert!(!newcomers.is_empty(), "a new generation came");
         } else {
-            assert!(
-                !met.is_empty(),
-                "the quake hits those who lived through the skip"
-            );
+            assert!(!met.is_empty(), "the quake hits those who lived through the skip");
         }
     }
 }
@@ -247,46 +182,31 @@ pub(in super::super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_mid
 /// far-skip-rollup#1, DECISIONS 66: a run over more than `MAX_RUN_YEARS` is refused before anything
 /// happens; the limit itself is not.
 #[test]
-pub(in super::super) fn a_run_longer_than_the_limit_is_refused_and_changes_nothing() {
+pub(super) fn a_run_longer_than_the_limit_is_refused_and_changes_nothing() {
     let mut e = bare(74, 4);
     let state = |e: &Engine<MemStore>| (e.st.now, e.events, e.fingerprint().expect("fingerprint"));
     let before = state(&e);
     let limit = MAX_RUN_YEARS * MINUTES_PER_YEAR;
     for defers in [true, false] {
         let span = Span::minutes(limit + 1);
-        let r = if defers {
-            e.advance(span)
-        } else {
-            e.run_until_decision(span)
-        };
-        assert!(
-            matches!(
-                r,
-                Err(EngineError::SpanTooLong {
-                    max_years: MAX_RUN_YEARS
-                })
-            ),
-            "{r:?}"
-        );
+        let r = if defers { e.advance(span) } else { e.run_until_decision(span) };
+        assert!(matches!(r, Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS })), "{r:?}");
         assert_eq!(state(&e), before);
     }
     // A world that has ended stops at once, so the limit is asked without living it.
     e.cfg.skip_threshold_days = limit;
     e.ended = true;
-    let r = e
-        .advance(Span::minutes(limit))
-        .expect("the limit is allowed");
+    let r = e.advance(Span::minutes(limit)).expect("the limit is allowed");
     assert_eq!((r.stopped, r.now), (StopReason::WorldEnded, before.0));
 }
 
 /// The households of a new generation that nobody has observed yet are the same people in the saved
 /// world and in the one opened from the save: only the epoch in the snapshot tells who they are.
 #[test]
-pub(in super::super) fn a_save_after_a_far_skip_materialises_the_same_newcomers() {
+pub(super) fn a_save_after_a_far_skip_materialises_the_same_newcomers() {
     use crate::control::ControlMode;
     let mut e = bare(74, 300);
-    e.advance(Span::years(1000).expect("1000 years"))
-        .expect("skip");
+    e.advance(Span::years(1000).expect("1000 years")).expect("skip");
     e.close().expect("close");
     let mut again = Engine::open(e.record.store().clone(), None).expect("open");
     let known: BTreeSet<PersonId> = e.st.people.keys().collect();
@@ -302,25 +222,15 @@ pub(in super::super) fn a_save_after_a_far_skip_materialises_the_same_newcomers(
             .collect()
     };
     let came = newcomers(&mut e);
-    assert!(
-        !came.is_empty(),
-        "households beyond the window are still to come"
-    );
-    assert!(
-        came.iter()
-            .all(|(_, natural, _)| natural.starts_with("gen.1.hh.")),
-        "{came:?}"
-    );
+    assert!(!came.is_empty(), "households beyond the window are still to come");
+    assert!(came.iter().all(|(_, natural, _)| natural.starts_with("gen.1.hh.")), "{came:?}");
     assert_eq!(newcomers(&mut again), came);
-    assert_eq!(
-        again.fingerprint().expect("fingerprint"),
-        e.fingerprint().expect("fingerprint")
-    );
+    assert_eq!(again.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
 }
 
 /// A generation that cannot be planned is reported in the log and does not replace the roster.
 #[test]
-pub(in super::super) fn a_generation_that_cannot_be_planned_is_a_logged_gap() {
+pub(super) fn a_generation_that_cannot_be_planned_is_a_logged_gap() {
     let mut e = bare(74, 4);
     let before = e.roster.clone();
     e.take_generation(1, Err(GenesisError::Sim("no household job".into())));
@@ -342,31 +252,19 @@ pub(in super::super) fn a_generation_that_cannot_be_planned_is_a_logged_gap() {
 /// run reports it once, and the controller can leave. A replay of the log ends in the same world,
 /// before and after the controller left.
 #[test]
-pub(in super::super) fn a_controlled_death_in_a_far_skip_is_reported_once_and_replayed() {
+pub(super) fn a_controlled_death_in_a_far_skip_is_reported_once_and_replayed() {
     let mut e = bare(74, 4);
     let head = e.info.head.expect("head");
-    let c = e
-        .attach(head, crate::control::ControlMode::External)
-        .expect("attach");
+    let c = e.attach(head, crate::control::ControlMode::External).expect("attach");
     // Without the autopilot the engine waits for the controller instead of skipping.
     e.set_autopilot(c, true).expect("autopilot");
     let from = e.st.now;
     let back = from.saturating_add(Span::years(200).expect("200 years"));
     let r = e.advance(back.since(from)).expect("skip");
-    assert_eq!(
-        (r.now, r.stopped),
-        (back, StopReason::ControlledPersonDied(c))
-    );
-    assert!(
-        r.waiting.is_empty(),
-        "nobody decides for the dead: {:?}",
-        r.waiting
-    );
+    assert_eq!((r.now, r.stopped), (back, StopReason::ControlledPersonDied(c)));
+    assert!(r.waiting.is_empty(), "nobody decides for the dead: {:?}", r.waiting);
     assert_eq!(e.roster.epoch.generation, 1);
-    assert!(
-        !e.st.residents(e.info.home_site).is_empty(),
-        "life goes on around the dead"
-    );
+    assert!(!e.st.residents(e.info.home_site).is_empty(), "life goes on around the dead");
     let died: Vec<Instant> = e
         .god()
         .events(EventSeq(1), EventSeq(u64::MAX))
@@ -377,34 +275,24 @@ pub(in super::super) fn a_controlled_death_in_a_far_skip_is_reported_once_and_re
         })
         .map(|(_, ev)| ev.at)
         .collect();
-    assert!(
-        matches!(died[..], [at] if from < at && at < back),
-        "{died:?}"
-    );
+    assert!(matches!(died[..], [at] if from < at && at < back), "{died:?}");
     let same = |e: &Engine<MemStore>| {
         let replayed = Engine::open(e.record.store().clone(), None).expect("replay");
         assert_eq!(replayed.sessions, e.sessions);
-        assert_eq!(
-            replayed.fingerprint().expect("fingerprint"),
-            e.fingerprint().expect("fingerprint")
-        );
+        assert_eq!(replayed.fingerprint().expect("fingerprint"), e.fingerprint().expect("fingerprint"));
     };
     same(&e);
 
     e.detach(c).expect("detach");
     let r = e.advance(Span::hours(1)).expect("advance");
-    assert_eq!(
-        r.stopped,
-        StopReason::BudgetSpent,
-        "the death was reported already"
-    );
+    assert_eq!(r.stopped, StopReason::BudgetSpent, "the death was reported already");
     assert!(e.sessions.is_empty() && e.reported_dead.is_empty());
     same(&e);
 }
 
 /// Who lives through a far skip stays, and the new generation takes the free places only.
 #[test]
-pub(in super::super) fn a_new_generation_leaves_the_places_of_the_survivors() {
+pub(super) fn a_new_generation_leaves_the_places_of_the_survivors() {
     let mut e = bare(74, 20);
     let home = e.info.home_site;
     e.advance(Span::std_days(2200)).expect("skip");
@@ -412,15 +300,7 @@ pub(in super::super) fn a_new_generation_leaves_the_places_of_the_survivors() {
     let living = e.st.residents(home);
     let survivors = living
         .iter()
-        .filter(|p| {
-            !e.st
-                .people
-                .get(**p)
-                .expect("resident")
-                .core
-                .natural
-                .starts_with("gen.1.")
-        })
+        .filter(|p| !e.st.people.get(**p).expect("resident").core.natural.starts_with("gen.1."))
         .count() as u32;
     assert!(survivors > 0, "six years do not empty a settlement");
     assert_eq!(e.roster.epoch.base, survivors);
@@ -431,43 +311,32 @@ pub(in super::super) fn a_new_generation_leaves_the_places_of_the_survivors() {
 /// The links daily of the days it covered and the family effects that fell due in it are still done
 /// by the end of the skip.
 #[test]
-pub(in super::super) fn a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects() {
+pub(super) fn a_long_skip_folded_to_its_end_runs_the_links_daily_and_the_due_effects() {
     let mut e = bare(74, 4);
     e.or.cfg.max_catchup_days = 0;
     let target = e.st.now.saturating_add(Span::std_days(45));
-    let clock =
-        e.st.sites
-            .get(e.info.home_site)
-            .expect("home site")
-            .clock(e.st.epoch);
+    let clock = e.st.sites.get(e.info.home_site).expect("home site").clock(e.st.epoch);
     let due = e.st.now.saturating_add(Span::std_days(10));
-    e.acts_ext
-        .router
-        .queue
-        .push(we_acts_material::route::Deferred {
-            due_s: crate::dispatch::clock_s(due),
-            seq: 1,
-            k: 0,
-            actor: ActorId::Person(e.info.head.expect("head")),
-            class: we_contracts::keys::ClassId::new("food.thaw").unwrap(),
-            attend: false,
-            effects: Vec::new(),
-        });
+    e.acts_ext.router.queue.push(we_acts_material::route::Deferred {
+        due_s: crate::dispatch::clock_s(due),
+        seq: 1,
+        k: 0,
+        actor: ActorId::Person(e.info.head.expect("head")),
+        class: we_contracts::keys::ClassId::new("food.thaw").unwrap(),
+        attend: false,
+        effects: Vec::new(),
+    });
     assert_eq!(e.link.last_daily, None);
     e.advance(Span::std_days(45)).expect("advance");
     assert_eq!(e.st.now, target);
     assert_eq!(e.link.last_daily, Some(clock.local(target).day.0));
-    assert_eq!(
-        e.acts_ext.router.pending(),
-        0,
-        "the effect due in the skip has landed"
-    );
+    assert_eq!(e.acts_ext.router.pending(), 0, "the effect due in the skip has landed");
 }
 
 /// The daily slices of a long skip do not replace its fold: the days before the catch-up horizon
 /// of the whole skip are rolled up once, and only the rest runs day by day.
 #[test]
-pub(in super::super) fn a_long_skip_over_the_catch_up_horizon_still_folds() {
+pub(super) fn a_long_skip_over_the_catch_up_horizon_still_folds() {
     let mut e = bare(74, 4);
     e.or.cfg.max_catchup_days = 40;
     let target = e.st.now.saturating_add(Span::std_days(100));
@@ -490,7 +359,7 @@ pub(in super::super) fn a_long_skip_over_the_catch_up_horizon_still_folds() {
 
 /// Two links whose scene end fails with the same text leave two gaps, each naming its link.
 #[test]
-pub(in super::super) fn a_link_gap_names_its_link() {
+pub(super) fn a_link_gap_names_its_link() {
     use we_contracts::keys::SceneKey;
     use we_contracts::scales::{CastTier, SceneKind};
     use we_contracts::scene::{CastRole, SceneLog, SceneSpec};
@@ -513,9 +382,7 @@ pub(in super::super) fn a_link_gap_names_its_link() {
         Box::new(FailsToEnd(LinkId::Fire)),
     ];
     let mut e = bare(61, 4);
-    e.set_links(Box::leak(Box::new(
-        LinkRegistry::build(links).expect("registry"),
-    )));
+    e.set_links(Box::leak(Box::new(LinkRegistry::build(links).expect("registry"))));
     let head = ActorId::Person(e.info.head.expect("head"));
     let spec = SceneSpec {
         key: SceneKey::new("t.gaps").expect("key"),
@@ -553,7 +420,7 @@ pub(in super::super) fn a_link_gap_names_its_link() {
 /// A world whose snapshot canon refuses (a non-finite number) has no fingerprint and no save
 /// point: the snapshot error comes back, never the zero hash (external review B1).
 #[test]
-pub(in super::super) fn an_unserializable_world_has_no_fingerprint() {
+pub(super) fn an_unserializable_world_has_no_fingerprint() {
     let mut e = bare(7, 4);
     let good = e.fingerprint().expect("a fresh world serializes");
     assert_ne!(good, Hash128::ZERO);
@@ -570,7 +437,7 @@ pub(in super::super) fn an_unserializable_world_has_no_fingerprint() {
 }
 
 /// A closed save whose snapshot carries the format number given and is otherwise this build's.
-pub(in super::super) fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
+pub(super) fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
     let mut e = bare(8, 4);
     e.close().expect("closes");
     let bytes = e.snapshot_bytes().expect("serializes");
@@ -578,11 +445,7 @@ pub(in super::super) fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
     snap.format = format;
     let bytes = canon::to_canon_bytes(&snap).expect("serializes");
     let mut r = Record::open(e.into_store()).expect("the record opens");
-    r.commit(Some(SnapshotWrite {
-        bytes: bytes.clone(),
-        keep: false,
-    }))
-    .expect("commits");
+    r.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })).expect("commits");
     (r.into_store(), bytes)
 }
 
@@ -590,7 +453,7 @@ pub(in super::super) fn save_of_format(format: u32) -> (MemStore, Vec<u8>) {
 /// longer reads, and its fights rolled other morale dice (DECISIONS.md 38): it can parse, so
 /// only the format number refuses it. The save is intact, so the error is a version mismatch.
 #[test]
-pub(in super::super) fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
+pub(super) fn a_snapshot_from_before_the_body_state_is_a_version_mismatch() {
     let (store, bytes) = save_of_format(7);
     match Engine::open(store, None) {
         Err(crate::error::LoadError::VersionMismatch { save, engine }) => {
@@ -599,10 +462,7 @@ pub(in super::super) fn a_snapshot_from_before_the_body_state_is_a_version_misma
         }
         other => panic!("expected a version mismatch, got {:?}", other.map(|_| ())),
     }
-    assert_eq!(
-        Snapshot::decode(&bytes).err(),
-        Some(SnapshotError::Format(7))
-    );
+    assert_eq!(Snapshot::decode(&bytes).err(), Some(SnapshotError::Format(7)));
     // the same save under this build's number opens: the number alone was refused
     let (store, bytes) = save_of_format(SNAPSHOT_FORMAT);
     assert!(Engine::open(store, None).is_ok());

@@ -45,11 +45,7 @@ fn pain_is_banded_by_the_body_rule() {
         body(&mut e, who).pain = pain;
         let me = e.build_observation(&mut s).unwrap().me;
         assert_eq!(me.pain, want, "body pain {pain}");
-        assert_eq!(
-            me.signs.contains(&OwnSign::SeverePain),
-            want == PainBand::Severe,
-            "{pain}"
-        );
+        assert_eq!(me.signs.contains(&OwnSign::SeverePain), want == PainBand::Severe, "{pain}");
         let some = matches!(want, PainBand::Mild | PainBand::Moderate);
         assert_eq!(me.signs.contains(&OwnSign::Pain), some, "{pain}");
         // The same pain on the scene's scale, with a body that does not hurt.

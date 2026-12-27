@@ -1,24 +1,18 @@
 use super::*;
 
 impl<S: EventStore> Record<S> {
-    pub(in super::super) fn writable(&self) -> Result<(), StoreError> {
+    pub(super) fn writable(&self) -> Result<(), StoreError> {
         match &self.read_only {
             Some(r) => Err(StoreError::ReadOnly(r.clone())),
             None => Ok(()),
         }
     }
 
-    pub(in super::super) fn last_pending_at(&self) -> Instant {
-        self.pending
-            .last()
-            .map_or(self.index.last_at, |(at, _)| *at)
+    pub(super) fn last_pending_at(&self) -> Instant {
+        self.pending.last().map_or(self.index.last_at, |(at, _)| *at)
     }
 
-    pub(in super::super) fn commit_rows(
-        &mut self,
-        rows: Vec<Row>,
-        snapshot: Option<&SnapshotWrite>,
-    ) -> Result<Head, StoreError> {
+    pub(super) fn commit_rows(&mut self, rows: Vec<Row>, snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
         if rows.is_empty() {
             return Ok(self.head);
         }
@@ -36,36 +30,17 @@ impl<S: EventStore> Record<S> {
     /// restored exactly (nothing in memory moved).
     pub fn commit(&mut self, snapshot: Option<SnapshotWrite>) -> Result<Head, StoreError> {
         self.writable()?;
-        let extra = snapshot.as_ref().map(|s| {
-            (
-                self.last_pending_at(),
-                RowBody::Snapshot {
-                    hash: hash128(&s.bytes),
-                    kept: s.keep,
-                },
-            )
-        });
+        let extra = snapshot
+            .as_ref()
+            .map(|s| (self.last_pending_at(), RowBody::Snapshot { hash: hash128(&s.bytes), kept: s.keep }));
         let rows = self.build_rows(extra)?;
         self.commit_rows(rows, snapshot.as_ref())
     }
 
     /// Commit pending rows plus a history checkpoint of `scope` at `year`; returns the seq of its mark.
-    pub fn checkpoint(
-        &mut self,
-        scope: Scope,
-        year: i64,
-        at: Instant,
-        bytes: &[u8],
-    ) -> Result<EventSeq, StoreError> {
+    pub fn checkpoint(&mut self, scope: Scope, year: i64, at: Instant, bytes: &[u8]) -> Result<EventSeq, StoreError> {
         self.writable()?;
-        let rows = self.build_rows(Some((
-            at,
-            RowBody::Checkpoint {
-                scope,
-                year,
-                hash: hash128(bytes),
-            },
-        )))?;
+        let rows = self.build_rows(Some((at, RowBody::Checkpoint { scope, year, hash: hash128(bytes) })))?;
         let seq = rows.last().map_or(self.head.seq, |r| r.seq);
         self.store.put_checkpoint(seq, bytes)?;
         self.commit_rows(rows, None)?;
@@ -74,11 +49,7 @@ impl<S: EventStore> Record<S> {
 
     /// The live checkpoint of `scope` with the greatest year <= `year` (latest seq on ties):
     /// `(year, seq, bytes)`, hash-checked.
-    pub fn checkpoint_state(
-        &self,
-        scope: Scope,
-        year: i64,
-    ) -> Result<Option<(i64, EventSeq, Vec<u8>)>, StoreError> {
+    pub fn checkpoint_state(&self, scope: Scope, year: i64) -> Result<Option<(i64, EventSeq, Vec<u8>)>, StoreError> {
         let mut best: Option<&CheckpointMark> = None;
         for m in &self.index.checkpoints {
             if m.scope == scope
@@ -90,15 +61,9 @@ impl<S: EventStore> Record<S> {
             }
         }
         let Some(m) = best else { return Ok(None) };
-        let bytes = self
-            .store
-            .checkpoint(m.seq)?
-            .ok_or_else(|| StoreError::Corrupt(format!("checkpoint {} missing", m.seq)))?;
+        let bytes = self.store.checkpoint(m.seq)?.ok_or_else(|| StoreError::Corrupt(format!("checkpoint {} missing", m.seq)))?;
         if hash128(&bytes) != m.hash {
-            return Err(StoreError::Corrupt(format!(
-                "checkpoint {} hash mismatch",
-                m.seq
-            )));
+            return Err(StoreError::Corrupt(format!("checkpoint {} hash mismatch", m.seq)));
         }
         Ok(Some((m.year, m.seq, bytes)))
     }
@@ -119,9 +84,7 @@ impl<S: EventStore> Record<S> {
                 if hash128(&b) == h {
                     Ok(Some(b))
                 } else {
-                    Err(StoreError::Corrupt(
-                        "snapshot does not match its mark".into(),
-                    ))
+                    Err(StoreError::Corrupt("snapshot does not match its mark".into()))
                 }
             }
         }
@@ -135,17 +98,10 @@ impl<S: EventStore> Record<S> {
 
     /// Bytes of a kept snapshot, checked against its mark.
     pub fn kept_snapshot(&self, seq: EventSeq) -> Result<Vec<u8>, StoreError> {
-        let Some(mark) = self.index.kept.get(&seq) else {
-            return Err(StoreError::NotKept(seq));
-        };
-        let bytes = self
-            .store
-            .kept_snapshot(seq)?
-            .ok_or(StoreError::NotKept(seq))?;
+        let Some(mark) = self.index.kept.get(&seq) else { return Err(StoreError::NotKept(seq)) };
+        let bytes = self.store.kept_snapshot(seq)?.ok_or(StoreError::NotKept(seq))?;
         if hash128(&bytes) != *mark {
-            return Err(StoreError::Corrupt(format!(
-                "kept snapshot {seq} does not match its mark"
-            )));
+            return Err(StoreError::Corrupt(format!("kept snapshot {seq} does not match its mark")));
         }
         Ok(bytes)
     }
@@ -175,10 +131,7 @@ impl<S: EventStore> Record<S> {
         }
         let n = self.pending.len();
         self.pending.push((at, RowBody::Branch { to }));
-        match self.commit(Some(SnapshotWrite {
-            bytes: bytes.clone(),
-            keep: false,
-        })) {
+        match self.commit(Some(SnapshotWrite { bytes: bytes.clone(), keep: false })) {
             Ok(_) => Ok(bytes),
             Err(e) => {
                 self.pending.truncate(n);
@@ -259,18 +212,14 @@ impl<S: EventStore> Record<S> {
     pub fn stamp(&mut self, versions: Versions) -> Result<(), StoreError> {
         self.writable()?;
         if self.head.seq.0 != 0 || !self.pending.is_empty() {
-            return Err(StoreError::StaleSeq {
-                expected: EventSeq(0),
-                got: self.head.seq,
-            });
+            return Err(StoreError::StaleSeq { expected: EventSeq(0), got: self.head.seq });
         }
         if let Some(m) = self.store.manifest()? {
             if m != versions {
                 return Err(StoreError::VersionMismatch { found: m });
             }
         }
-        self.pending
-            .push((Instant::ZERO, RowBody::Manifest(versions)));
+        self.pending.push((Instant::ZERO, RowBody::Manifest(versions)));
         match self.commit(None) {
             Ok(_) => Ok(()),
             Err(e) => {
@@ -342,9 +291,7 @@ impl<S: EventStore> Record<S> {
                             first_bad.get_or_insert(r.seq);
                         }
                     }
-                    RowBody::Manifest(v) if manifest_row.is_none() => {
-                        manifest_row = Some(v.clone())
-                    }
+                    RowBody::Manifest(v) if manifest_row.is_none() => manifest_row = Some(v.clone()),
                     _ => {}
                 }
                 if Some(r.seq) == anchor_seq {
@@ -430,11 +377,6 @@ impl<S: EventStore> Record<S> {
             _ => {}
         }
         let problems: Vec<VerifyProblem> = problems.into_iter().collect();
-        VerifyReport {
-            ok: problems.is_empty(),
-            rows: n,
-            first_bad,
-            problems,
-        }
+        VerifyReport { ok: problems.is_empty(), rows: n, first_bad, problems }
     }
 }

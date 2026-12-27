@@ -7,11 +7,11 @@
 //! queries, the observer or the radius, and adjacent intervals add up exactly.
 
 use super::config::{FlashModel, Observer};
-use super::consts::M_MAX;
 use super::galaxy::Galaxy;
 use super::population::{surface_fraction, Imf, Population, BD_COLLISION_RATE};
 use super::radiation::{radiation_raw, PlanetShield, RadiationReport, Severity};
 use super::stellar::{black_hole_state, hawking_lifetime_raw};
+use super::consts::M_MAX;
 use crate::domains;
 use crate::error::{non_negative, positive, AstroError, AstroResult};
 use crate::util::{bisect_right, next_down_positive, pow10, LN_10};
@@ -67,26 +67,8 @@ pub struct KindMeta {
     pub fade_mag_per_day: f64,
 }
 
-const fn meta(
-    mv: f64,
-    scatter: f64,
-    hard_erg: f64,
-    cr_erg: f64,
-    duration_s: f64,
-    beam: f64,
-    h_pc: f64,
-    fade: f64,
-) -> KindMeta {
-    KindMeta {
-        mv,
-        scatter,
-        hard_erg,
-        cr_erg,
-        duration_s,
-        beam,
-        h_pc,
-        fade_mag_per_day: fade,
-    }
+const fn meta(mv: f64, scatter: f64, hard_erg: f64, cr_erg: f64, duration_s: f64, beam: f64, h_pc: f64, fade: f64) -> KindMeta {
+    KindMeta { mv, scatter, hard_erg, cr_erg, duration_s, beam, h_pc, fade_mag_per_day: fade }
 }
 
 impl EventKind {
@@ -127,33 +109,23 @@ impl EventKind {
     }
 
     pub fn from_name(s: &str) -> AstroResult<EventKind> {
-        EventKind::ALL
-            .iter()
-            .copied()
-            .find(|k| k.name() == s)
-            .ok_or_else(|| AstroError::UnknownKind(s.to_string()))
+        EventKind::ALL.iter().copied().find(|k| k.name() == s).ok_or_else(|| AstroError::UnknownKind(s.to_string()))
     }
 
     /// KINDS table (p1 3.5.1).
     pub fn meta(self) -> KindMeta {
         match self {
-            EventKind::CoreCollapseSupernova => {
-                meta(-17.5, 1.0, 2e47, 1e50, 8.6e6, 1.0, 100.0, 0.012)
-            }
+            EventKind::CoreCollapseSupernova => meta(-17.5, 1.0, 2e47, 1e50, 8.6e6, 1.0, 100.0, 0.012),
             EventKind::TypeIaSupernova => meta(-19.3, 0.3, 3e47, 1e50, 3.0e6, 1.0, 300.0, 0.03),
             EventKind::LongGammaRayBurst => meta(-21.0, 1.0, 5e52, 1e50, 30.0, 0.005, 100.0, 0.2),
             EventKind::ShortGammaRayBurst => meta(-16.0, 1.0, 1e51, 0.0, 0.5, 0.02, 300.0, 0.5),
-            EventKind::BlackHoleNeutronStarMerger => {
-                meta(-15.0, 1.0, 1e50, 0.0, 1.0, 0.02, 300.0, 0.5)
-            }
+            EventKind::BlackHoleNeutronStarMerger => meta(-15.0, 1.0, 1e50, 0.0, 1.0, 0.02, 300.0, 0.5),
             EventKind::BinaryBlackHoleMerger => meta(99.0, 0.0, 0.0, 0.0, 0.2, 1.0, 300.0, 0.0),
             EventKind::TidalDisruption => meta(-20.0, 0.7, 1e50, 0.0, 1e7, 1.0, 0.0, 0.02),
             EventKind::BrownDwarfCollision => meta(9.0, 1.0, 1e36, 0.0, 1e10, 1.0, 300.0, 0.0),
             EventKind::WhiteDwarfCollision => meta(-19.0, 0.5, 3e47, 1e50, 3e6, 1.0, 300.0, 0.03),
             EventKind::BlackHoleFinalFlash => meta(30.0, 0.0, 1e29, 0.0, 1.0, 1.0, 300.0, 10.0),
-            EventKind::CentralBlackHoleFinalFlash => {
-                meta(30.0, 0.0, 1e29, 0.0, 1.0, 1.0, 0.0, 10.0)
-            }
+            EventKind::CentralBlackHoleFinalFlash => meta(30.0, 0.0, 1e29, 0.0, 1.0, 1.0, 0.0, 10.0),
             EventKind::DirectCollapse => meta(99.0, 0.0, 0.0, 0.0, 1.0, 1.0, 60.0, 0.0),
         }
     }
@@ -200,24 +172,14 @@ pub struct EventId(pub String);
 
 impl EventId {
     pub fn sampled(kind: EventKind, beam: Beam, tile: u32, cell: i64, j: u32) -> EventId {
-        EventId(format!(
-            "{}:{}:{}:{}:{}",
-            kind.name(),
-            beam.tag(),
-            tile,
-            cell,
-            j
-        ))
+        EventId(format!("{}:{}:{}:{}:{}", kind.name(), beam.tag(), tile, cell, j))
     }
     pub fn scheduled(kind: EventKind) -> EventId {
         EventId(format!("{}:0", kind.name()))
     }
     /// The kind named in the id.
     pub fn kind(&self) -> Option<EventKind> {
-        self.0
-            .split(':')
-            .next()
-            .and_then(|k| EventKind::from_name(k).ok())
+        self.0.split(':').next().and_then(|k| EventKind::from_name(k).ok())
     }
 }
 
@@ -265,13 +227,7 @@ pub struct EventQuery {
 
 impl Default for EventQuery {
     fn default() -> EventQuery {
-        EventQuery {
-            max_distance_pc: None,
-            kinds: None,
-            limit: 2000,
-            observer: Observer::default(),
-            planet: PlanetShield::default(),
-        }
+        EventQuery { max_distance_pc: None, kinds: None, limit: 2000, observer: Observer::default(), planet: PlanetShield::default() }
     }
 }
 
@@ -398,22 +354,14 @@ fn rate(pop: &Population, ctx: &RateCtx, kind: EventKind, t: f64) -> f64 {
             }
         }
         EventKind::BlackHoleFinalFlash => match pop.cfg.flash_model {
-            FlashModel::Lognormal10 => lognormal_rate(
-                t,
-                ctx.bh_total,
-                math::log10(hawking_lifetime_raw(10.0)),
-                0.35,
-            ),
+            FlashModel::Lognormal10 => {
+                lognormal_rate(t, ctx.bh_total, math::log10(hawking_lifetime_raw(10.0)), 0.35)
+            }
             FlashModel::RemnantBins => {
                 let mut out = 0.0;
                 for b in &pop.remnant_bins {
                     if b.kind == super::stellar::RemnantKind::BlackHole {
-                        out += lognormal_rate(
-                            t,
-                            b.per_msun * pop.formed_total,
-                            b.log_end,
-                            b.log_sigma.max(super::population::BH_FLASH_MIN_SIGMA_DEX),
-                        );
+                        out += lognormal_rate(t, b.per_msun * pop.formed_total, b.log_end, b.log_sigma.max(super::population::BH_FLASH_MIN_SIGMA_DEX));
                     }
                 }
                 out
@@ -431,23 +379,17 @@ impl RateTable {
             cc_per_msun: Imf::number(8.0, 40.0),
             collapse_per_msun: Imf::number(40.0, M_MAX),
             massive_per_msun: Imf::number(8.0, M_MAX),
-            now_mass: pop
-                .formed_between((t_now - 5e12).max(1.0), t_now)
-                .max(1e-30),
+            now_mass: pop.formed_between((t_now - 5e12).max(1.0), t_now).max(1e-30),
             bh_total: Imf::number(25.0, M_MAX) * pop.formed_total,
             t_now,
         };
         let times: Vec<f64> = log_t.iter().map(|&x| pow10(x)).collect();
         let mut cum = Vec::with_capacity(EventKind::ALL.len());
         for kind in EventKind::ALL {
-            let values: Vec<f64> = times
-                .iter()
-                .map(|&t| rate(pop, &ctx, kind, t) * t)
-                .collect();
+            let values: Vec<f64> = times.iter().map(|&t| rate(pop, &ctx, kind, t) * t).collect();
             let mut out = vec![0.0; times.len()];
             for i in 1..times.len() {
-                out[i] = out[i - 1]
-                    + 0.5 * (values[i - 1] + values[i]) * math::ln(times[i] / times[i - 1]);
+                out[i] = out[i - 1] + 0.5 * (values[i - 1] + values[i]) * math::ln(times[i] / times[i - 1]);
             }
             cum.push(out);
         }
@@ -507,10 +449,7 @@ impl DiskTable {
         let n = 6000;
         let radii: Vec<f64> = (0..=n).map(|i| r_max * i as f64 / n as f64).collect();
         let top = 1.0 - (1.0 + r_max / rd) * math::exp(-r_max / rd);
-        let mut cdf: Vec<f64> = radii
-            .iter()
-            .map(|&r| (1.0 - (1.0 + r / rd) * math::exp(-r / rd)) / top)
-            .collect();
+        let mut cdf: Vec<f64> = radii.iter().map(|&r| (1.0 - (1.0 + r / rd) * math::exp(-r / rd)) / top).collect();
         cdf[n] = 1.0;
         DiskTable { rd, radii, cdf }
     }
@@ -519,19 +458,13 @@ impl DiskTable {
         let n = self.cdf.len();
         let i = bisect_right(&self.cdf, u).saturating_sub(1).min(n - 2);
         let span = self.cdf[i + 1] - self.cdf[i];
-        let f = if span > 0.0 {
-            (u - self.cdf[i]) / span
-        } else {
-            0.0
-        };
+        let f = if span > 0.0 { (u - self.cdf[i]) / span } else { 0.0 };
         self.radii[i] + f * (self.radii[i + 1] - self.radii[i])
     }
 
     /// Lower bound of the in-plane distance from the observer to every tile.
     pub fn tile_distances(&self, r0: f64, phi0: f64, side: usize) -> Vec<f64> {
-        let edges: Vec<f64> = (0..=side)
-            .map(|i| self.radius_at(i as f64 / side as f64))
-            .collect();
+        let edges: Vec<f64> = (0..=side).map(|i| self.radius_at(i as f64 / side as f64)).collect();
         let step = math::TAU / side as f64;
         let mut out = Vec::with_capacity(side * side);
         for ir in 0..side {
@@ -541,9 +474,7 @@ impl DiskTable {
                 let mut delta = (crate::util::wrap_2pi(phi0 - mid + math::PI) - math::PI).abs();
                 delta = (delta - 0.5 * step).max(0.0);
                 let rc = (r0 * math::cos(delta)).max(lo).min(hi);
-                out.push(math::sqrt(
-                    (r0 * r0 + rc * rc - 2.0 * r0 * rc * math::cos(delta)).max(0.0),
-                ));
+                out.push(math::sqrt((r0 * r0 + rc * rc - 2.0 * r0 * rc * math::cos(delta)).max(0.0)));
             }
         }
         out
@@ -581,16 +512,7 @@ struct Place {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn place(
-    u_r: f64,
-    u_phi: f64,
-    u_z: f64,
-    tile: usize,
-    side: usize,
-    h: f64,
-    obs: (f64, f64, f64),
-    disk: &DiskTable,
-) -> Place {
+fn place(u_r: f64, u_phi: f64, u_z: f64, tile: usize, side: usize, h: f64, obs: (f64, f64, f64), disk: &DiskTable) -> Place {
     let (r0, phi0, z0) = obs;
     let (r, phi, z) = if h <= 0.0 {
         (0.0, 0.0, 0.0)
@@ -614,29 +536,13 @@ fn place(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_event(
-    id: EventId,
-    kind: EventKind,
-    t: f64,
-    p: &Place,
-    u_mag: f64,
-    beamed: bool,
-    planet: &PlanetShield,
-) -> TransientEvent {
+fn build_event(id: EventId, kind: EventKind, t: f64, p: &Place, u_mag: f64, beamed: bool, planet: &PlanetShield) -> TransientEvent {
     let m = kind.meta();
     let g = math::norm_inv(u_mag.clamp(1e-12, 1.0 - 1e-12));
-    let mv = if m.mv < 90.0 {
-        Some(m.mv + m.scatter * g)
-    } else {
-        None
-    };
+    let mv = if m.mv < 90.0 { Some(m.mv + m.scatter * g) } else { None };
     let ext = (EXTINCTION_MAG_PER_PC * p.dist).min(EXTINCTION_MAX_MAG);
     let apparent = mv.map(|mv| mv + 5.0 * math::log10(p.dist.max(1e-3) / 10.0) + ext);
-    let hard = if beamed {
-        m.hard_erg
-    } else {
-        m.hard_erg * UNBEAMED_FRACTION
-    };
+    let hard = if beamed { m.hard_erg } else { m.hard_erg * UNBEAMED_FRACTION };
     let mut rad = radiation_raw(hard, m.cr_erg, p.dist, m.duration_s, true, planet);
     rad.beamed_at_planet = beamed;
     TransientEvent {
@@ -667,20 +573,13 @@ struct Plan {
     side: usize,
 }
 
-type Collected = (
-    Vec<TransientEvent>,
-    BTreeMap<EventKind, f64>,
-    BTreeMap<EventKind, f64>,
-);
+type Collected = (Vec<TransientEvent>, BTreeMap<EventKind, f64>, BTreeMap<EventKind, f64>);
 
 impl Galaxy {
     /// Expected local mean rates per galaxy per year at cosmic time t.
     pub fn rates_at(&self, t: f64) -> AstroResult<BTreeMap<EventKind, f64>> {
         let t = positive("t_yr", t)?;
-        Ok(EventKind::ALL
-            .iter()
-            .map(|&k| (k, self.rates.rate(k, t)))
-            .collect())
+        Ok(EventKind::ALL.iter().map(|&k| (k, self.rates.rate(k, t))).collect())
     }
 
     /// Expected events of a kind in the galaxy in [t0, t1).
@@ -699,15 +598,7 @@ impl Galaxy {
         (sf * super::population::exponential_disk_volume(d, h)).min(1.0)
     }
 
-    fn central_flash(
-        &self,
-        root: Stream,
-        t0: f64,
-        t1: f64,
-        reach: f64,
-        obs: (f64, f64, f64),
-        planet: &PlanetShield,
-    ) -> Vec<TransientEvent> {
+    fn central_flash(&self, root: Stream, t0: f64, t1: f64, reach: f64, obs: (f64, f64, f64), planet: &PlanetShield) -> Vec<TransientEvent> {
         let kind = EventKind::CentralBlackHoleFinalFlash;
         let cfg = &self.pop.cfg;
         let end = match black_hole_state(cfg.central_black_hole_msun, 0.0, cfg.first_stars_yr) {
@@ -721,19 +612,8 @@ impl Galaxy {
         if p.dist > reach {
             return Vec::new();
         }
-        let u = root
-            .domain(domains::STARS_SCHEDULED)
-            .sub(kind.name())
-            .unit_open_at0();
-        vec![build_event(
-            EventId::scheduled(kind),
-            kind,
-            end,
-            &p,
-            u,
-            true,
-            planet,
-        )]
+        let u = root.domain(domains::STARS_SCHEDULED).sub(kind.name()).unit_open_at0();
+        vec![build_event(EventId::scheduled(kind), kind, end, &p, u, true, planet)]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -758,22 +638,11 @@ impl Galaxy {
         for &kind in kinds {
             if kind == EventKind::CentralBlackHoleFinalFlash {
                 // One scheduled event per galaxy: expected 1 if its time falls in [t0, t1) (p1 3.5.8).
-                let in_window = black_hole_state(
-                    self.pop.cfg.central_black_hole_msun,
-                    0.0,
-                    self.pop.cfg.first_stars_yr,
-                )
-                .map(|bh| t0 <= bh.evaporation_end_yr && bh.evaporation_end_yr < t1)
-                .unwrap_or(false);
+                let in_window = black_hole_state(self.pop.cfg.central_black_hole_msun, 0.0, self.pop.cfg.first_stars_yr)
+                    .map(|bh| t0 <= bh.evaporation_end_yr && bh.evaporation_end_yr < t1)
+                    .unwrap_or(false);
                 expected.insert(kind, if in_window { 1.0 } else { 0.0 });
-                out.extend(self.central_flash(
-                    root,
-                    t0,
-                    t1,
-                    reach(kind, Beam::Beamed),
-                    where_,
-                    planet,
-                ));
+                out.extend(self.central_flash(root, t0, t1, reach(kind, Beam::Beamed), where_, planet));
                 continue;
             }
             let v0 = self.rates.expected_before(kind, t0);
@@ -783,51 +652,28 @@ impl Galaxy {
                 continue;
             }
             let spatial = kind.meta().h_pc > 0.0;
-            let side = if spatial {
-                tile_side(self.rates.total(kind))
-            } else {
-                1
-            };
+            let side = if spatial { tile_side(self.rates.total(kind)) } else { 1 };
             let count = side * side;
-            let distances = if spatial {
-                self.disk.tile_distances(where_.0, where_.1, side)
-            } else {
-                vec![where_.0]
-            };
+            let distances = if spatial { self.disk.tile_distances(where_.0, where_.1, side) } else { vec![where_.0] };
             for (beam, share) in streams(kind) {
                 let radius = reach(kind, beam);
                 if radius <= 0.0 {
                     continue;
                 }
                 let frac = share / count as f64;
-                let hits: Vec<(f64, usize)> = distances
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, &d)| d <= radius)
-                    .map(|(i, &d)| (d, i))
-                    .collect();
+                let hits: Vec<(f64, usize)> =
+                    distances.iter().enumerate().filter(|(_, &d)| d <= radius).map(|(i, &d)| (d, i)).collect();
                 if hits.is_empty() {
                     continue;
                 }
                 let part = if spatial && radius.is_finite() {
-                    (math::PI * radius * radius * density * count as f64 / hits.len() as f64)
-                        .min(1.0)
+                    (math::PI * radius * radius * density * count as f64 / hits.len() as f64).min(1.0)
                 } else {
                     1.0
                 };
                 let (a, b) = (v0 * frac, v1 * frac);
                 for (near, tile) in hits {
-                    plans.push(Plan {
-                        near,
-                        kind,
-                        beam,
-                        tile,
-                        a,
-                        b,
-                        frac,
-                        wanted: (b - a) * part,
-                        side,
-                    });
+                    plans.push(Plan { near, kind, beam, tile, a, b, frac, wanted: (b - a) * part, side });
                 }
             }
         }
@@ -865,13 +711,7 @@ impl Galaxy {
                 let n = bisect_right(&poisson, w);
                 for j in 0..n {
                     let s = events_stream.sub((cell, j as u64));
-                    let u: [f64; 5] = [
-                        s.unit_at(0),
-                        s.unit_at(1),
-                        s.unit_at(2),
-                        s.unit_at(3),
-                        s.unit_at(4),
-                    ];
+                    let u: [f64; 5] = [s.unit_at(0), s.unit_at(1), s.unit_at(2), s.unit_at(3), s.unit_at(4)];
                     let pos = cell as f64 + u[0];
                     if !(p.a <= pos && pos < p.b) {
                         continue;
@@ -880,21 +720,9 @@ impl Galaxy {
                     if pl.dist > radius {
                         continue;
                     }
-                    let t = self
-                        .rates
-                        .time_of(p.kind, pos / p.frac)
-                        .max(t0)
-                        .min(next_down_positive(t1));
+                    let t = self.rates.time_of(p.kind, pos / p.frac).max(t0).min(next_down_positive(t1));
                     let id = EventId::sampled(p.kind, p.beam, p.tile as u32, cell, j as u32);
-                    out.push(build_event(
-                        id,
-                        p.kind,
-                        t,
-                        &pl,
-                        u[4],
-                        p.beam == Beam::Beamed,
-                        planet,
-                    ));
+                    out.push(build_event(id, p.kind, t, &pl, u[4], p.beam == Beam::Beamed, planet));
                 }
             }
         }
@@ -913,13 +741,7 @@ impl Galaxy {
 
     /// All events in [t0, t1) within the distance, nearest tiles first when the limit is exceeded.
     /// `root` is the world stream (`Stream::root(seed)`); the galaxy's draws hang below it.
-    pub fn events_between(
-        &self,
-        root: Stream,
-        t0: f64,
-        t1: f64,
-        q: &EventQuery,
-    ) -> AstroResult<EventBatch> {
+    pub fn events_between(&self, root: Stream, t0: f64, t1: f64, q: &EventQuery) -> AstroResult<EventBatch> {
         let (t0, t1) = self.prepare(t0, t1)?;
         let max_d = match q.max_distance_pc {
             None => f64::INFINITY,
@@ -929,16 +751,8 @@ impl Galaxy {
         let mut kinds: Vec<EventKind> = q.kinds.clone().unwrap_or_else(|| EventKind::ALL.to_vec());
         kinds.sort();
         kinds.dedup();
-        let (events, expected, skipped) = self.collect(
-            root,
-            t0,
-            t1,
-            &|_, _| max_d,
-            &kinds,
-            q.limit,
-            &q.observer,
-            &q.planet,
-        )?;
+        let (events, expected, skipped) =
+            self.collect(root, t0, t1, &|_, _| max_d, &kinds, q.limit, &q.observer, &q.planet)?;
         Ok(EventBatch {
             t0_yr: t0,
             t1_yr: t1,
@@ -955,14 +769,7 @@ impl Galaxy {
     }
 
     /// Every event in [t0, t1) severe for the planet, at whatever distance it happens.
-    pub fn severe_events_between(
-        &self,
-        root: Stream,
-        t0: f64,
-        t1: f64,
-        obs: &Observer,
-        planet: &PlanetShield,
-    ) -> AstroResult<SevereBatch> {
+    pub fn severe_events_between(&self, root: Stream, t0: f64, t1: f64, obs: &Observer, planet: &PlanetShield) -> AstroResult<SevereBatch> {
         self.severe_events_between_limit(root, t0, t1, obs, planet, SEVERE_LIMIT)
     }
 
@@ -984,19 +791,12 @@ impl Galaxy {
             radii.insert((k, Beam::Unbeamed), danger_radius_pc(k, planet, false));
         }
         let reach = |k: EventKind, b: Beam| radii.get(&(k, b)).copied().unwrap_or(0.0);
-        let (events, _, skipped) =
-            self.collect(root, t0, t1, &reach, &EventKind::ALL, limit, obs, planet)?;
+        let (events, _, skipped) = self.collect(root, t0, t1, &reach, &EventKind::ALL, limit, obs, planet)?;
         Ok(SevereBatch {
-            events: events
-                .into_iter()
-                .filter(|e| e.radiation.severity.is_severe())
-                .collect(),
+            events: events.into_iter().filter(|e| e.radiation.severity.is_severe()).collect(),
             complete: skipped.is_empty(),
             not_sampled_expected: skipped,
-            radius_pc: EventKind::ALL
-                .iter()
-                .map(|&k| (k, reach(k, Beam::Beamed)))
-                .collect(),
+            radius_pc: EventKind::ALL.iter().map(|&k| (k, reach(k, Beam::Beamed))).collect(),
         })
     }
 }
@@ -1004,14 +804,8 @@ impl Galaxy {
 /// Largest distance at which an event of this kind is still severe (>= Major) for the planet.
 pub fn danger_radius_pc(kind: EventKind, planet: &PlanetShield, beamed: bool) -> f64 {
     let m = kind.meta();
-    let hard = if beamed {
-        m.hard_erg
-    } else {
-        m.hard_erg * UNBEAMED_FRACTION
-    };
-    let severe = |d: f64| {
-        radiation_raw(hard, m.cr_erg, d, m.duration_s, true, planet).severity >= Severity::Major
-    };
+    let hard = if beamed { m.hard_erg } else { m.hard_erg * UNBEAMED_FRACTION };
+    let severe = |d: f64| radiation_raw(hard, m.cr_erg, d, m.duration_s, true, planet).severity >= Severity::Major;
     let (mut lo, mut hi) = (1e-3_f64, DISK_EDGE_PC * 3.0);
     if !severe(lo) {
         return 0.0;

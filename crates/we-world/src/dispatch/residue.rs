@@ -41,8 +41,8 @@ use we_acts::prim::BodyNeed;
 use we_acts::ActEffect;
 use we_acts_material::common::{ent_key, MadeThing, MatEffect, NeedKind};
 use we_acts_material::elements::{ElementPort, PortCall, PortReply};
-use we_acts_material::family::Residue;
 use we_acts_material::food::{self, FoodLabel, FoodState, SpoilLevel};
+use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
 use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
@@ -65,11 +65,7 @@ const MARK_SHARP: &str = "mark:sharp";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActsExt {
     /// Food state of food items (labels, spoil share, doneness) by item.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
     pub food: BTreeMap<ItemId, FoodState>,
     /// Deferred family effects (the passive phase of an act, an act that became a process)
     /// waiting for their due second.
@@ -77,11 +73,7 @@ pub struct ActsExt {
     pub router: ResidueRouter,
     /// The food states the held `FoodSet` rows of the router were planned from, by the number of the
     /// act (`Residue.seq`) and the food: such a row changes the food by its difference from this one.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
+    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
     pub planned_from: BTreeMap<(u64, ItemId), FoodState>,
     /// The going long acts staged on a material family: their residue makes the things, so
     /// the contract of their end must not make them again.
@@ -98,19 +90,14 @@ fn router_idle(r: &ResidueRouter) -> bool {
 
 impl ActsExt {
     pub fn is_empty(&self) -> bool {
-        self.food.is_empty()
-            && self.router.queue.is_empty()
-            && self.planned_from.is_empty()
-            && self.staged_procs.is_empty()
-            && self.elements.is_empty()
+        self.food.is_empty() && self.router.queue.is_empty() && self.planned_from.is_empty() && self.staged_procs.is_empty() && self.elements.is_empty()
     }
 
     /// Forgets the planned-from states of the acts that have nothing in the router any more (landed,
     /// or cancelled with their work).
     fn forget_landed(&mut self) {
         let waiting: BTreeSet<u64> = self.router.queue.iter().map(|d| d.seq).collect();
-        self.planned_from
-            .retain(|(seq, _), _| waiting.contains(seq));
+        self.planned_from.retain(|(seq, _), _| waiting.contains(seq));
     }
 }
 
@@ -121,11 +108,7 @@ pub fn clock_s(at: Instant) -> f64 {
 
 /// The first whole minute at or after a router second.
 pub fn due_instant(due_s: f64) -> Instant {
-    let m = if due_s.is_finite() {
-        (due_s / 60.0).ceil()
-    } else {
-        0.0
-    };
+    let m = if due_s.is_finite() { (due_s / 60.0).ceil() } else { 0.0 };
     Instant::at_minute(m as i64)
 }
 
@@ -134,14 +117,9 @@ pub fn due_instant(due_s: f64) -> Instant {
 pub(crate) enum Staged {
     No,
     /// Typed facts on `FamilyRegistry.material[idx]`.
-    Material {
-        idx: usize,
-    },
+    Material { idx: usize },
     /// Typed facts on `FamilyRegistry.social[idx]`; `target`: the other party of the act (s07 3.3).
-    Social {
-        idx: usize,
-        target: Option<PersonId>,
-    },
+    Social { idx: usize, target: Option<PersonId> },
 }
 
 /// One routed residue row.
@@ -167,22 +145,8 @@ pub(crate) struct WorldSink {
 }
 
 impl ResidueSink for WorldSink {
-    fn apply(
-        &mut self,
-        owner: Owner,
-        seq: u64,
-        actor: ActorId,
-        class: &ClassId,
-        effect: &MatEffect,
-    ) {
-        self.rows.push(Row {
-            owner,
-            seq,
-            class: class.clone(),
-            actor,
-            held: self.held,
-            effect: effect.clone(),
-        });
+    fn apply(&mut self, owner: Owner, seq: u64, actor: ActorId, class: &ClassId, effect: &MatEffect) {
+        self.rows.push(Row { owner, seq, class: class.clone(), actor, held: self.held, effect: effect.clone() });
     }
     fn port_reply(&mut self, _seq: u64, call: &PortCall, reply: &PortReply) {
         self.replies.push((call.clone(), reply.clone()));
@@ -241,23 +205,13 @@ fn rebased(now: &FoodState, from: &FoodState, to: &FoodState) -> FoodState {
 fn mood_of(e: &MatEffect) -> Option<Effect> {
     let (who, axis, delta) = match e {
         MatEffect::Mood { who, axis, delta } => (who, *axis, *delta),
-        MatEffect::Symbolic {
-            who: Some(who),
-            what,
-            key,
-            delta,
-            ..
-        } if what == "mood" => {
+        MatEffect::Symbolic { who: Some(who), what, key, delta, .. } if what == "mood" => {
             let (axis, delta) = fx_mood(key, delta)?;
             (who, axis, i16::try_from(delta).ok()?)
         }
         _ => return None,
     };
-    Some(Effect::Mood {
-        who: person_of(who)?,
-        axis,
-        delta,
-    })
+    Some(Effect::Mood { who: person_of(who)?, axis, delta })
 }
 
 /// The memory source of the rows of one act (s07 3.3): its class, its actor and the person it was
@@ -265,13 +219,9 @@ fn mood_of(e: &MatEffect) -> Option<Effect> {
 fn source_of(act: &[Row]) -> Option<EffectSource> {
     let first = act.first()?;
     let target = act.iter().find_map(|r| match &r.effect {
-        MatEffect::Symbolic {
-            who: Some(who),
-            role,
-            ..
-        } if matches!(role.as_str(), "patient" | "recipient") => person_of(who)
-            .filter(|p| ActorId::Person(*p) != first.actor)
-            .map(|_| who),
+        MatEffect::Symbolic { who: Some(who), role, .. } if matches!(role.as_str(), "patient" | "recipient") => {
+            person_of(who).filter(|p| ActorId::Person(*p) != first.actor).map(|_| who)
+        }
         _ => None,
     });
     effect_source(first.class.as_str(), first.actor, target)
@@ -315,10 +265,7 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
 fn from_material(e: &MatEffect, makes: bool) -> bool {
     match e {
         MatEffect::Need { delta, .. } => *delta > 0.0,
-        MatEffect::Intox { .. }
-        | MatEffect::Poison { .. }
-        | MatEffect::Mood { .. }
-        | MatEffect::Made(_) => true,
+        MatEffect::Intox { .. } | MatEffect::Poison { .. } | MatEffect::Mood { .. } | MatEffect::Made(_) => true,
         MatEffect::Consumed { .. } => makes,
         MatEffect::Num { key, .. } => makes && key == "mass_kg",
         _ => false,
@@ -361,11 +308,7 @@ pub fn fact_key(topic: &str) -> Option<FactId> {
         .chars()
         .map(|c| {
             let c = c.to_ascii_lowercase();
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
-                c
-            } else {
-                '_'
-            }
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' }
         })
         .collect();
     FactId::new(format!("acts.{clean}")).ok()
@@ -377,13 +320,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Applies a batch as one; a refused one is the gap `world.acts.residue.apply` under `what`.
-    fn apply_all(
-        &mut self,
-        what: &str,
-        fx: &[Effect],
-        src: Option<&EffectSource>,
-        at: Instant,
-    ) -> bool {
+    fn apply_all(&mut self, what: &str, fx: &[Effect], src: Option<&EffectSource>, at: Instant) -> bool {
         match we_sim::apply_effects(&mut self.st, &self.or, fx, src, at) {
             Ok(ev) => {
                 self.log_sim(ev);
@@ -402,9 +339,7 @@ impl<S: EventStore> Engine<S> {
     /// now (`land_food`). False = there is no such item (any more), and nothing was set.
     #[must_use]
     fn set_food_state(&mut self, id: ItemId, state: FoodState) -> bool {
-        let Some(it) = self.st.items.get_mut(id) else {
-            return false;
-        };
+        let Some(it) = self.st.items.get_mut(id) else { return false };
         if food::food_level(&state) >= SpoilLevel::Spoiled {
             it.state = ItemState::Broken;
             self.st.entity_states.remove(&TargetRef::Item(id));
@@ -419,20 +354,12 @@ impl<S: EventStore> Engine<S> {
     /// state each held `FoodSet` row was planned from is kept until it lands: the one an earlier row
     /// of the same act sets at once, else the one the food has now. `port` serves the element port calls
     /// that run at once.
-    fn route_act(
-        &mut self,
-        r: &Residue,
-        now_s: f64,
-        port: Option<&mut dyn ElementPort>,
-        sink: &mut WorldSink,
-    ) {
+    fn route_act(&mut self, r: &Residue, now_s: f64, port: Option<&mut dyn ElementPort>, sink: &mut WorldSink) {
         let mut foods = BTreeSet::new();
         held_foods(&r.effects, false, &mut foods);
         for id in foods {
             let set_now = r.effects.iter().rev().find_map(|e| match e {
-                MatEffect::FoodSet { thing, state } if item_of(thing) == Some(id) => {
-                    Some(state.clone())
-                }
+                MatEffect::FoodSet { thing, state } if item_of(thing) == Some(id) => Some(state.clone()),
                 _ => None,
             });
             let from = set_now.or_else(|| self.st.items.get(id).and_then(|it| self.food_of(it)));
@@ -454,18 +381,9 @@ impl<S: EventStore> Engine<S> {
         };
         let landed = if row.held {
             let now = self.food_of(it);
-            let from = self
-                .acts_ext
-                .planned_from
-                .insert((row.seq, id), state.clone());
+            let from = self.acts_ext.planned_from.insert((row.seq, id), state.clone());
             let (Some(now), Some(from)) = (now, from) else {
-                self.gap(
-                    "world.acts.residue",
-                    format!(
-                        "{}: no food state it was planned from",
-                        mat_kind(&row.effect)
-                    ),
-                );
+                self.gap("world.acts.residue", format!("{}: no food state it was planned from", mat_kind(&row.effect)));
                 return;
             };
             rebased(&now, &from, state)
@@ -481,9 +399,7 @@ impl<S: EventStore> Engine<S> {
     /// no such item (any more).
     #[must_use]
     pub(super) fn set_mass(&mut self, id: ItemId, left_kg: f64) -> bool {
-        let Some(it) = self.st.items.get_mut(id) else {
-            return false;
-        };
+        let Some(it) = self.st.items.get_mut(id) else { return false };
         if left_kg.is_finite() && left_kg > MASS_EPS_KG {
             it.mass_kg = left_kg;
         } else {
@@ -502,10 +418,7 @@ impl<S: EventStore> Engine<S> {
             MatEffect::Made(m) => format!(":{}", m.spec),
             _ => String::new(),
         };
-        self.gap(
-            "world.acts.late",
-            format!("{}:{}{on}", row.class.as_str(), mat_kind(&row.effect)),
-        );
+        self.gap("world.acts.late", format!("{}:{}{on}", row.class.as_str(), mat_kind(&row.effect)));
     }
 
     fn remove_item(&mut self, id: ItemId) {
@@ -525,14 +438,7 @@ impl<S: EventStore> Engine<S> {
         }
         match StateKey::new(SHARPENED) {
             Ok(to) => {
-                self.apply_one(
-                    Effect::EntityState {
-                        entity: TargetRef::Item(id),
-                        from: None,
-                        to,
-                    },
-                    at,
-                );
+                self.apply_one(Effect::EntityState { entity: TargetRef::Item(id), from: None, to }, at);
             }
             Err(e) => self.gap("world.acts.residue", format!("{MARK_SHARP}: {e}")),
         }
@@ -552,23 +458,13 @@ impl<S: EventStore> Engine<S> {
             _ => self.st.whereabouts.place_of(actor),
         };
         let Some(place) = place else {
-            self.gap(
-                "world.acts.residue",
-                format!("made: {} has no place", m.spec),
-            );
+            self.gap("world.acts.residue", format!("made: {} has no place", m.spec));
             return;
         };
         let known = we_space::items::mass_of(spec.as_str());
-        let mass = if m.kg.is_finite() && m.kg > 0.0 {
-            Some(m.kg)
-        } else {
-            known.map(|k| k.0)
-        };
+        let mass = if m.kg.is_finite() && m.kg > 0.0 { Some(m.kg) } else { known.map(|k| k.0) };
         let Some(mass_kg) = mass else {
-            self.gap(
-                "world.acts.residue",
-                format!("made: {} has no mass", m.spec),
-            );
+            self.gap("world.acts.residue", format!("made: {} has no mass", m.spec));
             return;
         };
         let kind = if m.food.is_some() {
@@ -577,51 +473,22 @@ impl<S: EventStore> Engine<S> {
             we_sim::gear::spec(spec.as_str()).map_or(ItemKind::Misc, we_sim::gear::item_kind)
         };
         for key in m.notes.keys() {
-            self.gap(
-                "world.acts.residue",
-                format!("made: {} keeps no {key}", m.spec),
-            );
+            self.gap("world.acts.residue", format!("made: {} keeps no {key}", m.spec));
         }
         for mark in &m.tags {
-            self.gap(
-                "world.acts.residue",
-                format!("made: {} keeps no {mark}", m.spec),
-            );
+            self.gap("world.acts.residue", format!("made: {} keeps no {mark}", m.spec));
         }
         let by = m.owner.unwrap_or(actor);
         for _ in 0..m.count.max(1) {
-            let before: std::collections::BTreeSet<ItemId> =
-                self.st.items.iter().map(|i| i.id).collect();
-            let ts = ThingSpec {
-                spec: spec.clone(),
-                kind,
-                mass_kg,
-                from: Vec::new(),
-                state: ItemState::Whole,
-            };
-            if !self.apply_one(
-                Effect::ItemMade {
-                    spec: ts,
-                    by,
-                    at: place,
-                },
-                at,
-            ) {
+            let before: std::collections::BTreeSet<ItemId> = self.st.items.iter().map(|i| i.id).collect();
+            let ts = ThingSpec { spec: spec.clone(), kind, mass_kg, from: Vec::new(), state: ItemState::Whole };
+            if !self.apply_one(Effect::ItemMade { spec: ts, by, at: place }, at) {
                 return;
             }
-            let new: Vec<ItemId> = self
-                .st
-                .items
-                .iter()
-                .map(|i| i.id)
-                .filter(|i| !before.contains(i))
-                .collect();
+            let new: Vec<ItemId> = self.st.items.iter().map(|i| i.id).filter(|i| !before.contains(i)).collect();
             if let (Some(state), [id]) = (m.food.as_ref(), new.as_slice()) {
                 if !self.set_food_state(*id, state.clone()) {
-                    self.gap(
-                        "world.acts.residue",
-                        format!("made: {} has no item for its food state", m.spec),
-                    );
+                    self.gap("world.acts.residue", format!("made: {} has no item for its food state", m.spec));
                 }
             }
             if let (None, [id]) = (known, new.as_slice()) {
@@ -663,8 +530,7 @@ impl<S: EventStore> Engine<S> {
             return act.iter().collect();
         }
         let makes = act.iter().any(|r| matches!(r.effect, MatEffect::Made(_)));
-        let (out, left): (Vec<&Row>, Vec<&Row>) =
-            act.iter().partition(|r| from_material(&r.effect, makes));
+        let (out, left): (Vec<&Row>, Vec<&Row>) = act.iter().partition(|r| from_material(&r.effect, makes));
         for row in out {
             self.late(row);
         }
@@ -674,8 +540,7 @@ impl<S: EventStore> Engine<S> {
     /// The rows of one act but its moods.
     fn apply_act_rows(&mut self, act: &[&Row], at: Instant) {
         for &row in act.iter().filter(|r| mood_of(&r.effect).is_none()) {
-            let unrouted =
-                |e: &MatEffect| format!("{:?}:{}", row.owner, mat_kind(e)).to_lowercase();
+            let unrouted = |e: &MatEffect| format!("{:?}:{}", row.owner, mat_kind(e)).to_lowercase();
             match &row.effect {
                 // Charged by the pipeline.
                 MatEffect::Time { .. } => {}
@@ -684,32 +549,15 @@ impl<S: EventStore> Engine<S> {
                     // effort of acts has no charge in the world yet (`ActEvent::EnergySpent` has no
                     // reader), whatever their family.
                     (Some(_), _) if *delta < 0.0 => {
-                        self.gap(
-                            "world.acts.residue",
-                            format!("{}:{need:?}:spent", unrouted(&row.effect)).to_lowercase(),
-                        );
+                        self.gap("world.acts.residue", format!("{}:{need:?}:spent", unrouted(&row.effect)).to_lowercase());
                     }
                     // Nothing taken in and nothing spent (a step that took no time).
                     (Some(_), _) if *delta == 0.0 => {}
                     (Some(p), NeedKind::Kcal) => {
-                        self.apply_one(
-                            Effect::Need {
-                                who: p,
-                                need: NeedKey::Hunger,
-                                delta: whole_i32(*delta),
-                            },
-                            at,
-                        );
+                        self.apply_one(Effect::Need { who: p, need: NeedKey::Hunger, delta: whole_i32(*delta) }, at);
                     }
                     (Some(p), NeedKind::Ml) => {
-                        self.apply_one(
-                            Effect::Need {
-                                who: p,
-                                need: NeedKey::Thirst,
-                                delta: whole_i32(*delta),
-                            },
-                            at,
-                        );
+                        self.apply_one(Effect::Need { who: p, need: NeedKey::Thirst, delta: whole_i32(*delta) }, at);
                     }
                     (Some(p), NeedKind::SeaMl) => {
                         // The contract need has no salt water: the body drinks it directly.
@@ -720,26 +568,13 @@ impl<S: EventStore> Engine<S> {
                     }
                     (None, _) => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
-                MatEffect::Intox {
-                    who: TargetRef::Actor(a),
-                    ethanol_g,
-                } => {
-                    self.apply_one(
-                        Effect::Intox {
-                            who: *a,
-                            ethanol_g: ethanol_g.max(0.0),
-                        },
-                        at,
-                    );
+                MatEffect::Intox { who: TargetRef::Actor(a), ethanol_g } => {
+                    self.apply_one(Effect::Intox { who: *a, ethanol_g: ethanol_g.max(0.0) }, at);
                 }
                 // A world item is one thing: a use without a mass (whole, or by count) takes it.
                 MatEffect::Consumed { thing, kg, .. } => match item_of(thing) {
                     Some(id) => {
-                        let left = self
-                            .st
-                            .items
-                            .get(id)
-                            .map(|it| kg.map_or(0.0, |k| it.mass_kg - k.max(0.0)));
+                        let left = self.st.items.get(id).map(|it| kg.map_or(0.0, |k| it.mass_kg - k.max(0.0)));
                         if !left.is_some_and(|kg| self.set_mass(id, kg)) {
                             self.late(row);
                         }
@@ -757,11 +592,7 @@ impl<S: EventStore> Engine<S> {
                             self.late(row);
                         }
                     }
-                    (Some(id), "spoil" | "cook" | "dry" | "ferm")
-                        if self.st.items.get(id).is_none() =>
-                    {
-                        self.late(row)
-                    }
+                    (Some(id), "spoil" | "cook" | "dry" | "ferm") if self.st.items.get(id).is_none() => self.late(row),
                     (Some(id), k @ ("spoil" | "cook" | "dry" | "ferm")) => {
                         let cur = self.st.items.get(id).and_then(|it| self.food_of(it));
                         match cur {
@@ -776,44 +607,27 @@ impl<S: EventStore> Engine<S> {
                                     self.late(row);
                                 }
                             }
-                            None => self.gap(
-                                "world.acts.residue",
-                                format!("{}:{k}", unrouted(&row.effect)),
-                            ),
+                            None => self.gap("world.acts.residue", format!("{}:{k}", unrouted(&row.effect))),
                         }
                     }
-                    (_, k) => self.gap(
-                        "world.acts.residue",
-                        format!("{}:{k}", unrouted(&row.effect)),
-                    ),
+                    (_, k) => self.gap("world.acts.residue", format!("{}:{k}", unrouted(&row.effect))),
                 },
-                MatEffect::State { entity, key, .. } if key == MARK_SHARP => {
-                    match item_of(entity) {
-                        Some(id) => self.whet(row, id, at),
-                        None => self.gap("world.acts.residue", unrouted(&row.effect)),
-                    }
-                }
+                MatEffect::State { entity, key, .. } if key == MARK_SHARP => match item_of(entity) {
+                    Some(id) => self.whet(row, id, at),
+                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
+                },
                 MatEffect::Qual(q) => {
                     let victim = q.victim.as_ref().and_then(person_of);
                     match (q.offence, q.actor.person()) {
                         (Some(kind), Some(actor)) if victim != Some(actor) => {
-                            self.apply_one(
-                                Effect::Offence {
-                                    kind,
-                                    actor,
-                                    victim,
-                                },
-                                at,
-                            );
+                            self.apply_one(Effect::Offence { kind, actor, victim }, at);
                         }
                         // A qualification with no law key is a label, not an offence.
                         _ => {}
                     }
                 }
                 // Work the family engine left to the world, which has no runner for it yet.
-                MatEffect::Symbolic {
-                    what, key, delta, ..
-                } if [REF_STEP, DELEGATED].contains(&what.as_str()) => {
+                MatEffect::Symbolic { what, key, delta, .. } if [REF_STEP, DELEGATED].contains(&what.as_str()) => {
                     self.gap("world.acts.residue", format!("{delta}:{what}:{key}"));
                 }
                 // Owners the world has no store for yet (see the module doc), moods `mood_of` has no
@@ -830,9 +644,7 @@ impl<S: EventStore> Engine<S> {
                 | MatEffect::Symbolic { .. }
                 | MatEffect::Perceived { .. }
                 | MatEffect::Port(_)
-                | MatEffect::Process { .. } => {
-                    self.gap("world.acts.residue", unrouted(&row.effect))
-                }
+                | MatEffect::Process { .. } => self.gap("world.acts.residue", unrouted(&row.effect)),
             }
         }
     }
@@ -855,33 +667,22 @@ impl<S: EventStore> Engine<S> {
         if let Staged::Social { idx, target } = staged {
             match reg.social.get(*idx) {
                 Some(fam) => self.settle_social(fam, actor, *target, cls, report, at),
-                None => self.gap(
-                    "world.acts.stage",
-                    format!("{}: no social family {idx}", cls.as_str()),
-                ),
+                None => self.gap("world.acts.stage", format!("{}: no social family {idx}", cls.as_str())),
             }
         }
         if let Staged::Material { idx } = staged {
             let Some(fam) = reg.material.get(*idx) else {
-                self.gap(
-                    "world.acts.stage",
-                    format!("{}: no material family {idx}", cls.as_str()),
-                );
+                self.gap("world.acts.stage", format!("{}: no material family {idx}", cls.as_str()));
                 return;
             };
             // Refused before the outcome: the staging was not consumed.
             fam.unstage(cls, actor);
-            typed_food = report.ledger.ok
-                && we_acts::ActFamily::id(fam).as_str() == we_acts_material::common::FOOD;
+            typed_food = report.ledger.ok && we_acts::ActFamily::id(fam).as_str() == we_acts_material::common::FOOD;
             let mut residues = fam.drain_residue();
             if report.process.is_some() {
                 for r in &mut residues {
                     let then = std::mem::take(&mut r.effects);
-                    r.effects = vec![MatEffect::Process {
-                        left_s: report.ledger.seconds,
-                        attend: true,
-                        then,
-                    }];
+                    r.effects = vec![MatEffect::Process { left_s: report.ledger.seconds, attend: true, then }];
                 }
             }
             self.route_residues(&residues, at);
@@ -918,10 +719,7 @@ impl<S: EventStore> Engine<S> {
     /// the gap `world.acts.unresolved` with the reason of the engine.
     fn report_unresolved(&mut self, fam: &we_acts_material::MaterialFamily) {
         for e in fam.drain_errors() {
-            self.gap(
-                "world.acts.unresolved",
-                format!("{}: {}", e.class.as_str(), e.why),
-            );
+            self.gap("world.acts.unresolved", format!("{}: {}", e.class.as_str(), e.why));
         }
     }
 
@@ -933,21 +731,12 @@ impl<S: EventStore> Engine<S> {
         let now_s = clock_s(now);
         if self.acts_ext.router.next_due().is_some_and(|d| d <= now_s) {
             let mut calls = Vec::new();
-            for d in self
-                .acts_ext
-                .router
-                .queue
-                .iter()
-                .filter(|d| d.due_s <= now_s)
-            {
+            for d in self.acts_ext.router.queue.iter().filter(|d| d.due_s <= now_s) {
                 // A process inside a due one may be due as well.
                 port_calls(&d.effects, true, &mut calls);
             }
             let mut ports = self.element_ports(&calls, now);
-            let mut sink = WorldSink {
-                held: true,
-                ..WorldSink::default()
-            };
+            let mut sink = WorldSink { held: true, ..WorldSink::default() };
             let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
             self.acts_ext.router.due(now_s, port, &mut sink);
             self.with_open_gear(|e| e.land(ports, sink, now));
@@ -958,97 +747,48 @@ impl<S: EventStore> Engine<S> {
     /// Routes the typed-only effects of an attempt (those `we_acts::lower` has no contract
     /// effect for) to their owners. `typed_food`: the act ran a staged food engine, whose
     /// residue already carries the nutrition of what was eaten.
-    pub(crate) fn route_typed(
-        &mut self,
-        verb: &str,
-        effects: &[ActEffect],
-        typed_food: bool,
-        facts: &we_acts::Facts,
-        at: Instant,
-    ) {
+    pub(crate) fn route_typed(&mut self, verb: &str, effects: &[ActEffect], typed_food: bool, facts: &we_acts::Facts, at: Instant) {
         for fx in effects {
             match fx {
-                ActEffect::Need {
-                    who: ActorId::Person(p),
-                    need,
-                    seconds,
-                    ..
-                } => match need {
+                ActEffect::Need { who: ActorId::Person(p), need, seconds, .. } => match need {
                     BodyNeed::Sleep => {
                         let minutes = whole_i32(seconds / 60.0);
                         if minutes > 0 {
-                            self.apply_one(
-                                Effect::Need {
-                                    who: *p,
-                                    need: NeedKey::Sleep,
-                                    delta: minutes,
-                                },
-                                at,
-                            );
+                            self.apply_one(Effect::Need { who: *p, need: NeedKey::Sleep, delta: minutes }, at);
                         }
                     }
                     BodyNeed::Food if typed_food => {}
                     // The generic step says how long, not how much: no unit the body takes.
                     other => self.gap("world.acts.effect", format!("need:{}", other.key())),
                 },
-                ActEffect::Learn {
-                    who: ActorId::Person(p),
-                    about,
-                } => {
+                ActEffect::Learn { who: ActorId::Person(p), about } => {
                     let key = match about {
                         KnowRef::Topic(t) => fact_key(t),
                         KnowRef::Entity(e) => fact_key(&format!("acts.known.{}", e.fact_word())),
                     };
                     match key {
                         Some(fact) => {
-                            let fact = FactRef {
-                                fact,
-                                value: SimpleValue::flag(true),
-                                topic: None,
-                            };
-                            let source = KnowSource {
-                                kind: MemorySource::Seen,
-                                from: None,
-                            };
-                            self.apply_one(
-                                Effect::Learn {
-                                    who: *p,
-                                    fact,
-                                    source,
-                                },
-                                at,
-                            );
+                            let fact = FactRef { fact, value: SimpleValue::flag(true), topic: None };
+                            let source = KnowSource { kind: MemorySource::Seen, from: None };
+                            self.apply_one(Effect::Learn { who: *p, fact, source }, at);
                         }
                         None => self.gap("world.acts.effect", "learn: no fact key"),
                     }
                 }
-                ActEffect::Obligation {
-                    from: ActorId::Person(d),
-                    to: Some(TargetRef::Actor(ActorId::Person(c))),
-                    topic,
-                } if d != c => {
+                ActEffect::Obligation { from: ActorId::Person(d), to: Some(TargetRef::Actor(ActorId::Person(c))), topic } if d != c => {
                     // A promise: one deed owed, with no date (s07 3.12).
                     let now = at.minute().0;
                     let witnesses: Vec<PersonId> = self
                         .st
                         .whereabouts
                         .place_of(ActorId::Person(*d))
-                        .map(|pl| {
-                            self.st
-                                .whereabouts
-                                .who_at(pl)
-                                .into_iter()
-                                .filter_map(|a| a.person())
-                                .collect()
-                        })
+                        .map(|pl| self.st.whereabouts.who_at(pl).into_iter().filter_map(|a| a.person()).collect())
                         .unwrap_or_default();
                     let n = we_mind::person::obligations::NewObligation {
                         kind: we_mind::person::obligations::ObligationKind::Promise,
                         debtor: *d,
                         creditor: *c,
-                        what: we_mind::person::obligations::Owed::Deed(
-                            topic.clone().unwrap_or_else(|| verb.to_string()),
-                        ),
+                        what: we_mind::person::obligations::Owed::Deed(topic.clone().unwrap_or_else(|| verb.to_string())),
                         amount: 1,
                         due: i64::MAX,
                         made: now,

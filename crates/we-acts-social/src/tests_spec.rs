@@ -1,10 +1,5 @@
 //! Spec test ports, pass 2 (s13 3.4, 4.4, 5.4, 7.4): the cases not covered by 'tests'.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::float_cmp,
-    clippy::field_reassign_with_default
-)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp, clippy::field_reassign_with_default)]
 
 use crate::common::*;
 use we_core::id::{ActorId, ItemId, PersonId};
@@ -104,26 +99,14 @@ mod paf_names_spec {
         assert_eq!(a.festival.len(), c.festivals.len());
         assert_eq!(a.sacred.len(), c.sacred.len());
         assert_eq!(a.rite.len(), c.rites.len());
-        for n in a
-            .addressee
-            .values()
-            .chain(a.festival.values())
-            .chain(a.sacred.values())
-        {
+        for n in a.addressee.values().chain(a.festival.values()).chain(a.sacred.values()) {
             assert!(!n.trim().is_empty());
         }
         for f in &c.festivals {
-            assert_eq!(
-                a.rite.get(&f.key),
-                a.festival.get(&f.key),
-                "a festival rite shares the festival's word"
-            );
+            assert_eq!(a.rite.get(&f.key), a.festival.get(&f.key), "a festival rite shares the festival's word");
         }
         let other = name_customs(&c, &svc, LanguageId::base(WorldSeed(12), 0));
-        assert_ne!(
-            a.addressee, other.addressee,
-            "another language gives other words"
-        );
+        assert_ne!(a.addressee, other.addressee, "another language gives other words");
     }
 }
 

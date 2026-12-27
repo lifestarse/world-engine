@@ -27,32 +27,17 @@ fn lower_all_routes_made_and_perceived() {
     m.at = Some(TargetRef::Place(PlaceId(4)));
     m.from = vec![TargetRef::Item(ItemId(9))];
     let effs = vec![
-        MatEffect::Time {
-            who: me,
-            seconds: 60.0,
-        },
+        MatEffect::Time { who: me, seconds: 60.0 },
         MatEffect::Made(m.clone()),
         MatEffect::Made(MadeThing::new("crumbs", 0.01)),
-        MatEffect::Perceived {
-            who: me,
-            channel: Sense::Smell,
-            tag: "burnt".into(),
-        },
-        MatEffect::Need {
-            who: TargetRef::Actor(me),
-            need: NeedKind::Kcal,
-            delta: -10.0,
-        },
+        MatEffect::Perceived { who: me, channel: Sense::Smell, tag: "burnt".into() },
+        MatEffect::Need { who: TargetRef::Actor(me), need: NeedKind::Kcal, delta: -10.0 },
     ];
     let l = lower_all(&effs, 7, me);
     assert!(matches!(l.act[0], ActEffect::Time { .. }));
-    assert!(
-        matches!(&l.act[1], ActEffect::Made { key, at: Some(PlaceId(4)), from, by, .. } if key.n == 7 && key.k == 0 && from.len() == 1 && *by == me)
-    );
+    assert!(matches!(&l.act[1], ActEffect::Made { key, at: Some(PlaceId(4)), from, by, .. } if key.n == 7 && key.k == 0 && from.len() == 1 && *by == me));
     assert!(matches!(&l.act[2], ActEffect::Made { key, at: None, .. } if key.k == 1));
-    assert!(
-        matches!(&l.act[3], ActEffect::Learn { about: we_acts::outcome::KnowRef::Topic(t), .. } if t == "smell:burnt")
-    );
+    assert!(matches!(&l.act[3], ActEffect::Learn { about: we_acts::outcome::KnowRef::Topic(t), .. } if t == "smell:burnt"));
     // made things stay in rest for their mass/food state; the need is not lowerable
     assert_eq!(l.rest.len(), 3);
     assert_eq!(l.act.len(), 4);
@@ -67,20 +52,8 @@ fn cook_family() -> (MaterialFamily, Plan) {
     let fam = MaterialFamily::food().unwrap();
     let cls = we_contracts::keys::ClassId::new("food.cut").unwrap();
     let m = fam.meta.get(&cls).unwrap();
-    assert!(
-        m.injury.is_some() && !m.traces.is_empty(),
-        "food.cut must have traces and an injury"
-    );
-    let plan = Plan {
-        frame: we_contracts::acts::ActFrame {
-            cls,
-            lemma: None,
-            roles: BTreeMap::new(),
-            unbound: vec![],
-            source: we_contracts::scales::FrameSource::Free,
-        },
-        steps: vec![],
-    };
+    assert!(m.injury.is_some() && !m.traces.is_empty(), "food.cut must have traces and an injury");
+    let plan = Plan { frame: we_contracts::acts::ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
     (fam, plan)
 }
 
@@ -91,29 +64,11 @@ fn generic_traces_name_the_actor_without_a_myself_entity() {
     let facts = we_acts::human_facts();
     let mut out = Vec::new();
     fam.outcome_extra(&plan, Degree::Great, &facts, person(7), 1, &mut out);
-    let traces: Vec<_> = out
-        .iter()
-        .filter_map(|e| {
-            if let ActEffect::Trace { by, .. } = e {
-                Some(*by)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
     assert!(!traces.is_empty(), "{out:?}");
     assert!(traces.iter().all(|b| *b == person(7)), "{out:?}");
     // REQ-TRACEKEY: each generic trace carries the class's exact key.
-    let laid: Vec<_> = out
-        .iter()
-        .filter_map(|e| {
-            if let ActEffect::Trace { key, kind, .. } = e {
-                Some((key.as_str(), *kind))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let laid: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { key, kind, .. } = e { Some((key.as_str(), *kind)) } else { None }).collect();
     assert_eq!(laid, [("offcuts", TraceKind::Shavings)], "{out:?}");
 }
 
@@ -121,106 +76,31 @@ fn generic_traces_name_the_actor_without_a_myself_entity() {
 fn generic_traces(fam: &MaterialFamily, cls: &str) -> Vec<(String, Channel, Option<Span>)> {
     let cls = ClassId::new(cls).unwrap();
     assert!(fam.meta(&cls).is_some(), "{cls}");
-    let plan = Plan {
-        frame: we_contracts::acts::ActFrame {
-            cls,
-            lemma: None,
-            roles: BTreeMap::new(),
-            unbound: vec![],
-            source: we_contracts::scales::FrameSource::Free,
-        },
-        steps: vec![],
-    };
+    let plan = Plan { frame: we_contracts::acts::ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
     let mut out = Vec::new();
-    fam.outcome_extra(
-        &plan,
-        Degree::Success,
-        &we_acts::human_facts(),
-        person(7),
-        1,
-        &mut out,
-    );
-    out.into_iter()
-        .filter_map(|e| {
-            if let ActEffect::Trace {
-                key, channel, life, ..
-            } = e
-            {
-                Some((key.as_str().to_string(), channel, life))
-            } else {
-                None
-            }
-        })
-        .collect()
+    fam.outcome_extra(&plan, Degree::Success, &we_acts::human_facts(), person(7), 1, &mut out);
+    out.into_iter().filter_map(|e| if let ActEffect::Trace { key, channel, life, .. } = e { Some((key.as_str().to_string(), channel, life)) } else { None }).collect()
 }
 
 #[test]
 fn generic_traces_keep_the_sense_and_lifetime_of_their_table() {
     let t = |k: &str, c: Channel, h: i64| (k.to_string(), c, Some(Span::hours(h)));
     let el = MaterialFamily::elements().unwrap();
-    assert_eq!(
-        generic_traces(&el, "el.boil"),
-        [(
-            "steam_smell".to_string(),
-            Channel::Smell,
-            Some(Span(900_000))
-        )]
-    );
-    assert_eq!(
-        generic_traces(&el, "el.dig_ditch"),
-        [
-            t("ditch", Channel::Sight, 8760),
-            t("spoil_heap", Channel::Sight, 2160),
-            t("footprints", Channel::Sight, 24)
-        ]
-    );
+    assert_eq!(generic_traces(&el, "el.boil"), [("steam_smell".to_string(), Channel::Smell, Some(Span(900_000)))]);
+    assert_eq!(generic_traces(&el, "el.dig_ditch"), [t("ditch", Channel::Sight, 8760), t("spoil_heap", Channel::Sight, 2160), t("footprints", Channel::Sight, 24)]);
     let land = MaterialFamily::land().unwrap();
-    assert_eq!(
-        generic_traces(&land, "land.plow"),
-        [
-            t("furrow", Channel::Sight, 2000),
-            t("prints_man", Channel::Sight, 36)
-        ]
-    );
+    assert_eq!(generic_traces(&land, "land.plow"), [t("furrow", Channel::Sight, 2000), t("prints_man", Channel::Sight, 36)]);
     // The coarse kinds of these two are Blood and Debris, but the table says they are smelled.
-    assert_eq!(
-        generic_traces(&land, "land.butcher"),
-        [
-            t("blood", Channel::Smell, 72),
-            t("offal", Channel::Smell, 96)
-        ]
-    );
+    assert_eq!(generic_traces(&land, "land.butcher"), [t("blood", Channel::Smell, 72), t("offal", Channel::Smell, 96)]);
     let food = MaterialFamily::food().unwrap();
-    assert_eq!(
-        generic_traces(&food, "food.vomit"),
-        [t("vomit", Channel::Smell, 48)]
-    );
-    assert_eq!(
-        generic_traces(&food, "food.cut"),
-        [t("offcuts", Channel::Sight, 48)]
-    );
-    assert_eq!(
-        generic_traces(&MaterialFamily::craft().unwrap(), "craft.saw"),
-        [t("sawdust", Channel::Sight, 24)]
-    );
+    assert_eq!(generic_traces(&food, "food.vomit"), [t("vomit", Channel::Smell, 48)]);
+    assert_eq!(generic_traces(&food, "food.cut"), [t("offcuts", Channel::Sight, 48)]);
+    assert_eq!(generic_traces(&MaterialFamily::craft().unwrap(), "craft.saw"), [t("sawdust", Channel::Sight, 24)]);
     // These two tables give the lifetime as a word ("hours" = 6 h, "weeks" = 336 h).
     let body_care = MaterialFamily::body_care().unwrap();
-    assert_eq!(
-        generic_traces(&body_care, "body_care.launder"),
-        [
-            t("wet_patch", Channel::Sight, 6),
-            t("dirty_water", Channel::Sight, 6),
-            t("soap_smell", Channel::Smell, 6)
-        ]
-    );
+    assert_eq!(generic_traces(&body_care, "body_care.launder"), [t("wet_patch", Channel::Sight, 6), t("dirty_water", Channel::Sight, 6), t("soap_smell", Channel::Smell, 6)]);
     let trades = MaterialFamily::trades().unwrap();
-    assert_eq!(
-        generic_traces(&trades, "tr.blast_rock"),
-        [
-            t("rock_chips", Channel::Sight, 336),
-            t("blast_smoke", Channel::Smell, 6)
-        ]
-    );
+    assert_eq!(generic_traces(&trades, "tr.blast_rock"), [t("rock_chips", Channel::Sight, 336), t("blast_smoke", Channel::Smell, 6)]);
 }
 
 #[test]
@@ -228,19 +108,11 @@ fn a_bad_trace_row_fails_the_family_build() {
     assert!(ClassTrace::new("offcuts", "see", 1.0).is_ok());
     assert!(ClassTrace::new("Bad Key", "see", 1.0).is_err());
     assert!(ClassTrace::new("offcuts", "taste", 1.0).is_err());
-    assert_eq!(
-        ClassTrace::new("offcuts", "see", f64::INFINITY)
-            .unwrap()
-            .life,
-        None
-    );
+    assert_eq!(ClassTrace::new("offcuts", "see", f64::INFINITY).unwrap().life, None);
     let table: BTreeMap<String, f64> = [("offcuts".to_string(), 2.0)].into();
     let known = "offcuts".to_string();
     let unknown = "peelings".to_string();
-    assert_eq!(
-        class_traces([&known], &table, |h| ("sight", *h)).unwrap(),
-        [ClassTrace::new("offcuts", "sight", 2.0).unwrap()]
-    );
+    assert_eq!(class_traces([&known], &table, |h| ("sight", *h)).unwrap(), [ClassTrace::new("offcuts", "sight", 2.0).unwrap()]);
     assert!(class_traces([&known, &unknown], &table, |h| ("sight", *h)).is_err());
 }
 
@@ -248,24 +120,15 @@ fn a_bad_trace_row_fails_the_family_build() {
 fn a_bad_trace_of_a_lesser_grade_fails_the_elements_build() {
     // burnt_smell is left by no full grade, so the generic path never lays it.
     let good = crate::elements::data();
-    assert!(good.classes.values().all(|c| !c
-        .traces
-        .get("full")
-        .is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"))));
+    assert!(good.classes.values().all(|c| !c.traces.get("full").is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"))));
     assert!(MaterialFamily::elements_of(good).is_ok());
     let mut d = good.clone();
     d.world.traces.get_mut("burnt_smell").unwrap().sense = "smel".into();
     let e = MaterialFamily::elements_of(&d).unwrap_err();
-    assert!(
-        e.contains("trace burnt_smell: unknown sense \"smel\""),
-        "{e}"
-    );
+    assert!(e.contains("trace burnt_smell: unknown sense \"smel\""), "{e}");
     d.world.traces.remove("burnt_smell");
     let e = MaterialFamily::elements_of(&d).unwrap_err();
-    assert!(
-        e.contains("trace burnt_smell: not in the family's trace table"),
-        "{e}"
-    );
+    assert!(e.contains("trace burnt_smell: not in the family's trace table"), "{e}");
 }
 
 #[test]
@@ -274,13 +137,8 @@ fn a_food_trace_row_without_a_sense_is_refused() {
     use crate::food::data::{FoodData, CLASSES_JSON, FOODS_JSON, SPOIL_JSON, TOOLS_JSON};
     let mut classes: serde_json::Value = serde_json::from_str(CLASSES_JSON).unwrap();
     assert!(FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).is_ok());
-    assert!(classes["traces"]["stew_smell"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sense")
-        .is_some());
-    let err =
-        FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).unwrap_err();
+    assert!(classes["traces"]["stew_smell"].as_object_mut().unwrap().remove("sense").is_some());
+    let err = FoodData::parse(FOODS_JSON, TOOLS_JSON, &classes.to_string(), SPOIL_JSON).unwrap_err();
     assert!(err.contains("sense"), "{err}");
 }
 
@@ -290,16 +148,7 @@ fn the_manual_factor_slows_only_classes_that_use_hands() {
     let secs = |fam: &MaterialFamily, cls: &str, manual: f64| {
         let cls = ClassId::new(cls).unwrap();
         let hands = fam.meta(&cls).unwrap().hands;
-        let plan = Plan {
-            frame: we_contracts::acts::ActFrame {
-                cls,
-                lemma: None,
-                roles: BTreeMap::new(),
-                unbound: vec![],
-                source: we_contracts::scales::FrameSource::Free,
-            },
-            steps: vec![],
-        };
+        let plan = Plan { frame: we_contracts::acts::ActFrame { cls, lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
         let mut facts = we_acts::human_facts();
         facts.body.manual = manual;
         (hands, fam.cost_extra(&plan, &facts, 1.0))
@@ -320,40 +169,15 @@ fn a_core_wound_on_the_patient_does_not_make_the_patient_the_actor() {
     // spec-acts ACTS-2: the core wound names its victim; the family lays its traces for the actor.
     let (fam, plan) = cook_family();
     let facts = we_acts::human_facts();
-    let wound = ActEffect::Wound {
-        who: person(9),
-        by: person(7),
-        n: 3,
-        kind: ActWound::Cut,
-        site: WoundSite::Body,
-        severity: Severity::Minor,
-    };
+    let wound = ActEffect::Wound { who: person(9), by: person(7), n: 3, kind: ActWound::Cut, site: WoundSite::Body, severity: Severity::Minor };
     let mut out = vec![wound.clone()];
     fam.outcome_extra(&plan, Degree::Great, &facts, person(7), 3, &mut out);
-    let traces: Vec<_> = out
-        .iter()
-        .filter_map(|e| {
-            if let ActEffect::Trace { by, .. } = e {
-                Some(*by)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert!(
-        !traces.is_empty() && traces.iter().all(|b| *b == person(7)),
-        "{out:?}"
-    );
+    let traces: Vec<_> = out.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
+    assert!(!traces.is_empty() && traces.iter().all(|b| *b == person(7)), "{out:?}");
     // On a fumble the patient's wound stands and no second wound is laid on anyone.
     let mut out = vec![wound.clone()];
     fam.outcome_extra(&plan, Degree::Fumble, &facts, person(7), 3, &mut out);
-    assert_eq!(
-        out.iter()
-            .filter(|e| matches!(e, ActEffect::Wound { .. }))
-            .count(),
-        1,
-        "{out:?}"
-    );
+    assert_eq!(out.iter().filter(|e| matches!(e, ActEffect::Wound { .. })).count(), 1, "{out:?}");
     assert_eq!(out[0], wound);
 }
 
@@ -362,27 +186,14 @@ fn generic_mishap_wound_hits_the_actor_with_the_act_number() {
     let (fam, plan) = cook_family();
     let facts = we_acts::human_facts();
     let (kind, site) = fam.meta(&plan.frame.cls).unwrap().injury.unwrap();
-    let wound = ActEffect::Wound {
-        who: person(7),
-        by: person(7),
-        n: 12,
-        kind,
-        site,
-        severity: Severity::Minor,
-    };
+    let wound = ActEffect::Wound { who: person(7), by: person(7), n: 12, kind, site, severity: Severity::Minor };
     // No core effect and no Myself entity: the wound is still the actor's, under the number of his act.
     let mut out = Vec::new();
     fam.outcome_extra(&plan, Degree::Fumble, &facts, person(7), 12, &mut out);
     assert_eq!(out, vec![wound.clone()]);
     // A core effect that is no wound does not stand in for it.
     let key = we_acts::MadeKey { n: 12, k: 0 };
-    let made = ActEffect::Made {
-        key,
-        kind: we_contracts::keys::SpecKey::new("offcuts").unwrap(),
-        from: vec![],
-        by: person(7),
-        at: None,
-    };
+    let made = ActEffect::Made { key, kind: we_contracts::keys::SpecKey::new("offcuts").unwrap(), from: vec![], by: person(7), at: None };
     let mut out = vec![made.clone()];
     fam.outcome_extra(&plan, Degree::Fumble, &facts, person(7), 12, &mut out);
     assert_eq!(out, vec![made, wound]);
@@ -408,62 +219,27 @@ fn field_act(class: &str, held: Option<crate::land::LaItem>, day: i64) -> Typed 
     let mut facts = LaFacts::new(LaActor::human(person(7)), LaPlace::field(FIELD));
     facts.held.extend(held);
     facts.day = day;
-    Typed::Land {
-        frame: LaFrame::new(class),
-        facts,
-        seconds: Some(3600.0),
-    }
+    Typed::Land { frame: LaFrame::new(class), facts, seconds: Some(3600.0) }
 }
 
 /// Two steps of one field work through the act pipeline, the second with a roller that would give a
 /// failure. The thing 'spec' is in the hand and named in 'role'. Returns the two reports, the land store
 /// after each and the number of rolls.
-fn two_steps(
-    class: &str,
-    spec: &str,
-    kg: f64,
-    role: Role,
-    tilled: f64,
-) -> (Vec<(we_acts::AttemptReport, crate::land::LandStore)>, u32) {
+fn two_steps(class: &str, spec: &str, kg: f64, role: Role, tilled: f64) -> (Vec<(we_acts::AttemptReport, crate::land::LandStore)>, u32) {
     use we_acts::{ActsStore, AttemptCtx, JudgeRules};
-    use we_contracts::actions::TargetRef;
     use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
+    use we_contracts::actions::TargetRef;
     use we_contracts::scales::{EntityKind, FrameSource};
     let fam = MaterialFamily::land().unwrap();
     let cat = catalog(std::slice::from_ref(&fam)).unwrap();
     let mut reg = Families::new();
     reg.register(&fam).unwrap();
     let thing = TargetRef::Item(we_core::id::ItemId(1));
-    let facts = we_acts::human_facts().with_entity(
-        thing.clone(),
-        EntityFacts {
-            held: true,
-            ..we_acts::entity(EntityKind::Thing, &["grabbable"])
-        },
-    );
+    let facts = we_acts::human_facts().with_entity(thing.clone(), EntityFacts { held: true, ..we_acts::entity(EntityKind::Thing, &["grabbable"]) });
     let cls = ClassId::new(format!("land.{class}")).unwrap();
-    let frame = ActFrame {
-        cls: cls.clone(),
-        lemma: None,
-        roles: [(role, RoleFill::Entity(thing.clone()))]
-            .into_iter()
-            .collect(),
-        unbound: vec![],
-        source: FrameSource::Free,
-    };
-    let roller = Counted {
-        degree: std::cell::Cell::new(Degree::Great),
-        rolls: std::cell::Cell::new(0),
-    };
-    let ctx = AttemptCtx {
-        cat: &cat,
-        families: &reg,
-        rules: JudgeRules::default(),
-        now: we_core::time::Instant::at_minute(10),
-        step_s: None,
-        roller: &roller,
-        observers: &[],
-    };
+    let frame = ActFrame { cls: cls.clone(), lemma: None, roles: [(role, RoleFill::Entity(thing.clone()))].into_iter().collect(), unbound: vec![], source: FrameSource::Free };
+    let roller = Counted { degree: std::cell::Cell::new(Degree::Great), rolls: std::cell::Cell::new(0) };
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
     let mut store = ActsStore::new();
     fam.with_land(|l| l.plot(&FIELD).tilled = tilled);
     store.family_state.insert(fam.id(), fam.state().unwrap());
@@ -471,21 +247,10 @@ fn two_steps(
     let mut steps = Vec::new();
     for degree in [Degree::Great, Degree::from_value(-2).unwrap()] {
         roller.degree.set(degree);
-        fam.stage(
-            &cls,
-            field_act(
-                class,
-                Some(crate::land::LaItem::new(thing.clone(), spec, kg)),
-                0,
-            ),
-        )
-        .unwrap();
+        fam.stage(&cls, field_act(class, Some(crate::land::LaItem::new(thing.clone(), spec, kg)), 0)).unwrap();
         let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
         assert!(rep.ledger.ok, "{class}: {:?}", rep.ledger);
-        steps.push((
-            rep,
-            serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap(),
-        ));
+        steps.push((rep, serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap()));
     }
     (steps, roller.rolls.get())
 }
@@ -494,18 +259,9 @@ fn two_steps(
 /// the rest of the seed stay in the hand for the next step.
 #[test]
 fn a_land_step_leaves_the_tool_and_the_seed_in_the_hand() {
-    for (class, spec, kg, role, tilled) in [
-        ("plow", "spade", 2.0, Role::Instrument, 0.0),
-        ("sow", "wheat", 50.0, Role::Material, 1.0),
-    ] {
+    for (class, spec, kg, role, tilled) in [("plow", "spade", 2.0, Role::Instrument, 0.0), ("sow", "wheat", 50.0, Role::Material, 1.0)] {
         for (rep, _) in two_steps(class, spec, kg, role, tilled).0 {
-            assert!(
-                !rep.effects
-                    .iter()
-                    .any(|e| matches!(e, ActEffect::Drop { .. })),
-                "{class}: {:?}",
-                rep.effects
-            );
+            assert!(!rep.effects.iter().any(|e| matches!(e, ActEffect::Drop { .. })), "{class}: {:?}", rep.effects);
         }
     }
 }
@@ -517,10 +273,7 @@ fn a_continued_land_work_keeps_its_degree() {
     let (steps, rolls) = two_steps("plow", "spade", 2.0, Role::Instrument, 0.0);
     assert_eq!(rolls, 1);
     let tilled: Vec<f64> = steps.iter().map(|(_, l)| l.plots[&FIELD].tilled).collect();
-    assert!(
-        tilled[0] > 0.0 && (tilled[1] - 2.0 * tilled[0]).abs() < 1e-9,
-        "{tilled:?}"
-    );
+    assert!(tilled[0] > 0.0 && (tilled[1] - 2.0 * tilled[0]).abs() < 1e-9, "{tilled:?}");
     for (rep, land) in &steps {
         assert!(rep.observation.done, "{:?}", rep.observation);
         assert_eq!(rep.ledger.degree, Some(Degree::Great));
@@ -534,46 +287,17 @@ fn a_continued_land_work_keeps_its_degree() {
 fn the_first_land_act_dates_the_store() {
     let fam = MaterialFamily::land().unwrap();
     let cls = ClassId::new("land.plow").unwrap();
-    let plan = Plan {
-        frame: we_contracts::acts::ActFrame {
-            cls: cls.clone(),
-            lemma: None,
-            roles: BTreeMap::new(),
-            unbound: vec![],
-            source: we_contracts::scales::FrameSource::Free,
-        },
-        steps: vec![],
-    };
+    let plan = Plan { frame: we_contracts::acts::ActFrame { cls: cls.clone(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: we_contracts::scales::FrameSource::Free }, steps: vec![] };
     let plow = |class: &str, held: Option<crate::land::LaItem>| {
         fam.stage(&cls, field_act(class, held, 5)).unwrap();
-        fam.outcome_extra(
-            &plan,
-            Degree::Great,
-            &we_acts::human_facts(),
-            person(7),
-            1,
-            &mut Vec::new(),
-        );
+        fam.outcome_extra(&plan, Degree::Great, &we_acts::human_facts(), person(7), 1, &mut Vec::new());
     };
     // Nothing to reap: the engine refuses.
     plow("reap", None);
     assert!(fam.land_is_empty(), "{:?}", fam.land_store());
-    plow(
-        "plow",
-        Some(crate::land::LaItem::new(
-            we_contracts::actions::TargetRef::Item(we_core::id::ItemId(1)),
-            "spade",
-            2.0,
-        )),
-    );
+    plow("plow", Some(crate::land::LaItem::new(we_contracts::actions::TargetRef::Item(we_core::id::ItemId(1)), "spade", 2.0)));
     assert_eq!(fam.land_store().last_day, Some(5));
-    let weather = |_: &we_contracts::actions::TargetRef, _: i64| {
-        Some(crate::land::DayWeather {
-            t_c: 15.0,
-            rain_mm: 1.0,
-            density: BTreeMap::new(),
-        })
-    };
+    let weather = |_: &we_contracts::actions::TargetRef, _: i64| Some(crate::land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
     assert_eq!(fam.daily_to(105, &weather, 2520.0), 100);
     assert_eq!(fam.land_store().last_day, Some(105));
 }
@@ -581,8 +305,8 @@ fn the_first_land_act_dates_the_store() {
 #[test]
 fn generic_cut_through_the_pipeline_names_the_actor() {
     use we_acts::{ActsStore, AttemptCtx, FixedRoller, JudgeRules, Rolled};
-    use we_contracts::actions::TargetRef;
     use we_contracts::acts::{EntityFacts, RoleFill};
+    use we_contracts::actions::TargetRef;
     use we_contracts::scales::{EntityKind, Role};
     let fams = MaterialFamily::all().unwrap();
     let cat = catalog(&fams).unwrap();
@@ -591,22 +315,11 @@ fn generic_cut_through_the_pipeline_names_the_actor() {
         reg.register(f).unwrap();
     }
     let roller = FixedRoller(Rolled::Degree(Degree::Great));
-    let ctx = AttemptCtx {
-        cat: &cat,
-        families: &reg,
-        rules: JudgeRules::default(),
-        now: we_core::time::Instant::at_minute(10),
-        step_s: None,
-        roller: &roller,
-        observers: &[],
-    };
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(10), step_s: None, roller: &roller, observers: &[] };
     let thing = |props: &[&str], held: bool| EntityFacts {
         kind: EntityKind::Thing,
         words: vec![],
-        props: props
-            .iter()
-            .map(|p| we_contracts::keys::PropKey::new(*p).unwrap())
-            .collect(),
+        props: props.iter().map(|p| we_contracts::keys::PropKey::new(*p).unwrap()).collect(),
         reach: true,
         held,
         mass_kg: Some(1.0),
@@ -617,85 +330,29 @@ fn generic_cut_through_the_pipeline_names_the_actor() {
     };
     let meat = TargetRef::Item(we_core::id::ItemId(1));
     let knife = TargetRef::Item(we_core::id::ItemId(2));
-    let mut facts = we_acts::human_facts()
-        .with_entity(
-            meat.clone(),
-            thing(&["grabbable", "cuttable", "edible"], false),
-        )
-        .with_entity(knife.clone(), thing(&["grabbable", "sharp"], true));
+    let mut facts = we_acts::human_facts().with_entity(meat.clone(), thing(&["grabbable", "cuttable", "edible"], false)).with_entity(knife.clone(), thing(&["grabbable", "sharp"], true));
     facts.place.id = Some(PlaceId(3));
-    let frame = we_contracts::acts::ActFrame {
-        cls: we_contracts::keys::ClassId::new("food.cut").unwrap(),
-        lemma: None,
-        roles: [
-            (Role::Patient, RoleFill::Entity(meat)),
-            (Role::Instrument, RoleFill::Entity(knife)),
-        ]
-        .into_iter()
-        .collect(),
-        unbound: vec![],
-        source: we_contracts::scales::FrameSource::Free,
-    };
+    let frame = we_contracts::acts::ActFrame { cls: we_contracts::keys::ClassId::new("food.cut").unwrap(), lemma: None, roles: [(Role::Patient, RoleFill::Entity(meat)), (Role::Instrument, RoleFill::Entity(knife))].into_iter().collect(), unbound: vec![], source: we_contracts::scales::FrameSource::Free };
     let mut store = ActsStore::new();
     let mut ids = we_core::id::IdAlloc::default();
     let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
-    assert!(
-        rep.ledger.ok,
-        "{:?} plan {:?}",
-        rep.ledger,
-        we_acts::decompose(&cat, &frame)
-    );
-    let by: Vec<_> = rep
-        .effects
-        .iter()
-        .filter_map(|e| {
-            if let ActEffect::Trace { by, .. } = e {
-                Some(*by)
-            } else {
-                None
-            }
-        })
-        .collect();
+    assert!(rep.ledger.ok, "{:?} plan {:?}", rep.ledger, we_acts::decompose(&cat, &frame));
+    let by: Vec<_> = rep.effects.iter().filter_map(|e| if let ActEffect::Trace { by, .. } = e { Some(*by) } else { None }).collect();
     assert!(!by.is_empty(), "{:?}", rep.effects);
     assert!(by.iter().all(|b| *b == person(7)), "{:?}", rep.effects);
     // REQ-TRACEKEY: the exact key reaches both the typed and the contract effects.
-    assert!(
-        rep.effects
-            .iter()
-            .any(|e| matches!(e, ActEffect::Trace { key, .. } if key.as_str() == "offcuts")),
-        "{:?}",
-        rep.effects
-    );
+    assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Trace { key, .. } if key.as_str() == "offcuts")), "{:?}", rep.effects);
     assert!(rep.contract.iter().any(|e| matches!(e, we_contracts::effect::Effect::Trace { key, .. } if key.as_str() == "offcuts")), "{:?}", rep.contract);
     // It lies there for the 48 h of the family's trace table, no longer.
-    let lies = |h: i64| {
-        store
-            .traces_at(PlaceId(3), ctx.now + Span::hours(h), None)
-            .iter()
-            .any(|(t, _)| t.key.as_str() == "offcuts")
-    };
+    let lies = |h: i64| store.traces_at(PlaceId(3), ctx.now + Span::hours(h), None).iter().any(|(t, _)| t.key.as_str() == "offcuts");
     assert!(lies(0) && lies(47));
     assert!(!lies(48));
     // s11 3.9: the cut ends with a release, a step without a risk, so the wound of a bad slip is the
     // family's own; he feels it all the same.
     let slip = FixedRoller(Rolled::Degree(Degree::Fumble));
-    let ctx = AttemptCtx {
-        cat: &cat,
-        families: &reg,
-        rules: JudgeRules::default(),
-        now: we_core::time::Instant::at_minute(20),
-        step_s: None,
-        roller: &slip,
-        observers: &[],
-    };
+    let ctx = AttemptCtx { cat: &cat, families: &reg, rules: JudgeRules::default(), now: we_core::time::Instant::at_minute(20), step_s: None, roller: &slip, observers: &[] };
     let rep = store.attempt(&ctx, &mut ids, person(7), &facts, &frame);
-    assert!(
-        rep.effects
-            .iter()
-            .any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == person(7))),
-        "{:?}",
-        rep.effects
-    );
+    assert!(rep.effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == person(7))), "{:?}", rep.effects);
     assert_eq!(rep.observation.feel, we_contracts::scales::Feel::Hurt);
 }
 
@@ -703,42 +360,21 @@ fn generic_cut_through_the_pipeline_names_the_actor() {
 /// as not seen, whether a step reads its role or not.
 #[test]
 fn an_unresolved_name_is_not_seen() {
-    use we_contracts::actions::TargetRef;
     use we_contracts::acts::{ActFrame, RoleFill, Unbound};
+    use we_contracts::actions::TargetRef;
     use we_contracts::scales::{EntityKind, FrameSource};
     let fams = MaterialFamily::all().unwrap();
     let cat = catalog(&fams).unwrap();
     let food = TargetRef::Item(we_core::id::ItemId(1));
-    let facts = we_acts::human_facts().with_entity(
-        food.clone(),
-        we_acts::entity(
-            EntityKind::Thing,
-            &["grabbable", "cuttable", "deformable", "edible"],
-        ),
-    );
+    let facts = we_acts::human_facts().with_entity(food.clone(), we_acts::entity(EntityKind::Thing, &["grabbable", "cuttable", "deformable", "edible"]));
     let plan = |cls: &str, unbound: Vec<Unbound>| {
-        let roles = [(Role::Patient, RoleFill::Entity(food.clone()))]
-            .into_iter()
-            .collect();
-        we_acts::decompose(
-            &cat,
-            &ActFrame {
-                cls: ClassId::new(cls).unwrap(),
-                lemma: None,
-                roles,
-                unbound,
-                source: FrameSource::Free,
-            },
-        )
-        .unwrap()
+        let roles = [(Role::Patient, RoleFill::Entity(food.clone()))].into_iter().collect();
+        we_acts::decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound, source: FrameSource::Free }).unwrap()
     };
     let ghost = || vec![Unbound::role(Role::Instrument, "ghost")];
 
     // food.cut grasps its instrument first: grasp(patient=instrument).
-    for (unbound, reason) in [
-        (ghost(), RefuseReason::ThingNotSeen),
-        (vec![], RefuseReason::ThingNone),
-    ] {
+    for (unbound, reason) in [(ghost(), RefuseReason::ThingNotSeen), (vec![], RefuseReason::ThingNone)] {
         let r = we_acts::judge(&cat, &plan("food.cut", unbound), &facts);
         assert_eq!((r.reason, r.failed_step), (Some(reason), Some(0)), "{r:?}");
     }
@@ -752,19 +388,9 @@ fn an_unresolved_name_is_not_seen() {
         let r = family.judge_extra(&plan, &facts, &core).unwrap();
         (r.ok, r.reason, r.role)
     };
-    assert_eq!(
-        judged(ghost()),
-        (
-            false,
-            Some(RefuseReason::ThingNotSeen),
-            Some(Role::Instrument)
-        )
-    );
+    assert_eq!(judged(ghost()), (false, Some(RefuseReason::ThingNotSeen), Some(Role::Instrument)));
     // A text role names no thing.
-    assert_eq!(
-        judged(vec![Unbound::role(Role::Topic, "ghost")]),
-        (true, None, None)
-    );
+    assert_eq!(judged(vec![Unbound::role(Role::Topic, "ghost")]), (true, None, None));
     assert_eq!(judged(vec![]), (true, None, None));
 }
 
@@ -773,87 +399,21 @@ fn lowering_and_trace_kinds() {
     use we_contracts::actions::TargetRef;
     use we_core::id::{ActorId, PersonId};
     let me = ActorId::Person(PersonId(1));
-    let t = MatEffect::Trace {
-        place: Some(TargetRef::Place(PlaceId(2))),
-        kind: "ash".into(),
-        sense: Sense::Sight,
-        fade_h: 2.0,
-        by: me,
-    };
-    assert!(matches!(
-        lower(&t, 0, person(1)),
-        Some(ActEffect::Trace {
-            kind: TraceKind::Ash,
-            place: Some(PlaceId(2)),
-            ..
-        })
-    ));
+    let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "ash".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
+    assert!(matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Ash, place: Some(PlaceId(2)), .. })));
     // REQ-TRACEKEY: the exact family key survives next to the coarse kind.
-    let t = MatEffect::Trace {
-        place: Some(TargetRef::Place(PlaceId(2))),
-        kind: "prints_man".into(),
-        sense: Sense::Sight,
-        fade_h: 2.0,
-        by: me,
-    };
-    assert!(
-        matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Footprint, key, .. }) if key.as_str() == "prints_man")
-    );
+    let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "prints_man".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
+    assert!(matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Footprint, key, .. }) if key.as_str() == "prints_man"));
     // The family's own sense wins over the coarse kind: vomit (Other) is smelled, steam (Smell) is seen.
-    let t = MatEffect::Trace {
-        place: None,
-        kind: "vomit".into(),
-        sense: Sense::Smell,
-        fade_h: 48.0,
-        by: me,
-    };
-    assert!(matches!(
-        lower(&t, 0, person(1)),
-        Some(ActEffect::Trace {
-            kind: TraceKind::Other,
-            channel: Channel::Smell,
-            ..
-        })
-    ));
-    let t = MatEffect::Trace {
-        place: None,
-        kind: "steam".into(),
-        sense: Sense::Sight,
-        fade_h: 0.25,
-        by: me,
-    };
-    assert!(matches!(
-        lower(&t, 0, person(1)),
-        Some(ActEffect::Trace {
-            kind: TraceKind::Smell,
-            channel: Channel::Sight,
-            ..
-        })
-    ));
+    let t = MatEffect::Trace { place: None, kind: "vomit".into(), sense: Sense::Smell, fade_h: 48.0, by: me };
+    assert!(matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Other, channel: Channel::Smell, .. })));
+    let t = MatEffect::Trace { place: None, kind: "steam".into(), sense: Sense::Sight, fade_h: 0.25, by: me };
+    assert!(matches!(lower(&t, 0, person(1)), Some(ActEffect::Trace { kind: TraceKind::Smell, channel: Channel::Sight, .. })));
     // A key that is no TraceKey is not lowered (it stays residue for the world).
-    let t = MatEffect::Trace {
-        place: Some(TargetRef::Place(PlaceId(2))),
-        kind: "Bad Key".into(),
-        sense: Sense::Sight,
-        fade_h: 2.0,
-        by: me,
-    };
+    let t = MatEffect::Trace { place: Some(TargetRef::Place(PlaceId(2))), kind: "Bad Key".into(), sense: Sense::Sight, fade_h: 2.0, by: me };
     assert!(lower(&t, 0, person(1)).is_none());
-    let w = MatEffect::Wound {
-        who: TargetRef::Actor(me),
-        kind: "burn".into(),
-        part: "hand".into(),
-        sev: 1,
-        cause: "x".into(),
-    };
-    assert!(matches!(
-        lower(&w, 1, person(1)),
-        Some(ActEffect::Wound {
-            kind: ActWound::Burn,
-            site: WoundSite::Hand,
-            ..
-        })
-    ));
+    let w = MatEffect::Wound { who: TargetRef::Actor(me), kind: "burn".into(), part: "hand".into(), sev: 1, cause: "x".into() };
+    assert!(matches!(lower(&w, 1, person(1)), Some(ActEffect::Wound { kind: ActWound::Burn, site: WoundSite::Hand, .. })));
     assert_eq!(trace_kind("prints_man"), TraceKind::Footprint);
     assert_eq!(trace_kind("sawdust"), TraceKind::Shavings);
 }

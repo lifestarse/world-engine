@@ -492,7 +492,8 @@ fn an_event_that_reads_the_temperature_of_something_empty_is_not_done() {
 /// The rate itself has a value, but twice as much is more than an f64 holds, so no step has an answer, however short.
 #[test]
 fn what_cannot_be_stepped_stands_still_and_says_so() {
-    let law = json!({"id": "bursts", "on": ["a"], "do": [{"state": "a.x", "by": "1e308 s^-1"}]});
+    let law =
+        json!({"id": "bursts", "on": ["a"], "do": [{"state": "a.x", "by": "1e308 s^-1"}]});
     let node = json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0"}});
     let w = world(law, node, World::TOLERANCE, 3);
     assert_eq!(told(&w), ["t.a stuck: cannot be stepped"]);

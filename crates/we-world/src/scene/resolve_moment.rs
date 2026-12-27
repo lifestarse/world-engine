@@ -1,7 +1,7 @@
 use super::*;
 
 impl<S: EventStore> Engine<S> {
-    pub(in super::super) fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
+    pub(super) fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
         let Some(mut run) = self.scenes.remove(&id) else {
             return Ok(());
         };
@@ -128,7 +128,8 @@ impl<S: EventStore> Engine<S> {
                             if link_words(*action).is_some() {
                                 to = to.or(target.actor());
                             }
-                            match self.apply_link(&mut run, id, a, *action, target, say, &mut deeds)
+                            match self
+                                .apply_link(&mut run, id, a, *action, target, say, &mut deeds)
                             {
                                 Ok(m) => {
                                     if m.refused {
@@ -215,11 +216,7 @@ impl<S: EventStore> Engine<S> {
                                 }
                                 if r.feel == Feel::Refused {
                                     // Out of the scene only the Leave move takes him.
-                                    let cause = if r.by_leave {
-                                        "exit.by_leave"
-                                    } else {
-                                        "act.refused"
-                                    };
+                                    let cause = if r.by_leave { "exit.by_leave" } else { "act.refused" };
                                     self.emit(WorldEvent::MoveFailed {
                                         scene: id,
                                         actor: a,
@@ -230,15 +227,7 @@ impl<S: EventStore> Engine<S> {
                                 // the Approach of the menu, or he is told what keeps him where he is.
                                 if let Some(b) = self.walks_up_to(c, a, frame).filter(|_| r.done) {
                                     let up = Target::Actor(b);
-                                    match self.apply_link(
-                                        &mut run,
-                                        id,
-                                        a,
-                                        ActionId::Approach,
-                                        &up,
-                                        None,
-                                        &mut deeds,
-                                    ) {
+                                    match self.apply_link(&mut run, id, a, ActionId::Approach, &up, None, &mut deeds) {
                                         Ok(m) => {
                                             r.feel = m.feel;
                                             if m.refused {
@@ -513,14 +502,12 @@ impl<S: EventStore> Engine<S> {
         let rows: Vec<moment::FightRow> = events
             .iter()
             .filter_map(|ev| match &ev.kind {
-                we_links::scene::SceneEventKind::Fight { code, forced, .. } => {
-                    Some(moment::FightRow::flagged(
-                        code,
-                        ev.actor,
-                        fight_row_target(&ev.target),
-                        *forced,
-                    ))
-                }
+                we_links::scene::SceneEventKind::Fight { code, forced, .. } => Some(moment::FightRow::flagged(
+                    code,
+                    ev.actor,
+                    fight_row_target(&ev.target),
+                    *forced,
+                )),
                 _ => None,
             })
             .collect();
@@ -714,10 +701,7 @@ impl<S: EventStore> Engine<S> {
         // Who died, fainted or fell asleep in the moment he chose to leave did not get out: he lies here,
         // also when the links had let him through the door before his body gave way (DECISIONS.md 68).
         let (stay, leaving): (Vec<_>, Vec<_>) = leaving.into_iter().partition(|(a, _)| {
-            run.scene
-                .actors
-                .get(a)
-                .is_none_or(|x| !x.alive || x.unconscious || x.asleep)
+            run.scene.actors.get(a).is_none_or(|x| !x.alive || x.unconscious || x.asleep)
         });
         for (a, _) in stay {
             we_links::space::exit_undo(&mut run.scene, a);
@@ -822,10 +806,7 @@ impl<S: EventStore> Engine<S> {
         };
         // The moment for the scene log (w3 2, SceneLog).
         if run.log.len() < run.spec.max_moments as usize {
-            let outs: Vec<Outcome> = views
-                .iter()
-                .map(|(a, v)| log_outcome(v, undone.contains(a)))
-                .collect();
+            let outs: Vec<Outcome> = views.iter().map(|(a, v)| log_outcome(v, undone.contains(a))).collect();
             if let Ok(key) = SceneKey::new(run.spec.key.as_str()) {
                 run.log.push(Moment {
                     scene: key,

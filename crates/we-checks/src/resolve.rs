@@ -3,8 +3,8 @@
 //! checks (8.10), extended tasks (8.11), practice (8.6) and the sim bridge types (2.8, 3.18).
 
 use crate::actor::{
-    self, can_act, capacities, knows, pain_modifier, vital_status, Actor, Attr, Condition, Memory,
-    VitalStatus, FATIGUE_MOD_FULL,
+    self, can_act, capacities, knows, pain_modifier, vital_status, Actor, Attr, Condition, Memory, VitalStatus,
+    FATIGUE_MOD_FULL,
 };
 use crate::dice::{DiceSource, RollKey};
 use crate::error::{clamp_finite, finite, non_negative, CheckError};
@@ -23,9 +23,7 @@ use we_core::scale::{Degree, Difficulty, SkillId};
 // ------------------------------------------------------------------------------------------ inputs
 
 /// Footing (p6 2.5), motor skills only: Good 0, Poor -10, Ice -25, Cramped -15.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Footing {
     #[default]
@@ -62,10 +60,7 @@ pub struct Env {
 
 impl Env {
     pub fn lit(lux: f64) -> Env {
-        Env {
-            lux: Some(lux),
-            ..Env::default()
-        }
+        Env { lux: Some(lux), ..Env::default() }
     }
     pub fn validate(&self) -> Result<(), CheckError> {
         if let Some(l) = self.lux {
@@ -89,10 +84,7 @@ pub struct Tool {
 
 impl Tool {
     pub fn new(quality: f64, skills: &[SkillId]) -> Tool {
-        Tool {
-            quality,
-            for_skills: skills.iter().copied().collect(),
-        }
+        Tool { quality, for_skills: skills.iter().copied().collect() }
     }
 }
 
@@ -116,23 +108,13 @@ pub struct CheckCtx {
 
 impl Default for CheckCtx {
     fn default() -> Self {
-        CheckCtx {
-            difficulty: Difficulty::Average,
-            tool: None,
-            env: None,
-            advantage: 0,
-            disadvantage: 0,
-            modifier: 0.0,
-        }
+        CheckCtx { difficulty: Difficulty::Average, tool: None, env: None, advantage: 0, disadvantage: 0, modifier: 0.0 }
     }
 }
 
 impl CheckCtx {
     pub fn at(difficulty: Difficulty) -> CheckCtx {
-        CheckCtx {
-            difficulty,
-            ..CheckCtx::default()
-        }
+        CheckCtx { difficulty, ..CheckCtx::default() }
     }
     #[must_use]
     pub fn with_env(mut self, env: Env) -> CheckCtx {
@@ -193,15 +175,7 @@ pub struct Mods {
 
 impl Mods {
     fn parts(&self) -> [f64; 7] {
-        [
-            self.difficulty,
-            self.tool,
-            self.environment,
-            self.conditions,
-            self.situation,
-            self.pain,
-            self.fatigue,
-        ]
+        [self.difficulty, self.tool, self.environment, self.conditions, self.situation, self.pain, self.fatigue]
     }
 }
 
@@ -236,9 +210,7 @@ impl CheckPlan {
     }
     /// Net advantage, clamped to -2..=2.
     pub fn net(&self) -> i32 {
-        self.advantage
-            .saturating_sub(self.disadvantage)
-            .clamp(-2, 2)
+        self.advantage.saturating_sub(self.disadvantage).clamp(-2, 2)
     }
 }
 
@@ -383,23 +355,9 @@ pub fn degree_of(roll: u8, target: u8) -> Degree {
 
 /// d100 with advantage (p6 3.3): net = clamp(adv - dis, -2, 2); |net|+1 dice keyed `key.sub(("d", i))`;
 /// best (lowest) with advantage, worst with disadvantage. Die 0 is the plain roll.
-pub fn roll_d100(
-    target: u8,
-    src: &DiceSource,
-    key: &RollKey,
-    advantage: i32,
-    disadvantage: i32,
-) -> Result<D100, CheckError> {
+pub fn roll_d100(target: u8, src: &DiceSource, key: &RollKey, advantage: i32, disadvantage: i32) -> Result<D100, CheckError> {
     if !(1..=99).contains(&target) {
-        return Err(InvalidInput::new(
-            "target",
-            InvalidReason::OutOfRange {
-                lo: 1.0,
-                hi: 99.0,
-                got: f64::from(target),
-            },
-        )
-        .into());
+        return Err(InvalidInput::new("target", InvalidReason::OutOfRange { lo: 1.0, hi: 99.0, got: f64::from(target) }).into());
     }
     let net = advantage.saturating_sub(disadvantage).clamp(-2, 2);
     let n = net.unsigned_abs() as u64 + 1;
@@ -514,11 +472,7 @@ pub fn opposed(active: &dyn Rolled, passive: &dyn Rolled, active_must_succeed: b
     if active_must_succeed && !active.success() {
         wins = false;
     }
-    let (w, l) = if wins {
-        (active.actor(), passive.actor())
-    } else {
-        (passive.actor(), active.actor())
-    };
+    let (w, l) = if wins { (active.actor(), passive.actor()) } else { (passive.actor(), active.actor()) };
     Opposed {
         winner: w,
         loser: l,
@@ -534,12 +488,7 @@ impl Judge {
     /// positive modifiers times min(1, cap) (a weak body cannot use good circumstances) and loss the sum of
     /// negative ones. Worked examples: adult 30 melee 50 -> 55; age 16 climbing 0 hard -> 3; age 4 melee 100
     /// routine -> 38; adult melee 100 at .25 lx on ice -> 21.
-    pub fn compute_target(
-        &self,
-        actor: &Actor,
-        skill: SkillId,
-        ctx: &CheckCtx,
-    ) -> Result<CheckPlan, CheckError> {
+    pub fn compute_target(&self, actor: &Actor, skill: SkillId, ctx: &CheckCtx) -> Result<CheckPlan, CheckError> {
         let def = self.skills.get(skill)?;
         let situation = clamp_finite(ctx.modifier, -60.0, 60.0, "modifier")?;
         if let Some(e) = &ctx.env {
@@ -585,11 +534,7 @@ impl Judge {
             environment: env_modifier(ctx.env.as_ref(), def),
             conditions: cmod,
             situation,
-            pain: if self.rules.pain {
-                pain_modifier(actor)
-            } else {
-                0.0
-            },
+            pain: if self.rules.pain { pain_modifier(actor) } else { 0.0 },
             fatigue: if self.rules.fatigue && def.is_motor() {
                 FATIGUE_MOD_FULL * math::clamp(actor.fatigue, 0.0, 1.0)
             } else {
@@ -625,38 +570,17 @@ impl Judge {
     ) -> Result<CheckResult, CheckError> {
         let plan = self.compute_target(actor, skill, ctx)?;
         let d100 = if plan.possible {
-            Some(roll_d100(
-                plan.target,
-                src,
-                &key.sub(("check", actor.id, skill)),
-                plan.advantage,
-                plan.disadvantage,
-            )?)
+            Some(roll_d100(plan.target, src, &key.sub(("check", actor.id, skill)), plan.advantage, plan.disadvantage)?)
         } else {
             None
         };
-        Ok(CheckResult {
-            actor: actor.id,
-            skill,
-            key: *key,
-            plan,
-            d100,
-        })
+        Ok(CheckResult { actor: actor.id, skill, key: *key, plan, d100 })
     }
 
     /// \[NEW\] p6 8.9: chance that a check would succeed, without rolling (for NPC utility).
-    pub fn expected_success(
-        &self,
-        actor: &Actor,
-        skill: SkillId,
-        ctx: &CheckCtx,
-    ) -> Result<f64, CheckError> {
+    pub fn expected_success(&self, actor: &Actor, skill: SkillId, ctx: &CheckCtx) -> Result<f64, CheckError> {
         let p = self.compute_target(actor, skill, ctx)?;
-        Ok(if p.possible {
-            success_probability(p.target, p.net())
-        } else {
-            0.0
-        })
+        Ok(if p.possible { success_probability(p.target, p.net()) } else { 0.0 })
     }
 
     /// \[NEW\] p6 8.10: group / assisted check. Each helper makes an Average check of the same skill
@@ -688,11 +612,7 @@ impl Judge {
             c.advantage = c.advantage.saturating_add(1);
         }
         let result = self.check(leader, skill, src, key, &c)?;
-        Ok(AssistedCheck {
-            helpers: rolls,
-            assisted,
-            result,
-        })
+        Ok(AssistedCheck { helpers: rolls, assisted, result })
     }
 
     /// Recall of knowledge (p6 3.11). Level = `knows`; the factor is current cognition over the body's own
@@ -709,30 +629,15 @@ impl Judge {
     ) -> Result<RecallResult, CheckError> {
         let level = knows(actor, topic);
         let factor = recall_factor(actor);
-        let mut r = RecallResult {
-            actor: actor.id,
-            topic,
-            key: *key,
-            possible: false,
-            target: None,
-            d100: None,
-        };
+        let mut r = RecallResult { actor: actor.id, topic, key: *key, possible: false, target: None, d100: None };
         if level == 0 || factor < 0.1 || !can_act(actor) {
             return Ok(r);
         }
-        let raw = math::round_half_even(
-            (25.0 + 0.7 * f64::from(level)) * factor + f64::from(difficulty.modifier()),
-        );
+        let raw = math::round_half_even((25.0 + 0.7 * f64::from(level)) * factor + f64::from(difficulty.modifier()));
         let target = math::clamp(raw, 1.0, 99.0) as u8;
         r.possible = true;
         r.target = Some(target);
-        r.d100 = Some(roll_d100(
-            target,
-            src,
-            &key.sub(("recall", actor.id, topic)),
-            0,
-            0,
-        )?);
+        r.d100 = Some(roll_d100(target, src, &key.sub(("recall", actor.id, topic)), 0, 0)?);
         Ok(r)
     }
 }
@@ -740,16 +645,8 @@ impl Judge {
 /// Recall factor (p6 3.11).
 pub fn recall_factor(actor: &Actor) -> f64 {
     let base = actor.body.cognition;
-    let f = if base > 0.0 {
-        math::clamp(capacities(actor).cognition / base, 0.0, 1.0)
-    } else {
-        1.0
-    };
-    f * if actor.has(Condition::Poisoned) {
-        0.8
-    } else {
-        1.0
-    }
+    let f = if base > 0.0 { math::clamp(capacities(actor).cognition / base, 0.0, 1.0) } else { 1.0 };
+    f * if actor.has(Condition::Poisoned) { 0.8 } else { 1.0 }
 }
 
 /// \[NEW\] Result of an assisted check.
@@ -900,11 +797,7 @@ pub fn disuse_decay(level: u8, days_unused: f64) -> Result<f64, CheckError> {
 
 /// \[NEW\] Apply a gain (or a loss, negative) in levels to a memory, carrying thousandths of a level in
 /// `Memory::progress`. Levels stay in 0..=100. Returns the new level.
-pub fn apply_practice(
-    memory: &mut Memory,
-    skill: SkillId,
-    gain_levels: f64,
-) -> Result<u8, CheckError> {
+pub fn apply_practice(memory: &mut Memory, skill: SkillId, gain_levels: f64) -> Result<u8, CheckError> {
     let g = finite(gain_levels, "gain_levels")?;
     let level = i64::from(memory.skill(skill));
     let frac = i64::from(memory.progress.get(&skill).copied().unwrap_or(0));
@@ -913,11 +806,7 @@ pub fn apply_practice(
     let step = math::round_half_even(math::clamp(g * 1000.0, -100_000.0, 100_000.0)) as i64;
     let total = (level * 1000 + frac + step).clamp(0, 100_000);
     let new_level = (total / 1000) as u8;
-    let new_frac = if new_level >= 100 {
-        0
-    } else {
-        (total % 1000) as u16
-    };
+    let new_frac = if new_level >= 100 { 0 } else { (total % 1000) as u16 };
     memory.skills.insert(skill, new_level);
     if new_frac == 0 {
         memory.progress.remove(&skill);
@@ -950,23 +839,12 @@ pub struct CheckSpec {
 
 impl CheckSpec {
     pub fn new(skill: SkillId, difficulty: Difficulty) -> CheckSpec {
-        CheckSpec {
-            skill,
-            difficulty,
-            modifier: 0,
-            advantage: 0,
-            disadvantage: 0,
-            tool: None,
-            versus_skill: None,
-        }
+        CheckSpec { skill, difficulty, modifier: 0, advantage: 0, disadvantage: 0, tool: None, versus_skill: None }
     }
     /// Shift along the difficulty order (positive = harder), clamped at the ends (laws and rulings).
     #[must_use]
     pub fn harder(&self, steps: i32) -> CheckSpec {
-        CheckSpec {
-            difficulty: self.difficulty.harder(steps),
-            ..self.clone()
-        }
+        CheckSpec { difficulty: self.difficulty.harder(steps), ..self.clone() }
     }
     /// The check context of this spec under an environment.
     pub fn ctx(&self, env: Option<Env>) -> CheckCtx {
@@ -1001,15 +879,7 @@ impl KeyPart for Role {
 /// Key of an act's roll (p6 3.18 `key_of`): `RollKey::new(("act", n, role))`, n >= 1 the action number.
 pub fn act_key(n: u64, role: Role) -> Result<RollKey, CheckError> {
     if n < 1 {
-        return Err(InvalidInput::new(
-            "act number",
-            InvalidReason::OutOfRange {
-                lo: 1.0,
-                hi: f64::MAX,
-                got: 0.0,
-            },
-        )
-        .into());
+        return Err(InvalidInput::new("act number", InvalidReason::OutOfRange { lo: 1.0, hi: f64::MAX, got: 0.0 }).into());
     }
     Ok(RollKey::new(("act", n, role)))
 }

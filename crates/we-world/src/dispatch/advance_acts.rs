@@ -3,7 +3,7 @@ use super::*;
 impl<S: EventStore> Engine<S> {
     /// The open state key acts left on an entity: a place's from `Effect::PlaceState`, any other's
     /// from `Effect::EntityState`. None = no act changed it.
-    pub(in super::super) fn open_state(&self, id: &TargetRef) -> Option<&StateKey> {
+    pub(super) fn open_state(&self, id: &TargetRef) -> Option<&StateKey> {
         match id {
             TargetRef::Place(p) => self.st.place_states.get(p),
             _ => self.st.entity_states.get(id),
@@ -13,7 +13,7 @@ impl<S: EventStore> Engine<S> {
     /// The facts of an actor or a place a role names (`role_entity`) with its open state, and for a living
     /// person or beast the props the catalogue gives the living (s11 3.8 `person:*`: alive). A dead one has
     /// none of these.
-    pub(in super::super) fn role_facts(
+    pub(super) fn role_facts(
         &self,
         cat: &ActsCatalog,
         actor: ActorId,
@@ -36,32 +36,16 @@ impl<S: EventStore> Engine<S> {
 
     /// Whether an actor lives: by the scene he is in, his record and his body. A beast without any is taken
     /// to live.
-    pub(in super::super) fn living(
-        &self,
-        a: ActorId,
-        scene: Option<&crate::scene::SceneRun>,
-    ) -> bool {
-        scene
-            .and_then(|run| run.scene.actors.get(&a))
-            .is_none_or(|x| x.alive)
+    pub(super) fn living(&self, a: ActorId, scene: Option<&crate::scene::SceneRun>) -> bool {
+        scene.and_then(|run| run.scene.actors.get(&a)).is_none_or(|x| x.alive)
             && a.person().is_none_or(|p| {
-                self.st
-                    .people
-                    .get(p)
-                    .is_some_and(|q| q.core.alive && q.body.as_ref().is_none_or(|b| b.vit.alive))
+                self.st.people.get(p).is_some_and(|q| q.core.alive && q.body.as_ref().is_none_or(|b| b.vit.alive))
             })
     }
 
     /// The place an act of the actor starts at: that of his scene, else where he is.
-    pub(in super::super) fn act_place(
-        &self,
-        actor: ActorId,
-        scene: Option<&crate::scene::SceneRun>,
-    ) -> Option<PlaceId> {
-        scene.map_or_else(
-            || self.st.whereabouts.place_of(actor),
-            |run| Some(run.scene.place),
-        )
+    pub(super) fn act_place(&self, actor: ActorId, scene: Option<&crate::scene::SceneRun>) -> Option<PlaceId> {
+        scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place))
     }
 
     /// Where a scene has a thing that its links moved: the place of the scene and who has the thing
@@ -70,11 +54,7 @@ impl<S: EventStore> Engine<S> {
     /// brings the copies in step (`with_open_gear`), so a copy with another holder than the record is
     /// the newer of the two. `scene`: the one that is running, out of `self.scenes` meanwhile; it goes
     /// before the other open ones. None = no scene has moved it.
-    pub(crate) fn moved_copy(
-        &self,
-        it: &we_contracts::items::Item,
-        scene: Option<&crate::scene::SceneRun>,
-    ) -> Option<(PlaceId, Option<ActorId>)> {
+    pub(crate) fn moved_copy(&self, it: &we_contracts::items::Item, scene: Option<&crate::scene::SceneRun>) -> Option<(PlaceId, Option<ActorId>)> {
         scene
             .into_iter()
             .chain(self.scenes.values())
@@ -85,18 +65,9 @@ impl<S: EventStore> Engine<S> {
     /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
     /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
     /// no longer act on them as his own, the hands that held them are free and he does not carry them.
-    pub(in super::super) fn own_facts(
-        &mut self,
-        person: PersonId,
-        cat: &ActsCatalog,
-        scene: Option<&crate::scene::SceneRun>,
-    ) -> we_acts::Facts {
+    pub(super) fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
         let on_him = self.st.items.on(ActorId::Person(person));
-        let gone: BTreeSet<ItemId> = on_him
-            .into_iter()
-            .filter(|it| self.moved_copy(it, scene).is_some())
-            .map(|it| it.id)
-            .collect();
+        let gone: BTreeSet<ItemId> = on_him.into_iter().filter(|it| self.moved_copy(it, scene).is_some()).map(|it| it.id).collect();
         self.act_facts_without(person, cat, &gone)
     }
 
@@ -104,7 +75,7 @@ impl<S: EventStore> Engine<S> {
     /// reach in the scene (one who left it is not), or at the same place outside scenes; or lying at
     /// that place. Who has a thing in a scene is what the scene's copy of it says, for those outside
     /// that scene too (`moved_copy`).
-    pub(in super::super) fn item_reach(
+    pub(super) fn item_reach(
         &self,
         actor: ActorId,
         it: &we_contracts::items::Item,
@@ -112,8 +83,7 @@ impl<S: EventStore> Engine<S> {
         here: Option<PlaceId>,
     ) -> bool {
         use we_contracts::items::ItemAt;
-        let own =
-            scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)));
+        let own = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)));
         let (holder, lies) = match (self.moved_copy(it, scene).or(own), &it.at) {
             (Some((place, holder)), _) => (holder, Some(place)),
             (None, ItemAt::Person { holder, .. }) => (Some(*holder), None),
@@ -122,10 +92,7 @@ impl<S: EventStore> Engine<S> {
         match holder {
             Some(h) if h == actor => true,
             Some(h) => match scene.filter(|run| here == Some(run.scene.place)) {
-                Some(run) => run
-                    .scene
-                    .dist(actor, h)
-                    .is_some_and(|d| d <= crate::stage::ARM_REACH_M),
+                Some(run) => run.scene.dist(actor, h).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
                 None => here.is_some() && self.st.whereabouts.place_of(h) == here,
             },
             None => here.is_some() && lies == here,
@@ -137,7 +104,7 @@ impl<S: EventStore> Engine<S> {
     /// where the actor is at the steps that need it: the place an earlier `move_self` led to, not the
     /// one the act starts at. After a `grasp` the thing goes with him. Only for an act outside scenes:
     /// in a scene no act leads to another place (DECISIONS.md 54).
-    pub(in super::super) fn reach_along(
+    pub(super) fn reach_along(
         &self,
         cat: &ActsCatalog,
         actor: ActorId,
@@ -153,16 +120,10 @@ impl<S: EventStore> Engine<S> {
         let mut reach: BTreeMap<&TargetRef, bool> = BTreeMap::new();
         for step in &plan.steps {
             for need in &cat.prim(step.prim).needs {
-                let (Need::Reach(role) | Need::Held(role)) = need else {
-                    continue;
-                };
-                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else {
-                    continue;
-                };
+                let (Need::Reach(role) | Need::Held(role)) = need else { continue };
+                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else { continue };
                 let TargetRef::Item(i) = id else { continue };
-                let Some(it) = self.st.items.get(*i) else {
-                    continue;
-                };
+                let Some(it) = self.st.items.get(*i) else { continue };
                 let near = self.item_reach(actor, it, None, here);
                 reach.entry(id).and_modify(|r| *r &= near).or_insert(near);
             }
@@ -216,7 +177,7 @@ impl<S: EventStore> Engine<S> {
     /// vanished thing does not lose the time, the skill use and the products of the act. Each
     /// effect with nothing left to act on, or on a thing that is not where the act could take it, is
     /// the gap `world.acts.late`. The made records of the act are the caller's to settle (`settle_made`).
-    pub(in super::super) fn apply_late_contract(
+    pub(super) fn apply_late_contract(
         &mut self,
         contract: &[we_contracts::effect::Effect],
         residue_makes: bool,
@@ -231,12 +192,7 @@ impl<S: EventStore> Engine<S> {
         self.apply_contract_batch(&kept, at, code);
     }
 
-    pub(in super::super) fn apply_contract_batch(
-        &mut self,
-        batch: &[we_contracts::effect::Effect],
-        at: Instant,
-        code: &'static str,
-    ) {
+    pub(super) fn apply_contract_batch(&mut self, batch: &[we_contracts::effect::Effect], at: Instant, code: &'static str) {
         if batch.is_empty() {
             return;
         }
@@ -257,12 +213,7 @@ impl<S: EventStore> Engine<S> {
     /// `world.acts.late`). `act`: the number of the act; the store commits all long acts that end in one
     /// moment before the first of them is settled, and the records of the others wait for their own
     /// report. None = the store has only the records of this act.
-    pub(in super::super) fn settle_made(
-        &mut self,
-        contract: &[we_contracts::effect::Effect],
-        residue_makes: bool,
-        act: Option<u64>,
-    ) {
+    pub(super) fn settle_made(&mut self, contract: &[we_contracts::effect::Effect], residue_makes: bool, act: Option<u64>) {
         let (made, others): (Vec<_>, Vec<_>) = self
             .st
             .acts
@@ -317,7 +268,7 @@ impl<S: EventStore> Engine<S> {
     /// now, with the entities the roles of the act name. None for an actor who is not a person
     /// (no re-check). A thing a role names has the facts of its item record (s11 3.8), as in
     /// the free act; a thing no longer in the registry is absent from the facts.
-    pub(in super::super) fn process_facts(
+    pub(super) fn process_facts(
         &mut self,
         cat: &ActsCatalog,
         actor: ActorId,
@@ -332,18 +283,8 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             if let TargetRef::Item(i) = id {
-                let Some(it) = self.st.items.get(*i) else {
-                    continue;
-                };
-                match thing_facts(
-                    cat,
-                    it,
-                    self.open_state(id),
-                    self.st.attached.contains(i),
-                    actor,
-                    false,
-                    self.item_reach(actor, it, scene, self.act_place(actor, scene)),
-                ) {
+                let Some(it) = self.st.items.get(*i) else { continue };
+                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                     }

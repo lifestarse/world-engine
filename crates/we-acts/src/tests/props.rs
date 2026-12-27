@@ -2,37 +2,22 @@ use super::*;
 use proptest::prelude::*;
 
 fn arb_facts() -> impl Strategy<Value = Facts> {
-    (
-        0u8..=4,
-        0u8..=2,
-        any::<bool>(),
-        any::<bool>(),
-        0.0f64..1.0,
-        proptest::collection::vec((0u64..6, any::<bool>(), any::<bool>(), 0usize..6), 0..6),
-    )
-        .prop_map(|(tired, hands, lux, cold, pain, ents)| {
-            let all = [
-                "grabbable",
-                "cuttable",
-                "sharp",
-                "breakable",
-                "edible",
-                "flammable",
-            ];
-            let mut f = human_facts();
-            f.body.tired = tired;
-            f.body.free_hands = hands;
-            f.place.lux_ok = lux;
-            f.body.cold_hands = cold;
-            f.body.pain = pain;
-            for (id, reach, is_held, np) in ents {
-                let mut e = entity(EntityKind::Thing, &all[..np]);
-                e.reach = reach;
-                e.held = is_held;
-                f.entities.insert(item(id), e);
-            }
-            f
-        })
+    (0u8..=4, 0u8..=2, any::<bool>(), any::<bool>(), 0.0f64..1.0, proptest::collection::vec((0u64..6, any::<bool>(), any::<bool>(), 0usize..6), 0..6)).prop_map(|(tired, hands, lux, cold, pain, ents)| {
+        let all = ["grabbable", "cuttable", "sharp", "breakable", "edible", "flammable"];
+        let mut f = human_facts();
+        f.body.tired = tired;
+        f.body.free_hands = hands;
+        f.place.lux_ok = lux;
+        f.body.cold_hands = cold;
+        f.body.pain = pain;
+        for (id, reach, is_held, np) in ents {
+            let mut e = entity(EntityKind::Thing, &all[..np]);
+            e.reach = reach;
+            e.held = is_held;
+            f.entities.insert(item(id), e);
+        }
+        f
+    })
 }
 
 proptest! {
@@ -71,10 +56,6 @@ proptest! {
     }
 }
 
-fn ctx_of<'a>(
-    c: &'a ActsCatalog,
-    fams: &'a Families<'a>,
-    roller: &'a dyn SkillPort,
-) -> AttemptCtx<'a> {
+fn ctx_of<'a>(c: &'a ActsCatalog, fams: &'a Families<'a>, roller: &'a dyn SkillPort) -> AttemptCtx<'a> {
     ctx(c, fams, roller, None, &[])
 }

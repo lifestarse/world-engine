@@ -65,13 +65,7 @@ pub enum EventKind {
 impl EventKind {
     /// ACQ_KINDS.
     pub fn is_acquisition(self) -> bool {
-        matches!(
-            self,
-            EventKind::Take
-                | EventKind::Join
-                | EventKind::BirthCollapse
-                | EventKind::BirthSecession
-        )
+        matches!(self, EventKind::Take | EventKind::Join | EventKind::BirthCollapse | EventKind::BirthSecession)
     }
 }
 
@@ -226,11 +220,7 @@ fn rhs(y: [f64; 3]) -> [f64; 3] {
     let mut q = n / k;
     q = 1.0 - q;
     let l = n * q;
-    let mut d = [
-        R0_GROWTH * l - (DELTA * n) * w,
-        RHO0 * l - BETA * n,
-        (A * n) * n - B * w - ALPHA * s,
-    ];
+    let mut d = [R0_GROWTH * l - (DELTA * n) * w, RHO0 * l - BETA * n, (A * n) * n - B * w - ALPHA * s];
     for i in 0..3 {
         if y[i] <= 0.0 && d[i] < 0.0 {
             d[i] = 0.0;
@@ -272,9 +262,7 @@ fn tables() -> &'static Tables {
             })
             .collect();
         // Note the truncated e literal of the reference model.
-        let mort = (0..256)
-            .map(|a| (RULER_A * math::powf(2.718281828, RULER_B * (f64::from(a) - 30.0))).min(0.9))
-            .collect();
+        let mort = (0..256).map(|a| (RULER_A * math::powf(2.718281828, RULER_B * (f64::from(a) - 30.0))).min(0.9)).collect();
         let mut y = [K_MAX / 2.0, 0.0, W_INIT / 2.0];
         let mut acc = Vec::with_capacity(1000);
         for year in 1..=2000 {
@@ -283,11 +271,7 @@ fn tables() -> &'static Tables {
                 acc.push(y[0] / K_MAX);
             }
         }
-        Tables {
-            a_tab,
-            mort,
-            f0: math::round_to(math::sum_neumaier(acc.iter().copied()) / 1000.0, 9),
-        }
+        Tables { a_tab, mort, f0: math::round_to(math::sum_neumaier(acc.iter().copied()) / 1000.0, 9) }
     })
 }
 
@@ -375,65 +359,16 @@ pub struct Warmup {
 /// The A.1 PARAMS table by name (sorted), the input of params_hash.
 pub fn params() -> BTreeMap<&'static str, f64> {
     [
-        ("r0_growth", R0_GROWTH),
-        ("rho0", RHO0),
-        ("c", C),
-        ("a", A),
-        ("k_max", K_MAX),
-        ("b", B),
-        ("beta", BETA),
-        ("delta", DELTA),
-        ("alpha", ALPHA),
-        ("k_min", K_MIN),
-        ("rk_h", RK_H),
-        ("rk_sub", RK_SUB as f64),
-        ("w_init", W_INIT),
-        ("r0", R0),
-        ("ifr", IFR),
-        ("imm_loss", IMM_LOSS),
-        ("seed_p", SEED_P),
-        ("spread_p", SPREAD_P),
-        ("hops", HOPS as f64),
-        ("a_min", A_MIN),
-        ("w_ref", W_REF),
-        ("bankrupt_mult", BANKRUPT_MULT),
-        ("def_bonus", DEF_BONUS),
-        ("war_p", WAR_P),
-        ("peace_p", PEACE_P),
-        ("war_cost", WAR_COST),
-        ("war_dead", WAR_DEAD),
-        ("war_dead_mult", WAR_DEAD_MULT),
-        ("war_dead_cap", WAR_DEAD_CAP),
-        ("size_free", SIZE_FREE),
-        ("size_pen", SIZE_PEN),
-        ("truce_min", TRUCE_MIN as f64),
-        ("truce_max", TRUCE_MAX as f64),
-        ("coh_new", COH_NEW),
-        ("coh_union", COH_UNION),
-        ("coh_home", COH_HOME),
-        ("coh_rate", COH_RATE),
-        ("faith_pen", FAITH_PEN),
-        ("union_p", UNION_P),
-        ("sec_below", SEC_BELOW),
-        ("sec_p", SEC_P),
-        ("w_coll", W_COLL),
-        ("coll_p", COLL_P),
-        ("coll_coh", COLL_COH),
-        ("kin_crisis_w", KIN_CRISIS_W),
-        ("ruler_a", RULER_A),
-        ("ruler_b", RULER_B),
-        ("convert", CONVERT),
-        ("schism", SCHISM),
-        ("kin_shift", KIN_SHIFT),
-        ("kin_kinds", KIN_KINDS as f64),
-        ("law_risk", LAW_RISK),
-        ("level_risk", LEVEL_RISK),
-        ("tech_spread", TECH_SPREAD),
-        ("shock_loss", SHOCK_LOSS),
-        ("faiths0", FAITHS0 as f64),
-        ("copy_every", COPY_EVERY as f64),
-        ("copies", COPIES as f64),
-        ("civ_base", CIV_BASE),
+        ("r0_growth", R0_GROWTH), ("rho0", RHO0), ("c", C), ("a", A), ("k_max", K_MAX), ("b", B), ("beta", BETA), ("delta", DELTA), ("alpha", ALPHA),
+        ("k_min", K_MIN), ("rk_h", RK_H), ("rk_sub", RK_SUB as f64), ("w_init", W_INIT), ("r0", R0), ("ifr", IFR), ("imm_loss", IMM_LOSS), ("seed_p", SEED_P),
+        ("spread_p", SPREAD_P), ("hops", HOPS as f64), ("a_min", A_MIN), ("w_ref", W_REF), ("bankrupt_mult", BANKRUPT_MULT), ("def_bonus", DEF_BONUS),
+        ("war_p", WAR_P), ("peace_p", PEACE_P), ("war_cost", WAR_COST), ("war_dead", WAR_DEAD), ("war_dead_mult", WAR_DEAD_MULT), ("war_dead_cap", WAR_DEAD_CAP),
+        ("size_free", SIZE_FREE), ("size_pen", SIZE_PEN), ("truce_min", TRUCE_MIN as f64), ("truce_max", TRUCE_MAX as f64), ("coh_new", COH_NEW),
+        ("coh_union", COH_UNION), ("coh_home", COH_HOME), ("coh_rate", COH_RATE), ("faith_pen", FAITH_PEN), ("union_p", UNION_P), ("sec_below", SEC_BELOW),
+        ("sec_p", SEC_P), ("w_coll", W_COLL), ("coll_p", COLL_P), ("coll_coh", COLL_COH), ("kin_crisis_w", KIN_CRISIS_W), ("ruler_a", RULER_A),
+        ("ruler_b", RULER_B), ("convert", CONVERT), ("schism", SCHISM), ("kin_shift", KIN_SHIFT), ("kin_kinds", KIN_KINDS as f64), ("law_risk", LAW_RISK),
+        ("level_risk", LEVEL_RISK), ("tech_spread", TECH_SPREAD), ("shock_loss", SHOCK_LOSS), ("faiths0", FAITHS0 as f64), ("copy_every", COPY_EVERY as f64),
+        ("copies", COPIES as f64), ("civ_base", CIV_BASE),
     ]
     .into_iter()
     .collect()
@@ -463,72 +398,19 @@ pub fn params_py() -> BTreeMap<&'static str, PyNum> {
     use par_py::*;
     use PyNum::{Float as F, Int as I};
     [
-        ("r0", F(R0_GROWTH)),
-        ("rho0", F(RHO0)),
-        ("c", F(C)),
-        ("a", F(A)),
-        ("k_max", F(K_MAX)),
-        ("b", F(B)),
-        ("beta", F(BETA)),
-        ("delta", F(DELTA)),
-        ("alpha", F(ALPHA)),
-        ("K_min", F(K_MIN)),
-        ("rk_h", F(RK_H)),
-        ("rk_sub", I(RK_SUB as i64)),
-        ("w_init", F(W_INIT)),
-        ("R0", F(R0)),
-        ("ifr", F(IFR)),
-        ("imm_loss", F(IMM_LOSS)),
-        ("seed_p", F(SEED_P)),
-        ("spread_p", F(SPREAD_P)),
-        ("hops", I(HOPS as i64)),
-        ("A_min", F(A_MIN)),
-        ("w_ref", F(W_REF)),
-        ("bankrupt_mult", F(BANKRUPT_MULT)),
-        ("def_bonus", F(DEF_BONUS)),
-        ("css_k", I(CSS_K)),
-        ("war_p", F(WAR_P)),
-        ("peace_p", F(PEACE_P)),
-        ("war_cost", F(WAR_COST)),
-        ("war_dead", F(WAR_DEAD)),
-        ("war_dead_mult", I(WAR_DEAD_MULT as i64)),
-        ("war_dead_cap", F(WAR_DEAD_CAP)),
-        ("size_free", I(SIZE_FREE as i64)),
-        ("size_pen", F(SIZE_PEN)),
-        ("truce_min", I(TRUCE_MIN)),
-        ("truce_max", I(TRUCE_MAX)),
-        ("coh_new", F(COH_NEW)),
-        ("coh_union", F(COH_UNION)),
-        ("coh_home", F(COH_HOME)),
-        ("coh_rate", F(COH_RATE)),
-        ("faith_pen", F(FAITH_PEN)),
-        ("union_p", F(UNION_P)),
-        ("sec_below", F(SEC_BELOW)),
-        ("sec_p", F(SEC_P)),
-        ("w_coll", F(W_COLL)),
-        ("coll_p", F(COLL_P)),
-        ("coll_coh", F(COLL_COH)),
-        ("kin_crisis_w", F(KIN_CRISIS_W)),
-        ("ruler_a", F(RULER_A)),
-        ("ruler_b", F(RULER_B)),
-        ("convert", F(CONVERT)),
-        ("schism", F(SCHISM)),
-        ("kin_shift", F(KIN_SHIFT)),
-        ("kin_kinds", I(KIN_KINDS)),
-        ("law_risk", F(LAW_RISK)),
-        ("level_risk", F(LEVEL_RISK)),
-        ("tech_spread", F(TECH_SPREAD)),
-        ("shock_loss", F(SHOCK_LOSS)),
-        ("faiths0", I(FAITHS0 as i64)),
-        ("copy_every", I(COPY_EVERY)),
-        ("copies", I(COPIES as i64)),
-        ("civ_base", F(CIV_BASE)),
-        ("A_nodes", I(A_NODES)),
-        ("A_round", I(A_ROUND)),
-        ("dec_round", I(DEC_ROUND)),
-        ("f0_round", I(F0_ROUND)),
-        ("f0_skip", I(F0_SKIP)),
-        ("f0_years", I(F0_YEARS)),
+        ("r0", F(R0_GROWTH)), ("rho0", F(RHO0)), ("c", F(C)), ("a", F(A)), ("k_max", F(K_MAX)), ("b", F(B)), ("beta", F(BETA)), ("delta", F(DELTA)),
+        ("alpha", F(ALPHA)), ("K_min", F(K_MIN)), ("rk_h", F(RK_H)), ("rk_sub", I(RK_SUB as i64)), ("w_init", F(W_INIT)), ("R0", F(R0)), ("ifr", F(IFR)),
+        ("imm_loss", F(IMM_LOSS)), ("seed_p", F(SEED_P)), ("spread_p", F(SPREAD_P)), ("hops", I(HOPS as i64)), ("A_min", F(A_MIN)), ("w_ref", F(W_REF)),
+        ("bankrupt_mult", F(BANKRUPT_MULT)), ("def_bonus", F(DEF_BONUS)), ("css_k", I(CSS_K)), ("war_p", F(WAR_P)), ("peace_p", F(PEACE_P)),
+        ("war_cost", F(WAR_COST)), ("war_dead", F(WAR_DEAD)), ("war_dead_mult", I(WAR_DEAD_MULT as i64)), ("war_dead_cap", F(WAR_DEAD_CAP)),
+        ("size_free", I(SIZE_FREE as i64)), ("size_pen", F(SIZE_PEN)), ("truce_min", I(TRUCE_MIN)), ("truce_max", I(TRUCE_MAX)), ("coh_new", F(COH_NEW)),
+        ("coh_union", F(COH_UNION)), ("coh_home", F(COH_HOME)), ("coh_rate", F(COH_RATE)), ("faith_pen", F(FAITH_PEN)), ("union_p", F(UNION_P)),
+        ("sec_below", F(SEC_BELOW)), ("sec_p", F(SEC_P)), ("w_coll", F(W_COLL)), ("coll_p", F(COLL_P)), ("coll_coh", F(COLL_COH)),
+        ("kin_crisis_w", F(KIN_CRISIS_W)), ("ruler_a", F(RULER_A)), ("ruler_b", F(RULER_B)), ("convert", F(CONVERT)), ("schism", F(SCHISM)),
+        ("kin_shift", F(KIN_SHIFT)), ("kin_kinds", I(KIN_KINDS)), ("law_risk", F(LAW_RISK)), ("level_risk", F(LEVEL_RISK)), ("tech_spread", F(TECH_SPREAD)),
+        ("shock_loss", F(SHOCK_LOSS)), ("faiths0", I(FAITHS0 as i64)), ("copy_every", I(COPY_EVERY)), ("copies", I(COPIES as i64)),
+        ("civ_base", F(CIV_BASE)), ("A_nodes", I(A_NODES)), ("A_round", I(A_ROUND)), ("dec_round", I(DEC_ROUND)), ("f0_round", I(F0_ROUND)),
+        ("f0_skip", I(F0_SKIP)), ("f0_years", I(F0_YEARS)),
     ]
     .into_iter()
     .collect()
@@ -538,11 +420,7 @@ pub fn params_py() -> BTreeMap<&'static str, PyNum> {
 /// above 16 digits, exponent with a sign and at least two digits; integral values keep ".0").
 pub fn py_float_repr(x: f64) -> String {
     if x == 0.0 {
-        return if x.is_sign_negative() {
-            "-0.0".into()
-        } else {
-            "0.0".into()
-        };
+        return if x.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
     }
     let sci = format!("{:e}", x.abs());
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
@@ -555,32 +433,14 @@ pub fn py_float_repr(x: f64) -> String {
         } else if decpt >= n {
             format!("{}{}.0", digits, "0".repeat((decpt - n) as usize))
         } else {
-            format!(
-                "{}.{}",
-                &digits[..decpt as usize],
-                &digits[decpt as usize..]
-            )
+            format!("{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
         }
     } else {
         let e = decpt - 1;
-        let frac = if n > 1 {
-            format!(".{}", &digits[1..])
-        } else {
-            String::new()
-        };
-        format!(
-            "{}{}e{}{:02}",
-            &digits[..1],
-            frac,
-            if e < 0 { '-' } else { '+' },
-            e.abs()
-        )
+        let frac = if n > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        format!("{}{}e{}{:02}", &digits[..1], frac, if e < 0 { '-' } else { '+' }, e.abs())
     };
-    if x < 0.0 {
-        format!("-{body}")
-    } else {
-        body
-    }
+    if x < 0.0 { format!("-{body}") } else { body }
 }
 
 /// Python `json.dumps(PARAMS, sort_keys=True)` (default separators ", " and ": ").
@@ -598,10 +458,7 @@ pub fn params_py_json() -> String {
 /// params_hash (s04 A.1): BLAKE2b-64 of VERSION + json.dumps(PARAMS, sort_keys=True), 16 hex digits; equal to
 /// the Python reference value.
 pub fn params_hash() -> String {
-    format!(
-        "{:016x}",
-        we_core::canon::blake2b64(format!("{VERSION}{}", params_py_json()).as_bytes())
-    )
+    format!("{:016x}", we_core::canon::blake2b64(format!("{VERSION}{}", params_py_json()).as_bytes()))
 }
 
 #[derive(Clone, Debug, PartialEq)]

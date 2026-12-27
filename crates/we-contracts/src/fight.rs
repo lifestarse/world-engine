@@ -83,10 +83,7 @@ pub struct FightEvent {
 impl FightEvent {
     /// The projection without engine numbers.
     pub fn public(&self) -> FightEvent {
-        FightEvent {
-            data: SimpleValue::NULL,
-            ..self.clone()
-        }
+        FightEvent { data: SimpleValue::NULL, ..self.clone() }
     }
 }
 
@@ -105,11 +102,7 @@ pub struct StrikeGear {
 impl Record for StrikeGear {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
-        e.rule(
-            self.defense != Some(Defense::Parry) && self.defense_item.is_some(),
-            "strike_gear.defense_item",
-            "only a parry uses an item",
-        );
+        e.rule(self.defense != Some(Defense::Parry) && self.defense_item.is_some(), "strike_gear.defense_item", "only a parry uses an item");
         e.finish()
     }
 }
@@ -226,12 +219,7 @@ impl BodyState {
 impl Record for BodyState {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
-        for (k, v) in [
-            ("body.immersed_s", self.immersed_s),
-            ("body.breath_held_s", self.breath_held_s),
-            ("body.hands_numb_at_s", self.hands_numb_at_s),
-            ("body.choke_out_s", self.choke_out_s),
-        ] {
+        for (k, v) in [("body.immersed_s", self.immersed_s), ("body.breath_held_s", self.breath_held_s), ("body.hands_numb_at_s", self.hands_numb_at_s), ("body.choke_out_s", self.choke_out_s)] {
             if let Some(v) = v {
                 e.nonneg(k, v);
             }
@@ -259,11 +247,7 @@ impl Record for ActorSheet {
         e.positive("sheet.mass_kg", self.mass_kg);
         e.positive("sheet.height_m", self.height_m);
         e.nonneg("sheet.blood_lost_l", self.blood_lost_l);
-        e.rule(
-            self.skills.values().any(|v| *v > SWIM_SKILL_MAX),
-            "sheet.skills",
-            "0..=100",
-        );
+        e.rule(self.skills.values().any(|v| *v > SWIM_SKILL_MAX), "sheet.skills", "0..=100");
         for w in &self.wounds {
             e.nested(w);
         }
@@ -350,10 +334,7 @@ pub struct FightItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet_mass_kg: Option<f64>,
     /// An aid item used up by its use (s10 2.8 Item.consumed): a bandage or tourniquet stays on the patient.
-    #[serde(
-        default = "crate::validate::yes",
-        skip_serializing_if = "crate::validate::is_true"
-    )]
+    #[serde(default = "crate::validate::yes", skip_serializing_if = "crate::validate::is_true")]
     pub consumed: bool,
 }
 
@@ -380,11 +361,7 @@ impl Formation {
     pub fn behind(&self, actor: ActorId) -> Option<ActorId> {
         for (r, rank) in self.ranks.iter().enumerate() {
             if let Some(i) = rank.iter().position(|a| *a == actor) {
-                return self
-                    .ranks
-                    .get(r + 1)
-                    .and_then(|next| next.get(i).or(next.last()))
-                    .copied();
+                return self.ranks.get(r + 1).and_then(|next| next.get(i).or(next.last())).copied();
             }
         }
         None
@@ -527,27 +504,12 @@ impl FightState {
     }
     /// Combatants still fighting (not fled, captive, surrendered, out or drowned).
     pub fn active(&self) -> Vec<ActorId> {
-        let gone = [
-            FightStatus::Fled,
-            FightStatus::Captive,
-            FightStatus::Surrendered,
-            FightStatus::Out,
-            FightStatus::Drowned,
-            FightStatus::Dead,
-        ];
-        self.sides
-            .keys()
-            .copied()
-            .filter(|a| !gone.iter().any(|s| self.has_status(*a, *s)))
-            .collect()
+        let gone = [FightStatus::Fled, FightStatus::Captive, FightStatus::Surrendered, FightStatus::Out, FightStatus::Drowned, FightStatus::Dead];
+        self.sides.keys().copied().filter(|a| !gone.iter().any(|s| self.has_status(*a, *s))).collect()
     }
     /// Sides with at least one active combatant, sorted.
     pub fn active_sides(&self) -> BTreeSet<SideId> {
-        self.active()
-            .iter()
-            .filter_map(|a| self.sides.get(a))
-            .copied()
-            .collect()
+        self.active().iter().filter_map(|a| self.sides.get(a)).copied().collect()
     }
 }
 
@@ -559,21 +521,9 @@ impl Record for FightState {
         e.opt_finite("fight.env.blow_db", self.env.blow_db);
         e.opt_finite("fight.env.ambient_db", self.env.ambient_db);
         e.nested(&self.env.body);
-        e.rule(
-            self.bodies.keys().any(|a| !self.sides.contains_key(a)),
-            "fight.sides",
-            "every body has a side",
-        );
-        e.rule(
-            self.grabbed.iter().any(|(h, g)| *h == g.target),
-            "fight.grabbed",
-            "grabs oneself",
-        );
-        e.rule(
-            self.covers.iter().any(|(p, c)| p == c),
-            "fight.covers",
-            "covers oneself",
-        );
+        e.rule(self.bodies.keys().any(|a| !self.sides.contains_key(a)), "fight.sides", "every body has a side");
+        e.rule(self.grabbed.iter().any(|(h, g)| *h == g.target), "fight.grabbed", "grabs oneself");
+        e.rule(self.covers.iter().any(|(p, c)| p == c), "fight.covers", "covers oneself");
         for s in self.bodies.values() {
             e.nested(s);
         }
@@ -623,11 +573,7 @@ impl Record for FightEnd {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         let needs_holder = matches!(self.reason, FightEndReason::Fled | FightEndReason::Won);
-        e.rule(
-            needs_holder != self.holder.is_some(),
-            "fight_end.holder",
-            "holder iff fled or won",
-        );
+        e.rule(needs_holder != self.holder.is_some(), "fight_end.holder", "holder iff fled or won");
         e.rule(!self.side_stopped, "fight_end.side_stopped", "always true");
         e.finish()
     }
@@ -843,89 +789,36 @@ impl WeaponRecord {
 /// arguments; random draws use only the given stream.
 pub trait FightPorts {
     #[allow(clippy::too_many_arguments)]
-    fn check(
-        &self,
-        sheet: &ActorSheet,
-        skill: SkillId,
-        rng: Stream,
-        difficulty: Difficulty,
-        tool: &SimpleValue,
-        env: &FightEnv,
-        advantage: u32,
-        disadvantage: u32,
-        modifier: i32,
-    ) -> Known<CheckResult>;
+    fn check(&self, sheet: &ActorSheet, skill: SkillId, rng: Stream, difficulty: Difficulty, tool: &SimpleValue, env: &FightEnv, advantage: u32, disadvantage: u32, modifier: i32) -> Known<CheckResult>;
     fn opposed(&self, active: &CheckResult, passive: &CheckResult) -> Known<OpposedResult>;
     fn force_vs_force(&self, a: &ActorSheet, b: &ActorSheet, rng: Stream) -> Known<ForceContest>;
     fn save_shock(&self, sheet: &ActorSheet, rng: Stream) -> Known<ShockEffect>;
     fn capacities(&self, sheet: &ActorSheet) -> Known<Capacities>;
     fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus>;
-    fn passive_attention(
-        &self,
-        observer: &ActorSheet,
-        signal: &FightSignal,
-        env: &FightEnv,
-    ) -> Known<AttentionResult>;
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult>;
     fn effective_force_n(&self, sheet: &ActorSheet) -> Known<f64>;
     fn start_turn(&self, sheet: &ActorSheet, round_s: f64) -> Known<TurnBudget>;
     /// Spend from a turn budget; false if not enough.
     fn spend(&self, turn: &mut TurnBudget, what: TurnSpend, amount: f64) -> bool;
     /// Costs half the movement budget.
     fn stand_up(&self, sheet: &mut ActorSheet, turn: &mut TurnBudget, round_s: f64) -> Known<()>;
-    fn add_condition(
-        &self,
-        sheet: &mut ActorSheet,
-        name: &ConditionKey,
-        until_s: Option<f64>,
-        level: u8,
-    );
+    fn add_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey, until_s: Option<f64>, level: u8);
     fn remove_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey);
     /// WEAPONS table ("fist" must exist: it gives arm reach).
     fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord>;
-    fn strike_wound(
-        &self,
-        attacker: &ActorSheet,
-        defender: &ActorSheet,
-        spec: &StrikeSpec,
-        rng: Stream,
-        env: &FightEnv,
-    ) -> Known<StrikeResult>;
-    fn aid(
-        &self,
-        helper: &ActorSheet,
-        patient: &ActorSheet,
-        kind: AidKind,
-        rng: Stream,
-    ) -> Known<AidResult>;
-    fn fall_wound(
-        &self,
-        sheet: &ActorSheet,
-        height_m: f64,
-        surface: Surface,
-        rng: Stream,
-    ) -> Known<Option<Wound>>;
+    fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult>;
+    fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult>;
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>>;
     /// Fight = physics round_s.
     fn step_seconds(&self, kind: SceneKind) -> f64;
     fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64>;
-    fn drag_plan(
-        &self,
-        carriers: &[ActorSheet],
-        load: &DragLoad,
-        env: &FightEnv,
-    ) -> Known<DragResult>;
+    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult>;
     fn hold(&self, sheet: &ActorSheet, what: &HoldWhat) -> Known<f64>;
     /// One body-environment step. The body state goes in and comes back on `sheet.body`. A port that owns the
     /// breath of the body returns `breath_held_s` = Some whenever the head is under water in the step
     /// (`Airway::Water`); a port that leaves it to a world body returns None, and then no fight move ends
     /// that fighter's `Under`.
-    fn env_advance(
-        &self,
-        sheet: &ActorSheet,
-        place: &PlaceEnv,
-        seconds: f64,
-        rng: Stream,
-        effort_met: f64,
-    ) -> Known<EnvStepResult>;
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, rng: Stream, effort_met: f64) -> Known<EnvStepResult>;
     /// The port's own water map at a point. None = the map has no answer there: the depth and flow of
     /// `FightEnv.body` hold, and the point is land only when that gives no depth either. A port that knows
     /// the point is dry answers depth 0, or the water of `FightEnv.body` would cover it.
@@ -942,19 +835,8 @@ pub trait FightPorts {
     }
     /// Fear of 'actor' after a moment: 'events' are the fight events of that moment, 'rng' the stream
     /// of its saves (keyed by the fight).
-    fn morale(
-        &self,
-        state: &FightState,
-        actor: ActorId,
-        events: &[FightEvent],
-        rng: Stream,
-    ) -> Known<MoraleResult>;
-    fn species_can(
-        &self,
-        info: &CombatantInfo,
-        action: &MoveKey,
-        age_years: f64,
-    ) -> (bool, Option<crate::actions::CodeKey>);
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult>;
+    fn species_can(&self, info: &CombatantInfo, action: &MoveKey, age_years: f64) -> (bool, Option<crate::actions::CodeKey>);
     /// All the natural weapons of the fighter, or an empty list when one of them has no record; the caller
     /// then asks `weapon` for each key, which gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord>;

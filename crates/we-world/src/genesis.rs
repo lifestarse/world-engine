@@ -15,15 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use we_contracts::genesis::{GenesisSpec, TechConfig};
 use we_contracts::keys::{FactId, PolityId, SpeciesId};
-use we_contracts::polity::{
-    CountryCount, GenesisCounts, MapLore, PolityQuery, SocietyFault, SocietyWorld,
-};
+use we_contracts::polity::{CountryCount, GenesisCounts, MapLore, PolityQuery, SocietyFault, SocietyWorld};
 use we_contracts::ports::Society;
 use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
-use we_contracts::world::{
-    Biosphere, CosmicYear, HomeSetup, LifeConfig, PoliticalMap, SpeciesProfile,
-};
+use we_contracts::world::{Biosphere, CosmicYear, HomeSetup, LifeConfig, PoliticalMap, SpeciesProfile};
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Minute};
@@ -131,38 +127,22 @@ fn cosmos_error(e: CosmosError) -> GenesisError {
 
 /// The profile of the genesis species. The society engine alone chooses it (`MapLore::species`), so
 /// the home and the persons who live in it are always of one species.
-fn home_species<'a>(
-    lore: &MapLore,
-    bio: &'a Biosphere,
-) -> Result<&'a SpeciesProfile, GenesisError> {
-    lore.species.and_then(|id| bio.species(id)).ok_or_else(|| {
-        GenesisError::Sim(format!(
-            "the species of the home ({:?}) is not in the biosphere",
-            lore.species
-        ))
-    })
+fn home_species<'a>(lore: &MapLore, bio: &'a Biosphere) -> Result<&'a SpeciesProfile, GenesisError> {
+    lore.species
+        .and_then(|id| bio.species(id))
+        .ok_or_else(|| GenesisError::Sim(format!("the species of the home ({:?}) is not in the biosphere", lore.species)))
 }
 
 /// The sex of the genesis head. A native species gives one of its own sexes (a requested sex it has
 /// no body for is a wrong spec); the template keeps the request, or the draw every person gets.
-fn genesis_sex(
-    seed: WorldSeed,
-    life: &LifeService,
-    p: &SpeciesProfile,
-    spec: &GenesisSpec,
-) -> Result<Option<Sex>, GenesisError> {
+fn genesis_sex(seed: WorldSeed, life: &LifeService, p: &SpeciesProfile, spec: &GenesisSpec) -> Result<Option<Sex>, GenesisError> {
     if is_template(p) {
         return Ok(spec.sex);
     }
-    let rng = we_core::rng::Stream::root(seed)
-        .domain(DOMAIN_GENESIS)
-        .sub("head.body");
+    let rng = we_core::rng::Stream::root(seed).domain(DOMAIN_GENESIS).sub("head.body");
     match life.genesis_body_of(p, spec, rng) {
         Ok(body) => Ok(Some(body.sex)),
-        Err(e @ CosmosError::Life(_)) => Err(GenesisError::Spec(format!(
-            "species {:?}: {e}",
-            p.species_id
-        ))),
+        Err(e @ CosmosError::Life(_)) => Err(GenesisError::Spec(format!("species {:?}: {e}", p.species_id))),
         // A profile that breaks its own contract is a failure of the model.
         Err(e) => Err(cosmos_error(e)),
     }
@@ -229,8 +209,7 @@ fn derive_with(
     // Without life: the year search asks for the biosphere of each candidate year.
     let planet = cosmos.try_genesis_world(seed, spec).map_err(cosmos_error)?;
     let model = assemble(&cosmos, &planet).map_err(cosmos_error)?;
-    let society =
-        SocietyEngine::new(cfg.tech.clone(), names).with_targets(provider(cosmos.clone()));
+    let society = SocietyEngine::new(cfg.tech.clone(), names).with_targets(provider(cosmos.clone()));
     first_home(model, &life, society, spec, cfg)
 }
 
@@ -242,9 +221,7 @@ fn first_home(
     spec: &GenesisSpec,
     cfg: &EngineConfig,
 ) -> Result<Derived, GenesisError> {
-    first_home_with(model, life, society, spec, cfg, |m, year| {
-        m.with_life(life, spec, year)
-    })
+    first_home_with(model, life, society, spec, cfg, |m, year| m.with_life(life, spec, year))
 }
 
 /// The first candidate year that gives a home with a country (w1 3.2 step 2). `populate_year` sets
@@ -284,10 +261,7 @@ fn first_home_with(
             continue;
         };
         // The same species with the same shares have the same lead: no home search can change it.
-        if sexless
-            .as_ref()
-            .is_some_and(|b| b.species == bio.species && b.shares == bio.shares)
-        {
+        if sexless.as_ref().is_some_and(|b| b.species == bio.species && b.shares == bio.shares) {
             absent += 1;
             continue;
         }
@@ -295,41 +269,18 @@ fn first_home_with(
         // adult and child live through a local year of its weather. The relatives who live elsewhere
         // live in places that pass the same test. If no tried settlement passes, the untested choice
         // stands, for the relatives too, and the world records a gap.
-        let start = Minute::from_years_ceil(year)
-            .map(Instant::from_minute)
-            .unwrap_or(Instant::ZERO);
-        let day_min = we_sim::time::day_minutes(
-            model.sky.spin.solar_day_s.map(|s| s / 3600.0),
-            model.sky.spin.star_locked,
-        );
+        let start = Minute::from_years_ceil(year).map(Instant::from_minute).unwrap_or(Instant::ZERO);
+        let day_min = we_sim::time::day_minutes(model.sky.spin.solar_day_s.map(|s| s / 3600.0), model.sky.spin.star_locked);
         let mut probe = WorldOracles::bare();
         probe.cfg = cfg.sim.clone();
-        probe.weather = Some(Arc::new(we_sim::EngineWeather::from_model(
-            &model,
-            Epoch::new(start),
-        )));
+        probe.weather = Some(Arc::new(we_sim::EngineWeather::from_model(&model, Epoch::new(start))));
         let year_days = (model.calendar.year_s / 60.0 / f64::from(day_min.max(1))).ceil();
-        let days = if year_days.is_finite() {
-            year_days.clamp(1.0, f64::from(cfg.sim.max_catchup_days.max(1))) as u32
-        } else {
-            cfg.sim.max_catchup_days.max(1)
-        };
-        let livable = |lat: f64, lon: f64| {
-            we_sim::daily::livable(&probe, lat, lon, day_min, start, days).unwrap_or(true)
-        };
-        let world = SocietyWorld {
-            planet: &*model.surface,
-            conditions: &model.conditions,
-            biosphere: bio,
-            tech: &cfg.tech,
-        };
+        let days = if year_days.is_finite() { year_days.clamp(1.0, f64::from(cfg.sim.max_catchup_days.max(1))) as u32 } else { cfg.sim.max_catchup_days.max(1) };
+        let livable = |lat: f64, lon: f64| we_sim::daily::livable(&probe, lat, lon, day_min, start, days).unwrap_or(true);
+        let world = SocietyWorld { planet: &*model.surface, conditions: &model.conditions, biosphere: bio, tech: &cfg.tech };
         let tested = society.genesis_home(&world, spec, CosmicYear(year), Some(&livable));
         let harsh_home = matches!(tested, Err(SocietyFault::NoHome));
-        let got = if harsh_home {
-            society.genesis_home(&world, spec, CosmicYear(year), None)
-        } else {
-            tested
-        };
+        let got = if harsh_home { society.genesis_home(&world, spec, CosmicYear(year), None) } else { tested };
         match got {
             Ok((map, home, lore)) => {
                 let in_country = map
@@ -386,9 +337,7 @@ fn first_home_with(
         }
     }
     if absent == cfg.first_tries {
-        return Err(GenesisError::Spec(format!(
-            "none of {absent} candidate years has the requested species or sex: {last}"
-        )));
+        return Err(GenesisError::Spec(format!("none of {absent} candidate years has the requested species or sex: {last}")));
     }
     Err(GenesisError::NoSuitablePlace {
         tries: cfg.first_tries,
@@ -451,11 +400,7 @@ impl YearAnswers {
         if slot.as_ref().is_some_and(|a| a.year != year) {
             *slot = None;
         }
-        slot.get_or_insert_with(|| YearAnswers {
-            year,
-            facts: BTreeMap::new(),
-            guards: BTreeMap::new(),
-        })
+        slot.get_or_insert_with(|| YearAnswers { year, facts: BTreeMap::new(), guards: BTreeMap::new() })
     }
 }
 

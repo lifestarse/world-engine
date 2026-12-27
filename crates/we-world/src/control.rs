@@ -435,11 +435,7 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         let mut behind: BTreeSet<PersonId> = BTreeSet::new();
         for s in self.sessions.values() {
-            let free = self
-                .st
-                .people
-                .get(s.person)
-                .is_some_and(|p| p.scene_held.is_none());
+            let free = self.st.people.get(s.person).is_some_and(|p| p.scene_held.is_none());
             if !free || !self.needs_decision(s) {
                 continue;
             }
@@ -452,13 +448,10 @@ impl<S: EventStore> Engine<S> {
         let mut moved = false;
         for pid in behind {
             let stand = |st: &we_sim::WorldState| {
-                st.people
-                    .get(pid)
-                    .filter(|p| p.scene_held.is_none())
-                    .map(|p| {
-                        let asleep = p.body.as_ref().is_some_and(|b| b.asleep());
-                        (p.cursor, p.plan.busy_until, asleep)
-                    })
+                st.people.get(pid).filter(|p| p.scene_held.is_none()).map(|p| {
+                    let asleep = p.body.as_ref().is_some_and(|b| b.asleep());
+                    (p.cursor, p.plan.busy_until, asleep)
+                })
             };
             let Some(before) = stand(&self.st) else {
                 continue;
@@ -504,6 +497,7 @@ impl<S: EventStore> Engine<S> {
         }
         !due.is_empty()
     }
+
 }
 
 #[cfg(test)]

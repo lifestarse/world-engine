@@ -473,7 +473,5 @@ struct TestInflector {
 }
 
 mod registry_overrides_history_and_events;
-use registry_overrides_history_and_events::*;
 
 mod bank_person_names_follow_the_kin_graph;
-use bank_person_names_follow_the_kin_graph::*;

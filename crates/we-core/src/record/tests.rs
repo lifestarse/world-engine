@@ -11,20 +11,10 @@ impl EventPayload for Note {
 }
 
 fn versions() -> Versions {
-    Versions {
-        format: 1,
-        engine: "test".into(),
-        rng: 1,
-        data: Hash128::ZERO,
-    }
+    Versions { format: 1, engine: "test".into(), rng: 1, data: Hash128::ZERO }
 }
 fn note(m: i64, t: &str) -> Event {
-    Event::new(
-        Instant::at_minute(m),
-        Scope::World,
-        &Note { text: t.into() },
-    )
-    .unwrap()
+    Event::new(Instant::at_minute(m), Scope::World, &Note { text: t.into() }).unwrap()
 }
 fn rec() -> Record<MemStore> {
     let mut r = Record::open(MemStore::with_manifest(versions())).unwrap();
@@ -50,20 +40,10 @@ fn note_commit_verify() {
 
 #[test]
 fn chain_link_is_canonical() {
-    let body = RowBody::Seal {
-        at: Instant::at_minute(3),
-    };
+    let body = RowBody::Seal { at: Instant::at_minute(3) };
     let h1 = Row::link(Hash128::ZERO, EventSeq(1), Instant::ZERO, &body).unwrap();
-    let bytes = to_canon_bytes(&Hashed {
-        seq: EventSeq(1),
-        at: Instant::ZERO,
-        body: &body,
-    })
-    .unwrap();
-    assert_eq!(
-        String::from_utf8(bytes.clone()).unwrap(),
-        "{\"at\":{\"minute\":0},\"body\":{\"seal\":{\"at\":{\"minute\":3}}},\"seq\":1}"
-    );
+    let bytes = to_canon_bytes(&Hashed { seq: EventSeq(1), at: Instant::ZERO, body: &body }).unwrap();
+    assert_eq!(String::from_utf8(bytes.clone()).unwrap(), "{\"at\":{\"minute\":0},\"body\":{\"seal\":{\"at\":{\"minute\":3}}},\"seq\":1}");
     assert_eq!(h1, hash128_chain(Hash128::ZERO, &bytes));
 }
 
@@ -99,20 +79,12 @@ fn anchor_failure_after_commit_lags_then_catches_up() {
 fn snapshots_and_rewind() {
     let mut r = rec();
     r.add_events([note(1, "a")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":1}".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":1}".to_vec(), keep: true })).unwrap();
     let kept = r.head().seq;
     assert_eq!(kept, EventSeq(3));
     assert_eq!(r.save_points().unwrap(), vec![kept]);
     r.add_events([note(2, "b"), note(3, "c")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":2}".to_vec(),
-        keep: false,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":2}".to_vec(), keep: false })).unwrap();
     assert_eq!(r.load_snapshot().unwrap().unwrap(), b"{\"s\":2}".to_vec());
     let abandoned = r.head().seq;
     let bytes = r.rewind(kept, Instant::at_minute(4)).unwrap();
@@ -122,40 +94,21 @@ fn snapshots_and_rewind() {
     assert!(r.on_line(kept).unwrap());
     assert!(!r.on_line(EventSeq(kept.0 + 1)).unwrap());
     assert!(!r.on_line(abandoned).unwrap());
-    assert!(
-        !r.on_line(EventSeq(abandoned.0 + 1)).unwrap(),
-        "the branch row itself"
-    );
+    assert!(!r.on_line(EventSeq(abandoned.0 + 1)).unwrap(), "the branch row itself");
     assert!(r.on_line(r.head().seq).unwrap());
-    let live: Vec<u64> = r
-        .live_rows(EventSeq(1))
-        .unwrap()
-        .iter()
-        .map(|x| x.seq.0)
-        .collect();
+    let live: Vec<u64> = r.live_rows(EventSeq(1)).unwrap().iter().map(|x| x.seq.0).collect();
     assert_eq!(live, vec![1, 2, 3, abandoned.0 + 2]);
-    assert!(matches!(
-        r.rewind(EventSeq(2), Instant::ZERO),
-        Err(StoreError::NotKept(_))
-    ));
+    assert!(matches!(r.rewind(EventSeq(2), Instant::ZERO), Err(StoreError::NotKept(_))));
     assert!(r.verify().ok, "{:?}", r.verify());
 }
 
 #[test]
 fn return_to_abandoned_branch() {
     let mut r = rec();
-    r.commit(Some(SnapshotWrite {
-        bytes: b"1".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"1".to_vec(), keep: true })).unwrap();
     let p1 = r.head().seq; // 2
     r.add_events([note(1, "x")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"2".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"2".to_vec(), keep: true })).unwrap();
     let p2 = r.head().seq; // 4
     r.rewind(p1, Instant::ZERO).unwrap(); // 5, 6
     assert!(!r.on_line(p2).unwrap());
@@ -172,11 +125,7 @@ fn return_to_abandoned_branch() {
 fn forgery_is_detected() {
     let mut r = rec();
     r.add_events([note(1, "a")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":1}".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":1}".to_vec(), keep: true })).unwrap();
     r.add_events([note(2, "b")]);
     r.commit(None).unwrap();
     assert!(r.verify().ok);
@@ -188,11 +137,7 @@ fn forgery_is_detected() {
         }
     });
     let v = t.verify();
-    assert!(
-        !v.ok
-            && v.problems.contains(&VerifyProblem::ChainBroken)
-            && v.first_bad == Some(EventSeq(2))
-    );
+    assert!(!v.ok && v.problems.contains(&VerifyProblem::ChainBroken) && v.first_bad == Some(EventSeq(2)));
     // kept snapshot replaced / deleted
     let mut t = Record::open(r.store().clone()).unwrap();
     t.store_mut().tamper_kept(EventSeq(3), Some(b"{}".to_vec()));
@@ -203,33 +148,16 @@ fn forgery_is_detected() {
     // current snapshot forged together with its mark: mark is chained
     let mut t = Record::open(r.store().clone()).unwrap();
     t.store_mut().tamper_current(Some(b"{}".to_vec()));
-    t.store_mut().tamper_row(EventSeq(3), |row| {
-        row.body = RowBody::Snapshot {
-            hash: hash128(b"{}"),
-            kept: true,
-        }
-    });
+    t.store_mut().tamper_row(EventSeq(3), |row| row.body = RowBody::Snapshot { hash: hash128(b"{}"), kept: true });
     assert!(!t.verify().ok);
     // manifest changed / missing
     let mut t = Record::open(r.store().clone()).unwrap();
-    t.store_mut().set_manifest(Some(Versions {
-        format: 2,
-        ..versions()
-    }));
-    assert!(t
-        .verify()
-        .problems
-        .contains(&VerifyProblem::ManifestMismatch));
-    assert!(matches!(
-        t.versions(),
-        Err(StoreError::VersionMismatch { .. })
-    ));
+    t.store_mut().set_manifest(Some(Versions { format: 2, ..versions() }));
+    assert!(t.verify().problems.contains(&VerifyProblem::ManifestMismatch));
+    assert!(matches!(t.versions(), Err(StoreError::VersionMismatch { .. })));
     let mut t = Record::open(r.store().clone()).unwrap();
     t.store_mut().set_manifest(None);
-    assert!(t
-        .verify()
-        .problems
-        .contains(&VerifyProblem::ManifestMissing));
+    assert!(t.verify().problems.contains(&VerifyProblem::ManifestMissing));
     assert_eq!(t.versions(), Err(StoreError::ManifestMissing));
 }
 
@@ -242,10 +170,7 @@ fn anchor_problems_make_read_only() {
     s.set_anchor_malformed();
     let t = Record::open(s).unwrap();
     assert_eq!(t.read_only_reason(), Some("anchor unreadable"));
-    assert!(t
-        .verify()
-        .problems
-        .contains(&VerifyProblem::AnchorMalformed));
+    assert!(t.verify().problems.contains(&VerifyProblem::AnchorMalformed));
     let mut s = r.store().clone();
     s.truncate(EventSeq(2));
     let mut t = Record::open(s).unwrap();
@@ -253,28 +178,19 @@ fn anchor_problems_make_read_only() {
     t.add_events([note(3, "c")]);
     assert!(matches!(t.commit(None), Err(StoreError::ReadOnly(_))));
     let mut s = r.store().clone();
-    s.set_anchor(Some(Head {
-        seq: EventSeq(2),
-        hash: Hash128([7; 16]),
-    }));
+    s.set_anchor(Some(Head { seq: EventSeq(2), hash: Hash128([7; 16]) }));
     let t = Record::open(s).unwrap();
     assert_eq!(t.read_only_reason(), Some("log does not match anchor"));
     assert!(t.verify().problems.contains(&VerifyProblem::AnchorMismatch));
     let mut s = r.store().clone();
-    s.set_anchor(Some(Head {
-        seq: EventSeq(0),
-        hash: Hash128([1; 16]),
-    }));
+    s.set_anchor(Some(Head { seq: EventSeq(0), hash: Hash128([1; 16]) }));
     assert!(Record::open(s).unwrap().read_only_reason().is_some());
     let mut s = r.store().clone();
     s.set_anchor(None);
     assert!(Record::open(s).unwrap().read_only_reason().is_some());
     // an anchor that lags behind is fine
     let mut s = r.store().clone();
-    s.set_anchor(Some(Head {
-        seq: EventSeq(1),
-        hash: r.rows(EventSeq(1), EventSeq(1)).unwrap()[0].hash,
-    }));
+    s.set_anchor(Some(Head { seq: EventSeq(1), hash: r.rows(EventSeq(1), EventSeq(1)).unwrap()[0].hash }));
     assert_eq!(Record::open(s).unwrap().read_only_reason(), None);
 }
 
@@ -303,56 +219,29 @@ fn stamp_rules() {
     r.stamp(versions()).unwrap();
     assert!(r.stamp(versions()).is_err());
     let mut r2 = Record::open(MemStore::with_manifest(versions())).unwrap();
-    assert!(matches!(
-        r2.stamp(Versions {
-            format: 9,
-            ..versions()
-        }),
-        Err(StoreError::VersionMismatch { .. })
-    ));
+    assert!(matches!(r2.stamp(Versions { format: 9, ..versions() }), Err(StoreError::VersionMismatch { .. })));
     // auto-manifest: the first commit of a store created with a manifest starts with it
     r2.add_events([note(1, "x")]);
     r2.commit(None).unwrap();
-    assert!(matches!(
-        r2.rows(EventSeq(1), EventSeq(1)).unwrap()[0].body,
-        RowBody::Manifest(_)
-    ));
+    assert!(matches!(r2.rows(EventSeq(1), EventSeq(1)).unwrap()[0].body, RowBody::Manifest(_)));
     assert!(r2.verify().ok);
 }
 
 #[test]
 fn checkpoints_keyed_by_seq_and_branch_aware() {
     let mut r = rec();
-    r.commit(Some(SnapshotWrite {
-        bytes: b"p".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"p".to_vec(), keep: true })).unwrap();
     let p = r.head().seq;
-    let s1 = r
-        .checkpoint(Scope::World, 10, Instant::ZERO, b"y10")
-        .unwrap();
-    r.checkpoint(Scope::World, 20, Instant::ZERO, b"y20")
-        .unwrap();
-    assert_eq!(
-        r.checkpoint_state(Scope::World, 15).unwrap().unwrap(),
-        (10, s1, b"y10".to_vec())
-    );
+    let s1 = r.checkpoint(Scope::World, 10, Instant::ZERO, b"y10").unwrap();
+    r.checkpoint(Scope::World, 20, Instant::ZERO, b"y20").unwrap();
+    assert_eq!(r.checkpoint_state(Scope::World, 15).unwrap().unwrap(), (10, s1, b"y10".to_vec()));
     assert_eq!(r.checkpoint_state(Scope::World, 25).unwrap().unwrap().0, 20);
     assert!(r.checkpoint_state(Scope::World, 5).unwrap().is_none());
     r.rewind(p, Instant::ZERO).unwrap();
-    assert!(
-        r.checkpoint_state(Scope::World, 25).unwrap().is_none(),
-        "abandoned branch"
-    );
+    assert!(r.checkpoint_state(Scope::World, 25).unwrap().is_none(), "abandoned branch");
     // the same year can be checkpointed again on the new branch (fixes s02 7.2)
-    let s3 = r
-        .checkpoint(Scope::World, 10, Instant::ZERO, b"y10b")
-        .unwrap();
-    assert_eq!(
-        r.checkpoint_state(Scope::World, 10).unwrap().unwrap(),
-        (10, s3, b"y10b".to_vec())
-    );
+    let s3 = r.checkpoint(Scope::World, 10, Instant::ZERO, b"y10b").unwrap();
+    assert_eq!(r.checkpoint_state(Scope::World, 10).unwrap().unwrap(), (10, s3, b"y10b".to_vec()));
     assert!(r.verify().ok);
     let mut t = Record::open(r.store().clone()).unwrap();
     t.store_mut().tamper_checkpoint(s3, Some(b"zz".to_vec()));
@@ -363,59 +252,17 @@ fn checkpoints_keyed_by_seq_and_branch_aware() {
 #[test]
 fn store_validates_chain() {
     let mut s = MemStore::new();
-    let r1 = Row::chained(
-        Hash128::ZERO,
-        EventSeq(1),
-        Instant::ZERO,
-        RowBody::Seal { at: Instant::ZERO },
-    )
-    .unwrap();
+    let r1 = Row::chained(Hash128::ZERO, EventSeq(1), Instant::ZERO, RowBody::Seal { at: Instant::ZERO }).unwrap();
     let mut bad = r1.clone();
     bad.hash = Hash128([9; 16]);
-    assert!(matches!(
-        s.append(&[bad], None),
-        Err(StoreError::ChainBroken(_))
-    ));
-    let r2 = Row::chained(
-        r1.hash,
-        EventSeq(2),
-        Instant::ZERO,
-        RowBody::Seal { at: Instant::ZERO },
-    )
-    .unwrap();
-    assert!(matches!(
-        s.append(std::slice::from_ref(&r2), None),
-        Err(StoreError::StaleSeq { .. })
-    ));
+    assert!(matches!(s.append(&[bad], None), Err(StoreError::ChainBroken(_))));
+    let r2 = Row::chained(r1.hash, EventSeq(2), Instant::ZERO, RowBody::Seal { at: Instant::ZERO }).unwrap();
+    assert!(matches!(s.append(std::slice::from_ref(&r2), None), Err(StoreError::StaleSeq { .. })));
     s.append(&[r1, r2], None).unwrap();
     assert_eq!(s.head().seq, EventSeq(2));
-    let snap = Row::chained(
-        s.head().hash,
-        EventSeq(3),
-        Instant::ZERO,
-        RowBody::Snapshot {
-            hash: hash128(b"a"),
-            kept: true,
-        },
-    )
-    .unwrap();
-    assert!(s
-        .append(
-            std::slice::from_ref(&snap),
-            Some(&SnapshotWrite {
-                bytes: b"b".to_vec(),
-                keep: true
-            })
-        )
-        .is_err());
-    s.append(
-        &[snap],
-        Some(&SnapshotWrite {
-            bytes: b"a".to_vec(),
-            keep: true,
-        }),
-    )
-    .unwrap();
+    let snap = Row::chained(s.head().hash, EventSeq(3), Instant::ZERO, RowBody::Snapshot { hash: hash128(b"a"), kept: true }).unwrap();
+    assert!(s.append(std::slice::from_ref(&snap), Some(&SnapshotWrite { bytes: b"b".to_vec(), keep: true })).is_err());
+    s.append(&[snap], Some(&SnapshotWrite { bytes: b"a".to_vec(), keep: true })).unwrap();
     assert_eq!(s.kept_seqs().unwrap(), vec![EventSeq(3)]);
 }
 
@@ -425,26 +272,15 @@ fn store_validates_chain() {
 #[test]
 fn a_committed_pending_snapshot_survives_later_rows() {
     for later in [1, SEGMENT_ROWS as i64] {
-        let d = std::env::temp_dir().join(format!(
-            "we-core-record-{}-pending-{later}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("we-core-record-{}-pending-{later}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (path, pending) = (d.join("snapshot.json"), d.join("snapshot.json.pending"));
         let (first, second) = (b"{\"s\":1}".to_vec(), b"{\"s\":2}".to_vec());
         {
             let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
-            r.commit(Some(SnapshotWrite {
-                bytes: first.clone(),
-                keep: false,
-            }))
-            .unwrap();
+            r.commit(Some(SnapshotWrite { bytes: first.clone(), keep: false })).unwrap();
             r.add_events([note(1, "a")]);
-            r.commit(Some(SnapshotWrite {
-                bytes: second.clone(),
-                keep: false,
-            }))
-            .unwrap();
+            r.commit(Some(SnapshotWrite { bytes: second.clone(), keep: false })).unwrap();
             r.add_events((0..later).map(|m| note(2 + m, "b")));
             r.commit(None).unwrap();
         }
@@ -452,11 +288,7 @@ fn a_committed_pending_snapshot_survives_later_rows() {
         std::fs::write(&path, &first).unwrap();
         let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
         assert_eq!(ro.load_snapshot().unwrap(), Some(second.clone()));
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            first,
-            "a read-only open repairs nothing"
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), first, "a read-only open repairs nothing");
         assert_eq!(std::fs::read(&pending).unwrap(), second);
         let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
         assert_eq!(r.load_snapshot().unwrap(), Some(second.clone()));
@@ -474,25 +306,12 @@ fn with_failed_rename(name: &str) -> (PathBuf, Record<DirStore>) {
     let d = std::env::temp_dir().join(format!("we-core-record-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":1}".to_vec(),
-        keep: false,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":1}".to_vec(), keep: false })).unwrap();
     std::fs::remove_file(d.join("snapshot.json")).unwrap();
     std::fs::create_dir(d.join("snapshot.json")).unwrap();
     r.add_events([note(1, "a")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":2}".to_vec(),
-        keep: false,
-    }))
-    .unwrap();
-    assert!(
-        r.anchor_lag()
-            .is_some_and(|l| l.contains("snapshot rename pending")),
-        "{:?}",
-        r.anchor_lag()
-    );
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":2}".to_vec(), keep: false })).unwrap();
+    assert!(r.anchor_lag().is_some_and(|l| l.contains("snapshot rename pending")), "{:?}", r.anchor_lag());
     assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
     (d, r)
 }
@@ -521,14 +340,7 @@ fn a_read_only_open_reads_the_lag_from_the_files() {
     r.commit(None).unwrap();
     let live = r.anchor_lag().expect("the anchor could not be written");
     assert!(live.starts_with("anchor not written: "), "{live}");
-    assert_eq!(
-        lag(&d),
-        Some(format!(
-            "anchor at row {}, head at row {}",
-            old.0,
-            r.head().seq.0
-        ))
-    );
+    assert_eq!(lag(&d), Some(format!("anchor at row {}, head at row {}", old.0, r.head().seq.0)));
     std::fs::remove_dir(&blocked).unwrap();
     r.add_events([note(3, "c")]);
     r.commit(None).unwrap();
@@ -536,12 +348,7 @@ fn a_read_only_open_reads_the_lag_from_the_files() {
     // A pending file that cannot be read is named, and the log still opens.
     std::fs::create_dir(d.join("snapshot.json.pending")).unwrap();
     let ro = DirStore::open_read_only(&d).unwrap();
-    assert!(
-        ro.anchor_lag()
-            .is_some_and(|l| l.starts_with("pending snapshot unreadable: ")),
-        "{:?}",
-        ro.anchor_lag()
-    );
+    assert!(ro.anchor_lag().is_some_and(|l| l.starts_with("pending snapshot unreadable: ")), "{:?}", ro.anchor_lag());
     drop(r);
     std::fs::remove_dir_all(&d).unwrap();
 }
@@ -553,10 +360,7 @@ fn a_failed_snapshot_rename_is_finished_before_rows_without_a_snapshot() {
     let before = r.head();
     r.add_events([note(2, "b")]);
     assert!(matches!(r.commit(None), Err(StoreError::Io(_))));
-    assert_eq!(
-        (r.head(), r.store().head(), r.pending()),
-        (before, before, 1)
-    );
+    assert_eq!((r.head(), r.store().head(), r.pending()), (before, before, 1));
     assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
     std::fs::remove_dir(d.join("snapshot.json")).unwrap();
     r.commit(None).unwrap();
@@ -581,13 +385,7 @@ fn a_failed_snapshot_rename_survives_a_failed_commit_of_the_next_snapshot() {
     std::fs::write(&kept, b"").unwrap();
     let before = r.head();
     r.add_events([note(2, "b")]);
-    assert!(matches!(
-        r.commit(Some(SnapshotWrite {
-            bytes: b"{\"s\":3}".to_vec(),
-            keep: true
-        })),
-        Err(StoreError::Io(_))
-    ));
+    assert!(matches!(r.commit(Some(SnapshotWrite { bytes: b"{\"s\":3}".to_vec(), keep: true })), Err(StoreError::Io(_))));
     assert_eq!(r.head(), before);
     assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
     drop(r);
@@ -596,11 +394,7 @@ fn a_failed_snapshot_rename_survives_a_failed_commit_of_the_next_snapshot() {
     assert_eq!(r.head(), before);
     assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":2}".to_vec()));
     r.add_events([note(2, "b")]);
-    r.commit(Some(SnapshotWrite {
-        bytes: b"{\"s\":3}".to_vec(),
-        keep: true,
-    }))
-    .unwrap();
+    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":3}".to_vec(), keep: true })).unwrap();
     assert_eq!(r.load_snapshot().unwrap(), Some(b"{\"s\":3}".to_vec()));
     assert!(r.verify().ok, "{:?}", r.verify());
     drop(r);

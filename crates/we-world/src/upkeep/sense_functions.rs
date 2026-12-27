@@ -1,8 +1,7 @@
-use super::*;
 
 /// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`); wounds
 /// that do not fit the schema are skipped.
-pub(in super::super) fn sense_functions(
+pub(super) fn sense_functions(
     wounds: &[we_body::types::Wound],
 ) -> we_contracts::perception::SensesPartFunctions {
     let fit: Vec<we_body::types::Wound> =

@@ -2,7 +2,7 @@ use super::*;
 
 impl NameService {
     /// Frozen forms: every case equals the display (used when an inflector's output fails validation).
-    pub(in super::super) fn frozen_forms(&self, d: &NameDraft, kind: NameKind) -> InflectedForms {
+    pub(super) fn frozen_forms(&self, d: &NameDraft, kind: NameKind) -> InflectedForms {
         let n = self.inflector.cases().len().max(1);
         InflectedForms {
             sg: vec![d.display.clone(); n],
@@ -21,7 +21,7 @@ impl NameService {
     /// display, indeclinable means all forms equal; one part form per part, each valid too). Invalid
     /// plugin output is replaced by frozen forms with source Guess. The whole source is the worst of the
     /// whole and its parts (s05 3.7).
-    pub(in super::super) fn checked_forms(
+    pub(super) fn checked_forms(
         &self,
         draft: &NameDraft,
         kind: NameKind,

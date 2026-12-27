@@ -23,11 +23,7 @@ fn learn_without_skill_what_skill() {
 #[test]
 fn no_sky_time_by_sky() {
     let mut x = KFacts::human(p(1));
-    x.sky = Some(KSky {
-        sun: false,
-        stars: false,
-        cloud: 1.0,
-    });
+    x.sky = Some(KSky { sun: false, stars: false, cloud: 1.0 });
     let v = judge(&KFrame::new(KCls::TimeBySky, p(1)), &x);
     assert!(!v.ok());
 }

@@ -10,58 +10,28 @@ use super::*;
 pub fn notices(s: &Scene, observer: ActorId, other: ActorId) -> bool {
     use we_contracts::perception::PerceptSource;
     use we_perception::senses::{bearing::in_cone, observer::FIELD_DEG};
-    let Some(me) = s.actor(observer).filter(|x| x.able()) else {
-        return false;
-    };
-    let (Some(p), Some(q)) = (me.pos, s.pos(other)) else {
-        return false;
-    };
-    let in_field =
-        me.beast.is_some() || geom::rel_deg(p, me.facing, q).is_none_or(|r| in_cone(r, FIELD_DEG));
+    let Some(me) = s.actor(observer).filter(|x| x.able()) else { return false };
+    let (Some(p), Some(q)) = (me.pos, s.pos(other)) else { return false };
+    let in_field = me.beast.is_some() || geom::rel_deg(p, me.facing, q).is_none_or(|r| in_cone(r, FIELD_DEG));
     let perceived = s.perception.last.get(&observer).is_some_and(|l| {
-        l.iter()
-            .filter(|x| {
-                x.src == PerceptSource::Actor(other) && !x.flags.contains(&PerceptFlag::Stale)
-            })
-            .any(|x| match x.level {
-                PerceptLevel::Sight(v) => v != SightLevel::None && in_field,
-                PerceptLevel::Touch(t) => t != TouchLevel::None,
-                _ => false,
-            })
+        l.iter().filter(|x| x.src == PerceptSource::Actor(other) && !x.flags.contains(&PerceptFlag::Stale)).any(|x| match x.level {
+            PerceptLevel::Sight(v) => v != SightLevel::None && in_field,
+            PerceptLevel::Touch(t) => t != TouchLevel::None,
+            _ => false,
+        })
     });
     perceived || touching(s, observer, p, other, q)
 }
 
 /// Touch contact between two fighters (w3 3.6.5): within the touch distance with no wall between (s08
 /// 3.12), one holding the other, or a blow or a grab of `other` that `observer` felt last moment.
-pub(in super::super) fn touching(
-    s: &Scene,
-    observer: ActorId,
-    p: Xy,
-    other: ActorId,
-    q: Xy,
-) -> bool {
-    let near = p.dist(q) <= we_perception::senses::channels::TOUCH_M
-        && !crate::perception::barrier(s, p, q).is_some_and(|b| b.sight_blocked);
-    let holds = |a: ActorId, b: ActorId| {
-        s.fight
-            .as_ref()
-            .and_then(|f| f.grabbed.get(&a))
-            .is_some_and(|g| g.target == b)
-    };
+pub(super) fn touching(s: &Scene, observer: ActorId, p: Xy, other: ActorId, q: Xy) -> bool {
+    let near = p.dist(q) <= we_perception::senses::channels::TOUCH_M && !crate::perception::barrier(s, p, q).is_some_and(|b| b.sight_blocked);
+    let holds = |a: ActorId, b: ActorId| s.fight.as_ref().and_then(|f| f.grabbed.get(&a)).is_some_and(|g| g.target == b);
     let felt = |e: &SceneEvent| {
-        e.moment < s.moment
-            && e.actor == Some(other)
-            && e.target == Target::Actor(observer)
-            && matches!(&e.kind, SceneEventKind::Fight { code, .. } if CONTACT_CODES.contains(&code.as_str()))
+        e.moment < s.moment && e.actor == Some(other) && e.target == Target::Actor(observer) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if CONTACT_CODES.contains(&code.as_str()))
     };
-    near || holds(other, observer)
-        || holds(observer, other)
-        || s.events
-            .iter()
-            .rev()
-            .take_while(|e| e.moment + 1 >= s.moment)
-            .any(felt)
+    near || holds(other, observer) || holds(observer, other) || s.events.iter().rev().take_while(|e| e.moment + 1 >= s.moment).any(felt)
 }
 
 /// The fight context of the scene's current moment (dice stream, moment length, who notices whom): the one
@@ -81,11 +51,7 @@ pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> 
     let ports = ScenePorts::of(s);
     let see = |a: ActorId, b: ActorId| notices(s, a, b);
     let ctx = scene_ctx(s, &see);
-    let cx = we_fight::ctx::Cx {
-        p: &ports,
-        ctx: &ctx,
-        m: s.moment,
-    };
+    let cx = we_fight::ctx::Cx { p: &ports, ctx: &ctx, m: s.moment };
     Some(f(&cx, st))
 }
 
@@ -96,10 +62,7 @@ pub fn with_cx<R>(s: &Scene, f: impl FnOnce(&we_fight::ctx::Cx, &FightState) -> 
 /// the last fight moment (fainted, wounded) is chosen for as it is now. Empty without a fight.
 pub fn default_moves(s: &mut Scene) -> BTreeMap<ActorId, Move> {
     refresh_bodies(s);
-    with_cx(s, |cx, st| {
-        we_fight::controller::choose_moves(cx, st, &BTreeMap::new())
-    })
-    .unwrap_or_default()
+    with_cx(s, |cx, st| we_fight::controller::choose_moves(cx, st, &BTreeMap::new())).unwrap_or_default()
 }
 
 /// The scene target of a fight move's target, the exact inverse of the mapping in `fight_moves`:
@@ -118,14 +81,7 @@ pub fn scene_target(t: Option<&TargetRef>) -> Result<Target, TargetRef> {
 /// The fight options of an actor in the scene (s10 options over the scene's own ports and context);
 /// empty without a fight or for someone outside it.
 pub fn options_of(s: &Scene, a: ActorId) -> Vec<we_fight::options::MoveOption> {
-    with_cx(s, |cx, st| {
-        if st.bodies.contains_key(&a) {
-            we_fight::options::options(cx, st, a)
-        } else {
-            Vec::new()
-        }
-    })
-    .unwrap_or_default()
+    with_cx(s, |cx, st| if st.bodies.contains_key(&a) { we_fight::options::options(cx, st, a) } else { Vec::new() }).unwrap_or_default()
 }
 
 /// The fight's outcome now (s10 outcome over the scene's ports and context, with the blows that landed);
@@ -136,33 +92,18 @@ pub fn outcome_of(s: &Scene, hits: Option<u32>) -> Option<FightOutcome> {
 
 /// Resolves the moment over the scene as it is now. With the result comes who is dead by the fight's
 /// own rule: a Dead or Drowned status, or a sheet no body lives with.
-pub(in super::super) fn resolve_in(
-    s: &Scene,
-    state: &FightState,
-    moves: &BTreeMap<ActorId, Move>,
-    ports: &ScenePorts,
-) -> Result<(MomentResult, BTreeSet<ActorId>), FightError> {
+pub(super) fn resolve_in(s: &Scene, state: &FightState, moves: &BTreeMap<ActorId, Move>, ports: &ScenePorts) -> Result<(MomentResult, BTreeSet<ActorId>), FightError> {
     let see = |a: ActorId, b: ActorId| notices(s, a, b);
     let ctx = scene_ctx(s, &see);
     let r = we_fight::resolve::resolve_moment(state, moves, &ctx, ports)?;
-    let cx = we_fight::ctx::Cx {
-        p: ports,
-        ctx: &ctx,
-        m: r.state.moment,
-    };
-    let dead: BTreeSet<ActorId> = r
-        .state
-        .bodies
-        .keys()
-        .copied()
-        .filter(|a| !we_fight::predicates::alive(&cx, &r.state, *a))
-        .collect();
+    let cx = we_fight::ctx::Cx { p: ports, ctx: &ctx, m: r.state.moment };
+    let dead: BTreeSet<ActorId> = r.state.bodies.keys().copied().filter(|a| !we_fight::predicates::alive(&cx, &r.state, *a)).collect();
     Ok((r, dead))
 }
 
 /// A dead scene actor is out of the fight. The sheet may show no cause (killed by a hazard or in the
 /// world body), so the status tells the fight; a drowned fighter already counts as drowned.
-pub(in super::super) fn mark_dead(f: &mut FightState, a: ActorId) {
+pub(super) fn mark_dead(f: &mut FightState, a: ActorId) {
     let st = f.status.entry(a).or_default();
     st.insert(FightStatus::Out);
     if !st.contains(&FightStatus::Drowned) {
@@ -172,7 +113,7 @@ pub(in super::super) fn mark_dead(f: &mut FightState, a: ActorId) {
 
 /// Takes a fighter who is not in the scene any more out of the fight: off the arena and fled, until he
 /// comes back (`FightLink::before_inputs`).
-pub(in super::super) fn mark_left(f: &mut FightState, a: ActorId) {
+pub(super) fn mark_left(f: &mut FightState, a: ActorId) {
     f.arena.pos.remove(&a);
     f.status.entry(a).or_default().insert(FightStatus::Fled);
 }
@@ -198,7 +139,7 @@ pub fn leave(s: &mut Scene, who: &[ActorId]) {
 
 /// The speed of the current in a fight row's data, m/s: `flow_ms` where the row tells it (a current of unknown
 /// direction has no vector), else the length of `flow` (its east and north parts).
-pub(in super::super) fn flow_speed(data: &serde_json::Value) -> Option<f64> {
+pub(super) fn flow_speed(data: &serde_json::Value) -> Option<f64> {
     if let Some(ms) = data.get("flow_ms").and_then(|v| v.as_f64()) {
         return Some(ms);
     }
@@ -211,21 +152,11 @@ pub(in super::super) fn flow_speed(data: &serde_json::Value) -> Option<f64> {
 /// The gaps of a fight moment (events of code `gap`: what is missing, about whom) as rows of
 /// `Scene.diag`, which the world logs. The subject is what the gap is about, else the actor of the
 /// event, else the scene.
-pub(in super::super) fn note_fight_gaps(s: &mut Scene, events: &[FightEvent]) {
-    for e in events
-        .iter()
-        .filter(|e| e.code.as_str() == we_fight::codes::Code::Gap.key())
-    {
+pub(super) fn note_fight_gaps(s: &mut Scene, events: &[FightEvent]) {
+    for e in events.iter().filter(|e| e.code.as_str() == we_fight::codes::Code::Gap.key()) {
         let text = |k: &str| e.data.get().get(k).and_then(|v| v.as_str());
-        let subject = text("about")
-            .map(str::to_string)
-            .or_else(|| e.actor.map(|a| a.to_string()))
-            .unwrap_or_else(|| s.key.clone());
-        s.gap(
-            LinkId::Fight,
-            text("what").unwrap_or("fight.gap_without_code"),
-            subject,
-        );
+        let subject = text("about").map(str::to_string).or_else(|| e.actor.map(|a| a.to_string())).unwrap_or_else(|| s.key.clone());
+        s.gap(LinkId::Fight, text("what").unwrap_or("fight.gap_without_code"), subject);
     }
 }
 
@@ -238,13 +169,8 @@ pub(in super::super) fn note_fight_gaps(s: &mut Scene, events: &[FightEvent]) {
 pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     sync_gear(s);
     refresh_bodies(s);
-    let Some(mut state) = s.fight.clone() else {
-        return vec![];
-    };
-    let (here, gone): (BTreeMap<ActorId, ActorSheet>, BTreeMap<ActorId, ActorSheet>) =
-        std::mem::take(&mut state.bodies)
-            .into_iter()
-            .partition(|(a, _)| s.actors.contains_key(a));
+    let Some(mut state) = s.fight.clone() else { return vec![] };
+    let (here, gone): (BTreeMap<ActorId, ActorSheet>, BTreeMap<ActorId, ActorSheet>) = std::mem::take(&mut state.bodies).into_iter().partition(|(a, _)| s.actors.contains_key(a));
     state.bodies = here;
     let fm = fight_moves(s, moves);
     let ports = ScenePorts::of(s);
@@ -253,14 +179,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for rec in ports.kernel.take_attacks().iter() {
         if let Err(e) = s.attacks.insert(rec.clone()) {
             // one row per refused record: the diagnostics keep each subject once
-            let about = format!(
-                "{}: {} {} -> {} {}: {e}",
-                s.key,
-                rec.id(),
-                rec.attacker(),
-                rec.defender(),
-                rec.digest()
-            );
+            let about = format!("{}: {} {} -> {} {}: {e}", s.key, rec.id(), rec.attacker(), rec.defender(), rec.digest());
             s.gap(LinkId::Fight, "fight.attack_ledger", about);
         }
     }
@@ -287,55 +206,12 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         let p_hit = e.data.get().get("p_hit").and_then(|v| v.as_f64());
         // a water row names the body in the water as its actor, and its target is a zone or nothing: he is
         // the one the water threatens
-        let threatened = if crate::body::WATER_CODES.contains(&e.code.as_str()) {
-            e.actor
-        } else {
-            target
-        };
+        let threatened = if crate::body::WATER_CODES.contains(&e.code.as_str()) { e.actor } else { target };
         // only a strike says whether its target was aware; the other facts are felt by whoever they happen to
-        s.fight_facts.push(RawFightFact {
-            code: e.code.as_str().to_string(),
-            actor: e.actor,
-            target: threatened,
-            weapon: e
-                .data
-                .get()
-                .get("weapon")
-                .and_then(|v| v.as_str())
-                .and_then(|w| WeaponKey::new(w).ok()),
-            p_hit,
-            depth_m: e.data.get().get("depth_m").and_then(|v| v.as_f64()),
-            flow_ms: flow_speed(e.data.get()),
-            aware: e
-                .data
-                .get()
-                .get("aware")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-        });
-        let weapon = e
-            .data
-            .get()
-            .get("weapon")
-            .and_then(|v| v.as_str())
-            .and_then(|w| WeaponKey::new(w).ok());
-        let cause = e
-            .data
-            .get()
-            .get("cause")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let mut ev = SceneEvent::new(
-            SceneEventKind::Fight {
-                code: e.code.as_str().to_string(),
-                forced: e.forced,
-                weapon,
-                part: e.part,
-                cause,
-            },
-            e.actor,
-            s.moment,
-        );
+        s.fight_facts.push(RawFightFact { code: e.code.as_str().to_string(), actor: e.actor, target: threatened, weapon: e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok()), p_hit, depth_m: e.data.get().get("depth_m").and_then(|v| v.as_f64()), flow_ms: flow_speed(e.data.get()), aware: e.data.get().get("aware").and_then(|v| v.as_bool()).unwrap_or(true) });
+        let weapon = e.data.get().get("weapon").and_then(|v| v.as_str()).and_then(|w| WeaponKey::new(w).ok());
+        let cause = e.data.get().get("cause").and_then(|v| v.as_str()).map(str::to_string);
+        let mut ev = SceneEvent::new(SceneEventKind::Fight { code: e.code.as_str().to_string(), forced: e.forced, weapon, part: e.part, cause }, e.actor, s.moment);
         if let Some(t) = target {
             ev = ev.on(Target::Actor(t));
         }
@@ -344,13 +220,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         // a cause makes no `Death` event: the world then asks the body, and notes a gap if it is silent.
         if e.code.as_str() == we_fight::codes::Code::Died.key() {
             if let Some(cause) = e.data.get().get("cause").and_then(|v| v.as_str()) {
-                out.push(SceneEvent::new(
-                    SceneEventKind::Death {
-                        cause: DeathCause::Other(cause.to_string()),
-                    },
-                    e.actor,
-                    s.moment,
-                ));
+                out.push(SceneEvent::new(SceneEventKind::Death { cause: DeathCause::Other(cause.to_string()) }, e.actor, s.moment));
             }
         }
     }
@@ -359,11 +229,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for (a, p) in &r.state.arena.pos {
         let fled = r.state.has_status(*a, FightStatus::Fled);
         if let Some(x) = s.actors.get_mut(a) {
-            x.pos = if fled {
-                None
-            } else {
-                Some(geom::clamp_arena(*p, side))
-            };
+            x.pos = if fled { None } else { Some(geom::clamp_arena(*p, side)) };
         }
     }
     // the scene's body copies follow the fight's sheets (new wounds, conditions)
@@ -382,11 +248,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
     // what the fight used up (a bandage on a wound) is gone from the scene too, else `sync_gear` brings it back
-    for i in state
-        .items
-        .keys()
-        .filter(|i| !r.state.items.contains_key(*i))
-    {
+    for i in state.items.keys().filter(|i| !r.state.items.contains_key(*i)) {
         s.consume(*i);
     }
     let mut st = r.state;
@@ -404,9 +266,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let down = down_now(s);
     // a faint of blood loss alone comes after the shock phase and has no row
     let told = we_fight::kernel::fallen(&r.events);
-    let untold = new_falls(&s.morale.down, &down)
-        .into_iter()
-        .filter(|a| !told.contains(a) && !ports.fell.contains(a));
+    let untold = new_falls(&s.morale.down, &down).into_iter().filter(|a| !told.contains(a) && !ports.fell.contains(a));
     s.morale.fell_late = r.fell_late.into_iter().chain(untold).collect();
     s.morale.down = down;
     out
@@ -418,11 +278,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
 /// hunger and diet follow the scene's beasts the same way (a beast fed or killed since is not hungry).
 pub fn refresh_bodies(s: &mut Scene) {
     let minute = s.minute;
-    let rows: Vec<(ActorId, ActorSheet, (bool, BTreeSet<DietItem>))> = s
-        .actors
-        .values()
-        .map(|a| (a.id, a.sheet.clone(), beast_drive(a, minute)))
-        .collect();
+    let rows: Vec<(ActorId, ActorSheet, (bool, BTreeSet<DietItem>))> = s.actors.values().map(|a| (a.id, a.sheet.clone(), beast_drive(a, minute))).collect();
     if let Some(f) = s.fight.as_mut() {
         for (a, sh, (hungry, eats)) in rows {
             if let Some(b) = f.bodies.get_mut(&a) {
@@ -442,21 +298,12 @@ pub fn refresh_bodies(s: &mut Scene) {
 /// the fight and on the scene sheet, and the world hears that the hold is over.
 pub fn release_out_of_reach(s: &mut Scene) {
     let Some(f) = s.fight.as_ref() else { return };
-    let at = |a: ActorId| {
-        s.actors
-            .get(&a)
-            .and_then(|x| x.pos.map(|p| (p, x.r_body())))
-    };
+    let at = |a: ActorId| s.actors.get(&a).and_then(|x| x.pos.map(|p| (p, x.r_body())));
     let in_reach = |h: ActorId, t: ActorId| match (at(h), at(t)) {
         (Some((p, rp)), Some((q, rq))) => p.dist(q) <= geom::FIST_REACH_M + rp + rq + 1e-9,
         _ => false,
     };
-    let ended: Vec<(ActorId, Grab)> = f
-        .grabbed
-        .iter()
-        .filter(|(h, g)| !in_reach(**h, g.target))
-        .map(|(h, g)| (*h, g.clone()))
-        .collect();
+    let ended: Vec<(ActorId, Grab)> = f.grabbed.iter().filter(|(h, g)| !in_reach(**h, g.target)).map(|(h, g)| (*h, g.clone())).collect();
     if ended.is_empty() {
         return;
     }
@@ -469,11 +316,7 @@ pub fn release_out_of_reach(s: &mut Scene) {
             x.sheet = b.clone();
         }
         if g.what == GrabWhat::Body {
-            s.effects.push(Effect::Grab {
-                who: h,
-                target: g.target,
-                on: false,
-            });
+            s.effects.push(Effect::Grab { who: h, target: g.target, on: false });
         }
     }
 }
@@ -491,8 +334,7 @@ impl Link for FightLink {
     /// sheets, the light, footing and ground of the moment, grapples out of reach released. A fighter who
     /// is no longer in the scene has fled the fight.
     fn before_inputs(&self, s: &mut Scene) -> LinkResult<()> {
-        let pos: Vec<(ActorId, Option<Xy>, bool)> =
-            s.actors.values().map(|a| (a.id, a.pos, a.alive)).collect();
+        let pos: Vec<(ActorId, Option<Xy>, bool)> = s.actors.values().map(|a| (a.id, a.pos, a.alive)).collect();
         let lux = s.lux();
         let footing = s.env.as_ref().map(|e| e.ground.footing);
         let seen = fight_body_env(s);
@@ -532,12 +374,7 @@ impl Link for FightLink {
                     mark_dead(f, a);
                 }
             }
-            let left: Vec<ActorId> = f
-                .sides
-                .keys()
-                .copied()
-                .filter(|a| !s.actors.contains_key(a))
-                .collect();
+            let left: Vec<ActorId> = f.sides.keys().copied().filter(|a| !s.actors.contains_key(a)).collect();
             for a in left {
                 mark_left(f, a);
             }
@@ -558,31 +395,19 @@ impl BeastLink {
     /// flight distance unless it is hungry for that prey; a hungry man-eater closes on the nearest person.
     pub fn step(s: &mut Scene) -> Vec<SceneEvent> {
         let mut out = Vec::new();
-        let ids: Vec<ActorId> = s
-            .actors
-            .values()
-            .filter(|a| a.beast.is_some() && a.alive && a.pos.is_some())
-            .map(|a| a.id)
-            .collect();
-        let in_fight =
-            |s: &Scene, a: ActorId| s.fight.as_ref().is_some_and(|f| f.active().contains(&a));
+        let ids: Vec<ActorId> = s.actors.values().filter(|a| a.beast.is_some() && a.alive && a.pos.is_some()).map(|a| a.id).collect();
+        let in_fight = |s: &Scene, a: ActorId| s.fight.as_ref().is_some_and(|f| f.active().contains(&a));
         for b in ids {
             if in_fight(s, b) {
                 continue;
             }
-            let Some(me) = s.actor(b).cloned() else {
-                continue;
-            };
-            let Some(info) = me.beast.clone() else {
-                continue;
-            };
+            let Some(me) = s.actor(b).cloned() else { continue };
+            let Some(info) = me.beast.clone() else { continue };
             if info.tame || info.restrained || info.trapped || info.fled {
                 continue;
             }
             let Some(p) = me.pos else { continue };
-            let Some((near, d)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else {
-                continue;
-            };
+            let Some((near, d)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
             let Some(q) = s.pos(near) else { continue };
             let step = info.speed_m_min / 60.0 * s.step_s;
             let (hungry, eats) = beast_drive(&me, s.minute);

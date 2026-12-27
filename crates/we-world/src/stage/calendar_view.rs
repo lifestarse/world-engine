@@ -24,7 +24,7 @@ pub fn act_line(act: SpeechAct) -> &'static str {
 
 /// Lower-case word stems of a line (\[NEW\] simplified `repeats.stems`: letters and digits, no
 /// ending table, since the engine's lines are not Russian).
-pub(in super::super) fn words_of(text: &str) -> Vec<String> {
+pub(super) fn words_of(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
         .filter(|w| !w.is_empty())
         .map(|w| w.to_lowercase())
@@ -33,7 +33,7 @@ pub(in super::super) fn words_of(text: &str) -> Vec<String> {
 
 /// Similarity of two strings, 2 * LCS / (|a| + |b|) over characters (stands in for
 /// `difflib.SequenceMatcher.ratio`; equal for equal strings, 0 for disjoint ones).
-pub(in super::super) fn char_ratio(a: &str, b: &str) -> f64 {
+pub(super) fn char_ratio(a: &str, b: &str) -> f64 {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     if a.is_empty() && b.is_empty() {
@@ -74,11 +74,7 @@ pub fn near_duplicate(a: &str, b: &str) -> bool {
     let one_edit = if wa.len() == wb.len() {
         wa.iter().zip(&wb).filter(|(x, y)| x != y).count() <= 1
     } else if wa.len().abs_diff(wb.len()) == 1 {
-        let (s, l) = if wa.len() < wb.len() {
-            (&wa, &wb)
-        } else {
-            (&wb, &wa)
-        };
+        let (s, l) = if wa.len() < wb.len() { (&wa, &wb) } else { (&wb, &wa) };
         let i = s.iter().zip(l.iter()).take_while(|(x, y)| x == y).count();
         s[i..] == l[i + 1..]
     } else {
@@ -183,7 +179,7 @@ pub fn syllables(text: &str) -> u32 {
     text.split_whitespace().map(word_syllables).sum()
 }
 
-pub(in super::super) fn is_vowel(c: char) -> bool {
+pub(super) fn is_vowel(c: char) -> bool {
     matches!(
         c.to_lowercase().next().unwrap_or(c),
         'a' | 'e'
@@ -204,7 +200,7 @@ pub(in super::super) fn is_vowel(c: char) -> bool {
     )
 }
 
-pub(in super::super) fn word_syllables(w: &str) -> u32 {
+pub(super) fn word_syllables(w: &str) -> u32 {
     let mut n = 0;
     let mut prev = false;
     let cyr = w.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
@@ -373,7 +369,7 @@ pub fn resolve_order(rows: &[(ActorId, f64, f64)]) -> Vec<ActorId> {
 }
 
 /// The person id of a rule arg: a number or `p<number>`.
-pub(in super::super) fn arg_person(a: &IntOrStr) -> Option<u64> {
+pub(super) fn arg_person(a: &IntOrStr) -> Option<u64> {
     match a {
         IntOrStr::Int(n) => u64::try_from(*n).ok(),
         IntOrStr::Str(s) => s.strip_prefix('p').unwrap_or(s).parse().ok(),

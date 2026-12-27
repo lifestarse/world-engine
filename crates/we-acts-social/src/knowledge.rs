@@ -10,9 +10,7 @@ use crate::contract::TOLD_BY;
 use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::scales::{
-    HearLevel, LangLevel, MemorySource, RefuseReason, Role, TRACE_FRESH, TRACE_OLD,
-};
+use we_contracts::scales::{HearLevel, LangLevel, MemorySource, RefuseReason, Role, TRACE_FRESH, TRACE_OLD};
 use we_core::id::{ActorId, PlaceId};
 use we_core::scale::{Difficulty, SkillId};
 
@@ -158,14 +156,7 @@ pub struct KClass {
 const AT: SkillId = SkillId::ATTENTION;
 
 /// Skills animals may practise.
-pub const BEAST_SKILLS: [SkillId; 6] = [
-    SkillId::ATHLETICS,
-    SkillId::STEALTH,
-    SkillId::DODGE,
-    SkillId::ATTENTION,
-    SkillId::WRESTLING,
-    SkillId::CLIMBING,
-];
+pub const BEAST_SKILLS: [SkillId; 6] = [SkillId::ATHLETICS, SkillId::STEALTH, SkillId::DODGE, SkillId::ATTENTION, SkillId::WRESTLING, SkillId::CLIMBING];
 
 /// Kind of an entity known to the actor.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

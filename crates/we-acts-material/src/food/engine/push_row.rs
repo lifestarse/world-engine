@@ -1,12 +1,6 @@
 use super::*;
 
-pub(in super::super) fn push_row(
-    rows: &mut Vec<ActionOption>,
-    cls: &str,
-    fr: &FoodFrame,
-    facts: &FoodFacts,
-    heat: bool,
-) {
+pub(super) fn push_row(rows: &mut Vec<ActionOption>, cls: &str, fr: &FoodFrame, facts: &FoodFacts, heat: bool) {
     let Ok(v) = judge(fr, facts) else { return };
     if v.class != cls {
         return;
@@ -18,16 +12,8 @@ pub(in super::super) fn push_row(
         "sniff" | "taste" | "pour" | "cover" | "chill" | "store" | "thaw" => 70.0,
         _ => 50.0,
     };
-    let row = ActionOption {
-        family: FOOD.into(),
-        class: cls.into(),
-        bindings: v.frame.roles.clone(),
-        rank,
-    };
-    if !rows
-        .iter()
-        .any(|r| r.class == row.class && r.bindings == row.bindings)
-    {
+    let row = ActionOption { family: FOOD.into(), class: cls.into(), bindings: v.frame.roles.clone(), rank };
+    if !rows.iter().any(|r| r.class == row.class && r.bindings == row.bindings) {
         rows.push(row);
     }
 }

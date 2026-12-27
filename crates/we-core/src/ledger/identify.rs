@@ -2,7 +2,7 @@ use super::*;
 
 impl LedgerState {
     /// Mutation half of an identity row; `check_identity` has passed.
-    pub(in super::super) fn identify(&mut self, seq: EventSeq, r: &IdentityRow) {
+    pub(super) fn identify(&mut self, seq: EventSeq, r: &IdentityRow) {
         let key: NameKey = (r.kind, r.scope, r.natural.clone());
         if let Some(target) = r.alias_of {
             let t = self.resolve(target);
@@ -20,10 +20,7 @@ impl LedgerState {
             self.ids.insert(key, t);
             return;
         }
-        let doc = r
-            .doc
-            .clone()
-            .unwrap_or_else(|| Value::Object(Default::default()));
+        let doc = r.doc.clone().unwrap_or_else(|| Value::Object(Default::default()));
         let born = canon::to_canon_bytes(&doc).unwrap_or_default();
         if r.kind == EntityKind::Address && doc.get("name").is_some() {
             if let Some(p) = r.scope {
@@ -34,31 +31,15 @@ impl LedgerState {
         self.born.insert(r.id, born);
         self.entities.insert(
             r.id,
-            Entity {
-                id: r.id,
-                kind: r.kind,
-                natural: r.natural.clone(),
-                scope: r.scope,
-                doc,
-                rev: 0,
-                at: r.at,
-            },
+            Entity { id: r.id, kind: r.kind, natural: r.natural.clone(), scope: r.scope, doc, rev: 0, at: r.at },
         );
     }
 
     /// Mutation half of an edit row; `check_edit` has passed.
-    pub(in super::super) fn edited(
-        &mut self,
-        seq: EventSeq,
-        r: &EditRow,
-        eid: LedgerId,
-        doc: Value,
-    ) {
+    pub(super) fn edited(&mut self, seq: EventSeq, r: &EditRow, eid: LedgerId, doc: Value) {
         let digest = edit_digest(eid, r.expect, &r.patch);
         self.keys.insert(r.key.clone(), (digest, seq));
-        let Some(got) = self.entities.get_mut(&eid) else {
-            return;
-        };
+        let Some(got) = self.entities.get_mut(&eid) else { return };
         if !canon_eq(&doc, &got.doc) {
             if got.kind == EntityKind::Address && doc.get("name") != got.doc.get("name") {
                 if let Some(p) = got.scope {
@@ -71,16 +52,9 @@ impl LedgerState {
         }
     }
 
-    pub(in super::super) fn rolled(&mut self, seq: EventSeq, r: &RollupRow) {
-        self.keys.insert(
-            r.key.clone(),
-            (rollup_digest(&r.scope, r.n, r.start, r.end), seq),
-        );
-        let e = self.rollups.entry(r.scope).or_insert(Rollup {
-            events: 0,
-            start: r.start,
-            end: r.end,
-        });
+    pub(super) fn rolled(&mut self, seq: EventSeq, r: &RollupRow) {
+        self.keys.insert(r.key.clone(), (rollup_digest(&r.scope, r.n, r.start, r.end), seq));
+        let e = self.rollups.entry(r.scope).or_insert(Rollup { events: 0, start: r.start, end: r.end });
         e.events = e.events.saturating_add(r.n);
         e.start = e.start.min(r.start);
         e.end = e.end.max(r.end);
@@ -103,15 +77,8 @@ impl LedgerState {
     }
 
     /// The id issued for a natural key, if any (follows aliases and merges).
-    pub fn known(
-        &self,
-        kind: EntityKind,
-        natural: &Natural,
-        scope: Option<PlanetId>,
-    ) -> Option<LedgerId> {
-        self.ids
-            .get(&(kind, scope, natural.clone()))
-            .map(|i| self.resolve(*i))
+    pub fn known(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> Option<LedgerId> {
+        self.ids.get(&(kind, scope, natural.clone())).map(|i| self.resolve(*i))
     }
 
     pub fn sealed(&self) -> Instant {
@@ -139,9 +106,7 @@ impl LedgerState {
 
     /// Address entities of a planet.
     pub fn places(&self, scope: PlanetId) -> impl Iterator<Item = &Entity> {
-        self.entities
-            .values()
-            .filter(move |e| e.kind == EntityKind::Address && e.scope == Some(scope))
+        self.entities.values().filter(move |e| e.kind == EntityKind::Address && e.scope == Some(scope))
     }
 
     pub fn is_stamped(&self) -> bool {
@@ -172,7 +137,7 @@ impl LedgerState {
     }
 }
 
-pub(in super::super) fn row_at(row: &RowBody) -> Instant {
+pub(super) fn row_at(row: &RowBody) -> Instant {
     match row {
         RowBody::Identity(r) => r.at,
         RowBody::Edit(r) => r.at,
@@ -185,10 +150,7 @@ pub(in super::super) fn row_at(row: &RowBody) -> Instant {
 
 /// Replay live rows up to `upto`. Fails only if the store cannot be read; refused ledger rows are
 /// skipped and listed in `rejected`.
-pub(in super::super) fn rebuild<S: EventStore>(
-    record: &Record<S>,
-    upto: EventSeq,
-) -> Result<LedgerState, LedgerError> {
+pub(super) fn rebuild<S: EventStore>(record: &Record<S>, upto: EventSeq) -> Result<LedgerState, LedgerError> {
     let mut st = LedgerState::default();
     record.each_live_row_at(EventSeq(1), upto, |row| {
         st.replay(row.seq, &row.body);
@@ -202,12 +164,7 @@ pub(in super::super) fn rebuild<S: EventStore>(
 /// `Stream::root(world seed)`. Generators that derive ids of promotable entities (residents, items,
 /// settlements) must derive them through this function (or the typed helpers below), so that a
 /// promoted entity keeps its generated id (ARCHITECTURE.md 6.1).
-pub fn ledger_formula_id(
-    root: Stream,
-    kind: EntityKind,
-    natural: &Natural,
-    scope: Option<PlanetId>,
-) -> LedgerId {
+pub fn ledger_formula_id(root: Stream, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> LedgerId {
     let s = root.domain(LEDGER_ID_DOMAIN);
     let key = (scope.map(|p| p.0), natural);
     LedgerId(match kind {
@@ -241,19 +198,11 @@ impl Ledger {
         }
         let state = rebuild(record, record.head().seq)?;
         let versions_known = state.stamped || matches!(record.versions(), Ok(Some(_)));
-        Ok(Ledger {
-            stream: Stream::root(seed),
-            state,
-            versions_known,
-            scanned: record.head().seq,
-        })
+        Ok(Ledger { stream: Stream::root(seed), state, versions_known, scanned: record.head().seq })
     }
 
     /// The ledger as it was when the log ended at `seq` (preview a rollback before writing it).
-    pub fn at_point<S: EventStore>(
-        record: &Record<S>,
-        seq: EventSeq,
-    ) -> Result<LedgerState, LedgerError> {
+    pub fn at_point<S: EventStore>(record: &Record<S>, seq: EventSeq) -> Result<LedgerState, LedgerError> {
         rebuild(record, seq)
     }
 
@@ -267,10 +216,7 @@ impl Ledger {
             self.state = rebuild(record, head)?;
         } else {
             let rows = record.rows(self.scanned.next(), head)?;
-            if rows
-                .iter()
-                .any(|r| matches!(r.body, RowBody::Branch { .. }))
-            {
+            if rows.iter().any(|r| matches!(r.body, RowBody::Branch { .. })) {
                 self.state = rebuild(record, head)?;
             } else {
                 for r in &rows {
@@ -289,31 +235,18 @@ impl Ledger {
         &self.state
     }
 
-    pub(in super::super) fn formula_id(
-        &self,
-        kind: EntityKind,
-        natural: &Natural,
-        scope: Option<PlanetId>,
-    ) -> LedgerId {
+    pub(super) fn formula_id(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> LedgerId {
         ledger_formula_id(self.stream, kind, natural, scope)
     }
 
     /// The id a natural key has (issued) or would get (formula). Writes nothing:
     /// "the nameless mass stays a formula".
-    pub fn peek(
-        &self,
-        kind: EntityKind,
-        natural: &Natural,
-        scope: Option<PlanetId>,
-    ) -> Result<LedgerId, LedgerError> {
+    pub fn peek(&self, kind: EntityKind, natural: &Natural, scope: Option<PlanetId>) -> Result<LedgerId, LedgerError> {
         natural.validate()?;
-        Ok(self
-            .state
-            .known(kind, natural, scope)
-            .unwrap_or_else(|| self.formula_id(kind, natural, scope)))
+        Ok(self.state.known(kind, natural, scope).unwrap_or_else(|| self.formula_id(kind, natural, scope)))
     }
 
-    pub(in super::super) fn need_versions(&self) -> Result<(), LedgerError> {
+    pub(super) fn need_versions(&self) -> Result<(), LedgerError> {
         if self.versions_known {
             Ok(())
         } else {

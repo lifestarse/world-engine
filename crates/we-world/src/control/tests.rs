@@ -73,10 +73,7 @@ fn open_alone(e: &mut Engine<MemStore>, who: PersonId) {
 }
 
 fn body(e: &Engine<MemStore>, who: PersonId) -> &we_body::body::Body {
-    e.st.people
-        .get(who)
-        .and_then(|p| p.body.as_ref())
-        .expect("a body")
+    e.st.people.get(who).and_then(|p| p.body.as_ref()).expect("a body")
 }
 
 /// `who` sleeps from now for `minutes` and does nothing for `busy` minutes.
@@ -84,11 +81,7 @@ fn to_bed(e: &mut Engine<MemStore>, who: PersonId, minutes: i32, busy: i64) {
     use we_contracts::effect::Effect;
     use we_contracts::scales::NeedKey;
     let now = e.now();
-    let fx = [Effect::Need {
-        who,
-        need: NeedKey::Sleep,
-        delta: minutes,
-    }];
+    let fx = [Effect::Need { who, need: NeedKey::Sleep, delta: minutes }];
     we_sim::apply_effects(&mut e.st, &e.or, &fx, None, now).expect("to bed");
     assert!(body(e, who).asleep(), "{who:?}");
     e.busy(who, busy);
@@ -107,10 +100,7 @@ fn who_is_asked_after_a_night_finds_the_bodies_at_the_clock() {
         .find(|p| *p != head)
         .expect("a second person");
     let c = e.attach(head, ControlMode::External).expect("attach");
-    let place =
-        e.st.whereabouts
-            .place_of(ActorId::Person(head))
-            .expect("a placed person");
+    let place = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
     to_bed(&mut e, head, 480, 490);
     to_bed(&mut e, other, 420, 5_000);
     // He acted this day, so no off-screen night is added to the one he had (w1 3.15 e).
@@ -123,20 +113,12 @@ fn who_is_asked_after_a_night_finds_the_bodies_at_the_clock() {
 
     let now = e.now();
     for who in [head, other] {
-        assert_eq!(
-            e.st.people.get(who).expect("a person").cursor,
-            now,
-            "{who:?}"
-        );
+        assert_eq!(e.st.people.get(who).expect("a person").cursor, now, "{who:?}");
         assert!(!body(&e, who).asleep(), "{who:?}");
     }
     assert!(e.speech_budget(head, 60.0, Volume::Normal) > 0);
     let obs = e.observe(c).expect("observation");
-    assert!(
-        obs.me.speech_syllables.is_some_and(|n| n > 0),
-        "{:?}",
-        obs.me
-    );
+    assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
     assert!(!obs.seen.is_empty());
     for x in &obs.seen {
         assert!(!x.signs.contains(&VisibleSign::Asleep), "{x:?}");
@@ -166,11 +148,7 @@ fn a_taken_body_is_awake_whenever_it_is_asked() {
     assert_eq!(e.st.people.get(head).expect("the head").cursor, e.now());
     assert!(!body(&e, head).asleep());
     let obs = e.observe(c).expect("observation");
-    assert!(
-        obs.me.speech_syllables.is_some_and(|n| n > 0),
-        "{:?}",
-        obs.me
-    );
+    assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
 
     // He waits till ten in the evening and then for eight hours, on two days.
     let t = e.st.clock_of(head).local(e.now());
@@ -184,10 +162,7 @@ fn a_taken_body_is_awake_whenever_it_is_asked() {
     }
     let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("the save opens");
-    assert_eq!(
-        (again.fingerprint().expect("fingerprint"), again.now()),
-        (fp, at)
-    );
+    assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
 }
 
 /// Who has fallen asleep from exhaustion decides nothing until that sleep ends: he is not asked, and
@@ -197,10 +172,7 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     let (mut e, head) = world();
     let c = e.attach(head, ControlMode::External).expect("attach");
     let obs = e.observe(c).expect("observation");
-    let go = obs
-        .menu
-        .iter()
-        .find(|m| m.verb.as_str() == "go" && m.target.is_some());
+    let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
     let go = go.expect("an exit").id;
     let from = e.now();
     let ctx = e.st.step_ctx(head, from);
@@ -208,10 +180,7 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     // He acted just now, so no off-screen night is given.
     p.ext.onscreen = Some(from);
     // Eight 24ths of a day, as the body gives a sleep from exhaustion (s06 3.21).
-    p.body
-        .as_mut()
-        .expect("a body")
-        .fall_asleep(None, None, &ctx, &mut Vec::new());
+    p.body.as_mut().expect("a body").fall_asleep(None, None, &ctx, &mut Vec::new());
     // No input does this: the snapshot of `close` keeps it.
     e.close().expect("snapshot");
 
@@ -221,13 +190,7 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     let state = |e: &Engine<MemStore>| {
         let p = e.st.people.get(head).expect("the head");
         let place = e.st.whereabouts.place_of(ActorId::Person(head));
-        (
-            place,
-            p.ext.met_min,
-            p.ext.met_cover_min,
-            p.ext.onscreen,
-            p.plan.busy_until,
-        )
+        (place, p.ext.met_min, p.ext.met_cover_min, p.ext.onscreen, p.plan.busy_until)
     };
     let before = state(&e);
     let issues = e.submit(c, Intent::pick(go)).expect("submit");
@@ -239,16 +202,10 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     assert!(!body(&e, head).asleep());
     let third = i64::from(e.st.clock_of(head).local(from).day_minutes) / 3;
     let slept = e.now().minute().0 - from.minute().0;
-    assert!(
-        (third..=third + 1).contains(&slept),
-        "asked after {slept} minutes, not {third}"
-    );
+    assert!((third..=third + 1).contains(&slept), "asked after {slept} minutes, not {third}");
     let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("the save opens");
-    assert_eq!(
-        (again.fingerprint().expect("fingerprint"), again.now()),
-        (fp, at)
-    );
+    assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
 }
 
 /// Two of one place are taken one after the other in the night. The first look brings the second to
@@ -264,10 +221,7 @@ fn two_of_one_house_taken_at_night_are_both_awake() {
     // Unwatched, the site is Background: nobody acts there, and everybody sleeps the off-screen night.
     e.watch(home, false).expect("unwatch");
     let second = e
-        .candidates(&BodyFilter {
-            site: Some(home),
-            ..BodyFilter::default()
-        })
+        .candidates(&BodyFilter { site: Some(home), ..BodyFilter::default() })
         .into_iter()
         .map(|x| x.person)
         .find(|p| *p != head)
@@ -279,21 +233,11 @@ fn two_of_one_house_taken_at_night_are_both_awake() {
     e.run_until_decision(Span::minutes(to_three)).expect("run");
     assert_eq!(e.st.clock_of(head).local(e.now()).minute, 180);
     // No input puts him there: the snapshot of `close` keeps it.
-    let place =
-        e.st.whereabouts
-            .place_of(ActorId::Person(head))
-            .expect("a placed person");
-    assert!(crate::engine::put(
-        &mut e.st,
-        ActorId::Person(second),
-        place
-    ));
+    let place = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
+    assert!(crate::engine::put(&mut e.st, ActorId::Person(second), place));
     e.close().expect("snapshot");
     for who in [head, second] {
-        assert!(
-            e.st.people.get(who).expect("a person").cursor < e.now(),
-            "{who:?}"
-        );
+        assert!(e.st.people.get(who).expect("a person").cursor < e.now(), "{who:?}");
     }
 
     let c1 = e.attach(head, ControlMode::External).expect("attach");
@@ -305,20 +249,13 @@ fn two_of_one_house_taken_at_night_are_both_awake() {
     assert!(!body(&e, second).asleep());
     assert_eq!(e.waiting(), vec![c1, c2]);
     let obs = e.observe(c2).expect("observation");
-    assert!(
-        obs.me.speech_syllables.is_some_and(|n| n > 0),
-        "{:?}",
-        obs.me
-    );
+    assert!(obs.me.speech_syllables.is_some_and(|n| n > 0), "{:?}", obs.me);
 
     // The run commits the rows since the snapshot.
     e.run_until_decision(Span::ZERO).expect("run");
     let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("the save opens");
-    assert_eq!(
-        (again.fingerprint().expect("fingerprint"), again.now()),
-        (fp, at)
-    );
+    assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
 }
 
 /// A walk he chooses in the middle of his night is an act: he does not sleep over the road, nor over
@@ -328,13 +265,7 @@ fn two_of_one_house_taken_at_night_are_both_awake() {
 fn who_walks_in_his_night_does_not_sleep_on_the_road() {
     struct Road(f64);
     impl we_sim::oracles::RoadOracle for Road {
-        fn road_minutes(
-            &self,
-            _: SiteId,
-            _: PlaceId,
-            _: PlaceId,
-            _: &we_sim::oracles::WalkPace,
-        ) -> Option<f64> {
+        fn road_minutes(&self, _: SiteId, _: PlaceId, _: PlaceId, _: &we_sim::oracles::WalkPace) -> Option<f64> {
             Some(self.0)
         }
     }
@@ -357,38 +288,21 @@ fn who_walks_in_his_night_does_not_sleep_on_the_road() {
         assert_eq!(e.st.clock_of(head).local(e.now()).minute, 120);
         let night = body(&e, head).needs.sleep.clone();
         let slept = night.until - night.since;
-        assert!(
-            night.asleep && slept > 60.0 && slept < 180.0,
-            "part of a night: {night:?}"
-        );
+        assert!(night.asleep && slept > 60.0 && slept < 180.0, "part of a night: {night:?}");
 
         if long {
             e.or.roads = Some(std::sync::Arc::new(Road(30.0)));
         }
         let from = e.now();
         let obs = e.observe(c).expect("observation");
-        let go = obs
-            .menu
-            .iter()
-            .find(|m| m.verb.as_str() == "go" && m.target.is_some());
-        e.submit(c, Intent::pick(go.expect("an exit").id))
-            .expect("submit");
+        let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+        e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
         let p = e.st.people.get(head).expect("the head");
-        assert!(
-            p.ext.met_min > 0 && p.ext.met_cover_min > 0,
-            "the effort is logged"
-        );
+        assert!(p.ext.met_min > 0 && p.ext.met_cover_min > 0, "the effort is logged");
         let arrives = p.plan.busy_until;
         let road = Span::minutes(arrives - from.minute().0);
-        assert_eq!(
-            p.ext.onscreen,
-            Some(from.saturating_add(road)),
-            "on screen until he arrives"
-        );
-        assert!(
-            !long || arrives == from.minute().0 + 30,
-            "he left at {from:?}, busy till {arrives}"
-        );
+        assert_eq!(p.ext.onscreen, Some(from.saturating_add(road)), "on screen until he arrives");
+        assert!(!long || arrives == from.minute().0 + 30, "he left at {from:?}, busy till {arrives}");
         e.run_until_decision(Span::std_days(1)).expect("run");
         assert_eq!(e.waiting(), vec![c]);
         assert_eq!(e.now().minute().0, arrives);
@@ -399,18 +313,11 @@ fn who_walks_in_his_night_does_not_sleep_on_the_road() {
         e.wait(c, Span::hours(1)).expect("wait");
         e.run_until_decision(Span::std_days(1)).expect("run");
         assert!(!body(&e, head).asleep());
-        assert_eq!(
-            body(&e, head).needs.sleep,
-            night,
-            "he lives by his acts now"
-        );
+        assert_eq!(body(&e, head).needs.sleep, night, "he lives by his acts now");
         if !long {
             let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
             let again = Engine::open(e.into_store(), None).expect("the save opens");
-            assert_eq!(
-                (again.fingerprint().expect("fingerprint"), again.now()),
-                (fp, at)
-            );
+            assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
         }
     }
 }
@@ -421,10 +328,7 @@ fn who_speaks_and_goes_is_heard_where_he_sets_out() {
     use we_contracts::control::Speech;
     use we_contracts::scales::SpeechAct;
     let (mut e, head) = world();
-    let from =
-        e.st.whereabouts
-            .place_of(ActorId::Person(head))
-            .expect("a placed person");
+    let from = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
     let other = e
         .candidates(&BodyFilter::default())
         .into_iter()
@@ -436,10 +340,7 @@ fn who_speaks_and_goes_is_heard_where_he_sets_out() {
     assert!(crate::engine::put(&mut e.st, ActorId::Person(other), from));
 
     let obs = e.observe(c).expect("observation");
-    let go = obs
-        .menu
-        .iter()
-        .find(|m| m.verb.as_str() == "go" && m.target.is_some());
+    let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
     let speech = Speech {
         act: SpeechAct::Farewell,
         text: Some(SpeechText("good day".into())),
@@ -448,17 +349,10 @@ fn who_speaks_and_goes_is_heard_where_he_sets_out() {
         lang: None,
         about: None,
     };
-    let intent = Intent {
-        speech: Some(speech),
-        ..Intent::pick(go.expect("an exit").id)
-    };
+    let intent = Intent { speech: Some(speech), ..Intent::pick(go.expect("an exit").id) };
     e.submit(c, intent).expect("submit");
 
-    assert_ne!(
-        e.st.whereabouts.place_of(ActorId::Person(head)),
-        Some(from),
-        "he went"
-    );
+    assert_ne!(e.st.whereabouts.place_of(ActorId::Person(head)), Some(from), "he went");
     let heard = &e.sessions[&listener].inbox.heard;
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0].from, Some(ActorId::Person(head)));
@@ -482,18 +376,13 @@ fn words_said_after_the_look_of_a_listener_reach_him() {
     use we_contracts::scales::SpeechAct;
     type Answer = fn(&mut Engine<MemStore>, ControllerId);
     let answers: [(&str, Answer); 3] = [
-        ("submit", |e, c| {
-            drop(e.submit(c, Intent::wait()).expect("submit"))
-        }),
+        ("submit", |e, c| drop(e.submit(c, Intent::wait()).expect("submit"))),
         ("wait", |e, c| e.wait(c, Span::minutes(10)).expect("wait")),
         ("defer", |e, c| e.defer(c).expect("defer")),
     ];
     for (how, answer) in answers {
         let (mut e, head) = world();
-        let from =
-            e.st.whereabouts
-                .place_of(ActorId::Person(head))
-                .expect("a placed person");
+        let from = e.st.whereabouts.place_of(ActorId::Person(head)).expect("a placed person");
         let other = e
             .candidates(&BodyFilter::default())
             .into_iter()
@@ -504,22 +393,11 @@ fn words_said_after_the_look_of_a_listener_reach_him() {
         let listener = e.attach(other, ControlMode::External).expect("attach");
         // The second stands beside the first, asked at the same instant; the save starts from there.
         assert!(crate::engine::put(&mut e.st, ActorId::Person(other), from));
-        e.st.people
-            .get_mut(other)
-            .expect("the second")
-            .plan
-            .busy_until = e.now().minute().0;
+        e.st.people.get_mut(other).expect("the second").plan.busy_until = e.now().minute().0;
         e.save_point().expect("a save point");
-        assert_eq!(
-            e.waiting(),
-            vec![c, listener],
-            "{how}: both are asked at one instant"
-        );
+        assert_eq!(e.waiting(), vec![c, listener], "{how}: both are asked at one instant");
 
-        assert!(
-            e.observe(listener).expect("observation").heard.is_empty(),
-            "{how}"
-        );
+        assert!(e.observe(listener).expect("observation").heard.is_empty(), "{how}");
         let speech = Speech {
             act: SpeechAct::Farewell,
             text: Some(SpeechText("good day".into())),
@@ -528,14 +406,7 @@ fn words_said_after_the_look_of_a_listener_reach_him() {
             lang: None,
             about: None,
         };
-        e.submit(
-            c,
-            Intent {
-                speech: Some(speech),
-                ..Intent::wait()
-            },
-        )
-        .expect("submit");
+        e.submit(c, Intent { speech: Some(speech), ..Intent::wait() }).expect("submit");
         answer(&mut e, listener);
 
         let mut heard = Vec::new();
@@ -554,11 +425,7 @@ fn words_said_after_the_look_of_a_listener_reach_him() {
         e.run_until_decision(Span::ZERO).expect("run");
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
         let again = Engine::open(e.into_store(), None).expect("the save opens");
-        assert_eq!(
-            (again.fingerprint().expect("fingerprint"), again.now()),
-            (fp, at),
-            "{how}"
-        );
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
     }
 }
 
@@ -580,19 +447,11 @@ fn a_result_is_not_shown_again_after_a_wait_or_habit() {
         let (mut e, head) = world();
         let c = e.attach(head, ControlMode::External).expect("attach");
         let obs = e.observe(c).expect("observation");
-        let go = obs
-            .menu
-            .iter()
-            .find(|m| m.verb.as_str() == "go" && m.target.is_some());
-        e.submit(c, Intent::pick(go.expect("an exit").id))
-            .expect("submit");
+        let go = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+        e.submit(c, Intent::pick(go.expect("an exit").id)).expect("submit");
         e.run_until_decision(Span::std_days(1)).expect("run");
         assert_eq!(e.waiting(), vec![c], "{how}");
-        assert_eq!(
-            e.observe(c).expect("observation").results.len(),
-            1,
-            "{how}: told once"
-        );
+        assert_eq!(e.observe(c).expect("observation").results.len(), 1, "{how}: told once");
 
         hand(&mut e, c);
         e.run_until_decision(Span::std_days(2)).expect("run");
@@ -603,11 +462,7 @@ fn a_result_is_not_shown_again_after_a_wait_or_habit() {
         e.run_until_decision(Span::ZERO).expect("run");
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
         let again = Engine::open(e.into_store(), None).expect("the save opens");
-        assert_eq!(
-            (again.fingerprint().expect("fingerprint"), again.now()),
-            (fp, at),
-            "{how}"
-        );
+        assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at), "{how}");
     }
 }
 
@@ -618,28 +473,14 @@ fn a_result_nobody_saw_outlives_an_advance() {
     use we_contracts::control::Frame;
     let (mut e, head) = world();
     let c = e.attach(head, ControlMode::External).expect("attach");
-    let walk = Frame {
-        class: we_contracts::keys::ClassId::new("motion.walk").unwrap(),
-        roles: Default::default(),
-        amount: None,
-    };
-    e.submit(
-        c,
-        Intent {
-            choice: Choice::Free(walk),
-            ..Intent::wait()
-        },
-    )
-    .expect("submit");
+    let walk = Frame { class: we_contracts::keys::ClassId::new("motion.walk").unwrap(), roles: Default::default(), amount: None };
+    e.submit(c, Intent { choice: Choice::Free(walk), ..Intent::wait() }).expect("submit");
     let deferred = e.advance(Span::minutes(90)).expect("advance").deferred;
     assert!(deferred > 0, "the set-up: a deferral on the way");
     e.run_until_decision(Span::std_days(1)).expect("run");
     assert_eq!(e.waiting(), vec![c]);
     let results = e.observe(c).expect("observation").results;
-    assert!(
-        matches!(&results[..], [r] if r.verb.as_str() == "motion.walk"),
-        "{results:?}"
-    );
+    assert!(matches!(&results[..], [r] if r.verb.as_str() == "motion.walk"), "{results:?}");
 
     e.advance(Span::minutes(90)).expect("advance");
     e.run_until_decision(Span::std_days(1)).expect("run");
@@ -648,10 +489,7 @@ fn a_result_nobody_saw_outlives_an_advance() {
     e.run_until_decision(Span::ZERO).expect("run");
     let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("the save opens");
-    assert_eq!(
-        (again.fingerprint().expect("fingerprint"), again.now()),
-        (fp, at)
-    );
+    assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, at));
 }
 
 /// A moment that brings the person nothing new does not repeat what the moment before it brought.
@@ -662,19 +500,11 @@ fn a_quiet_moment_does_not_repeat_the_last_result() {
     open_alone(&mut e, head);
     e.run_until_decision(Span::ZERO).expect("run");
     let obs = e.observe(c).expect("observation");
-    let palm = obs
-        .menu
-        .iter()
-        .find(|m| m.verb.as_str() == "show_palm")
-        .expect("a link action");
+    let palm = obs.menu.iter().find(|m| m.verb.as_str() == "show_palm").expect("a link action");
     e.submit(c, Intent::pick(palm.id)).expect("submit");
     e.run_until_decision(Span::minutes(1)).expect("run");
     assert_eq!(e.waiting(), vec![c]);
-    assert_eq!(
-        e.observe(c).expect("observation").results.len(),
-        1,
-        "told once"
-    );
+    assert_eq!(e.observe(c).expect("observation").results.len(), 1, "told once");
 
     e.submit(c, Intent::wait()).expect("submit");
     e.run_until_decision(Span::minutes(1)).expect("run");
@@ -694,12 +524,7 @@ fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
     open_alone(&mut dry, head);
     dry.run_until_decision(Span::ZERO).expect("run");
     let id = first_exit(&dry.observe(c).expect("observation"));
-    let to = match dry.sessions[&c]
-        .menu
-        .iter()
-        .find(|m| m.id == id)
-        .map(|m| &m.kind)
-    {
+    let to = match dry.sessions[&c].menu.iter().find(|m| m.id == id).map(|m| &m.kind) {
         Some(MenuKind::Leave { to }) => *to,
         other => panic!("the exit row is {other:?}"),
     };
@@ -720,18 +545,9 @@ fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
         e.st.schedule_wake(second, Some(old));
         e.close().expect("snapshot");
 
-        let script = |leave| {
-            Box::new(Script {
-                leave,
-                then: then.clone(),
-            })
-        };
-        let c1 = e
-            .attach(first, ControlMode::Scripted(script(true)))
-            .expect("attach");
-        let c2 = e
-            .attach(second, ControlMode::Scripted(script(false)))
-            .expect("attach");
+        let script = |leave| Box::new(Script { leave, then: then.clone() });
+        let c1 = e.attach(first, ControlMode::Scripted(script(true))).expect("attach");
+        let c2 = e.attach(second, ControlMode::Scripted(script(false))).expect("attach");
         open_alone(&mut e, first);
         e.run_until_decision(Span::ZERO).expect("run");
 
@@ -741,9 +557,7 @@ fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
             .iter()
             .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c2)));
         assert!(
-            e.sessions[&c2]
-                .handles
-                .contains_key(&HKey::Actor(ActorId::Person(first))),
+            e.sessions[&c2].handles.contains_key(&HKey::Actor(ActorId::Person(first))),
             "{then:?}: the second looked before the first arrived"
         );
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
@@ -783,34 +597,15 @@ fn life_stages_cover_the_line() {
 #[test]
 fn people_of_a_native_species_have_the_life_stage_of_the_model_that_gave_their_age() {
     // The Neolithic needs no fire: a spec every species can meet.
-    let spec = GenesisSpec {
-        persons: 40,
-        tech: TechTier::Neolithic,
-        ..GenesisSpec::default()
-    };
-    let cfg = EngineConfig {
-        cosmos_subdiv: 2,
-        ..EngineConfig::default()
-    };
+    let spec = GenesisSpec { persons: 40, tech: TechTier::Neolithic, ..GenesisSpec::default() };
+    let cfg = EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() };
     // The seed is pinned: a search builds a world per seed and took most of an hour.
     let seed = WorldSeed(44);
     let d = crate::genesis::derive(seed, &spec, &cfg).unwrap();
     let id = d.species.unwrap();
-    let timing = timing_of(
-        d.model
-            .as_ref()
-            .unwrap()
-            .biosphere
-            .as_ref()
-            .unwrap()
-            .species(id)
-            .unwrap(),
-    );
+    let timing = timing_of(d.model.as_ref().unwrap().biosphere.as_ref().unwrap().species(id).unwrap());
     let at_40 = LIFE_STAGES[timing.stage_index(40.0)];
-    assert_ne!(
-        at_40, "adult",
-        "the lead species of {seed:?} is adult at 40: pin a seed where it is not"
-    );
+    assert_ne!(at_40, "adult", "the lead species of {seed:?} is adult at 40: pin a seed where it is not");
     let e = Engine::genesis(seed, &spec, cfg, MemStore::new()).unwrap();
     let people = e.candidates(&BodyFilter::default());
     let mut moved = 0;
@@ -826,10 +621,7 @@ fn people_of_a_native_species_have_the_life_stage_of_the_model_that_gave_their_a
         moved += usize::from(LIFE_STAGES[timing.stage_index(x.age_years)] != want);
     }
     // Not vacuous: the timing of the species would give some of these people another stage.
-    assert!(
-        moved > 0,
-        "{timing:?} agrees with the human timing on all of {people:?}"
-    );
+    assert!(moved > 0, "{timing:?} agrees with the human timing on all of {people:?}");
     // The head of a household with children at home, aged 30 to 50, is an adult.
     let heads: Vec<&Embodiable> = people
         .iter()
@@ -837,9 +629,7 @@ fn people_of_a_native_species_have_the_life_stage_of_the_model_that_gave_their_a
             let natural = &e.st.people.get(x.person).unwrap().core.natural;
             natural.strip_suffix(".head").is_some_and(|hh| {
                 let kid = format!("{hh}.child.");
-                e.st.people
-                    .iter()
-                    .any(|(_, p)| p.core.natural.starts_with(&kid))
+                e.st.people.iter().any(|(_, p)| p.core.natural.starts_with(&kid))
             }) && (30.0..=50.0).contains(&x.age_years)
         })
         .collect();

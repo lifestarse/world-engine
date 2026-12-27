@@ -3,7 +3,7 @@ use super::*;
 impl<S: EventStore> Engine<S> {
     /// A person whose stored data make no character sheet: a gap, once per person. His act is
     /// judged without skills.
-    pub(in super::super) fn no_sheet(&mut self, person: PersonId, e: &we_sim::SimError) {
+    pub(super) fn no_sheet(&mut self, person: PersonId, e: &we_sim::SimError) {
         let ev = we_sim::action::sheet_gap(&mut self.st, person, e);
         self.log_sim(ev.into_iter().collect());
     }
@@ -47,10 +47,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
-                self.gap(
-                    "world.dispatch.lux",
-                    format!("{site:?}: light unknown, taken as dark"),
-                );
+                self.gap("world.dispatch.lux", format!("{site:?}: light unknown, taken as dark"));
             }
         }
         let mut roles = BTreeMap::new();
@@ -87,22 +84,11 @@ impl<S: EventStore> Engine<S> {
             if let TargetRef::Item(i) = id {
                 // A thing named by a role has the facts of its item record (s11 3.8).
                 let Some(it) = self.st.items.get(i) else {
-                    self.gap(
-                        "world.dispatch.item",
-                        format!("{i:?}: named by a role, not in the item registry"),
-                    );
+                    self.gap("world.dispatch.item", format!("{i:?}: named by a role, not in the item registry"));
                     unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 };
-                match thing_facts(
-                    cat,
-                    it,
-                    self.open_state(&id),
-                    self.st.attached.contains(&i),
-                    actor,
-                    false,
-                    self.item_reach(actor, it, scene, self.act_place(actor, scene)),
-                ) {
+                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                         roles.insert(*role, RoleFill::Entity(id));
@@ -144,26 +130,15 @@ impl<S: EventStore> Engine<S> {
         let mut walk = None;
         // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere: it is
         // refused, not done where he stands. A name nobody could resolve keeps its own refusal.
-        let to_somewhere = af
-            .roles
-            .contains_key(&we_contracts::scales::Role::Destination)
+        let to_somewhere = af.roles.contains_key(&we_contracts::scales::Role::Destination)
             || af.roles.values().any(|f| match f {
                 RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
                 RoleFill::Entity(TargetRef::Item(_)) => true,
                 _ => false,
             });
         if NEEDS_A_WAY.contains(&verb.as_str()) && af.unbound.is_empty() && !to_somewhere {
-            self.emit(WorldEvent::FamilyAct {
-                actor,
-                family,
-                class: verb.clone(),
-                done: false,
-                seconds: 0.0,
-            });
-            return FreeRun {
-                refusal: Some(RefuseReason::ThingNone),
-                ..fail(verb)
-            };
+            self.emit(WorldEvent::FamilyAct { actor, family, class: verb.clone(), done: false, seconds: 0.0 });
+            return FreeRun { refusal: Some(RefuseReason::ThingNone), ..fail(verb) };
         }
         if let Some(to) = way_of(cat, &af, self.act_place(actor, scene)) {
             let road = scene.is_none().then(|| self.go_road(person, to, now));
@@ -280,11 +255,7 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
-            seconds: if seconds.is_finite() {
-                seconds.max(0.0)
-            } else {
-                0.0
-            },
+            seconds: if seconds.is_finite() { seconds.max(0.0) } else { 0.0 },
             verb,
             feel,
             refusal,
@@ -295,12 +266,7 @@ impl<S: EventStore> Engine<S> {
 
 impl<S: EventStore> Engine<S> {
     /// Whom a free act of plain going leads `actor` up to: the other person its frame names.
-    pub(crate) fn walks_up_to(
-        &self,
-        c: ControllerId,
-        actor: ActorId,
-        frame: &Frame,
-    ) -> Option<ActorId> {
+    pub(crate) fn walks_up_to(&self, c: ControllerId, actor: ActorId, frame: &Frame) -> Option<ActorId> {
         let class = frame.class.as_str();
         if class != "motion.approach" && !NEEDS_A_WAY.contains(&class) {
             return None;
@@ -319,7 +285,7 @@ impl<S: EventStore> Engine<S> {
 /// Gives an act of moving the destination its `move_self` step reads when the frame names the place it
 /// leads to in the role `place` or `patient` only. An act of another family can be about a place without
 /// going there.
-pub(in super::super) fn name_destination(
+pub(super) fn name_destination(
     cat: &ActsCatalog,
     class: &ClassId,
     roles: &mut BTreeMap<we_contracts::scales::Role, RoleFill>,
@@ -348,27 +314,21 @@ pub(in super::super) fn name_destination(
 
 /// The place other than `here` where the plan of a frame leaves its actor: the destination of the last
 /// `move_self` step that leads away. None = the act keeps him where he is.
-pub(in super::super) fn way_of(
-    cat: &ActsCatalog,
-    af: &ActFrame,
-    here: Option<PlaceId>,
-) -> Option<PlaceId> {
+pub(super) fn way_of(cat: &ActsCatalog, af: &ActFrame, here: Option<PlaceId>) -> Option<PlaceId> {
     // A frame that has no plan moves nobody: the attempt refuses it with its reason.
     let plan = we_acts::decompose(cat, af).ok()?;
     plan.steps
         .iter()
         .rev()
         .filter(|s| s.prim == we_acts::Prim::MoveSelf)
-        .find_map(
-            |s| match s.entity(we_contracts::scales::Role::Destination) {
-                Some(TargetRef::Place(p)) if Some(*p) != here => Some(*p),
-                _ => None,
-            },
-        )
+        .find_map(|s| match s.entity(we_contracts::scales::Role::Destination) {
+            Some(TargetRef::Place(p)) if Some(*p) != here => Some(*p),
+            _ => None,
+        })
 }
 
 /// Whether a contract moves the actor to a place.
-pub(in super::super) fn moves(contract: &[we_contracts::effect::Effect], actor: ActorId) -> bool {
+pub(super) fn moves(contract: &[we_contracts::effect::Effect], actor: ActorId) -> bool {
     contract
         .iter()
         .any(|e| matches!(e, we_contracts::effect::Effect::Move { who, .. } if *who == actor))
@@ -376,11 +336,7 @@ pub(in super::super) fn moves(contract: &[we_contracts::effect::Effect], actor: 
 
 /// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
 /// the reported tick of a long act, took. A long act that only starts, or is broken off, has none.
-pub(in super::super) fn act_end(
-    contract: &[we_contracts::effect::Effect],
-    who: ActorId,
-    from: Instant,
-) -> Instant {
+pub(super) fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instant) -> Instant {
     let spent = contract.iter().rev().find_map(|e| match e {
         we_contracts::effect::Effect::Time { who: w, spent } if *w == who => Some(*spent),
         _ => None,
@@ -410,20 +366,13 @@ pub(crate) fn thing_facts(
     let words = vec![it.spec.as_str().to_string()];
     let closed = match it.state {
         we_contracts::scales::ItemState::Whole => None,
-        s => Some(
-            StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?,
-        ),
+        s => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
     };
     let worn = matches!(
         it.at,
-        we_contracts::items::ItemAt::Person {
-            slot: we_contracts::scales::PersonSlot::Worn,
-            ..
-        }
+        we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Worn, .. }
     );
-    let mut extra = open
-        .map(|k| cat.props_of(&format!("state:{k}")).to_vec())
-        .unwrap_or_default();
+    let mut extra = open.map(|k| cat.props_of(&format!("state:{k}")).to_vec()).unwrap_or_default();
     for (joined, key) in [(worn, "state:worn"), (attached, "state:attached")] {
         if joined {
             extra.extend_from_slice(cat.props_of(key));

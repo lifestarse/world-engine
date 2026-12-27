@@ -8,9 +8,7 @@
 //! dwelling in a building carries 'parent' = the stairs of the building (DECISIONS 61; the contract requires
 //! parents to be places of the graph, and the Python base id is not a place).
 
-use crate::consts::{
-    settlement_area_km2, settlement_kind, SettlementKind, Tile, AREA_KM2, CELL_M, GRID,
-};
+use crate::consts::{settlement_area_km2, settlement_kind, SettlementKind, Tile, AREA_KM2, CELL_M, GRID};
 use crate::error::{SpaceError, SpaceResult};
 use crate::ids::Keyer;
 use crate::transport::{modes_at, TransportMode};
@@ -19,9 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use we_contracts::config::SpaceConfig;
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::{BiomeKey, DoorId, PropKey};
-use we_contracts::scales::FastenerKind;
 use we_contracts::scales::{DoorKind, DoorState, Light, LinkKind, PlaceKind, PlaceMedium};
 use we_contracts::space::{Address, Door, Fastener, Link, Place, PlaceGraph};
+use we_contracts::scales::FastenerKind;
 use we_core::id::{ActorId, PersonId, PlaceId, PlanetId, SiteId, WorldSeed};
 use we_core::math;
 use we_environ::dwelling::{area_per_person_m2, AreaKey, Build, HousingClass};
@@ -48,9 +46,7 @@ pub fn mean_city_trip_m(people: i64) -> f64 {
 
 /// Half side of a square room of the given area (centre to wall), m.
 pub fn half_side(area_m2: Option<f64>) -> Option<f64> {
-    area_m2
-        .filter(|a| a.is_finite() && *a >= 0.0)
-        .map(|a| 0.5 * a.sqrt())
+    area_m2.filter(|a| a.is_finite() && *a >= 0.0).map(|a| 0.5 * a.sqrt())
 }
 
 // ---------------------------------------------------------------- 3.1.2 grid helpers
@@ -79,12 +75,7 @@ fn dims(tiles: &[Vec<Tile>]) -> (usize, usize) {
 
 /// BFS path (4-neighbourhood, neighbour order (x+1,y),(x-1,y),(x,y+1),(x,y-1)) from a to b stepping only
 /// onto cells passable for the medium; the target itself may be impassable. Inclusive cell list.
-pub fn cell_path(
-    tiles: &[Vec<Tile>],
-    a: CellXy,
-    b: CellXy,
-    medium: we_environ::consts::Medium,
-) -> Option<Vec<CellXy>> {
+pub fn cell_path(tiles: &[Vec<Tile>], a: CellXy, b: CellXy, medium: we_environ::consts::Medium) -> Option<Vec<CellXy>> {
     let (w, h) = dims(tiles);
     if a.0 >= w || a.1 >= h || b.0 >= w || b.1 >= h {
         return None;
@@ -183,19 +174,13 @@ pub fn front(tiles: &[Vec<Tile>], comp: &[CellXy]) -> Option<CellXy> {
 /// Nearest cell to the centre with a tile in 'marks': minimal (manhattan, y, x).
 pub fn nearest(tiles: &[Vec<Tile>], marks: &[Tile]) -> Option<CellXy> {
     let (w, h) = dims(tiles);
-    (0..h)
-        .flat_map(|y| (0..w).map(move |x| (x, y)))
-        .filter(|c| tile_at(tiles, *c).is_some_and(|t| marks.contains(&t)))
-        .min_by_key(|c| centre_key(*c))
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|c| tile_at(tiles, *c).is_some_and(|t| marks.contains(&t))).min_by_key(|c| centre_key(*c))
 }
 
 /// Area of the component of 'mark' containing the cell, m2 (cells x 100); 100 m2 when the cell is not of
 /// that tile.
 pub fn region_m2(tiles: &[Vec<Tile>], mark: Tile, cell: CellXy) -> f64 {
-    components(tiles, mark)
-        .into_iter()
-        .find(|c| c.contains(&cell))
-        .map_or(CELL_M * CELL_M, |c| c.len() as f64 * CELL_M * CELL_M)
+    components(tiles, mark).into_iter().find(|c| c.contains(&cell)).map_or(CELL_M * CELL_M, |c| c.len() as f64 * CELL_M * CELL_M)
 }
 
 // ---------------------------------------------------------------- inputs
@@ -314,29 +299,15 @@ impl SiteMap {
     }
     /// Unknown-length estimates for routing (s09 7.1).
     pub fn path_opts(&self, windows: bool) -> PathOpts {
-        PathOpts {
-            windows,
-            street_unknown_m: mean_city_trip_m(self.people),
-            other_unknown_m: CELL_M,
-        }
+        PathOpts { windows, street_unknown_m: mean_city_trip_m(self.people), other_unknown_m: CELL_M }
     }
 
-    fn add_place(
-        &mut self,
-        key: &str,
-        kind: PlaceKind,
-        area: Option<f64>,
-        cfg: &SpaceConfig,
-    ) -> PlaceId {
+    fn add_place(&mut self, key: &str, kind: PlaceKind, area: Option<f64>, cfg: &SpaceConfig) -> PlaceId {
         if let Some(id) = self.get(key) {
             return id;
         }
         let id = self.id_of(key);
-        let medium = if kind == PlaceKind::Water {
-            PlaceMedium::Water
-        } else {
-            PlaceMedium::Land
-        };
+        let medium = if kind == PlaceKind::Water { PlaceMedium::Water } else { PlaceMedium::Land };
         self.graph.places.push(Place {
             id,
             key: key.to_string(),
@@ -364,34 +335,14 @@ impl SiteMap {
         self.graph.places.iter_mut().find(|p| p.id == id)
     }
 
-    fn add_link(
-        &mut self,
-        a: PlaceId,
-        b: PlaceId,
-        kind: LinkKind,
-        length_m: Option<f64>,
-        door: Option<DoorId>,
-    ) {
+    fn add_link(&mut self, a: PlaceId, b: PlaceId, kind: LinkKind, length_m: Option<f64>, door: Option<DoorId>) {
         if a == b {
             return;
         }
-        self.graph.links.push(Link {
-            a,
-            b,
-            kind,
-            length_m,
-            door_id: door,
-        });
+        self.graph.links.push(Link { a, b, kind, length_m, door_id: door });
     }
 
-    fn add_door(
-        &mut self,
-        key: &str,
-        kind: DoorKind,
-        lockable: bool,
-        holders: &[ActorId],
-        glazed: bool,
-    ) -> DoorId {
+    fn add_door(&mut self, key: &str, kind: DoorKind, lockable: bool, holders: &[ActorId], glazed: bool) -> DoorId {
         let k = self.keyer();
         let id = k.door(key);
         if self.graph.doors.iter().any(|d| d.id == id) {
@@ -403,11 +354,7 @@ impl SiteMap {
         d.peephole = kind == DoorKind::Door && lockable;
         d.key_holders = if lockable { holders.to_vec() } else { vec![] };
         // Fallback Rw of the closed leaf: doors [20, 30] dB, windows [25, 30] dB (SP 51.13330.2011 [S]).
-        d.sound_loss_db = if kind == DoorKind::Window {
-            k.pick_range(("door_db", key), 25.0, 30.0)
-        } else {
-            k.pick_range(("door_db", key), 20.0, 30.0)
-        };
+        d.sound_loss_db = if kind == DoorKind::Window { k.pick_range(("door_db", key), 25.0, 30.0) } else { k.pick_range(("door_db", key), 20.0, 30.0) };
         if kind == DoorKind::Window {
             if glazed {
                 d.glass_m = Some(DEFAULT_GLASS_M);
@@ -435,19 +382,9 @@ pub fn default_leaf(d: &mut Door, tech: Option<TechTier>) {
     d.thickness_m = Some(DEFAULT_LEAF_M);
     d.leaf_kg = Some(DEFAULT_LEAF_M * 0.9 * 2.0 * DEFAULT_WOOD_G * 1000.0);
     d.fastener = Some(if tech.unwrap_or_default() >= TechTier::EarlyModern {
-        Fastener {
-            kind: FastenerKind::Screw,
-            n: 2,
-            d_m: 0.00417,
-            l_m: 0.019,
-        }
+        Fastener { kind: FastenerKind::Screw, n: 2, d_m: 0.00417, l_m: 0.019 }
     } else {
-        Fastener {
-            kind: FastenerKind::Nail,
-            n: 4,
-            d_m: 0.0033,
-            l_m: 0.05,
-        }
+        Fastener { kind: FastenerKind::Nail, n: 4, d_m: 0.0033, l_m: 0.05 }
     });
 }
 
@@ -462,12 +399,7 @@ struct RoomSpec {
 }
 
 const fn rs(key: &'static str, kind: PlaceKind, area: AreaKey, own: bool) -> RoomSpec {
-    RoomSpec {
-        key,
-        kind,
-        area,
-        own,
-    }
+    RoomSpec { key, kind, area, own }
 }
 
 /// Rooms of a housing class: n living rooms ("room0".."room{n-1}").
@@ -482,56 +414,32 @@ fn rooms_for(class: HousingClass, n: u32) -> Vec<(String, RoomSpec)> {
     match class {
         HousingClass::Flat => {
             out.push(("hall".into(), rs("hall", Hall, AreaKey::Hall, false)));
-            out.push((
-                "kitchen".into(),
-                rs("kitchen", Room, AreaKey::Kitchen, false),
-            ));
+            out.push(("kitchen".into(), rs("kitchen", Room, AreaKey::Kitchen, false)));
             living(&mut out, n.max(1));
-            out.push((
-                "stairs".into(),
-                rs("stairs", Stairs, AreaKey::Stairs, false),
-            ));
+            out.push(("stairs".into(), rs("stairs", Stairs, AreaKey::Stairs, false)));
         }
         HousingClass::RoomInFlat => {
             out.push(("hall".into(), rs("hall", Hall, AreaKey::Hall, false)));
-            out.push((
-                "kitchen".into(),
-                rs("kitchen", Room, AreaKey::Kitchen, false),
-            ));
+            out.push(("kitchen".into(), rs("kitchen", Room, AreaKey::Kitchen, false)));
             living(&mut out, 1);
-            out.push((
-                "stairs".into(),
-                rs("stairs", Stairs, AreaKey::Stairs, false),
-            ));
+            out.push(("stairs".into(), rs("stairs", Stairs, AreaKey::Stairs, false)));
         }
         HousingClass::Dorm => {
             out.push(("room0".into(), rs("room", Room, AreaKey::DormRoom, true)));
             out.push(("hall".into(), rs("hall", Hall, AreaKey::DormHall, false)));
-            out.push((
-                "kitchen".into(),
-                rs("kitchen", Room, AreaKey::Kitchen, false),
-            ));
-            out.push((
-                "stairs".into(),
-                rs("stairs", Stairs, AreaKey::Stairs, false),
-            ));
+            out.push(("kitchen".into(), rs("kitchen", Room, AreaKey::Kitchen, false)));
+            out.push(("stairs".into(), rs("stairs", Stairs, AreaKey::Stairs, false)));
         }
         HousingClass::House => {
             out.push(("hall".into(), rs("hall", Hall, AreaKey::Hall, false)));
-            out.push((
-                "kitchen".into(),
-                rs("kitchen", Room, AreaKey::Kitchen, false),
-            ));
+            out.push(("kitchen".into(), rs("kitchen", Room, AreaKey::Kitchen, false)));
             living(&mut out, n.max(1));
             out.push(("yard".into(), rs("yard", Yard, AreaKey::Yard, false)));
         }
         HousingClass::RoomInHouse => {
             living(&mut out, 1);
             out.push(("hall".into(), rs("hall", Hall, AreaKey::Hall, false)));
-            out.push((
-                "kitchen".into(),
-                rs("kitchen", Room, AreaKey::Kitchen, false),
-            ));
+            out.push(("kitchen".into(), rs("kitchen", Room, AreaKey::Kitchen, false)));
             out.push(("yard".into(), rs("yard", Yard, AreaKey::Yard, false)));
         }
     }

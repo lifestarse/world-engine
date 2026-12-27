@@ -1,11 +1,7 @@
 use super::*;
 
-pub(in super::super) fn mult(w: &data::WorkDef, cond: &BTreeSet<&str>) -> f64 {
-    w.mult
-        .iter()
-        .filter(|(k, _)| cond.contains(k.as_str()))
-        .map(|(_, m)| *m)
-        .product()
+pub(super) fn mult(w: &data::WorkDef, cond: &BTreeSet<&str>) -> f64 {
+    w.mult.iter().filter(|(k, _)| cond.contains(k.as_str())).map(|(_, m)| *m).product()
 }
 
 /// cost(frame, facts) (s12 3.5.2). The open roles are bound first.
@@ -13,33 +9,14 @@ pub fn cost(fr: &ElFrame, f: &ElFacts) -> ElCost {
     cost_bound(&bind(fr, f), f)
 }
 
-pub(in super::super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
+pub(super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
     let d = data();
-    let Some(c) = d.classes.get(&fr.class) else {
-        return ElCost {
-            seconds: None,
-            open: false,
-            port_decides: false,
-            method: None,
-            tool: None,
-            met: "stand".into(),
-            met_detail: None,
-            process: false,
-        };
-    };
+    let Some(c) = d.classes.get(&fr.class) else { return ElCost { seconds: None, open: false, port_decides: false, method: None, tool: None, met: "stand".into(), met_detail: None, process: false } };
     let w = &d.world.work[&c.work];
     let cond = conditions(f);
     let hand = f.hand_factor.max(0.05);
-    let held_water: f64 = f
-        .held
-        .iter()
-        .map(|i| {
-            i.fill_water_kg
-                .unwrap_or(if i.tags.contains("water") { i.kg } else { 0.0 })
-        })
-        .sum();
-    let (mut seconds, mut open, mut port_decides, mut method, mut tool) =
-        (None, false, w.port_decides, None, None);
+    let held_water: f64 = f.held.iter().map(|i| i.fill_water_kg.unwrap_or(if i.tags.contains("water") { i.kg } else { 0.0 })).sum();
+    let (mut seconds, mut open, mut port_decides, mut method, mut tool) = (None, false, w.port_decides, None, None);
     match w.kind.as_str() {
         "seconds" => {
             let m: Option<String> = match c.work.as_str() {
@@ -71,12 +48,7 @@ pub(in super::super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
             match base {
                 None => open = true,
                 Some(b) => {
-                    let per = w.per_kg.map_or(0.0, |p| {
-                        p * fr
-                            .amount
-                            .or_else(|| f.held.iter().filter_map(|i| i.cap_kg).reduce(f64::max))
-                            .unwrap_or(held_water)
-                    });
+                    let per = w.per_kg.map_or(0.0, |p| p * fr.amount.or_else(|| f.held.iter().filter_map(|i| i.cap_kg).reduce(f64::max)).unwrap_or(held_water));
                     seconds = Some(r1((b + per) * mult(w, &cond) / hand));
                 }
             }
@@ -113,12 +85,7 @@ pub(in super::super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
             tool = Some(t.to_string());
         }
         "bail" => {
-            let cap = f
-                .held
-                .iter()
-                .filter(|i| i.has("bail") || i.has("container") || i.has("water_holder"))
-                .map(ElItem::dip_kg)
-                .fold(0.0, f64::max);
+            let cap = f.held.iter().filter(|i| i.has("bail") || i.has("container") || i.has("water_holder")).map(ElItem::dip_kg).fold(0.0, f64::max);
             if cap > 0.0 {
                 let kg = fr.amount.or(w.default_kg).unwrap_or(50.0);
                 seconds = Some(r1(kg / cap * w.dip_s.unwrap_or(6.0) / hand));
@@ -128,9 +95,7 @@ pub(in super::super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
                 let t = dig_tool(f).unwrap_or("hands");
                 if let Some(ch) = ch {
                     let m3 = ch.amount_m3_per_m.unwrap_or(0.09) * ch.default_m.unwrap_or(2.0);
-                    seconds = Some(r1(m3 / ch.rate_m3_h.get(t).copied().unwrap_or(0.05)
-                        * 3600.0
-                        * mult(ch, &cond)));
+                    seconds = Some(r1(m3 / ch.rate_m3_h.get(t).copied().unwrap_or(0.05) * 3600.0 * mult(ch, &cond)));
                 }
                 method = Some("channel".into());
                 tool = Some(t.to_string());
@@ -139,25 +104,14 @@ pub(in super::super) fn cost_bound(fr: &ElFrame, f: &ElFacts) -> ElCost {
         "thickness" => {
             let t = ice_tool(f).unwrap_or("ice_tool_poor");
             let cm = f.ice_cm.unwrap_or(w.default_cm.unwrap_or(10.0));
-            seconds = Some(r1(
-                cm / w.rate_cm_min.get(t).copied().unwrap_or(0.3) * 60.0 / hand
-            ));
+            seconds = Some(r1(cm / w.rate_cm_min.get(t).copied().unwrap_or(0.3) * 60.0 / hand));
             tool = Some(t.to_string());
         }
         _ => open = true,
     }
     let met_detail = (c.met.1.as_deref() == Some("load_kg")).then_some(held_water);
     let process = c.process && (open || port_decides || seconds.is_some_and(|s| s > f.step_s));
-    ElCost {
-        seconds,
-        open,
-        port_decides,
-        method,
-        tool,
-        met: c.met.0.clone(),
-        met_detail,
-        process,
-    }
+    ElCost { seconds, open, port_decides, method, tool, met: c.met.0.clone(), met_detail, process }
 }
 
 /// grade_of(degree, cap): 3/2/1 Full, -1 Partial, -2 Spoil, -3 Injury; -4 is a refusal (error).
@@ -199,36 +153,24 @@ pub fn dispatch(ports: &mut [&mut dyn ElementPort], calls: &[PortCall]) -> Vec<P
         .iter()
         .map(|c| match ports.iter_mut().find(|p| p.serves(&c.port)) {
             Some(p) => p.call(c),
-            None => PortReply {
-                ok: false,
-                reason: Some("no_port".into()),
-                ..PortReply::default()
-            },
+            None => PortReply { ok: false, reason: Some("no_port".into()), ..PortReply::default() },
         })
         .collect()
 }
 
 /// The traces a class leaves at a grade; a key without a row in 'table', or a row whose sense is
 /// none, is an error: the sense is the channel the trace is perceived by.
-pub(in super::super) fn traces_left(
-    table: &BTreeMap<String, data::TraceDef>,
-    c: &ElClass,
-    grade: ElGrade,
-    f: &ElFacts,
-) -> Result<Vec<MatEffect>, String> {
+pub(super) fn traces_left(table: &BTreeMap<String, data::TraceDef>, c: &ElClass, grade: ElGrade, f: &ElFacts) -> Result<Vec<MatEffect>, String> {
     c.traces
         .get(grade.key())
         .into_iter()
         .flatten()
         .map(|t| {
-            let tr = table
-                .get(t)
-                .ok_or_else(|| format!("{}: unknown trace {t}", c.key))?;
+            let tr = table.get(t).ok_or_else(|| format!("{}: unknown trace {t}", c.key))?;
             Ok(MatEffect::Trace {
                 place: f.at.clone(),
                 kind: t.clone(),
-                sense: Sense::of(&tr.sense)
-                    .ok_or_else(|| format!("trace {t}: unknown sense {:?}", tr.sense))?,
+                sense: Sense::of(&tr.sense).ok_or_else(|| format!("trace {t}: unknown sense {:?}", tr.sense))?,
                 fade_h: trace_fade_h(tr, &f.env),
                 by: f.actor,
             })
@@ -238,7 +180,7 @@ pub(in super::super) fn traces_left(
 
 /// Whom an act with a society label wrongs: the owner of the thing burnt, of the water, of the place or of the
 /// place entered, the person poured on. None: the thing or place is the actor's own or nobody's, as rain is.
-pub(in super::super) fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId> {
+pub(super) fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId> {
     let owner = |role: &str| fr.roles.get(role).and_then(|id| f.owner_of(id));
     let who = match label {
         "arson" | "property_damage" => owner("patient"),
@@ -257,11 +199,7 @@ pub(in super::super) fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Optio
 
 /// The offences the core judge tags by itself for the steps of the class ('we_acts::judge::quals', s11 3.5):
 /// another's thing taken is stolen, another's thing ignited is arson.
-pub(in super::super) fn core_offences(
-    c: &ElClass,
-    fr: &ElFrame,
-    f: &ElFacts,
-) -> Vec<(OffenceKind, ActorId)> {
+pub(super) fn core_offences(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, ActorId)> {
     c.plan
         .iter()
         .filter_map(|s| {
@@ -270,10 +208,7 @@ pub(in super::super) fn core_offences(
                 "ignite" => OffenceKind::Arson,
                 _ => return None,
             };
-            let id = fr
-                .roles
-                .get(s.roles.get("patient")?)
-                .filter(|id| matches!(id, EntityId::Item(_)))?;
+            let id = fr.roles.get(s.roles.get("patient")?).filter(|id| matches!(id, EntityId::Item(_)))?;
             f.owner_of(id).filter(|o| *o != f.actor).map(|o| (kind, o))
         })
         .collect()
@@ -281,20 +216,13 @@ pub(in super::super) fn core_offences(
 
 /// The society labels of an act as rows. A label is an offence only against somebody ('wronged'), and once
 /// per kind and victim, those the core has tagged included; else the row is a label without an offence.
-pub(in super::super) fn society_rows(
-    labels: &[String],
-    c: &ElClass,
-    fr: &ElFrame,
-    f: &ElFacts,
-) -> Vec<SocialQual> {
+pub(super) fn society_rows(labels: &[String], c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<SocialQual> {
     let mut tagged = core_offences(c, fr, f);
     labels
         .iter()
         .map(|s| {
             let victim = wronged(s, fr, f);
-            let mut q = SocialQual::new(QualKind::Law, s, f.actor)
-                .victim(victim.map(EntityId::Actor))
-                .thing(fr.roles.get("patient").cloned());
+            let mut q = SocialQual::new(QualKind::Law, s, f.actor).victim(victim.map(EntityId::Actor)).thing(fr.roles.get("patient").cloned());
             let offence = q.offence.zip(victim).filter(|o| !tagged.contains(o));
             tagged.extend(offence);
             q.offence = offence.map(|(kind, _)| kind);
@@ -305,12 +233,7 @@ pub(in super::super) fn society_rows(
 
 /// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls. The open roles
 /// are bound first, so the calls name the things the act was judged with.
-pub fn outcome(
-    fr: &ElFrame,
-    r: &ElRuling,
-    degree: Option<Degree>,
-    f: &ElFacts,
-) -> Result<ElOutcome, String> {
+pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) -> Result<ElOutcome, String> {
     let d = data();
     let fr = &bind(fr, f);
     let c = d.classes.get(&fr.class).ok_or("unknown class")?;
@@ -321,41 +244,18 @@ pub fn outcome(
     let cst = cost_bound(fr, f);
     let mut effects = Vec::new();
     if let Some(s) = cst.seconds {
-        effects.push(MatEffect::Time {
-            who: f.actor,
-            seconds: s,
-        });
+        effects.push(MatEffect::Time { who: f.actor, seconds: s });
     }
     effects.extend(traces_left(&d.world.traces, c, grade, f)?);
-    let injury = (grade == ElGrade::Injury)
-        .then(|| c.injury.clone())
-        .flatten();
+    let injury = (grade == ElGrade::Injury).then(|| c.injury.clone()).flatten();
     if let Some(i) = &injury {
-        effects.push(MatEffect::Wound {
-            who: EntityId::Actor(f.actor),
-            kind: i.clone(),
-            part: if i.contains("hand") {
-                "hand".into()
-            } else {
-                "body".into()
-            },
-            sev: 1,
-            cause: c.key.clone(),
-        });
+        effects.push(MatEffect::Wound { who: EntityId::Actor(f.actor), kind: i.clone(), part: if i.contains("hand") { "hand".into() } else { "body".into() }, sev: 1, cause: c.key.clone() });
     }
-    effects.extend(
-        society_rows(&r.society, c, fr, f)
-            .into_iter()
-            .map(MatEffect::Qual),
-    );
+    effects.extend(society_rows(&r.society, c, fr, f).into_iter().map(MatEffect::Qual));
     let mut port_calls = Vec::new();
     if let Some(port) = &r.port {
         for st in plan_bound(fr, f, Some(port)) {
-            let roles = st
-                .roles
-                .iter()
-                .filter_map(|(pr, frole)| fr.roles.get(frole).map(|id| (pr.clone(), id.clone())))
-                .collect();
+            let roles = st.roles.iter().filter_map(|(pr, frole)| fr.roles.get(frole).map(|id| (pr.clone(), id.clone()))).collect();
             port_calls.push(PortCall {
                 family: ELEMENTS.into(),
                 port: port.clone(),
@@ -388,12 +288,7 @@ pub fn outcome(
     Ok(ElOutcome {
         grade,
         effects,
-        signature: Sign {
-            sight: sig.sight.clone(),
-            sound: sig.sound.clone(),
-            smell: sig.smell.clone(),
-            loud: u8::from(sig.sound.is_some()),
-        },
+        signature: Sign { sight: sig.sight.clone(), sound: sig.sound.clone(), smell: sig.smell.clone(), loud: u8::from(sig.sound.is_some()) },
         spoil: (grade == ElGrade::Spoil).then(|| c.spoil.clone()).flatten(),
         injury,
         society: r.society.clone(),
@@ -409,9 +304,7 @@ pub fn offer(f: &ElFacts) -> Vec<String> {
         let present = match cue.as_str() {
             "fires_to_fan" => f.fires.iter().any(|x| x.lit || x.smoulder),
             "fire_carry" => f.fires.iter().any(|x| x.lit) && f.any_tag("coal_carrier"),
-            "fires_lit_near" => {
-                f.fires.iter().any(|x| x.lit) && f.env.air_c < data().world.thresholds.cold_air_c
-            }
+            "fires_lit_near" => f.fires.iter().any(|x| x.lit) && f.env.air_c < data().world.thresholds.cold_air_c,
             "held_heatable" => f.held_tag("heatable"),
             "wet_things" => f.all().any(|i| i.wet),
             "boilable" => f.any_tag("fireproof"),
@@ -420,18 +313,12 @@ pub fn offer(f: &ElFacts) -> Vec<String> {
             "filled_containers" => f.water_held(),
             "pour_targets" => f.water_held(),
             "flowing_here" => f.env.water.flow_ms > 0.0,
-            "dig_here" => ["earth", "sand", "mud"]
-                .iter()
-                .any(|m| f.materials.contains(*m)),
+            "dig_here" => ["earth", "sand", "mud"].iter().any(|m| f.materials.contains(*m)),
             "standing_here" => f.standing_water,
             "ice_here" => f.ice,
             "snow_here" => f.env.snow_we_mm > 0.0,
-            "shelter_topics" => {
-                conditions(f).contains("rain_open") || conditions(f).contains("strong_wind_open")
-            }
-            "shelter_kinds" => {
-                !shelter_kinds(f).is_empty() && f.env.air_c < data().world.thresholds.cold_air_c
-            }
+            "shelter_topics" => conditions(f).contains("rain_open") || conditions(f).contains("strong_wind_open"),
+            "shelter_kinds" => !shelter_kinds(f).is_empty() && f.env.air_c < data().world.thresholds.cold_air_c,
             "wallow_here" => f.env.surface.as_deref() == Some("mud"),
             _ => false,
         };

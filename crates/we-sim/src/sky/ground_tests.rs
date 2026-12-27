@@ -6,23 +6,12 @@ use we_core::id::{CellId, WorldSeed};
 use we_hazards::local::{HazardHour, MonthClimate};
 
 fn sample(air_c: f64, precip_mm_h: f64, snow_mm_h: f64) -> WeatherSample {
-    WeatherSample {
-        air_c,
-        rh: 0.8,
-        wind_m_s: 3.0,
-        cloud: 0.5,
-        precip_mm_h,
-        snow_mm_h,
-        fog: false,
-    }
+    WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h, fog: false }
 }
 
 fn world_at(lat: f64, lon: f64) -> (WorldState, SiteId) {
     let now = Instant::at_minute(10_000);
-    let site = SiteId {
-        cell: CellId(7),
-        nth: 0,
-    };
+    let site = SiteId { cell: CellId(7), nth: 0 };
     let mut st = WorldState::new(WorldSeed(1), now);
     st.add_site(SiteState::new(site, lat, lon, now));
     (st, site)
@@ -30,16 +19,8 @@ fn world_at(lat: f64, lon: f64) -> (WorldState, SiteId) {
 
 /// The smallest whole planet model (subdivision 2) of a default genesis.
 fn small_model() -> Arc<we_cosmos::PlanetModel> {
-    let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig {
-        subdiv: 2,
-        planet_cache: 2,
-        card_cache: 256,
-        ..we_cosmos::CosmosConfig::default()
-    })
-    .expect("cosmos");
-    let r = cosmos
-        .try_genesis_world(WorldSeed(1), &we_contracts::genesis::GenesisSpec::default())
-        .expect("a genesis planet");
+    let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 256, ..we_cosmos::CosmosConfig::default() }).expect("cosmos");
+    let r = cosmos.try_genesis_world(WorldSeed(1), &we_contracts::genesis::GenesisSpec::default()).expect("a genesis planet");
     Arc::new(we_cosmos::assemble(&cosmos, &r).expect("model"))
 }
 
@@ -71,10 +52,7 @@ fn ground(back: &[Option<WeatherSample>], mud_rain_mm: Option<f64>) -> OutsideGr
     let (st, site) = world_at(45.0, 10.0);
     let mut or = WorldOracles::bare();
     or.cfg.mud_rain_mm = mud_rain_mm;
-    or.weather = Some(Arc::new(Hours {
-        now: st.now,
-        back: back.to_vec(),
-    }));
+    or.weather = Some(Arc::new(Hours { now: st.now, back: back.to_vec() }));
     outside_ground(&st, &or, site, st.now).expect("the current hour is known")
 }
 
@@ -87,22 +65,12 @@ impl crate::oracles::WeatherOracle for Rows {
     fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
         Some(self.sample)
     }
-    fn hazard_hours(
-        &self,
-        _lat: f64,
-        _lon: f64,
-        _start: Instant,
-        hours: u32,
-    ) -> Option<Vec<HazardHour>> {
+    fn hazard_hours(&self, _lat: f64, _lon: f64, _start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
         self.row.clone().map(|r| vec![r; hours as usize])
     }
     /// A dry climate: 10 mm a month.
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
-        Some(MonthClimate {
-            precip_mm: 10.0,
-            norm_precip_mm: 10.0,
-            spi3: 0.0,
-        })
+        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
     }
 }
 
@@ -115,13 +83,7 @@ impl crate::oracles::WeatherOracle for Skips {
     fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
         self.rows.at(lat, lon, at)
     }
-    fn hazard_hours(
-        &self,
-        lat: f64,
-        lon: f64,
-        start: Instant,
-        hours: u32,
-    ) -> Option<Vec<HazardHour>> {
+    fn hazard_hours(&self, lat: f64, lon: f64, start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
         if start == self.missing {
             return None;
         }
@@ -142,42 +104,24 @@ impl<F: Fn(Instant) -> HazardHour> crate::oracles::WeatherOracle for ByHour<F> {
     fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
         Some(self.sample)
     }
-    fn hazard_hours(
-        &self,
-        _lat: f64,
-        _lon: f64,
-        start: Instant,
-        hours: u32,
-    ) -> Option<Vec<HazardHour>> {
+    fn hazard_hours(&self, _lat: f64, _lon: f64, start: Instant, hours: u32) -> Option<Vec<HazardHour>> {
         self.asked.lock().expect("asked").push((start, hours));
-        Some(
-            (0..hours)
-                .map(|h| (self.row)(start.saturating_add(we_core::time::Span::hours(i64::from(h)))))
-                .collect(),
-        )
+        Some((0..hours).map(|h| (self.row)(start.saturating_add(we_core::time::Span::hours(i64::from(h))))).collect())
     }
     /// A dry climate: 10 mm a month.
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
-        Some(MonthClimate {
-            precip_mm: 10.0,
-            norm_precip_mm: 10.0,
-            spi3: 0.0,
-        })
+        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
     }
 }
 
 fn dry_frost() -> Rows {
-    Rows {
-        sample: sample(-10.0, 0.0, 0.0),
-        row: Some(HazardHour::calm(-10.0, 60.0)),
-    }
+    Rows { sample: sample(-10.0, 0.0, 0.0), row: Some(HazardHour::calm(-10.0, 60.0)) }
 }
 
 /// Ends the local day of `st.now`: the hazard stepper of the site does it at the next local midnight.
 fn end_day(st: &mut WorldState, or: &WorldOracles, site: SiteId) {
     let s = st.sites.get_mut(site).expect("site");
-    s.hazard_site
-        .get_or_insert_with(|| we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    s.hazard_site.get_or_insert_with(|| we_hazards::local::Site::flat(we_planet::Biome::Grassland));
     let clock = st.sites.get(site).expect("site").clock(st.epoch);
     let day = clock.local(st.now).day;
     st.now = clock.day_start(LocalDay(day.0 + 1));
@@ -199,10 +143,7 @@ fn lay_snow(st: &mut WorldState, site: SiteId, swe_mm: f64, days_ago: i64) {
 fn body_env_carries_light_slope_and_surface_and_keeps_the_unknown() {
     let w = sample(10.0, 2.0, 0.0);
     let e = body_env(&w, Some(123.0), Some(7.5), Some(Surface::Ice));
-    assert_eq!(
-        (e.lux, e.slope_deg, e.surface),
-        (Some(123.0), Some(7.5), Some(Surface::Ice))
-    );
+    assert_eq!((e.lux, e.slope_deg, e.surface), (Some(123.0), Some(7.5), Some(Surface::Ice)));
     let e = body_env(&w, None, None, None);
     assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, None));
 }
@@ -227,34 +168,17 @@ fn precipitation_is_split_by_the_sample_or_else_by_the_air() {
         (f64::INFINITY, 2.0, 0.0, (2.0, 0.0)),
         (f64::NEG_INFINITY, 2.0, 0.5, (1.5, 0.5)),
     ] {
-        assert_eq!(
-            rain_and_snow(&sample(air, p, snow)),
-            want,
-            "{air} C, {p} mm/h, snow {snow}"
-        );
+        assert_eq!(rain_and_snow(&sample(air, p, snow)), want, "{air} C, {p} mm/h, snow {snow}");
     }
 }
 
 #[test]
 fn the_trace_of_rain_in_a_snowfall_wets_nothing() {
     let part = we_sky::weather::physics::snow_fraction(-5.0);
-    assert!(
-        rain_and_snow(&sample(-5.0, 2.0, 2.0 * part)).0 > 0.0,
-        "the split leaves a trace"
-    );
+    assert!(rain_and_snow(&sample(-5.0, 2.0, 2.0 * part)).0 > 0.0, "the split leaves a trace");
     // (air C, precipitation, its snow part) -> rain that wets.
-    for (air, p, snow, want) in [
-        (-5.0, 2.0, 2.0 * part, 0.0),
-        (0.5, 2.0, 1.0, 1.0),
-        (10.0, 2.0, 0.0, 2.0),
-        (-1.0, 2.0, 0.0, 0.0),
-        (10.0, 0.0, 0.0, 0.0),
-    ] {
-        assert_eq!(
-            wetting_rain(&sample(air, p, snow)),
-            want,
-            "{air} C, {p} mm/h, snow {snow}"
-        );
+    for (air, p, snow, want) in [(-5.0, 2.0, 2.0 * part, 0.0), (0.5, 2.0, 1.0, 1.0), (10.0, 2.0, 0.0, 2.0), (-1.0, 2.0, 0.0, 0.0), (10.0, 0.0, 0.0, 0.0)] {
+        assert_eq!(wetting_rain(&sample(air, p, snow)), want, "{air} C, {p} mm/h, snow {snow}");
     }
 }
 
@@ -262,49 +186,16 @@ fn the_trace_of_rain_in_a_snowfall_wets_nothing() {
 #[test]
 fn rain_makes_mud_only_from_the_decided_threshold_over_the_moist_window() {
     let (rain, calm) = (Some(sample(10.0, 2.0, 0.0)), Some(sample(10.0, 0.0, 0.0)));
-    let unknown = OutsideGround {
-        surface: None,
-        footing: Footing::Good,
-        snow_we_mm: 0.0,
-        mud_unknown: false,
-        snow_unknown: false,
-    };
+    let unknown = OutsideGround { surface: None, footing: Footing::Good, snow_we_mm: 0.0, mud_unknown: false, snow_unknown: false };
     for p in [0.1, 2.0, 50.0] {
-        assert_eq!(
-            ground(&[Some(sample(10.0, p, 0.0)), calm, calm], None),
-            OutsideGround {
-                mud_unknown: true,
-                ..unknown
-            },
-            "{p} mm"
-        );
+        assert_eq!(ground(&[Some(sample(10.0, p, 0.0)), calm, calm], None), OutsideGround { mud_unknown: true, ..unknown }, "{p} mm");
     }
-    let mud = OutsideGround {
-        surface: Some(Surface::Mud),
-        footing: Footing::Poor,
-        ..unknown
-    };
-    assert_eq!(
-        ground(&[rain, rain, rain], Some(5.0)),
-        mud,
-        "6 mm in three hours"
-    );
+    let mud = OutsideGround { surface: Some(Surface::Mud), footing: Footing::Poor, ..unknown };
+    assert_eq!(ground(&[rain, rain, rain], Some(5.0)), mud, "6 mm in three hours");
     assert_eq!(ground(&[rain, rain, calm], Some(5.0)), unknown, "4 mm");
-    assert_eq!(
-        ground(&[calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)),
-        mud,
-        "the window, not the current hour"
-    );
-    assert_eq!(
-        ground(&[calm, calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)),
-        unknown,
-        "rain before the window"
-    );
-    assert_eq!(
-        ground(&[calm, calm, calm], None),
-        unknown,
-        "no rain, nothing undecided"
-    );
+    assert_eq!(ground(&[calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)), mud, "the window, not the current hour");
+    assert_eq!(ground(&[calm, calm, calm, Some(sample(10.0, 6.0, 0.0))], Some(5.0)), unknown, "rain before the window");
+    assert_eq!(ground(&[calm, calm, calm], None), unknown, "no rain, nothing undecided");
 }
 
 #[test]
@@ -312,83 +203,35 @@ fn snow_and_ice_outlast_the_hour_they_formed_in_and_bare_ground_is_never_claimed
     let (frost, snow) = (Some(sample(-10.0, 0.0, 0.0)), Some(sample(-10.0, 2.0, 2.0)));
     let surface = |back: &[Option<WeatherSample>]| ground(back, None).surface;
     assert_eq!(surface(&[snow, frost, frost]), Some(Surface::Snow));
-    assert_eq!(
-        surface(&[Some(sample(0.0, 1.0, 0.0)), frost, frost]),
-        Some(Surface::Snow),
-        "precipitation at freezing without a split"
-    );
-    assert_eq!(
-        surface(&[frost, frost, snow]),
-        Some(Surface::Snow),
-        "it stopped snowing, the snow lies"
-    );
+    assert_eq!(surface(&[Some(sample(0.0, 1.0, 0.0)), frost, frost]), Some(Surface::Snow), "precipitation at freezing without a split");
+    assert_eq!(surface(&[frost, frost, snow]), Some(Surface::Snow), "it stopped snowing, the snow lies");
     assert_eq!(ground(&[frost, snow, snow], None).snow_we_mm, 4.0);
     // The weather engine leaves a trace of rain in every snowfall: that is snow, not ice.
     for air in [-1.0, -5.0, -10.0] {
         let part = we_sky::weather::physics::snow_fraction(air);
         assert!(part < 1.0, "{air} C: {part}");
         let fall = Some(sample(air, 2.0, 2.0 * part));
-        assert_eq!(
-            surface(&[fall, fall, fall]),
-            Some(Surface::Snow),
-            "{air} C, snow share {part}"
-        );
+        assert_eq!(surface(&[fall, fall, fall]), Some(Surface::Snow), "{air} C, snow share {part}");
     }
-    assert_eq!(
-        surface(&[frost, frost, frost, snow]),
-        None,
-        "older snow is unknown, not dry ground"
-    );
-    assert_eq!(
-        surface(&[frost, Some(sample(5.0, 0.0, 0.0)), snow]),
-        None,
-        "a thaw leaves an unknown rest"
-    );
-    assert_eq!(
-        surface(&[frost, None, snow]),
-        None,
-        "so does an unknown hour"
-    );
-    assert_eq!(
-        surface(&[Some(sample(1.0, 2.0, 2.0)), frost, frost]),
-        None,
-        "snow falling above freezing"
-    );
+    assert_eq!(surface(&[frost, frost, frost, snow]), None, "older snow is unknown, not dry ground");
+    assert_eq!(surface(&[frost, Some(sample(5.0, 0.0, 0.0)), snow]), None, "a thaw leaves an unknown rest");
+    assert_eq!(surface(&[frost, None, snow]), None, "so does an unknown hour");
+    assert_eq!(surface(&[Some(sample(1.0, 2.0, 2.0)), frost, frost]), None, "snow falling above freezing");
     let rain = Some(sample(3.0, 1.0, 0.0));
-    assert_eq!(
-        surface(&[frost, frost, rain]),
-        Some(Surface::Ice),
-        "rain, then frost"
-    );
-    assert_eq!(
-        surface(&[Some(sample(-1.0, 2.0, 0.5)), None, None]),
-        Some(Surface::Ice),
-        "freezing rain needs no earlier hour"
-    );
+    assert_eq!(surface(&[frost, frost, rain]), Some(Surface::Ice), "rain, then frost");
+    assert_eq!(surface(&[Some(sample(-1.0, 2.0, 0.5)), None, None]), Some(Surface::Ice), "freezing rain needs no earlier hour");
 }
 
 /// An hour with a broken temperature neither freezes the ground nor keeps the snow on it.
 #[test]
 fn an_hour_without_a_temperature_makes_no_ice_and_leaves_the_snow_unknown() {
-    let (frost, snow, rain) = (
-        Some(sample(-10.0, 0.0, 0.0)),
-        Some(sample(-10.0, 2.0, 2.0)),
-        Some(sample(3.0, 1.0, 0.0)),
-    );
+    let (frost, snow, rain) = (Some(sample(-10.0, 0.0, 0.0)), Some(sample(-10.0, 2.0, 2.0)), Some(sample(3.0, 1.0, 0.0)));
     for air in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
         let broken = Some(sample(air, 0.0, 0.0));
         let g = ground(&[broken, frost, rain], None);
-        assert_eq!(
-            (g.surface, g.footing, g.mud_unknown),
-            (None, Footing::Good, true),
-            "{air}: no ice"
-        );
+        assert_eq!((g.surface, g.footing, g.mud_unknown), (None, Footing::Good, true), "{air}: no ice");
         let g = ground(&[frost, broken, snow], None);
-        assert_eq!(
-            (g.surface, g.snow_we_mm, g.snow_unknown),
-            (None, 0.0, true),
-            "{air}: the snow may have melted"
-        );
+        assert_eq!((g.surface, g.snow_we_mm, g.snow_unknown), (None, 0.0, true), "{air}: the snow may have melted");
     }
 }
 
@@ -397,10 +240,7 @@ fn the_footing_is_the_one_of_ground_at_and_any_lying_snow_is_poor() {
     let (frost, calm) = (Some(sample(-10.0, 0.0, 0.0)), Some(sample(10.0, 0.0, 0.0)));
     for mm in [0.01, 0.5, 20.0] {
         let g = ground(&[Some(sample(-10.0, mm, mm)), frost, frost], None);
-        assert_eq!(
-            (g.surface, g.footing, g.snow_we_mm),
-            (Some(Surface::Snow), Footing::Poor, mm)
-        );
+        assert_eq!((g.surface, g.footing, g.snow_we_mm), (Some(Surface::Snow), Footing::Poor, mm));
     }
     let g = ground(&[frost, frost, Some(sample(3.0, 1.0, 0.0))], None);
     assert_eq!((g.surface, g.footing), (Some(Surface::Ice), Footing::Ice));
@@ -409,33 +249,17 @@ fn the_footing_is_the_one_of_ground_at_and_any_lying_snow_is_poor() {
 
 #[test]
 fn snow_is_undecided_only_where_the_window_holds_a_sign_of_it() {
-    let (frost, snow, calm) = (
-        Some(sample(-10.0, 0.0, 0.0)),
-        Some(sample(-10.0, 2.0, 2.0)),
-        Some(sample(10.0, 0.0, 0.0)),
-    );
+    let (frost, snow, calm) = (Some(sample(-10.0, 0.0, 0.0)), Some(sample(-10.0, 2.0, 2.0)), Some(sample(10.0, 0.0, 0.0)));
     // (is the mud undecided, is the snow undecided)
     let open = |back: &[Option<WeatherSample>]| {
         let g = ground(back, None);
         (g.mud_unknown, g.snow_unknown)
     };
-    assert_eq!(
-        open(&[frost, frost, frost]),
-        (false, true),
-        "older snow would still lie"
-    );
-    assert_eq!(
-        open(&[calm, calm, snow]),
-        (false, true),
-        "a thaw leaves an unknown rest"
-    );
+    assert_eq!(open(&[frost, frost, frost]), (false, true), "older snow would still lie");
+    assert_eq!(open(&[calm, calm, snow]), (false, true), "a thaw leaves an unknown rest");
     assert_eq!(open(&[calm, None, calm]), (false, true), "an unknown hour");
     assert_eq!(open(&[calm, calm, calm]), (false, false), "no sign of snow");
-    assert_eq!(
-        open(&[snow, frost, frost]),
-        (false, false),
-        "the snow is seen"
-    );
+    assert_eq!(open(&[snow, frost, frost]), (false, false), "the snow is seen");
     let rain = Some(sample(10.0, 3.0, 0.0));
     assert_eq!(open(&[rain, calm, calm]), (true, false));
     assert_eq!(open(&[rain, calm, frost]), (true, true));
@@ -444,11 +268,7 @@ fn snow_is_undecided_only_where_the_window_holds_a_sign_of_it() {
         let part = we_sky::weather::physics::snow_fraction(air);
         assert!(part > 0.0, "{air} C: {part}");
         let rain = Some(sample(air, 2.0, 2.0 * part));
-        assert_eq!(
-            open(&[rain, rain, rain]),
-            (true, false),
-            "{air} C, snow share {part}"
-        );
+        assert_eq!(open(&[rain, rain, rain]), (true, false), "{air} C, snow share {part}");
     }
     // A real share of wet snow above freezing is one.
     let wet_snow = Some(sample(1.5, 2.0, 0.5));
@@ -465,12 +285,7 @@ fn the_snowpack_of_the_site_decides_what_the_window_leaves_open() {
         (g.surface, g.footing, g.snow_we_mm, g.snow_unknown)
     };
     let unknown = (None, Footing::Good, 0.0, true);
-    let frost = |row: Option<HazardHour>| {
-        Some(Arc::new(Rows {
-            sample: sample(-10.0, 0.0, 0.0),
-            row,
-        }) as Arc<dyn crate::oracles::WeatherOracle>)
-    };
+    let frost = |row: Option<HazardHour>| Some(Arc::new(Rows { sample: sample(-10.0, 0.0, 0.0), row }) as Arc<dyn crate::oracles::WeatherOracle>);
     let cold = HazardHour::calm(-10.0, 60.0);
     or.weather = frost(Some(cold.clone()));
     assert_eq!(ground(&st, &or), unknown, "never stepped");
@@ -479,11 +294,7 @@ fn the_snowpack_of_the_site_decides_what_the_window_leaves_open() {
     for days_ago in [2, 1] {
         or.weather = frost(Some(cold.clone()));
         lay_snow(&mut st, site, 30.0, days_ago);
-        assert_eq!(
-            ground(&st, &or),
-            (Some(Surface::Snow), Footing::Poor, 30.0, false),
-            "old snow, a dry window"
-        );
+        assert_eq!(ground(&st, &or), (Some(Surface::Snow), Footing::Poor, 30.0, false), "old snow, a dry window");
         or.weather = frost(None);
         assert_eq!(ground(&st, &or), unknown, "the hours since cannot be read");
     }
@@ -492,34 +303,17 @@ fn the_snowpack_of_the_site_decides_what_the_window_leaves_open() {
     lay_snow(&mut st, site, 0.0, 1);
     assert_eq!(ground(&st, &or), (None, Footing::Good, 0.0, false));
     // Snow that fell today before the window is in the hours since midnight.
-    or.weather = frost(Some(HazardHour {
-        snow_mm: 1.0,
-        precip_mm: 1.0,
-        ..cold
-    }));
+    or.weather = frost(Some(HazardHour { snow_mm: 1.0, precip_mm: 1.0, ..cold }));
     let (surface, _, swe_mm, _) = ground(&st, &or);
-    assert!(
-        surface == Some(Surface::Snow) && swe_mm >= 1.0,
-        "{surface:?}, {swe_mm} mm"
-    );
+    assert!(surface == Some(Surface::Snow) && swe_mm >= 1.0, "{surface:?}, {swe_mm} mm");
     // A thaw takes a thin pack within the hour and leaves the rest of a deep one.
-    let thaw = HazardHour {
-        wind_ms: 5.0,
-        vapor_hpa: 12.0,
-        ..HazardHour::calm(12.0, 85.0)
-    };
-    or.weather = Some(Arc::new(Rows {
-        sample: sample(12.0, 0.0, 0.0),
-        row: Some(thaw),
-    }));
+    let thaw = HazardHour { wind_ms: 5.0, vapor_hpa: 12.0, ..HazardHour::calm(12.0, 85.0) };
+    or.weather = Some(Arc::new(Rows { sample: sample(12.0, 0.0, 0.0), row: Some(thaw) }));
     lay_snow(&mut st, site, 0.5, 1);
     assert_eq!(ground(&st, &or), (None, Footing::Good, 0.0, false));
     lay_snow(&mut st, site, 500.0, 1);
     let (surface, _, swe_mm, _) = ground(&st, &or);
-    assert!(
-        surface == Some(Surface::Snow) && swe_mm > 0.0 && swe_mm < 500.0,
-        "{surface:?}, {swe_mm} mm"
-    );
+    assert!(surface == Some(Surface::Snow) && swe_mm > 0.0 && swe_mm < 500.0, "{surface:?}, {swe_mm} mm");
 }
 
 /// The pack is carried over every hour since the last stepped day, each once, and over no earlier one.
@@ -540,35 +334,16 @@ fn the_snowpack_is_carried_over_exactly_the_hours_since_the_last_stepped_day() {
             h if h < -24 => 50.0,
             _ => 0.0,
         };
-        HazardHour {
-            snow_mm,
-            precip_mm: snow_mm,
-            ..HazardHour::calm(-10.0, 60.0)
-        }
+        HazardHour { snow_mm, precip_mm: snow_mm, ..HazardHour::calm(-10.0, 60.0) }
     };
-    let wx = Arc::new(ByHour {
-        sample: sample(-10.0, 0.0, 0.0),
-        row,
-        asked: Default::default(),
-    });
+    let wx = Arc::new(ByHour { sample: sample(-10.0, 0.0, 0.0), row, asked: Default::default() });
     let mut or = WorldOracles::bare();
     or.weather = Some(wx.clone());
-    for (days_ago, want_mm, want_asked) in [
-        (1, 31.0, vec![(midnight, 6)]),
-        (2, 35.0, vec![(eve, 24), (midnight, 6)]),
-    ] {
+    for (days_ago, want_mm, want_asked) in [(1, 31.0, vec![(midnight, 6)]), (2, 35.0, vec![(eve, 24), (midnight, 6)])] {
         lay_snow(&mut st, site, 30.0, days_ago);
         let g = outside_ground(&st, &or, site, st.now).expect("weather");
-        assert_eq!(
-            (g.surface, g.snow_we_mm, g.snow_unknown),
-            (Some(Surface::Snow), want_mm, false),
-            "{days_ago}"
-        );
-        assert_eq!(
-            std::mem::take(&mut *wx.asked.lock().expect("asked")),
-            want_asked,
-            "{days_ago}"
-        );
+        assert_eq!((g.surface, g.snow_we_mm, g.snow_unknown), (Some(Surface::Snow), want_mm, false), "{days_ago}");
+        assert_eq!(std::mem::take(&mut *wx.asked.lock().expect("asked")), want_asked, "{days_ago}");
     }
 }
 
@@ -581,62 +356,29 @@ fn the_snowpack_of_the_last_hour_is_the_one_the_stepper_leaves() {
         let (mut st, site) = world_at(45.0, 10.0);
         let clock = st.sites.get(site).expect("site").clock(st.epoch);
         let today = clock.local(st.now).day;
-        let (midnight, next) = (
-            clock.day_start(today),
-            clock.day_start(LocalDay(today.0 + 1)),
-        );
+        let (midnight, next) = (clock.day_start(today), clock.day_start(LocalDay(today.0 + 1)));
         let row = move |t: Instant| {
-            let hour = t
-                .since(midnight)
-                .as_minutes_floor()
-                .div_euclid(60)
-                .rem_euclid(24);
+            let hour = t.since(midnight).as_minutes_floor().div_euclid(60).rem_euclid(24);
             let sun_elevation_deg = if (6..18).contains(&hour) { 60.0 } else { -20.0 };
             let snow_mm = if hour == 20 { 5.0 } else { 0.0 };
-            HazardHour {
-                sun_elevation_deg,
-                snow_mm,
-                precip_mm: snow_mm,
-                vapor_hpa: 4.0,
-                ..HazardHour::calm(-5.0, 90.0)
-            }
+            HazardHour { sun_elevation_deg, snow_mm, precip_mm: snow_mm, vapor_hpa: 4.0, ..HazardHour::calm(-5.0, 90.0) }
         };
         let mut or = WorldOracles::bare();
-        or.weather = Some(Arc::new(ByHour {
-            sample: sample(-5.0, 0.0, 0.0),
-            row,
-            asked: Default::default(),
-        }));
+        or.weather = Some(Arc::new(ByHour { sample: sample(-5.0, 0.0, 0.0), row, asked: Default::default() }));
         lay_snow(&mut st, site, 2000.0, days_ago);
         let s = st.sites.get_mut(site).expect("site");
         s.hazards.state.snow_melted = melted;
-        s.hazard_site = Some(we_hazards::local::Site {
-            flux_ratio: Some(flux),
-            ..we_hazards::local::Site::flat(we_planet::Biome::Grassland)
-        });
+        s.hazard_site = Some(we_hazards::local::Site { flux_ratio: Some(flux), ..we_hazards::local::Site::flat(we_planet::Biome::Grassland) });
         let last_hour = next.saturating_add(we_core::time::Span::minutes(-1));
-        let seen = outside_ground(&st, &or, site, last_hour)
-            .expect("weather")
-            .snow_we_mm;
+        let seen = outside_ground(&st, &or, site, last_hour).expect("weather").snow_we_mm;
         crate::hazards::local_day(&mut st, &or, site, today, next);
         let state = &st.sites.get(site).expect("site").hazards.state;
-        assert_eq!(
-            (state.day, state.swe_mm),
-            (Some(today.0), seen),
-            "melted {melted}, flux {flux}, {days_ago} days"
-        );
+        assert_eq!((state.day, state.swe_mm), (Some(today.0), seen), "melted {melted}, flux {flux}, {days_ago} days");
         seen
     };
     for days_ago in [1, 2] {
-        let (old, fresh, bright) = (
-            left(true, 1.0, days_ago),
-            left(false, 1.0, days_ago),
-            left(true, 2.0, days_ago),
-        );
-        assert!(
-            0.0 < bright && bright < old && old < fresh && fresh < 2000.0,
-            "{bright} < {old} < {fresh}"
-        );
+        let (old, fresh, bright) = (left(true, 1.0, days_ago), left(false, 1.0, days_ago), left(true, 2.0, days_ago));
+        assert!(0.0 < bright && bright < old && old < fresh && fresh < 2000.0, "{bright} < {old} < {fresh}");
     }
 }
 
@@ -647,50 +389,22 @@ fn the_trace_of_snow_in_a_cool_rain_never_lies() {
     use we_sky::weather::physics::{snow_fraction, wet_bulb_c};
     let mm = 0.5;
     let trace = mm * snow_fraction(wet_bulb_c(4.0, 95.0));
-    let rain = HazardHour {
-        vapor_hpa: 7.7,
-        wind_ms: 1.0,
-        cloud: 0.8,
-        rain_mm: mm - trace,
-        snow_mm: trace,
-        precip_mm: mm,
-        sun_elevation_deg: -20.0,
-        ..HazardHour::calm(4.0, 95.0)
-    };
-    let melt = we_environ::snow::melt_potential_mm(
-        &rain.to_environ(),
-        we_environ::snow::ALBEDO_FRESH,
-        1.0,
-        1.0,
-    )
-    .expect("melt");
-    assert!(
-        trace > 0.0 && melt == 0.0,
-        "the hour would leave its {trace} mm: melt {melt}"
-    );
+    let rain = HazardHour { vapor_hpa: 7.7, wind_ms: 1.0, cloud: 0.8, rain_mm: mm - trace, snow_mm: trace, precip_mm: mm, sun_elevation_deg: -20.0, ..HazardHour::calm(4.0, 95.0) };
+    let melt = we_environ::snow::melt_potential_mm(&rain.to_environ(), we_environ::snow::ALBEDO_FRESH, 1.0, 1.0).expect("melt");
+    assert!(trace > 0.0 && melt == 0.0, "the hour would leave its {trace} mm: melt {melt}");
 
     let (mut st, site) = world_at(45.0, 10.0);
     let mut or = WorldOracles::bare();
-    or.weather = Some(Arc::new(Rows {
-        sample: sample(4.0, mm, trace),
-        row: Some(rain),
-    }));
+    or.weather = Some(Arc::new(Rows { sample: sample(4.0, mm, trace), row: Some(rain) }));
     let bare = |st: &WorldState| {
         let g = outside_ground(st, &or, site, st.now).expect("weather");
-        assert_eq!(
-            (g.surface, g.footing, g.snow_we_mm),
-            (None, Footing::Good, 0.0)
-        );
+        assert_eq!((g.surface, g.footing, g.snow_we_mm), (None, Footing::Good, 0.0));
         assert!(g.mud_unknown && !g.snow_unknown, "{g:?}");
     };
     lay_snow(&mut st, site, 0.0, 1);
     bare(&st);
     end_day(&mut st, &or, site);
-    assert_eq!(
-        st.sites.get(site).expect("site").hazards.state.swe_mm,
-        0.0,
-        "the stepper"
-    );
+    assert_eq!(st.sites.get(site).expect("site").hazards.state.swe_mm, 0.0, "the stepper");
     bare(&st);
 }
 
@@ -710,32 +424,16 @@ fn a_road_at_local_midnight_reads_the_snowpack_before_the_tick() {
     let bare = WalkPace::of(&st, &or, me, midnight).expect("a body");
     lay_snow(&mut st, site, 30.0, 1);
     let read = |st: &WorldState, at: Instant| {
-        assert!(
-            or.road_ground_gaps(st, me, at).is_empty(),
-            "the snowpack is known"
-        );
-        (
-            outside_ground(st, &or, site, at).expect("weather"),
-            WalkPace::of(st, &or, me, at).expect("a body"),
-        )
+        assert!(or.road_ground_gaps(st, me, at).is_empty(), "the snowpack is known");
+        (outside_ground(st, &or, site, at).expect("weather"), WalkPace::of(st, &or, me, at).expect("a body"))
     };
     let (evening, turn) = (read(&st, st.now), read(&st, midnight));
-    assert_eq!(
-        (turn.0.surface, turn.0.snow_we_mm),
-        (Some(Surface::Snow), 30.0)
-    );
-    assert!(
-        turn.1.outdoors_ms > 0.0 && turn.1.outdoors_ms < bare.outdoors_ms,
-        "{turn:?} vs {bare:?}"
-    );
+    assert_eq!((turn.0.surface, turn.0.snow_we_mm), (Some(Surface::Snow), 30.0));
+    assert!(turn.1.outdoors_ms > 0.0 && turn.1.outdoors_ms < bare.outdoors_ms, "{turn:?} vs {bare:?}");
     assert_eq!(evening.0, turn.0);
     end_day(&mut st, &or, site);
     assert_eq!(st.now, midnight);
-    assert_eq!(
-        st.sites.get(site).expect("site").hazards.state.day,
-        Some(clock.local(midnight).day.0 - 1),
-        "the tick ran"
-    );
+    assert_eq!(st.sites.get(site).expect("site").hazards.state.day, Some(clock.local(midnight).day.0 - 1), "the tick ran");
     assert_eq!(read(&st, midnight), turn, "after the tick");
 }
 
@@ -747,39 +445,21 @@ fn snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw() {
     let mut or = WorldOracles::bare();
     let frost = || Some(Arc::new(dry_frost()) as Arc<dyn crate::oracles::WeatherOracle>);
     let thaw = || {
-        let row = HazardHour {
-            wind_ms: 5.0,
-            vapor_hpa: 12.0,
-            ..HazardHour::calm(12.0, 85.0)
-        };
-        Some(Arc::new(Rows {
-            sample: sample(12.0, 0.0, 0.0),
-            row: Some(row),
-        }) as Arc<dyn crate::oracles::WeatherOracle>)
+        let row = HazardHour { wind_ms: 5.0, vapor_hpa: 12.0, ..HazardHour::calm(12.0, 85.0) };
+        Some(Arc::new(Rows { sample: sample(12.0, 0.0, 0.0), row: Some(row) }) as Arc<dyn crate::oracles::WeatherOracle>)
     };
     let ground = |st: &WorldState, or: &WorldOracles| {
         let g = outside_ground(st, or, site, st.now).expect("weather");
         (g.surface, g.snow_we_mm, g.snow_unknown)
     };
     let stepped = |st: &WorldState| st.sites.get(site).expect("site").hazards.state.day;
-    let day0 = st
-        .sites
-        .get(site)
-        .expect("site")
-        .clock(st.epoch)
-        .local(st.now)
-        .day
-        .0;
+    let day0 = st.sites.get(site).expect("site").clock(st.epoch).local(st.now).day.0;
 
     or.weather = frost();
     for day in day0..day0 + 2 {
         end_day(&mut st, &or, site);
         assert_eq!(stepped(&st), Some(day));
-        assert_eq!(
-            ground(&st, &or),
-            (None, 0.0, true),
-            "nobody saw the ground before day {day0}"
-        );
+        assert_eq!(ground(&st, &or), (None, 0.0, true), "nobody saw the ground before day {day0}");
     }
     // About 48 mm of melt a day against the 120 mm a year of this climate brings.
     or.weather = thaw();
@@ -791,45 +471,21 @@ fn snow_older_than_the_first_stepped_day_stays_undecided_until_a_thaw() {
         end_day(&mut st, &or, site);
     }
     or.weather = frost();
-    assert_eq!(
-        ground(&st, &or),
-        (None, 0.0, false),
-        "all older snow is gone"
-    );
+    assert_eq!(ground(&st, &or), (None, 0.0, false), "all older snow is gone");
 
     // A day without rows may have brought snow: it is caught up without them.
-    let missing = st
-        .sites
-        .get(site)
-        .expect("site")
-        .clock(st.epoch)
-        .day_start(LocalDay(day0 + 6));
-    or.weather = Some(Arc::new(Skips {
-        rows: dry_frost(),
-        missing,
-    }));
+    let missing = st.sites.get(site).expect("site").clock(st.epoch).day_start(LocalDay(day0 + 6));
+    or.weather = Some(Arc::new(Skips { rows: dry_frost(), missing }));
     assert_eq!(st.now, missing);
     end_day(&mut st, &or, site);
-    assert_eq!(
-        (stepped(&st), ground(&st, &or)),
-        (Some(day0 + 5), (None, 0.0, true)),
-        "the day cannot be read"
-    );
+    assert_eq!((stepped(&st), ground(&st, &or)), (Some(day0 + 5), (None, 0.0, true)), "the day cannot be read");
     end_day(&mut st, &or, site);
-    assert_eq!(
-        (stepped(&st), ground(&st, &or)),
-        (Some(day0 + 7), (None, 0.0, true)),
-        "the day was skipped"
-    );
+    assert_eq!((stepped(&st), ground(&st, &or)), (Some(day0 + 7), (None, 0.0, true)), "the day was skipped");
 
     // Snow the stepper did see lies there whatever is under it.
     let state = &mut st.sites.get_mut(site).expect("site").hazards.state;
     state.swe_mm = 30.0;
-    assert!(
-        state.snow_unseen_mm.is_some_and(|mm| mm > 0.0),
-        "{:?}",
-        state.snow_unseen_mm
-    );
+    assert!(state.snow_unseen_mm.is_some_and(|mm| mm > 0.0), "{:?}", state.snow_unseen_mm);
     assert_eq!(ground(&st, &or), (Some(Surface::Snow), 30.0, false));
 }
 
@@ -838,61 +494,37 @@ fn old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside() {
     let mut or = WorldOracles::bare();
     let (mut st, ids) = crate::tests::world(75, &or);
     let site = crate::tests::site_a();
-    let pace =
-        |st: &WorldState, or: &WorldOracles| WalkPace::of(st, or, ids[2], st.now).expect("a body");
+    let pace = |st: &WorldState, or: &WorldOracles| WalkPace::of(st, or, ids[2], st.now).expect("a body");
     // The light needs no weather.
     or.bare_lux = Some(10_000.0);
     let day = pace(&st, &or);
     or.bare_lux = Some(0.5);
     let night = pace(&st, &or);
-    assert!(
-        night.outdoors_ms > 0.0 && night.outdoors_ms < day.outdoors_ms,
-        "{night:?} vs {day:?}"
-    );
+    assert!(night.outdoors_ms > 0.0 && night.outdoors_ms < day.outdoors_ms, "{night:?} vs {day:?}");
     assert_eq!(night.indoors_ms, day.indoors_ms);
 
     or.bare_lux = None;
-    or.weather = Some(Arc::new(Rows {
-        sample: sample(-10.0, 0.0, 0.0),
-        row: Some(HazardHour::calm(-10.0, 60.0)),
-    }));
+    or.weather = Some(Arc::new(Rows { sample: sample(-10.0, 0.0, 0.0), row: Some(HazardHour::calm(-10.0, 60.0)) }));
     lay_snow(&mut st, site, 0.0, 1);
     let bare = pace(&st, &or);
     lay_snow(&mut st, site, 30.0, 1);
     let snow = pace(&st, &or);
-    assert!(
-        snow.outdoors_ms > 0.0 && snow.outdoors_ms < bare.outdoors_ms,
-        "{snow:?} vs {bare:?}"
-    );
+    assert!(snow.outdoors_ms > 0.0 && snow.outdoors_ms < bare.outdoors_ms, "{snow:?} vs {bare:?}");
 }
 
 #[test]
 fn the_outside_of_a_bare_world_reads_the_ground_but_not_the_light_or_the_slope() {
     let mut or = WorldOracles::bare();
     let (st, site) = world_at(45.0, 10.0);
-    assert_eq!(
-        outside_body_env_ground(&st, &or, site, st.now),
-        (BodyEnv::default(), None),
-        "no weather, no environment"
-    );
-    assert!(
-        outside_weather(&st, &or, site, st.now).is_none()
-            && outside_ground(&st, &or, site, st.now).is_none()
-    );
+    assert_eq!(outside_body_env_ground(&st, &or, site, st.now), (BodyEnv::default(), None), "no weather, no environment");
+    assert!(outside_weather(&st, &or, site, st.now).is_none() && outside_ground(&st, &or, site, st.now).is_none());
     let w = sample(10.0, 2.0, 0.0);
     or.weather = Some(Arc::new(Const(w)));
     assert_eq!(outside_weather(&st, &or, site, st.now), Some(w));
     let (e, ground) = outside_body_env_ground(&st, &or, site, st.now);
-    assert_eq!(
-        (e.air_c, ground),
-        (Some(w.air_c), outside_ground(&st, &or, site, st.now))
-    );
+    assert_eq!((e.air_c, ground), (Some(w.air_c), outside_ground(&st, &or, site, st.now)));
     assert!(ground.is_some_and(|g| g.mud_unknown), "{ground:?}");
-    assert_eq!(
-        (e.lux, e.slope_deg, e.surface),
-        (None, None, None),
-        "no mud without env.mud_rain_mm"
-    );
+    assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, None), "no mud without env.mud_rain_mm");
     assert_eq!(slope_deg(&or, 45.0, 10.0), None);
     or.cfg.mud_rain_mm = Some(5.0);
     let e = outside_body_env(&st, &or, site, st.now);
@@ -903,24 +535,12 @@ fn the_outside_of_a_bare_world_reads_the_ground_but_not_the_light_or_the_slope()
 fn a_bare_world_has_its_decided_light_with_and_without_weather() {
     let mut or = WorldOracles::bare();
     let (st, site) = world_at(45.0, 10.0);
-    for weather in [
-        None,
-        Some(Arc::new(Const(sample(10.0, 0.0, 0.0))) as Arc<dyn crate::oracles::WeatherOracle>),
-    ] {
+    for weather in [None, Some(Arc::new(Const(sample(10.0, 0.0, 0.0))) as Arc<dyn crate::oracles::WeatherOracle>)] {
         or.weather = weather;
-        for (bare_lux, want) in [
-            (None, None),
-            (Some(0.5), Some(0.5)),
-            (Some(f64::NAN), None),
-            (Some(-1.0), None),
-        ] {
+        for (bare_lux, want) in [(None, None), (Some(0.5), Some(0.5)), (Some(f64::NAN), None), (Some(-1.0), None)] {
             or.bare_lux = bare_lux;
             assert_eq!(lux_at(&st, &or, site, st.now), want, "{bare_lux:?}");
-            assert_eq!(
-                outside_body_env(&st, &or, site, st.now).lux,
-                want,
-                "{bare_lux:?}"
-            );
+            assert_eq!(outside_body_env(&st, &or, site, st.now).lux, want, "{bare_lux:?}");
         }
     }
 }
@@ -929,46 +549,24 @@ fn a_bare_world_has_its_decided_light_with_and_without_weather() {
 fn the_outside_takes_the_slope_and_the_light_of_the_planet_model() {
     let model = small_model();
     let (lat, lon) = sloping_land(&model.planet);
-    let want = model
-        .planet
-        .gradient(lat, lon, 1.0)
-        .expect("gradient")
-        .slope_deg;
+    let want = model.planet.gradient(lat, lon, 1.0).expect("gradient").slope_deg;
     let mut or = WorldOracles::bare();
     or.model = Some(model);
     assert_eq!(slope_deg(&or, lat, lon), Some(want));
-    assert_eq!(
-        slope_deg(&or, f64::NAN, lon),
-        None,
-        "a failed gradient is unknown, not level"
-    );
+    assert_eq!(slope_deg(&or, f64::NAN, lon), None, "a failed gradient is unknown, not level");
 
     let (st, site) = world_at(lat, lon);
-    let bare = BodyEnv {
-        slope_deg: Some(want),
-        ..BodyEnv::default()
-    };
-    assert_eq!(
-        outside_body_env(&st, &or, site, st.now),
-        bare,
-        "the hill stays without weather"
-    );
+    let bare = BodyEnv { slope_deg: Some(want), ..BodyEnv::default() };
+    assert_eq!(outside_body_env(&st, &or, site, st.now), bare, "the hill stays without weather");
     or.bare_lux = Some(0.5);
-    assert_eq!(
-        lux_at(&st, &or, site, st.now),
-        None,
-        "a planet has its own light, not the constant one"
-    );
+    assert_eq!(lux_at(&st, &or, site, st.now), None, "a planet has its own light, not the constant one");
 
     let w = sample(10.0, 0.0, 0.0);
     or.weather = Some(Arc::new(Const(w)));
     let e = outside_body_env(&st, &or, site, st.now);
     assert_eq!((e.air_c, e.rh), (Some(w.air_c), Some(w.rh)));
     assert!(e.lux.is_some(), "a planet has a sky");
-    assert_eq!(
-        (e.lux, e.slope_deg, e.surface),
-        (lux_at(&st, &or, site, st.now), Some(want), None)
-    );
+    assert_eq!((e.lux, e.slope_deg, e.surface), (lux_at(&st, &or, site, st.now), Some(want), None));
 }
 
 /// w1 3.27: sun, moons and stars under the cloud and the fog of the hour, as in a scene.
@@ -979,9 +577,7 @@ fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour
     let (st, site) = world_at(lat, lon);
     let mut or = WorldOracles::bare();
     or.model = Some(model.clone());
-    let sky = |at: Instant| {
-        we_sky::light::sky_view(&model.sky, lat, lon, st.epoch.seconds(at)).expect("sky")
-    };
+    let sky = |at: Instant| we_sky::light::sky_view(&model.sky, lat, lon, st.epoch.seconds(at)).expect("sky");
     let hours = || (0..24).map(|h| st.now.saturating_add(we_core::time::Span::hours(h)));
 
     let wx = crate::EngineWeather::from_model(&model, st.epoch);
@@ -989,25 +585,17 @@ fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour
     for at in hours() {
         let h = wx.hour(lat, lon, at).expect("weather");
         let want = we_sky::light::lux_outdoor(&sky(at), h.cloud, h.fog).expect("light");
-        assert_eq!(
-            outside_body_env(&st, &or, site, at).lux,
-            Some(want),
-            "{at:?}"
-        );
+        assert_eq!(outside_body_env(&st, &or, site, at).lux, Some(want), "{at:?}");
         assert_eq!(lux_at(&st, &or, site, at), Some(want), "{at:?}");
     }
 
     let cloud = sample(10.0, 0.0, 0.0).cloud;
     for at in hours() {
         let lux = [false, true].map(|fog| {
-            or.weather = Some(Arc::new(Const(WeatherSample {
-                fog,
-                ..sample(10.0, 0.0, 0.0)
-            })));
+            or.weather = Some(Arc::new(Const(WeatherSample { fog, ..sample(10.0, 0.0, 0.0) })));
             outside_body_env(&st, &or, site, at).lux
         });
-        let want = [false, true]
-            .map(|fog| we_sky::light::lux_outdoor(&sky(at), cloud, fog).expect("light"));
+        let want = [false, true].map(|fog| we_sky::light::lux_outdoor(&sky(at), cloud, fog).expect("light"));
         assert_eq!(lux, want.map(Some), "{at:?}");
         assert!(want[1] < want[0], "fog dims day and night: {want:?}");
     }
@@ -1016,21 +604,13 @@ fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour
 #[test]
 fn a_dwelling_floor_is_level_and_dry_in_any_weather() {
     let at = Instant::at_minute(1_000_000);
-    for w in [
-        sample(10.0, 5.0, 0.0),
-        sample(-10.0, 5.0, 5.0),
-        sample(30.0, 0.0, 0.0),
-    ] {
+    for w in [sample(10.0, 5.0, 0.0), sample(-10.0, 5.0, 5.0), sample(30.0, 0.0, 0.0)] {
         let wx = Const(w);
         let day = shelter_at(&wx, 50.0, 10.0, 1440, at).expect("env");
         let slices = shelter_slices(&wx, 50.0, 10.0, 1440, at).expect("slices");
         assert_eq!(slices.len(), 24);
         for e in std::iter::once(&day).chain(slices.iter().map(|s| &s.env)) {
-            assert_eq!(
-                (e.lux, e.slope_deg, e.surface),
-                (None, Some(0.0), Some(Surface::Dry)),
-                "{w:?}"
-            );
+            assert_eq!((e.lux, e.slope_deg, e.surface), (None, Some(0.0), Some(Surface::Dry)), "{w:?}");
         }
     }
 }

@@ -4,11 +4,7 @@ impl<S: EventStore> EventStore for Shared<S> {
     fn head(&self) -> Head {
         self.0.borrow().head()
     }
-    fn append(
-        &mut self,
-        rows: &[Row],
-        snapshot: Option<&SnapshotWrite>,
-    ) -> Result<Head, StoreError> {
+    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
         self.0.borrow_mut().append(rows, snapshot)
     }
     fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<Row>, StoreError> {
@@ -40,21 +36,19 @@ impl<S: EventStore> EventStore for Shared<S> {
     }
 }
 
-pub(in super::super) fn io_err(e: impl core::fmt::Display) -> StoreError {
+pub(super) fn io_err(e: impl core::fmt::Display) -> StoreError {
     StoreError::Io(e.to_string())
 }
 
-pub(in super::super) fn seg_of(seq: EventSeq) -> u64 {
+pub(super) fn seg_of(seq: EventSeq) -> u64 {
     (seq.0.max(1) - 1) / SEGMENT_ROWS
 }
 
 /// Write `path.tmp`, fsync it, rename over `path`, then fsync the directory (best effort).
-pub(in super::super) fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(super) fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let tmp = path.with_extension(format!(
         "{}tmp",
-        path.extension()
-            .map(|e| format!("{}.", e.to_string_lossy()))
-            .unwrap_or_default()
+        path.extension().map(|e| format!("{}.", e.to_string_lossy())).unwrap_or_default()
     ));
     {
         let mut f = std::fs::File::create(&tmp).map_err(io_err)?;
@@ -65,7 +59,7 @@ pub(in super::super) fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreE
 }
 
 /// Rename `from` over `to`, then fsync the directory (best effort).
-pub(in super::super) fn rename_synced(from: &Path, to: &Path) -> Result<(), StoreError> {
+pub(super) fn rename_synced(from: &Path, to: &Path) -> Result<(), StoreError> {
     std::fs::rename(from, to).map_err(io_err)?;
     if let Some(dir) = to.parent() {
         if let Ok(d) = std::fs::File::open(dir) {
@@ -75,7 +69,7 @@ pub(in super::super) fn rename_synced(from: &Path, to: &Path) -> Result<(), Stor
     Ok(())
 }
 
-pub(in super::super) fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+pub(super) fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     match std::fs::read(path) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -83,46 +77,44 @@ pub(in super::super) fn read_opt(path: &Path) -> Result<Option<Vec<u8>>, StoreEr
     }
 }
 
-pub(in super::super) fn commit_line(h: Head) -> Vec<u8> {
+pub(super) fn commit_line(h: Head) -> Vec<u8> {
     format!("#commit {} {}\n", h.seq.0, h.hash.hex()).into_bytes()
 }
 
 impl DirStore {
-    pub(in super::super) fn log_dir(&self) -> PathBuf {
+    pub(super) fn log_dir(&self) -> PathBuf {
         self.dir.join("log")
     }
 
-    pub(in super::super) fn segment_path(&self, k: u64) -> PathBuf {
+    pub(super) fn segment_path(&self, k: u64) -> PathBuf {
         self.log_dir().join(format!("{k:06}.jsonl"))
     }
 
-    pub(in super::super) fn anchor_path(&self) -> PathBuf {
+    pub(super) fn anchor_path(&self) -> PathBuf {
         self.dir.join("head.anchor")
     }
 
-    pub(in super::super) fn snapshot_path(&self) -> PathBuf {
+    pub(super) fn snapshot_path(&self) -> PathBuf {
         self.dir.join("snapshot.json")
     }
 
-    pub(in super::super) fn snapshot_tmp(&self) -> PathBuf {
+    pub(super) fn snapshot_tmp(&self) -> PathBuf {
         self.dir.join("snapshot.json.pending")
     }
 
-    pub(in super::super) fn kept_path(&self, seq: EventSeq) -> PathBuf {
+    pub(super) fn kept_path(&self, seq: EventSeq) -> PathBuf {
         self.dir.join("kept").join(format!("{:020}.json", seq.0))
     }
 
-    pub(in super::super) fn checkpoint_path(&self, seq: EventSeq) -> PathBuf {
-        self.dir
-            .join("checkpoints")
-            .join(format!("{:020}.json", seq.0))
+    pub(super) fn checkpoint_path(&self, seq: EventSeq) -> PathBuf {
+        self.dir.join("checkpoints").join(format!("{:020}.json", seq.0))
     }
 
-    pub(in super::super) fn manifest_path(&self) -> PathBuf {
+    pub(super) fn manifest_path(&self) -> PathBuf {
         self.dir.join("manifest.json")
     }
 
-    pub(in super::super) fn lock_path(dir: &Path) -> PathBuf {
+    pub(super) fn lock_path(dir: &Path) -> PathBuf {
         dir.join("lock")
     }
 
@@ -130,7 +122,7 @@ impl DirStore {
     /// processes can never lock two different files). The pid is written in for diagnostics.
     /// Where the filesystem has no advisory locks, falls back to the pid recorded in the file: a
     /// lock whose process no longer exists (checked on Linux via /proc) is taken over.
-    pub(in super::super) fn acquire(dir: &Path) -> Result<std::fs::File, StoreError> {
+    pub(super) fn acquire(dir: &Path) -> Result<std::fs::File, StoreError> {
         let path = Self::lock_path(dir);
         let mut f = std::fs::OpenOptions::new()
             .read(true)
@@ -149,13 +141,8 @@ impl DirStore {
                 // No advisory locks here: fall back to the recorded pid.
                 let mut text = String::new();
                 let _ = std::io::Read::read_to_string(&mut f, &mut text);
-                if let Some(pid) = text
-                    .lines()
-                    .find_map(|l| l.strip_prefix("pid "))
-                    .and_then(|p| p.trim().parse::<u32>().ok())
-                {
-                    let alive =
-                        Path::new("/proc").is_dir() && Path::new(&format!("/proc/{pid}")).exists();
+                if let Some(pid) = text.lines().find_map(|l| l.strip_prefix("pid ")).and_then(|p| p.trim().parse::<u32>().ok()) {
+                    let alive = Path::new("/proc").is_dir() && Path::new(&format!("/proc/{pid}")).exists();
                     if alive && pid != std::process::id() {
                         return Err(StoreError::Locked);
                     }
@@ -166,8 +153,7 @@ impl DirStore {
             }
         }
         f.set_len(0).map_err(io_err)?;
-        let _ = f
-            .write_all(format!("we-core DirStore writer\npid {}\n", std::process::id()).as_bytes());
+        let _ = f.write_all(format!("we-core DirStore writer\npid {}\n", std::process::id()).as_bytes());
         let _ = f.sync_all();
         Ok(f)
     }
@@ -177,11 +163,7 @@ impl DirStore {
     /// (`Locked`).
     pub fn break_lock(dir: &Path) -> Result<(), StoreError> {
         let path = Self::lock_path(dir);
-        let f = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-        {
+        let f = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(io_err(e)),
@@ -205,22 +187,13 @@ impl DirStore {
     pub fn create(dir: &Path, versions: &Versions) -> Result<DirStore, StoreError> {
         std::fs::create_dir_all(dir).map_err(io_err)?;
         if dir.join("manifest.json").exists() || dir.join("log").exists() {
-            return Err(StoreError::Io(format!(
-                "a store already exists in {}",
-                dir.display()
-            )));
+            return Err(StoreError::Io(format!("a store already exists in {}", dir.display())));
         }
         for sub in ["log", "kept", "checkpoints"] {
             std::fs::create_dir_all(dir.join(sub)).map_err(io_err)?;
         }
         let lock = Self::acquire(dir)?;
-        let s = DirStore {
-            dir: dir.to_path_buf(),
-            head: Head::EMPTY,
-            read_only: false,
-            lock: Some(lock),
-            anchor_lag: None,
-        };
+        let s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: false, lock: Some(lock), anchor_lag: None };
         put_file(&s.manifest_path(), &canon::to_canon_bytes(versions)?)?;
         s.write_anchor(Head::EMPTY)?;
         Ok(s)
@@ -232,13 +205,7 @@ impl DirStore {
             return Err(StoreError::Io(format!("no store in {}", dir.display())));
         }
         let lock = Self::acquire(dir)?;
-        let mut s = DirStore {
-            dir: dir.to_path_buf(),
-            head: Head::EMPTY,
-            read_only: false,
-            lock: Some(lock),
-            anchor_lag: None,
-        };
+        let mut s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: false, lock: Some(lock), anchor_lag: None };
         match s.recover() {
             Ok(()) => Ok(s),
             Err(e) => Err(e), // Drop releases the lock
@@ -251,13 +218,7 @@ impl DirStore {
         if !dir.join("log").is_dir() {
             return Err(StoreError::Io(format!("no store in {}", dir.display())));
         }
-        let mut s = DirStore {
-            dir: dir.to_path_buf(),
-            head: Head::EMPTY,
-            read_only: true,
-            lock: None,
-            anchor_lag: None,
-        };
+        let mut s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: true, lock: None, anchor_lag: None };
         s.head = s.scan_head(false)?;
         s.anchor_lag = s.lag_in_files();
         Ok(s)
@@ -265,7 +226,7 @@ impl DirStore {
 
     /// What the last durable commit left undone, as the files show it. A missing or malformed anchor is no
     /// lag but damage: `Record::open` and `Record::verify` report it.
-    pub(in super::super) fn lag_in_files(&self) -> Option<String> {
+    pub(super) fn lag_in_files(&self) -> Option<String> {
         let mut lag: Vec<String> = Vec::new();
         match self.committed_pending() {
             Ok(Some(_)) => lag.push("snapshot rename pending".into()),
@@ -274,16 +235,13 @@ impl DirStore {
         }
         if let Ok(Some(a)) = self.anchor() {
             if a.seq < self.head.seq {
-                lag.push(format!(
-                    "anchor at row {}, head at row {}",
-                    a.seq.0, self.head.seq.0
-                ));
+                lag.push(format!("anchor at row {}, head at row {}", a.seq.0, self.head.seq.0));
             }
         }
         (!lag.is_empty()).then(|| lag.join("; "))
     }
 
-    pub(in super::super) fn segments(&self) -> Result<Vec<u64>, StoreError> {
+    pub(super) fn segments(&self) -> Result<Vec<u64>, StoreError> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(self.log_dir()).map_err(io_err)? {
             let e = e.map_err(io_err)?;
@@ -300,12 +258,9 @@ impl DirStore {
 
     /// Parse a segment: its complete rows and its last commit marker.
     /// Marker lines must name the row just before them (seq and hash), else the segment is corrupt.
-    pub(in super::super) fn read_segment(&self, k: u64) -> Result<SegScan, StoreError> {
+    pub(super) fn read_segment(&self, k: u64) -> Result<SegScan, StoreError> {
         let Some(bytes) = read_opt(&self.segment_path(k))? else {
-            return Ok(SegScan {
-                rows: Vec::new(),
-                last_commit: None,
-            });
+            return Ok(SegScan { rows: Vec::new(), last_commit: None });
         };
         let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let mut rows: Vec<Row> = Vec::new();
@@ -321,25 +276,16 @@ impl DirStore {
                 continue;
             }
             if let Some(rest) = line.strip_prefix(COMMIT_PREFIX) {
-                let text = core::str::from_utf8(rest).map_err(|_| {
-                    StoreError::Corrupt(format!("segment {k} line {}: bad commit marker", i + 1))
-                })?;
+                let text = core::str::from_utf8(rest).map_err(|_| StoreError::Corrupt(format!("segment {k} line {}: bad commit marker", i + 1)))?;
                 let mut parts = text.split(' ');
                 let seq = parts.next().and_then(|s| s.parse::<u64>().ok());
                 let hash = parts.next().and_then(Hash128::from_hex);
                 let last = rows.last();
                 match (seq, hash, last) {
-                    (Some(s), Some(h), Some(r))
-                        if r.seq.0 == s && r.hash == h && parts.next().is_none() =>
-                    {
+                    (Some(s), Some(h), Some(r)) if r.seq.0 == s && r.hash == h && parts.next().is_none() => {
                         last_commit = Some((EventSeq(s), end as u64));
                     }
-                    _ => {
-                        return Err(StoreError::Corrupt(format!(
-                            "segment {k} line {}: commit marker does not match its row",
-                            i + 1
-                        )))
-                    }
+                    _ => return Err(StoreError::Corrupt(format!("segment {k} line {}: commit marker does not match its row", i + 1))),
                 }
                 continue;
             }
@@ -347,10 +293,7 @@ impl DirStore {
                 .map_err(|e| StoreError::Corrupt(format!("segment {k} line {}: {e}", i + 1)))?;
             let want = EventSeq(k * SEGMENT_ROWS + rows.len() as u64 + 1);
             if row.seq != want {
-                return Err(StoreError::Corrupt(format!(
-                    "segment {k}: expected {want}, found {}",
-                    row.seq
-                )));
+                return Err(StoreError::Corrupt(format!("segment {k}: expected {want}, found {}", row.seq)));
             }
             rows.push(row);
         }
@@ -360,7 +303,7 @@ impl DirStore {
     /// The committed head: the row named by the last commit marker of the log. With `repair`,
     /// everything after that marker is removed (torn tail, complete rows of an uncommitted batch,
     /// later segments), so the files hold exactly the committed log.
-    pub(in super::super) fn scan_head(&self, repair: bool) -> Result<Head, StoreError> {
+    pub(super) fn scan_head(&self, repair: bool) -> Result<Head, StoreError> {
         let segs = self.segments()?;
         if segs.iter().enumerate().any(|(i, &s)| s != i as u64) {
             return Err(StoreError::Corrupt("missing log segment".into()));
@@ -375,19 +318,8 @@ impl DirStore {
                     .iter()
                     .find(|r| r.seq == seq)
                     .cloned()
-                    .ok_or_else(|| {
-                        StoreError::Corrupt(format!(
-                            "segment {k}: commit marker names a missing row"
-                        ))
-                    })?;
-                found = Some((
-                    k,
-                    Head {
-                        seq: row.seq,
-                        hash: row.hash,
-                    },
-                    end,
-                ));
+                    .ok_or_else(|| StoreError::Corrupt(format!("segment {k}: commit marker names a missing row")))?;
+                found = Some((k, Head { seq: row.seq, hash: row.hash }, end));
                 break;
             }
             drop_after.push(k);
@@ -397,10 +329,7 @@ impl DirStore {
                 let path = self.segment_path(k);
                 let len = std::fs::metadata(&path).map_err(io_err)?.len();
                 if len > end {
-                    let f = std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(&path)
-                        .map_err(io_err)?;
+                    let f = std::fs::OpenOptions::new().write(true).open(&path).map_err(io_err)?;
                     f.set_len(end).map_err(io_err)?;
                     f.sync_all().map_err(io_err)?;
                 }
@@ -412,7 +341,7 @@ impl DirStore {
         Ok(found.map_or(Head::EMPTY, |(_, h, _)| h))
     }
 
-    pub(in super::super) fn recover(&mut self) -> Result<(), StoreError> {
+    pub(super) fn recover(&mut self) -> Result<(), StoreError> {
         self.head = self.scan_head(true)?;
         self.finish_pending_rename()?;
         // What is still pending now is the orphan of a commit that never happened.
@@ -426,9 +355,7 @@ impl DirStore {
             for e in std::fs::read_dir(&d).map_err(io_err)? {
                 let e = e.map_err(io_err)?;
                 let name = e.file_name().to_string_lossy().to_string();
-                let seq = name
-                    .strip_suffix(".json")
-                    .and_then(|s| s.parse::<u64>().ok());
+                let seq = name.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok());
                 match seq {
                     Some(s) if s <= self.head.seq.0 => {}
                     _ => std::fs::remove_file(e.path()).map_err(io_err)?,
@@ -450,15 +377,10 @@ impl DirStore {
     /// only the rename to `snapshot.json` is missing. Rows may follow the mark in a store written by a build
     /// that went on after a failed rename. None without a pending file, and for an orphan of a commit that
     /// never happened.
-    pub(in super::super) fn committed_pending(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        let Some(bytes) = read_opt(&self.snapshot_tmp())? else {
-            return Ok(None);
-        };
+    pub(super) fn committed_pending(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        let Some(bytes) = read_opt(&self.snapshot_tmp())? else { return Ok(None) };
         for k in (0..=seg_of(self.head.seq)).rev() {
-            let rows = self.rows(
-                EventSeq(k * SEGMENT_ROWS + 1),
-                EventSeq((k + 1) * SEGMENT_ROWS),
-            )?;
+            let rows = self.rows(EventSeq(k * SEGMENT_ROWS + 1), EventSeq((k + 1) * SEGMENT_ROWS))?;
             let mark = rows.iter().rev().find_map(|r| match &r.body {
                 RowBody::Snapshot { hash, .. } => Some(*hash),
                 _ => None,
@@ -473,7 +395,7 @@ impl DirStore {
     /// Finish the rename of the last committed snapshot if it is still missing. Needed before the log moves
     /// on: until then the pending file is the only current snapshot, and the next one is written to the
     /// same file.
-    pub(in super::super) fn finish_pending_rename(&self) -> Result<(), StoreError> {
+    pub(super) fn finish_pending_rename(&self) -> Result<(), StoreError> {
         if self.committed_pending()?.is_some() {
             rename_synced(&self.snapshot_tmp(), &self.snapshot_path())?;
         }

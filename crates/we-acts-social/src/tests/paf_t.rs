@@ -42,39 +42,19 @@ fn customs_every_kind_has_festivals_and_burial() {
 
 #[test]
 fn customs_deterministic_and_seed_dependent() {
-    assert_eq!(
-        customs_of("f1", "earth_cult", 3, None),
-        customs_of("f1", "earth_cult", 3, None)
-    );
-    let lists: BTreeSet<Vec<String>> = (0..12)
-        .map(|s| {
-            customs_of("f1", "earth_cult", s, None)
-                .unwrap()
-                .festivals
-                .iter()
-                .map(|f| f.key.clone())
-                .collect()
-        })
-        .collect();
+    assert_eq!(customs_of("f1", "earth_cult", 3, None), customs_of("f1", "earth_cult", 3, None));
+    let lists: BTreeSet<Vec<String>> = (0..12).map(|s| customs_of("f1", "earth_cult", s, None).unwrap().festivals.iter().map(|f| f.key.clone()).collect()).collect();
     assert!(lists.len() > 1);
     let mut o = customs_of("f1", "earth_cult", 3, None).unwrap();
     o.fast_days = 99;
-    assert_eq!(
-        customs_of("f1", "earth_cult", 3, Some(&o))
-            .unwrap()
-            .fast_days,
-        99
-    );
+    assert_eq!(customs_of("f1", "earth_cult", 3, Some(&o)).unwrap().fast_days, 99);
 }
 
 #[test]
 fn festival_on_and_omen() {
     let c = customs_of("f1", "sky_cult", 1, None).unwrap();
     let f0 = &c.festivals[0];
-    assert_eq!(
-        festival_on(&c, f0.at, 360.0).map(|f| f.key.clone()),
-        Some(f0.key.clone())
-    );
+    assert_eq!(festival_on(&c, f0.at, 360.0).map(|f| f.key.clone()), Some(f0.key.clone()));
     assert_eq!(omen_of(4, -1), "unclear");
     assert!(["good", "bad"].contains(&omen_of(4, 2)));
 }
@@ -155,11 +135,7 @@ fn bury_variant_by_custom_and_strange_manner() {
     cu.burial = vec!["cremate".into(), "inhume".into()];
     let mut x = PafFacts::default();
     x.customs = Some(cu.clone());
-    x.place = Some(
-        ["fire".to_string(), "ground".to_string()]
-            .into_iter()
-            .collect(),
-    );
+    x.place = Some(["fire".to_string(), "ground".to_string()].into_iter().collect());
     x.have = Some(["fuel".to_string()].into_iter().collect());
     let c = class("bury").unwrap();
     let mut fr = f("bury");
@@ -169,10 +145,7 @@ fn bury_variant_by_custom_and_strange_manner() {
     x.customs = Some(cu);
     fr.manner = Some("cremate".into());
     let v = variant_of(c, &fr, &x);
-    assert_eq!(
-        state_of(c, &fr, &x, v.as_deref()),
-        Some(CustomState::Strange)
-    );
+    assert_eq!(state_of(c, &fr, &x, v.as_deref()), Some(CustomState::Strange));
 }
 
 #[test]
@@ -209,34 +182,19 @@ fn checks_race_archery_pray() {
     let mut x = PafFacts::default();
     x.partners = Some(vec![p(2)]);
     let race = class("race").unwrap();
-    assert!(matches!(
-        check_of(race, &f("race"), &x, &BTreeSet::new()),
-        PCheck::Opposed(_)
-    ));
+    assert!(matches!(check_of(race, &f("race"), &x, &BTreeSet::new()), PCheck::Opposed(_)));
     let y = PafFacts::default();
     let arch = class("archery_contest").unwrap();
-    assert!(matches!(
-        check_of(arch, &f("archery_contest"), &y, &BTreeSet::new()),
-        PCheck::Skill(_)
-    ));
+    assert!(matches!(check_of(arch, &f("archery_contest"), &y, &BTreeSet::new()), PCheck::Skill(_)));
     let pray = class("pray").unwrap();
-    assert!(
-        !matches!(
-            check_of(pray, &f("pray"), &y, &BTreeSet::new()),
-            PCheck::None
-        ) || pray.skill.is_none()
-    );
+    assert!(!matches!(check_of(pray, &f("pray"), &y, &BTreeSet::new()), PCheck::None) || pray.skill.is_none());
     let topic = topic_skill("a wrestling bout");
     assert_eq!(topic, Some(SkillId::WRESTLING));
 }
 
 #[test]
 fn an_opponent_without_a_sheet_is_a_gap_not_a_plain_check() {
-    let sheets = |ids: &[u64]| {
-        ids.iter().fold(JudgePhysics::new(WorldSeed(3)), |ph, i| {
-            ph.with_sheet(p(*i), 30.0, &[(SkillId::ATHLETICS, 50)])
-        })
-    };
+    let sheets = |ids: &[u64]| ids.iter().fold(JudgePhysics::new(WorldSeed(3)), |ph, i| ph.with_sheet(p(*i), 30.0, &[(SkillId::ATHLETICS, 50)]));
     let mut x = PafFacts::default();
     x.partners = Some(vec![p(2)]);
     let roll = rc("play_art_faith", "race");
@@ -270,115 +228,50 @@ fn resolve_dice_stake_and_gamble_rumour() {
     let r = resolve(&fr, &x, &phys, &rc(FAMILY, "dice"));
     assert_eq!(r.grade, Some(Grade::Win));
     // The stake goes to the winner's hand and is his; the lost one to the other player.
-    let stake = |r: &PResult| -> Vec<SocEffect> {
-        r.effects
-            .iter()
-            .filter(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. }))
-            .cloned()
-            .collect()
-    };
+    let stake = |r: &PResult| -> Vec<SocEffect> { r.effects.iter().filter(|e| matches!(e, SocEffect::Item { .. } | SocEffect::Owner { .. })).cloned().collect() };
     let to = |a: ActorId| {
         let item = Ent::Item(ItemId(4));
-        vec![
-            SocEffect::Item {
-                item: item.clone(),
-                from: None,
-                to: Ent::Actor(a),
-                slot: Some("hand".into()),
-            },
-            SocEffect::Owner { item, to: Some(a) },
-        ]
+        vec![SocEffect::Item { item: item.clone(), from: None, to: Ent::Actor(a), slot: Some("hand".into()) }, SocEffect::Owner { item, to: Some(a) }]
     };
     assert_eq!(stake(&r), to(p(1)));
-    let lost = FixedPhysics {
-        versus_won: Some(false),
-        ..FixedPhysics::degree(Degree::Failure)
-    };
-    assert_eq!(
-        stake(&resolve(&fr, &x, &lost, &rc(FAMILY, "dice"))),
-        to(p(2))
-    );
-    assert!(r
-        .quals
-        .iter()
-        .any(|q| q.key == "gamble" && q.event.is_none()));
+    let lost = FixedPhysics { versus_won: Some(false), ..FixedPhysics::degree(Degree::Failure) };
+    assert_eq!(stake(&resolve(&fr, &x, &lost, &rc(FAMILY, "dice"))), to(p(2)));
+    assert!(r.quals.iter().any(|q| q.key == "gamble" && q.event.is_none()));
     assert_eq!(r, resolve(&fr, &x, &phys, &rc(FAMILY, "dice")));
 }
 
 /// Tricks are rolled against who watches them: he is no partner, so the rows for the audience are his.
 #[test]
 fn tricks_are_against_a_spectator_who_stays_in_the_audience() {
-    let x = PafFacts {
-        audience: Some(vec![p(1), p(2), p(3)]),
-        ..PafFacts::default()
-    };
+    let x = PafFacts { audience: Some(vec![p(1), p(2), p(3)]), ..PafFacts::default() };
     let c = class("tricks").unwrap();
     assert_eq!(opponent(c, &f("tricks"), &x), Some(p(2)));
-    assert!(
-        matches!(check_of(c, &f("tricks"), &x, &BTreeSet::new()), PCheck::Opposed(s) if s.opponent == Some(p(2)))
-    );
+    assert!(matches!(check_of(c, &f("tricks"), &x, &BTreeSet::new()), PCheck::Opposed(s) if s.opponent == Some(p(2))));
     // A game that needs a partner is not played against somebody who only watches.
     assert_eq!(opponent(class("dice").unwrap(), &f("dice"), &x), None);
     let moods = |won: bool, d: Degree| {
-        let phys = FixedPhysics {
-            versus_won: Some(won),
-            ..FixedPhysics::degree(d)
-        };
+        let phys = FixedPhysics { versus_won: Some(won), ..FixedPhysics::degree(d) };
         let r = resolve(&f("tricks"), &x, &phys, &rc(FAMILY, "tricks"));
-        let rows: Vec<(Ent, String, String)> = r
-            .effects
-            .iter()
-            .filter_map(|e| match e {
-                SocEffect::Fx {
-                    who,
-                    what,
-                    key,
-                    delta,
-                } if what == FxWhat::Mood.key() => Some((who.clone(), key.clone(), delta.clone())),
-                _ => None,
-            })
-            .collect();
+        let rows: Vec<(Ent, String, String)> = r.effects.iter().filter_map(|e| match e {
+            SocEffect::Fx { who, what, key, delta } if what == FxWhat::Mood.key() => Some((who.clone(), key.clone(), delta.clone())),
+            _ => None,
+        }).collect();
         (r.grade, rows)
     };
-    let row =
-        |n: u64, key: &str, delta: &str| (Ent::Actor(p(n)), key.to_string(), delta.to_string());
-    assert_eq!(
-        moods(true, Degree::Great),
-        (
-            Some(Grade::Win),
-            vec![
-                row(2, "p", "improve"),
-                row(3, "p", "improve"),
-                row(2, "a", "up"),
-                row(3, "a", "up")
-            ]
-        )
-    );
-    assert_eq!(
-        moods(false, Degree::Failure),
-        (Some(Grade::Lose), vec![row(1, "p", "worsen")])
-    );
+    let row = |n: u64, key: &str, delta: &str| (Ent::Actor(p(n)), key.to_string(), delta.to_string());
+    assert_eq!(moods(true, Degree::Great), (Some(Grade::Win), vec![row(2, "p", "improve"), row(3, "p", "improve"), row(2, "a", "up"), row(3, "a", "up")]));
+    assert_eq!(moods(false, Degree::Failure), (Some(Grade::Lose), vec![row(1, "p", "worsen")]));
 }
 
 #[test]
 fn resolve_delegate_and_refusal_cost() {
     let x = PafFacts::default();
-    let r = resolve(
-        &f("sing"),
-        &x,
-        &FixedPhysics::degree(Degree::Success),
-        &rc(FAMILY, "sing"),
-    );
+    let r = resolve(&f("sing"), &x, &FixedPhysics::degree(Degree::Success), &rc(FAMILY, "sing"));
     assert_eq!(r.done, None);
     assert!(r.delegate.is_some());
     let mut y = x.clone();
     y.flags.insert("awake".into(), false);
-    let r = resolve(
-        &f("dance"),
-        &y,
-        &FixedPhysics::degree(Degree::Success),
-        &rc(FAMILY, "dance"),
-    );
+    let r = resolve(&f("dance"), &y, &FixedPhysics::degree(Degree::Success), &rc(FAMILY, "dance"));
     assert_eq!((r.done, r.minutes), (Some(false), 0.0));
 }
 
@@ -386,27 +279,15 @@ fn resolve_delegate_and_refusal_cost() {
 fn divine_omen_seeded() {
     let mut x = PafFacts::default();
     x.customs = customs_of("f", "sky_cult", 1, None);
-    let r = resolve(
-        &f("divine"),
-        &x,
-        &FixedPhysics::degree(Degree::Great),
-        &rc(FAMILY, "divine"),
-    );
+    let r = resolve(&f("divine"), &x, &FixedPhysics::degree(Degree::Great), &rc(FAMILY, "divine"));
     assert!(matches!(r.omen.as_deref(), Some("good") | Some("bad")));
-    let r = resolve(
-        &f("divine"),
-        &x,
-        &FixedPhysics::degree(Degree::Failure),
-        &rc(FAMILY, "divine"),
-    );
+    let r = resolve(&f("divine"), &x, &FixedPhysics::degree(Degree::Failure), &rc(FAMILY, "divine"));
     assert_eq!(r.omen.as_deref(), Some("unclear"));
 }
 
 #[test]
 fn offer_rows_by_cues() {
-    let cues: BTreeSet<String> = ["festival_today".to_string(), "partner_near".to_string()]
-        .into_iter()
-        .collect();
+    let cues: BTreeSet<String> = ["festival_today".to_string(), "partner_near".to_string()].into_iter().collect();
     let rows = offer_rows(&cues, &PafFacts::default());
     assert!(rows.iter().any(|r| r.cls == "play_art_faith.celebrate"));
     assert!(rows.windows(2).all(|w| w[0].score >= w[1].score));

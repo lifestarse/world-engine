@@ -42,10 +42,7 @@ pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
 /// brought the shock, or of the lost blood when no wound is left on the body. Bleeding to death is not
 /// the fight's to tell: the body owns its blood (w3 3.15), knows its tourniquets and pressed wounds,
 /// and dies of the loss in its own step.
-pub(in super::super) fn body_death(
-    cause: &str,
-    wounded: bool,
-) -> Option<we_body::types::DeathCause> {
+pub(super) fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> {
     use we_body::types::DeathCause as D;
     match cause {
         "asphyxia" => Some(D::Asphyxia),
@@ -60,9 +57,7 @@ pub(in super::super) fn body_death(
 /// The causes of death the fight rows of a moment tell, by the one who died: the `died` rows with the
 /// cause the fight gave, and the `drowned` rows. The first cause told stands; a `died` row without a
 /// cause tells none. The deaths of the other links (hazards) are no fight's (`link_death_code`).
-pub(in super::super) fn fight_causes(
-    events: &[we_links::scene::SceneEvent],
-) -> BTreeMap<ActorId, String> {
+pub(super) fn fight_causes(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, String> {
     use we_links::scene::SceneEventKind;
     let mut out = BTreeMap::new();
     for ev in events {
@@ -85,7 +80,7 @@ pub(in super::super) fn fight_causes(
 /// The actor a fight row names, from the scene target of its event (moment::FightRow keeps actor
 /// targets only). One mapping for the rows and for the settle view of an NPC's fight move, so a
 /// move and the rows it made always read the same aim.
-pub(in super::super) fn fight_row_target(t: &Target) -> Option<ActorId> {
+pub(super) fn fight_row_target(t: &Target) -> Option<ActorId> {
     match t {
         Target::Actor(a) => Some(*a),
         _ => None,

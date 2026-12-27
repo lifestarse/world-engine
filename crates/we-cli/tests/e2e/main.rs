@@ -298,9 +298,7 @@ fn rollback_to_a_save_point_of_another_format_exits_3() {
         let mut older: Value = serde_json::from_slice(&current).unwrap();
         older["format"] = json!(SNAPSHOT_FORMAT - 1);
         let bytes = serde_json::to_vec(&older).unwrap();
-        let kept = rec
-            .commit(Some(SnapshotWrite { bytes, keep: true }))
-            .unwrap();
+        let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
         rec.commit(Some(SnapshotWrite {
             bytes: current,
             keep: false,

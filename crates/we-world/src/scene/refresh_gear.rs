@@ -6,17 +6,15 @@ impl<S: EventStore> Engine<S> {
     /// posture he has in the scene; swimming is by his own skill in still water. Read when he enters
     /// and before the inputs of every moment, after the body tick of the last one. The fight moves
     /// him by the same mover (`SceneActor.mover`). A person without a body has no known speed.
-    pub(in super::super) fn load_speeds(&self, s: &mut Scene, site: SiteId, at: Instant) {
+    pub(super) fn load_speeds(&self, s: &mut Scene, site: SiteId, at: Instant) {
         use we_body::locomotion::{speed_ms, swim_speed, Gait};
         let pb = &self.or.body;
         let scene: &Scene = s;
         // One reading for the whole cast, and none for a scene with a point of its own.
-        let outside = LazyCell::new(|| we_sim::sky::outside_body_env(&self.st, &self.or, site, at));
-        type Row = (
-            ActorId,
-            [Option<f64>; 3],
-            Option<we_body::locomotion::MoverView>,
-        );
+        let outside = LazyCell::new(|| {
+            we_sim::sky::outside_body_env(&self.st, &self.or, site, at)
+        });
+        type Row = (ActorId, [Option<f64>; 3], Option<we_body::locomotion::MoverView>);
         let rows: Vec<Row> = scene
             .actors
             .iter()
@@ -53,7 +51,7 @@ impl<S: EventStore> Engine<S> {
     /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records. The other open
     /// scenes are brought in step too (`with_open_gear`): one who left them with a thing can use it,
     /// lay it down or hand it on here, and they still have a copy of it.
-    pub(in super::super) fn with_gear<R>(
+    pub(super) fn with_gear<R>(
         &mut self,
         run: &mut SceneRun,
         act: impl FnOnce(&mut Self, &SceneRun) -> R,
@@ -85,10 +83,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Runs `act` and returns the things it moved (`note_moves`) with its result. An outer call
     /// learns of them too.
-    pub(in super::super) fn moves_of<R>(
-        &mut self,
-        act: impl FnOnce(&mut Self) -> R,
-    ) -> (R, BTreeSet<ItemId>) {
+    pub(super) fn moves_of<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> (R, BTreeSet<ItemId>) {
         let outer = self.moves_seen.replace(BTreeSet::new());
         let r = act(self);
         let moved = std::mem::replace(&mut self.moves_seen, outer).unwrap_or_default();
@@ -117,29 +112,18 @@ impl<S: EventStore> Engine<S> {
 
     /// Applies the effects the links of a scene left (`Scene.effects`) to the world state. That scene
     /// has them already; the other open ones take over what became of their things.
-    pub(in super::super) fn apply_link_effects(
-        &mut self,
-        fx: &[we_contracts::effect::Effect],
-        at: Instant,
-    ) {
+    pub(super) fn apply_link_effects(&mut self, fx: &[we_contracts::effect::Effect], at: Instant) {
         if fx.is_empty() {
             return;
         }
-        self.with_open_gear(
-            |e| match we_sim::apply_effects(&mut e.st, &e.or, fx, None, at) {
-                Ok(ev) => e.log_sim(ev),
-                Err(err) => e.gap("world.scene.effects", err.to_string()),
-            },
-        );
+        self.with_open_gear(|e| match we_sim::apply_effects(&mut e.st, &e.or, fx, None, at) {
+            Ok(ev) => e.log_sim(ev),
+            Err(err) => e.gap("world.scene.effects", err.to_string()),
+        });
     }
 
     /// `interrupt_acts_of` for an actor of an open scene.
-    pub(in super::super) fn interrupt_in_scene(
-        &mut self,
-        a: ActorId,
-        run: &mut SceneRun,
-        at: Instant,
-    ) {
+    pub(super) fn interrupt_in_scene(&mut self, a: ActorId, run: &mut SceneRun, at: Instant) {
         if self.going_acts(a).is_empty() {
             return;
         }
@@ -148,16 +132,13 @@ impl<S: EventStore> Engine<S> {
 
     /// The world records of the things of a scene: those it has a copy of and those its cast has
     /// on them.
-    pub(in super::super) fn gear_records(&self, s: &Scene) -> BTreeMap<ItemId, Item> {
+    pub(super) fn gear_records(&self, s: &Scene) -> BTreeMap<ItemId, Item> {
         self.st
             .items
             .iter()
             .filter(|it| {
                 s.items.contains_key(&it.id)
-                    || it
-                        .at
-                        .holder_actor()
-                        .is_some_and(|a| s.actors.contains_key(&a))
+                    || it.at.holder_actor().is_some_and(|a| s.actors.contains_key(&a))
             })
             .map(|it| (it.id, it.clone()))
             .collect()
@@ -170,7 +151,7 @@ impl<S: EventStore> Engine<S> {
     /// when an act moves the thing (`moved`), also to where its record had it all along. A thing whose
     /// record is gone, or that went to somebody or somewhere outside the scene, leaves it; one that came
     /// to the cast enters it, unless it was used up in the scene.
-    pub(in super::super) fn refresh_gear(
+    pub(super) fn refresh_gear(
         &self,
         s: &mut Scene,
         before: &BTreeMap<ItemId, Item>,
@@ -197,9 +178,7 @@ impl<S: EventStore> Engine<S> {
                 s.touch.hand.remove(&i);
                 s.touch.origin.remove(&i);
                 match now.map(|it| (it, &it.at)) {
-                    Some((it, ItemAt::Person { slot, holder }))
-                        if s.actors.contains_key(holder) =>
-                    {
+                    Some((it, ItemAt::Person { slot, holder })) if s.actors.contains_key(holder) => {
                         let x = s
                             .items
                             .entry(i)
@@ -215,11 +194,7 @@ impl<S: EventStore> Engine<S> {
                     Some((_, ItemAt::Place { holder, pos, .. })) if *holder == s.place => {
                         // An act names the place, not the point: the thing lies where the one who
                         // had it stands.
-                        let feet = s
-                            .items
-                            .get(&i)
-                            .and_then(|x| x.holder)
-                            .and_then(|h| s.pos(h));
+                        let feet = s.items.get(&i).and_then(|x| x.holder).and_then(|h| s.pos(h));
                         if let Some(x) = s.items.get_mut(&i) {
                             x.holder = None;
                             x.slot = None;
@@ -256,7 +231,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Ties between the persons of a scene from the world tie book: (closeness, trust).
-    pub(in super::super) fn load_ties(&self, s: &mut Scene, now: Instant) {
+    pub(super) fn load_ties(&self, s: &mut Scene, now: Instant) {
         let ids: Vec<PersonId> = s.actors.keys().filter_map(|a| a.person()).collect();
         let cfg = &self.or.mind.ties;
         for a in &ids {

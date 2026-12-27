@@ -3,7 +3,7 @@
 //! universal variables) and an adaptive Dormand-Prince 5(4) integrator for close or exact work.
 //! Uses: calibration of mean motions, stability validation, and an N-body ephemeris.
 
-use super::consts::{AU_M, DEG, G_SI, MU_SUN, TWO_PI, YEAR_S};
+use super::consts::{DEG, G_SI, MU_SUN, TWO_PI, YEAR_S, AU_M};
 use super::kepler::{state_to_elements, StateVec};
 use super::observe::Ephemeris;
 use super::system::{Detail, StarSystem};
@@ -42,13 +42,7 @@ pub struct NBodyOpts {
 
 impl Default for NBodyOpts {
     fn default() -> NBodyOpts {
-        NBodyOpts {
-            integrator: Integrator::WisdomHolman,
-            dt_yr: None,
-            tolerance: 1e-10,
-            a_scale: BTreeMap::new(),
-            t0_yr: 0.0,
-        }
+        NBodyOpts { integrator: Integrator::WisdomHolman, dt_yr: None, tolerance: 1e-10, a_scale: BTreeMap::new(), t0_yr: 0.0 }
     }
 }
 
@@ -87,10 +81,7 @@ fn stumpff(z: f64) -> (f64, f64) {
         let s = math::sqrt(-z);
         ((math::cosh(s) - 1.0) / -z, (math::sinh(s) - s) / (s * -z))
     } else {
-        (
-            0.5 - z / 24.0 + z * z / 720.0,
-            1.0 / 6.0 - z / 120.0 + z * z / 5040.0,
-        )
+        (0.5 - z / 24.0 + z * z / 720.0, 1.0 / 6.0 - z / 120.0 + z * z / 5040.0)
     }
 }
 
@@ -100,17 +91,11 @@ pub fn kepler_drift(r0: V, v0: V, mu: f64, dt: f64) -> (V, V) {
     let vr0 = v3::dot(r0, v0) / r0n;
     let alpha = 2.0 / r0n - v3::dot(v0, v0) / mu;
     let sq = math::sqrt(mu);
-    let mut chi = if alpha > 0.0 {
-        sq * dt * alpha
-    } else {
-        sq * dt / r0n
-    };
+    let mut chi = if alpha > 0.0 { sq * dt * alpha } else { sq * dt / r0n };
     for _ in 0..60 {
         let z = alpha * chi * chi;
         let (c, s) = stumpff(z);
-        let f =
-            r0n * vr0 / sq * chi * chi * c + (1.0 - alpha * r0n) * chi * chi * chi * s + r0n * chi
-                - sq * dt;
+        let f = r0n * vr0 / sq * chi * chi * c + (1.0 - alpha * r0n) * chi * chi * chi * s + r0n * chi - sq * dt;
         let df = r0n * vr0 / sq * chi * (1.0 - z * s) + (1.0 - alpha * r0n) * chi * chi * c + r0n;
         let step = f / df;
         chi -= step;
@@ -179,8 +164,7 @@ impl Dh {
         let vs = self.sun_velocity();
         let mut e = 0.5 * self.gm_star * v3::dot(vs, vs);
         for i in 0..self.q.len() {
-            e += 0.5 * self.gm[i] * v3::dot(self.v[i], self.v[i])
-                - self.gm_star * self.gm[i] / v3::norm(self.q[i]);
+            e += 0.5 * self.gm[i] * v3::dot(self.v[i], self.v[i]) - self.gm_star * self.gm[i] / v3::norm(self.q[i]);
             for j in i + 1..self.q.len() {
                 e -= self.gm[i] * self.gm[j] / v3::norm(v3::sub(self.q[i], self.q[j]));
             }
@@ -190,14 +174,7 @@ impl Dh {
     /// [`Dh::energy`], or an error if the energy or any coordinate is not finite.
     fn finite_energy(&self) -> AstroResult<f64> {
         let e = self.energy();
-        if e.is_finite()
-            && self
-                .q
-                .iter()
-                .chain(&self.v)
-                .flatten()
-                .all(|x| x.is_finite())
-        {
+        if e.is_finite() && self.q.iter().chain(&self.v).flatten().all(|x| x.is_finite()) {
             Ok(e)
         } else {
             Err(AstroError::BadParam("the N-body state is not finite"))
@@ -205,21 +182,11 @@ impl Dh {
     }
     fn helio(&self) -> Vec<StateVec> {
         let vs = self.sun_velocity();
-        self.q
-            .iter()
-            .zip(&self.v)
-            .map(|(q, v)| StateVec {
-                r: *q,
-                v: v3::sub(*v, vs),
-            })
-            .collect()
+        self.q.iter().zip(&self.v).map(|(q, v)| StateVec { r: *q, v: v3::sub(*v, vs) }).collect()
     }
 }
 
-fn initial_states(
-    sys: &StarSystem,
-    opts: &NBodyOpts,
-) -> AstroResult<(Vec<String>, Vec<f64>, Vec<StateVec>)> {
+fn initial_states(sys: &StarSystem, opts: &NBodyOpts) -> AstroResult<(Vec<String>, Vec<f64>, Vec<StateVec>)> {
     for (name, &scale) in &opts.a_scale {
         sys.planet(name)?;
         crate::error::positive("a_scale", scale)?;
@@ -237,10 +204,7 @@ fn initial_states(
             el.a = crate::error::positive("a_scale", el.a * scale)?;
         }
         let m = sys.mass_at(&p.name, opts.t0_yr)? / p.mass_kg * p.mass_msun;
-        states.push(super::kepler::orbit_state(
-            &el,
-            MU_SUN * (sys.star.mass_msun + m),
-        ));
+        states.push(super::kepler::orbit_state(&el, MU_SUN * (sys.star.mass_msun + m)));
         names.push(p.name.clone());
         gm.push(MU_SUN * m);
     }
@@ -284,23 +248,13 @@ fn helio_accel(gm_star: f64, gm: &[f64], r: &[V]) -> Vec<V> {
 
 /// Trial steps (accepted or not) one [`dormand_prince`] call may take.
 const DP_MAX_STEPS: u64 = 10_000_000;
-const DP_STEP_LIMIT: AstroError =
-    AstroError::BadParam("integration step limit reached before the end time");
-const DP_UNDERFLOW: AstroError = AstroError::BadParam(
-    "integration step underflow: singular or non-finite state, or tolerance too small",
-);
+const DP_STEP_LIMIT: AstroError = AstroError::BadParam("integration step limit reached before the end time");
+const DP_UNDERFLOW: AstroError = AstroError::BadParam("integration step underflow: singular or non-finite state, or tolerance too small");
 
 /// Generic adaptive Dormand-Prince 5(4) for y' = f(t, y) on [t0, t1]. Returns y(t1) and the
 /// next step size to try. It is an error if t1 cannot be reached: the step underflows (a
 /// singularity, a non-finite derivative or a tolerance below round-off) or the step limit runs out.
-pub fn dormand_prince(
-    f: &dyn Fn(f64, &[f64]) -> Vec<f64>,
-    t0: f64,
-    y0: &[f64],
-    t1: f64,
-    tol: f64,
-    h0: f64,
-) -> AstroResult<(Vec<f64>, f64)> {
+pub fn dormand_prince(f: &dyn Fn(f64, &[f64]) -> Vec<f64>, t0: f64, y0: &[f64], t1: f64, tol: f64, h0: f64) -> AstroResult<(Vec<f64>, f64)> {
     dormand_prince_limited(f, t0, y0, t1, tol, h0, DP_MAX_STEPS)
 }
 
@@ -319,49 +273,12 @@ fn dormand_prince_limited(
         [0.2, 0.0, 0.0, 0.0, 0.0, 0.0],
         [3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0],
         [44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0, 0.0, 0.0, 0.0],
-        [
-            19372.0 / 6561.0,
-            -25360.0 / 2187.0,
-            64448.0 / 6561.0,
-            -212.0 / 729.0,
-            0.0,
-            0.0,
-        ],
-        [
-            9017.0 / 3168.0,
-            -355.0 / 33.0,
-            46732.0 / 5247.0,
-            49.0 / 176.0,
-            -5103.0 / 18656.0,
-            0.0,
-        ],
-        [
-            35.0 / 384.0,
-            0.0,
-            500.0 / 1113.0,
-            125.0 / 192.0,
-            -2187.0 / 6784.0,
-            11.0 / 84.0,
-        ],
+        [19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0, 0.0, 0.0],
+        [9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0, 0.0],
+        [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0],
     ];
-    const B5: [f64; 7] = [
-        35.0 / 384.0,
-        0.0,
-        500.0 / 1113.0,
-        125.0 / 192.0,
-        -2187.0 / 6784.0,
-        11.0 / 84.0,
-        0.0,
-    ];
-    const B4: [f64; 7] = [
-        5179.0 / 57600.0,
-        0.0,
-        7571.0 / 16695.0,
-        393.0 / 640.0,
-        -92097.0 / 339200.0,
-        187.0 / 2100.0,
-        1.0 / 40.0,
-    ];
+    const B5: [f64; 7] = [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0];
+    const B4: [f64; 7] = [5179.0 / 57600.0, 0.0, 7571.0 / 16695.0, 393.0 / 640.0, -92097.0 / 339200.0, 187.0 / 2100.0, 1.0 / 40.0];
     let t0 = crate::error::number("t0", t0)?;
     let t1 = crate::error::number("t1", t1)?;
     let tol = crate::error::positive("tolerance", tol)?;
@@ -410,40 +327,24 @@ fn dormand_prince_limited(
             let scale = tol * (1.0 + y[i].abs().max(y5[i].abs()));
             let e = (h * (d5 - d4)).abs() / scale;
             // A non-finite trial is rejected and retried with a smaller step (f64::max drops a NaN).
-            err = err.max(if e.is_nan() || !y5[i].is_finite() {
-                f64::INFINITY
-            } else {
-                e
-            });
+            err = err.max(if e.is_nan() || !y5[i].is_finite() { f64::INFINITY } else { e });
         }
         if err <= 1.0 {
             t += h;
             y = y5;
         }
-        let factor = if err > 0.0 {
-            (0.9 * math::powf(err, -0.2)).clamp(0.2, 5.0)
-        } else {
-            5.0
-        };
+        let factor = if err > 0.0 { (0.9 * math::powf(err, -0.2)).clamp(0.2, 5.0) } else { 5.0 };
         h *= factor;
     }
     Ok((y, h.abs()))
 }
 
 fn pack(states: &[StateVec]) -> Vec<f64> {
-    states
-        .iter()
-        .flat_map(|s| s.r.iter().chain(&s.v).copied().collect::<Vec<_>>())
-        .collect()
+    states.iter().flat_map(|s| s.r.iter().chain(&s.v).copied().collect::<Vec<_>>()).collect()
 }
 
 fn unpack(y: &[f64]) -> Vec<StateVec> {
-    y.chunks(6)
-        .map(|c| StateVec {
-            r: [c[0], c[1], c[2]],
-            v: [c[3], c[4], c[5]],
-        })
-        .collect()
+    y.chunks(6).map(|c| StateVec { r: [c[0], c[1], c[2]], v: [c[3], c[4], c[5]] }).collect()
 }
 
 fn to_dh(gm_star: f64, gm: &[f64], states: &[StateVec]) -> Dh {
@@ -453,38 +354,22 @@ fn to_dh(gm_star: f64, gm: &[f64], states: &[StateVec]) -> Dh {
         p = v3::add(p, v3::scale(s.v, *g));
     }
     let vcm = v3::scale(p, 1.0 / total);
-    Dh {
-        gm_star,
-        gm: gm.to_vec(),
-        q: states.iter().map(|s| s.r).collect(),
-        v: states.iter().map(|s| v3::sub(s.v, vcm)).collect(),
-    }
+    Dh { gm_star, gm: gm.to_vec(), q: states.iter().map(|s| s.r).collect(), v: states.iter().map(|s| v3::sub(s.v, vcm)).collect() }
 }
 
 /// Integrate the planets of a system and report heliocentric states at the requested times
 /// (sorted ascending, all >= t0). A state that stops being finite is an error, never a frame.
-pub fn integrate_nbody(
-    sys: &StarSystem,
-    times: &[f64],
-    opts: &NBodyOpts,
-) -> AstroResult<NBodyResult> {
+pub fn integrate_nbody(sys: &StarSystem, times: &[f64], opts: &NBodyOpts) -> AstroResult<NBodyResult> {
     let (names, gm, states) = initial_states(sys, opts)?;
     let gm_star = MU_SUN * sys.star.mass_msun;
     // The default step too: it underflows to 0 for an extremely small orbit.
-    let dt = crate::error::positive(
-        "dt_yr",
-        match opts.dt_yr {
-            Some(d) => d,
-            None => default_dt(sys, &states)?,
-        },
-    )?;
+    let dt = crate::error::positive("dt_yr", match opts.dt_yr {
+        Some(d) => d,
+        None => default_dt(sys, &states)?,
+    })?;
     let tolerance = crate::error::positive("tolerance", opts.tolerance)?;
-    if times.windows(2).any(|w| w[1] < w[0])
-        || times.iter().any(|t| !t.is_finite() || *t < opts.t0_yr)
-    {
-        return Err(AstroError::BadParam(
-            "times must be finite, sorted and >= t0",
-        ));
+    if times.windows(2).any(|w| w[1] < w[0]) || times.iter().any(|t| !t.is_finite() || *t < opts.t0_yr) {
+        return Err(AstroError::BadParam("times must be finite, sorted and >= t0"));
     }
     let e0 = to_dh(gm_star, &gm, &states).finite_energy()?;
     let mut frames = Vec::new();
@@ -508,10 +393,7 @@ pub fn integrate_nbody(
                     out.step(target - t);
                 }
                 e_last = out.finite_energy()?;
-                frames.push(NBodyFrame {
-                    t_yr: target,
-                    states: out.helio(),
-                });
+                frames.push(NBodyFrame { t_yr: target, states: out.helio() });
             }
         }
         Integrator::DormandPrince => {
@@ -519,10 +401,7 @@ pub fn integrate_nbody(
                 let st = unpack(y);
                 let r: Vec<V> = st.iter().map(|s| s.r).collect();
                 let a = helio_accel(gm_star, &gm, &r);
-                st.iter()
-                    .zip(&a)
-                    .flat_map(|(s, a)| [s.v[0], s.v[1], s.v[2], a[0], a[1], a[2]])
-                    .collect()
+                st.iter().zip(&a).flat_map(|(s, a)| [s.v[0], s.v[1], s.v[2], a[0], a[1], a[2]]).collect()
             };
             let mut y = pack(&states);
             let mut t = opts.t0_yr;
@@ -536,19 +415,11 @@ pub fn integrate_nbody(
                 }
                 let st = unpack(&y);
                 e_last = to_dh(gm_star, &gm, &st).finite_energy()?;
-                frames.push(NBodyFrame {
-                    t_yr: target,
-                    states: st,
-                });
+                frames.push(NBodyFrame { t_yr: target, states: st });
             }
         }
     }
-    Ok(NBodyResult {
-        names,
-        frames,
-        energy_error: ((e_last - e0) / e0).abs(),
-        dt_yr: dt,
-    })
+    Ok(NBodyResult { names, frames, energy_error: ((e_last - e0) / e0).abs(), dt_yr: dt })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -562,30 +433,17 @@ pub struct CalibOpts {
 
 impl Default for CalibOpts {
     fn default() -> CalibOpts {
-        CalibOpts {
-            iterations: 4,
-            span_yr: 2000.0,
-            frames: 40,
-        }
+        CalibOpts { iterations: 4, span_yr: 2000.0, frames: 40 }
     }
 }
 
 /// \[NEW\] Least-squares rate of lambda(N-body) - lambda(model) per planet, rad/yr, from an
 /// integration started on the model's mean elements with the given a-scales (unwrapped over
 /// frames including (0, 0)). `c.span_yr` must be finite and > 0.
-pub fn mean_longitude_drift(
-    sys: &StarSystem,
-    c: &CalibOpts,
-    a_scale: &BTreeMap<String, f64>,
-) -> AstroResult<BTreeMap<String, f64>> {
+pub fn mean_longitude_drift(sys: &StarSystem, c: &CalibOpts, a_scale: &BTreeMap<String, f64>) -> AstroResult<BTreeMap<String, f64>> {
     let span_yr = crate::error::positive("span_yr", c.span_yr)?;
-    let times: Vec<f64> = (1..=c.frames.max(2))
-        .map(|i| span_yr * i as f64 / c.frames.max(2) as f64)
-        .collect();
-    let opts = NBodyOpts {
-        a_scale: a_scale.clone(),
-        ..NBodyOpts::default()
-    };
+    let times: Vec<f64> = (1..=c.frames.max(2)).map(|i| span_yr * i as f64 / c.frames.max(2) as f64).collect();
+    let opts = NBodyOpts { a_scale: a_scale.clone(), ..NBodyOpts::default() };
     let res = integrate_nbody(sys, &times, &opts)?;
     let mut out = BTreeMap::new();
     for (k, name) in res.names.iter().enumerate() {
@@ -624,10 +482,7 @@ pub fn calibrate_and_apply(sys: &StarSystem, c: &CalibOpts) -> AstroResult<StarS
 
 /// Initial a-scales so the N-body mean longitudes follow the analytic L0 + n t (mean elements are
 /// not osculating). Least-squares slope of the unwrapped difference, scale *= 1 + (2/3) slope / n.
-pub fn calibrate_mean_motions(
-    sys: &StarSystem,
-    c: &CalibOpts,
-) -> AstroResult<BTreeMap<String, f64>> {
+pub fn calibrate_mean_motions(sys: &StarSystem, c: &CalibOpts) -> AstroResult<BTreeMap<String, f64>> {
     let mut scale: BTreeMap<String, f64> = BTreeMap::new();
     for _ in 0..c.iterations {
         let drift = mean_longitude_drift(sys, c, &scale)?;
@@ -651,15 +506,9 @@ pub struct StabilityReport {
 
 /// Planet stability over a span (WH map), counting frames with orbit crossing. `span_yr` must be
 /// finite and > 0.
-pub fn planet_stability(
-    sys: &StarSystem,
-    span_yr: f64,
-    frames: usize,
-) -> AstroResult<StabilityReport> {
+pub fn planet_stability(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<StabilityReport> {
     let span_yr = crate::error::positive("span_yr", span_yr)?;
-    let times: Vec<f64> = (1..=frames.max(1))
-        .map(|i| span_yr * i as f64 / frames.max(1) as f64)
-        .collect();
+    let times: Vec<f64> = (1..=frames.max(1)).map(|i| span_yr * i as f64 / frames.max(1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
     let mu = MU_SUN * sys.star.mass_msun;
     let mut max_e = vec![0.0_f64; res.names.len()];
@@ -685,12 +534,7 @@ pub fn planet_stability(
         }
         crossing += cross as usize;
     }
-    Ok(StabilityReport {
-        frames: res.frames.len(),
-        crossing_frames: crossing,
-        max_e,
-        energy_error: res.energy_error,
-    })
+    Ok(StabilityReport { frames: res.frames.len(), crossing_frames: crossing, max_e, energy_error: res.energy_error })
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,51 +558,29 @@ pub fn moon_stability(sys: &StarSystem, planet: &str, orbits: f64) -> AstroResul
 /// (planet and moons only). With the tide on, an outer moon near the 0.4 R_Hill generator cap has
 /// osculating planet-centric elements that swing by ~3 (a/R_H)^3 (about 20 %), so a "changed"
 /// fate there may be the osculating swing rather than a lost orbit.
-pub fn moon_stability_with(
-    sys: &StarSystem,
-    planet: &str,
-    orbits: f64,
-    with_star: bool,
-) -> AstroResult<MoonStability> {
+pub fn moon_stability_with(sys: &StarSystem, planet: &str, orbits: f64, with_star: bool) -> AstroResult<MoonStability> {
     let orbits = crate::error::positive("orbits", orbits)?;
     let p = sys.planet(planet)?;
-    let moons: Vec<_> = sys
-        .moons
-        .iter()
-        .filter(|m| m.parent == planet && m.born_yr.is_none())
-        .collect();
+    let moons: Vec<_> = sys.moons.iter().filter(|m| m.parent == planet && m.born_yr.is_none()).collect();
     if moons.is_empty() {
         return Ok(MoonStability::Stable);
     }
     let au3_yr2 = YEAR_S * YEAR_S / (AU_M * AU_M * AU_M);
     let gm_p = G_SI * p.mass_kg * au3_yr2;
     let gm_m: Vec<f64> = moons.iter().map(|m| G_SI * m.mass_kg * au3_yr2).collect();
-    let gm_star = if with_star {
-        MU_SUN * sys.star.mass_msun
-    } else {
-        0.0
-    };
+    let gm_star = if with_star { MU_SUN * sys.star.mass_msun } else { 0.0 };
     let mut states = Vec::new();
     for m in &moons {
         states.push(sys.moon_relative_state(m, 0.0)?);
     }
     let a0: Vec<f64> = moons.iter().map(|m| m.a_km).collect();
-    let p_inner = moons
-        .iter()
-        .map(|m| sys.moon_period_yr(&m.name))
-        .collect::<AstroResult<Vec<_>>>()?
-        .into_iter()
-        .fold(f64::INFINITY, f64::min);
+    let p_inner = moons.iter().map(|m| sys.moon_period_yr(&m.name)).collect::<AstroResult<Vec<_>>>()?.into_iter().fold(f64::INFINITY, f64::min);
     let a_planet = p.a_au;
     let n_planet = p.n_deg_yr * DEG;
     let f = |t: f64, y: &[f64]| -> Vec<f64> {
         let st = unpack(y);
         // Star position relative to the planet on a circular orbit.
-        let star = [
-            -a_planet * math::cos(n_planet * t),
-            -a_planet * math::sin(n_planet * t),
-            0.0,
-        ];
+        let star = [-a_planet * math::cos(n_planet * t), -a_planet * math::sin(n_planet * t), 0.0];
         let sn = v3::norm(star);
         let mut out = Vec::with_capacity(y.len());
         for i in 0..st.len() {
@@ -795,19 +617,14 @@ pub fn moon_stability_with(
         let st = unpack(&y);
         for (i, s) in st.iter().enumerate() {
             match state_to_elements(s, gm_p + gm_m[i]) {
-                Ok(el)
-                    if el.e < 1.0
-                        && el.a > 0.0
-                        && ((el.a * super::consts::AU_KM - a0[i]) / a0[i]).abs() <= 0.2 => {}
+                Ok(el) if el.e < 1.0 && el.a > 0.0 && ((el.a * super::consts::AU_KM - a0[i]) / a0[i]).abs() <= 0.2 => {}
                 _ => return Ok(MoonStability::Changed),
             }
         }
         for i in 0..st.len() {
             for j in i + 1..st.len() {
                 let d = v3::norm(v3::sub(st[i].r, st[j].r));
-                let rh = 0.5
-                    * (v3::norm(st[i].r) + v3::norm(st[j].r))
-                    * math::cbrt((gm_m[i] + gm_m[j]) / (3.0 * gm_p));
+                let rh = 0.5 * (v3::norm(st[i].r) + v3::norm(st[j].r)) * math::cbrt((gm_m[i] + gm_m[j]) / (3.0 * gm_p));
                 if d < rh {
                     return Ok(MoonStability::Close);
                 }
@@ -837,19 +654,10 @@ pub struct MoonCensus {
 /// tool used IAS15). Fates as in [`moon_stability`].
 pub fn verify_moons(seeds: core::ops::Range<u64>, orbits: f64) -> AstroResult<MoonCensus> {
     let orbits = crate::error::positive("orbits", orbits)?;
-    let mut census = MoonCensus {
-        seeds: seeds.end.saturating_sub(seeds.start),
-        systems: Vec::new(),
-        unstable: Vec::new(),
-        unstable_with_star: Vec::new(),
-    };
+    let mut census = MoonCensus { seeds: seeds.end.saturating_sub(seeds.start), systems: Vec::new(), unstable: Vec::new(), unstable_with_star: Vec::new() };
     for seed in seeds {
         let sys = super::gen::generate_world_system(we_core::id::WorldSeed(seed))?;
-        let count = sys
-            .moons
-            .iter()
-            .filter(|m| m.parent == sys.home && m.born_yr.is_none())
-            .count();
+        let count = sys.moons.iter().filter(|m| m.parent == sys.home && m.born_yr.is_none()).count();
         if count != 2 {
             continue;
         }
@@ -879,12 +687,7 @@ pub struct PlanetCheck {
 /// \[NEW\] Port of `verify_stability.check_planets`: the `top` systems of the seed range with
 /// the largest secular e bound, integrated by the Wisdom-Holman map for `span_yr` with
 /// `frames` checks of orbit crossing. `span_yr` as in [`planet_stability`].
-pub fn verify_planets(
-    seeds: core::ops::Range<u64>,
-    top: usize,
-    span_yr: f64,
-    frames: usize,
-) -> AstroResult<Vec<PlanetCheck>> {
+pub fn verify_planets(seeds: core::ops::Range<u64>, top: usize, span_yr: f64, frames: usize) -> AstroResult<Vec<PlanetCheck>> {
     let span_yr = crate::error::positive("span_yr", span_yr)?;
     let mut rows = Vec::new();
     for seed in seeds {
@@ -895,13 +698,7 @@ pub fn verify_planets(
     rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     rows.into_iter()
         .take(top)
-        .map(|(bound, seed, sys)| {
-            Ok(PlanetCheck {
-                seed,
-                secular_e_bound: bound,
-                report: planet_stability(&sys, span_yr, frames)?,
-            })
-        })
+        .map(|(bound, seed, sys)| Ok(PlanetCheck { seed, secular_e_bound: bound, report: planet_stability(&sys, span_yr, frames)? }))
         .collect()
 }
 
@@ -909,13 +706,7 @@ pub fn verify_planets(
 ///
 /// The spectrum |sum_k w_k z_k exp(-i g t_k)| is scanned on a grid over [lo, hi] "/yr with step
 /// `grid`, and the best cell is refined by golden-section search.
-pub fn windowed_dft_peak(
-    times: &[f64],
-    z: &[crate::util::Complex],
-    lo_arcsec: f64,
-    hi_arcsec: f64,
-    grid_arcsec: f64,
-) -> f64 {
+pub fn windowed_dft_peak(times: &[f64], z: &[crate::util::Complex], lo_arcsec: f64, hi_arcsec: f64, grid_arcsec: f64) -> f64 {
     use crate::util::Complex;
     let n = times.len().min(z.len());
     if n < 2 {
@@ -923,10 +714,7 @@ pub fn windowed_dft_peak(
     }
     let (t0, t1) = (times[0], times[n - 1]);
     let span = (t1 - t0).max(1e-12);
-    let w: Vec<f64> = times[..n]
-        .iter()
-        .map(|t| 0.5 - 0.5 * math::cos(TWO_PI * (t - t0) / span))
-        .collect();
+    let w: Vec<f64> = times[..n].iter().map(|t| 0.5 - 0.5 * math::cos(TWO_PI * (t - t0) / span)).collect();
     let power = |g_arcsec: f64| -> f64 {
         let g = g_arcsec * super::consts::ARCSEC;
         let mut acc = Complex::ZERO;
@@ -935,9 +723,7 @@ pub fn windowed_dft_peak(
         }
         acc.abs()
     };
-    let cells = ((hi_arcsec - lo_arcsec) / grid_arcsec.max(1e-6))
-        .ceil()
-        .max(1.0) as usize;
+    let cells = ((hi_arcsec - lo_arcsec) / grid_arcsec.max(1e-6)).ceil().max(1.0) as usize;
     let (mut best, mut best_p) = (lo_arcsec, -1.0);
     for i in 0..=cells {
         let g = lo_arcsec + (hi_arcsec - lo_arcsec) * i as f64 / cells as f64;
@@ -947,12 +733,7 @@ pub fn windowed_dft_peak(
             best_p = p;
         }
     }
-    let (x, _) = super::encounter::golden(
-        &mut |g| -power(g),
-        best - grid_arcsec,
-        best + grid_arcsec,
-        40,
-    );
+    let (x, _) = super::encounter::golden(&mut |g| -power(g), best - grid_arcsec, best + grid_arcsec, 40);
     x
 }
 
@@ -972,17 +753,11 @@ pub struct SecularComparison {
 /// over `span_yr` with `frames` samples: e ranges and the dominant secular frequency of each
 /// planet's e-vector by a Hann-windowed DFT peak (search band [-60, 60] "/yr). `span_yr` must be
 /// finite and > 0.
-pub fn compare_secular(
-    sys: &StarSystem,
-    span_yr: f64,
-    frames: usize,
-) -> AstroResult<Vec<SecularComparison>> {
+pub fn compare_secular(sys: &StarSystem, span_yr: f64, frames: usize) -> AstroResult<Vec<SecularComparison>> {
     use crate::util::Complex;
     let span_yr = crate::error::positive("span_yr", span_yr)?;
     let frames = frames.max(16);
-    let times: Vec<f64> = (0..frames)
-        .map(|i| span_yr * i as f64 / (frames - 1) as f64)
-        .collect();
+    let times: Vec<f64> = (0..frames).map(|i| span_yr * i as f64 / (frames - 1) as f64).collect();
     let res = integrate_nbody(sys, &times, &NBodyOpts::default())?;
     let mut out = Vec::new();
     for (k, name) in res.names.iter().enumerate() {
@@ -996,11 +771,7 @@ pub fn compare_secular(
             let m = sys.planet_elements(name, f.t_yr, Detail::Fine)?;
             z_md.push(Complex::from_polar(m.e, m.varpi));
         }
-        let range = |z: &[Complex]| {
-            z.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), c| {
-                (lo.min(c.abs()), hi.max(c.abs()))
-            })
-        };
+        let range = |z: &[Complex]| z.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), c| (lo.min(c.abs()), hi.max(c.abs())));
         out.push(SecularComparison {
             name: name.clone(),
             g_nbody_arcsec: windowed_dft_peak(&times, &z_nb, -60.0, 60.0, 0.5),
@@ -1014,8 +785,7 @@ pub fn compare_secular(
 
 /// Steps between frames one [`NBodyEphemeris`] may have: about 400 MB of states for eight planets.
 const EPHEMERIS_MAX_STEPS: f64 = 1e6;
-const EPHEMERIS_STEP_LIMIT: AstroError =
-    AstroError::BadParam("step_yr too small: over 1000000 ephemeris steps in the span");
+const EPHEMERIS_STEP_LIMIT: AstroError = AstroError::BadParam("step_yr too small: over 1000000 ephemeris steps in the span");
 
 /// Integrated trajectory with cubic Hermite interpolation between frames.
 pub struct NBodyEphemeris {
@@ -1036,58 +806,33 @@ impl NBodyEphemeris {
         let n = (steps as usize).max(1);
         // The formula rounds: at i = n it can miss t1 by some ulps on either side, so t1 itself is
         // the last time and no earlier one is past it.
-        let mut times: Vec<f64> = (0..n)
-            .map(|i| (t0 + (t1 - t0) * i as f64 / n as f64).min(t1))
-            .collect();
+        let mut times: Vec<f64> = (0..n).map(|i| (t0 + (t1 - t0) * i as f64 / n as f64).min(t1)).collect();
         times.push(t1);
         // Equal times (t1 == t0, or a step below the resolution of f64 at t0) would leave an
         // interval of length 0 to interpolate in.
         times.dedup();
-        let opts = NBodyOpts {
-            t0_yr: t0,
-            ..NBodyOpts::default()
-        };
-        Ok(NBodyEphemeris {
-            result: integrate_nbody(sys, &times, &opts)?,
-        })
+        let opts = NBodyOpts { t0_yr: t0, ..NBodyOpts::default() };
+        Ok(NBodyEphemeris { result: integrate_nbody(sys, &times, &opts)? })
     }
 }
 
 impl Ephemeris for NBodyEphemeris {
     fn state(&self, body: &str, t: f64) -> AstroResult<StateVec> {
-        let k = self
-            .result
-            .names
-            .iter()
-            .position(|n| n == body)
-            .ok_or_else(|| AstroError::UnknownBody(body.to_string()))?;
+        let k = self.result.names.iter().position(|n| n == body).ok_or_else(|| AstroError::UnknownBody(body.to_string()))?;
         let t = crate::error::number("t_yr", t)?;
         let fr = &self.result.frames;
         if fr.is_empty() || t < fr[0].t_yr || t > fr[fr.len() - 1].t_yr {
             return Err(AstroError::BadParam("time outside the integrated span"));
         }
-        let i = fr
-            .partition_point(|f| f.t_yr <= t)
-            .saturating_sub(1)
-            .min(fr.len().saturating_sub(2));
+        let i = fr.partition_point(|f| f.t_yr <= t).saturating_sub(1).min(fr.len().saturating_sub(2));
         if fr.len() == 1 {
             return Ok(fr[0].states[k]);
         }
         let (a, b) = (&fr[i], &fr[i + 1]);
         let h = b.t_yr - a.t_yr;
         let s = (t - a.t_yr) / h;
-        let (h00, h10, h01, h11) = (
-            2.0 * s * s * s - 3.0 * s * s + 1.0,
-            s * s * s - 2.0 * s * s + s,
-            -2.0 * s * s * s + 3.0 * s * s,
-            s * s * s - s * s,
-        );
-        let (d00, d10, d01, d11) = (
-            6.0 * s * s - 6.0 * s,
-            3.0 * s * s - 4.0 * s + 1.0,
-            -6.0 * s * s + 6.0 * s,
-            3.0 * s * s - 2.0 * s,
-        );
+        let (h00, h10, h01, h11) = (2.0 * s * s * s - 3.0 * s * s + 1.0, s * s * s - 2.0 * s * s + s, -2.0 * s * s * s + 3.0 * s * s, s * s * s - s * s);
+        let (d00, d10, d01, d11) = (6.0 * s * s - 6.0 * s, 3.0 * s * s - 4.0 * s + 1.0, -6.0 * s * s + 6.0 * s, 3.0 * s * s - 2.0 * s);
         let (sa, sb) = (a.states[k], b.states[k]);
         let mut r = [0.0; 3];
         let mut v = [0.0; 3];

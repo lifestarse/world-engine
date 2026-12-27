@@ -3,18 +3,16 @@ use super::*;
 impl PolitySim {
     // ------------------------------------------------------------ helpers
 
-    pub(in super::super) fn gc_km(&self, a: usize, b: usize) -> f64 {
+    pub(super) fn gc_km(&self, a: usize, b: usize) -> f64 {
         let (x, y) = (self.cfg.pos[a], self.cfg.pos[b]);
         let d = (x[0] * y[0] + x[1] * y[1] + x[2] * y[2]).clamp(-1.0, 1.0);
         math::acos(d) * self.cfg.radius_km
     }
 
-    pub(in super::super) fn best_k(&self, provs: &[u32]) -> u32 {
+    pub(super) fn best_k(&self, provs: &[u32]) -> u32 {
         let mut best = provs[0];
         for p in provs {
-            if self.geo.provs[*p as usize].k > self.geo.provs[best as usize].k
-                || (self.geo.provs[*p as usize].k == self.geo.provs[best as usize].k && *p < best)
-            {
+            if self.geo.provs[*p as usize].k > self.geo.provs[best as usize].k || (self.geo.provs[*p as usize].k == self.geo.provs[best as usize].k && *p < best) {
                 best = *p;
             }
         }
@@ -48,12 +46,7 @@ impl PolitySim {
     }
 
     pub fn alive(&self) -> Vec<u32> {
-        self.st
-            .states
-            .iter()
-            .filter(|s| s.alive)
-            .map(|s| s.id)
-            .collect()
+        self.st.states.iter().filter(|s| s.alive).map(|s| s.id).collect()
     }
 
     pub fn state(&self, id: u32) -> Option<&PState> {
@@ -84,10 +77,7 @@ impl PolitySim {
     }
 
     pub fn at_war(&self, a: u32, b: u32) -> bool {
-        self.st
-            .wars
-            .iter()
-            .any(|w| (w.a == a && w.b == b) || (w.a == b && w.b == a))
+        self.st.wars.iter().any(|w| (w.a == a && w.b == b) || (w.a == b && w.b == a))
     }
 
     pub fn wars_of(&self, a: u32) -> usize {
@@ -95,31 +85,20 @@ impl PolitySim {
     }
 
     pub fn has_treaty(&self, a: u32, b: u32, kind: TreatyKind) -> bool {
-        self.st
-            .treaties
-            .iter()
-            .any(|t| t.kind == kind && ((t.a == a && t.b == b) || (t.a == b && t.b == a)))
+        self.st.treaties.iter().any(|t| t.kind == kind && ((t.a == a && t.b == b) || (t.a == b && t.b == a)))
     }
 
     pub fn vassals(&self, id: u32) -> Vec<u32> {
-        self.st
-            .states
-            .iter()
-            .filter(|s| s.alive && s.overlord == Some(id))
-            .map(|s| s.id)
-            .collect()
+        self.st.states.iter().filter(|s| s.alive && s.overlord == Some(id)).map(|s| s.id).collect()
     }
 
-    pub(in super::super) fn related(&self, a: u32, b: u32) -> bool {
-        self.st.states[a as usize].overlord == Some(b)
-            || self.st.states[b as usize].overlord == Some(a)
+    pub(super) fn related(&self, a: u32, b: u32) -> bool {
+        self.st.states[a as usize].overlord == Some(b) || self.st.states[b as usize].overlord == Some(a)
     }
 
     /// Exact settlement population pop(i) = round(T[i] exp(a_owner)) (B.3).
     pub fn pop(&self, i: usize) -> u64 {
-        let a = self
-            .settlement_owner(i)
-            .map_or(0.0, |s| self.st.states[s as usize].a);
+        let a = self.settlement_owner(i).map_or(0.0, |s| self.st.states[s as usize].a);
         math::round_half_even(self.st.t[i] * math::exp(a)).max(0.0) as u64
     }
 
@@ -134,13 +113,11 @@ impl PolitySim {
         if let Some(o) = self.settlement_owner(i) {
             let s = &self.st.states[o as usize];
             if s.capital as usize == i {
-                let ramp = ((self.st.year - s.cap_since) as f64 / CAPITAL_RAMP_YEARS as f64)
-                    .clamp(0.0, 1.0);
+                let ramp = ((self.st.year - s.cap_since) as f64 / CAPITAL_RAMP_YEARS as f64).clamp(0.0, 1.0);
                 f += ((2.2 * f + 0.05).clamp(0.0, 0.85) - f) * ramp;
             }
         }
-        let urban = pop
-            .min(math::round_half_even((pop as f64 * f).min(self.tech().max_city as f64)) as u64);
+        let urban = pop.min(math::round_half_even((pop as f64 * f).min(self.tech().max_city as f64)) as u64);
         (urban, pop - urban)
     }
 
@@ -148,50 +125,27 @@ impl PolitySim {
         (0..self.geo.sites.len()).map(|i| self.pop(i)).sum()
     }
 
-    pub(in super::super) fn settlements_of(&self, provs: &[u32]) -> Vec<u32> {
-        let mut v: Vec<u32> = provs
-            .iter()
-            .flat_map(|p| self.geo.provs[*p as usize].sites.iter().copied())
-            .collect();
+    pub(super) fn settlements_of(&self, provs: &[u32]) -> Vec<u32> {
+        let mut v: Vec<u32> = provs.iter().flat_map(|p| self.geo.provs[*p as usize].sites.iter().copied()).collect();
         v.sort_unstable();
         v
     }
 
-    pub(in super::super) fn event(
-        &mut self,
-        kind: PKind,
-        scope: Scope,
-        state: Option<u32>,
-        other: Option<u32>,
-        prov: Option<u32>,
-        settlement: Option<u32>,
-        causes: Vec<PCause>,
-    ) -> u32 {
+    pub(super) fn event(&mut self, kind: PKind, scope: Scope, state: Option<u32>, other: Option<u32>, prov: Option<u32>, settlement: Option<u32>, causes: Vec<PCause>) -> u32 {
         let id = self.log.events.len() as u32;
         let day = (mix(self.year_key(), e_event(id), ch::DAY) % 365) as u16;
-        self.log.events.push(PEvent {
-            id,
-            year: self.st.year,
-            day,
-            kind,
-            scope,
-            state,
-            other,
-            prov,
-            settlement,
-            causes,
-        });
+        self.log.events.push(PEvent { id, year: self.st.year, day, kind, scope, state, other, prov, settlement, causes });
         id
     }
 
-    pub(in super::super) fn set_owner(&mut self, p: u32, o: Option<u32>) {
+    pub(super) fn set_owner(&mut self, p: u32, o: Option<u32>) {
         self.st.own[p as usize] = o;
         let y = self.st.year;
         self.log.own_log[p as usize].push((y, o));
     }
 
     /// T *= exp(a), a = 0, P = sum T (B.4 step 7; also before every transfer).
-    pub(in super::super) fn sync(&mut self, id: u32) {
+    pub(super) fn sync(&mut self, id: u32) {
         let s = &self.st.states[id as usize];
         let ea = math::exp(s.a);
         let sites = self.settlements_of(&s.provinces);
@@ -199,19 +153,14 @@ impl PolitySim {
             self.st.t[*i as usize] *= ea;
         }
         let p = math::sum_neumaier(sites.iter().map(|i| self.st.t[*i as usize]));
-        let k = math::sum_neumaier(
-            self.st.states[id as usize]
-                .provinces
-                .iter()
-                .map(|q| self.geo.provs[*q as usize].k),
-        );
+        let k = math::sum_neumaier(self.st.states[id as usize].provinces.iter().map(|q| self.geo.provs[*q as usize].k));
         let s = &mut self.st.states[id as usize];
         s.a = 0.0;
         s.p = p;
         s.k = k;
     }
 
-    pub(in super::super) fn scale_people(&mut self, id: u32, f: f64) {
+    pub(super) fn scale_people(&mut self, id: u32, f: f64) {
         let f = f.max(1e-9);
         let s = &mut self.st.states[id as usize];
         s.a += math::ln(f);
@@ -221,59 +170,21 @@ impl PolitySim {
     // ------------------------------------------------------------ states and rulers
 
     /// make_state (B.4): a new state on 'provs' with capital province 'cap'.
-    pub(in super::super) fn make_state(
-        &mut self,
-        provs: &[u32],
-        cap: u32,
-        parent: Option<u32>,
-        founder: bool,
-    ) -> u32 {
+    pub(super) fn make_state(&mut self, provs: &[u32], cap: u32, parent: Option<u32>, founder: bool) -> u32 {
         let id = self.st.states.len() as u32;
         let kf = self.key(("state", id));
         let u = |c: u64| unit(kf, 0, c);
         let tk = self.cfg.tier.index() as f64;
-        let w = [
-            if tk <= 1.0 { 2.5 } else { 0.3 },
-            3.0,
-            0.8,
-            0.5 + 0.3 * tk,
-            0.1 + 0.3 * tk,
-            0.25,
-            0.5,
-        ];
+        let w = [if tk <= 1.0 { 2.5 } else { 0.3 }, 3.0, 0.8, 0.5 + 0.3 * tk, 0.1 + 0.3 * tk, 0.25, 0.5];
         let gov = Gov::ALL[weighted(&w, u(1))];
-        let conscription = if tk < 3.0 {
-            Conscription::Levy
-        } else {
-            [
-                Conscription::Levy,
-                Conscription::Feudal,
-                Conscription::Standing,
-            ][pick(kf, 0, 2, 3) as usize]
-        };
-        let code = if tk < 2.0 {
-            LawCode::Custom
-        } else {
-            [LawCode::Custom, LawCode::Written, LawCode::Codified][pick(kf, 0, 3, 3) as usize]
-        };
-        let land = if tk < 1.0 {
-            LandLaw::Communal
-        } else {
-            [LandLaw::Communal, LandLaw::Feudal, LandLaw::Private][pick(kf, 0, 4, 3) as usize]
-        };
+        let conscription = if tk < 3.0 { Conscription::Levy } else { [Conscription::Levy, Conscription::Feudal, Conscription::Standing][pick(kf, 0, 2, 3) as usize] };
+        let code = if tk < 2.0 { LawCode::Custom } else { [LawCode::Custom, LawCode::Written, LawCode::Codified][pick(kf, 0, 3, 3) as usize] };
+        let land = if tk < 1.0 { LandLaw::Communal } else { [LandLaw::Communal, LandLaw::Feudal, LandLaw::Private][pick(kf, 0, 4, 3) as usize] };
         let t = self.tech();
         let mut raw: Vec<f64> = (0..6).map(|i| u(10 + i) + 0.2).collect();
         let tot: f64 = raw.iter().sum();
         raw.iter_mut().for_each(|x| *x /= tot);
-        let factions = FactionKind::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, k)| Faction {
-                kind: *k,
-                power: raw[i],
-                loyalty: math::round_to(0.35 + 0.45 * u(20 + i as u64), 3),
-            })
-            .collect();
+        let factions = FactionKind::ALL.iter().enumerate().map(|(i, k)| Faction { kind: *k, power: raw[i], loyalty: math::round_to(0.35 + 0.45 * u(20 + i as u64), 3) }).collect();
         let main = self.geo.provs[cap as usize].main;
         let house = self.st.next_house;
         self.st.next_house += 1;
@@ -286,12 +197,7 @@ impl PolitySim {
             capital: main,
             provinces: provinces.clone(),
             gov,
-            laws: Laws {
-                succession: gov.succession(),
-                conscription,
-                code,
-                land,
-            },
+            laws: Laws { succession: gov.succession(), conscription, code, land },
             tax: math::round_to(t.tax_cap * (0.45 + 0.4 * u(5)), 4),
             treasury: 0.0,
             army: 0.0,
@@ -301,12 +207,7 @@ impl PolitySim {
             language: self.geo.provs[cap as usize].lang,
             faith: self.geo.provs[cap as usize].faith,
             factions,
-            ruler: Ruler {
-                fig: 0,
-                seq: 0,
-                since: year,
-                heirs: vec![],
-            },
+            ruler: Ruler { fig: 0, seq: 0, since: year, heirs: vec![] },
             house,
             overlord: None,
             founded: year,
@@ -339,70 +240,32 @@ impl PolitySim {
         id
     }
 
-    pub(in super::super) fn new_figure(
-        &mut self,
-        state: u32,
-        house: u32,
-        parent: Option<u32>,
-        birth: Year,
-        death: Year,
-    ) -> u32 {
+    pub(super) fn new_figure(&mut self, state: u32, house: u32, parent: Option<u32>, birth: Year, death: Year) -> u32 {
         let id = self.st.figures.len() as u32;
-        let sex = if unit(self.key(("figure", id)), 0, 0) < 0.5 {
-            Sex::Male
-        } else {
-            Sex::Female
-        };
-        self.st.figures.push(Figure {
-            id,
-            state,
-            house,
-            parent,
-            sex,
-            birth,
-            death,
-        });
+        let sex = if unit(self.key(("figure", id)), 0, 0) < 0.5 { Sex::Male } else { Sex::Female };
+        self.st.figures.push(Figure { id, state, house, parent, sex, birth, death });
         id
     }
 
     /// Children of a ruler as heirs (B.4 Ruler: count from HEIR_COUNTS, birth after maturity, pre-drawn death).
-    pub(in super::super) fn draw_heirs(&mut self, state: u32, ruler: u32) -> Vec<u32> {
-        let (house, rb) = (
-            self.st.figures[ruler as usize].house,
-            self.st.figures[ruler as usize].birth,
-        );
+    pub(super) fn draw_heirs(&mut self, state: u32, ruler: u32) -> Vec<u32> {
+        let (house, rb) = (self.st.figures[ruler as usize].house, self.st.figures[ruler as usize].birth);
         let k = self.key(("heirs", ruler));
         let n = HEIR_COUNTS[pick(k, 0, 0, HEIR_COUNTS.len() as u64) as usize];
         let (life, mat) = (self.cfg.lifespan_y, self.cfg.maturity_y);
         (0..n)
             .map(|j| {
-                let birth =
-                    rb + (mat * (1.0 + 0.8 * unit(k, u64::from(j), 1))) as i64 + i64::from(j);
-                let death =
-                    birth + ((life * (0.55 + 0.6 * unit(k, u64::from(j), 2))) as i64).max(1);
+                let birth = rb + (mat * (1.0 + 0.8 * unit(k, u64::from(j), 1))) as i64 + i64::from(j);
+                let death = birth + ((life * (0.55 + 0.6 * unit(k, u64::from(j), 2))) as i64).max(1);
                 self.new_figure(state, house, Some(ruler), birth, death)
             })
             .collect()
     }
 
     /// Put a ruler on the throne: 'heir' (an existing figure) or a new random ruler of 'house'.
-    pub(in super::super) fn crown(
-        &mut self,
-        state: u32,
-        founder: bool,
-        house: u32,
-        heir: Option<u32>,
-    ) {
+    pub(super) fn crown(&mut self, state: u32, founder: bool, house: u32, heir: Option<u32>) {
         let year = self.st.year;
-        let seq = if self.st.states[state as usize].ruler.fig == 0
-            && self.st.states[state as usize].ruler.seq == 0
-            && self.st.states[state as usize].ruler.heirs.is_empty()
-            && founder
-        {
-            0
-        } else {
-            self.st.states[state as usize].ruler.seq + 1
-        };
+        let seq = if self.st.states[state as usize].ruler.fig == 0 && self.st.states[state as usize].ruler.seq == 0 && self.st.states[state as usize].ruler.heirs.is_empty() && founder { 0 } else { self.st.states[state as usize].ruler.seq + 1 };
         let fig = match heir {
             Some(f) => f,
             None => {
@@ -418,16 +281,11 @@ impl PolitySim {
         // Every ruler has children (the kin graph needs them); only hereditary laws let them succeed.
         let heirs = self.draw_heirs(state, fig);
         let s = &mut self.st.states[state as usize];
-        s.ruler = Ruler {
-            fig,
-            seq,
-            since: year,
-            heirs,
-        };
+        s.ruler = Ruler { fig, seq, since: year, heirs };
         s.house = house;
     }
 
-    pub(in super::super) fn alive_fig(&self, f: u32) -> bool {
+    pub(super) fn alive_fig(&self, f: u32) -> bool {
         let x = &self.st.figures[f as usize];
         x.birth + self.cfg.maturity_y as i64 <= self.st.year && self.st.year < x.death
     }
@@ -484,7 +342,7 @@ impl PolitySim {
         self.st.decisions.entry(state).or_default().push(d);
     }
 
-    pub(in super::super) fn apply_internal_decisions(&mut self, ds: &BTreeMap<u32, Vec<Decision>>) {
+    pub(super) fn apply_internal_decisions(&mut self, ds: &BTreeMap<u32, Vec<Decision>>) {
         let cap = self.tech().tax_cap;
         for (s, list) in ds {
             if !self.state(*s).is_some_and(|x| x.alive) {
@@ -494,47 +352,21 @@ impl PolitySim {
                 match d {
                     Decision::SetTax { rate } if rate.is_finite() => {
                         self.st.states[*s as usize].tax = rate.clamp(0.0, cap);
-                        self.event(
-                            PKind::TaxChange,
-                            Scope::State,
-                            Some(*s),
-                            None,
-                            None,
-                            None,
-                            vec![PCause::Decision, PCause::Value(*rate)],
-                        );
+                        self.event(PKind::TaxChange, Scope::State, Some(*s), None, None, None, vec![PCause::Decision, PCause::Value(*rate)]);
                     }
                     Decision::NameHeir { figure } => {
                         let heirs = &mut self.st.states[*s as usize].ruler.heirs;
                         if let Some(pos) = heirs.iter().position(|h| h == figure) {
                             let h = heirs.remove(pos);
                             heirs.insert(0, h);
-                            self.event(
-                                PKind::HeirNamed,
-                                Scope::State,
-                                Some(*s),
-                                None,
-                                None,
-                                None,
-                                vec![PCause::Heir(*figure)],
-                            );
+                            self.event(PKind::HeirNamed, Scope::State, Some(*s), None, None, None, vec![PCause::Heir(*figure)]);
                         }
                     }
                     Decision::MakePeace { target } => {
-                        if let Some(i) = self.st.wars.iter().position(|w| {
-                            (w.a == *s && w.b == *target) || (w.b == *s && w.a == *target)
-                        }) {
+                        if let Some(i) = self.st.wars.iter().position(|w| (w.a == *s && w.b == *target) || (w.b == *s && w.a == *target)) {
                             let w = self.st.wars.remove(i);
                             self.truce(w.a, w.b, self.key(("decided-peace", *s, *target)));
-                            self.event(
-                                PKind::Peace,
-                                Scope::State,
-                                Some(w.a),
-                                Some(w.b),
-                                None,
-                                None,
-                                vec![PCause::Decision],
-                            );
+                            self.event(PKind::Peace, Scope::State, Some(w.a), Some(w.b), None, None, vec![PCause::Decision]);
                         }
                     }
                     _ => {}
@@ -543,14 +375,7 @@ impl PolitySim {
         }
     }
 
-    pub(in super::super) fn account(
-        &mut self,
-        id: u32,
-        ky: u64,
-        t: &Tech,
-        growth0: f64,
-        climate: f64,
-    ) {
+    pub(super) fn account(&mut self, id: u32, ky: u64, t: &Tech, growth0: f64, climate: f64) {
         let e = e_state(id);
         let (p0, k) = (self.st.states[id as usize].p, self.st.states[id as usize].k);
         let at_war = self.wars_of(id) > 0;
@@ -569,15 +394,7 @@ impl PolitySim {
                 s.legitimacy -= 0.04;
                 s.famine += 1;
                 let worst = self.worst_main(id);
-                self.event(
-                    PKind::Famine,
-                    Scope::Place,
-                    Some(id),
-                    None,
-                    Some(self.geo.sites[worst as usize].prov),
-                    Some(worst),
-                    vec![PCause::Value(loss)],
-                );
+                self.event(PKind::Famine, Scope::Place, Some(id), None, Some(self.geo.sites[worst as usize].prov), Some(worst), vec![PCause::Value(loss)]);
             }
             let pe = 0.004 + 0.012 * math::powi(ratio.min(1.2), 3);
             if unit(ky, e, ch::EPI) < pe {
@@ -586,31 +403,13 @@ impl PolitySim {
                 g -= share;
                 self.st.states[id as usize].stability -= 0.06;
                 let cap = self.st.states[id as usize].capital;
-                let ev = self.event(
-                    PKind::Epidemic,
-                    Scope::Place,
-                    Some(id),
-                    None,
-                    Some(self.geo.sites[cap as usize].prov),
-                    Some(cap),
-                    vec![PCause::Value(share)],
-                );
+                let ev = self.event(PKind::Epidemic, Scope::Place, Some(id), None, Some(self.geo.sites[cap as usize].prov), Some(cap), vec![PCause::Value(share)]);
                 for o in self.neighbours(id) {
-                    if unit(ky, e_war(id, o), ch::EPI_NB) < 0.3
-                        && self.st.states[o as usize].p > 0.0
-                    {
+                    if unit(ky, e_war(id, o), ch::EPI_NB) < 0.3 && self.st.states[o as usize].p > 0.0 {
                         self.scale_people(o, 1.0 - 0.6 * share);
                         self.st.states[o as usize].stability -= 0.03;
                         let oc = self.st.states[o as usize].capital;
-                        self.event(
-                            PKind::Epidemic,
-                            Scope::Place,
-                            Some(o),
-                            Some(id),
-                            Some(self.geo.sites[oc as usize].prov),
-                            Some(oc),
-                            vec![PCause::Event(ev), PCause::Value(0.6 * share)],
-                        );
+                        self.event(PKind::Epidemic, Scope::Place, Some(o), Some(id), Some(self.geo.sites[oc as usize].prov), Some(oc), vec![PCause::Event(ev), PCause::Value(0.6 * share)]);
                     }
                 }
             }
@@ -644,48 +443,23 @@ impl PolitySim {
                     s.tax = (s.tax * 1.15).min(t.tax_cap);
                     s.stability -= 0.03;
                     let v = s.tax;
-                    self.event(
-                        PKind::TaxChange,
-                        Scope::State,
-                        Some(id),
-                        None,
-                        None,
-                        None,
-                        vec![PCause::Value(v)],
-                    );
+                    self.event(PKind::TaxChange, Scope::State, Some(id), None, None, None, vec![PCause::Value(v)]);
                 }
-            } else if s.treasury > 4.0 * income
-                && s.tax > 0.3 * t.tax_cap
-                && unit(ky, e, ch::TAX_DOWN) < 0.06
-            {
+            } else if s.treasury > 4.0 * income && s.tax > 0.3 * t.tax_cap && unit(ky, e, ch::TAX_DOWN) < 0.06 {
                 s.tax *= 0.9;
                 s.stability += 0.02;
             }
             let s = &mut self.st.states[id as usize];
             let over = (s.tax / t.tax_cap - 0.75).max(0.0);
-            let mut target = 0.40 + 0.35 * s.legitimacy
-                - 0.25 * over
-                - if at_war { 0.05 } else { 0.0 }
-                - 0.012 * (s.provinces.len() as f64 - 8.0).max(0.0);
+            let mut target = 0.40 + 0.35 * s.legitimacy - 0.25 * over - if at_war { 0.05 } else { 0.0 } - 0.012 * (s.provinces.len() as f64 - 8.0).max(0.0);
             // [NEW] factions: a powerful disloyal faction drags the target.
-            target -= s
-                .factions
-                .iter()
-                .map(|f| f.power * (0.5 - f.loyalty).max(0.0))
-                .sum::<f64>()
-                * 0.2;
+            target -= s.factions.iter().map(|f| f.power * (0.5 - f.loyalty).max(0.0)).sum::<f64>() * 0.2;
             s.stability = clamp01(s.stability + 0.10 * (target - s.stability));
             s.legitimacy += 0.02 * (0.6 - s.legitimacy);
         }
         self.ruler_tick(id, ky);
         let s = &self.st.states[id as usize];
-        let row = LedgerRow {
-            p0,
-            p1: s.p,
-            tax: s.last_tax,
-            army: s.army,
-            food: s.food,
-        };
+        let row = LedgerRow { p0, p1: s.p, tax: s.last_tax, army: s.army, food: s.food };
         let y = self.st.year;
         self.log.ledger.entry(id).or_insert((y, vec![])).1.push(row);
     }

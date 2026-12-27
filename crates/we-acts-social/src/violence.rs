@@ -9,9 +9,7 @@ use std::collections::BTreeSet;
 use we_acts::Prim;
 use we_contracts::keys::DoorId;
 use we_contracts::ports::{BodyTiming, TimedAct};
-use we_contracts::scales::{
-    DoorState, RefuseReason, Role, TargetKind, VitalStatus, Volume, WoundKind,
-};
+use we_contracts::scales::{DoorState, RefuseReason, Role, TargetKind, VitalStatus, Volume, WoundKind};
 use we_core::id::{ActorId, PlaceId};
 use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
 
@@ -53,12 +51,7 @@ pub const DARK_LUX: f64 = 5.0;
 pub const MIN_PACE: f64 = 0.05;
 
 /// Aims of torture (uniform pick).
-pub const TORTURE_AIMS: [BodyPart; 4] = [
-    BodyPart::LeftArm,
-    BodyPart::RightArm,
-    BodyPart::LeftLeg,
-    BodyPart::RightLeg,
-];
+pub const TORTURE_AIMS: [BodyPart; 4] = [BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg];
 
 // ---------------------------------------------------------------------------------------------
 // Data model (s13 3.1)
@@ -80,15 +73,15 @@ macro_rules! keyed_enum {
 pub(crate) use keyed_enum;
 
 keyed_enum!(
-/// The 33 violence classes.
-VCls {
-    Attack => "attack", Strike => "strike", Grab => "grab", Shove => "shove", Restrain => "restrain", Wrestle => "wrestle",
-    DragOff => "drag_off", Surrender => "surrender", Flee => "flee", Pursue => "pursue", Breakthrough => "breakthrough",
-    Threaten => "threaten", Defend => "defend", Hide => "hide", BreakDoor => "break_door",
-    Beat => "beat", Choke => "choke", Bind => "bind", Gag => "gag", Blindfold => "blindfold", Disarm => "disarm", Rob => "rob",
-    Capture => "capture", Guard => "guard", Torture => "torture", Execute => "execute", Stun => "stun", Poison => "poison",
-    Ambush => "ambush", LockIn => "lock_in", Shield => "shield", BreakBarrier => "break_barrier", BreakFree => "break_free",
-});
+    /// The 33 violence classes.
+    VCls {
+        Attack => "attack", Strike => "strike", Grab => "grab", Shove => "shove", Restrain => "restrain", Wrestle => "wrestle",
+        DragOff => "drag_off", Surrender => "surrender", Flee => "flee", Pursue => "pursue", Breakthrough => "breakthrough",
+        Threaten => "threaten", Defend => "defend", Hide => "hide", BreakDoor => "break_door",
+        Beat => "beat", Choke => "choke", Bind => "bind", Gag => "gag", Blindfold => "blindfold", Disarm => "disarm", Rob => "rob",
+        Capture => "capture", Guard => "guard", Torture => "torture", Execute => "execute", Stun => "stun", Poison => "poison",
+        Ambush => "ambush", LockIn => "lock_in", Shield => "shield", BreakBarrier => "break_barrier", BreakFree => "break_free",
+    });
 
 keyed_enum!(
     /// Physical preconditions.
@@ -396,9 +389,7 @@ pub struct VPatient {
 }
 
 /// Trace environment of a place.
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VEnv {
     Indoor,
@@ -583,15 +574,7 @@ pub struct Blow {
 
 /// The body port of the violence executors (injury.strike_wound, vital_status).
 pub trait BlowPort {
-    fn strike_wound(
-        &self,
-        actor: ActorId,
-        patient: &VPatient,
-        aim: Option<BodyPart>,
-        weapon: WeaponClass,
-        advantage: i32,
-        key: &we_checks::dice::RollKey,
-    ) -> Option<Blow>;
+    fn strike_wound(&self, actor: ActorId, patient: &VPatient, aim: Option<BodyPart>, weapon: WeaponClass, advantage: i32, key: &we_checks::dice::RollKey) -> Option<Blow>;
 }
 
 /// [NEW] A simple deterministic blow model for stand-alone use and tests: severity from a d6 plus

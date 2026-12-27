@@ -26,52 +26,13 @@ impl Hist {
         for p in 0..n as u64 {
             let fa = (mix(k0, p, 1) % FAITHS0) as i64;
             h.prov.push(HProv {
-                p: 0.0,
-                s: 0.0,
-                w: unit(k0, p, 4) * W_INIT,
-                imm: 1.0 - 1.0 / R0,
-                a_prev: 0.0,
-                plague_ev: -1,
-                fam: false,
-                owner: p as u32,
-                coh: COH_HOME,
-                acq: -1,
-                fa,
-                kin: (mix(k0, p, 2) % KIN_KINDS as u64) as i64,
-                tk: h.input.tech0.min(6),
-                occ: -1,
-                front: 0,
-                war_loss: 0.0,
-                shock: 0.0,
-                base: 0.0,
+                p: 0.0, s: 0.0, w: unit(k0, p, 4) * W_INIT, imm: 1.0 - 1.0 / R0, a_prev: 0.0, plague_ev: -1, fam: false, owner: p as u32, coh: COH_HOME,
+                acq: -1, fa, kin: (mix(k0, p, 2) % KIN_KINDS as u64) as i64, tk: h.input.tech0.min(6), occ: -1, front: 0, war_loss: 0.0, shock: 0.0, base: 0.0,
             });
             h.states.push(HState {
-                alive: true,
-                cap: p as u32,
-                faith: fa,
-                house: p as i64,
-                ruler_age: 20 + (mix(k0, p, 3) % 40) as i64,
-                level: 1,
-                law: 0,
-                founded: h.input.start,
-                ended: NOEND,
-                founder: p as u32,
-                p_s: 0.0,
-                s_s: 0.0,
-                w_s: 0.0,
-                war_cost: 0.0,
-                crisis: 0.0,
-                was_zero: true,
-                was_hi: false,
-                last_b: -1,
-                last_u: -1,
-                war_t: -1,
-                war_ev: -1,
-                tr_with: -1,
-                tr_until: 0,
-                mem: [p as u32].into_iter().collect(),
-                end_cause: None,
-                parent: None,
+                alive: true, cap: p as u32, faith: fa, house: p as i64, ruler_age: 20 + (mix(k0, p, 3) % 40) as i64, level: 1, law: 0, founded: h.input.start,
+                ended: NOEND, founder: p as u32, p_s: 0.0, s_s: 0.0, w_s: 0.0, war_cost: 0.0, crisis: 0.0, was_zero: true, was_hi: false, last_b: -1, last_u: -1,
+                war_t: -1, war_ev: -1, tr_with: -1, tr_until: 0, mem: [p as u32].into_iter().collect(), end_cause: None, parent: None,
                 cap_since: h.input.start - CAP_RAMP,
             });
         }
@@ -85,31 +46,20 @@ impl Hist {
         h
     }
 
-    pub(in super::super) fn geom(&mut self) -> &Geom {
+    pub(super) fn geom(&mut self) -> &Geom {
         if self.geom.is_none() {
             self.geom = Some(build_geom(&self.input));
         }
-        self.geom
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("just built"))
+        self.geom.as_ref().unwrap_or_else(|| unreachable!("just built"))
     }
 
     /// A.3.3: base\[p\]. Scripted: tech only redistributes; Emergent: tech raises the land's capacity.
-    pub(in super::super) fn recap(&mut self) {
+    pub(super) fn recap(&mut self) {
         let inp = &self.input;
         match inp.fill {
             Fill::Scripted { .. } => {
                 let se = math::sum_neumaier(inp.e.iter().copied());
-                let ybar = if se == 0.0 {
-                    1.0
-                } else {
-                    math::sum_neumaier(
-                        self.prov
-                            .iter()
-                            .zip(&inp.e)
-                            .map(|(p, e)| e * inp.yields[p.tk]),
-                    ) / se
-                };
+                let ybar = if se == 0.0 { 1.0 } else { math::sum_neumaier(self.prov.iter().zip(&inp.e).map(|(p, e)| e * inp.yields[p.tk])) / se };
                 for (p, e) in self.prov.iter_mut().zip(&inp.e) {
                     p.base = CIV_BASE * e * inp.yields[p.tk] / ybar;
                 }
@@ -126,53 +76,30 @@ impl Hist {
     pub fn cp(&self, p: usize) -> f64 {
         match &self.input.fill {
             Fill::Scripted { series } => {
-                let i = ((self.year - self.input.start).max(0) as usize)
-                    .min(series.len().saturating_sub(1));
+                let i = ((self.year - self.input.start).max(0) as usize).min(series.len().saturating_sub(1));
                 self.prov[p].base * series.get(i).copied().unwrap_or(1e-9).max(1e-9) / f0()
             }
             Fill::Emergent => self.prov[p].base * EMERGENT_FILL / f0(),
         }
     }
 
-    pub(in super::super) fn event(
-        &mut self,
-        kind: EventKind,
-        prov: Option<u32>,
-        state: Option<u32>,
-        causes: Vec<Cause>,
-    ) -> u32 {
+    pub(super) fn event(&mut self, kind: EventKind, prov: Option<u32>, state: Option<u32>, causes: Vec<Cause>) -> u32 {
         let id = self.events.len() as u32;
-        self.events.push(HistEvent {
-            id,
-            year: self.year,
-            kind,
-            prov,
-            state,
-            causes,
-        });
+        self.events.push(HistEvent { id, year: self.year, kind, prov, state, causes });
         id
     }
 
-    pub(in super::super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
+    pub(super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
         let t = self.prov[cap as usize].tk;
-        math::round_to(
-            math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t]),
-            12,
-        )
+        math::round_to(math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t]), 12)
     }
 
     /// Advance one year (A.3.4).
     pub fn step(&mut self) {
         self.geom();
-        let g = self
-            .geom
-            .take()
-            .unwrap_or_else(|| unreachable!("built above"));
+        let g = self.geom.take().unwrap_or_else(|| unreachable!("built above"));
         self.year += 1;
-        let k: Vec<u64> = STREAMS
-            .iter()
-            .map(|s| key(self.input.seed, DOM_HIST, ("L1", self.year, *s)))
-            .collect();
+        let k: Vec<u64> = STREAMS.iter().map(|s| key(self.input.seed, DOM_HIST, ("L1", self.year, *s))).collect();
         self.chron(k[CHRON]);
         self.demo(k[DEMO]);
         self.kin_ruler(k[KIN]);
@@ -220,9 +147,7 @@ impl Hist {
     /// Rewind to the newest kept snapshot at or before 'year' (later snapshots and events are dropped).
     /// False (and nothing changes) when no kept snapshot is that old. Running on replays identically.
     pub fn restore_to(&mut self, year: Year) -> bool {
-        let Some(i) = self.snaps.iter().rposition(|s| s.year <= year) else {
-            return false;
-        };
+        let Some(i) = self.snaps.iter().rposition(|s| s.year <= year) else { return false };
         let s = self.snaps[i].clone();
         self.snaps.truncate(i + 1);
         self.year = s.year;
@@ -244,10 +169,7 @@ impl Hist {
     pub fn warmup(&self) -> Warmup {
         let mut kinds = BTreeMap::new();
         for e in &self.events {
-            let name = serde_json::to_value(e.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default();
+            let name = serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
             let prefix = match e.kind {
                 EventKind::BirthCollapse | EventKind::BirthSecession => "birth".to_string(),
                 _ => name,
@@ -275,7 +197,7 @@ impl Hist {
         }
     }
 
-    pub(in super::super) fn chron(&mut self, k: u64) {
+    pub(super) fn chron(&mut self, k: u64) {
         let n = self.prov.len();
         for p in self.prov.iter_mut() {
             p.shock = 0.0;
@@ -286,9 +208,7 @@ impl Hist {
         let edges = self.input.adj.iter().any(|a| !a.is_empty());
         for q in 0..n {
             if old[q] < target {
-                let high = self.input.adj[q]
-                    .iter()
-                    .any(|(p, _, _)| old[*p as usize] > old[q]);
+                let high = self.input.adj[q].iter().any(|(p, _, _)| old[*p as usize] > old[q]);
                 if !edges {
                     new[q] = target;
                 } else if high && unit(k, q as u64, 2) < TECH_SPREAD {
@@ -296,45 +216,23 @@ impl Hist {
                 }
             }
         }
-        while self.change_at < self.input.changes.len()
-            && self.input.changes[self.change_at].0 <= self.year
-            && n > 0
-        {
+        while self.change_at < self.input.changes.len() && self.input.changes[self.change_at].0 <= self.year && n > 0 {
             let t = self.input.changes[self.change_at].1.min(6);
             self.change_at += 1;
             self.ci += 1;
             let p = pick(k, self.ci, 0, n as u64) as usize;
             let owner = self.prov[p].owner;
-            self.event(
-                EventKind::Tech,
-                Some(p as u32),
-                Some(owner),
-                vec![Cause::Chronicle, Cause::Value(t as f64)],
-            );
+            self.event(EventKind::Tech, Some(p as u32), Some(owner), vec![Cause::Chronicle, Cause::Value(t as f64)]);
             new[p] = new[p].max(t);
         }
-        while self.shock_at < self.input.shocks.len()
-            && self.input.shocks[self.shock_at].0 <= self.year
-            && n > 0
-        {
+        while self.shock_at < self.input.shocks.len() && self.input.shocks[self.shock_at].0 <= self.year && n > 0 {
             let kind = self.input.shocks[self.shock_at].1;
             self.shock_at += 1;
             self.si += 1;
             let p = pick(k, self.si, 1, n as u64) as usize;
             let owner = self.prov[p].owner;
-            self.event(
-                if kind == ShockKind::Climate {
-                    EventKind::ShockClimate
-                } else {
-                    EventKind::ShockMassExtinction
-                },
-                Some(p as u32),
-                Some(owner),
-                vec![],
-            );
-            let hit: Vec<usize> = std::iter::once(p)
-                .chain(self.input.adj[p].iter().map(|x| x.0 as usize))
-                .collect();
+            self.event(if kind == ShockKind::Climate { EventKind::ShockClimate } else { EventKind::ShockMassExtinction }, Some(p as u32), Some(owner), vec![]);
+            let hit: Vec<usize> = std::iter::once(p).chain(self.input.adj[p].iter().map(|x| x.0 as usize)).collect();
             for q in hit {
                 self.prov[q].shock = 1.0 - (1.0 - self.prov[q].shock) * (1.0 - SHOCK_LOSS);
             }
@@ -348,7 +246,7 @@ impl Hist {
         }
     }
 
-    pub(in super::super) fn demo(&mut self, k: u64) {
+    pub(super) fn demo(&mut self, k: u64) {
         let t = tables();
         let n = self.prov.len();
         let ns = self.states.len();
@@ -359,9 +257,7 @@ impl Hist {
                 num[pr.owner as usize] += cp[p] * f(pr);
                 den[pr.owner as usize] += cp[p];
             }
-            (0..ns)
-                .map(|s| num[s] / if den[s] == 0.0 { 1.0 } else { den[s] })
-                .collect::<Vec<f64>>()
+            (0..ns).map(|s| num[s] / if den[s] == 0.0 { 1.0 } else { den[s] }).collect::<Vec<f64>>()
         };
         let (sm, wm) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut nn = vec![0.0; n];
@@ -369,11 +265,7 @@ impl Hist {
             let pr = &self.prov[p];
             let st = &self.states[pr.owner as usize];
             let o = pr.owner as usize;
-            let y = integrate_year([
-                K_MAX * pr.p / if cp[p] <= 0.0 { 1.0 } else { cp[p] },
-                (sm[o] - st.war_cost).max(0.0),
-                wm[o] + st.crisis,
-            ]);
+            let y = integrate_year([K_MAX * pr.p / if cp[p] <= 0.0 { 1.0 } else { cp[p] }, (sm[o] - st.war_cost).max(0.0), wm[o] + st.crisis]);
             nn[p] = y[0] * (1.0 - pr.war_loss) * (1.0 - pr.shock);
             self.prov[p].s = y[1];
             self.prov[p].w = y[2];
@@ -397,12 +289,7 @@ impl Hist {
         for p in 0..n {
             if can[p] && unit(k, p as u64, 0) < SEED_P {
                 let owner = self.prov[p].owner;
-                let ev = self.event(
-                    EventKind::Plague,
-                    Some(p as u32),
-                    Some(owner),
-                    vec![Cause::Seed, Cause::Value(sus[p]), Cause::Value(aa[p])],
-                );
+                let ev = self.event(EventKind::Plague, Some(p as u32), Some(owner), vec![Cause::Seed, Cause::Value(sus[p]), Cause::Value(aa[p])]);
                 self.prov[p].plague_ev = i64::from(ev);
                 wsrc[p] += aa[p];
                 burn[p] = true;
@@ -414,10 +301,7 @@ impl Hist {
             }
             let mut fresh = Vec::new();
             for q in 0..n {
-                let wq: f64 = self.input.adj[q]
-                    .iter()
-                    .map(|(p, _, _)| wsrc[*p as usize])
-                    .sum();
+                let wq: f64 = self.input.adj[q].iter().map(|(p, _, _)| wsrc[*p as usize]).sum();
                 if !(wq > 0.0 && !burn[q] && can[q]) {
                     continue;
                 }
@@ -431,21 +315,13 @@ impl Hist {
                 break;
             }
             for q in &fresh {
-                let z = self.input.adj[*q]
-                    .iter()
-                    .map(|x| x.0 as usize)
-                    .find(|p| wsrc[*p] > 0.0);
+                let z = self.input.adj[*q].iter().map(|x| x.0 as usize).find(|p| wsrc[*p] > 0.0);
                 let cause = match z.map(|z| self.prov[z].plague_ev) {
                     Some(e) if e >= 0 => Cause::Event(e as u32),
                     _ => Cause::Seed,
                 };
                 let owner = self.prov[*q].owner;
-                let ev = self.event(
-                    EventKind::Plague,
-                    Some(*q as u32),
-                    Some(owner),
-                    vec![cause, Cause::Value(sus[*q]), Cause::Value(aa[*q])],
-                );
+                let ev = self.event(EventKind::Plague, Some(*q as u32), Some(owner), vec![cause, Cause::Value(sus[*q]), Cause::Value(aa[*q])]);
                 self.prov[*q].plague_ev = i64::from(ev);
             }
             wsrc = vec![0.0; n];
@@ -481,12 +357,7 @@ impl Hist {
             let kow = (K_MAX - C * self.states[owner as usize].w_s).max(K_MIN);
             let fam = nn[p] > kow;
             if fam && !self.prov[p].fam && self.keep_minor {
-                self.event(
-                    EventKind::Famine,
-                    Some(p as u32),
-                    Some(owner),
-                    vec![Cause::Value(nn[p]), Cause::Value(kow)],
-                );
+                self.event(EventKind::Famine, Some(p as u32), Some(owner), vec![Cause::Value(nn[p]), Cause::Value(kow)]);
             }
             self.prov[p].fam = fam;
         }
@@ -496,29 +367,19 @@ impl Hist {
             }
             let zero = self.states[s].s_s == 0.0;
             if zero && !self.states[s].was_zero {
-                self.states[s].last_b = i64::from(self.event(
-                    EventKind::Bankrupt,
-                    None,
-                    Some(s as u32),
-                    vec![Cause::Value(0.0)],
-                ));
+                self.states[s].last_b = i64::from(self.event(EventKind::Bankrupt, None, Some(s as u32), vec![Cause::Value(0.0)]));
             }
             self.states[s].was_zero = zero;
             let hi = self.states[s].w_s >= W_COLL;
             if hi && !self.states[s].was_hi {
                 let w = self.states[s].w_s;
-                self.states[s].last_u = i64::from(self.event(
-                    EventKind::Unrest,
-                    None,
-                    Some(s as u32),
-                    vec![Cause::Value(w)],
-                ));
+                self.states[s].last_u = i64::from(self.event(EventKind::Unrest, None, Some(s as u32), vec![Cause::Value(w)]));
             }
             self.states[s].was_hi = hi;
         }
     }
 
-    pub(in super::super) fn kin_ruler(&mut self, k: u64) {
+    pub(super) fn kin_ruler(&mut self, k: u64) {
         let t = tables();
         for s in 0..self.states.len() {
             self.states[s].crisis = 0.0;
@@ -528,47 +389,25 @@ impl Hist {
             let age = self.states[s].ruler_age + 1;
             self.states[s].ruler_age = age;
             if unit(k, s as u64, 0) < t.mort[age.clamp(0, 255) as usize] {
-                let ev = self.event(
-                    EventKind::RulerDeath,
-                    None,
-                    Some(s as u32),
-                    vec![Cause::Value(age as f64)],
-                );
+                let ev = self.event(EventKind::RulerDeath, None, Some(s as u32), vec![Cause::Value(age as f64)]);
                 self.states[s].ruler_age = 18 + pick(k, s as u64, 2, 30) as i64;
                 if (pick(k, s as u64, 1, 100) as i64) >= 70 + 20 * self.states[s].law {
                     self.states[s].house = self.next_house;
                     self.next_house += 1;
                     self.states[s].crisis = KIN_CRISIS_W;
-                    self.event(
-                        EventKind::HouseChange,
-                        None,
-                        Some(s as u32),
-                        vec![Cause::Event(ev)],
-                    );
+                    self.event(EventKind::HouseChange, None, Some(s as u32), vec![Cause::Event(ev)]);
                 }
             }
         }
     }
 
-    pub(in super::super) fn truce(&self, a: u32, b: u32) -> bool {
-        let t = |x: u32, y: u32| {
-            self.states[x as usize].tr_with == i64::from(y)
-                && self.year < self.states[x as usize].tr_until
-        };
+    pub(super) fn truce(&self, a: u32, b: u32) -> bool {
+        let t = |x: u32, y: u32| self.states[x as usize].tr_with == i64::from(y) && self.year < self.states[x as usize].tr_until;
         t(a, b) || t(b, a)
     }
 
-    pub(in super::super) fn end_state(&mut self, sid: u32, cause: EndCause) {
-        self.event(
-            EventKind::End,
-            None,
-            Some(sid),
-            vec![if cause == EndCause::Conquered {
-                Cause::Conquered
-            } else {
-                Cause::Union
-            }],
-        );
+    pub(super) fn end_state(&mut self, sid: u32, cause: EndCause) {
+        self.event(EventKind::End, None, Some(sid), vec![if cause == EndCause::Conquered { Cause::Conquered } else { Cause::Union }]);
         let year = self.year;
         let st = &mut self.states[sid as usize];
         st.alive = false;
@@ -582,7 +421,7 @@ impl Hist {
         }
     }
 
-    pub(in super::super) fn move_prov(&mut self, q: u32, to: u32, coh: f64, acq: u32) {
+    pub(super) fn move_prov(&mut self, q: u32, to: u32, coh: f64, acq: u32) {
         let from = self.prov[q as usize].owner;
         self.states[from as usize].mem.remove(&q);
         self.states[to as usize].mem.insert(q);

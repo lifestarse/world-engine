@@ -68,15 +68,11 @@ impl<S: EventStore> Engine<S> {
     /// Defers every waiting external controller, in id order; the number deferred. The world
     /// settles after each, as the replay of each `Deferred` row does: the moments of two scenes
     /// due at one instant are resolved in the same order in both.
-    pub(in super::super) fn defer_waiting(&mut self) -> Result<u64, EngineError> {
+    pub(super) fn defer_waiting(&mut self) -> Result<u64, EngineError> {
         let mut n = 0;
         for c in self.waiting() {
             // A moment resolved for an earlier one can have taken this decision away.
-            if !self
-                .sessions
-                .get(&c)
-                .is_some_and(|s| self.needs_decision(s))
-            {
+            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
                 continue;
             }
             self.defer_inner(c);
@@ -104,9 +100,7 @@ impl<S: EventStore> Engine<S> {
         let start = self.st.now;
         let minutes = target.since(start).as_minutes_floor();
         if many && !self.replaying && minutes > MAX_RUN_YEARS * MINUTES_PER_YEAR {
-            return Err(EngineError::SpanTooLong {
-                max_years: MAX_RUN_YEARS,
-            });
+            return Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS });
         }
         let mut deferred = 0u64;
         // Whether the run changed the world without moving the clock (see `Advanced` below).
@@ -183,7 +177,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The next fixed instant after now, not beyond `target`.
-    pub(in super::super) fn next_instant(&self, target: Instant) -> Instant {
+    pub(super) fn next_instant(&self, target: Instant) -> Instant {
         let now = self.st.now;
         let grid = if self.cfg.auto_scenes || self.cfg.scene.day_scenes {
             60
@@ -222,7 +216,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Runs the world layer up to `until` (people in scenes are held by their scene).
-    pub(in super::super) fn advance_world(&mut self, until: Instant) {
+    pub(super) fn advance_world(&mut self, until: Instant) {
         let before = self.links_day();
         let mut exec = we_sim::ports::LocalExecutor;
         match we_sim::daily::advance_timed(&mut self.st, &self.or, &mut exec, until) {
@@ -243,14 +237,13 @@ impl<S: EventStore> Engine<S> {
     /// The facade work owed whenever the world layer has moved the clock: the deferred family effects
     /// whose time has come (the passive phase of an act) and the links daily of the local days begun
     /// since `before`, the `links_day` of the moment before the move.
-    pub(in super::super) fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
+    pub(super) fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
         self.residue_due();
         if self.ended {
             return;
         }
         if let Some(day) = self.links_day().filter(|d| before.is_none_or(|b| *d > b)) {
-            let mut w =
-                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            let mut w = we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             if let Err(err) = self.links.daily(&mut w, day.0) {
                 self.gap("world.links.daily", format!("{err:?}"));
             }
@@ -262,7 +255,7 @@ impl<S: EventStore> Engine<S> {
     /// (the `daily_done` cursor, on the site's own solar clock). The link data are one store for
     /// the world, so the links daily runs once per local day, when the first settlement enters
     /// it; the registry's monotone cursor catches up skipped days. None without settlements.
-    pub(in super::super) fn links_day(&self) -> Option<we_core::time::LocalDay> {
+    pub(super) fn links_day(&self) -> Option<we_core::time::LocalDay> {
         self.st
             .sites
             .values()
@@ -272,7 +265,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Facade work bound to the fixed grid: hourly scene checks, daily tiers and places (the
     /// links daily follows the settlements' local days, in `advance_world`).
-    pub(in super::super) fn grid_hooks(&mut self, at: Instant) {
+    pub(super) fn grid_hooks(&mut self, at: Instant) {
         if at.ms_in_minute() != 0 {
             return;
         }
@@ -403,9 +396,8 @@ impl<S: EventStore> Engine<S> {
             return Err("snapshot of another world".to_string());
         }
         if snap.roster != self.roster.epoch {
-            self.roster =
-                genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, snap.roster)
-                    .map_err(|e| e.to_string())?;
+            self.roster = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, snap.roster)
+                .map_err(|e| e.to_string())?;
         }
         self.st = snap.state;
         self.link = snap.link;
@@ -433,7 +425,7 @@ impl<S: EventStore> Engine<S> {
 }
 
 /// The first instant after `now` on the grid of every `grid` standard minutes.
-pub(in super::super) fn next_on_grid(now: Instant, grid: i64) -> Instant {
+pub(super) fn next_on_grid(now: Instant, grid: i64) -> Instant {
     let m = now.minute().0;
     Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }

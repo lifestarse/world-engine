@@ -89,7 +89,11 @@ fn an_epithet_that_cannot_be_composed_is_an_error() {
 fn a_birth_surname_that_cannot_be_composed_fails_only_the_names_that_use_it() {
     let woman = NameKey::Person(1);
     let line = NameKey::Family(2);
-    for marriage in [MarriageRule::Keep, MarriageRule::Take, MarriageRule::Double] {
+    for marriage in [
+        MarriageRule::Keep,
+        MarriageRule::Take,
+        MarriageRule::Double,
+    ] {
         // Limits and a language in which her given name and her husband's surname compose and the
         // surname of her own line does not.
         let (s, lang, spouse) = (4..=12u8)

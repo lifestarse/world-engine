@@ -33,17 +33,11 @@ impl EntityRef {
     pub fn handle(self) -> Option<Handle> {
         match self {
             EntityRef::Me => None,
-            EntityRef::Known(h)
-            | EntityRef::Stranger(h)
-            | EntityRef::Thing(h)
-            | EntityRef::Place(h) => Some(h),
+            EntityRef::Known(h) | EntityRef::Stranger(h) | EntityRef::Thing(h) | EntityRef::Place(h) => Some(h),
         }
     }
     pub fn is_person_like(self) -> bool {
-        matches!(
-            self,
-            EntityRef::Me | EntityRef::Known(_) | EntityRef::Stranger(_)
-        )
+        matches!(self, EntityRef::Me | EntityRef::Known(_) | EntityRef::Stranger(_))
     }
 }
 
@@ -398,11 +392,7 @@ pub struct ObservationLeak {
 impl Observation {
     /// The detail mode this observation is in.
     pub fn detail(&self) -> ObservationDetail {
-        if self.numeric.is_some() {
-            ObservationDetail::Numeric
-        } else {
-            ObservationDetail::Coarse
-        }
+        if self.numeric.is_some() { ObservationDetail::Numeric } else { ObservationDetail::Coarse }
     }
     /// The same observation without engine numbers (what a controller gets in play).
     pub fn coarse(mut self) -> Observation {
@@ -416,36 +406,20 @@ impl Observation {
     /// observation builder.
     pub fn boundary_leaks(&self, allowed: ObservationDetail) -> Vec<ObservationLeak> {
         use crate::perception::LeakCode;
-        let mut out: Vec<ObservationLeak> = self
-            .id_leaks()
-            .into_iter()
-            .map(|l| ObservationLeak {
-                code: LeakCode::WorldId,
-                path: l.path,
-            })
-            .collect();
+        let mut out: Vec<ObservationLeak> = self.id_leaks().into_iter().map(|l| ObservationLeak { code: LeakCode::WorldId, path: l.path }).collect();
         if let Some(n) = &self.numeric {
             if allowed == ObservationDetail::Coarse {
-                out.push(ObservationLeak {
-                    code: LeakCode::EngineNumber,
-                    path: "numeric".into(),
-                });
+                out.push(ObservationLeak { code: LeakCode::EngineNumber, path: "numeric".into() });
             }
             for (k, x) in &n.values {
                 if !x.is_finite() {
-                    out.push(ObservationLeak {
-                        code: LeakCode::NumberGap,
-                        path: format!("numeric.values.{k}"),
-                    });
+                    out.push(ObservationLeak { code: LeakCode::NumberGap, path: format!("numeric.values.{k}") });
                 }
             }
         }
         for (i, h) in self.heard.iter().enumerate() {
             if h.text.is_some() && h.level < HearLevel::Words {
-                out.push(ObservationLeak {
-                    code: LeakCode::TextUnheard,
-                    path: format!("heard[{i}].text"),
-                });
+                out.push(ObservationLeak { code: LeakCode::TextUnheard, path: format!("heard[{i}].text") });
             }
         }
         out.sort();
@@ -555,20 +529,10 @@ pub struct Intent {
 
 impl Intent {
     pub fn wait() -> Intent {
-        Intent {
-            choice: Choice::Wait,
-            speech: None,
-            gesture: None,
-            manner: None,
-            toward: None,
-            tick: None,
-        }
+        Intent { choice: Choice::Wait, speech: None, gesture: None, manner: None, toward: None, tick: None }
     }
     pub fn pick(id: MoveId) -> Intent {
-        Intent {
-            choice: Choice::Move(id),
-            ..Intent::wait()
-        }
+        Intent { choice: Choice::Move(id), ..Intent::wait() }
     }
 }
 
@@ -637,8 +601,7 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
                     out.insert(IntentIssue::RoleNotPerceived);
                 }
                 let place_role = matches!(role, Role::Place | Role::Destination);
-                let wrong = (place_role && !matches!(r, EntityRef::Place(_) | EntityRef::Thing(_)))
-                    || (*role == Role::Recipient && !r.is_person_like());
+                let wrong = (place_role && !matches!(r, EntityRef::Place(_) | EntityRef::Thing(_))) || (*role == Role::Recipient && !r.is_person_like());
                 if wrong || !role.takes_entity() {
                     out.insert(IntentIssue::TargetKindWrong);
                 }
@@ -657,8 +620,7 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
         }
     }
     if let Some(s) = &intent.speech {
-        if s.volume == Volume::Shout && obs.me.breath.max_volume().is_none_or(|v| v < Volume::Shout)
-        {
+        if s.volume == Volume::Shout && obs.me.breath.max_volume().is_none_or(|v| v < Volume::Shout) {
             out.insert(IntentIssue::NoBreathForShout);
         } else if obs.me.max_volume.is_none_or(|v| s.volume > v) {
             out.insert(IntentIssue::VolumeNotAllowed);
@@ -676,9 +638,7 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
                 out.insert(IntentIssue::AddresseeUnknown);
             }
         }
-        if s.about.is_some_and(|a| {
-            !seen.contains(&a) && !obs.knowledge.facts.iter().any(|f| f.about == Some(a))
-        }) {
+        if s.about.is_some_and(|a| !seen.contains(&a) && !obs.knowledge.facts.iter().any(|f| f.about == Some(a))) {
             out.insert(IntentIssue::RoleNotPerceived);
         }
     }
@@ -690,16 +650,7 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
 pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<IntentIssue>) {
     let issues = check_intent(intent, obs);
     let mut n = intent.clone();
-    if issues.iter().any(|i| {
-        matches!(
-            i,
-            IntentIssue::NoMove
-                | IntentIssue::VerbNotOffered
-                | IntentIssue::RoleNotPerceived
-                | IntentIssue::TargetKindWrong
-                | IntentIssue::Stale
-        )
-    }) {
+    if issues.iter().any(|i| matches!(i, IntentIssue::NoMove | IntentIssue::VerbNotOffered | IntentIssue::RoleNotPerceived | IntentIssue::TargetKindWrong | IntentIssue::Stale)) {
         n.choice = Choice::Wait;
     }
     if issues.contains(&IntentIssue::TargetNotOffered) {
@@ -717,9 +668,7 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
                 t.0 = redact_ids(&t.0);
             }
         }
-        if issues.contains(&IntentIssue::NoBreathForShout)
-            || issues.contains(&IntentIssue::VolumeNotAllowed)
-        {
+        if issues.contains(&IntentIssue::NoBreathForShout) || issues.contains(&IntentIssue::VolumeNotAllowed) {
             match obs.me.max_volume {
                 Some(v) => s.volume = v,
                 None => n.speech = None,
@@ -738,11 +687,7 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
                     }
                     kept = probe;
                 }
-                s.text = if kept.is_empty() {
-                    None
-                } else {
-                    Some(SpeechText(kept.join(" ")))
-                };
+                s.text = if kept.is_empty() { None } else { Some(SpeechText(kept.join(" "))) };
             }
         }
     }
@@ -752,28 +697,17 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
 /// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>"): every entity id of we-core,
 /// this crate and we-perception ("ev"). Kinds (language "lg", species "sp", the named ids of
 /// we-checks) are no entities of the world and are not listed.
-pub const ID_TAGS: &[&str] = &[
-    "p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr",
-    "ev",
-];
+pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr", "ev"];
 
 fn is_id_token(tok: &str) -> bool {
     if let Some((tag, rest)) = tok.split_once('_') {
-        if ID_TAGS.contains(&tag)
-            && rest.len() == 16
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if ID_TAGS.contains(&tag) && rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return true;
         }
         // SiteId: "s_<cell>_<nth>".
         if tag == "s" {
             if let Some((a, b)) = rest.split_once('_') {
-                return !a.is_empty()
-                    && !b.is_empty()
-                    && a.bytes().all(|c| c.is_ascii_digit())
-                    && b.bytes().all(|c| c.is_ascii_digit());
+                return !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit());
             }
         }
     }
@@ -863,10 +797,7 @@ fn walk_leaks(v: &serde_json::Value, path: &str, out: &mut Vec<IdLeak>) {
     match v {
         Value::String(s) => {
             for (st, en) in id_spans(s) {
-                out.push(IdLeak {
-                    path: path.to_string(),
-                    text: s[st..en].to_string(),
-                });
+                out.push(IdLeak { path: path.to_string(), text: s[st..en].to_string() });
             }
         }
         Value::Array(a) => {
@@ -876,16 +807,9 @@ fn walk_leaks(v: &serde_json::Value, path: &str, out: &mut Vec<IdLeak>) {
         }
         Value::Object(m) => {
             for (k, x) in m {
-                let p = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
+                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
                 for (st, en) in id_spans(k) {
-                    out.push(IdLeak {
-                        path: format!("{p}.$key"),
-                        text: k[st..en].to_string(),
-                    });
+                    out.push(IdLeak { path: format!("{p}.$key"), text: k[st..en].to_string() });
                 }
                 walk_leaks(x, &p, out);
             }

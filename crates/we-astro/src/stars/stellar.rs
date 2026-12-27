@@ -175,9 +175,7 @@ pub enum BhStatus {
 }
 
 /// Habitable-zone model (p1 8.3).
-#[derive(
-    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum HzModel {
     /// Python model: S_eff = 1.1 (inner) and 0.53 (outer), no Teff dependence (Kasting et al. 1993).
@@ -436,10 +434,7 @@ pub(crate) struct Model {
 }
 
 impl Model {
-    pub const BASE: Model = Model {
-        l_scale: 1.0,
-        t_scale: 1.0,
-    };
+    pub const BASE: Model = Model { l_scale: 1.0, t_scale: 1.0 };
     /// \[NEW\] \[unverified\] L ~ (Z/Zsun)^-0.16 and t_MS ~ (Z/Zsun)^0.13, a rough fit to SSE tracks
     /// (Hurley et al. 2000): a 1 Msun star at Z = 0.001 is ~1.6x brighter and lives ~0.7x as long.
     pub fn from_params(p: &StarParams) -> Model {
@@ -447,10 +442,7 @@ impl Model {
             return Model::BASE;
         }
         let zr = (p.z / Z_SUN).max(1e-4);
-        Model {
-            l_scale: math::powf(zr, -0.16),
-            t_scale: math::powf(zr, 0.13),
-        }
+        Model { l_scale: math::powf(zr, -0.16), t_scale: math::powf(zr, 0.13) }
     }
 }
 
@@ -480,24 +472,12 @@ pub(crate) fn schedule_model(m: f64, model: Model) -> Vec<StageSpan> {
         &[(Stage::BlueSupergiant, 0.07), (Stage::WolfRayet, 0.03)]
     };
     let mut out = Vec::with_capacity(2 + parts.len());
-    out.push(StageSpan {
-        stage: Stage::PreMainSequence,
-        age_start: 0.0,
-        age_end: tp,
-    });
-    out.push(StageSpan {
-        stage: Stage::MainSequence,
-        age_start: tp,
-        age_end: tp + ms,
-    });
+    out.push(StageSpan { stage: Stage::PreMainSequence, age_start: 0.0, age_end: tp });
+    out.push(StageSpan { stage: Stage::MainSequence, age_start: tp, age_end: tp + ms });
     let mut age = tp + ms;
     for &(stage, f) in parts {
         let span = if f < 0.0 { -f } else { f * ms };
-        out.push(StageSpan {
-            stage,
-            age_start: age,
-            age_end: age + span,
-        });
+        out.push(StageSpan { stage, age_start: age, age_end: age + span });
         age += span;
     }
     out

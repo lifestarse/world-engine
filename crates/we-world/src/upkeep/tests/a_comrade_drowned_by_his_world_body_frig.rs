@@ -2,12 +2,7 @@ use super::*;
 
 /// Chokes the captive until the fight puts him out. A captive who breaks free first is held
 /// again; the hold starts with the breath held for 14 s, so one whole moment of it is enough.
-pub(in super::super) fn choke_out(
-    e: &mut Engine<MemStore>,
-    run: &mut SceneRun,
-    h: PersonId,
-    c: PersonId,
-) {
+pub(super) fn choke_out(e: &mut Engine<MemStore>, run: &mut SceneRun, h: PersonId, c: PersonId) {
     use we_contracts::fight::{Grab, SheetCondition};
     let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
     run.scene.actors.get_mut(&ha).unwrap().sheet.mass_kg = 110.0;
@@ -40,7 +35,7 @@ pub(in super::super) fn choke_out(
 }
 
 #[test]
-pub(in super::super) fn a_choked_out_captive_stays_out_until_after_the_release() {
+pub(super) fn a_choked_out_captive_stays_out_until_after_the_release() {
     let (mut e, mut run, h, c) = duel(7);
     let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
     choke_out(&mut e, &mut run, h, c);
@@ -68,7 +63,7 @@ pub(in super::super) fn a_choked_out_captive_stays_out_until_after_the_release()
 }
 
 #[test]
-pub(in super::super) fn a_woke_row_does_not_wake_a_body_its_blood_loss_keeps_down() {
+pub(super) fn a_woke_row_does_not_wake_a_body_its_blood_loss_keeps_down() {
     let (mut e, mut run, h, c) = duel(7);
     let ca = ActorId::Person(c);
     choke_out(&mut e, &mut run, h, c);
@@ -96,7 +91,7 @@ pub(in super::super) fn a_woke_row_does_not_wake_a_body_its_blood_loss_keeps_dow
 }
 
 #[test]
-pub(in super::super) fn what_becomes_of_a_fighter_who_left_is_no_loss_of_the_fight() {
+pub(super) fn what_becomes_of_a_fighter_who_left_is_no_loss_of_the_fight() {
     let (mut e, mut run, _, c) = duel(7);
     let ca = ActorId::Person(c);
     run.scene.actors.remove(&ca);
@@ -118,7 +113,7 @@ pub(in super::super) fn what_becomes_of_a_fighter_who_left_is_no_loss_of_the_fig
 }
 
 #[test]
-pub(in super::super) fn a_choke_holds_the_shock_timer_of_a_body_already_out() {
+pub(super) fn a_choke_holds_the_shock_timer_of_a_body_already_out() {
     let (mut e, mut run, h, c) = duel(7);
     let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
     let id = run.id;
@@ -144,7 +139,7 @@ pub(in super::super) fn a_choke_holds_the_shock_timer_of_a_body_already_out() {
 }
 
 #[test]
-pub(in super::super) fn only_the_world_body_drowns_a_person_under_water() {
+pub(super) fn only_the_world_body_drowns_a_person_under_water() {
     let (mut e, mut run, _, c) = duel(7);
     let ca = ActorId::Person(c);
     // Water too light to bear him up; he cannot swim but holds his breath long.
@@ -171,21 +166,14 @@ pub(in super::super) fn only_the_world_body_drowns_a_person_under_water() {
         }
         under += u32::from(status(&run, ca, FightStatus::Under));
         let s = &run.scene.actors[&ca].sheet.body;
-        assert!(
-            s.breath_held_s.is_none() && !s.sank_unconscious,
-            "moment {i}"
-        );
+        assert!(s.breath_held_s.is_none() && !s.sank_unconscious, "moment {i}");
         let v = vit(&e, c);
         if v.loc_cause.is_some() {
             out = true;
             assert_eq!(v.loc_cause, Some(LocCause::Drowning), "moment {i}");
         }
         // Drowned in the fight when, and only when, the body drowned.
-        assert_eq!(
-            status(&run, ca, FightStatus::Drowned),
-            !v.alive,
-            "moment {i}"
-        );
+        assert_eq!(status(&run, ca, FightStatus::Drowned), !v.alive, "moment {i}");
         if !v.alive {
             assert!(out && under > 1, "under {under}");
             return;
@@ -196,7 +184,7 @@ pub(in super::super) fn only_the_world_body_drowns_a_person_under_water() {
 
 /// The fight does not tell that a head came up which the world body keeps under.
 #[test]
-pub(in super::super) fn a_float_does_not_surface_a_body_that_sank_by_itself() {
+pub(super) fn a_float_does_not_surface_a_body_that_sank_by_itself() {
     let (mut e, mut run, _, c) = duel(7);
     let ca = ActorId::Person(c);
     let water = we_contracts::body::BodyEnv {
@@ -207,14 +195,7 @@ pub(in super::super) fn a_float_does_not_surface_a_body_that_sank_by_itself() {
         ..Default::default()
     };
     run.scene.fight.as_mut().unwrap().env.body = water.clone();
-    e.st.people
-        .get_mut(c)
-        .unwrap()
-        .body
-        .as_mut()
-        .unwrap()
-        .profile
-        .swim = 0.0;
+    e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().profile.swim = 0.0;
     let rec = we_links::MoveRec {
         fight: Some("float".into()),
         ..Default::default()
@@ -229,10 +210,7 @@ pub(in super::super) fn a_float_does_not_surface_a_body_that_sank_by_itself() {
             break;
         }
         let rows = fight_moment(&mut e, &mut run, &float, c, &water);
-        assert!(
-            !(under && has_row(&rows, Code::Surfaced, ca)),
-            "moment {i}: {rows:?}"
-        );
+        assert!(!(under && has_row(&rows, Code::Surfaced, ca)), "moment {i}: {rows:?}");
     }
     assert!(sunk > 0, "he never sank awake");
 }
@@ -240,7 +218,7 @@ pub(in super::super) fn a_float_does_not_surface_a_body_that_sank_by_itself() {
 /// The fight has no row for a fighter whom his world body drowns: his side fears that fall in the
 /// next moment, and in that one only.
 #[test]
-pub(in super::super) fn a_comrade_drowned_by_his_world_body_frightens_his_side() {
+pub(super) fn a_comrade_drowned_by_his_world_body_frightens_his_side() {
     use we_links::fight::{FightLink, ScenePorts};
     use we_links::Link;
     let water = we_contracts::body::BodyEnv {
@@ -259,14 +237,7 @@ pub(in super::super) fn a_comrade_drowned_by_his_world_body_frightens_his_side()
         let id = open(&mut e, SceneKind::Fight, &cast);
         let mut run = e.scenes.remove(&id).unwrap();
         run.scene.env = None;
-        e.st.people
-            .get_mut(p[nth])
-            .unwrap()
-            .body
-            .as_mut()
-            .unwrap()
-            .profile
-            .swim = 0.0;
+        e.st.people.get_mut(p[nth]).unwrap().body.as_mut().unwrap().profile.swim = 0.0;
         let (watcher, sinks) = (ActorId::Person(p[0]), ActorId::Person(p[nth]));
         let none = we_links::Moves::new();
         let mut moments = 0;
@@ -279,10 +250,7 @@ pub(in super::super) fn a_comrade_drowned_by_his_world_body_frightens_his_side()
             let fears = [Code::Panic, Code::Shaken];
             moments += usize::from(fears.into_iter().any(|k| has_row(&rows, k, watcher)));
             if told > 0 {
-                assert!(
-                    ScenePorts::of(&run.scene).fell.is_empty(),
-                    "a fall counts once"
-                );
+                assert!(ScenePorts::of(&run.scene).fell.is_empty(), "a fall counts once");
                 return moments;
             }
             FightLink.before_inputs(&mut run.scene).unwrap();
@@ -294,20 +262,11 @@ pub(in super::super) fn a_comrade_drowned_by_his_world_body_frightens_his_side()
         panic!("the body never drowned (seed {seed})");
     };
     assert!((0..20).map(|seed| afraid(seed, 1)).sum::<usize>() > 0);
-    assert_eq!(
-        (0..4).map(|seed| afraid(seed, 2)).sum::<usize>(),
-        0,
-        "a foe"
-    );
+    assert_eq!((0..4).map(|seed| afraid(seed, 2)).sum::<usize>(), 0, "a foe");
 }
 
 /// A duel in deep, calm, warm water; the second fighter swims well and holds his breath long.
-pub(in super::super) fn deep_water_duel() -> (
-    Engine<MemStore>,
-    SceneRun,
-    PersonId,
-    we_contracts::body::BodyEnv,
-) {
+pub(super) fn deep_water_duel() -> (Engine<MemStore>, SceneRun, PersonId, we_contracts::body::BodyEnv) {
     let (mut e, mut run, _, c) = duel(7);
     let water = we_contracts::body::BodyEnv {
         air_c: Some(20.0),
@@ -322,12 +281,12 @@ pub(in super::super) fn deep_water_duel() -> (
     (e, run, c, water)
 }
 
-pub(in super::super) fn body_of(e: &Engine<MemStore>, p: PersonId) -> &Body {
+pub(super) fn body_of(e: &Engine<MemStore>, p: PersonId) -> &Body {
     e.st.people.get(p).unwrap().body.as_ref().unwrap()
 }
 
 #[test]
-pub(in super::super) fn a_dive_takes_the_world_body_under_until_he_floats_up() {
+pub(super) fn a_dive_takes_the_world_body_under_until_he_floats_up() {
     let (mut e, mut run, c, water) = deep_water_duel();
     let ca = ActorId::Person(c);
     let go = |key: &str| -> we_links::Moves {
@@ -357,7 +316,7 @@ pub(in super::super) fn a_dive_takes_the_world_body_under_until_he_floats_up() {
 }
 
 #[test]
-pub(in super::super) fn a_swimmer_shoved_under_comes_up_when_his_breath_runs_out() {
+pub(super) fn a_swimmer_shoved_under_comes_up_when_his_breath_runs_out() {
     let (mut e, mut run, c, water) = deep_water_duel();
     let ca = ActorId::Person(c);
     // What the landing of a shove into deep water does.
@@ -390,7 +349,7 @@ pub(in super::super) fn a_swimmer_shoved_under_comes_up_when_his_breath_runs_out
 }
 
 #[test]
-pub(in super::super) fn a_choked_out_body_comes_to_by_itself_after_the_fight() {
+pub(super) fn a_choked_out_body_comes_to_by_itself_after_the_fight() {
     let (mut e, mut run, h, c) = duel(7);
     let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
     choke_out(&mut e, &mut run, h, c);
@@ -406,7 +365,7 @@ pub(in super::super) fn a_choked_out_body_comes_to_by_itself_after_the_fight() {
 }
 
 #[test]
-pub(in super::super) fn a_body_held_up_in_deep_water_is_neither_sunk_nor_drowned_by_the_fight() {
+pub(super) fn a_body_held_up_in_deep_water_is_neither_sunk_nor_drowned_by_the_fight() {
     let (mut e, mut run, h, c) = duel(7);
     let (ha, ca) = (ActorId::Person(h), ActorId::Person(c));
     let water = we_contracts::body::BodyEnv {

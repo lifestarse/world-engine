@@ -34,11 +34,7 @@ pub const FELL_CODES: [&str; 5] = ["fell", "died", "fainted", "collapsed", "drow
 /// The actors of the falls among the events (down, fainted or dead). The one rule for the morale ports and for
 /// the resolver's `fell_late`, so that no fall is feared twice or missed.
 pub fn fallen(events: &[FightEvent]) -> BTreeSet<ActorId> {
-    events
-        .iter()
-        .filter(|e| FELL_CODES.contains(&e.code.as_str()))
-        .filter_map(|e| e.actor)
-        .collect()
+    events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect()
 }
 
 /// Standard gravity, m/s2.
@@ -128,20 +124,8 @@ pub fn sat_vapour_kpa(t: f64) -> f64 {
 
 /// \[NEW\] Heat balance of a body at 'met' MET in air of 'air_c' C, relative humidity 'rh', wind 'wind'
 /// m/s, absorbed radiant heat 'radiant' W/m2, clothing 'clo', skin area 'bsa' m2. None on non-finite input.
-pub fn heat_balance(
-    met: f64,
-    air_c: f64,
-    rh: f64,
-    wind: f64,
-    radiant: f64,
-    clo: f64,
-    bsa: f64,
-) -> Option<HeatBalance> {
-    if ![met, air_c, rh, wind, radiant, clo, bsa]
-        .iter()
-        .all(|v| v.is_finite())
-        || bsa <= 0.0
-    {
+pub fn heat_balance(met: f64, air_c: f64, rh: f64, wind: f64, radiant: f64, clo: f64, bsa: f64) -> Option<HeatBalance> {
+    if ![met, air_c, rh, wind, radiant, clo, bsa].iter().all(|v| v.is_finite()) || bsa <= 0.0 {
         return None;
     }
     let metabolic = met.max(0.0) * W_M2_PER_MET;
@@ -156,14 +140,7 @@ pub fn heat_balance(
     let need = (metabolic + radiant - dry - respiratory).max(0.0);
     let evap = need.min(e_max).min(sweat_cap);
     let storage = metabolic + radiant - dry - respiratory - evap;
-    Some(HeatBalance {
-        metabolic,
-        radiant,
-        dry,
-        respiratory,
-        evap,
-        storage,
-    })
+    Some(HeatBalance { metabolic, radiant, dry, respiratory, evap, storage })
 }
 
 /// \[NEW\] Immersion seconds until the hands go numb in water of 't' C; None at or above COLD_SHOCK_C.
@@ -178,16 +155,8 @@ pub fn breath_hold_s(cold: bool, effort_met: f64, unconscious: bool) -> f64 {
     if unconscious {
         return 0.0;
     }
-    let base = if cold {
-        BREATH_HOLD_COLD_S
-    } else {
-        BREATH_HOLD_S
-    };
-    if effort_met.is_finite() && effort_met > HOLD_EFFORT_MET {
-        base / 2.0
-    } else {
-        base
-    }
+    let base = if cold { BREATH_HOLD_COLD_S } else { BREATH_HOLD_S };
+    if effort_met.is_finite() && effort_met > HOLD_EFFORT_MET { base / 2.0 } else { base }
 }
 
 /// \[NEW\] Is the head under in water of 'depth_m' at a posture: lying, deeper than FACE_DOWN_DEPTH_M;
@@ -202,8 +171,7 @@ pub fn head_under_at(sheet: &ActorSheet, depth_m: f64, posture: Posture) -> bool
 
 /// \[NEW\] Whether the core temperature alone keeps a body out: past the heat or the cold faint line.
 pub fn core_keeps_out(b: &BodyState) -> bool {
-    b.core_c
-        .is_some_and(|c| c >= HEAT_FAINT_C || c < FAINT_CORE_C)
+    b.core_c.is_some_and(|c| c >= HEAT_FAINT_C || c < FAINT_CORE_C)
 }
 
 fn cause_key(k: &str) -> Option<we_contracts::actions::CodeKey> {
@@ -249,15 +217,7 @@ pub struct KernelPorts {
 
 impl KernelPorts {
     pub fn new() -> KernelPorts {
-        KernelPorts {
-            judge: Judge::standard(),
-            catalog: Catalog::standard(),
-            round_s: ROUND_S,
-            water: Vec::new(),
-            water_breath_elsewhere: BTreeSet::new(),
-            blood_elsewhere: BTreeSet::new(),
-            attacks: std::cell::RefCell::new(AttackLedger::new()),
-        }
+        KernelPorts { judge: Judge::standard(), catalog: Catalog::standard(), round_s: ROUND_S, water: Vec::new(), water_breath_elsewhere: BTreeSet::new(), blood_elsewhere: BTreeSet::new(), attacks: std::cell::RefCell::new(AttackLedger::new()) }
     }
     /// The attack records resolved since the last call (the ledger is left empty).
     pub fn take_attacks(&self) -> AttackLedger {
@@ -289,17 +249,7 @@ fn gap_of(e: we_checks::CheckError) -> Gap {
 }
 
 fn short(s: &str) -> String {
-    let t: String = s
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .take(40)
-        .collect();
+    let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).take(40).collect();
     t.trim_matches('_').to_string()
 }
 
@@ -342,13 +292,7 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
     }
     for (k, c) in &s.conditions {
         if let Some(cc) = cond_of(k.as_str()) {
-            a.conditions.insert(
-                cc,
-                ca::CondState {
-                    level: c.level.max(1),
-                    until_s: c.until_s,
-                },
-            );
+            a.conditions.insert(cc, ca::CondState { level: c.level.max(1), until_s: c.until_s });
         }
     }
     for w in &s.wounds {
@@ -361,15 +305,8 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
             age_s: w.age_s,
         });
         // A tied limb carries nothing and loses no blood; a healed wound no longer hinders.
-        let healed = if w.healed.is_finite() {
-            w.healed.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let care = ca::WoundCare {
-            healed,
-            tourniquet: w.tourniquet_s.is_some(),
-        };
+        let healed = if w.healed.is_finite() { w.healed.clamp(0.0, 1.0) } else { 0.0 };
+        let care = ca::WoundCare { healed, tourniquet: w.tourniquet_s.is_some() };
         if care != ca::WoundCare::default() {
             a.wound_care.insert(w.id, care);
         }
@@ -379,23 +316,14 @@ pub fn actor_of(s: &ActorSheet) -> Result<Actor, we_checks::CheckError> {
 }
 
 fn wound_of(w: &ca::Wound) -> Wound {
-    let mut out = Wound::new(
-        w.id,
-        Some(w.part),
-        wk(w.kind),
-        w.severity,
-        Instant::at_minute(0),
-    );
+    let mut out = Wound::new(w.id, Some(w.part), wk(w.kind), w.severity, Instant::at_minute(0));
     out.bleed_ml_min = w.bleed_ml_min;
     out.age_s = w.age_s;
     out
 }
 
 fn src(rng: Stream) -> (DiceSource, RollKey) {
-    (
-        DiceSource::from_root(rng, DiceScope::Fight),
-        RollKey::from_raw(rng.key()),
-    )
+    (DiceSource::from_root(rng, DiceScope::Fight), RollKey::from_raw(rng.key()))
 }
 
 fn env_of(e: &FightEnv) -> CEnv {
@@ -405,30 +333,19 @@ fn env_of(e: &FightEnv) -> CEnv {
         Footing::Ice => CFooting::Ice,
         Footing::Cramped => CFooting::Cramped,
     };
-    CEnv {
-        lux: Some(e.lux),
-        footing,
-        situation: 0.0,
-    }
+    CEnv { lux: Some(e.lux), footing, situation: 0.0 }
 }
 
 fn contract_check(r: &we_checks::CheckResult) -> CheckResult {
     let roll = r.d100.as_ref().map_or(100, |d| u32::from(d.roll));
-    CheckResult {
-        target: i32::from(r.plan.target),
-        roll,
-        degree: we_checks::resolve::Rolled::degree(r),
-        key: r.key.raw(),
-    }
+    CheckResult { target: i32::from(r.plan.target), roll, degree: we_checks::resolve::Rolled::degree(r), key: r.key.raw() }
 }
 
 /// The contract record of a catalogue weapon: skill, contact area and the missile range come from the
 /// catalogue row (s10 2.8 WeaponRec); reach_m is the longest strike distance (the max range of a missile).
 /// A row whose name is no weapon key has no record.
 fn record_of(w: &cb::Weapon) -> Known<WeaponRecord> {
-    let Ok(key) = WeaponKey::new(w.name.clone()) else {
-        return Known::Gap(Gap::new("fight.weapon_key").about(&w.name));
-    };
+    let Ok(key) = WeaponKey::new(w.name.clone()) else { return Known::Gap(Gap::new("fight.weapon_key").about(&w.name)) };
     Known::Value(WeaponRecord {
         key,
         skill: w.skill,
@@ -465,54 +382,23 @@ impl Default for KernelPorts {
 }
 
 impl FightPorts for KernelPorts {
-    fn check(
-        &self,
-        sheet: &ActorSheet,
-        skill: SkillId,
-        rng: Stream,
-        difficulty: Difficulty,
-        _tool: &SimpleValue,
-        env: &FightEnv,
-        advantage: u32,
-        disadvantage: u32,
-        modifier: i32,
-    ) -> Known<CheckResult> {
+    fn check(&self, sheet: &ActorSheet, skill: SkillId, rng: Stream, difficulty: Difficulty, _tool: &SimpleValue, env: &FightEnv, advantage: u32, disadvantage: u32, modifier: i32) -> Known<CheckResult> {
         let a = tryk!(actor_of(sheet));
         let (s, k) = src(rng);
-        let ctx = CheckCtx {
-            difficulty,
-            tool: None,
-            env: Some(env_of(env)),
-            advantage,
-            disadvantage,
-            modifier: f64::from(modifier),
-        };
+        let ctx = CheckCtx { difficulty, tool: None, env: Some(env_of(env)), advantage, disadvantage, modifier: f64::from(modifier) };
         let r = tryk!(self.judge.check(&a, skill, &s, &k, &ctx));
         Known::Value(contract_check(&r))
     }
     fn opposed(&self, active: &CheckResult, passive: &CheckResult) -> Known<OpposedResult> {
-        let key = |c: &CheckResult| {
-            (
-                c.degree.value(),
-                c.target - i32::try_from(c.roll).unwrap_or(i32::MAX),
-            )
-        };
+        let key = |c: &CheckResult| (c.degree.value(), c.target - i32::try_from(c.roll).unwrap_or(i32::MAX));
         let won = active.degree.is_success() && key(active) > key(passive);
-        Known::Value(OpposedResult {
-            active_won: won,
-            active: active.clone(),
-            passive: passive.clone(),
-        })
+        Known::Value(OpposedResult { active_won: won, active: active.clone(), passive: passive.clone() })
     }
     fn force_vs_force(&self, a: &ActorSheet, b: &ActorSheet, rng: Stream) -> Known<ForceContest> {
         let (x, y) = (tryk!(actor_of(a)), tryk!(actor_of(b)));
         let (s, k) = src(rng);
         let r = tryk!(self.judge.force_vs_force(&x, &y, &s, &k));
-        Known::Value(ForceContest {
-            a_wins: r.a_wins,
-            force_a_n: r.force_a_n,
-            force_b_n: r.force_b_n,
-        })
+        Known::Value(ForceContest { a_wins: r.a_wins, force_a_n: r.force_a_n, force_b_n: r.force_b_n })
     }
     fn save_shock(&self, sheet: &ActorSheet, rng: Stream) -> Known<ShockEffect> {
         let a = tryk!(actor_of(sheet), sheet.actor);
@@ -529,13 +415,7 @@ impl FightPorts for KernelPorts {
     fn capacities(&self, sheet: &ActorSheet) -> Known<Capacities> {
         let a = tryk!(actor_of(sheet));
         let c = ca::capacities(&a);
-        Known::Value(Capacities {
-            reaction: c.reaction,
-            strength: c.strength,
-            agility: c.agility,
-            endurance: c.endurance,
-            perception: c.vision.max(c.hearing),
-        })
+        Known::Value(Capacities { reaction: c.reaction, strength: c.strength, agility: c.agility, endurance: c.endurance, perception: c.vision.max(c.hearing) })
     }
     fn vital_status(&self, sheet: &ActorSheet) -> Known<VitalStatus> {
         let a = tryk!(actor_of(sheet));
@@ -547,12 +427,7 @@ impl FightPorts for KernelPorts {
             ca::VitalStatus::Dead => VitalStatus::Dead,
         })
     }
-    fn passive_attention(
-        &self,
-        observer: &ActorSheet,
-        signal: &FightSignal,
-        env: &FightEnv,
-    ) -> Known<AttentionResult> {
+    fn passive_attention(&self, observer: &ActorSheet, signal: &FightSignal, env: &FightEnv) -> Known<AttentionResult> {
         let a = tryk!(actor_of(observer));
         // Passed as given: the kernel refuses a signal that is not a number or negative, which is a gap.
         let mut sig = we_checks::senses::Signal::seen(signal.distance_m, signal.size_m);
@@ -561,13 +436,8 @@ impl FightPorts for KernelPorts {
         if let Some(db) = signal.ambient_db {
             sig.ambient_db = db;
         }
-        let r = tryk!(self
-            .judge
-            .passive_attention(&a, Some(&sig), Some(&env_of(env))));
-        Known::Value(AttentionResult {
-            possible: r.possible && r.detectable,
-            score: f64::from(r.score.unwrap_or(-50)),
-        })
+        let r = tryk!(self.judge.passive_attention(&a, Some(&sig), Some(&env_of(env))));
+        Known::Value(AttentionResult { possible: r.possible && r.detectable, score: f64::from(r.score.unwrap_or(-50)) })
     }
     fn effective_force_n(&self, sheet: &ActorSheet) -> Known<f64> {
         let a = tryk!(actor_of(sheet));
@@ -576,19 +446,10 @@ impl FightPorts for KernelPorts {
     fn start_turn(&self, sheet: &ActorSheet, round_s: f64) -> Known<TurnBudget> {
         let a = tryk!(actor_of(sheet));
         let t = tryk!(cb::start_turn(&a, round_s));
-        Known::Value(TurnBudget {
-            action: t.action,
-            reaction: t.reaction,
-            move_m: t.move_m,
-        })
+        Known::Value(TurnBudget { action: t.action, reaction: t.reaction, move_m: t.move_m })
     }
     fn spend(&self, turn: &mut TurnBudget, what: TurnSpend, amount: f64) -> bool {
-        let t = cb::Turn {
-            actor: ActorId::Person(we_core::id::PersonId(0)),
-            action: turn.action,
-            reaction: turn.reaction,
-            move_m: turn.move_m,
-        };
+        let t = cb::Turn { actor: ActorId::Person(we_core::id::PersonId(0)), action: turn.action, reaction: turn.reaction, move_m: turn.move_m };
         let b = match what {
             TurnSpend::Action => cb::Budget::Action,
             TurnSpend::Reaction => cb::Budget::Reaction,
@@ -606,12 +467,7 @@ impl FightPorts for KernelPorts {
     }
     fn stand_up(&self, sheet: &mut ActorSheet, turn: &mut TurnBudget, round_s: f64) -> Known<()> {
         let a = tryk!(actor_of(sheet));
-        let t = cb::Turn {
-            actor: a.id,
-            action: turn.action,
-            reaction: turn.reaction,
-            move_m: turn.move_m,
-        };
+        let t = cb::Turn { actor: a.id, action: turn.action, reaction: turn.reaction, move_m: turn.move_m };
         let (a2, t2) = tryk!(cb::stand_up(&a, &t, round_s));
         if !a2.has(CCond::Prone) {
             sheet.conditions.retain(|k, _| k.as_str() != cond::PRONE);
@@ -619,20 +475,8 @@ impl FightPorts for KernelPorts {
         turn.move_m = t2.move_m;
         Known::Value(())
     }
-    fn add_condition(
-        &self,
-        sheet: &mut ActorSheet,
-        name: &ConditionKey,
-        until_s: Option<f64>,
-        level: u8,
-    ) {
-        sheet.conditions.insert(
-            name.clone(),
-            SheetCondition {
-                level: level.max(1),
-                until_s,
-            },
-        );
+    fn add_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey, until_s: Option<f64>, level: u8) {
+        sheet.conditions.insert(name.clone(), SheetCondition { level: level.max(1), until_s });
     }
     fn remove_condition(&self, sheet: &mut ActorSheet, name: &ConditionKey) {
         sheet.conditions.remove(name);
@@ -640,14 +484,7 @@ impl FightPorts for KernelPorts {
     fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord> {
         record_of(tryk!(self.catalog.weapon(key.as_str())))
     }
-    fn strike_wound(
-        &self,
-        attacker: &ActorSheet,
-        defender: &ActorSheet,
-        spec: &StrikeSpec,
-        rng: Stream,
-        env: &FightEnv,
-    ) -> Known<StrikeResult> {
+    fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult> {
         let (att, def) = (tryk!(actor_of(attacker)), tryk!(actor_of(defender)));
         let weapon = tryk!(self.catalog.weapon(spec.weapon.as_str())).clone();
         let mut armor = Vec::new();
@@ -673,42 +510,16 @@ impl FightPorts for KernelPorts {
         };
         let (s, k) = src(rng);
         // p6 8.1: the record goes into the engine's ledger and the damage is resolved by its id.
-        let id = tryk!(self.judge.attack_logged(
-            &mut self.attacks.borrow_mut(),
-            &att,
-            &def,
-            &weapon,
-            &s,
-            &k,
-            &opts
-        ));
+        let id = tryk!(self.judge.attack_logged(&mut self.attacks.borrow_mut(), &att, &def, &weapon, &s, &k, &opts));
         let ledger = self.attacks.borrow();
-        let Some(rec) = ledger.get(id) else {
-            return Known::Gap(Gap::new("checks.attack_not_logged"));
-        };
-        let attack = rec
-            .attack_check()
-            .map(contract_check)
-            .unwrap_or(CheckResult {
-                target: 0,
-                roll: 100,
-                degree: Degree::Impossible,
-                key: k.raw(),
-            });
+        let Some(rec) = ledger.get(id) else { return Known::Gap(Gap::new("checks.attack_not_logged")) };
+        let attack = rec.attack_check().map(contract_check).unwrap_or(CheckResult { target: 0, roll: 100, degree: Degree::Impossible, key: k.raw() });
         let defense_r = rec.defense_check().map(contract_check);
         let mut sheet = defender.clone();
         let mut striker_sheet = attacker.clone();
         let (mut wound, mut striker_wound) = (None, None);
         if rec.hit() {
-            let dmg = tryk!(self.judge.resolve_damage_by_id(
-                &ledger,
-                id,
-                &att,
-                &def,
-                &weapon,
-                &s,
-                Some(&armor)
-            ));
+            let dmg = tryk!(self.judge.resolve_damage_by_id(&ledger, id, &att, &def, &weapon, &s, Some(&armor)));
             if let Some(w) = dmg.wound() {
                 let cw = wound_of(w);
                 if !sheet.wounds.iter().any(|x| x.id == cw.id) {
@@ -722,77 +533,36 @@ impl FightPorts for KernelPorts {
                 striker_wound = Some(cw);
             }
         }
-        Known::Value(StrikeResult {
-            hit: rec.hit(),
-            part: rec.part(),
-            wound,
-            sheet,
-            attack,
-            defense: defense_r,
-            striker_wound,
-            striker_sheet,
-        })
+        Known::Value(StrikeResult { hit: rec.hit(), part: rec.part(), wound, sheet, attack, defense: defense_r, striker_wound, striker_sheet })
     }
     /// The aid rule of the world's body (s06 3.13, `we_body::Body::aid_by`) on the sheets the fight holds. The
     /// helper must be able to act and the patient must live; the aid takes the wound of `rescue::aid_target`.
     /// Bandage: a surgery check under the rules of `judge` with an improvised tool (a fight bandage is no surgery
     /// tool), bleeding times `bandage_bleed_factor` of the severity and the degree, on a failed check too, treated
     /// >= dressing. Tourniquet: every wound of that limb stops bleeding. Press: `PRESS_FACTOR`. Legs up: no wound.
-    fn aid(
-        &self,
-        helper: &ActorSheet,
-        patient: &ActorSheet,
-        kind: AidKind,
-        rng: Stream,
-    ) -> Known<AidResult> {
+    fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
         let code = |why: &str| Some(we_contracts::actions::CodeKey::new(why).expect("valid"));
-        let refused = |why: &str| {
-            Known::Value(AidResult {
-                done: false,
-                sheet: patient.clone(),
-                reason: code(why),
-                degree: None,
-            })
-        };
-        let Ok(h) = actor_of(helper) else {
-            return Known::Gap(Gap::new("fight.aid.helper_sheet"));
-        };
+        let refused = |why: &str| Known::Value(AidResult { done: false, sheet: patient.clone(), reason: code(why), degree: None });
+        let Ok(h) = actor_of(helper) else { return Known::Gap(Gap::new("fight.aid.helper_sheet")) };
         // The sheet's own out-of-it marks (s10 5.1 'able') count as well as the vital status.
-        if !ca::can_act(&h)
-            || has_cond(helper, cond::FAINTED)
-            || has_cond(helper, cond::UNCONSCIOUS)
-        {
+        if !ca::can_act(&h) || has_cond(helper, cond::FAINTED) || has_cond(helper, cond::UNCONSCIOUS) {
             return refused("aid.helper_cannot_act");
         }
-        let Ok(p) = actor_of(patient) else {
-            return Known::Gap(Gap::new("fight.aid.patient_sheet"));
-        };
+        let Ok(p) = actor_of(patient) else { return Known::Gap(Gap::new("fight.aid.patient_sheet")) };
         if ca::vital_status(&p) == ca::VitalStatus::Dead {
             return refused("aid.patient_dead");
         }
         let mut sheet = patient.clone();
         if kind == AidKind::LegsUp {
-            return Known::Value(AidResult {
-                done: true,
-                sheet,
-                reason: None,
-                degree: None,
-            });
+            return Known::Value(AidResult { done: true, sheet, reason: None, degree: None });
         }
-        let Some(w) =
-            aid_target(patient, kind).and_then(|id| sheet.wounds.iter_mut().find(|w| w.id == id))
-        else {
-            return refused("aid.no_wound");
-        };
+        let Some(w) = aid_target(patient, kind).and_then(|id| sheet.wounds.iter_mut().find(|w| w.id == id)) else { return refused("aid.no_wound") };
         let mut degree = None;
         match kind {
             AidKind::Bandage => {
                 let (s, k) = src(rng);
-                let cctx = CheckCtx::default()
-                    .with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
-                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else {
-                    return Known::Gap(Gap::new("fight.aid.check"));
-                };
+                let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else { return Known::Gap(Gap::new("fight.aid.check")) };
                 w.bleed_ml_min *= cb::bandage_bleed_factor(w.severity, r.degree());
                 w.treated = w.treated.max(Treatment::Dressing);
                 degree = Some(r.degree());
@@ -808,58 +578,19 @@ impl FightPorts for KernelPorts {
         }
         // Only the bandage is a check.
         let done = degree.is_none_or(Degree::is_success);
-        Known::Value(AidResult {
-            done,
-            sheet,
-            reason: if done { None } else { code("aid.failed") },
-            degree,
-        })
+        Known::Value(AidResult { done, sheet, reason: if done { None } else { code("aid.failed") }, degree })
     }
-    fn fall_wound(
-        &self,
-        sheet: &ActorSheet,
-        height_m: f64,
-        surface: Surface,
-        rng: Stream,
-    ) -> Known<Option<Wound>> {
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
-        let soft = matches!(
-            surface,
-            Surface::Snow | Surface::Mud | Surface::ShallowWater
-        );
-        let base: u8 = if height_m < 1.0 {
-            0
-        } else if height_m < 3.0 {
-            1
-        } else if height_m < 6.0 {
-            2
-        } else if height_m < 10.0 {
-            3
-        } else if height_m < 15.0 {
-            4
-        } else {
-            5
-        };
+        let soft = matches!(surface, Surface::Snow | Surface::Mud | Surface::ShallowWater);
+        let base: u8 = if height_m < 1.0 { 0 } else if height_m < 3.0 { 1 } else if height_m < 6.0 { 2 } else if height_m < 10.0 { 3 } else if height_m < 15.0 { 4 } else { 5 };
         let sev = if soft { base.saturating_sub(1) } else { base };
         if sev == 0 {
             return Known::Value(None);
         }
-        let part = if rng.chance("head", 0.15) {
-            BodyPart::Head
-        } else if rng.chance("leg_side", 0.5) {
-            BodyPart::LeftLeg
-        } else {
-            BodyPart::RightLeg
-        };
-        let id =
-            <we_checks::WoundId as we_checks::WoundIds>::derived(("fall", sheet.actor, rng.key()));
-        let mut w = Wound::new(
-            WoundId(id.raw()),
-            Some(part),
-            WoundKind::Blunt,
-            sev,
-            Instant::at_minute(0),
-        );
+        let part = if rng.chance("head", 0.15) { BodyPart::Head } else if rng.chance("leg_side", 0.5) { BodyPart::LeftLeg } else { BodyPart::RightLeg };
+        let id = <we_checks::WoundId as we_checks::WoundIds>::derived(("fall", sheet.actor, rng.key()));
+        let mut w = Wound::new(WoundId(id.raw()), Some(part), WoundKind::Blunt, sev, Instant::at_minute(0));
         w.bleed_ml_min = cb::wound_bleed_ml_min(sev, DamageKind::Blunt, part);
         Known::Value(Some(w))
     }
@@ -880,48 +611,23 @@ impl FightPorts for KernelPorts {
         };
         Known::Value(d)
     }
-    fn drag_plan(
-        &self,
-        carriers: &[ActorSheet],
-        load: &DragLoad,
-        _env: &FightEnv,
-    ) -> Known<DragResult> {
+    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, _env: &FightEnv) -> Known<DragResult> {
         let mut have = 0.0;
         for c in carriers {
             have += we_checks::contests::effective_force_n(&tryk!(actor_of(c)));
         }
         let weight = load.mass_kg * G - load.buoyancy_n.unwrap_or(0.0);
-        let need = weight.max(0.0)
-            * if load.medium == Medium::Water {
-                0.1
-            } else {
-                DRAG_FRICTION
-            };
+        let need = weight.max(0.0) * if load.medium == Medium::Water { 0.1 } else { DRAG_FRICTION };
         // \[NEW\] speed grows with spare force up to a walking 1.4 m/s. // [unverified]
-        let speed = if have >= need && have > 0.0 {
-            (0.5 + 0.9 * (1.0 - need / have)).min(1.4)
-        } else {
-            0.0
-        };
-        Known::Value(DragResult {
-            speed_m_s: speed,
-            force_n: have,
-            need_n: need,
-        })
+        let speed = if have >= need && have > 0.0 { (0.5 + 0.9 * (1.0 - need / have)).min(1.4) } else { 0.0 };
+        Known::Value(DragResult { speed_m_s: speed, force_n: have, need_n: need })
     }
     fn hold(&self, sheet: &ActorSheet, _what: &HoldWhat) -> Known<f64> {
         let a = tryk!(actor_of(sheet));
         // capacity.strength is grip / reference grip (41 kgf) with wounds and conditions applied.
         Known::Value(ca::capacities(&a).strength.max(0.0) * 41.0 * G)
     }
-    fn env_advance(
-        &self,
-        sheet: &ActorSheet,
-        place: &PlaceEnv,
-        seconds: f64,
-        _rng: Stream,
-        effort_met: f64,
-    ) -> Known<EnvStepResult> {
+    fn env_advance(&self, sheet: &ActorSheet, place: &PlaceEnv, seconds: f64, _rng: Stream, effort_met: f64) -> Known<EnvStepResult> {
         use we_contracts::body::BodyEnvEvent;
         // A carried state that breaks its contract (not a number, out of its bounds) is not stepped from.
         if sheet.body.check().is_err() {
@@ -934,11 +640,7 @@ impl FightPorts for KernelPorts {
         let env = &place.body_env;
         let a = tryk!(actor_of(sheet), sheet.actor);
         let b = tryk!(cb::advance_bleeding(&a, seconds), sheet.actor);
-        let dt = if seconds.is_finite() {
-            seconds.max(0.0)
-        } else {
-            0.0
-        };
+        let dt = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
         let mut out = sheet.clone();
         if !self.blood_elsewhere.contains(&sheet.actor) {
             out.blood_lost_l = b.blood_lost_l;
@@ -947,19 +649,14 @@ impl FightPorts for KernelPorts {
             w.age_s += seconds;
         }
         let mut events = Vec::new();
-        let ev = |kind: BodyEnvEventKind, at_s: f64| BodyEnvEvent {
-            kind,
-            cause: None,
-            at_s,
-        };
+        let ev = |kind: BodyEnvEventKind, at_s: f64| BodyEnvEvent { kind, cause: None, at_s };
         // A missing depth is unknown, not dry land: whatever hangs on it (immersion, a head under, the medium that
         // takes the heat) stays as the body brought it, and no event is told of it.
         let unknown = env.depth_m.is_none();
         let wet = env.in_water();
         let on_land = !unknown && !wet;
         let water_c = env.water_c;
-        let fainted =
-            place.statuses.contains(&FightStatus::Fainted) || has_cond(sheet, cond::FAINTED);
+        let fainted = place.statuses.contains(&FightStatus::Fainted) || has_cond(sheet, cond::FAINTED);
         // Blood loss puts a body out without a status or a condition: only the vital status tells of it.
         let unconscious = fainted
             || has_cond(sheet, cond::UNCONSCIOUS)
@@ -999,19 +696,12 @@ impl FightPorts for KernelPorts {
         // when a body that was unconscious under water is awake again in water it can stand in. A chosen dive
         // or a shove under is ended by the fight's moves only.
         let own_breath = !self.water_breath_elsewhere.contains(&sheet.actor);
-        let covered = |posture: Posture| {
-            env.depth_m
-                .is_some_and(|d| head_under_at(sheet, d, posture))
-        };
+        let covered = |posture: Posture| env.depth_m.is_some_and(|d| head_under_at(sheet, d, posture));
         let lying_under = own_breath && wet && unconscious && !was_under && covered(place.posture);
         if lying_under {
             events.push(ev(BodyEnvEventKind::Under, 0.0));
         }
-        let head_free = if unconscious {
-            !covered(place.posture)
-        } else {
-            body0.sank_unconscious && !covered(Posture::Stand)
-        };
+        let head_free = if unconscious { !covered(place.posture) } else { body0.sank_unconscious && !covered(Posture::Stand) };
         let surfaced = was_under && (on_land || (wet && own_breath && head_free));
         if surfaced {
             events.push(ev(BodyEnvEventKind::Surfaced, 0.0));
@@ -1019,11 +709,7 @@ impl FightPorts for KernelPorts {
 
         // ---- \[NEW\] breath: held while the head is under, aspiration past the hold, faint, drown.
         // A body whose breath is owned elsewhere breathes no air under water either: only its clock is not ours.
-        let submerged = if unknown {
-            was_under
-        } else {
-            wet && !surfaced && (place.airway == Airway::Water || lying_under)
-        };
+        let submerged = if unknown { was_under } else { wet && !surfaced && (place.airway == Airway::Water || lying_under) };
         let head_under = own_breath && submerged;
         out.body.sank_unconscious = head_under && ((wet && unconscious) || body0.sank_unconscious);
         let choked = !head_under && place.airway == Airway::Compressed;
@@ -1036,18 +722,10 @@ impl FightPorts for KernelPorts {
             let held = held0 + dt;
             let cross = |at: f64| held0 < at && held >= at;
             if held >= CHOKE_FAINT_S && !unconscious {
-                events.push(BodyEnvEvent {
-                    kind: BodyEnvEventKind::Faint,
-                    cause: cause_key("asphyxia"),
-                    at_s: (CHOKE_FAINT_S - held0).clamp(0.0, dt),
-                });
+                events.push(BodyEnvEvent { kind: BodyEnvEventKind::Faint, cause: cause_key("asphyxia"), at_s: (CHOKE_FAINT_S - held0).clamp(0.0, dt) });
             }
             if cross(CHOKE_DEATH_S) {
-                events.push(BodyEnvEvent {
-                    kind: BodyEnvEventKind::Death,
-                    cause: cause_key("asphyxia"),
-                    at_s: (CHOKE_DEATH_S - held0).clamp(0.0, dt),
-                });
+                events.push(BodyEnvEvent { kind: BodyEnvEventKind::Death, cause: cause_key("asphyxia"), at_s: (CHOKE_DEATH_S - held0).clamp(0.0, dt) });
             }
             out.body.breath_held_s = Some(held);
             // A body that had fainted before the choke (from shock) is choked out too: no shock save wakes it while
@@ -1079,8 +757,7 @@ impl FightPorts for KernelPorts {
         } else if wet {
             let held0 = body0.breath_held_s.unwrap_or(0.0);
             let held = held0 + dt;
-            let cold =
-                water_c.is_some_and(|c| c < COLD_SHOCK_C) && immersed_s <= COLD_SHOCK_WINDOW_S;
+            let cold = water_c.is_some_and(|c| c < COLD_SHOCK_C) && immersed_s <= COLD_SHOCK_WINDOW_S;
             let cap = breath_hold_s(cold, effort_met, unconscious);
             // Effort, cold and a faint shorten the hold from one step to the next, so its lines can already be behind.
             if held >= cap && !body0.aspirated {
@@ -1088,16 +765,10 @@ impl FightPorts for KernelPorts {
                 out.body.aspirated = true;
             }
             if held >= cap + HYPOXIC_FAINT_S && !unconscious {
-                events.push(ev(
-                    BodyEnvEventKind::Faint,
-                    (cap + HYPOXIC_FAINT_S - held0).clamp(0.0, dt),
-                ));
+                events.push(ev(BodyEnvEventKind::Faint, (cap + HYPOXIC_FAINT_S - held0).clamp(0.0, dt)));
             }
             if held >= cap + DROWN_AFTER_S {
-                events.push(ev(
-                    BodyEnvEventKind::Drowned,
-                    (cap + DROWN_AFTER_S - held0).clamp(0.0, dt),
-                ));
+                events.push(ev(BodyEnvEventKind::Drowned, (cap + DROWN_AFTER_S - held0).clamp(0.0, dt)));
             }
             out.body.breath_held_s = Some(held);
         }
@@ -1117,18 +788,8 @@ impl FightPorts for KernelPorts {
                     let d_c = hb.storage * bsa * dt / (mass * we_checks::cold::BODY_HEAT_J_KG_K);
                     // An overheated core cools to normal at most; a cold one warms from where it is.
                     let core = (core_in + d_c).max(core_in.min(normal));
-                    let at = |line: f64| {
-                        if d_c > 0.0 {
-                            ((line - core_in) / d_c * dt).clamp(0.0, dt)
-                        } else {
-                            dt
-                        }
-                    };
-                    let heat = |kind, line| BodyEnvEvent {
-                        kind,
-                        cause: cause_key("heatstroke"),
-                        at_s: at(line),
-                    };
+                    let at = |line: f64| if d_c > 0.0 { ((line - core_in) / d_c * dt).clamp(0.0, dt) } else { dt };
+                    let heat = |kind, line| BodyEnvEvent { kind, cause: cause_key("heatstroke"), at_s: at(line) };
                     if core_in < HEATSTROKE_C && core >= HEATSTROKE_C {
                         events.push(heat(BodyEnvEventKind::Heatstroke, HEATSTROKE_C));
                     }
@@ -1144,11 +805,7 @@ impl FightPorts for KernelPorts {
         }
 
         // ---- \[NEW\] carried cooling: core and shiver reserve composed step by step (p6 3.15).
-        let medium_c = if wet {
-            water_c
-        } else {
-            env.air_c.filter(|_| on_land)
-        };
+        let medium_c = if wet { water_c } else { env.air_c.filter(|_| on_land) };
         if let (false, Some(t)) = (heat_done, medium_c) {
             let core0 = out.body.core_c.unwrap_or(normal);
             let reserve0 = out.body.shiver_reserve.unwrap_or(1.0);
@@ -1164,11 +821,7 @@ impl FightPorts for KernelPorts {
             e.wet = !wet && was_wet;
             let cs = tryk!(we_checks::cold::cold_state(&a.body, &e, true), sheet.actor);
             let core = cs.core_c;
-            let cold = |kind| BodyEnvEvent {
-                kind,
-                cause: cause_key("hypothermia"),
-                at_s: dt,
-            };
+            let cold = |kind| BodyEnvEvent { kind, cause: cause_key("hypothermia"), at_s: dt };
             if core0 >= HYPOTHERMIA_C && core < HYPOTHERMIA_C {
                 events.push(cold(BodyEnvEventKind::Hypothermia));
             }
@@ -1180,8 +833,7 @@ impl FightPorts for KernelPorts {
             }
             // An overheated core is carried like a cold one: a mild medium does not reset it.
             out.body.core_c = ((core - normal).abs() > 1e-6).then_some(core);
-            out.body.shiver_reserve =
-                (cs.reserve < 1.0 - 1e-6).then_some(cs.reserve.clamp(0.0, 1.0));
+            out.body.shiver_reserve = (cs.reserve < 1.0 - 1e-6).then_some(cs.reserve.clamp(0.0, 1.0));
         }
 
         // ---- \[NEW\] the wait after a choke is over: the body comes to, unless its core or its blood loss at the
@@ -1200,11 +852,7 @@ impl FightPorts for KernelPorts {
             .iter()
             .filter(|z| z.center.dist(pos) <= z.r_m + 1e-9 && z.depth_m > 0.0)
             .max_by(|x, y| x.depth_m.total_cmp(&y.depth_m))
-            .map(|z| FightWater {
-                depth_m: z.depth_m,
-                flow_m_s: z.flow_m_s,
-                undirected_ms: z.undirected_ms,
-            })
+            .map(|z| FightWater { depth_m: z.depth_m, flow_m_s: z.flow_m_s, undirected_ms: z.undirected_ms })
     }
     /// A gap: the kernel has no swim model. Whoever brings the water brings the swim speed of the body.
     fn swim_speed_m_s(&self, _sheet: &ActorSheet, _w: &FightWater) -> Known<f64> {
@@ -1224,23 +872,13 @@ impl FightPorts for KernelPorts {
     }
     fn rel_angle(&self, arena: &FightArena, observer: ActorId, other: ActorId) -> Option<RelRaw> {
         let (po, pt) = (arena.pos.get(&observer)?, arena.pos.get(&other)?);
-        let f = arena
-            .facing
-            .get(&observer)
-            .copied()
-            .unwrap_or_else(|| we_core::units::Compass::new(0.0));
-        let Some(b) = po.bearing_to(*pt) else {
-            return Some(RelRaw::Front);
-        };
+        let f = arena.facing.get(&observer).copied().unwrap_or_else(|| we_core::units::Compass::new(0.0));
+        let Some(b) = po.bearing_to(*pt) else { return Some(RelRaw::Front) };
         let d = b.diff(f);
         Some(if d.abs() <= 60.0 {
             RelRaw::Front
         } else if d.abs() <= 120.0 {
-            if d > 0.0 {
-                RelRaw::FlankR
-            } else {
-                RelRaw::FlankL
-            }
+            if d > 0.0 { RelRaw::FlankR } else { RelRaw::FlankL }
         } else {
             RelRaw::Rear
         })
@@ -1251,33 +889,17 @@ impl FightPorts for KernelPorts {
     /// \[NEW\] The creature rule (no mind traits at this layer; persons get the w2 3.11 rule from
     /// we-links): own wounds, allies down (prone, dead or unconscious by status, by condition or by the sheet's
     /// vital status, drowned, or fallen in this moment's events), being outnumbered; one composure save on 'rng'. // [unverified]
-    fn morale(
-        &self,
-        state: &FightState,
-        actor: ActorId,
-        events: &[FightEvent],
-        rng: Stream,
-    ) -> Known<MoraleResult> {
-        let Some(s) = state.bodies.get(&actor) else {
-            return Known::Value(MoraleResult {
-                effect: FearState::Steady,
-                until_s: None,
-            });
-        };
+    fn morale(&self, state: &FightState, actor: ActorId, events: &[FightEvent], rng: Stream) -> Known<MoraleResult> {
+        let Some(s) = state.bodies.get(&actor) else { return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None }) };
         let my = state.sides.get(&actor);
         let mut allies_down = 0.0;
         let (mut friends, mut foes) = (0.0f64, 0.0f64);
         let fell = fallen(events);
         for (b, sh) in &state.bodies {
-            let gone = state.has_status(*b, FightStatus::Dead)
-                || state.has_status(*b, FightStatus::Drowned);
+            let gone = state.has_status(*b, FightStatus::Dead) || state.has_status(*b, FightStatus::Drowned);
             // A body out from cold, drowning or drink has the `unconscious` condition alone.
             let out = predicates::fainted(state, *b) || has_cond(sh, cond::UNCONSCIOUS);
-            let mut down = gone
-                || out
-                || fell.contains(b)
-                || predicates::prone(state, *b)
-                || sh.wounds.iter().any(|w| w.severity >= 4);
+            let mut down = gone || out || fell.contains(b) || predicates::prone(state, *b) || sh.wounds.iter().any(|w| w.severity >= 4);
             // The vital status builds a whole body, and only wounds and blood loss can lower it: asked last.
             if !down && (!sh.wounds.is_empty() || sh.blood_lost_l > 0.0) {
                 down = match self.vital_status(sh) {
@@ -1296,13 +918,9 @@ impl FightPorts for KernelPorts {
             }
         }
         let wounds: f64 = s.wounds.iter().map(|w| f64::from(w.severity)).sum();
-        let intensity = (12.0 * wounds + 15.0 * allies_down + 10.0 * (foes - friends).max(0.0))
-            .clamp(0.0, 100.0);
+        let intensity = (12.0 * wounds + 15.0 * allies_down + 10.0 * (foes - friends).max(0.0)).clamp(0.0, 100.0);
         if intensity <= 0.0 {
-            return Known::Value(MoraleResult {
-                effect: FearState::Steady,
-                until_s: None,
-            });
+            return Known::Value(MoraleResult { effect: FearState::Steady, until_s: None });
         }
         let a = tryk!(actor_of(s), actor);
         let (sr, k) = src(rng);
@@ -1313,24 +931,13 @@ impl FightPorts for KernelPorts {
             _ => FearState::Steady,
         };
         let until = (effect == FearState::Panic).then_some(state.time_s + 2.0 * self.round_s);
-        Known::Value(MoraleResult {
-            effect,
-            until_s: until,
-        })
+        Known::Value(MoraleResult { effect, until_s: until })
     }
     /// The `species can run` and `can swim` needs of the move catalogue (s10 5.2) against the fighter's species
     /// card. The card already answers for the body's age. Without a card, or for a key outside the catalogue
     /// (the gate has its own reason for it), nothing is refused.
-    fn species_can(
-        &self,
-        info: &CombatantInfo,
-        action: &MoveKey,
-        _age_years: f64,
-    ) -> (bool, Option<we_contracts::actions::CodeKey>) {
-        let (Some(card), Some(k)) = (info.species_card, crate::catalog::MoveKind::of(action))
-        else {
-            return (true, None);
-        };
+    fn species_can(&self, info: &CombatantInfo, action: &MoveKey, _age_years: f64) -> (bool, Option<we_contracts::actions::CodeKey>) {
+        let (Some(card), Some(k)) = (info.species_card, crate::catalog::MoveKind::of(action)) else { return (true, None) };
         let needs = k.entry().needs;
         let why = if needs.run && !card.run {
             "species.cannot_run"
@@ -1339,19 +946,12 @@ impl FightPorts for KernelPorts {
         } else {
             return (true, None);
         };
-        (
-            false,
-            Some(we_contracts::actions::CodeKey::new(why).expect("valid")),
-        )
+        (false, Some(we_contracts::actions::CodeKey::new(why).expect("valid")))
     }
     /// All the natural weapons, or none: a list cannot say that one of them has no record. For an empty answer
     /// the caller asks `weapon` for each key, and that gives the gap.
     fn natural_weapons(&self, info: &CombatantInfo, _sheet: &ActorSheet) -> Vec<WeaponRecord> {
-        info.natural_weapons
-            .iter()
-            .map(|k| self.weapon(k).value())
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default()
+        info.natural_weapons.iter().map(|k| self.weapon(k).value()).collect::<Option<Vec<_>>>().unwrap_or_default()
     }
 }
 

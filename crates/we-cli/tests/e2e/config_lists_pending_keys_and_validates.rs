@@ -123,10 +123,7 @@ pub(super) fn config_lists_pending_keys_and_validates_files() {
     assert_eq!(v["config"]["scene"]["idle_moments"], 6);
     assert_eq!(v["config"]["scene"]["min_moments"], 3);
     for key in ["sim.death_penalty", "sim.hazards.grain_demand_elasticity"] {
-        assert!(
-            !v["pending"].as_array().unwrap().contains(&json!(key)),
-            "{key}"
-        );
+        assert!(!v["pending"].as_array().unwrap().contains(&json!(key)), "{key}");
     }
     let bad = dir.join("bad.json");
     std::fs::write(&bad, r#"{"no_such_key": 1}"#).unwrap();
@@ -205,13 +202,7 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_usage_error() {
         (1, Some("genesis_spec")),
         "{v}"
     );
-    assert!(
-        v["error"]["detail"]
-            .as_str()
-            .unwrap()
-            .contains("component 4 = 12"),
-        "{v}"
-    );
+    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
     assert!(!save.exists(), "nothing is left behind for a bad spec");
     let _ = std::fs::remove_dir_all(&dir);
 }

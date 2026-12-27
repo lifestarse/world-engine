@@ -21,10 +21,7 @@ impl Ledger {
                 return Err(LedgerError::BadAddress);
             }
             let target = st.resolve(same);
-            let t = st
-                .entities
-                .get(&target)
-                .ok_or(LedgerError::NoEntity(same))?;
+            let t = st.entities.get(&target).ok_or(LedgerError::NoEntity(same))?;
             if t.kind != kind {
                 return Err(LedgerError::BadNatural);
             }
@@ -112,11 +109,7 @@ impl Ledger {
         let digest = edit_digest(eid, expected_rev, &patch);
         if let Some((d, seq)) = st.keys.get(key) {
             return if *d == digest {
-                Ok(Prepared::Repeat(EditResult {
-                    seq: *seq,
-                    applied: false,
-                    rev: None,
-                }))
+                Ok(Prepared::Repeat(EditResult { seq: *seq, applied: false, rev: None }))
             } else {
                 Err(LedgerError::KeyReused(key.to_string()))
             };
@@ -126,11 +119,7 @@ impl Ledger {
         }
         let got = st.entities.get(&eid).ok_or(LedgerError::NoEntity(eid))?;
         if got.rev != expected_rev {
-            return Err(LedgerError::Conflict {
-                entity: eid,
-                expected: expected_rev,
-                actual: got.rev,
-            });
+            return Err(LedgerError::Conflict { entity: eid, expected: expected_rev, actual: got.rev });
         }
         if at < got.at {
             return Err(LedgerError::NotMonotonic);
@@ -140,24 +129,11 @@ impl Ledger {
         if got.kind == EntityKind::Address {
             check_address_doc(&doc)?;
         }
-        Ok(Prepared::Write(RowBody::Edit(EditRow {
-            key: key.to_string(),
-            entity: eid,
-            expect: expected_rev,
-            patch,
-            at,
-        })))
+        Ok(Prepared::Write(RowBody::Edit(EditRow { key: key.to_string(), entity: eid, expect: expected_rev, patch, at })))
     }
 
     /// Roll up `n > 0` changes in `scope` over [start, end] (far from any observer).
-    pub fn prepare_fold(
-        &self,
-        key: &str,
-        scope: Scope,
-        n: u64,
-        start: Instant,
-        end: Instant,
-    ) -> Result<Prepared, LedgerError> {
+    pub fn prepare_fold(&self, key: &str, scope: Scope, n: u64, start: Instant, end: Instant) -> Result<Prepared, LedgerError> {
         if key.is_empty() {
             return Err(LedgerError::KeyReused(String::new()));
         }
@@ -169,11 +145,7 @@ impl Ledger {
         let digest = rollup_digest(&scope, n, start, end);
         if let Some((d, seq)) = st.keys.get(key) {
             return if *d == digest {
-                Ok(Prepared::Repeat(EditResult {
-                    seq: *seq,
-                    applied: false,
-                    rev: None,
-                }))
+                Ok(Prepared::Repeat(EditResult { seq: *seq, applied: false, rev: None }))
             } else {
                 Err(LedgerError::KeyReused(key.to_string()))
             };
@@ -181,13 +153,7 @@ impl Ledger {
         if start < st.sealed {
             return Err(LedgerError::Sealed(st.sealed));
         }
-        Ok(Prepared::Write(RowBody::Rollup(RollupRow {
-            key: key.to_string(),
-            scope,
-            n,
-            start,
-            end,
-        })))
+        Ok(Prepared::Write(RowBody::Rollup(RollupRow { key: key.to_string(), scope, n, start, end })))
     }
 
     /// Move the sealed boundary forward to `at`.
@@ -228,20 +194,12 @@ impl Ledger {
             RowBody::Identity(_) => Some(0),
             _ => None,
         };
-        Ok(EditResult {
-            seq,
-            applied: true,
-            rev,
-        })
+        Ok(EditResult { seq, applied: true, rev })
     }
 
     /// Check `body` against the state the log will have just before it: the synced state plus the
     /// ledger rows already pending in the record (on a scratch copy when there are any).
-    pub(in super::super) fn check_against_pending<S: EventStore>(
-        &self,
-        record: &Record<S>,
-        body: &RowBody,
-    ) -> Result<(), LedgerError> {
+    pub(super) fn check_against_pending<S: EventStore>(&self, record: &Record<S>, body: &RowBody) -> Result<(), LedgerError> {
         let pending = record.pending_rows();
         let base = record.head().seq.0.saturating_add(1); // a manifest row may come first
         let seq = EventSeq(base.saturating_add(pending.len() as u64 + 1));
@@ -262,56 +220,28 @@ impl Ledger {
     /// in the meantime returns its stored result (`applied: false`); a promotion of a key another
     /// writer promoted with the same document returns the known id. If the commit fails the row is
     /// taken back out of the record's pending queue (nothing stale is left to be written later).
-    pub fn write<S: EventStore>(
-        &mut self,
-        record: &mut Record<S>,
-        p: Prepared,
-    ) -> Result<Written, crate::error::CoreError> {
+    pub fn write<S: EventStore>(&mut self, record: &mut Record<S>, p: Prepared) -> Result<Written, crate::error::CoreError> {
         match p {
-            Prepared::Known(id) => Ok(Written {
-                result: EditResult {
-                    seq: EventSeq(0),
-                    applied: false,
-                    rev: None,
-                },
-                id: Some(id),
-            }),
-            Prepared::Repeat(r) => Ok(Written {
-                result: r,
-                id: None,
-            }),
+            Prepared::Known(id) => Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id: Some(id) }),
+            Prepared::Repeat(r) => Ok(Written { result: r, id: None }),
             Prepared::Write(body) => {
                 record.refresh()?;
                 self.sync(record)?;
                 let id = match &body {
-                    RowBody::Identity(r) => {
-                        Some(r.alias_of.map_or(r.id, |t| self.state.resolve(t)))
-                    }
+                    RowBody::Identity(r) => Some(r.alias_of.map_or(r.id, |t| self.state.resolve(t))),
                     RowBody::Edit(r) => Some(self.state.resolve(r.entity)),
                     _ => None,
                 };
                 // Idempotency against rows another writer committed since prepare.
                 let keyed = match &body {
-                    RowBody::Edit(r) => Some((
-                        r.key.as_str(),
-                        edit_digest(self.state.resolve(r.entity), r.expect, &r.patch),
-                    )),
-                    RowBody::Rollup(r) => {
-                        Some((r.key.as_str(), rollup_digest(&r.scope, r.n, r.start, r.end)))
-                    }
+                    RowBody::Edit(r) => Some((r.key.as_str(), edit_digest(self.state.resolve(r.entity), r.expect, &r.patch))),
+                    RowBody::Rollup(r) => Some((r.key.as_str(), rollup_digest(&r.scope, r.n, r.start, r.end))),
                     _ => None,
                 };
                 if let Some((key, digest)) = keyed {
                     if let Some((d, seq)) = self.state.key(key) {
                         if d == digest {
-                            return Ok(Written {
-                                result: EditResult {
-                                    seq,
-                                    applied: false,
-                                    rev: None,
-                                },
-                                id,
-                            });
+                            return Ok(Written { result: EditResult { seq, applied: false, rev: None }, id });
                         }
                         return Err(LedgerError::KeyReused(key.to_string()).into());
                     }
@@ -319,33 +249,16 @@ impl Ledger {
                 if let RowBody::Identity(r) = &body {
                     if r.alias_of.is_none() {
                         if let Some(k) = self.state.known(r.kind, &r.natural, r.scope) {
-                            let doc = r
-                                .doc
-                                .clone()
-                                .unwrap_or_else(|| Value::Object(Default::default()));
+                            let doc = r.doc.clone().unwrap_or_else(|| Value::Object(Default::default()));
                             let same = canon::to_canon_bytes(&doc)
                                 .ok()
                                 .is_some_and(|c| self.state.born.get(&k).is_some_and(|b| *b == c));
                             if same {
-                                return Ok(Written {
-                                    result: EditResult {
-                                        seq: EventSeq(0),
-                                        applied: false,
-                                        rev: None,
-                                    },
-                                    id: Some(k),
-                                });
+                                return Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id: Some(k) });
                             }
                         }
                     } else if self.state.known(r.kind, &r.natural, r.scope) == id {
-                        return Ok(Written {
-                            result: EditResult {
-                                seq: EventSeq(0),
-                                applied: false,
-                                rev: None,
-                            },
-                            id,
-                        });
+                        return Ok(Written { result: EditResult { seq: EventSeq(0), applied: false, rev: None }, id });
                     }
                 }
                 self.check_against_pending(record, &body)?;
@@ -363,14 +276,7 @@ impl Ledger {
                     (RowBody::Identity(_), Some(i)) => self.state.entity(i).map(|e| e.rev),
                     _ => None,
                 };
-                Ok(Written {
-                    result: EditResult {
-                        seq: head.seq,
-                        applied: true,
-                        rev,
-                    },
-                    id,
-                })
+                Ok(Written { result: EditResult { seq: head.seq, applied: true, rev }, id })
             }
         }
     }

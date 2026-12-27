@@ -6,10 +6,7 @@ pub fn class(cls: TCls) -> TClass {
     use TCls as C;
     use TNeed as N;
     let mut c = tbase(cls);
-    let del = |c: &mut TClass,
-               verb: &'static str,
-               args: &'static [(&'static str, &'static str)],
-               w: f64| {
+    let del = |c: &mut TClass, verb: &'static str, args: &'static [(&'static str, &'static str)], w: f64| {
         c.delegate = Some((verb, args));
         c.work_s = w;
         c.check = TalkCheck::Delegate;
@@ -77,19 +74,11 @@ pub fn class(cls: TCls) -> TClass {
         C::Greet | C::Farewell => {
             c.needs = &[N::Conscious, N::Recipient, N::SeesRecipient];
             c.work_s = if cls == C::Greet { 3.0 } else { 4.0 };
-            c.ties = if cls == C::Greet {
-                &[(O::Ok, &[(CL, 1)]), (O::Snub, &[(RE, -2)])]
-            } else {
-                &[(O::Ok, &[(CL, 1)])]
-            };
+            c.ties = if cls == C::Greet { &[(O::Ok, &[(CL, 1)]), (O::Snub, &[(RE, -2)])] } else { &[(O::Ok, &[(CL, 1)])] };
             c.beast = Some(Prim::Posture);
             c.offer = TOffer::PersonNear;
             c.sight = true;
-            c.speech_act = Some(if cls == C::Greet {
-                SpeechAct::Greeting
-            } else {
-                SpeechAct::Farewell
-            });
+            c.speech_act = Some(if cls == C::Greet { SpeechAct::Greeting } else { SpeechAct::Farewell });
         }
         C::Thank => {
             c.ties = &[(O::Ok, &[(CL, 2), (TR, 1)])];
@@ -105,33 +94,14 @@ pub fn class(cls: TCls) -> TClass {
             c.plan = &[Prim::Posture, Prim::Express];
         }
         C::Hug | C::Kiss => {
-            c.needs = if cls == C::Hug {
-                &[N::Conscious, N::Arms, N::Move, N::Recipient, N::Contact]
-            } else {
-                &[N::Conscious, N::Face, N::Move, N::Recipient, N::Contact]
-            };
+            c.needs = if cls == C::Hug { &[N::Conscious, N::Arms, N::Move, N::Recipient, N::Contact] } else { &[N::Conscious, N::Face, N::Move, N::Recipient, N::Contact] };
             c.work_s = if cls == C::Hug { 6.0 } else { 3.0 };
             c.met = Met::Hands;
             c.check = TalkCheck::Contact;
-            c.ties = if cls == C::Hug {
-                &[
-                    (O::Ok, &[(CL, 4), (TR, 1)]),
-                    (O::Unwanted, &[(CL, -4), (GR, 4)]),
-                ]
-            } else {
-                &[(O::Ok, &[(CL, 5)]), (O::Unwanted, &[(CL, -6), (GR, 6)])]
-            };
+            c.ties = if cls == C::Hug { &[(O::Ok, &[(CL, 4), (TR, 1)]), (O::Unwanted, &[(CL, -4), (GR, 4)])] } else { &[(O::Ok, &[(CL, 5)]), (O::Unwanted, &[(CL, -6), (GR, 6)])] };
             c.trace = Some(("scent_transfer", true));
-            c.beast = if cls == C::Hug {
-                Some(Prim::Groom)
-            } else {
-                None
-            };
-            c.offence_unwanted = if cls == C::Kiss {
-                Some(Offence::Insulted)
-            } else {
-                None
-            };
+            c.beast = if cls == C::Hug { Some(Prim::Groom) } else { None };
+            c.offence_unwanted = if cls == C::Kiss { Some(Offence::Insulted) } else { None };
             c.offer = TOffer::KinOrClose;
             c.sound = None;
             c.sight = true;
@@ -180,35 +150,18 @@ pub fn class(cls: TCls) -> TClass {
             c.speech_act = Some(SpeechAct::Promise);
         }
         C::Permit | C::Forbid => {
-            c.ties = if cls == C::Permit {
-                &[(O::Ok, &[(CL, 1)])]
-            } else {
-                &[(O::Ok, &[(CL, -1)])]
-            };
-            c.record = Some(if cls == C::Permit {
-                RecordKind::Permit
-            } else {
-                RecordKind::Ban
-            });
+            c.ties = if cls == C::Permit { &[(O::Ok, &[(CL, 1)])] } else { &[(O::Ok, &[(CL, -1)])] };
+            c.record = Some(if cls == C::Permit { RecordKind::Permit } else { RecordKind::Ban });
             c.authority = true;
             c.offer = TOffer::Authority;
             c.plan = &[Prim::Permit];
-            c.speech_act = Some(if cls == C::Permit {
-                SpeechAct::Agreement
-            } else {
-                SpeechAct::Refusal
-            });
+            c.speech_act = Some(if cls == C::Permit { SpeechAct::Agreement } else { SpeechAct::Refusal });
         }
         C::Flatter => {
             c.needs = &[N::Conscious, N::Speech, N::Air, N::Recipient];
             c.work_s = 15.0;
-            c.check =
-                TalkCheck::Opposed(SkillId::PERSUASION, SkillId::INSIGHT, Difficulty::Average);
-            c.ties = &[
-                (O::Ok, &[(CL, 3)]),
-                (O::Fail, &[(TR, -2)]),
-                (O::Fumble, &[(TR, -4), (RE, -3)]),
-            ];
+            c.check = TalkCheck::Opposed(SkillId::PERSUASION, SkillId::INSIGHT, Difficulty::Average);
+            c.ties = &[(O::Ok, &[(CL, 3)]), (O::Fail, &[(TR, -2)]), (O::Fumble, &[(TR, -4), (RE, -3)])];
             c.speech_act = Some(SpeechAct::Statement);
         }
         C::Comfort => {
@@ -228,12 +181,8 @@ pub fn class(cls: TCls) -> TClass {
         }
         C::Threaten => {
             c.work_s = 5.0;
-            c.check =
-                TalkCheck::Opposed(SkillId::PERSUASION, SkillId::COMPOSURE, Difficulty::Average);
-            c.ties = &[
-                (O::Ok, &[(FE, 10), (CL, -4), (GR, 4)]),
-                (O::Fail, &[(GR, 4), (RE, -2)]),
-            ];
+            c.check = TalkCheck::Opposed(SkillId::PERSUASION, SkillId::COMPOSURE, Difficulty::Average);
+            c.ties = &[(O::Ok, &[(FE, 10), (CL, -4), (GR, 4)]), (O::Fail, &[(GR, 4), (RE, -2)])];
             c.beast = Some(Prim::Posture);
             c.sight = true;
             c.speech_act = Some(SpeechAct::Threat);
@@ -347,11 +296,7 @@ pub fn class(cls: TCls) -> TClass {
                 C::Refuse => RecordKind::Refuse,
                 _ => RecordKind::Accept,
             });
-            c.offence_on_order = if cls == C::Refuse {
-                Some(Offence::Disobeyed)
-            } else {
-                None
-            };
+            c.offence_on_order = if cls == C::Refuse { Some(Offence::Disobeyed) } else { None };
             c.offer = TOffer::PendingToMe;
             c.speech_act = Some(match cls {
                 C::Refuse => SpeechAct::Refusal,
@@ -373,95 +318,42 @@ pub(crate) fn trace_fade_min(kind: &str) -> f64 {
 
 /// Whether the class is wordy (needs a language).
 pub fn wordy(c: &TClass) -> bool {
-    c.plan.iter().any(|p| {
-        matches!(
-            p,
-            Prim::Say | Prim::Command | Prim::Declare | Prim::Bind | Prim::Permit
-        )
-    })
+    c.plan.iter().any(|p| matches!(p, Prim::Say | Prim::Command | Prim::Declare | Prim::Bind | Prim::Permit))
 }
 
-pub(in super::super) fn yes() -> bool {
+pub(super) fn yes() -> bool {
     true
 }
 
 impl TActor {
     pub fn person(id: ActorId) -> TActor {
-        TActor {
-            id,
-            conscious: true,
-            speech: Some(1.0),
-            voice: true,
-            air: true,
-            hands_free: 2,
-            arms: 2,
-            mobile: true,
-            mouth: true,
-            speaks: true,
-            held: Vec::new(),
-            reach_m: None,
-        }
+        TActor { id, conscious: true, speech: Some(1.0), voice: true, air: true, hands_free: 2, arms: 2, mobile: true, mouth: true, speaks: true, held: Vec::new(), reach_m: None }
     }
 }
 
-pub(in super::super) fn full() -> Understand {
+pub(super) fn full() -> Understand {
     Understand::Full
 }
 
 impl TRecipient {
     pub fn near(id: ActorId) -> TRecipient {
-        TRecipient {
-            id,
-            present: true,
-            dist_m: 1.0,
-            hears: Some(HearLevel::Words),
-            sees: true,
-            seen: true,
-            understands: Understand::Full,
-            agent: false,
-            close: 0,
-            trust: 0,
-            conscious: true,
-            alive: true,
-            ignores: false,
-            kin: false,
-            employed: false,
-        }
+        TRecipient { id, present: true, dist_m: 1.0, hears: Some(HearLevel::Words), sees: true, seen: true, understands: Understand::Full, agent: false, close: 0, trust: 0, conscious: true, alive: true, ignores: false, kin: false, employed: false }
     }
 }
 
-pub(in super::super) fn onef() -> f64 {
+pub(super) fn onef() -> f64 {
     1.0
 }
 
 impl TFacts {
     pub fn new(actor: TActor) -> TFacts {
-        TFacts {
-            actor,
-            recipient: None,
-            audience: Vec::new(),
-            authority: None,
-            pending: None,
-            rite: false,
-            pace: 1.0,
-            step_s: 6.0,
-            place: None,
-            grieved: false,
-        }
+        TFacts { actor, recipient: None, audience: Vec::new(), authority: None, pending: None, rite: false, pace: 1.0, step_s: 6.0, place: None, grieved: false }
     }
 }
 
 impl TFrame {
     pub fn new(cls: TCls, actor: ActorId, recipient: Option<ActorId>) -> TFrame {
-        TFrame {
-            cls,
-            actor,
-            recipient,
-            instrument: None,
-            topic: None,
-            about: None,
-            amount: None,
-        }
+        TFrame { cls, actor, recipient, instrument: None, topic: None, about: None, amount: None }
     }
 }
 
@@ -473,16 +365,7 @@ pub fn decompose(f: &TFrame, x: &TFacts) -> TPlan {
         }
     }
     if let Some((verb, args)) = c.delegate {
-        let mut d = Delegate::new(
-            Subsystem::Speech,
-            verb,
-            f.recipient.map(Ent::Actor),
-            if f.recipient.is_some() {
-                TargetKind::Person
-            } else {
-                TargetKind::None
-            },
-        );
+        let mut d = Delegate::new(Subsystem::Speech, verb, f.recipient.map(Ent::Actor), if f.recipient.is_some() { TargetKind::Person } else { TargetKind::None });
         for (k, v) in args {
             d = d.arg(k, v);
         }
@@ -525,22 +408,14 @@ pub fn phased(f: &TFrame, x: &TFacts) -> Option<Vec<TStep>> {
                 let role = match prim {
                     Prim::MoveSelf => Some(Role::Destination),
                     Prim::Say => Some(Role::Recipient),
-                    Prim::BodyContact
-                    | Prim::Release
-                    | Prim::Groom
-                    | Prim::Posture
-                    | Prim::Gesture => Some(Role::Patient),
+                    Prim::BodyContact | Prim::Release | Prim::Groom | Prim::Posture | Prim::Gesture => Some(Role::Patient),
                     _ => Some(Role::Recipient),
                 };
                 if let Some(role) = role {
                     roles.push((role, r.clone()));
                 }
             }
-            TStep {
-                prim,
-                at: phase_of(prim),
-                roles,
-            }
+            TStep { prim, at: phase_of(prim), roles }
         })
         .collect();
     steps.sort_by_key(|s| s.at);

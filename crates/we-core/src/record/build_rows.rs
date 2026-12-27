@@ -1,11 +1,8 @@
 use super::*;
 
 impl DirStore {
-    pub(in super::super) fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
-        let a = AnchorFile {
-            seq: h.seq.0,
-            head: h.hash.hex(),
-        };
+    pub(super) fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
+        let a = AnchorFile { seq: h.seq.0, head: h.hash.hex() };
         put_file(&self.anchor_path(), &canon::to_canon_bytes(&a)?)
     }
 
@@ -30,11 +27,7 @@ impl EventStore for DirStore {
         self.head
     }
 
-    fn append(
-        &mut self,
-        rows: &[Row],
-        snapshot: Option<&SnapshotWrite>,
-    ) -> Result<Head, StoreError> {
+    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
         if self.read_only {
             return Err(StoreError::ReadOnly("store opened read-only".into()));
         }
@@ -80,16 +73,9 @@ impl EventStore for DirStore {
                 if i == rows.len() {
                     // The commit point of the whole batch: written with (and after) its last row.
                     let last = &rows[rows.len() - 1];
-                    buf.extend_from_slice(&commit_line(Head {
-                        seq: last.seq,
-                        hash: last.hash,
-                    }));
+                    buf.extend_from_slice(&commit_line(Head { seq: last.seq, hash: last.hash }));
                 }
-                let mut f = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                    .map_err(io_err)?;
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(io_err)?;
                 f.write_all(&buf).map_err(io_err)?;
                 f.sync_all().map_err(io_err)?;
             }
@@ -129,10 +115,7 @@ impl EventStore for DirStore {
             }
         }
         let last = &rows[rows.len() - 1];
-        self.head = Head {
-            seq: last.seq,
-            hash: last.hash,
-        };
+        self.head = Head { seq: last.seq, hash: last.hash };
         if let Err(e) = self.write_anchor(self.head) {
             lag.push(format!("anchor not written: {e}"));
         }
@@ -149,16 +132,10 @@ impl EventStore for DirStore {
         let mut out = Vec::with_capacity((to.0 - from.0 + 1).min(1 << 16) as usize);
         for k in seg_of(from)..=seg_of(to) {
             let scan = self.read_segment(k)?;
-            out.extend(
-                scan.rows
-                    .into_iter()
-                    .filter(|r| r.seq >= from && r.seq <= to),
-            );
+            out.extend(scan.rows.into_iter().filter(|r| r.seq >= from && r.seq <= to));
         }
         if out.len() as u64 != to.0 - from.0 + 1 {
-            return Err(StoreError::Corrupt(format!(
-                "rows {from}..={to} incomplete"
-            )));
+            return Err(StoreError::Corrupt(format!("rows {from}..={to} incomplete")));
         }
         Ok(out)
     }
@@ -186,10 +163,7 @@ impl EventStore for DirStore {
         for e in entries {
             let e = e.map_err(io_err)?;
             let name = e.file_name().to_string_lossy().to_string();
-            if let Some(s) = name
-                .strip_suffix(".json")
-                .and_then(|s| s.parse::<u64>().ok())
-            {
+            if let Some(s) = name.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok()) {
                 if s <= self.head.seq.0 {
                     out.insert(EventSeq(s));
                 }
@@ -205,9 +179,7 @@ impl EventStore for DirStore {
         if seq <= self.head.seq {
             if let Some(old) = read_opt(&p)? {
                 if old != bytes {
-                    return Err(StoreError::Corrupt(format!(
-                        "checkpoint at {seq} already exists"
-                    )));
+                    return Err(StoreError::Corrupt(format!("checkpoint at {seq} already exists")));
                 }
                 return Ok(());
             }
@@ -221,24 +193,15 @@ impl EventStore for DirStore {
         read_opt(&self.checkpoint_path(seq))
     }
     fn anchor(&self) -> Result<Option<Head>, StoreError> {
-        let Some(b) = read_opt(&self.anchor_path())? else {
-            return Ok(None);
-        };
-        let a: AnchorFile = serde_json::from_slice(&b)
-            .map_err(|_| StoreError::Corrupt("anchor malformed".into()))?;
-        let hash = Hash128::from_hex(&a.head)
-            .ok_or_else(|| StoreError::Corrupt("anchor malformed".into()))?;
-        Ok(Some(Head {
-            seq: EventSeq(a.seq),
-            hash,
-        }))
+        let Some(b) = read_opt(&self.anchor_path())? else { return Ok(None) };
+        let a: AnchorFile = serde_json::from_slice(&b).map_err(|_| StoreError::Corrupt("anchor malformed".into()))?;
+        let hash = Hash128::from_hex(&a.head).ok_or_else(|| StoreError::Corrupt("anchor malformed".into()))?;
+        Ok(Some(Head { seq: EventSeq(a.seq), hash }))
     }
     fn manifest(&self) -> Result<Option<Versions>, StoreError> {
         match read_opt(&self.manifest_path())? {
             None => Ok(None),
-            Some(b) => serde_json::from_slice(&b)
-                .map(Some)
-                .map_err(|e| StoreError::Corrupt(format!("manifest: {e}"))),
+            Some(b) => serde_json::from_slice(&b).map(Some).map_err(|e| StoreError::Corrupt(format!("manifest: {e}"))),
         }
     }
     fn anchor_lag(&self) -> Option<String> {
@@ -247,7 +210,7 @@ impl EventStore for DirStore {
 }
 
 impl Index {
-    pub(in super::super) fn note(&mut self, r: &Row) {
+    pub(super) fn note(&mut self, r: &Row) {
         self.last_at = r.at;
         match &r.body {
             RowBody::Branch { to } => self.branches.push((r.seq, *to)),
@@ -257,12 +220,9 @@ impl Index {
                     self.kept.insert(r.seq, *hash);
                 }
             }
-            RowBody::Checkpoint { scope, year, hash } => self.checkpoints.push(CheckpointMark {
-                seq: r.seq,
-                scope: *scope,
-                year: *year,
-                hash: *hash,
-            }),
+            RowBody::Checkpoint { scope, year, hash } => {
+                self.checkpoints.push(CheckpointMark { seq: r.seq, scope: *scope, year: *year, hash: *hash })
+            }
             RowBody::Seal { at } => self.seals.push((r.seq, *at)),
             RowBody::Manifest(v) => {
                 if self.manifest.is_none() {
@@ -280,19 +240,13 @@ impl Index {
 impl<S: EventStore> Record<S> {
     /// Open over a store: indexes the log and checks the anchor (problems make the record read-only).
     pub fn open(store: S) -> Result<Record<S>, StoreError> {
-        let mut r = Record {
-            head: Head::EMPTY,
-            store,
-            pending: Vec::new(),
-            read_only: None,
-            index: Index::default(),
-        };
+        let mut r = Record { head: Head::EMPTY, store, pending: Vec::new(), read_only: None, index: Index::default() };
         r.rebuild()?;
         r.read_only = r.check_anchor();
         Ok(r)
     }
 
-    pub(in super::super) fn rebuild(&mut self) -> Result<(), StoreError> {
+    pub(super) fn rebuild(&mut self) -> Result<(), StoreError> {
         let head = self.store.head();
         let mut index = Index::default();
         let mut next = EventSeq(1);
@@ -300,10 +254,7 @@ impl<S: EventStore> Record<S> {
             let to = EventSeq((next.0 + SCAN_CHUNK - 1).min(head.seq.0));
             for row in self.store.rows(next, to)? {
                 if row.seq != next {
-                    return Err(StoreError::Corrupt(format!(
-                        "expected row {next}, found {}",
-                        row.seq
-                    )));
+                    return Err(StoreError::Corrupt(format!("expected row {next}, found {}", row.seq)));
                 }
                 index.note(&row);
                 next = next.next();
@@ -317,7 +268,7 @@ impl<S: EventStore> Record<S> {
         Ok(())
     }
 
-    pub(in super::super) fn check_anchor(&self) -> Option<String> {
+    pub(super) fn check_anchor(&self) -> Option<String> {
         match self.store.anchor() {
             Err(_) => Some("anchor unreadable".into()),
             Ok(None) => Some("anchor missing".into()),
@@ -326,11 +277,7 @@ impl<S: EventStore> Record<S> {
                     return Some("log rolled back (fewer rows than anchor)".into());
                 }
                 if a.seq.0 == 0 {
-                    return if a.hash == Hash128::ZERO {
-                        None
-                    } else {
-                        Some("anchor unreadable".into())
-                    };
+                    return if a.hash == Hash128::ZERO { None } else { Some("anchor unreadable".into()) };
                 }
                 match self.store.rows(a.seq, a.seq) {
                     Ok(rows) if rows.first().is_some_and(|r| r.hash == a.hash) => None,
@@ -434,18 +381,12 @@ impl<S: EventStore> Record<S> {
     }
 
     /// Rows that a commit would write: manifest (first commit of a stamped store), pending, extra.
-    pub(in super::super) fn build_rows(
-        &self,
-        extra: Option<(Instant, RowBody)>,
-    ) -> Result<Vec<Row>, StoreError> {
+    pub(super) fn build_rows(&self, extra: Option<(Instant, RowBody)>) -> Result<Vec<Row>, StoreError> {
         if self.pending.is_empty() && extra.is_none() {
             return Ok(Vec::new());
         }
         let mut bodies: Vec<(Instant, RowBody)> = Vec::with_capacity(self.pending.len() + 2);
-        let has_manifest = self
-            .pending
-            .iter()
-            .any(|(_, b)| matches!(b, RowBody::Manifest(_)));
+        let has_manifest = self.pending.iter().any(|(_, b)| matches!(b, RowBody::Manifest(_)));
         if self.head.seq.0 == 0 && !has_manifest && self.index.manifest.is_none() {
             if let Some(v) = self.store.manifest()? {
                 bodies.push((Instant::ZERO, RowBody::Manifest(v)));

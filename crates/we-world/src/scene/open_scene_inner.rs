@@ -49,14 +49,7 @@ impl<S: EventStore> Engine<S> {
                 .get(&site)
                 .ok_or(SceneError::NoPlace(spec.place))?;
             let p = g.place(spec.place).ok_or(SceneError::NoPlace(spec.place))?;
-            (
-                p.kind,
-                p.light,
-                p.medium,
-                p.is_indoors(),
-                p.area_m2,
-                p.tags.clone(),
-            )
+            (p.kind, p.light, p.medium, p.is_indoors(), p.area_m2, p.tags.clone())
         };
         let side_m = match stage::arena_side(area) {
             Some(s) => s,
@@ -329,7 +322,7 @@ impl<S: EventStore> Engine<S> {
     /// them, and the scene copies follow. They live the time as the daily tick would have them live it
     /// (`we_sim::daily::live_to`); only a body that is in the water of a water scene already spends it
     /// there. A death on the way is recorded by the moment itself, with the cause of the body.
-    pub(in super::super) fn cast_to_moment(&mut self, run: &mut SceneRun, at: Instant) {
+    pub(super) fn cast_to_moment(&mut self, run: &mut SceneRun, at: Instant) {
         let late: Vec<PersonId> = run
             .scene
             .present()
@@ -359,11 +352,7 @@ impl<S: EventStore> Engine<S> {
                 self.log_sim(evs);
             }
             let a = ActorId::Person(pid);
-            let fights = run
-                .scene
-                .fight
-                .as_ref()
-                .is_some_and(|f| f.sides.contains_key(&a));
+            let fights = run.scene.fight.as_ref().is_some_and(|f| f.sides.contains_key(&a));
             let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
             if let (Some(b), Some(x)) = (body, run.scene.actors.get_mut(&a)) {
                 follow_body(x, b, !fights || run.water);
@@ -376,11 +365,7 @@ impl<S: EventStore> Engine<S> {
     /// A person the fight killed (`FightStatus::Dead`: a choke, a shock death) dies in his world body
     /// too, by the cause the fight told; a body that is dead already keeps its own cause. A cause the
     /// fight cannot give a body (`body_death`) is a gap.
-    pub(in super::super) fn fight_deaths(
-        &mut self,
-        run: &SceneRun,
-        told: &BTreeMap<ActorId, String>,
-    ) {
+    pub(super) fn fight_deaths(&mut self, run: &SceneRun, told: &BTreeMap<ActorId, String>) {
         let Some(f) = run.scene.fight.as_ref() else {
             return;
         };
@@ -415,11 +400,7 @@ impl<S: EventStore> Engine<S> {
     /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused and
     /// left as he was, at his last daily step, with nothing logged (see `admit`): the world layer
     /// goes on with him as with anybody outside a scene.
-    pub(in super::super) fn catch_up_newcomer(
-        &mut self,
-        pid: PersonId,
-        now: Instant,
-    ) -> Result<(), SceneError> {
+    pub(super) fn catch_up_newcomer(&mut self, pid: PersonId, now: Instant) -> Result<(), SceneError> {
         let before = self
             .st
             .people
@@ -434,12 +415,10 @@ impl<S: EventStore> Engine<S> {
         }
         self.st.people.insert(pid, before);
         self.st.gaps = gaps;
-        Err(SceneError::Spec(format!(
-            "{pid:?} does not live to this minute"
-        )))
+        Err(SceneError::Spec(format!("{pid:?} does not live to this minute")))
     }
 
-    pub(in super::super) fn person_lives(&self, pid: PersonId) -> bool {
+    pub(super) fn person_lives(&self, pid: PersonId) -> bool {
         self.st.people.get(pid).is_some_and(|p| p.core.alive)
     }
 
@@ -449,7 +428,7 @@ impl<S: EventStore> Engine<S> {
     /// A person without a body, or whose skills cannot be read, is refused. A species the biosphere does
     /// not list comes back as the gap `world.dispatch.species`: the caller reports it once nothing refuses
     /// the person any more.
-    pub(in super::super) fn load_actor(
+    pub(super) fn load_actor(
         &self,
         pid: PersonId,
         pos: we_core::geo::Xy,
@@ -472,10 +451,7 @@ impl<S: EventStore> Engine<S> {
             };
             // `s` is out of `self.scenes` while it loads, so it is asked first.
             if s.consumed.contains(&it.id)
-                || self
-                    .scenes
-                    .values()
-                    .any(|run| run.scene.consumed.contains(&it.id))
+                || self.scenes.values().any(|run| run.scene.consumed.contains(&it.id))
                 || s.items.get(&it.id).is_some_and(|x| x.holder != Some(actor))
                 || self.moved_copy(it, None).is_some()
             {

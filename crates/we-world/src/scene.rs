@@ -365,6 +365,7 @@ impl<S: EventStore> Engine<S> {
         }
         spec
     }
+
 }
 
 /// \[NEW\] Moments without any chaser perceiving the quarry after which a chase is lost.

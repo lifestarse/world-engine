@@ -2,75 +2,33 @@ use super::*;
 
 impl Body {
     /// Fall from height onto a surface.
-    pub fn fall(
-        &mut self,
-        height_m: f64,
-        surface: crate::injury::FallSurface,
-        out: &mut Vec<BodyEvent>,
-    ) -> crate::injury::FallResult {
-        let r = crate::injury::fall(
-            &self.phys,
-            height_m,
-            surface,
-            we_checks::body_ref::G,
-            None,
-            &self.dice(),
-            &self.key().sub(("fall", self.ms_key())),
-            self.now(),
-        );
+    pub fn fall(&mut self, height_m: f64, surface: crate::injury::FallSurface, out: &mut Vec<BodyEvent>) -> crate::injury::FallResult {
+        let r = crate::injury::fall(&self.phys, height_m, surface, we_checks::body_ref::G, None, &self.dice(), &self.key().sub(("fall", self.ms_key())), self.now());
         if let Some(w) = r.wound.clone() {
             self.add_wound(w, out);
         }
         if !self.posture.is_lying() {
             self.posture = Posture::LieDown;
-            Sink {
-                epoch: self.epoch,
-                out,
-            }
-            .push(BodyEventKind::Prone, Some(Cause::Fall), self.t_s);
+            Sink { epoch: self.epoch, out }.push(BodyEventKind::Prone, Some(Cause::Fall), self.t_s);
         }
         r
     }
 
     /// Burn by a radiant flux over exposed parts.
-    pub fn burn(
-        &mut self,
-        flux_kw_m2: f64,
-        seconds: f64,
-        parts: &[BodyPart],
-        side_share: f64,
-        out: &mut Vec<BodyEvent>,
-    ) -> crate::injury::BurnResult {
-        let r = crate::injury::burn(
-            &self.phys,
-            flux_kw_m2,
-            seconds,
-            parts,
-            side_share,
-            &self.key().sub(("burn", self.ms_key())),
-            self.now(),
-        );
+    pub fn burn(&mut self, flux_kw_m2: f64, seconds: f64, parts: &[BodyPart], side_share: f64, out: &mut Vec<BodyEvent>) -> crate::injury::BurnResult {
+        let r = crate::injury::burn(&self.phys, flux_kw_m2, seconds, parts, side_share, &self.key().sub(("burn", self.ms_key())), self.now());
         for w in r.wounds.clone() {
             self.add_wound(w, out);
         }
         if r.burn_shock {
-            Sink {
-                epoch: self.epoch,
-                out,
-            }
-            .push(BodyEventKind::BurnShock, Some(Cause::Burn), self.t_s);
+            Sink { epoch: self.epoch, out }.push(BodyEventKind::BurnShock, Some(Cause::Burn), self.t_s);
         }
         r
     }
 
     /// First aid with a degree the caller already rolled: press (PRESS_FACTOR 0.2), bandage (degree; severity-5
     /// floor), tourniquet (all wounds on the limb), legs up. See care::aid_by for the helper's own check.
-    pub fn aid(
-        &mut self,
-        kind: we_contracts::scales::AidKind,
-        wound: Option<WoundId>,
-        degree: we_core::scale::Degree,
-    ) -> bool {
+    pub fn aid(&mut self, kind: we_contracts::scales::AidKind, wound: Option<WoundId>, degree: we_core::scale::Degree) -> bool {
         use we_contracts::scales::AidKind;
         match kind {
             AidKind::LegsUp => {
@@ -79,9 +37,7 @@ impl Body {
             }
             _ => {
                 let Some(id) = wound else { return false };
-                let Some(w) = self.wounds.iter().find(|w| w.id == id) else {
-                    return false;
-                };
+                let Some(w) = self.wounds.iter().find(|w| w.id == id) else { return false };
                 let (on_limb, part) = (w.on_limb(), w.part);
                 match kind {
                     AidKind::Press => {
@@ -135,14 +91,7 @@ impl Body {
             return false;
         }
         let at = self.t_s;
-        self.vit.faint(
-            cause,
-            &mut Sink {
-                epoch: self.epoch,
-                out,
-            },
-            at,
-        );
+        self.vit.faint(cause, &mut Sink { epoch: self.epoch, out }, at);
         self.vit.unconscious_s = FIGHT_FAINT_ON_S;
         true
     }
@@ -171,15 +120,7 @@ impl Body {
             }
         }
         let (at, blood_down) = (self.t_s, self.blood.keeps_down(self.blood_volume_l()));
-        self.vit.end_faint(
-            blood_down,
-            cause,
-            &mut Sink {
-                epoch: self.epoch,
-                out,
-            },
-            at,
-        )
+        self.vit.end_faint(blood_down, cause, &mut Sink { epoch: self.epoch, out }, at)
     }
 
     /// A death in a fight (w3 3.15): the body dies of `cause` at its clock, the Death event goes to `out`. False
@@ -189,14 +130,7 @@ impl Body {
             return false;
         }
         let at = self.t_s;
-        self.vit.die(
-            cause,
-            &mut Sink {
-                epoch: self.epoch,
-                out,
-            },
-            at,
-        );
+        self.vit.die(cause, &mut Sink { epoch: self.epoch, out }, at);
         true
     }
 
@@ -212,18 +146,9 @@ impl Body {
             return None;
         }
         let limit = crate::water::apnea_s(1.0, 0.0, self.profile.apnea_trained);
-        let r = resuscitate(
-            self.water.under_s,
-            self.water.water_c,
-            limit,
-            &self.dice(),
-            &self.key(),
-        );
+        let r = resuscitate(self.water.under_s, self.water.water_c, limit, &self.dice(), &self.key());
         let at = self.t_s;
-        let mut sink = Sink {
-            epoch: self.epoch,
-            out,
-        };
+        let mut sink = Sink { epoch: self.epoch, out };
         if self.water.arrest {
             if r.alive && !self.vit.death_reported {
                 self.vit.alive = true;
@@ -242,12 +167,7 @@ impl Body {
             m.strength = strength;
             m.cognition = cog;
             self.mods.retain(|x| x.name != ModName::AfterDrowning);
-            self.mods.push(Mod {
-                name: ModName::AfterDrowning,
-                until_s: Some(at + secs),
-                mult: m,
-                cough: true,
-            });
+            self.mods.push(Mod { name: ModName::AfterDrowning, until_s: Some(at + secs), mult: m, cough: true });
         }
         Some(r)
     }
@@ -259,40 +179,21 @@ impl Body {
         self.catch(id, contacts, mult, p, &dice, &key)
     }
 
-    pub(in super::super) fn catch(
-        &mut self,
-        id: IllnessId,
-        n: u32,
-        mult: f64,
-        p: &BodyParams,
-        dice: &DiceSource,
-        key: &RollKey,
-    ) -> bool {
-        let Some(spec) = p.illnesses.get(&id) else {
-            return false;
-        };
+    pub(super) fn catch(&mut self, id: IllnessId, n: u32, mult: f64, p: &BodyParams, dice: &DiceSource, key: &RollKey) -> bool {
+        let Some(spec) = p.illnesses.get(&id) else { return false };
         if self.illnesses.iter().any(|i| i.id == id) || self.immune.contains_key(&id) || n == 0 {
             return false;
         }
         let v = crate::illness::effective_virulence(spec.virulence, n, mult);
         let ctx = StepCtx::default();
         let sheet = self.actor_sheet(&ctx, p);
-        let Ok(res) =
-            Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id)))
-        else {
-            return false;
-        };
+        let Ok(res) = Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id))) else { return false };
         if res.success {
             return false;
         }
         let severe = res.effect == we_checks::saves::SaveEffect::Severe;
         let days = illness_days(spec, dice.unit(&key.sub(("days", id))));
-        self.illnesses.push(Illness {
-            id,
-            since: self.now_min(),
-            days,
-            severe,
-        });
+        self.illnesses.push(Illness { id, since: self.now_min(), days, severe });
         true
     }
 
@@ -302,21 +203,10 @@ impl Body {
     /// formulas of s06 3.6 and 3.7 multiply by `effort_speed` themselves (also the speeds that water
     /// limits and the power of a drag). `caps().speed` is `speed_cap * effort_speed`. `strength` holds
     /// the effort already, so `max_force_n` gets the factor 1.
-    pub fn mover_view(
-        &self,
-        load_kg: f64,
-        ctx: &StepCtx,
-        p: &BodyParams,
-    ) -> crate::locomotion::MoverView {
+    pub fn mover_view(&self, load_kg: f64, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::MoverView {
         let mut effort = exertion::effort_mods(self.effort.frac(), p);
         let effort_speed = std::mem::replace(&mut effort.speed, 1.0);
-        let c = full_caps(
-            &self.phys,
-            &self.wounds,
-            &self.profile.old_wounds,
-            self.blood.lost_l,
-            &self.state_mult_x(ctx, p, true, &effort),
-        );
+        let c = full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, true, &effort));
         let healthy = Capacities::of_body(&self.phys);
         crate::locomotion::MoverView {
             age: self.profile.age,
@@ -334,34 +224,10 @@ impl Body {
     }
 
     /// Speech budget of the body for a window (s06 3.22).
-    pub fn speech_budget(
-        &self,
-        seconds: f64,
-        volume: we_contracts::scales::Volume,
-        ctx: &StepCtx,
-        p: &BodyParams,
-    ) -> we_contracts::body::SpeechBudget {
-        let sev = |part: BodyPart| {
-            self.wounds
-                .iter()
-                .filter(|w| w.part == part)
-                .map(|w| w.severity)
-                .max()
-                .unwrap_or(0)
-        };
-        let silenced = !self.vit.alive
-            || !self.vit.conscious()
-            || self.asleep()
-            || (self.water.in_water && self.water.head != HeadPos::Above)
-            || matches!(
-                self.airway,
-                AirwayState::Held | AirwayState::Choking | AirwayState::None
-            );
-        let cs = thermal::cold_shock(
-            self.water.in_water,
-            self.water.water_c,
-            self.water.immersed_s,
-        );
+    pub fn speech_budget(&self, seconds: f64, volume: we_contracts::scales::Volume, ctx: &StepCtx, p: &BodyParams) -> we_contracts::body::SpeechBudget {
+        let sev = |part: BodyPart| self.wounds.iter().filter(|w| w.part == part).map(|w| w.severity).max().unwrap_or(0);
+        let silenced = !self.vit.alive || !self.vit.conscious() || self.asleep() || (self.water.in_water && self.water.head != HeadPos::Above) || matches!(self.airway, AirwayState::Held | AirwayState::Choking | AirwayState::None);
+        let cs = thermal::cold_shock(self.water.in_water, self.water.water_c, self.water.immersed_s);
         let inp = crate::speech::SpeechInput {
             breath: Some(exertion::breath(&self.effort, None, false, p)),
             chest_sev: sev(BodyPart::Chest),
@@ -407,16 +273,10 @@ impl Body {
         self.sync_mass();
         let growing = self.profile.age < GROWTH_END_Y;
         // The growth ends inside this call: grow up to its end first, then age as an adult.
-        let grown = self.profile.grow(if growing && new_age > GROWTH_END_Y {
-            GROWTH_END_Y
-        } else {
-            new_age
-        })?;
+        let grown = self.profile.grow(if growing && new_age > GROWTH_END_Y { GROWTH_END_Y } else { new_age })?;
         let mut r = self.needs.reserves.clone();
         if growing {
-            let fat_ref = |kg0: f64, at: &BodyProfile| {
-                kg0 * deurenberg_fat(kg0 / (at.cm / 100.0 * at.cm / 100.0), at.age, at.sex)
-            };
+            let fat_ref = |kg0: f64, at: &BodyProfile| kg0 * deurenberg_fat(kg0 / (at.cm / 100.0 * at.cm / 100.0), at.age, at.sex);
             let dk = grown.kg - self.profile.kg;
             let kg0 = (r.kg0 + dk).max(1e-3);
             let d_fat = fat_ref(kg0, &grown) - fat_ref(r.kg0, &self.profile);
@@ -429,11 +289,7 @@ impl Body {
             r.kg0 = kg0;
             r.lean0_kg = (r.lean0_kg + dk - d_fat).max(1e-3);
         }
-        let mut np = if grown.age < new_age {
-            grown.grow(new_age)?
-        } else {
-            grown
-        };
+        let mut np = if grown.age < new_age { grown.grow(new_age)? } else { grown };
         r.age = np.age;
         r.cm = np.cm;
         r.tbw0_l = crate::needs::tbw_l(r.kg0, r.cm, r.age, r.sex);
@@ -486,14 +342,12 @@ impl Body {
     /// `Reserves::owed_kcal` keeps the body's mass (integration v2, T1). A step cut into chemistry or
     /// acute pieces re-reads the MET per piece, so this is exact for one calm piece only.
     pub fn spend_kcal(&self, minutes: f64, act: &BodyAction) -> f64 {
-        self.needs
-            .reserves
-            .spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
+        self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
     }
 
     /// Maximal force of a hand at these capacities, N (s06 3.5). The strength holds the effort and the
     /// cold hands already, so both factors are 1 (each counts once, DECISIONS 59).
-    pub(in super::super) fn force_of(&self, caps: &Capacities) -> f64 {
+    pub(super) fn force_of(&self, caps: &Capacities) -> f64 {
         exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
     }
 
@@ -504,10 +358,7 @@ impl Body {
     pub fn hold_limits(&self, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::HoldLimits {
         let arms = crate::injury::part_factors(&self.wounds);
         let hands = if self.vit.conscious() {
-            [BodyPart::LeftArm, BodyPart::RightArm]
-                .into_iter()
-                .filter(|&a| arms[a as usize] > 0.0)
-                .count() as u8
+            [BodyPart::LeftArm, BodyPart::RightArm].into_iter().filter(|&a| arms[a as usize] > 0.0).count() as u8
         } else {
             0
         };
@@ -524,14 +375,7 @@ impl Body {
     /// `env.load_kg` is extra and `speed_ms` adds it on top, so a load belongs in one of the two,
     /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the sprint speed with the effort left
     /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`.
-    pub fn timing_view(
-        &self,
-        load_kg: f64,
-        env: &crate::locomotion::MoveEnv,
-        reaction_ms: f64,
-        ctx: &StepCtx,
-        p: &BodyParams,
-    ) -> crate::timing::TimingView {
+    pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
         let caps = self.caps(ctx, p);
         crate::timing::TimingView {
@@ -547,7 +391,7 @@ impl Body {
 
     /// Stable-partitions the wounds so the ones that fit the schema come first and returns their
     /// count; records `DataGap::WoundRow` when any does not fit (w1 3.15 c).
-    pub(in super::super) fn valid_wounds_first(&mut self) -> usize {
+    pub(super) fn valid_wounds_first(&mut self) -> usize {
         if self.wounds.iter().all(Wound::fits_schema) {
             return self.wounds.len();
         }
@@ -561,18 +405,7 @@ impl Body {
 /// striker's hand bruise applied to the attacker. Melee: the defender's dodge/parry is rolled here with
 /// 'defense_dis' and compared by opposed(); missiles: defence disadvantage becomes attacker advantage.
 #[allow(clippy::too_many_arguments)]
-pub fn strike(
-    attacker: &mut Body,
-    defender: &mut Body,
-    weapon: &we_checks::combat::Weapon,
-    opts: &we_checks::combat::AttackOpts,
-    defense_dis: u32,
-    ctx: &StepCtx,
-    p: &BodyParams,
-    key: &RollKey,
-    out_att: &mut Vec<BodyEvent>,
-    out_def: &mut Vec<BodyEvent>,
-) -> Result<StrikeResult, CheckError> {
+pub fn strike(attacker: &mut Body, defender: &mut Body, weapon: &we_checks::combat::Weapon, opts: &we_checks::combat::AttackOpts, defense_dis: u32, ctx: &StepCtx, p: &BodyParams, key: &RollKey, out_att: &mut Vec<BodyEvent>, out_def: &mut Vec<BodyEvent>) -> Result<StrikeResult, CheckError> {
     let judge = Judge::standard();
     let src = DiceSource::new(defender.seed, DiceScope::Fight);
     let att = attacker.actor_sheet(ctx, p);
@@ -590,24 +423,11 @@ pub fn strike(
     let hit = rec.hit();
     let at = defender.t_s;
     if !hit {
-        Sink {
-            epoch: defender.epoch,
-            out: out_def,
-        }
-        .push(BodyEventKind::Miss, Some(Cause::Fight), at);
-        return Ok(StrikeResult {
-            hit: false,
-            part: rec.part(),
-            wound: None,
-            striker_wound: None,
-        });
+        Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Miss, Some(Cause::Fight), at);
+        return Ok(StrikeResult { hit: false, part: rec.part(), wound: None, striker_wound: None });
     }
     let dmg = judge.resolve_damage(&rec, &att, &def, weapon, &src, None)?;
-    Sink {
-        epoch: defender.epoch,
-        out: out_def,
-    }
-    .push(BodyEventKind::Hit, Some(Cause::Fight), at);
+    Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Hit, Some(Cause::Fight), at);
     let wound = dmg.wound().map(|w| {
         defender.add_check_wound(w, out_def);
         w.id
@@ -616,45 +436,24 @@ pub fn strike(
         attacker.add_check_wound(w, out_att);
         w.id
     });
-    let legs_out = defender
-        .wounds
-        .iter()
-        .any(|w| matches!(w.part, BodyPart::LeftLeg | BodyPart::RightLeg) && w.severity >= 4);
+    let legs_out = defender.wounds.iter().any(|w| matches!(w.part, BodyPart::LeftLeg | BodyPart::RightLeg) && w.severity >= 4);
     if legs_out && !defender.posture.is_lying() && !defender.water.in_water {
         defender.posture = Posture::LieDown;
-        Sink {
-            epoch: defender.epoch,
-            out: out_def,
-        }
-        .push(BodyEventKind::Prone, Some(Cause::Fight), at);
+        Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Prone, Some(Cause::Fight), at);
     }
-    Ok(StrikeResult {
-        hit: true,
-        part: rec.part(),
-        wound,
-        striker_wound,
-    })
+    Ok(StrikeResult { hit: true, part: rec.part(), wound, striker_wound })
 }
 
 impl Body {
     /// threat (s06 3.17-3.18): intensity from facts; with dice a fear save sets the fear state.
-    pub fn threat(
-        &mut self,
-        kind: &crate::arousal::ThreatKind<'_>,
-        roll: bool,
-        ctx: &StepCtx,
-        p: &BodyParams,
-    ) -> (f64, Option<FearState>) {
+    pub fn threat(&mut self, kind: &crate::arousal::ThreatKind<'_>, roll: bool, ctx: &StepCtx, p: &BodyParams) -> (f64, Option<FearState>) {
         let i = crate::arousal::threat_level(kind, &self.phys, self.blood_volume_l(), p);
         if !roll || i <= 0.0 || !self.vit.conscious() {
             return (i, None);
         }
         let sheet = self.actor_sheet(ctx, p);
         let key = self.key().sub(("fear", self.ms_key(), (i * 10.0) as i64));
-        let st = match Judge::standard()
-            .save_fear(&sheet, i, &self.dice(), &key)
-            .map(|r| r.effect)
-        {
+        let st = match Judge::standard().save_fear(&sheet, i, &self.dice(), &key).map(|r| r.effect) {
             Ok(we_checks::saves::SaveEffect::Panic) => FearState::Panic,
             Ok(we_checks::saves::SaveEffect::Shaken) => FearState::Shaken,
             _ => FearState::Steady,
@@ -664,49 +463,17 @@ impl Body {
     }
 
     /// Frostbite from a wind chill exposure on parts.
-    pub fn frostbite(
-        &mut self,
-        air_c: f64,
-        wind_kmh: f64,
-        minutes: f64,
-        parts: &[BodyPart],
-        p: &BodyParams,
-        out: &mut Vec<BodyEvent>,
-    ) {
+    pub fn frostbite(&mut self, air_c: f64, wind_kmh: f64, minutes: f64, parts: &[BodyPart], p: &BodyParams, out: &mut Vec<BodyEvent>) {
         let g = p.cfg.frost_grades;
-        let ws = crate::injury::frostbite(
-            air_c,
-            wind_kmh,
-            minutes,
-            parts,
-            g,
-            &self.key().sub(("frost", self.ms_key())),
-            self.now(),
-        );
+        let ws = crate::injury::frostbite(air_c, wind_kmh, minutes, parts, g, &self.key().sub(("frost", self.ms_key())), self.now());
         for w in ws {
-            Sink {
-                epoch: self.epoch,
-                out,
-            }
-            .push(
-                BodyEventKind::Frostbite { part: w.part },
-                Some(Cause::Frost),
-                self.t_s,
-            );
+            Sink { epoch: self.epoch, out }.push(BodyEventKind::Frostbite { part: w.part }, Some(Cause::Frost), self.t_s);
             self.add_wound(w, out);
         }
     }
 
     /// step_daily: exposure to sick contacts (one save per illness), then a day of stepping.
-    pub fn step_daily(
-        &mut self,
-        contacts_ill: &[(IllnessId, u32)],
-        env: &we_contracts::body::BodyEnv,
-        act: &BodyAction,
-        ctx: &StepCtx,
-        p: &BodyParams,
-        out: &mut Vec<BodyEvent>,
-    ) {
+    pub fn step_daily(&mut self, contacts_ill: &[(IllnessId, u32)], env: &we_contracts::body::BodyEnv, act: &BodyAction, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) {
         let mut caught = Vec::new();
         for &(id, n) in contacts_ill {
             if self.expose(id, n, 1.0, p) {
@@ -714,15 +481,7 @@ impl Body {
             }
         }
         for id in caught {
-            Sink {
-                epoch: self.epoch,
-                out,
-            }
-            .push(
-                BodyEventKind::FellIll { id },
-                Some(Cause::Illness),
-                self.t_s,
-            );
+            Sink { epoch: self.epoch, out }.push(BodyEventKind::FellIll { id }, Some(Cause::Illness), self.t_s);
         }
         self.step(ctx.day_min * 60.0, env, act, ctx, p, out);
     }

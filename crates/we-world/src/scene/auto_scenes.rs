@@ -245,7 +245,7 @@ impl<S: EventStore> Engine<S> {
 /// \[NEW\] The link actions that are speech (w2 3.9): the act, the line voiced when the actor gives
 /// no words of his own (like [`stage::act_line`], it only fills the text slot) and the volume.
 /// None = the action is no speech.
-pub(in super::super) fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
+pub(super) fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
     Some(match action {
         ActionId::Order => (
             SpeechAct::Order,
@@ -267,7 +267,7 @@ pub(in super::super) fn link_words(action: ActionId) -> Option<(SpeechAct, &'sta
 
 /// The scene copy of an actor follows his world body (w3 3.15: the body owns blood and
 /// consciousness). `posture`: the body's posture too; that of a fighter on land is the fight's.
-pub(in super::super) fn follow_body(x: &mut SceneActor, b: &we_body::body::Body, posture: bool) {
+pub(super) fn follow_body(x: &mut SceneActor, b: &we_body::body::Body, posture: bool) {
     x.alive = x.alive && b.vit.alive;
     x.asleep = b.asleep();
     x.unconscious = b.vit.loc_cause.is_some();
@@ -293,7 +293,7 @@ pub(crate) fn felt_kind(code: &str) -> FeltKind {
 }
 
 /// The actors woken in these scene events (w2 2.4 `Woke`), each with the cause for his body.
-pub(in super::super) fn woken(
+pub(super) fn woken(
     events: &[we_links::scene::SceneEvent],
     cause: impl Fn(ActorId) -> we_body::types::Cause,
 ) -> Vec<(ActorId, we_body::types::Cause)> {
@@ -307,7 +307,7 @@ pub(in super::super) fn woken(
 
 /// What woke a sleeper at the perceive point: a sound he heard, else he was shaken awake (a
 /// vibration, w2 3.10).
-pub(in super::super) fn waking_cause(percepts: Option<&Vec<Percept>>) -> we_body::types::Cause {
+pub(super) fn waking_cause(percepts: Option<&Vec<Percept>>) -> we_body::types::Cause {
     let heard = percepts.is_some_and(|l| {
         l.iter()
             .any(|x| matches!(x.level, we_contracts::scales::PerceptLevel::Hearing(_)))
@@ -321,7 +321,7 @@ pub(in super::super) fn waking_cause(percepts: Option<&Vec<Percept>>) -> we_body
 
 /// Steps a body that is behind `at` up to it, at the mean MET logged since its last step (as the
 /// daily step would have done). The logged minutes are spent either way.
-pub(in super::super) fn catch_up_body(
+pub(super) fn catch_up_body(
     p: &mut we_sim::Person,
     at: Instant,
     env: &we_contracts::body::BodyEnv,
@@ -346,7 +346,7 @@ pub(in super::super) fn catch_up_body(
 }
 
 /// A body event as the row `tell_body_events` reads: whose, kind code, cause code.
-pub(in super::super) fn body_cue_row(
+pub(super) fn body_cue_row(
     a: ActorId,
     e: &we_body::types::BodyEvent,
 ) -> (ActorId, String, Option<String>) {
@@ -355,7 +355,7 @@ pub(in super::super) fn body_cue_row(
 }
 
 /// The outcome row of a controller's move for the scene log. `undone`: his free act came to nothing.
-pub(in super::super) fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
+pub(super) fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
     let done = !undone
         && matches!(
             v.feel,
@@ -385,7 +385,7 @@ pub(in super::super) fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
 
 /// The scene log handed to the links at the end (w3 2): None when the end is not a valid code;
 /// an error when the scene's fingerprint cannot be computed.
-pub(in super::super) fn scene_log(
+pub(super) fn scene_log(
     run: &SceneRun,
     end: &str,
     fight_reason: Option<FightEndReason>,

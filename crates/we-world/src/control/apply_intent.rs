@@ -27,18 +27,23 @@ impl<S: EventStore> Engine<S> {
                 frame: frame.clone(),
             },
         };
-        let say = intent.speech.as_ref().map(|sp| {
-            // Speech that came without words is voiced by the act's fixed line
-            // (stage::act_line) rather than silently dropped.
-            let t = sp
-                .text
-                .clone()
-                .filter(|t| !t.0.trim().is_empty())
-                .unwrap_or_else(|| {
-                    we_contracts::perception::SpeechText(crate::stage::act_line(sp.act).to_string())
-                });
-            (t, sp.volume, sp.act)
-        });
+        let say = intent
+            .speech
+            .as_ref()
+            .map(|sp| {
+                // Speech that came without words is voiced by the act's fixed line
+                // (stage::act_line) rather than silently dropped.
+                let t = sp
+                    .text
+                    .clone()
+                    .filter(|t| !t.0.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        we_contracts::perception::SpeechText(
+                            crate::stage::act_line(sp.act).to_string(),
+                        )
+                    });
+                (t, sp.volume, sp.act)
+            });
         let to = intent.speech.as_ref().and_then(|sp| match &sp.to {
             Some(we_contracts::control::SpeechTo::One(
                 we_contracts::control::EntityRef::Known(h)
@@ -79,9 +84,7 @@ impl<S: EventStore> Engine<S> {
             });
         } else {
             match kind {
-                MenuKind::World { verb, .. }
-                    if crate::observe::SAFE_VERBS.contains(&verb.as_str()) =>
-                {
+                MenuKind::World { verb, .. } if crate::observe::SAFE_VERBS.contains(&verb.as_str()) => {
                     // A safe verb (look around, listen, be silent) changes nothing: a minute passes.
                     minutes = 1;
                     result = VerbKey::new(&verb).ok().map(|v| OutcomeView {
@@ -168,10 +171,9 @@ impl<S: EventStore> Engine<S> {
     /// The road of `person` to the neighbouring place `to` when he sets out at `at`, from the place
     /// whose exits his menu offers (`Engine::place_of`: the street for somebody off the graph).
     pub(crate) fn go_road(&self, person: PersonId, to: PlaceId, at: Instant) -> RoadTime {
-        self.place_of(person)
-            .map_or(RoadTime::Unknown, |(_, here)| {
-                self.or.road_time(&self.st, person, here, to, at)
-            })
+        self.place_of(person).map_or(RoadTime::Unknown, |(_, here)| {
+            self.or.road_time(&self.st, person, here, to, at)
+        })
     }
 
     /// The gaps (code, subject) of the open ground `person` crosses to the neighbouring place `to` at
@@ -183,9 +185,7 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Vec<(&'static str, &'static str)> {
         match self.place_of(person) {
-            Some((_, here))
-                if we_sim::agents::road_outside(&self.st, &self.or, person, here, to) =>
-            {
+            Some((_, here)) if we_sim::agents::road_outside(&self.st, &self.or, person, here, to) => {
                 self.or.road_ground_gaps(&self.st, person, at)
             }
             _ => Vec::new(),
@@ -199,22 +199,13 @@ impl<S: EventStore> Engine<S> {
         let (_, here) = self.place_of(person)?;
         let pace = we_sim::oracles::WalkPace::of(&self.st, &self.or, person, at)?;
         let open = we_sim::agents::road_outside(&self.st, &self.or, person, here, to);
-        Some(if open {
-            pace.outdoors_ms
-        } else {
-            pace.indoors_ms
-        })
+        Some(if open { pace.outdoors_ms } else { pace.indoors_ms })
     }
 
     /// A walk of `minutes` from now is an act like every other daily verb: its effort is logged and he
     /// is on screen until its end, so the time on the road is no off-screen rest (DECISIONS.md 35).
     /// `pace_m_s` is the pace he walked at (`go_pace`).
-    pub(in super::super) fn walked(
-        &mut self,
-        person: PersonId,
-        minutes: i64,
-        pace_m_s: Option<f64>,
-    ) {
+    pub(super) fn walked(&mut self, person: PersonId, minutes: i64, pace_m_s: Option<f64>) {
         use we_contracts::effect::Effect;
         use we_contracts::scales::NeedKey;
         // MET x 10 x minutes, as the world verbs report it (w1 3.10).
@@ -232,15 +223,8 @@ impl<S: EventStore> Engine<S> {
         let spent = Span::minutes(minutes);
         // One batch: the effort covers the minutes of the time effect beside it.
         let fx = [
-            Effect::Need {
-                who: person,
-                need: NeedKey::Fatigue,
-                delta,
-            },
-            Effect::Time {
-                who: ActorId::Person(person),
-                spent,
-            },
+            Effect::Need { who: person, need: NeedKey::Fatigue, delta },
+            Effect::Time { who: ActorId::Person(person), spent },
         ];
         let end = self.st.now.saturating_add(spent);
         match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, end) {
@@ -251,7 +235,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Speech outside a scene: everybody at the same place hears the words (rooms and yards are
     /// within the speech range of the daily mode); controllers there get it in their inbox.
-    pub(in super::super) fn say_daily(
+    pub(super) fn say_daily(
         &mut self,
         speaker: PersonId,
         text: &SpeechText,

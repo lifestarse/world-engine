@@ -6,11 +6,7 @@ fn moves_for(st: &FightState, kinds: &[u8]) -> Vec<(ActorId, Move)> {
     ids.iter()
         .zip(kinds)
         .map(|(a, k)| {
-            let foe = ids
-                .iter()
-                .copied()
-                .find(|b| st.sides.get(b) != st.sides.get(a))
-                .unwrap();
+            let foe = ids.iter().copied().find(|b| st.sides.get(b) != st.sides.get(a)).unwrap();
             match k % 5 {
                 0 => mv(*a, MoveKind::Strike, at(foe), TargetKind::Enemy),
                 1 => mv(*a, MoveKind::Shove, at(foe), TargetKind::Enemy),
@@ -23,11 +19,7 @@ fn moves_for(st: &FightState, kinds: &[u8]) -> Vec<(ActorId, Move)> {
 }
 
 fn arena(xs: &[(f64, f64)]) -> FightState {
-    let rows: Vec<(u64, f64, f64, u64)> = xs
-        .iter()
-        .enumerate()
-        .map(|(i, (x, y))| (i as u64 + 1, *x, *y, (i % 2) as u64 + 1))
-        .collect();
+    let rows: Vec<(u64, f64, f64, u64)> = xs.iter().enumerate().map(|(i, (x, y))| (i as u64 + 1, *x, *y, (i % 2) as u64 + 1)).collect();
     state(&rows)
 }
 

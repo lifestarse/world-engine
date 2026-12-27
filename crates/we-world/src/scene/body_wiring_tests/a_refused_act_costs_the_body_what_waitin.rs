@@ -3,7 +3,7 @@ use super::*;
 /// A free act that was refused is no deed for the links: who was refused the flight stands where
 /// he would have stood waiting.
 #[test]
-pub(in super::super) fn a_refused_free_flight_moves_nobody() {
+pub(super) fn a_refused_free_flight_moves_nobody() {
     let after = |kind: MenuKind| {
         let (mut e, id, [me, _]) = driven_scene();
         e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending {
@@ -17,11 +17,7 @@ pub(in super::super) fn a_refused_free_flight_moves_nobody() {
             matches!(w, WorldEvent::MoveFailed { actor, cause, .. } if actor == me.0 && cause == "act.refused")
         });
         let x = &e.scenes[&id].scene.actors[&me.0];
-        assert!(
-            x.run_ms.is_some_and(|v| v > 0.0),
-            "he could run: {:?}",
-            x.run_ms
-        );
+        assert!(x.run_ms.is_some_and(|v| v > 0.0), "he could run: {:?}", x.run_ms);
         (refused, x.pos)
     };
     let flee = MenuKind::Free {
@@ -40,7 +36,7 @@ pub(in super::super) fn a_refused_free_flight_moves_nobody() {
 /// Who goes up to somebody in a scene stands beside him then and can touch him. Who lies is told that it
 /// is his posture, and who goes up to one who is not on the arena that he does not reach him.
 #[test]
-pub(in super::super) fn a_free_approach_ends_within_reach() {
+pub(super) fn a_free_approach_ends_within_reach() {
     use we_contracts::control::{EntityRef, Frame, Handle};
     for class in ["motion.approach", "motion.walk"] {
         for (hindrance, want) in [
@@ -49,16 +45,9 @@ pub(in super::super) fn a_free_approach_ends_within_reach() {
             ("gone", (Feel::Refused, Some(RefuseReason::ThingNoReach))),
         ] {
             let (mut e, id, [me, other]) = driven_scene();
-            let h = e
-                .sessions
-                .get_mut(&me.1)
-                .unwrap()
-                .handle(crate::control::HKey::Actor(other.0));
+            let h = e.sessions.get_mut(&me.1).unwrap().handle(crate::control::HKey::Actor(other.0));
             let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
-            let (from, far) = (
-                we_core::geo::Xy::new(1.0, 1.0),
-                we_core::geo::Xy::new(2.2, 1.0),
-            );
+            let (from, far) = (we_core::geo::Xy::new(1.0, 1.0), we_core::geo::Xy::new(2.2, 1.0));
             sc.set_pos(me.0, from);
             sc.set_pos(other.0, far);
             match hindrance {
@@ -70,38 +59,21 @@ pub(in super::super) fn a_free_approach_ends_within_reach() {
                 let patient = EntityRef::Stranger(Handle(h));
                 let frame = Frame {
                     class: we_contracts::keys::ClassId::new(class).unwrap(),
-                    roles: [(we_contracts::scales::Role::Patient, patient)]
-                        .into_iter()
-                        .collect(),
+                    roles: [(we_contracts::scales::Role::Patient, patient)].into_iter().collect(),
                     amount: None,
                 };
-                e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending {
-                    kind: MenuKind::Free { frame },
-                    say: None,
-                    to: None,
-                });
+                e.sessions.get_mut(&me.1).unwrap().pending = Some(Pending { kind: MenuKind::Free { frame }, say: None, to: None });
                 e.resolve_moment(id).unwrap();
                 let view = e.sessions[&me.1].inbox.results.last().unwrap();
                 (view.feel, view.refusal)
             };
             assert_eq!(act(&mut e, class), want, "{class}, {hindrance}");
             if hindrance != "none" {
-                assert_eq!(
-                    e.scenes[&id].scene.pos(me.0),
-                    Some(from),
-                    "{class}, {hindrance}"
-                );
+                assert_eq!(e.scenes[&id].scene.pos(me.0), Some(from), "{class}, {hindrance}");
                 continue;
             }
-            assert!(
-                e.scenes[&id].scene.dist(me.0, other.0).unwrap() < 0.7,
-                "{class}"
-            );
-            assert_eq!(
-                act(&mut e, "body_care.embrace").1,
-                None,
-                "{class}: he is in reach"
-            );
+            assert!(e.scenes[&id].scene.dist(me.0, other.0).unwrap() < 0.7, "{class}");
+            assert_eq!(act(&mut e, "body_care.embrace").1, None, "{class}: he is in reach");
         }
     }
 }
@@ -109,7 +81,7 @@ pub(in super::super) fn a_free_approach_ends_within_reach() {
 /// Who is refused a free act is told why: a way out of the scene is left to the Leave move, and
 /// his body has no say in it; an act his body refuses names the body.
 #[test]
-pub(in super::super) fn a_refused_free_act_tells_its_cause_and_its_reason() {
+pub(super) fn a_refused_free_act_tells_its_cause_and_its_reason() {
     use we_contracts::control::{EntityRef, Frame, Handle};
     use we_contracts::keys::ClassId;
     for (class, cause, refusal) in [
@@ -154,18 +126,14 @@ pub(in super::super) fn a_refused_free_act_tells_its_cause_and_its_reason() {
         assert_eq!(causes, [cause], "{class}");
         assert_eq!(e.st.whereabouts.place_of(me.0), Some(here), "{class}");
         let view = e.sessions[&me.1].inbox.results.last().unwrap();
-        assert_eq!(
-            (view.feel, view.refusal),
-            (Feel::Refused, refusal),
-            "{class}"
-        );
+        assert_eq!((view.feel, view.refusal), (Feel::Refused, refusal), "{class}");
     }
 }
 
 /// The fight moves a person by his body: what the scene walks and runs at, spent effort and a tied
 /// leg included.
 #[test]
-pub(in super::super) fn the_fight_moves_at_the_speeds_of_the_body() {
+pub(super) fn the_fight_moves_at_the_speeds_of_the_body() {
     use we_contracts::fight::FightPorts;
     use we_contracts::scales::MoveMode;
     let (mut e, mut run, me) = rainy_scene(true);
@@ -176,18 +144,11 @@ pub(in super::super) fn the_fight_moves_at_the_speeds_of_the_body() {
         e.load_speeds(&mut run.scene, run.site, at);
         let x = &run.scene.actors[&me];
         let ports = we_links::fight::ScenePorts::of(&run.scene);
-        let v = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint].map(|m| {
-            ports
-                .move_speed_m_s(&x.sheet, m)
-                .value()
-                .expect("a known speed")
-        });
+        let v = [MoveMode::Walk, MoveMode::Run, MoveMode::Sprint]
+            .map(|m| ports.move_speed_m_s(&x.sheet, m).value().expect("a known speed"));
         for (fought, walked) in [(v[0], x.walk_ms), (v[1], x.run_ms)] {
             let walked = walked.unwrap();
-            assert!(
-                (fought - walked).abs() < 1e-9,
-                "fight {fought}, scene {walked}"
-            );
+            assert!((fought - walked).abs() < 1e-9, "fight {fought}, scene {walked}");
         }
         v
     };
@@ -199,10 +160,7 @@ pub(in super::super) fn the_fight_moves_at_the_speeds_of_the_body() {
     body(&mut e, pid).effort.w_bal_j = 0.0;
     let spent = speeds(&e, &mut run);
     for i in 0..3 {
-        assert!(
-            spent[i] > 0.0 && spent[i] < rested[i],
-            "{spent:?} vs {rested:?}"
-        );
+        assert!(spent[i] > 0.0 && spent[i] < rested[i], "{spent:?} vs {rested:?}");
     }
     body(&mut e, pid).effort = effort;
     let mut tied = we_body::types::Wound::new(
@@ -221,7 +179,7 @@ pub(in super::super) fn the_fight_moves_at_the_speeds_of_the_body() {
 /// requests:REQ-SIM-29: a wound outside the schema does not bleed, so it is no death risk and
 /// opens no scene; a valid one that bleeds does.
 #[test]
-pub(in super::super) fn an_unfit_wound_opens_no_death_risk_scene() {
+pub(super) fn an_unfit_wound_opens_no_death_risk_scene() {
     for (severity, opens) in [(9, false), (3, true)] {
         let mut e = bare(65, 2, |_| {});
         let p = people(&e);
@@ -237,14 +195,7 @@ pub(in super::super) fn an_unfit_wound_opens_no_death_risk_scene() {
             now,
         );
         (w.severity, w.age_s) = (severity, 10.0);
-        e.st.people
-            .get_mut(p[0])
-            .unwrap()
-            .body
-            .as_mut()
-            .unwrap()
-            .wounds
-            .push(w);
+        e.st.people.get_mut(p[0]).unwrap().body.as_mut().unwrap().wounds.push(w);
         assert!(e.scenes.is_empty());
         e.auto_scenes();
         assert_eq!(!e.scenes.is_empty(), opens, "severity {severity}");
@@ -254,7 +205,7 @@ pub(in super::super) fn an_unfit_wound_opens_no_death_risk_scene() {
 /// An act refused before it began costs the body what waiting costs: nobody walked, ran or went
 /// up to anyone.
 #[test]
-pub(in super::super) fn a_refused_act_costs_the_body_what_waiting_costs() {
+pub(super) fn a_refused_act_costs_the_body_what_waiting_costs() {
     use we_links::ids::ActionId;
     // The moment of a lame person who picks this: the causes of his failed moves, then the
     // effort and the food store of his body.
@@ -312,7 +263,7 @@ pub(in super::super) fn a_refused_act_costs_the_body_what_waiting_costs() {
 /// A scene without a point of its own reads the weather outside once for its whole cast, and
 /// one with a point not at all.
 #[test]
-pub(in super::super) fn a_moment_reads_the_ground_outside_once_for_the_cast() {
+pub(super) fn a_moment_reads_the_ground_outside_once_for_the_cast() {
     use std::sync::atomic::{AtomicU32, Ordering};
     use we_sim::oracles::{WeatherOracle, WeatherSample};
     struct Counted(AtomicU32, WeatherSample);
@@ -357,10 +308,6 @@ pub(in super::super) fn a_moment_reads_the_ground_outside_once_for_the_cast() {
             to: None,
         };
         assert_eq!(order(wait), 0, "nobody does anything timed");
-        assert_eq!(
-            order(act("no_such_verb")),
-            0,
-            "a verb without a timed action"
-        );
+        assert_eq!(order(act("no_such_verb")), 0, "a verb without a timed action");
     }
 }

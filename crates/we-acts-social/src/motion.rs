@@ -8,12 +8,12 @@ use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts::Prim;
-use we_body::locomotion::{self as loco, Carrier, DragEnv, Gait, Ground, MoveEnv, MoverView};
-use we_body::params::BodyParams;
 use we_contracts::scales::{Posture, RefuseReason, Role, TargetKind, WoundKind};
 use we_core::id::ActorId;
 use we_core::math;
 use we_core::scale::{Degree, Difficulty, SkillId};
+use we_body::locomotion::{self as loco, Carrier, DragEnv, Gait, Ground, MoveEnv, MoverView};
+use we_body::params::BodyParams;
 
 pub const FAMILY: &str = "motion";
 
@@ -127,6 +127,7 @@ impl MSurface {
             MSurface::Bottom => 0.0,
         }
     }
+
 }
 
 /// Climb rate by tag, m/s vertical (ladder 0.3-0.5 m/s, Kines 2002 order of magnitude; amateur rock 3-6
@@ -146,14 +147,14 @@ pub const CLIMB_TAGS: [(&str, f64, Difficulty); 7] = [
 // ---------------------------------------------------------------------------------------------
 
 keyed_enum!(
-/// Motion classes: 13 delegated, 21 own.
-MCls {
-    Walk => "walk", Run => "run", Approach => "approach", Retreat => "retreat", Travel => "travel", Swim => "swim", Dive => "dive",
-    ClimbOver => "climb_over", Carry => "carry", PullOut => "pull_out", Sidestep => "sidestep", Turn => "turn", Crouch => "crouch",
-    Crawl => "crawl", Sneak => "sneak", Climb => "climb", ClimbDown => "climb_down", Jump => "jump", Ford => "ford", Drag => "drag",
-    Roll => "roll", Push => "push", Lift => "lift", Load => "load", Unload => "unload", Mount => "mount", Dismount => "dismount",
-    Ride => "ride", Drive => "drive", Row => "row", Sail => "sail", Lead => "lead", Follow => "follow", Fly => "fly",
-});
+    /// Motion classes: 13 delegated, 21 own.
+    MCls {
+        Walk => "walk", Run => "run", Approach => "approach", Retreat => "retreat", Travel => "travel", Swim => "swim", Dive => "dive",
+        ClimbOver => "climb_over", Carry => "carry", PullOut => "pull_out", Sidestep => "sidestep", Turn => "turn", Crouch => "crouch",
+        Crawl => "crawl", Sneak => "sneak", Climb => "climb", ClimbDown => "climb_down", Jump => "jump", Ford => "ford", Drag => "drag",
+        Roll => "roll", Push => "push", Lift => "lift", Load => "load", Unload => "unload", Mount => "mount", Dismount => "dismount",
+        Ride => "ride", Drive => "drive", Row => "row", Sail => "sail", Lead => "lead", Follow => "follow", Fly => "fly",
+    });
 
 keyed_enum!(
     /// Entity kinds the roles accept.
@@ -504,15 +505,7 @@ pub struct MCost {
     pub jump: Option<JumpCalc>,
 }
 
-const STEP_ON: [MCls; 7] = [
-    MCls::Row,
-    MCls::Sail,
-    MCls::Drive,
-    MCls::Ride,
-    MCls::Fly,
-    MCls::Crawl,
-    MCls::Sneak,
-];
+const STEP_ON: [MCls; 7] = [MCls::Row, MCls::Sail, MCls::Drive, MCls::Ride, MCls::Fly, MCls::Crawl, MCls::Sneak];
 
 /// Age of the body crate's light mover view: MActor carries no age, so the view is a reference adult
 /// (Bohannon & Andrews walking-speed peak band, 20-50).
@@ -522,17 +515,8 @@ pub const VIEW_AGE: f64 = 30.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocietyFlag {
-    UseOfOthers {
-        role: Role,
-        what: Ent,
-        owner: ActorId,
-        kind: EntKind,
-        cls: MCls,
-    },
-    ForceOnPerson {
-        who: Ent,
-        cls: MCls,
-    },
+    UseOfOthers { role: Role, what: Ent, owner: ActorId, kind: EntKind, cls: MCls },
+    ForceOnPerson { who: Ent, cls: MCls },
 }
 
 mod class;

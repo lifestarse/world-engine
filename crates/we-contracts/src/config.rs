@@ -487,32 +487,20 @@ pub struct WorldConfig {
 pub const KEY_MAP: &[(&str, &str)] = &[
     ("layout.floors.town", "space.layout.floors_town"),
     ("layout.floors.big_city", "space.layout.floors_big_city"),
-    (
-        "residents.flats_per_floor",
-        "space.residents.flats_per_floor",
-    ),
+    ("residents.flats_per_floor", "space.residents.flats_per_floor"),
     ("residents.per_flat", "space.residents.per_flat_mean"),
     ("places.hide_spots", "space.places.hide_spots"),
     ("places.cover", "space.places.cover"),
     ("public.hours", "space.places.hours"),
     ("transport.kmh", "space.transport.modes.*.kmh"),
     ("transport.capacity", "space.transport.modes.*.capacity"),
-    (
-        "transport.interval_min",
-        "space.transport.modes.*.interval_min",
-    ),
+    ("transport.interval_min", "space.transport.modes.*.interval_min"),
     ("transport.first_min", "space.transport.modes.*.first_min"),
     ("transport.last_min", "space.transport.modes.*.last_min"),
-    (
-        "transport.fare_permille",
-        "space.transport.modes.*.fare_permille",
-    ),
+    ("transport.fare_permille", "space.transport.modes.*.fare_permille"),
     ("envlink.mud_rain_mm", "env.mud_rain_mm"),
     ("fire.crackle_db_1m", "fire.crackle_db_1m"),
-    (
-        "hazards.grain_demand_elasticity",
-        "hazards.grain_demand_elasticity",
-    ),
+    ("hazards.grain_demand_elasticity", "hazards.grain_demand_elasticity"),
     ("law.death", "law.death_penalty"),
     ("law.fine_share", "law.fine_share"),
     ("daily.care", "daily.care"),
@@ -528,19 +516,10 @@ pub const PROVENANCE: &[(&str, Provenance)] = &[
     ("body", Provenance::Proposed),
     ("body.breath_group_s", Provenance::Sourced("Hixon 1973")),
     ("body.cold_hand_grip", Provenance::Sourced("Heus 1995")),
-    (
-        "body.wake_db",
-        Provenance::Sourced("Bruck 2001; Busby 1994"),
-    ),
+    ("body.wake_db", Provenance::Sourced("Bruck 2001; Busby 1994")),
     ("body.required_cof", Provenance::Sourced("Redfern 2001")),
-    (
-        "body.starve_mods.strength",
-        Provenance::Sourced("Keys 1950"),
-    ),
-    (
-        "body.swim_depth_frac",
-        Provenance::Sourced("Drillis & Contini 1966"),
-    ),
+    ("body.starve_mods.strength", Provenance::Sourced("Keys 1950")),
+    ("body.swim_depth_frac", Provenance::Sourced("Drillis & Contini 1966")),
     ("perception", Provenance::Proposed),
     ("fight", Provenance::Proposed),
     ("space", Provenance::Proposed),
@@ -554,7 +533,6 @@ pub const PROVENANCE: &[(&str, Provenance)] = &[
 mod tests;
 
 mod skill_of_speed;
-use skill_of_speed::*;
 
 mod day_part;
 pub use day_part::*;

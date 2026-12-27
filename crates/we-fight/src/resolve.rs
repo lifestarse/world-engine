@@ -12,7 +12,7 @@ use crate::forced::{fear_state, forced_for, verb_of};
 use crate::grapple::{escape, grab, keep, release_far, wrest};
 use crate::kernel::{core_keeps_out, fallen, HYPOXIC_FAINT_S};
 use crate::movement::{approach, breach, flee, retreat, settle_steps, swept, withdraw};
-use crate::ops::{apply_op, ck, cond, Ev, Op};
+use crate::ops::{apply_op, cond, ck, Ev, Op};
 use crate::options::{fill_target, in_water};
 use crate::predicates::*;
 use crate::rescue::{aid, drag, drag_dest};
@@ -25,10 +25,7 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, WoundSpec};
 use we_contracts::fight::*;
 use we_contracts::keys::ZoneId;
-use we_contracts::scales::{
-    AidKind, Airway, BodyEnvEventKind, FearState, FightPlaceKind, FightStatus, GrabWhat, Posture,
-    ShockEffect, VitalStatus,
-};
+use we_contracts::scales::{AidKind, Airway, BodyEnvEventKind, FearState, FightPlaceKind, FightStatus, GrabWhat, Posture, ShockEffect, VitalStatus};
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
@@ -91,9 +88,7 @@ impl<'a> Run<'a> {
     }
     /// Whether the sheet shows a death (a mortal wound, the blood share) that no status tells yet.
     fn untold_death(&self, a: ActorId) -> bool {
-        !self.w.has_status(a, FightStatus::Dead)
-            && !self.w.has_status(a, FightStatus::Drowned)
-            && vital(&self.cx, &self.w, a) == Some(VitalStatus::Dead)
+        !self.w.has_status(a, FightStatus::Dead) && !self.w.has_status(a, FightStatus::Drowned) && vital(&self.cx, &self.w, a) == Some(VitalStatus::Dead)
     }
     /// Tells an untold death: `died` with the statuses of every other death (Dead plus Out), so it is
     /// reported once.
@@ -101,10 +96,7 @@ impl<'a> Run<'a> {
         if !self.untold_death(a) {
             return;
         }
-        let mut e = Ev::new(Code::Died, self.cx.m)
-            .actor(a)
-            .op(Op::Status(a, FightStatus::Dead, true))
-            .op(Op::Status(a, FightStatus::Out, true));
+        let mut e = Ev::new(Code::Died, self.cx.m).actor(a).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
         if let Some(c) = cause {
             e = e.data(json!({"cause": c}));
         }
@@ -116,11 +108,7 @@ impl<'a> Run<'a> {
 /// cannot read his sheet at all (then his vital status is a gap too), so each refused fighter is told. Else the
 /// port itself is missing, which is one gap for everybody (s10 5.3).
 fn port_gap(cx: &Cx, st: &FightState, a: ActorId, g: &Gap) -> Ev {
-    let his = g.subject.is_some()
-        || st
-            .bodies
-            .get(&a)
-            .is_some_and(|s| !cx.p.vital_status(s).is_known());
+    let his = g.subject.is_some() || st.bodies.get(&a).is_some_and(|s| !cx.p.vital_status(s).is_known());
     gap_ev(cx, g, his.then_some(a))
 }
 
@@ -128,37 +116,19 @@ fn port_gap(cx: &Cx, st: &FightState, a: ActorId, g: &Gap) -> Ev {
 /// fallen before, and who died, whatever had put him down before.
 fn fallen_late(told: &[FightEvent], after: &[FightEvent]) -> BTreeSet<ActorId> {
     let before = fallen(told);
-    let died = |a: &ActorId| {
-        after.iter().any(|e| {
-            e.actor == Some(*a)
-                && matches!(
-                    Code::from_key(e.code.as_str()),
-                    Some(Code::Died | Code::Drowned)
-                )
-        })
-    };
-    fallen(after)
-        .into_iter()
-        .filter(|a| !before.contains(a) || died(a))
-        .collect()
+    let died = |a: &ActorId| after.iter().any(|e| e.actor == Some(*a) && matches!(Code::from_key(e.code.as_str()), Some(Code::Died | Code::Drowned)));
+    fallen(after).into_iter().filter(|a| !before.contains(a) || died(a)).collect()
 }
 
 /// The Water place a fighter stands in, if any.
 fn water_place(st: &FightState, a: ActorId) -> Option<ZoneId> {
     let at = pos(st, a)?;
-    st.arena
-        .places
-        .iter()
-        .find(|(_, pl)| pl.kind == FightPlaceKind::Water && at.dist(pl.pos) <= pl.r_m)
-        .map(|(z, _)| *z)
+    st.arena.places.iter().find(|(_, pl)| pl.kind == FightPlaceKind::Water && at.dist(pl.pos) <= pl.r_m).map(|(z, _)| *z)
 }
 
 /// The body the holder has hold of (item holds are no grab of the world).
 fn body_held(st: &FightState, holder: ActorId) -> Option<ActorId> {
-    st.grabbed
-        .get(&holder)
-        .filter(|g| g.what == GrabWhat::Body)
-        .map(|g| g.target)
+    st.grabbed.get(&holder).filter(|g| g.what == GrabWhat::Body).map(|g| g.target)
 }
 
 /// The world effects of an op, in order, judged against the state before it is applied.
@@ -169,66 +139,21 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
         Op::Grab(h, g) => {
             let new = (g.what == GrabWhat::Body).then_some(g.target);
             let old = body_held(st, *h).filter(|t| Some(*t) != new);
-            let grab = |target: ActorId, on: bool| Effect::Grab {
-                who: *h,
-                target,
-                on,
-            };
-            return old
-                .map(|t| grab(t, false))
-                .into_iter()
-                .chain(new.map(|t| grab(t, true)))
-                .collect();
+            let grab = |target: ActorId, on: bool| Effect::Grab { who: *h, target, on };
+            return old.map(|t| grab(t, false)).into_iter().chain(new.map(|t| grab(t, true))).collect();
         }
         // \[NEW\] With a world place, a changed arena point is a Move to that place at the point.
-        Op::Pos(a, xy) => {
-            place
-                .filter(|_| st.arena.pos.get(a) != Some(xy))
-                .map(|pl| Effect::Move {
-                    who: *a,
-                    to: we_contracts::effect::Location {
-                        place: pl,
-                        pos: Some(*xy),
-                    },
-                })
-        }
+        Op::Pos(a, xy) => place.filter(|_| st.arena.pos.get(a) != Some(xy)).map(|pl| Effect::Move { who: *a, to: we_contracts::effect::Location { place: pl, pos: Some(*xy) } }),
         Op::Wound(a, w) => {
-            let new = st
-                .bodies
-                .get(a)
-                .is_some_and(|s| !s.wounds.iter().any(|x| x.id == w.id));
-            new.then_some(Effect::Wound {
-                who: *a,
-                wound: WoundSpec {
-                    id: Some(w.id),
-                    part: w.part,
-                    kind: w.kind,
-                    severity: w.severity,
-                    bleed_ml_min: w.bleed_ml_min,
-                    dirty_water: w.dirty_water,
-                },
-            })
+            let new = st.bodies.get(a).is_some_and(|s| !s.wounds.iter().any(|x| x.id == w.id));
+            new.then_some(Effect::Wound { who: *a, wound: WoundSpec { id: Some(w.id), part: w.part, kind: w.kind, severity: w.severity, bleed_ml_min: w.bleed_ml_min, dirty_water: w.dirty_water } })
         }
         Op::Cond(a, c, on, _) if c.as_str() == cond::PRONE => {
             let was = st.bodies.get(a).is_some_and(|s| has_cond(s, cond::PRONE));
-            (was != *on).then_some(Effect::Posture {
-                who: *a,
-                to: if *on {
-                    Posture::LieDown
-                } else {
-                    Posture::Stand
-                },
-            })
+            (was != *on).then_some(Effect::Posture { who: *a, to: if *on { Posture::LieDown } else { Posture::Stand } })
         }
-        Op::Release(h, t) => (body_held(st, *h) == Some(*t)).then_some(Effect::Grab {
-            who: *h,
-            target: *t,
-            on: false,
-        }),
-        Op::Forced(a, Some(f)) => (st.forced.get(a) != Some(f)).then_some(Effect::Forced {
-            who: *a,
-            cause: f.cause,
-        }),
+        Op::Release(h, t) => (body_held(st, *h) == Some(*t)).then_some(Effect::Grab { who: *h, target: *t, on: false }),
+        Op::Forced(a, Some(f)) => (st.forced.get(a) != Some(f)).then_some(Effect::Forced { who: *a, cause: f.cause }),
         _ => None,
     };
     one.into_iter().collect()
@@ -240,28 +165,14 @@ fn effects_of(st: &FightState, o: &Op, place: Option<we_contracts::keys::PlaceId
 /// past the heat or cold faint line.
 fn body_keeps_out(s: &ActorSheet, vital: Option<VitalStatus>) -> bool {
     let b = &s.body;
-    vital == Some(VitalStatus::Unconscious)
-        || b.choke_out_s.is_some()
-        || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S)
-        || core_keeps_out(b)
+    vital == Some(VitalStatus::Unconscious) || b.choke_out_s.is_some() || b.breath_held_s.is_some_and(|h| h >= HYPOXIC_FAINT_S) || core_keeps_out(b)
 }
 
 /// Chasers of a leaver: chosen chase moves targeting it, by able actors still in the fight.
-fn chasers_of(
-    cx: &Cx,
-    st: &FightState,
-    chosen: &BTreeMap<ActorId, (MoveKind, Move)>,
-    who: ActorId,
-) -> Vec<ActorId> {
+fn chasers_of(cx: &Cx, st: &FightState, chosen: &BTreeMap<ActorId, (MoveKind, Move)>, who: ActorId) -> Vec<ActorId> {
     chosen
         .iter()
-        .filter(|(x, (k, mv))| {
-            **x != who
-                && k.chases()
-                && mv.target.as_ref().and_then(TargetRef::actor) == Some(who)
-                && able(cx, st, **x)
-                && !out_of_it(st, **x)
-        })
+        .filter(|(x, (k, mv))| **x != who && k.chases() && mv.target.as_ref().and_then(TargetRef::actor) == Some(who) && able(cx, st, **x) && !out_of_it(st, **x))
         .map(|(x, _)| *x)
         .collect()
 }
@@ -293,50 +204,24 @@ fn effort_met(cx: &Cx, chosen: Option<MoveKind>, forced: Option<ForcedVerb>) -> 
         Some(MoveKind::Float) => p.met_float,
         Some(MoveKind::Flee | MoveKind::Approach | MoveKind::Breach) => p.met_run,
         Some(MoveKind::Step | MoveKind::Withdraw | MoveKind::Retreat) => p.met_walk,
-        Some(
-            MoveKind::Hold
-            | MoveKind::Cover
-            | MoveKind::Freeze
-            | MoveKind::Signal
-            | MoveKind::Surrender
-            | MoveKind::Stand,
-        ) => p.met_guard,
+        Some(MoveKind::Hold | MoveKind::Cover | MoveKind::Freeze | MoveKind::Signal | MoveKind::Surrender | MoveKind::Stand) => p.met_guard,
         Some(_) => p.met_fight,
     }
 }
 
 /// Resolve one moment. The input state is not changed. Permuting 'moves' gives the same result.
-pub fn resolve_moment(
-    st: &FightState,
-    moves: &BTreeMap<ActorId, Move>,
-    ctx: &FightCtx<'_>,
-    p: &dyn FightPorts,
-) -> Result<MomentResult, FightError> {
+pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &FightCtx<'_>, p: &dyn FightPorts) -> Result<MomentResult, FightError> {
     if !(ctx.step_s.is_finite() && ctx.step_s > 0.0) {
         return Err(FightError::BadStep(ctx.step_s));
     }
     for (k, mv) in moves {
         if mv.actor != *k {
-            return Err(FightError::ActorMismatch {
-                key: *k,
-                actor: mv.actor,
-            });
+            return Err(FightError::ActorMismatch { key: *k, actor: mv.actor });
         }
     }
-    let cx = Cx {
-        p,
-        ctx,
-        m: st.moment,
-    };
+    let cx = Cx { p, ctx, m: st.moment };
     let m = cx.m;
-    let mut r = Run {
-        w: st.clone(),
-        cx,
-        events: Vec::new(),
-        ops: Vec::new(),
-        effects: Vec::new(),
-        gaps: BTreeSet::new(),
-    };
+    let mut r = Run { w: st.clone(), cx, events: Vec::new(), ops: Vec::new(), effects: Vec::new(), gaps: BTreeSet::new() };
     let mut b: Budgets = Budgets::new();
 
     // prep: covers and Holding live one moment, budgets are new
@@ -344,13 +229,7 @@ pub fn resolve_moment(
         r.op(Op::Uncover(ward));
     }
     r.w.turns.clear();
-    for a in
-        r.w.status
-            .iter()
-            .filter(|(_, s)| s.contains(&FightStatus::Holding))
-            .map(|(a, _)| *a)
-            .collect::<Vec<_>>()
-    {
+    for a in r.w.status.iter().filter(|(_, s)| s.contains(&FightStatus::Holding)).map(|(a, _)| *a).collect::<Vec<_>>() {
         r.op(Op::Status(a, FightStatus::Holding, false));
     }
 
@@ -361,14 +240,9 @@ pub fn resolve_moment(
             continue;
         }
         let (mv, note) = fill_target(&cx, &r.w, mv.clone());
-        let ch = Ev::new(Code::Chosen, m)
-            .actor(*a)
-            .target(mv.target.clone())
-            .data(json!({"key": mv.key.as_str(), "target_kind": mv.target_kind.key()}));
+        let ch = Ev::new(Code::Chosen, m).actor(*a).target(mv.target.clone()).data(json!({"key": mv.key.as_str(), "target_kind": mv.target_kind.key()}));
         r.add(vec![ch], false);
-        let drop = note
-            .as_ref()
-            .is_some_and(|n| matches!(n.code(), Some(Code::NoOption | Code::TargetBad)));
+        let drop = note.as_ref().is_some_and(|n| matches!(n.code(), Some(Code::NoOption | Code::TargetBad)));
         if let Some(n) = note {
             r.add(vec![n], false);
         }
@@ -425,20 +299,14 @@ pub fn resolve_moment(
                     MoveKind::Freeze => (FightStatus::Frozen, Code::Frozen),
                     _ => (FightStatus::Under, Code::Dived),
                 };
-                let mut e = Ev::new(code, m)
-                    .actor(a)
-                    .sound(k.entry().sound)
-                    .op(Op::Status(a, s, true));
+                let mut e = Ev::new(code, m).actor(a).sound(k.entry().sound).op(Op::Status(a, s, true));
                 if k == MoveKind::Dive {
                     e = e.op(Op::Status(a, FightStatus::Afloat, false));
                 }
                 r.add(vec![e], true);
             }
             MoveKind::Surrender => {
-                let e = Ev::new(Code::Surrendered, m)
-                    .actor(a)
-                    .sound(k.entry().sound)
-                    .op(Op::Status(a, FightStatus::Surrendered, true));
+                let e = Ev::new(Code::Surrendered, m).actor(a).sound(k.entry().sound).op(Op::Status(a, FightStatus::Surrendered, true));
                 r.add(vec![e], true);
                 if let Some(to) = nearest_enemy(&cx, &r.w, a, "surrender_to") {
                     r.effects.push(Effect::Surrender { who: a, to });
@@ -456,18 +324,13 @@ pub fn resolve_moment(
                         continue;
                     }
                 };
-                let Some(mut s) = r.w.bodies.get(&a).cloned() else {
-                    continue;
-                };
+                let Some(mut s) = r.w.bodies.get(&a).cloned() else { continue };
                 let mut t2 = t.clone();
                 match p.stand_up(&mut s, &mut t2, ctx.step_s) {
                     Known::Value(()) => {
                         if !has_cond(&s, cond::PRONE) {
                             b.insert(a, t2.clone());
-                            let e = Ev::new(Code::StoodUp, m)
-                                .actor(a)
-                                .op(Op::Cond(a, ck(cond::PRONE), false, None))
-                                .op(Op::Turn(a, t2));
+                            let e = Ev::new(Code::StoodUp, m).actor(a).op(Op::Cond(a, ck(cond::PRONE), false, None)).op(Op::Turn(a, t2));
                             r.add(vec![e], true);
                         }
                     }
@@ -489,34 +352,26 @@ pub fn resolve_moment(
     for a in order(&cx, &snap, movers, "strike") {
         if let Some((ForcedVerb::Escape, f)) = forced.get(&a) {
             if let Some(h) = f.target.as_ref().and_then(TargetRef::actor) {
-                let kept = chosen
-                    .get(&h)
-                    .is_some_and(|(k, mv)| *k == MoveKind::Keep && actor_of(mv) == Some(a));
+                let kept = chosen.get(&h).is_some_and(|(k, mv)| *k == MoveKind::Keep && actor_of(mv) == Some(a));
                 hits.extend(escape(&cx, &snap, a, h, kept));
             }
             continue;
         }
-        let Some((k, mv)) = chosen.get(&a).cloned() else {
-            continue;
-        };
+        let Some((k, mv)) = chosen.get(&a).cloned() else { continue };
         if k.entry().phase != we_contracts::scales::FightPhase::Strike {
             continue;
         }
         match (k, mv.target.clone()) {
-            (MoveKind::Strike, Some(TargetRef::Actor(d))) => {
-                match wants_to_attack(&cx, &snap, a, d) {
-                    Known::Value(true) => hits.extend(beast_attack(&cx, &snap, a, d, &mut b)),
-                    Known::Value(false) => hits.extend(strike(&cx, &snap, a, d, &mut b, false)),
-                    Known::Gap(g) => {
-                        // whether it hunts is unknown: told as a gap, and the ordered blow is a plain strike
-                        hits.push(gap_ev(&cx, &g, Some(a)));
-                        hits.extend(strike(&cx, &snap, a, d, &mut b, false));
-                    }
+            (MoveKind::Strike, Some(TargetRef::Actor(d))) => match wants_to_attack(&cx, &snap, a, d) {
+                Known::Value(true) => hits.extend(beast_attack(&cx, &snap, a, d, &mut b)),
+                Known::Value(false) => hits.extend(strike(&cx, &snap, a, d, &mut b, false)),
+                Known::Gap(g) => {
+                    // whether it hunts is unknown: told as a gap, and the ordered blow is a plain strike
+                    hits.push(gap_ev(&cx, &g, Some(a)));
+                    hits.extend(strike(&cx, &snap, a, d, &mut b, false));
                 }
-            }
-            (MoveKind::Shove | MoveKind::Press, Some(TargetRef::Actor(d))) => {
-                shoves.entry((d, k == MoveKind::Press)).or_default().push(a)
-            }
+            },
+            (MoveKind::Shove | MoveKind::Press, Some(TargetRef::Actor(d))) => shoves.entry((d, k == MoveKind::Press)).or_default().push(a),
             (MoveKind::Grab, Some(t)) => hits.extend(grab(&cx, &snap, a, &t, mv.target_kind)),
             (MoveKind::Wrest, Some(TargetRef::Item(i))) => hits.extend(wrest(&cx, &snap, a, i)),
             (MoveKind::Keep, Some(t)) => hits.extend(keep(&cx, &snap, a, &t)),
@@ -529,46 +384,16 @@ pub fn resolve_moment(
     }
 
     // ---- 4. wounds: every hit and hold at once
-    let before: BTreeMap<ActorId, VitalStatus> =
-        r.w.bodies
-            .keys()
-            .map(|a| (*a, vital(&cx, &r.w, *a).unwrap_or(VitalStatus::Ok)))
-            .collect();
+    let before: BTreeMap<ActorId, VitalStatus> = r.w.bodies.keys().map(|a| (*a, vital(&cx, &r.w, *a).unwrap_or(VitalStatus::Ok))).collect();
     // who is out already, by whatever sign: a faint, a body out from cold or drink, blood loss alone
-    let out0: BTreeSet<ActorId> =
-        r.w.bodies
-            .iter()
-            .filter(|(a, s)| {
-                fainted(&r.w, **a)
-                    || has_cond(s, cond::UNCONSCIOUS)
-                    || before.get(a) == Some(&VitalStatus::Unconscious)
-            })
-            .map(|(a, _)| *a)
-            .collect();
-    let prone0: BTreeSet<ActorId> =
-        r.w.bodies
-            .iter()
-            .filter(|(_, s)| has_cond(s, cond::PRONE))
-            .map(|(a, _)| *a)
-            .collect();
-    let wounded: BTreeSet<ActorId> = hits
-        .iter()
-        .filter(|e| matches!(e.code(), Some(Code::Hit | Code::FreeStrike)))
-        .filter_map(Ev::target_actor)
-        .collect();
-    let grabbed_now: Vec<(ActorId, ActorId)> = hits
-        .iter()
-        .filter(|e| e.code() == Some(Code::Grabbed))
-        .filter_map(|e| Some((e.event.actor?, e.target_actor()?)))
-        .collect();
+    let out0: BTreeSet<ActorId> = r.w.bodies.iter().filter(|(a, s)| fainted(&r.w, **a) || has_cond(s, cond::UNCONSCIOUS) || before.get(a) == Some(&VitalStatus::Unconscious)).map(|(a, _)| *a).collect();
+    let prone0: BTreeSet<ActorId> = r.w.bodies.iter().filter(|(_, s)| has_cond(s, cond::PRONE)).map(|(a, _)| *a).collect();
+    let wounded: BTreeSet<ActorId> = hits.iter().filter(|e| matches!(e.code(), Some(Code::Hit | Code::FreeStrike))).filter_map(Ev::target_actor).collect();
+    let grabbed_now: Vec<(ActorId, ActorId)> = hits.iter().filter(|e| e.code() == Some(Code::Grabbed)).filter_map(|e| Some((e.event.actor?, e.target_actor()?))).collect();
     r.add(hits, true);
     for (holder, t) in grabbed_now {
         if r.w.has_status(t, FightStatus::Surrendered) {
-            let e = Ev::new(Code::Captive, m).actor(t).on(holder).op(Op::Status(
-                t,
-                FightStatus::Captive,
-                true,
-            ));
+            let e = Ev::new(Code::Captive, m).actor(t).on(holder).op(Op::Status(t, FightStatus::Captive, true));
             r.add(vec![e], true);
         }
     }
@@ -582,36 +407,20 @@ pub fn resolve_moment(
             }
             continue;
         }
-        let Some(s) = r.w.bodies.get(&a).cloned() else {
-            continue;
-        };
+        let Some(s) = r.w.bodies.get(&a).cloned() else { continue };
         if wounded.contains(&a) || s.blood_lost_l > 0.0 {
             match p.save_shock(&s, cx.key(("shock", m, a))) {
                 Known::Value(eff @ (ShockEffect::Faint | ShockEffect::Collapse)) => {
                     // who is out already stays out: one fall is told, and feared by his side, once
                     if !out0.contains(&a) {
-                        let code = if eff == ShockEffect::Faint {
-                            Code::Fainted
-                        } else {
-                            Code::Collapsed
-                        };
-                        let e = Ev::new(code, m)
-                            .actor(a)
-                            .forced()
-                            .op(Op::Cond(a, ck(cond::FAINTED), true, None))
-                            .op(Op::Status(a, FightStatus::Fainted, true))
-                            .op(Op::Cond(a, ck(cond::PRONE), true, None));
+                        let code = if eff == ShockEffect::Faint { Code::Fainted } else { Code::Collapsed };
+                        let e = Ev::new(code, m).actor(a).forced().op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
                         r.add(vec![e], true);
                     }
                 }
                 Known::Value(ShockEffect::Dead) => {
                     // The shock save killed: the death sticks as `FightStatus::Dead` plus Out.
-                    let e = Ev::new(Code::Died, m)
-                        .actor(a)
-                        .forced()
-                        .data(json!({"cause": "shock"}))
-                        .op(Op::Status(a, FightStatus::Dead, true))
-                        .op(Op::Status(a, FightStatus::Out, true));
+                    let e = Ev::new(Code::Died, m).actor(a).forced().data(json!({"cause": "shock"})).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                     r.add(vec![e], true);
                     continue;
                 }
@@ -619,11 +428,7 @@ pub fn resolve_moment(
                     // the save ends a faint from shock, not one the body is still in for another reason; the
                     // `unconscious` condition is no such reason: a world body has it in a faint from shock too
                     if fainted(&r.w, a) && !body_keeps_out(&s, vital(&cx, &r.w, a)) {
-                        let e = Ev::new(Code::Shock, m)
-                            .actor(a)
-                            .data(json!({"effect": eff.key()}))
-                            .op(Op::Cond(a, ck(cond::FAINTED), false, None))
-                            .op(Op::Status(a, FightStatus::Fainted, false));
+                        let e = Ev::new(Code::Shock, m).actor(a).data(json!({"effect": eff.key()})).op(Op::Cond(a, ck(cond::FAINTED), false, None)).op(Op::Status(a, FightStatus::Fainted, false));
                         r.add(vec![e], true);
                     }
                 }
@@ -635,13 +440,7 @@ pub fn resolve_moment(
             }
         }
         if !prone0.contains(&a) && prone(&r.w, a) && !fainted(&r.w, a) {
-            r.add(
-                vec![Ev::new(Code::Fell, m)
-                    .actor(a)
-                    .forced()
-                    .sound(Some(crate::codes::Sound::Fall))],
-                false,
-            );
+            r.add(vec![Ev::new(Code::Fell, m).actor(a).forced().sound(Some(crate::codes::Sound::Fall))], false);
         }
     }
 
@@ -657,11 +456,7 @@ pub fn resolve_moment(
             }
             MoveKind::Bandage | MoveKind::Tourniquet if able(&cx, &r.w, a) => {
                 let patient = actor_of(&mv).unwrap_or(a);
-                let kind = if k == MoveKind::Bandage {
-                    AidKind::Bandage
-                } else {
-                    AidKind::Tourniquet
-                };
+                let kind = if k == MoveKind::Bandage { AidKind::Bandage } else { AidKind::Tourniquet };
                 let (evs, effs) = aid(&cx, &r.w, a, patient, kind);
                 r.add(evs, true);
                 r.effects.extend(effs);
@@ -672,15 +467,7 @@ pub fn resolve_moment(
     for (body, carriers) in pulls {
         match drag_dest(&cx, &r.w, body) {
             None => {
-                let evs = carriers
-                    .iter()
-                    .map(|c| {
-                        Ev::new(Code::DragFailed, m)
-                            .actor(*c)
-                            .on(body)
-                            .data(json!({"why": "nowhere"}))
-                    })
-                    .collect();
+                let evs = carriers.iter().map(|c| Ev::new(Code::DragFailed, m).actor(*c).on(body).data(json!({"why": "nowhere"}))).collect();
                 r.add(evs, false);
             }
             Some(dest) => {
@@ -695,19 +482,9 @@ pub fn resolve_moment(
     // compresses the neck for this moment (asphyxia on land; in water the head_under rule applies).
     let mut chokes: BTreeMap<ActorId, (ActorId, &'static str)> = BTreeMap::new();
     for (h, (k, mv)) in &chosen {
-        let Some(b) = (*k == MoveKind::Keep).then(|| actor_of(mv)).flatten() else {
-            continue;
-        };
-        let holds =
-            r.w.grabbed
-                .get(h)
-                .is_some_and(|g| g.target == b && g.what == GrabWhat::Body);
-        if !holds
-            || !able(&cx, &r.w, *h)
-            || !alive(&cx, &r.w, b)
-            || in_water(&cx, &r.w, b).is_some()
-            || chokes.contains_key(&b)
-        {
+        let Some(b) = (*k == MoveKind::Keep).then(|| actor_of(mv)).flatten() else { continue };
+        let holds = r.w.grabbed.get(h).is_some_and(|g| g.target == b && g.what == GrabWhat::Body);
+        if !holds || !able(&cx, &r.w, *h) || !alive(&cx, &r.w, b) || in_water(&cx, &r.w, b).is_some() || chokes.contains_key(&b) {
             continue;
         }
         let why = if prone(&r.w, b) {
@@ -722,14 +499,7 @@ pub fn resolve_moment(
         }
     }
     for (b, (h, why)) in &chokes {
-        r.add(
-            vec![Ev::new(Code::Choked, m)
-                .actor(*h)
-                .on(*b)
-                .sound(Some(crate::codes::Sound::Scuffle))
-                .data(json!({"why": why}))],
-            false,
-        );
+        r.add(vec![Ev::new(Code::Choked, m).actor(*h).on(*b).sound(Some(crate::codes::Sound::Scuffle)).data(json!({"why": why}))], false);
     }
     let ids: Vec<ActorId> = r.w.bodies.keys().copied().collect();
     for a in order(&cx, &r.w, ids, "env") {
@@ -751,20 +521,11 @@ pub fn resolve_moment(
         } else if env.depth_m.is_none() {
             // no depth given: land, except in a Water place, whose depth is then unknown (as for `shove::landing`)
             match water_place(&r.w, a) {
-                Some(z) => r.add(
-                    vec![gap_ev(
-                        &cx,
-                        &Gap::new("fight.water.depth_m").about(z),
-                        Some(a),
-                    )],
-                    false,
-                ),
+                Some(z) => r.add(vec![gap_ev(&cx, &Gap::new("fight.water.depth_m").about(z), Some(a))], false),
                 None => env.depth_m = Some(0.0),
             }
         }
-        let Some(s) = r.w.bodies.get(&a) else {
-            continue;
-        };
+        let Some(s) = r.w.bodies.get(&a) else { continue };
         // The place of the step: an actor Under in water breathes water, a choked captive breathes
         // through a compressed airway. In water of unknown depth a head that was under is still under.
         let under = r.w.has_status(a, FightStatus::Under);
@@ -776,12 +537,7 @@ pub fn resolve_moment(
         } else {
             Airway::Open
         };
-        let place = PlaceEnv {
-            body_env: env,
-            statuses: r.w.status.get(&a).cloned().unwrap_or_default(),
-            posture: posture_of(&cx, &r.w, a),
-            airway,
-        };
+        let place = PlaceEnv { body_env: env, statuses: r.w.status.get(&a).cloned().unwrap_or_default(), posture: posture_of(&cx, &r.w, a), airway };
         match p.env_advance(s, &place, ctx.step_s, cx.key(("env", m, a)), met) {
             Known::Gap(g) => {
                 let e = port_gap(&cx, &r.w, a, &g);
@@ -792,48 +548,28 @@ pub fn resolve_moment(
                 for x in res.events {
                     match x.kind {
                         BodyEnvEventKind::Drowned => {
-                            let e = Ev::new(Code::Drowned, m).actor(a).forced().op(Op::Status(
-                                a,
-                                FightStatus::Drowned,
-                                true,
-                            ));
+                            let e = Ev::new(Code::Drowned, m).actor(a).forced().op(Op::Status(a, FightStatus::Drowned, true));
                             r.add(vec![e], true);
                         }
                         BodyEnvEventKind::Faint if !fainted(&r.w, a) => {
                             let cause = x.cause.as_ref().map_or("body_env", |c| c.as_str());
-                            let e = Ev::new(Code::Fainted, m)
-                                .actor(a)
-                                .forced()
-                                .data(json!({"cause": cause}))
-                                .op(Op::Cond(a, ck(cond::FAINTED), true, None))
-                                .op(Op::Status(a, FightStatus::Fainted, true))
-                                .op(Op::Cond(a, ck(cond::PRONE), true, None));
+                            let e = Ev::new(Code::Fainted, m).actor(a).forced().data(json!({"cause": cause})).op(Op::Cond(a, ck(cond::FAINTED), true, None)).op(Op::Status(a, FightStatus::Fainted, true)).op(Op::Cond(a, ck(cond::PRONE), true, None));
                             r.add(vec![e], true);
                         }
-                        BodyEnvEventKind::Death
-                            if before.get(&a) != Some(&VitalStatus::Dead)
-                                && !r.w.has_status(a, FightStatus::Dead) =>
-                        {
+                        BodyEnvEventKind::Death if before.get(&a) != Some(&VitalStatus::Dead) && !r.w.has_status(a, FightStatus::Dead) => {
                             // a death the body port gives no cause for has none in the row either
                             let data = match &x.cause {
                                 Some(c) => json!({"cause": c.as_str(), "at_s": x.at_s}),
                                 None => json!({"at_s": x.at_s}),
                             };
-                            let e = Ev::new(Code::Died, m)
-                                .actor(a)
-                                .forced()
-                                .data(data)
-                                .op(Op::Status(a, FightStatus::Dead, true))
-                                .op(Op::Status(a, FightStatus::Out, true));
+                            let e = Ev::new(Code::Died, m).actor(a).forced().data(data).op(Op::Status(a, FightStatus::Dead, true)).op(Op::Status(a, FightStatus::Out, true));
                             r.add(vec![e], true);
                         }
                         // \[NEW\] Cold shock: the gasp reflex. Under water it is an aspiration (one more
                         // reason to drown, which the body port decides); above it costs the reaction.
                         BodyEnvEventKind::ColdShock | BodyEnvEventKind::Gasp => {
                             let under = r.w.has_status(a, FightStatus::Under);
-                            let mut e = Ev::new(Code::ColdShock, m).actor(a).forced().data(
-                                json!({"kind": x.kind.key(), "under": under, "at_s": x.at_s}),
-                            );
+                            let mut e = Ev::new(Code::ColdShock, m).actor(a).forced().data(json!({"kind": x.kind.key(), "under": under, "at_s": x.at_s}));
                             if let Known::Value(t) = budget(&cx, &r.w, &mut b, a) {
                                 t.reaction = 0;
                                 e = e.op(Op::Turn(a, t.clone()));
@@ -842,10 +578,7 @@ pub fn resolve_moment(
                         }
                         // \[NEW\] Numb hands or a grip the body let go of release what the actor holds.
                         BodyEnvEventKind::HandsNumb | BodyEnvEventKind::ReleasedGrip => {
-                            let mut e = Ev::new(Code::HandsNumb, m)
-                                .actor(a)
-                                .forced()
-                                .data(json!({"kind": x.kind.key()}));
+                            let mut e = Ev::new(Code::HandsNumb, m).actor(a).forced().data(json!({"kind": x.kind.key()}));
                             if let Some(g) = r.w.grabbed.get(&a) {
                                 e = e.op(Op::Release(a, g.target));
                             }
@@ -853,10 +586,7 @@ pub fn resolve_moment(
                         }
                         // \[NEW\] Water breathed in past the breaking point: costs the reaction.
                         BodyEnvEventKind::Aspirate => {
-                            let mut e = Ev::new(Code::Aspirated, m)
-                                .actor(a)
-                                .forced()
-                                .data(json!({"at_s": x.at_s}));
+                            let mut e = Ev::new(Code::Aspirated, m).actor(a).forced().data(json!({"at_s": x.at_s}));
                             if let Known::Value(t) = budget(&cx, &r.w, &mut b, a) {
                                 t.reaction = 0;
                                 e = e.op(Op::Turn(a, t.clone()));
@@ -865,37 +595,20 @@ pub fn resolve_moment(
                         }
                         // \[NEW\] The body came to: clear the faint (the body stays prone).
                         BodyEnvEventKind::Woke if fainted(&r.w, a) => {
-                            let e = Ev::new(Code::Woke, m)
-                                .actor(a)
-                                .data(json!({"at_s": x.at_s}))
-                                .op(Op::Cond(a, ck(cond::FAINTED), false, None))
-                                .op(Op::Status(a, FightStatus::Fainted, false));
+                            let e = Ev::new(Code::Woke, m).actor(a).data(json!({"at_s": x.at_s})).op(Op::Cond(a, ck(cond::FAINTED), false, None)).op(Op::Status(a, FightStatus::Fainted, false));
                             r.add(vec![e], true);
                         }
                         // \[NEW\] An unconscious body in water sank face down.
                         BodyEnvEventKind::Under if !r.w.has_status(a, FightStatus::Under) => {
-                            let e = Ev::new(Code::Under, m)
-                                .actor(a)
-                                .forced()
-                                .data(json!({"cause": "body_env"}))
-                                .op(Op::Status(a, FightStatus::Under, true));
+                            let e = Ev::new(Code::Under, m).actor(a).forced().data(json!({"cause": "body_env"})).op(Op::Status(a, FightStatus::Under, true));
                             r.add(vec![e], true);
                         }
                         BodyEnvEventKind::Surfaced if r.w.has_status(a, FightStatus::Under) => {
-                            let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(
-                                a,
-                                FightStatus::Under,
-                                false,
-                            ));
+                            let e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
                             r.add(vec![e], true);
                         }
                         BodyEnvEventKind::Hypothermia | BodyEnvEventKind::Heatstroke => {
-                            r.add(
-                                vec![Ev::new(Code::BodyStrain, m)
-                                    .actor(a)
-                                    .data(json!({"kind": x.kind.key(), "at_s": x.at_s}))],
-                                false,
-                            );
+                            r.add(vec![Ev::new(Code::BodyStrain, m).actor(a).data(json!({"kind": x.kind.key(), "at_s": x.at_s}))], false);
                         }
                         _ => {}
                     }
@@ -907,31 +620,21 @@ pub fn resolve_moment(
                 // of the body, which it shows by the held breath it keeps for a head under water: a port that
                 // leaves the breath to a world body (`KernelPorts.water_breath_elsewhere`) keeps none, and then
                 // that body alone says when the head is up (DECISIONS 38).
-                let own_breath =
-                    r.w.bodies
-                        .get(&a)
-                        .is_some_and(|s| s.body.breath_held_s.is_some());
-                if wet && own_breath && r.w.has_status(a, FightStatus::Under) && able(&cx, &r.w, a)
-                {
+                let own_breath = r.w.bodies.get(&a).is_some_and(|s| s.body.breath_held_s.is_some());
+                if wet && own_breath && r.w.has_status(a, FightStatus::Under) && able(&cx, &r.w, a) {
                     let up = match (ck_k, &water, r.w.bodies.get(&a)) {
                         (Some(MoveKind::Float | MoveKind::Swim), ..) => true,
-                        (Some(MoveKind::Stand), Some(wt), Some(s)) if !prone(&r.w, a) => {
-                            match p.head_under(s, wt, Posture::Stand) {
-                                Known::Value(covered) => !covered,
-                                Known::Gap(g) => {
-                                    r.add(vec![gap_ev(&cx, &g, Some(a))], false);
-                                    false
-                                }
+                        (Some(MoveKind::Stand), Some(wt), Some(s)) if !prone(&r.w, a) => match p.head_under(s, wt, Posture::Stand) {
+                            Known::Value(covered) => !covered,
+                            Known::Gap(g) => {
+                                r.add(vec![gap_ev(&cx, &g, Some(a))], false);
+                                false
                             }
-                        }
+                        },
                         _ => false,
                     };
                     if up {
-                        let mut e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(
-                            a,
-                            FightStatus::Under,
-                            false,
-                        ));
+                        let mut e = Ev::new(Code::Surfaced, m).actor(a).op(Op::Status(a, FightStatus::Under, false));
                         // The head is up and breathes, as after the port's own `surfaced`: the next dive starts anew.
                         if let Some(mut s) = r.w.bodies.get(&a).cloned() {
                             s.body.breath_held_s = None;
@@ -950,11 +653,7 @@ pub fn resolve_moment(
     let view = r.w.clone();
     let ids: Vec<ActorId> = r.w.bodies.keys().copied().collect();
     for a in order(&cx, &r.w, ids, "fear") {
-        if !able(&cx, &r.w, a)
-            || [FightStatus::Fled, FightStatus::Captive, FightStatus::Out]
-                .iter()
-                .any(|s| r.w.has_status(a, *s))
-        {
+        if !able(&cx, &r.w, a) || [FightStatus::Fled, FightStatus::Captive, FightStatus::Out].iter().any(|s| r.w.has_status(a, *s)) {
             continue;
         }
         match p.morale(&view, a, &r.events, cx.key(("fear", m, a))) {
@@ -964,43 +663,15 @@ pub fn resolve_moment(
             }
             Known::Value(res) => match res.effect {
                 FearState::Panic => {
-                    let f = ForcedMove {
-                        actor: a,
-                        verb: ForcedVerb::Flee.move_key(),
-                        cause: we_contracts::scales::ForcedCause::Panic,
-                        until_s: res.until_s,
-                        target: None,
-                    };
-                    let e = Ev::new(Code::Panic, m)
-                        .actor(a)
-                        .forced()
-                        .data(json!({"until_s": res.until_s}))
-                        .op(Op::Status(a, FightStatus::Panic, true))
-                        .op(Op::Forced(a, Some(f)));
+                    let f = ForcedMove { actor: a, verb: ForcedVerb::Flee.move_key(), cause: we_contracts::scales::ForcedCause::Panic, until_s: res.until_s, target: None };
+                    let e = Ev::new(Code::Panic, m).actor(a).forced().data(json!({"until_s": res.until_s})).op(Op::Status(a, FightStatus::Panic, true)).op(Op::Forced(a, Some(f)));
                     r.add(vec![e], true);
                 }
                 eff => {
-                    let was = r.w.has_status(a, FightStatus::Panic)
-                        || r.w
-                            .forced
-                            .get(&a)
-                            .is_some_and(|f| f.cause == we_contracts::scales::ForcedCause::Panic);
+                    let was = r.w.has_status(a, FightStatus::Panic) || r.w.forced.get(&a).is_some_and(|f| f.cause == we_contracts::scales::ForcedCause::Panic);
                     if eff == FearState::Shaken || was {
-                        let mut e = Ev::new(
-                            if eff == FearState::Shaken {
-                                Code::Shaken
-                            } else {
-                                Code::Steady
-                            },
-                            m,
-                        )
-                        .actor(a)
-                        .op(Op::Status(a, FightStatus::Panic, false));
-                        if r.w
-                            .forced
-                            .get(&a)
-                            .is_some_and(|f| f.cause == we_contracts::scales::ForcedCause::Panic)
-                        {
+                        let mut e = Ev::new(if eff == FearState::Shaken { Code::Shaken } else { Code::Steady }, m).actor(a).op(Op::Status(a, FightStatus::Panic, false));
+                        if r.w.forced.get(&a).is_some_and(|f| f.cause == we_contracts::scales::ForcedCause::Panic) {
                             e = e.op(Op::Forced(a, None));
                         }
                         r.add(vec![e], true);
@@ -1013,22 +684,14 @@ pub fn resolve_moment(
     // ---- 9. displace
     let seen_by_fear = r.events.len();
     for e in later {
-        let pushed = (e.code() == Some(Code::Pushed))
-            .then_some(e.event.actor)
-            .flatten();
+        let pushed = (e.code() == Some(Code::Pushed)).then_some(e.event.actor).flatten();
         let by = e.event.target.clone();
         r.add(vec![e], true);
         if let Some(who) = pushed {
             // The push is a forced move like every other verb: stored in state.forced (until the moment ends;
             // the next forced phase recomputes it) and emitted as Effect::Forced.
             let until = r.w.time_s + ctx.step_s;
-            let fmv = ForcedMove {
-                actor: who,
-                verb: ForcedVerb::Pushed.move_key(),
-                cause: we_contracts::scales::ForcedCause::Pushed,
-                until_s: Some(until),
-                target: by.clone(),
-            };
+            let fmv = ForcedMove { actor: who, verb: ForcedVerb::Pushed.move_key(), cause: we_contracts::scales::ForcedCause::Pushed, until_s: Some(until), target: by.clone() };
             let f = Ev::new(Code::Forced, m).actor(who).target(by).forced().data(json!({"verb": "pushed", "cause": "pushed", "feeling": ForcedVerb::Pushed.feeling().key(), "until_s": until})).op(Op::Forced(who, Some(fmv)));
             r.add(vec![f], true);
             if chosen.get(&who).is_some_and(|(k, _)| k.is_movement()) {
@@ -1048,16 +711,7 @@ pub fn resolve_moment(
             (Some(ForcedVerb::Swept), _) => swept(&cx, &r.w, a),
             (Some(ForcedVerb::Flee), _) => flee(&cx, &r.w, a, None, &mut b, &chasers),
             (_, Some((MoveKind::Withdraw, mv))) => match zone_of(&mv) {
-                Some(z) => withdraw(
-                    &cx,
-                    &r.w,
-                    a,
-                    z,
-                    we_contracts::scales::MoveMode::Walk,
-                    &mut b,
-                    &chasers,
-                    "withdraw",
-                ),
+                Some(z) => withdraw(&cx, &r.w, a, z, we_contracts::scales::MoveMode::Walk, &mut b, &chasers, "withdraw"),
                 None => vec![],
             },
             (_, Some((MoveKind::Flee, mv))) => flee(&cx, &r.w, a, zone_of(&mv), &mut b, &chasers),
@@ -1083,11 +737,7 @@ pub fn resolve_moment(
     }
 
     // ---- 11. step
-    let apprs: Vec<ActorId> = chosen
-        .iter()
-        .filter(|(_, (k, _))| *k == MoveKind::Approach)
-        .map(|(a, _)| *a)
-        .collect();
+    let apprs: Vec<ActorId> = chosen.iter().filter(|(_, (k, _))| *k == MoveKind::Approach).map(|(a, _)| *a).collect();
     for a in order(&cx, &r.w, apprs, "approach") {
         if !able(&cx, &r.w, a) {
             continue;
@@ -1115,12 +765,7 @@ pub fn resolve_moment(
     }
 
     // ---- deaths of phases 9-11 (a free strike at a leaver, a fall off an edge)
-    let late: Vec<ActorId> =
-        r.w.bodies
-            .keys()
-            .copied()
-            .filter(|a| before.get(a) != Some(&VitalStatus::Dead) && r.untold_death(*a))
-            .collect();
+    let late: Vec<ActorId> = r.w.bodies.keys().copied().filter(|a| before.get(a) != Some(&VitalStatus::Dead) && r.untold_death(*a)).collect();
     for a in order(&cx, &r.w, late, "late_death") {
         r.sheet_death(a, None);
     }
@@ -1134,13 +779,7 @@ pub fn resolve_moment(
     r.w.moment = m + 1;
     r.w.time_s += ctx.step_s;
     r.w.turns.clear();
-    Ok(MomentResult {
-        state: r.w,
-        events: r.events,
-        ops: r.ops,
-        effects: r.effects,
-        fell_late,
-    })
+    Ok(MomentResult { state: r.w, events: r.events, ops: r.ops, effects: r.effects, fell_late })
 }
 
 #[cfg(test)]

@@ -1,10 +1,5 @@
 //! Unit tests: spec cases (s13 3.4, 4.4, 5.4, 6.4, 7.4, 8.4), invariants and determinism.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::float_cmp,
-    clippy::field_reassign_with_default
-)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp, clippy::field_reassign_with_default)]
 
 use crate::common::*;
 use std::collections::{BTreeMap, BTreeSet};

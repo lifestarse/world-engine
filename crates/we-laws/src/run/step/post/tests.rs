@@ -205,7 +205,8 @@ fn a_push_with_an_empty_store_brings_to_rest_whatever_the_rounding() {
         let a = json!({
             "stuff": {"k1": "100 kg"}, "energy": {"held": "0 J"}, "state": {"u": format!("{v} m s^-1")}
         });
-        let b = json!({"stuff": {"k1": "300 kg"}, "state": {"u": format!("{} m s^-1", v + 2e-8)}});
+        let b =
+            json!({"stuff": {"k1": "300 kg"}, "state": {"u": format!("{} m s^-1", v + 2e-8)}});
         let thing = json!({"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b"}]});
         let w = world(laws.clone(), &json!({ "t": thing }));
         let ctx = w.ctx();

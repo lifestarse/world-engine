@@ -17,7 +17,7 @@ use we_contracts::validate::Record;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_mind::person::ties::Tie;
-use we_mind::{Econ, EffectSource, MindState, MindStores};
+use we_mind::{EffectSource, Econ, MindState, MindStores};
 
 fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
     let mut s = BTreeSet::new();
@@ -57,9 +57,7 @@ enum Join {
 }
 
 fn join_of(entity: &EntityId, key: &StateKey) -> Option<(ItemId, Join)> {
-    let EntityId::Item(item) = entity else {
-        return None;
-    };
+    let EntityId::Item(item) = entity else { return None };
     let join = match key.as_str() {
         "worn" => Join::Worn,
         "off" => Join::Off,
@@ -74,20 +72,8 @@ fn join_of(entity: &EntityId, key: &StateKey) -> Option<(ItemId, Join)> {
 /// into the hand of the one who wore it. None: it stays where it is.
 fn joined_at(at: &ItemAt, join: Join) -> Option<ItemAt> {
     match (join, at) {
-        (Join::Worn, ItemAt::Person { holder, .. }) => Some(ItemAt::Person {
-            slot: PersonSlot::Worn,
-            holder: *holder,
-        }),
-        (
-            Join::Off,
-            ItemAt::Person {
-                slot: PersonSlot::Worn,
-                holder,
-            },
-        ) => Some(ItemAt::Person {
-            slot: PersonSlot::Hand,
-            holder: *holder,
-        }),
+        (Join::Worn, ItemAt::Person { holder, .. }) => Some(ItemAt::Person { slot: PersonSlot::Worn, holder: *holder }),
+        (Join::Off, ItemAt::Person { slot: PersonSlot::Worn, holder }) => Some(ItemAt::Person { slot: PersonSlot::Hand, holder: *holder }),
         _ => None,
     }
 }
@@ -118,12 +104,7 @@ struct Things<'a> {
 
 impl<'a> Things<'a> {
     fn new(st: &'a WorldState) -> Things<'a> {
-        Things {
-            st,
-            items: BTreeMap::new(),
-            open: BTreeMap::new(),
-            attached: BTreeMap::new(),
-        }
+        Things { st, items: BTreeMap::new(), open: BTreeMap::new(), attached: BTreeMap::new() }
     }
 
     fn item(&self, id: ItemId) -> Option<&Item> {
@@ -142,23 +123,9 @@ impl<'a> Things<'a> {
 
     /// Whether the entity is in the state `key`: its open state, or how the thing is joined.
     fn is_in(&self, entity: &EntityId, key: &StateKey) -> bool {
-        let Some((item, join)) = join_of(entity, key) else {
-            return self.open(entity) == Some(key);
-        };
-        let worn = self.item(item).is_some_and(|it| {
-            matches!(
-                it.at,
-                ItemAt::Person {
-                    slot: PersonSlot::Worn,
-                    ..
-                }
-            )
-        });
-        let attached = self
-            .attached
-            .get(&item)
-            .copied()
-            .unwrap_or_else(|| self.st.attached.contains(&item));
+        let Some((item, join)) = join_of(entity, key) else { return self.open(entity) == Some(key) };
+        let worn = self.item(item).is_some_and(|it| matches!(it.at, ItemAt::Person { slot: PersonSlot::Worn, .. }));
+        let attached = self.attached.get(&item).copied().unwrap_or_else(|| self.st.attached.contains(&item));
         match join {
             Join::Worn => worn,
             Join::Off => !worn,
@@ -169,10 +136,7 @@ impl<'a> Things<'a> {
 
     /// Whether the thing can come to be joined so: only what someone has on him can be put on.
     fn can_join(&self, item: ItemId, join: Join) -> bool {
-        join != Join::Worn
-            || self
-                .item(item)
-                .is_some_and(|it| it.at.holder_actor().is_some())
+        join != Join::Worn || self.item(item).is_some_and(|it| it.at.holder_actor().is_some())
     }
 
     fn change(&mut self, id: ItemId, f: impl FnOnce(&mut Item)) {
@@ -207,9 +171,7 @@ impl<'a> Things<'a> {
                     self.open.insert(entity.clone(), Some(to.clone()));
                 }
             },
-            Effect::ItemMade { spec, .. } => self
-                .items
-                .extend(spec.from.iter().map(|used| (*used, None))),
+            Effect::ItemMade { spec, .. } => self.items.extend(spec.from.iter().map(|used| (*used, None))),
             _ => {}
         }
     }
@@ -218,10 +180,7 @@ impl<'a> Things<'a> {
 /// The things an effect changes or uses up.
 fn things_of(e: &Effect) -> &[ItemId] {
     match e {
-        Effect::EntityState {
-            entity: EntityId::Item(item),
-            ..
-        }
+        Effect::EntityState { entity: EntityId::Item(item), .. }
         | Effect::ItemState { item, .. }
         | Effect::ItemMoved { item, .. }
         | Effect::ItemHidden { item, .. }
@@ -240,41 +199,21 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     let where_now = |w: &BTreeMap<ActorId, SimWhere>, a: ActorId| -> SimWhere {
         match w.get(&a) {
             Some(s) => *s,
-            None => st.whereabouts.where_is(a).map(|x| {
-                if x.transit.is_some() {
-                    None
-                } else {
-                    Some(x.place)
-                }
-            }),
+            None => st.whereabouts.where_is(a).map(|x| if x.transit.is_some() { None } else { Some(x.place) }),
         }
     };
     for e in effects {
         match e {
             Effect::ItemState { item, from, .. } => match things.item(*item) {
                 None => return fail(format!("no item {item:?}")),
-                Some(it) if from.is_some_and(|f| f != it.state) => {
-                    return fail(format!("item {item:?} is not in the expected state"))
-                }
+                Some(it) if from.is_some_and(|f| f != it.state) => return fail(format!("item {item:?} is not in the expected state")),
                 Some(_) => {}
             },
-            Effect::ItemMoved { item, .. }
-            | Effect::ItemHidden { item, .. }
-            | Effect::ItemOwner { item, .. }
-                if things.item(*item).is_none() =>
-            {
-                return fail(format!("no item {item:?}"))
-            }
+            Effect::ItemMoved { item, .. } | Effect::ItemHidden { item, .. } | Effect::ItemOwner { item, .. } if things.item(*item).is_none() => return fail(format!("no item {item:?}")),
             Effect::EntityState { entity, from, to } => {
                 match entity {
-                    EntityId::Item(item) if things.item(*item).is_none() => {
-                        return fail(format!("no item {item:?}"))
-                    }
-                    EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _)
-                        if !st.people.contains(*p) =>
-                    {
-                        return Err(SimError::UnknownPerson(format!("{p:?}")))
-                    }
+                    EntityId::Item(item) if things.item(*item).is_none() => return fail(format!("no item {item:?}")),
+                    EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _) if !st.people.contains(*p) => return Err(SimError::UnknownPerson(format!("{p:?}"))),
                     _ => {}
                 }
                 if from.as_ref().is_some_and(|f| !things.is_in(entity, f)) {
@@ -284,9 +223,7 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                     return fail(format!("{entity:?} is on nobody and cannot be {to}"));
                 }
             }
-            Effect::Text { item, .. } if things.item(*item).is_none() => {
-                return fail(format!("no text item {item:?}"))
-            }
+            Effect::Text { item, .. } if things.item(*item).is_none() => return fail(format!("no text item {item:?}")),
             Effect::PlaceState { place, from, to } => {
                 let cur = places.get(place).or_else(|| st.place_states.get(place));
                 if from.is_some() && cur != from.as_ref() {
@@ -294,24 +231,11 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                 }
                 places.insert(*place, to.clone());
             }
-            Effect::Process { op }
-                if !matches!(op, we_contracts::effect::ProcessOp::Start { .. })
-                    && !st.acts.processes.contains_key(&op.id())
-                    && !st.marks.processes.contains_key(&op.id()) =>
-            {
+            Effect::Process { op } if !matches!(op, we_contracts::effect::ProcessOp::Start { .. }) && !st.acts.processes.contains_key(&op.id()) && !st.marks.processes.contains_key(&op.id()) => {
                 return fail(format!("no process {:?}", op.id()))
             }
-            Effect::Process {
-                op: we_contracts::effect::ProcessOp::Interrupt { id, .. },
-            } if st
-                .acts
-                .processes
-                .get(id)
-                .is_some_and(|p| p.state == we_acts::ProcState::Going) =>
-            {
-                return fail(format!(
-                    "the long act {id:?} is still going: the acts store stops it, not an effect"
-                ))
+            Effect::Process { op: we_contracts::effect::ProcessOp::Interrupt { id, .. } } if st.acts.processes.get(id).is_some_and(|p| p.state == we_acts::ProcState::Going) => {
+                return fail(format!("the long act {id:?} is still going: the acts store stops it, not an effect"))
             }
             Effect::Move { who, to } => match where_now(&whereis, *who) {
                 Some(None) => return fail(format!("{who:?} is travelling")),
@@ -322,9 +246,7 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
             Effect::Transit { who, transit } => match where_now(&whereis, *who) {
                 None => return fail(format!("{who:?} is nowhere")),
                 Some(None) => return fail(format!("{who:?} cannot start this transit")),
-                Some(Some(p)) if p == transit.to => {
-                    return fail(format!("{who:?} cannot start this transit"))
-                }
+                Some(Some(p)) if p == transit.to => return fail(format!("{who:?} cannot start this transit")),
                 Some(Some(_)) => {
                     if !(transit.arrive >= transit.depart) {
                         return fail(format!("{who:?}: transit arrives before it departs"));
@@ -332,27 +254,16 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                     whereis.insert(*who, Some(None));
                 }
             },
-            Effect::Need { who, .. } if !st.people.contains(*who) => {
-                return Err(SimError::UnknownPerson(format!("{who:?}")))
-            }
+            Effect::Need { who, .. } if !st.people.contains(*who) => return Err(SimError::UnknownPerson(format!("{who:?}"))),
             Effect::Learn { who, fact, source } => {
-                let value = we_perception::knowledge::Value::from_json(fact.value.get())
-                    .map_err(|x| SimError::Effects(x.to_string()))?;
-                value
-                    .validate()
-                    .map_err(|x| SimError::Effects(x.to_string()))?;
+                let value = we_perception::knowledge::Value::from_json(fact.value.get()).map_err(|x| SimError::Effects(x.to_string()))?;
+                value.validate().map_err(|x| SimError::Effects(x.to_string()))?;
                 use we_contracts::scales::MemorySource as M;
-                let needs_teller =
-                    matches!(source.kind, M::Heard | M::Lie) && source.from.is_none();
+                let needs_teller = matches!(source.kind, M::Heard | M::Lie) && source.from.is_none();
                 if needs_teller || source.kind == M::Inferred {
-                    return fail(format!(
-                        "learn {:?}: this source needs a teller or bases",
-                        fact.fact
-                    ));
+                    return fail(format!("learn {:?}: this source needs a teller or bases", fact.fact));
                 }
-                st.knowledge
-                    .check_alive(ActorId::Person(*who), at)
-                    .map_err(|x| SimError::Effects(x.to_string()))?;
+                st.knowledge.check_alive(ActorId::Person(*who), at).map_err(|x| SimError::Effects(x.to_string()))?;
             }
             _ => {}
         }
@@ -381,40 +292,19 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
     let mut places: BTreeMap<PlaceId, StateKey> = BTreeMap::new();
     // Who the batch has moved so far; None: on the way.
     let mut went: BTreeMap<ActorId, Option<PlaceId>> = BTreeMap::new();
-    let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| {
-        went.get(&a)
-            .copied()
-            .unwrap_or_else(|| st.whereabouts.place_of(a))
-    };
+    let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| went.get(&a).copied().unwrap_or_else(|| st.whereabouts.place_of(a));
     let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
     for e in effects {
-        let there = things_of(e)
-            .iter()
-            .all(|item| things.item(*item).is_some() && !not_taken.contains(item));
+        let there = things_of(e).iter().all(|item| things.item(*item).is_some() && !not_taken.contains(item));
         let possible = there
             && match e {
-                Effect::EntityState {
-                    entity:
-                        EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _),
-                    ..
-                } => st.people.contains(*p),
-                Effect::EntityState { entity, to, .. } => {
-                    join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join))
-                }
-                Effect::ItemMoved {
-                    item,
-                    to:
-                        ItemAt::Person {
-                            slot: PersonSlot::Hand,
-                            holder,
-                        },
-                } => {
+                Effect::EntityState { entity: EntityId::Actor(ActorId::Person(p)) | EntityId::Part(ActorId::Person(p), _), .. } => st.people.contains(*p),
+                Effect::EntityState { entity, to, .. } => join_of(entity, to).is_none_or(|(item, join)| things.can_join(item, join)),
+                Effect::ItemMoved { item, to: ItemAt::Person { slot: PersonSlot::Hand, holder } } => {
                     let here = place_of(&went, *holder);
                     let at_hand = things.item(*item).is_some_and(|it| match &it.at {
-                        ItemAt::Person { holder: has, .. } => {
-                            has == holder || (here.is_some() && place_of(&went, *has) == here)
-                        }
+                        ItemAt::Person { holder: has, .. } => has == holder || (here.is_some() && place_of(&went, *has) == here),
                         ItemAt::Place { holder: place, .. } => here == Some(*place),
                     });
                     if !at_hand {
@@ -429,25 +319,11 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
             continue;
         }
         kept.push(match e {
-            Effect::ItemState { item, to, .. } => Effect::ItemState {
-                item: *item,
-                from: things.item(*item).map(|it| it.state),
-                to: *to,
-            },
-            Effect::EntityState { entity, to, .. } => Effect::EntityState {
-                entity: entity.clone(),
-                from: things.open(entity).cloned(),
-                to: to.clone(),
-            },
+            Effect::ItemState { item, to, .. } => Effect::ItemState { item: *item, from: things.item(*item).map(|it| it.state), to: *to },
+            Effect::EntityState { entity, to, .. } => Effect::EntityState { entity: entity.clone(), from: things.open(entity).cloned(), to: to.clone() },
             Effect::PlaceState { place, to, .. } => {
-                let from = places
-                    .insert(*place, to.clone())
-                    .or_else(|| st.place_states.get(place).cloned());
-                Effect::PlaceState {
-                    place: *place,
-                    from,
-                    to: to.clone(),
-                }
+                let from = places.insert(*place, to.clone()).or_else(|| st.place_states.get(place).cloned());
+                Effect::PlaceState { place: *place, from, to: to.clone() }
             }
             _ => e.clone(),
         });
@@ -469,10 +345,7 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
 /// its Time effect says how long the act took. Without one the batch is a moment of its own.
 fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
     let spent = effects.iter().rev().find_map(|e| match e {
-        Effect::Time {
-            who: ActorId::Person(w),
-            spent,
-        } if *w == who => Some(spent.0.max(0)),
+        Effect::Time { who: ActorId::Person(w), spent } if *w == who => Some(spent.0.max(0)),
         _ => None,
     });
     at.saturating_add(we_core::time::Span(-spent.unwrap_or(0)))
@@ -481,15 +354,8 @@ fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
 /// Whose body this effect starts a course in (a sleep, a drink), which runs from the moment of the act.
 fn starts_a_course(e: &Effect) -> Option<PersonId> {
     match e {
-        Effect::Need {
-            who,
-            need: NeedKey::Sleep,
-            delta,
-        } if *delta > 0 => Some(*who),
-        Effect::Intox {
-            who: ActorId::Person(p),
-            ..
-        } => Some(*p),
+        Effect::Need { who, need: NeedKey::Sleep, delta } if *delta > 0 => Some(*who),
+        Effect::Intox { who: ActorId::Person(p), .. } => Some(*p),
         _ => None,
     }
 }
@@ -502,13 +368,7 @@ fn starts_a_course(e: &Effect) -> Option<PersonId> {
 /// A process op on a long act of the acts store only reports what that store has already done. An
 /// `Interrupt` of one still going is refused: stopping it yields effects that need its family, its
 /// staging and the facts of its actor, which only the world that runs the act has.
-pub fn apply_effects(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    effects: &[Effect],
-    src: Option<&EffectSource>,
-    at: Instant,
-) -> SimResult<Vec<SimEvent>> {
+pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect], src: Option<&EffectSource>, at: Instant) -> SimResult<Vec<SimEvent>> {
     for e in effects {
         if let Some(err) = e.errors().into_iter().next() {
             return Err(SimError::Effects(err.to_string()));
@@ -522,25 +382,11 @@ pub fn apply_effects(
     let now = at.minute().0;
     // [NEW] A lie the listener saw through leaves a grudge (listener -> speaker, +1): the mind
     // batch gets the derived tie effect, so it is atomic with the rest of the batch.
-    let mut mind_batch: Vec<Effect> = effects
-        .iter()
-        .filter(|e| e.owner() == StoreOwner::Mind)
-        .cloned()
-        .collect();
+    let mut mind_batch: Vec<Effect> = effects.iter().filter(|e| e.owner() == StoreOwner::Mind).cloned().collect();
     for e in effects {
-        if let Effect::Lie {
-            speaker: ActorId::Person(s),
-            listener: ActorId::Person(l),
-            believed: false,
-        } = e
-        {
+        if let Effect::Lie { speaker: ActorId::Person(s), listener: ActorId::Person(l), believed: false } = e {
             if s != l {
-                mind_batch.push(Effect::Tie {
-                    a: *l,
-                    b: *s,
-                    scale: we_contracts::scales::TieScale::Grudge,
-                    delta: 1,
-                });
+                mind_batch.push(Effect::Tie { a: *l, b: *s, scale: we_contracts::scales::TieScale::Grudge, delta: 1 });
             }
         }
     }
@@ -560,35 +406,14 @@ pub fn apply_effects(
         }
         // A tie touched for the first time between kin starts from its kin base (s07 ties, w1
         // 3.18; integration v2, F12), not from a stranger's 0.
-        let tied: Vec<PersonId> = effects
-            .iter()
-            .flat_map(|e| match e {
-                Effect::Tie { a, b, .. } => vec![*a, *b],
-                _ => Vec::new(),
-            })
-            .collect::<BTreeSet<PersonId>>()
-            .into_iter()
-            .collect();
+        let tied: Vec<PersonId> = effects.iter().flat_map(|e| match e {
+            Effect::Tie { a, b, .. } => vec![*a, *b],
+            _ => Vec::new(),
+        }).collect::<BTreeSet<PersonId>>().into_iter().collect();
         let bases = crate::kin::bases_among(st, &tied);
         let events = {
-            let mut stores = MindStores {
-                minds: &mut minds,
-                econs: &mut econs,
-                accounts: &mut st.accounts,
-                ties: &mut st.ties,
-                obligations: &mut st.obligations,
-            };
-            we_mind::apply_action_effects(
-                effects,
-                src,
-                &mut stores,
-                now,
-                st.seed,
-                &bases,
-                day_min,
-                &or.mind,
-            )
-            .map_err(SimError::Mind)?
+            let mut stores = MindStores { minds: &mut minds, econs: &mut econs, accounts: &mut st.accounts, ties: &mut st.ties, obligations: &mut st.obligations };
+            we_mind::apply_action_effects(effects, src, &mut stores, now, st.seed, &bases, day_min, &or.mind).map_err(SimError::Mind)?
         };
         for (id, m) in minds {
             if let Some(p) = st.people.get_mut(id) {
@@ -606,17 +431,8 @@ pub fn apply_effects(
     // sleep and a drink run from the start of their act: the body is first brought there, or a sleep
     // of ten in the evening would have been slept by the morning before, and the drink burnt off.
     // Before the loop, which logs the effort of this very act for the next step.
-    for pid in effects
-        .iter()
-        .filter_map(starts_a_course)
-        .collect::<BTreeSet<PersonId>>()
-    {
-        out.extend(crate::daily::catch_up_person(
-            st,
-            or,
-            pid,
-            act_start(effects, pid, at),
-        ));
+    for pid in effects.iter().filter_map(starts_a_course).collect::<BTreeSet<PersonId>>() {
+        out.extend(crate::daily::catch_up_person(st, or, pid, act_start(effects, pid, at)));
     }
     // 2. Everything else, in order.
     for e in effects {
@@ -624,9 +440,7 @@ pub fn apply_effects(
             Effect::Need { who, need, delta } => {
                 let ctx = st.step_ctx(*who, at);
                 let began = act_start(effects, *who, at).minute().0;
-                let Some(p) = st.people.get_mut(*who) else {
-                    continue;
-                };
+                let Some(p) = st.people.get_mut(*who) else { continue };
                 let mut sink = Vec::new();
                 match need {
                     NeedKey::Hunger => {
@@ -638,15 +452,10 @@ pub fn apply_effects(
                             // and what is still in the gut. Otherwise every meal of an on-screen
                             // day on top of a full store was laid down as fat.
                             let minutes = at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0;
-                            let met =
-                                crate::daily::mean_met(p.ext.met_min, p.ext.met_cover_min, minutes)
-                                    .unwrap_or(1.0);
+                            let met = crate::daily::mean_met(p.ext.met_min, p.ext.met_cover_min, minutes).unwrap_or(1.0);
                             let r = &b.needs.reserves;
                             let spent = r.spend_kcal(minutes, met, 0.0);
-                            let room = (r.food_cap(ctx.day_min, &or.body)
-                                - (r.store_kcal - spent)
-                                - r.gut_kcal)
-                                .max(0.0);
+                            let room = (r.food_cap(ctx.day_min, &or.body) - (r.store_kcal - spent) - r.gut_kcal).max(0.0);
                             let kcal = f64::from(*delta).min(room).round();
                             if kcal > 0.0 {
                                 b.eat(kcal, 0.0);
@@ -661,11 +470,7 @@ pub fn apply_effects(
                         if let (Some(b), true) = (p.body.as_mut(), *delta > 0) {
                             // The verb's water is the least a drink takes; a thirsty person drinks
                             // to satiety (we-body `drink_to_satiety_ml`, requests/we-sim.md 9).
-                            let ml = b
-                                .needs
-                                .reserves
-                                .drink_to_satiety_ml(f64::from(*delta))
-                                .round();
+                            let ml = b.needs.reserves.drink_to_satiety_ml(f64::from(*delta)).round();
                             b.drink(ml, false, false, &or.body);
                         }
                         // Water lost is no drink.
@@ -683,62 +488,36 @@ pub fn apply_effects(
                         p.ext.met_min += i64::from(*delta);
                         // Minutes the effort covered: the action's own Time effect in this batch.
                         let cover = effects.iter().rev().find_map(|x| match x {
-                            Effect::Time {
-                                who: ActorId::Person(w),
-                                spent,
-                            } if w == who => Some(spent.as_minutes_ceil()),
+                            Effect::Time { who: ActorId::Person(w), spent } if w == who => Some(spent.as_minutes_ceil()),
                             _ => None,
                         });
                         p.ext.met_cover_min += cover.unwrap_or(0).max(0);
                     }
                     NeedKey::Hygiene => p.ext.last_wash = now,
                     NeedKey::Social => p.ext.last_talk = now,
-                    NeedKey::Warmth | NeedKey::Bladder => out.push(SimEvent::Routed {
-                        owner: "body".to_string(),
-                        effect: Box::new(e.clone()),
-                    }),
+                    NeedKey::Warmth | NeedKey::Bladder => out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) }),
                 }
             }
-            Effect::Intox {
-                who: ActorId::Person(pid),
-                ethanol_g,
-            } => {
+            Effect::Intox { who: ActorId::Person(pid), ethanol_g } => {
                 if let Some(b) = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()) {
                     b.alcohol(*ethanol_g, true);
                 }
             }
-            Effect::Wound {
-                who: ActorId::Person(pid),
-                wound,
-            } => {
-                let ok = st
-                    .people
-                    .get_mut(*pid)
-                    .and_then(|p| p.body.as_mut())
-                    .map(|b| crate::daily::wound_body(b, wound))
-                    .unwrap_or(false);
+            Effect::Wound { who: ActorId::Person(pid), wound } => {
+                let ok = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| crate::daily::wound_body(b, wound)).unwrap_or(false);
                 if !ok {
-                    out.push(SimEvent::Routed {
-                        owner: "body".to_string(),
-                        effect: Box::new(e.clone()),
-                    });
+                    out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) });
                 }
             }
             Effect::Learn { who, fact, source } => {
                 // Parsed and validated by the precheck; a residual refusal is a gap.
                 match we_perception::knowledge::Value::from_json(fact.value.get()) {
                     Ok(value) => {
-                        let mut l =
-                            we_perception::knowledge::Learn::new(fact.fact.clone(), value, at);
+                        let mut l = we_perception::knowledge::Learn::new(fact.fact.clone(), value, at);
                         l.source = source.kind;
                         if let Some(from) = source.from {
                             // The teller as an actor the listener has not named (s08 provenance).
-                            l.from = we_perception::knowledge::Provenance::One(
-                                we_perception::knowledge::TellerRef::new(
-                                    Some(from),
-                                    we_perception::knowledge::PersonRef::Someone,
-                                ),
-                            );
+                            l.from = we_perception::knowledge::Provenance::One(we_perception::knowledge::TellerRef::new(Some(from), we_perception::knowledge::PersonRef::Someone));
                         }
                         if let Err(x) = st.knowledge.learn(ActorId::Person(*who), l) {
                             out.extend(st.gap("sim.effects.learn", format!("{who:?}:{x}")));
@@ -758,107 +537,46 @@ pub fn apply_effects(
                 if let ActorId::Person(pid) = who {
                     note_arrival(st, *pid, to.place, at);
                 }
-                out.push(SimEvent::Arrived {
-                    who: *who,
-                    place: to.place,
-                    at,
-                });
+                out.push(SimEvent::Arrived { who: *who, place: to.place, at });
             }
-            Effect::Offence {
-                kind,
-                actor,
-                victim,
-            } => {
-                let victim_alive = victim
-                    .and_then(|v| st.people.get(v))
-                    .is_some_and(|p| p.core.alive);
-                let witnesses: Vec<PersonId> =
-                    match st.whereabouts.place_of(ActorId::Person(*actor)) {
-                        Some(pl) => st
-                            .whereabouts
-                            .who_at(pl)
-                            .into_iter()
-                            .filter_map(|a| a.person())
-                            .filter(|p| p != actor && Some(*p) != *victim)
-                            .collect(),
-                        None => Vec::new(),
-                    };
-                let at_war = victim.is_some_and(|v| {
-                    crate::polity::stance(st, *actor, v) == crate::polity::Stance::Enemy
-                });
-                let raw = RawCase {
-                    at,
-                    kind: *kind,
-                    actor: *actor,
-                    victim: *victim,
-                    witnesses,
-                    victim_alive,
-                    actor_left: false,
-                    self_defence: false,
-                    at_war_with_victim: at_war,
+            Effect::Offence { kind, actor, victim } => {
+                let victim_alive = victim.and_then(|v| st.people.get(v)).is_some_and(|p| p.core.alive);
+                let witnesses: Vec<PersonId> = match st.whereabouts.place_of(ActorId::Person(*actor)) {
+                    Some(pl) => st.whereabouts.who_at(pl).into_iter().filter_map(|a| a.person()).filter(|p| p != actor && Some(*p) != *victim).collect(),
+                    None => Vec::new(),
                 };
+                let at_war = victim.is_some_and(|v| crate::polity::stance(st, *actor, v) == crate::polity::Stance::Enemy);
+                let raw = RawCase { at, kind: *kind, actor: *actor, victim: *victim, witnesses, victim_alive, actor_left: false, self_defence: false, at_war_with_victim: at_war };
                 record_offence(st, raw);
             }
-            Effect::Surrender {
-                who: ActorId::Person(pid),
-                to,
-            } => {
-                st.society
-                    .captives
-                    .insert(*pid, surrender(*pid, &format!("{to:?}"), at));
+            Effect::Surrender { who: ActorId::Person(pid), to } => {
+                st.society.captives.insert(*pid, surrender(*pid, &format!("{to:?}"), at));
             }
-            Effect::Time {
-                who: ActorId::Person(pid),
-                ..
-            } => {
+            Effect::Time { who: ActorId::Person(pid), .. } => {
                 // w1 3.10: `onscreen_m` is the end of the action, and a batch is applied when its act
                 // ends (`act_start`): `at` already holds the time spent.
                 if let Some(p) = st.people.get_mut(*pid) {
                     p.ext.onscreen = Some(at);
                 }
             }
-            Effect::Aid {
-                who: ActorId::Person(pid),
-                wound,
-                kind,
-                degree,
-            } => {
-                let done = st
-                    .people
-                    .get_mut(*pid)
-                    .and_then(|p| p.body.as_mut())
-                    .map(|b| b.aid(*kind, Some(*wound), *degree));
+            Effect::Aid { who: ActorId::Person(pid), wound, kind, degree } => {
+                let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.aid(*kind, Some(*wound), *degree));
                 match done {
-                    Some(true) => out.push(SimEvent::Applied {
-                        owner: "body".to_string(),
-                        effect: Box::new(e.clone()),
-                    }),
+                    Some(true) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
                     // No body, or the body refused it (no such wound, a tourniquet off a limb): nothing
                     // was applied, so it is reported as not taken, like a wound the body did not take.
                     // It is also a gap: whoever sent the aid saw a wound the body does not have, and may
                     // already have used the bandage up.
                     Some(false) | None => {
-                        out.push(SimEvent::Routed {
-                            owner: "body".to_string(),
-                            effect: Box::new(e.clone()),
-                        });
-                        out.extend(st.gap(
-                            "sim.effects.aid",
-                            format!("{pid:?}:{wound:?}:{}", kind.key()),
-                        ));
+                        out.push(SimEvent::Routed { owner: "body".to_string(), effect: Box::new(e.clone()) });
+                        out.extend(st.gap("sim.effects.aid", format!("{pid:?}:{wound:?}:{}", kind.key())));
                     }
                 }
             }
-            Effect::Posture {
-                who: ActorId::Person(pid),
-                to,
-            } => {
+            Effect::Posture { who: ActorId::Person(pid), to } => {
                 if let Some(p) = st.people.get_mut(*pid) {
                     p.ext.posture = Some(*to);
-                    out.push(SimEvent::Applied {
-                        owner: "body".to_string(),
-                        effect: Box::new(e.clone()),
-                    });
+                    out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) });
                 }
             }
             // `from` was checked by the precheck, in batch order.
@@ -872,87 +590,45 @@ pub fn apply_effects(
                 // One condition per thing: the newer closed state replaces an open key ("cut", then
                 // "wet"). Whether it is worn or attached is not a condition and stays (`Join`).
                 st.entity_states.remove(&EntityId::Item(*item));
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::ItemMoved { item, to } => {
                 if let Some(it) = st.items.get_mut(*item) {
                     it.at = to.clone();
                 }
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::ItemHidden { item, hidden } => {
                 if let Some(it) = st.items.get_mut(*item) {
                     it.hidden = *hidden;
                 }
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::ItemMade {
-                spec,
-                by,
-                at: place,
-            } => {
+            Effect::ItemMade { spec, by, at: place } => {
                 for used in &spec.from {
                     st.remove_item(*used);
                 }
-                let size = we_space::items::mass_of(spec.spec.as_str())
-                    .map_or(we_contracts::scales::ItemSize::Small, |(_, s)| s);
-                let mass = if spec.mass_kg.is_finite() && spec.mass_kg > 0.0 {
-                    spec.mass_kg
-                } else {
-                    we_space::items::mass_of(spec.spec.as_str()).map_or(0.1, |(m, _)| m)
-                };
-                let place_at = we_contracts::items::ItemAt::Place {
-                    slot: we_contracts::scales::PlaceSlot::Place,
-                    holder: *place,
-                    pos: None,
-                };
-                let id = st.items.create(
-                    &mut st.ids,
-                    spec.kind,
-                    spec.spec.clone(),
-                    mass,
-                    size,
-                    place_at,
-                    Some(*by),
-                );
+                let size = we_space::items::mass_of(spec.spec.as_str()).map_or(we_contracts::scales::ItemSize::Small, |(_, s)| s);
+                let mass = if spec.mass_kg.is_finite() && spec.mass_kg > 0.0 { spec.mass_kg } else { we_space::items::mass_of(spec.spec.as_str()).map_or(0.1, |(m, _)| m) };
+                let place_at = we_contracts::items::ItemAt::Place { slot: we_contracts::scales::PlaceSlot::Place, holder: *place, pos: None };
+                let id = st.items.create(&mut st.ids, spec.kind, spec.spec.clone(), mass, size, place_at, Some(*by));
                 if let Some(it) = st.items.get_mut(id) {
                     it.state = spec.state;
                 }
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Transit { who, transit } => {
                 let minutes = transit.arrive.since(transit.depart).as_ms() as f64 / 60_000.0;
                 let mode = we_space::transport::TransportMode::of_travel(transit.mode);
-                if let Err(x) =
-                    st.whereabouts
-                        .start_move(*who, transit.to, transit.depart, Some(minutes), mode)
-                {
+                if let Err(x) = st.whereabouts.start_move(*who, transit.to, transit.depart, Some(minutes), mode) {
                     out.extend(st.gap("sim.effects.transit", format!("{who:?}:{x}")));
                 }
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             // `from` was checked by the precheck, in batch order.
             Effect::PlaceState { place, from: _, to } => {
                 st.place_states.insert(*place, to.clone());
-                out.push(SimEvent::Applied {
-                    owner: "acts".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::EntityState { entity, to, .. } => {
                 // `from` is checked by the precheck, in batch order. The record state of an item
@@ -981,99 +657,41 @@ pub fn apply_effects(
                         "acts"
                     }
                 };
-                out.push(SimEvent::Applied {
-                    owner: owner.to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: owner.to_string(), effect: Box::new(e.clone()) });
             }
             Effect::ItemOwner { item, to } => {
                 if let Some(it) = st.items.get_mut(*item) {
                     it.owner = *to;
                 }
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::Trace {
-                place,
-                kind,
-                key,
-                channel,
-                by,
-                life,
-            } => {
-                st.acts.leave_trace(
-                    *place,
-                    *kind,
-                    key.clone(),
-                    *channel,
-                    *by,
-                    at,
-                    we_acts::FamilyId::core(),
-                    Some(*life),
-                    we_contracts::simple::SimpleValue::NULL,
-                );
-                out.push(SimEvent::Applied {
-                    owner: "acts".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+            Effect::Trace { place, kind, key, channel, by, life } => {
+                st.acts.leave_trace(*place, *kind, key.clone(), *channel, *by, at, we_acts::FamilyId::core(), Some(*life), we_contracts::simple::SimpleValue::NULL);
+                out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Door { door, to } => {
                 st.marks.set_door(*door, *to);
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Grab { who, target, on } => {
                 st.marks.set_grab(*who, *target, *on);
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Hidden { who, from, hidden } => {
                 st.marks.set_hidden(*who, *from, *hidden);
-                out.push(SimEvent::Applied {
-                    owner: "perception".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "perception".to_string(), effect: Box::new(e.clone()) });
             }
-            Effect::Lie {
-                speaker,
-                listener,
-                believed,
-            } => {
-                st.marks.lies.push(crate::marks::LieRow {
-                    speaker: *speaker,
-                    listener: *listener,
-                    believed: *believed,
-                    at,
-                });
-                out.push(SimEvent::Applied {
-                    owner: "perception".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+            Effect::Lie { speaker, listener, believed } => {
+                st.marks.lies.push(crate::marks::LieRow { speaker: *speaker, listener: *listener, believed: *believed, at });
+                out.push(SimEvent::Applied { owner: "perception".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Signal { from, signature } => {
-                st.marks.signals.push(crate::marks::SignalRow {
-                    from: *from,
-                    gesture: signature.gesture,
-                    to: signature.to,
-                    at,
-                });
-                out.push(SimEvent::Applied {
-                    owner: "perception".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                st.marks.signals.push(crate::marks::SignalRow { from: *from, gesture: signature.gesture, to: signature.to, at });
+                out.push(SimEvent::Applied { owner: "perception".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Text { who, item, op } => {
                 st.marks.text(*who, *item, *op, at);
-                out.push(SimEvent::Applied {
-                    owner: "perception".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "perception".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Forced { who, cause } => {
                 use we_contracts::scales::ForcedCause as F;
@@ -1086,31 +704,19 @@ pub fn apply_effects(
                         }
                     }
                 }
-                out.push(SimEvent::Applied {
-                    owner: "body".to_string(),
-                    effect: Box::new(e.clone()),
-                });
+                out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) });
             }
             Effect::Process { op } => {
                 // Of a process of the acts store this is the report: the store has done it already.
                 if st.acts.processes.contains_key(&op.id()) || st.marks.process(op, at) {
-                    out.push(SimEvent::Applied {
-                        owner: "acts".to_string(),
-                        effect: Box::new(e.clone()),
-                    });
+                    out.push(SimEvent::Applied { owner: "acts".to_string(), effect: Box::new(e.clone()) });
                 } else {
-                    out.push(SimEvent::Routed {
-                        owner: "acts".to_string(),
-                        effect: Box::new(e.clone()),
-                    });
+                    out.push(SimEvent::Routed { owner: "acts".to_string(), effect: Box::new(e.clone()) });
                 }
             }
             other => {
                 if other.owner() != StoreOwner::Mind {
-                    out.push(SimEvent::Routed {
-                        owner: other.owner().key().to_string(),
-                        effect: Box::new(other.clone()),
-                    });
+                    out.push(SimEvent::Routed { owner: other.owner().key().to_string(), effect: Box::new(other.clone()) });
                 }
             }
         }
@@ -1151,10 +757,7 @@ mod on_screen_tests {
             assert!(out.done, "{:?}", out.verdict);
             assert_eq!(i64::from(out.cost.minutes), minutes);
             let p = st.people.get(me).expect("me");
-            assert_eq!(
-                p.ext.onscreen,
-                Some(bed.saturating_add(Span::minutes(minutes)))
-            );
+            assert_eq!(p.ext.onscreen, Some(bed.saturating_add(Span::minutes(minutes))));
         }
     }
 }

@@ -1,9 +1,7 @@
 use super::*;
 
-pub(in super::super) fn joins_for(class: HousingClass, n: u32) -> Vec<Join> {
-    let j = |a: &str, b: &str, k: LinkKind, d: Option<DoorKind>, l: bool| {
-        (a.to_string(), b.to_string(), k, d, l)
-    };
+pub(super) fn joins_for(class: HousingClass, n: u32) -> Vec<Join> {
+    let j = |a: &str, b: &str, k: LinkKind, d: Option<DoorKind>, l: bool| (a.to_string(), b.to_string(), k, d, l);
     let door = Some(DoorKind::Door);
     let mut out = Vec::new();
     let n = match class {
@@ -38,35 +36,17 @@ pub(in super::super) fn joins_for(class: HousingClass, n: u32) -> Vec<Join> {
                 out.push(j(&format!("room{i}"), "hall", LinkKind::Door, door, false));
             }
             out.push(j("hall", "yard", LinkKind::Door, door, true));
-            out.push(j(
-                "yard",
-                "street",
-                LinkKind::Door,
-                Some(DoorKind::Gate),
-                true,
-            ));
+            out.push(j("yard", "street", LinkKind::Door, Some(DoorKind::Gate), true));
         }
         HousingClass::RoomInHouse => {
             out.push(j("room0", "hall", LinkKind::Door, door, true));
             out.push(j("hall", "kitchen", LinkKind::Door, door, false));
             out.push(j("hall", "yard", LinkKind::Door, door, true));
-            out.push(j(
-                "yard",
-                "street",
-                LinkKind::Door,
-                Some(DoorKind::Gate),
-                true,
-            ));
+            out.push(j("yard", "street", LinkKind::Door, Some(DoorKind::Gate), true));
         }
     }
     for i in 0..n {
-        out.push(j(
-            &format!("room{i}"),
-            "street",
-            LinkKind::Window,
-            Some(DoorKind::Window),
-            true,
-        ));
+        out.push(j(&format!("room{i}"), "street", LinkKind::Window, Some(DoorKind::Window), true));
     }
     out
 }
@@ -98,16 +78,7 @@ pub fn floor_of(flat: Option<u32>, flats_per_floor: Option<u32>) -> Option<u32> 
 
 impl SiteMap {
     /// Lay out one dwelling (s09 3.1.5) and link it to 'street'. Returns the entry (hall, else room0).
-    pub(in super::super) fn dwelling(
-        &mut self,
-        addr: &Address,
-        class: HousingClass,
-        holders: &[ActorId],
-        build: &Build,
-        own: bool,
-        street: PlaceId,
-        cfg: &SpaceConfig,
-    ) -> PlaceId {
+    pub(super) fn dwelling(&mut self, addr: &Address, class: HousingClass, holders: &[ActorId], build: &Build, own: bool, street: PlaceId, cfg: &SpaceConfig) -> PlaceId {
         let base = addr.base_key();
         let bld = addr.building_key();
         let n = build.living_rooms.max(1);
@@ -118,11 +89,7 @@ impl SiteMap {
         let stairs_existed = self.has(&stairs_key);
         for (rk, spec) in &rooms {
             let area = build.area(spec.area);
-            let key = if spec.key == "stairs" {
-                stairs_key.clone()
-            } else {
-                format!("{base}.{rk}")
-            };
+            let key = if spec.key == "stairs" { stairs_key.clone() } else { format!("{base}.{rk}") };
             let id = self.add_place(&key, spec.kind, area, cfg);
             if spec.key != "stairs" {
                 let p = self.place_mut(id);
@@ -142,11 +109,7 @@ impl SiteMap {
             areas.insert(rk.clone(), area);
         }
         ids.insert("street".into(), street);
-        let entry_key = if ids.contains_key("hall") {
-            "hall"
-        } else {
-            "room0"
-        };
+        let entry_key = if ids.contains_key("hall") { "hall" } else { "room0" };
         let entry = ids.get(entry_key).copied().unwrap_or(street);
         // DECISIONS 61: the entry of a dwelling in a building belongs to the building through its stairs.
         if let Some(stairs) = ids.get("stairs").copied() {
@@ -166,33 +129,21 @@ impl SiteMap {
             if a == "stairs" && b == "street" && stairs_existed {
                 continue; // same building: the entrance already exists (s09 3.1.10 add_dwelling)
             }
-            let (Some(&ia), Some(&ib)) = (ids.get(&a), ids.get(&b)) else {
-                continue;
-            };
-            let length = if kind == LinkKind::Window
-                || (a == "stairs" && b == "street")
-                || (a == "street" && b == "stairs")
-            {
+            let (Some(&ia), Some(&ib)) = (ids.get(&a), ids.get(&b)) else { continue };
+            let length = if kind == LinkKind::Window || (a == "stairs" && b == "street") || (a == "street" && b == "stairs") {
                 Some(0.0)
             } else if (a == "yard" && b == "street") || (a == "street" && b == "yard") {
                 half_side(areas.get("yard").copied().flatten())
             } else if a == "stairs" || b == "stairs" {
                 floor.map(|f| f64::from(f) * build.floor_m)
             } else {
-                match (
-                    half_side(areas.get(&a).copied().flatten()),
-                    half_side(areas.get(&b).copied().flatten()),
-                ) {
+                match (half_side(areas.get(&a).copied().flatten()), half_side(areas.get(&b).copied().flatten())) {
                     (Some(x), Some(y)) => Some(x + y),
                     _ => None,
                 }
             };
             let door = dk.map(|dk| {
-                let base_for = if a == "stairs" && b == "street" {
-                    bld.as_str()
-                } else {
-                    base.as_str()
-                };
+                let base_for = if a == "stairs" && b == "street" { bld.as_str() } else { base.as_str() };
                 let key = format!("door.{base_for}.{a}.{b}");
                 self.add_door(&key, dk, lockable, holders, build.glazed)
             });
@@ -218,31 +169,12 @@ pub fn work_area_m2(tech: Option<TechTier>, workers: u32) -> f64 {
 
 /// Build the place graph of a settlement (s09 3.1). 'tiles' is the laid-out 41 x 41 scene grid (rows south
 /// to north), None for an off-grid settlement.
-pub fn build_places(
-    seed: WorldSeed,
-    hh: &Household,
-    st: &SettlementInfo,
-    tiles: Option<&[Vec<Tile>]>,
-    jobs: &[Job],
-    build: &Build,
-    cfg: &SpaceConfig,
-) -> SiteMap {
+pub fn build_places(seed: WorldSeed, hh: &Household, st: &SettlementInfo, tiles: Option<&[Vec<Tile>]>, jobs: &[Job], build: &Build, cfg: &SpaceConfig) -> SiteMap {
     let kind = settlement_kind(st.people);
     let has_water = tiles.is_some_and(|t| t.iter().flatten().any(|x| x.is_water())) || !st.is_land;
-    let modes = st.tech.map_or_else(
-        || vec![TransportMode::Walk],
-        |t| modes_at(t, Some(kind), has_water),
-    );
+    let modes = st.tech.map_or_else(|| vec![TransportMode::Walk], |t| modes_at(t, Some(kind), has_water));
     let mut m = SiteMap {
-        graph: PlaceGraph {
-            seed,
-            settlement: st.site,
-            places: vec![],
-            links: vec![],
-            doors: vec![],
-            home: None,
-            work: None,
-        },
+        graph: PlaceGraph { seed, settlement: st.site, places: vec![], links: vec![], doors: vec![], home: None, work: None },
         keys: BTreeMap::new(),
         work_of: BTreeMap::new(),
         people: st.people,
@@ -259,67 +191,28 @@ pub fn build_places(
     let focus_key = hh.workplace.as_ref().map(|w| w.key.clone());
     let mut workers: BTreeMap<String, (PlaceKind, u32)> = BTreeMap::new();
     for j in jobs {
-        let e = workers
-            .entry(j.workplace.key.clone())
-            .or_insert((j.workplace.kind, 0));
+        let e = workers.entry(j.workplace.key.clone()).or_insert((j.workplace.kind, 0));
         e.1 += 1;
     }
-    let mut names: Vec<String> = workers
-        .keys()
-        .filter(|n| Some(*n) != focus_key.as_ref())
-        .cloned()
-        .collect();
+    let mut names: Vec<String> = workers.keys().filter(|n| Some(*n) != focus_key.as_ref()).cloned().collect();
     names.sort_by_key(|n| (k.pick().u64(("place-order", n.as_str())), n.clone()));
     let mut want: Vec<Want> = Vec::new();
     if let Some(w) = &hh.workplace {
         let n = workers.get(&w.key).map_or(0, |x| x.1) + 1;
-        want.push(Want {
-            key: format!("work.{}", w.key),
-            kind: w.kind,
-            workers: n,
-            focus_work: true,
-            workplace: Some(w.key.clone()),
-        });
+        want.push(Want { key: format!("work.{}", w.key), kind: w.kind, workers: n, focus_work: true, workplace: Some(w.key.clone()) });
     }
     for n in &names {
         let (kd, c) = workers.get(n).copied().unwrap_or((PlaceKind::Work, 1));
-        want.push(Want {
-            key: format!("pub.{n}"),
-            kind: kd,
-            workers: c,
-            focus_work: false,
-            workplace: Some(n.clone()),
-        });
+        want.push(Want { key: format!("pub.{n}"), kind: kd, workers: c, focus_work: false, workplace: Some(n.clone()) });
     }
-    if !matches!(kind, SettlementKind::Wild | SettlementKind::Hamlet)
-        && !want.iter().any(|w| w.kind == PlaceKind::Shop)
-    {
-        want.push(Want {
-            key: "pub.shop".into(),
-            kind: PlaceKind::Shop,
-            workers: 1,
-            focus_work: false,
-            workplace: None,
-        });
+    if !matches!(kind, SettlementKind::Wild | SettlementKind::Hamlet) && !want.iter().any(|w| w.kind == PlaceKind::Shop) {
+        want.push(Want { key: "pub.shop".into(), kind: PlaceKind::Shop, workers: 1, focus_work: false, workplace: None });
     }
     if modes.contains(&TransportMode::Bus) || modes.contains(&TransportMode::Train) {
-        want.push(Want {
-            key: "pub.station".into(),
-            kind: PlaceKind::Station,
-            workers: 1,
-            focus_work: false,
-            workplace: None,
-        });
+        want.push(Want { key: "pub.station".into(), kind: PlaceKind::Station, workers: 1, focus_work: false, workplace: None });
     }
-    if has_water && (modes.contains(&TransportMode::Boat) || modes.contains(&TransportMode::Ferry))
-    {
-        want.push(Want {
-            key: "pub.pier".into(),
-            kind: PlaceKind::Pier,
-            workers: 1,
-            focus_work: false,
-            workplace: None,
-        });
+    if has_water && (modes.contains(&TransportMode::Boat) || modes.contains(&TransportMode::Ferry)) {
+        want.push(Want { key: "pub.pier".into(), kind: PlaceKind::Pier, workers: 1, focus_work: false, workplace: None });
     }
 
     // 3.1.4 buildings and fronts
@@ -330,14 +223,7 @@ pub fn build_places(
                 comps.push((f, c.len()));
             }
         }
-        comps.sort_by_key(|(f, _)| {
-            (
-                f.0.abs_diff(CENTRE.0) + f.1.abs_diff(CENTRE.1),
-                k.pick().u64(("bld", f.0 as u64, f.1 as u64)),
-                f.1,
-                f.0,
-            )
-        });
+        comps.sort_by_key(|(f, _)| (f.0.abs_diff(CENTRE.0) + f.1.abs_diff(CENTRE.1), k.pick().u64(("bld", f.0 as u64, f.1 as u64)), f.1, f.0));
     }
     let slot_front = |i: usize| comps.get(i).map(|c| c.0);
     let slot_area = |i: usize| comps.get(i).map(|c| c.1 as f64 * CELL_M * CELL_M);
@@ -348,15 +234,7 @@ pub fn build_places(
         p.cell = Some((f.0 as i32, f.1 as i32));
     }
     fronts.push((home_street, slot_front(0)));
-    let entry = m.dwelling(
-        &hh.address,
-        hh.housing,
-        &hh.holders,
-        build,
-        true,
-        home_street,
-        cfg,
-    );
+    let entry = m.dwelling(&hh.address, hh.housing, &hh.holders, build, true, home_street, cfg);
     m.graph.home = Some(entry);
 
     // 3.1.6 public / work places
@@ -364,12 +242,7 @@ pub fn build_places(
     for (i, w) in want.iter().enumerate() {
         let slot = i + 1;
         let label = w.key.replace('.', "_");
-        let street = m.add_place(
-            &format!("street.{label}"),
-            PlaceKind::Street,
-            Some(CELL_M * CELL_M),
-            cfg,
-        );
+        let street = m.add_place(&format!("street.{label}"), PlaceKind::Street, Some(CELL_M * CELL_M), cfg);
         if let (Some(f), Some(p)) = (slot_front(slot), m.place_mut(street)) {
             p.cell = Some((f.0 as i32, f.1 as i32));
         }
@@ -392,30 +265,17 @@ pub fn build_places(
         if let Some(wk) = &w.workplace {
             by_workplace.insert(wk.clone(), pid);
         }
-        if matches!(
-            w.kind,
-            PlaceKind::Market | PlaceKind::Station | PlaceKind::Pier
-        ) {
+        if matches!(w.kind, PlaceKind::Market | PlaceKind::Station | PlaceKind::Pier) {
             m.add_link(street, pid, LinkKind::Street, Some(0.0), None);
         } else {
             // [NEW] key holders of a work door: the known workers of that place.
-            let mut holders: Vec<ActorId> = jobs
-                .iter()
-                .filter(|j| Some(&j.workplace.key) == w.workplace.as_ref())
-                .filter_map(|j| j.person.map(ActorId::Person))
-                .collect();
+            let mut holders: Vec<ActorId> = jobs.iter().filter(|j| Some(&j.workplace.key) == w.workplace.as_ref()).filter_map(|j| j.person.map(ActorId::Person)).collect();
             if w.focus_work {
                 holders.extend(hh.members.iter().map(|p| ActorId::Person(*p)));
             }
             holders.sort();
             holders.dedup();
-            let d = m.add_door(
-                &format!("door.{}", w.key),
-                DoorKind::Door,
-                true,
-                &holders,
-                build.glazed,
-            );
+            let d = m.add_door(&format!("door.{}", w.key), DoorKind::Door, true, &holders, build.glazed);
             m.add_link(street, pid, LinkKind::Door, Some(0.0), Some(d));
         }
     }
@@ -435,18 +295,11 @@ pub fn build_places(
     if let Some(t) = tiles {
         if matches!(kind, SettlementKind::Hamlet | SettlementKind::Village) {
             if let Some(c) = nearest(t, &[Tile::Open]) {
-                let f = m.add_place(
-                    "field.0",
-                    PlaceKind::Field,
-                    Some(region_m2(t, Tile::Open, c)),
-                    cfg,
-                );
+                let f = m.add_place("field.0", PlaceKind::Field, Some(region_m2(t, Tile::Open, c)), cfg);
                 if let Some(p) = m.place_mut(f) {
                     p.cell = Some((c.0 as i32, c.1 as i32));
                 }
-                let len = slot_front(0)
-                    .and_then(|s| cell_path(t, s, c, land))
-                    .map(|p| cell_metres(&p));
+                let len = slot_front(0).and_then(|s| cell_path(t, s, c, land)).map(|p| cell_metres(&p));
                 m.add_link(home_street, f, LinkKind::Street, len, None);
             }
         }
@@ -457,17 +310,12 @@ pub fn build_places(
             }
             let (from, from_cell) = match m.get("pub.pier") {
                 Some(pier) => {
-                    let idx = want
-                        .iter()
-                        .position(|x| x.key == "pub.pier")
-                        .map_or(0, |i| i + 1);
+                    let idx = want.iter().position(|x| x.key == "pub.pier").map_or(0, |i| i + 1);
                     (pier, slot_front(idx))
                 }
                 None => (home_street, slot_front(0)),
             };
-            let len = from_cell
-                .and_then(|s| cell_path(t, s, c, land))
-                .map(|p| cell_metres(&p));
+            let len = from_cell.and_then(|s| cell_path(t, s, c, land)).map(|p| cell_metres(&p));
             m.add_link(from, w, LinkKind::Water, len, None);
         }
     } else if has_water {
@@ -484,9 +332,7 @@ pub fn build_places(
             let (a, ca) = fronts[i];
             let (b, cb) = fronts[j];
             let len = match (tiles, ca, cb) {
-                (Some(t), Some(x), Some(y)) => cell_path(t, x, y, land)
-                    .map(|p| cell_metres(&p))
-                    .unwrap_or(trip),
+                (Some(t), Some(x), Some(y)) => cell_path(t, x, y, land).map(|p| cell_metres(&p)).unwrap_or(trip),
                 _ => trip,
             };
             m.add_link(a, b, LinkKind::Street, Some(len), None);
@@ -499,14 +345,7 @@ pub fn build_places(
 /// is. In a building whose stairs exist the stairs (and their street door) are shared; a new building gets a
 /// street place "street.<bld>" linked to street.home with an unknown length. Stairs that open onto no street
 /// are a broken graph: the error 'NoStreet', and nothing is added.
-pub fn add_dwelling(
-    m: &mut SiteMap,
-    addr: &Address,
-    class: HousingClass,
-    holders: &[ActorId],
-    build: &Build,
-    cfg: &SpaceConfig,
-) -> SpaceResult<PlaceId> {
+pub fn add_dwelling(m: &mut SiteMap, addr: &Address, class: HousingClass, holders: &[ActorId], build: &Build, cfg: &SpaceConfig) -> SpaceResult<PlaceId> {
     let base = addr.base_key();
     for rk in ["hall", "room0"] {
         if let Some(id) = m.get(&format!("{base}.{rk}")) {
@@ -517,12 +356,7 @@ pub fn add_dwelling(
     let stairs = format!("{bld}.stairs");
     let street = if let Some(sid) = m.get(&stairs) {
         // reuse the street the stairs open onto
-        let front = m
-            .graph
-            .links
-            .iter()
-            .filter_map(|l| l.other(sid))
-            .find(|o| m.place(*o).is_some_and(|p| p.kind == PlaceKind::Street));
+        let front = m.graph.links.iter().filter_map(|l| l.other(sid)).find(|o| m.place(*o).is_some_and(|p| p.kind == PlaceKind::Street));
         front.ok_or(SpaceError::NoStreet(stairs))?
     } else {
         let key = format!("street.{}", bld.replace('.', "_"));

@@ -347,11 +347,7 @@ impl<S: EventStore> Engine<S> {
             });
             heard.push(item);
         }
-        let ways = if tick_mode == TickMode::Daily {
-            WAYS_KEPT
-        } else {
-            1
-        };
+        let ways = if tick_mode == TickMode::Daily { WAYS_KEPT } else { 1 };
         let menu = self.finish_menu(s, kind, fight, ways, drafts);
         // Near and far (w3 3.4, s09 3.15 place_view split): within a few steps is near, the rest
         // far; in the daily mode everybody seen shares the room. One entry per entity.

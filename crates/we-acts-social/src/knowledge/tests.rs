@@ -14,40 +14,13 @@ fn rc(cls: KCls) -> RollCtx {
 }
 /// Run a frame with a full success.
 fn done(f: &KFrame, x: &KFacts) -> Outcome {
-    run(
-        f,
-        x,
-        &FixedPhysics::degree(Degree::Success),
-        &rc(f.cls),
-        1.0,
-    )
-    .expect("not refused")
-    .1
+    run(f, x, &FixedPhysics::degree(Degree::Success), &rc(f.cls), 1.0).expect("not refused").1
 }
 fn estimates(o: &Outcome) -> Vec<(&str, u8)> {
-    o.effects
-        .iter()
-        .filter_map(|e| {
-            if let SocEffect::Estimate { about, est, .. } = e {
-                Some((about.as_str(), est.bucket))
-            } else {
-                None
-            }
-        })
-        .collect()
+    o.effects.iter().filter_map(|e| if let SocEffect::Estimate { about, est, .. } = e { Some((about.as_str(), est.bucket)) } else { None }).collect()
 }
 fn paw(id: String, age_min: f64) -> TraceFact {
-    TraceFact {
-        id,
-        kind: "paw".into(),
-        by: ActorId::Person(PersonId(5)),
-        by_kind: ByKind::Beast,
-        age_min,
-        fade_min: 600.0,
-        meaning: None,
-        places: Vec::new(),
-        on: None,
-    }
+    TraceFact { id, kind: "paw".into(), by: ActorId::Person(PersonId(5)), by_kind: ByKind::Beast, age_min, fade_min: 600.0, meaning: None, places: Vec::new(), on: None }
 }
 
 #[test]
@@ -55,11 +28,7 @@ fn weighing_a_thing_of_unknown_mass_is_a_gap_without_an_estimate() {
     let f = KFrame::new(KCls::Weigh, ME).patient(it(7));
     let mut boulder = KEnt::thing();
     boulder.held = true;
-    let offered = |x: &KFacts| {
-        offer(x)
-            .iter()
-            .any(|r| r.cls == "knowledge.weigh" && r.target == Some(it(7)))
-    };
+    let offered = |x: &KFacts| offer(x).iter().any(|r| r.cls == "knowledge.weigh" && r.target == Some(it(7)));
     let bare = KFacts::human(ME).with(it(7), boulder.clone());
     let scales = bare.clone().with(it(8), KEnt::thing().prop(KProp::Scales));
     for x in [&bare, &scales] {
@@ -70,21 +39,14 @@ fn weighing_a_thing_of_unknown_mass_is_a_gap_without_an_estimate() {
         assert!(!offered(x), "an act that can only be a gap is not offered");
     }
     // The missing mass is told before the roll, so a missing sheet does not hide it.
-    let (_, o) =
-        run(&f, &bare, &FixedPhysics::default(), &rc(KCls::Weigh), 1.0).expect("not refused");
+    let (_, o) = run(&f, &bare, &FixedPhysics::default(), &rc(KCls::Weigh), 1.0).expect("not refused");
     assert_eq!(o.gaps, vec![Gap::new("mass", &["mass_kg"])]);
     // A known mass gets the band of that mass.
     boulder.mass_kg = Some(20.0);
     let x = bare.with(it(7), boulder);
     let o = done(&f, &x);
     assert!(o.gaps.is_empty(), "{o:?}");
-    assert_eq!(
-        estimates(&o),
-        [(
-            format!("mass:{}", it(7).fact_word()).as_str(),
-            bucket(Scale::Mass, 20.0, 0)
-        )]
-    );
+    assert_eq!(estimates(&o), [(format!("mass:{}", it(7).fact_word()).as_str(), bucket(Scale::Mass, 20.0, 0))]);
     assert!(offered(&x));
 }
 
@@ -117,60 +79,27 @@ fn estimate_keys_about_an_entity_carry_its_id_text() {
 /// The same for the keys of the facts that reading aloud, examining and translating leave.
 #[test]
 fn fact_keys_about_an_entity_carry_its_id_text() {
-    let hearer = |n: u64| KHearer {
-        id: ActorId::Person(PersonId(n)),
-        present: true,
-        seen: true,
-        hears: None,
-        native: "l0".into(),
-        langs: Vec::new(),
-        skills: BTreeMap::new(),
-    };
+    let hearer = |n: u64| KHearer { id: ActorId::Person(PersonId(n)), present: true, seen: true, hears: None, native: "l0".into(), langs: Vec::new(), skills: BTreeMap::new() };
     let mut e = KEnt::thing().prop(KProp::Text);
-    e.marks = vec![Mark {
-        kind: "sign".into(),
-        meaning: None,
-        places: Vec::new(),
-    }];
+    e.marks = vec![Mark { kind: "sign".into(), meaning: None, places: Vec::new() }];
     let mut x = KFacts::human(ME).with(it(7), e);
     x.recipient = Some(hearer(2));
     x.audience = vec![hearer(3)];
     let (to, by) = (ActorId::Person(PersonId(2)), ActorId::Person(PersonId(3)));
     let about = |cls: KCls| KFrame::new(cls, ME).patient(it(7));
     let word = it(7).fact_word();
-    let (text, props, mark, said) = (
-        format!("text:{word}"),
-        format!("props:{word}"),
-        format!("mark:{word}"),
-        format!("said:{ME}"),
-    );
+    let (text, props, mark, said) = (format!("text:{word}"), format!("props:{word}"), format!("mark:{word}"), format!("said:{ME}"));
     for (f, want) in [
-        (
-            about(KCls::ReadAloud),
-            vec![(to, &text), (by, &text), (ME, &text)],
-        ),
+        (about(KCls::ReadAloud), vec![(to, &text), (by, &text), (ME, &text)]),
         (about(KCls::Observe), vec![(ME, &props)]),
         (about(KCls::StudyThing), vec![(ME, &props), (ME, &mark)]),
         (about(KCls::Verify), vec![(ME, &props), (ME, &mark)]),
         (about(KCls::Translate), vec![(to, &text), (by, &text)]),
         // Spoken words have no entity: the fact is named by the speaker.
-        (
-            KFrame::new(KCls::Translate, ME).topic("hello"),
-            vec![(to, &said), (by, &said)],
-        ),
+        (KFrame::new(KCls::Translate, ME).topic("hello"), vec![(to, &said), (by, &said)]),
     ] {
         let o = done(&f, &x);
-        let known: Vec<(ActorId, &String)> = o
-            .effects
-            .iter()
-            .filter_map(|e| {
-                if let SocEffect::Known { who, key, .. } = e {
-                    Some((*who, key))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let known: Vec<(ActorId, &String)> = o.effects.iter().filter_map(|e| if let SocEffect::Known { who, key, .. } = e { Some((*who, key)) } else { None }).collect();
         assert_eq!(known, want, "{}", f.cls.key());
         assert!(known.iter().all(|(_, k)| has_id_text(k)), "{known:?}");
     }
@@ -180,22 +109,10 @@ fn fact_keys_about_an_entity_carry_its_id_text() {
 fn a_studied_trace_is_named_by_id_text_and_found_by_its_entity() {
     let mut x = KFacts::human(ME).with(it(7), KEnt::thing());
     // A fresher trace elsewhere: only the match by entity picks the older one.
-    x.traces = vec![
-        paw(TraceId(3).to_string(), 1.0),
-        paw(it(7).fact_word(), 10.0),
-    ];
+    x.traces = vec![paw(TraceId(3).to_string(), 1.0), paw(it(7).fact_word(), 10.0)];
     let key = |f: &KFrame| {
         let o = done(f, &x);
-        o.effects
-            .iter()
-            .find_map(|e| {
-                if let SocEffect::Known { key, .. } = e {
-                    key.starts_with("trace:").then(|| key.clone())
-                } else {
-                    None
-                }
-            })
-            .expect("a trace fact")
+        o.effects.iter().find_map(|e| if let SocEffect::Known { key, .. } = e { key.starts_with("trace:").then(|| key.clone()) } else { None }).expect("a trace fact")
     };
     let on_item = key(&KFrame::new(KCls::StudyTrace, ME).patient(it(7)));
     assert_eq!(on_item, format!("trace:{}", it(7).fact_word()));

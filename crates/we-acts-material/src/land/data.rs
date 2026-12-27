@@ -392,60 +392,17 @@ pub struct LaData {
 
 /// Operations known to the engine.
 pub const OPS: &[&str] = &[
-    "till",
-    "sow",
-    "weed",
-    "water",
-    "reap",
-    "thresh",
-    "fell",
-    "gather",
-    "hunt",
-    "trap_set",
-    "trap_check",
-    "fish",
-    "herd",
-    "milk",
-    "shear",
-    "slaughter",
-    "butcher",
-    "tame",
-    "harness",
-    "unharness",
-    "treat",
-    "feed",
-    "lead",
-    "graze",
-    "dig",
-    "mark",
-    "groom_beast",
-    "nest",
-    "display",
-    "guard",
+    "till", "sow", "weed", "water", "reap", "thresh", "fell", "gather", "hunt", "trap_set", "trap_check", "fish", "herd", "milk", "shear", "slaughter", "butcher", "tame", "harness", "unharness", "treat", "feed", "lead",
+    "graze", "dig", "mark", "groom_beast", "nest", "display", "guard",
 ];
 /// Patient kinds.
-pub const PATIENTS: &[&str] = &[
-    "plot",
-    "tree",
-    "forage",
-    "creature",
-    "herd",
-    "carcass",
-    "trap",
-    "water",
-    "tracks",
-    "place",
-    "self",
-    "person",
-    "item:sheaves",
-];
+pub const PATIENTS: &[&str] = &["plot", "tree", "forage", "creature", "herd", "carcass", "trap", "water", "tracks", "place", "self", "person", "item:sheaves"];
 
 impl LaData {
     /// Parse the class and the trace table with the other embedded tables; an inconsistent set
     /// ('validate') is an error.
     pub fn parse(classes: &str, traces: &str) -> Result<LaData, String> {
-        let c: ClassesFile =
-            serde_json::from_str(classes).map_err(|e| format!("land classes: {e}"))?;
+        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("land classes: {e}"))?;
         let d = LaData {
             classes: c.classes,
             crops: serde_json::from_str(CROPS_JSON).map_err(|e| format!("land crops: {e}"))?,
@@ -464,25 +421,14 @@ impl LaData {
 
     /// The row of a trace kind and its sense; a kind without a row, or a sense that is none, is an error.
     pub fn trace_row(&self, kind: &str) -> Result<(&TraceKind, Sense), String> {
-        let row = self
-            .traces
-            .kinds
-            .get(kind)
-            .ok_or_else(|| format!("unknown trace {kind}"))?;
-        let sense = Sense::of(&row.sense)
-            .ok_or_else(|| format!("trace {kind}: unknown sense {:?}", row.sense))?;
+        let row = self.traces.kinds.get(kind).ok_or_else(|| format!("unknown trace {kind}"))?;
+        let sense = Sense::of(&row.sense).ok_or_else(|| format!("trace {kind}: unknown sense {:?}", row.sense))?;
         Ok((row, sense))
     }
 
     pub fn validate(&self) -> Vec<String> {
         let mut e = Vec::new();
-        let tags: std::collections::BTreeSet<&String> = self
-            .tools
-            .tools
-            .values()
-            .chain(std::iter::once(&self.tools.hands))
-            .flat_map(|t| t.tags.iter())
-            .collect();
+        let tags: std::collections::BTreeSet<&String> = self.tools.tools.values().chain(std::iter::once(&self.tools.hands)).flat_map(|t| t.tags.iter()).collect();
         for (k, c) in &self.classes {
             if !OPS.contains(&c.op.as_str()) {
                 e.push(format!("{k}: unknown op {}", c.op));
@@ -503,23 +449,7 @@ impl LaData {
                 }
             }
             for a in &c.tools {
-                let known = tags.contains(&a.tag)
-                    || [
-                        "container_liquid",
-                        "dig",
-                        "mow",
-                        "weed_tool",
-                        "lead",
-                        "harness",
-                        "slaughter",
-                        "skin",
-                        "chop",
-                        "saw",
-                        "cut",
-                    ]
-                    .contains(&a.tag.as_str())
-                    || a.tag.ends_with("_poor")
-                    || a.tag == "feed";
+                let known = tags.contains(&a.tag) || ["container_liquid", "dig", "mow", "weed_tool", "lead", "harness", "slaughter", "skin", "chop", "saw", "cut"].contains(&a.tag.as_str()) || a.tag.ends_with("_poor") || a.tag == "feed";
                 if !known {
                     e.push(format!("{k}: tool tag {} has no tool", a.tag));
                 }
@@ -537,20 +467,12 @@ impl LaData {
             if c.skill.is_some() != c.difficulty.is_some() {
                 e.push(format!("{k}: skill and difficulty go together"));
             }
-            if c.unit == "job" && c.job_min.is_none() && c.tools.iter().all(|t| t.job_min.is_none())
-            {
+            if c.unit == "job" && c.job_min.is_none() && c.tools.iter().all(|t| t.job_min.is_none()) {
                 e.push(format!("{k}: job without job_min"));
             }
         }
         // Every row, and the trace the engine itself leaves (a wounded animal's blood, 'land::ops').
-        e.extend(
-            self.traces
-                .kinds
-                .keys()
-                .map(String::as_str)
-                .chain(["blood"])
-                .filter_map(|t| self.trace_row(t).err()),
-        );
+        e.extend(self.traces.kinds.keys().map(String::as_str).chain(["blood"]).filter_map(|t| self.trace_row(t).err()));
         for (k, s) in &self.beasts.species {
             if crate::common::difficulty_of(&s.stalk).is_none() {
                 e.push(format!("{k}: unknown stalk {}", s.stalk));

@@ -2,9 +2,7 @@ use super::*;
 
 impl Catalog {
     pub fn armor_layer(&self, name: &str) -> Result<&ArmorLayer, CheckError> {
-        self.armor
-            .get(name)
-            .ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
+        self.armor.get(name).ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
     }
 
     pub fn add_weapon(&mut self, w: Weapon) -> Result<(), CheckError> {
@@ -29,8 +27,7 @@ impl Catalog {
             #[serde(default)]
             armor: Vec<ArmorLayer>,
         }
-        let e: Extra =
-            serde_json::from_str(text).map_err(|e| CheckError::Catalog(e.to_string()))?;
+        let e: Extra = serde_json::from_str(text).map_err(|e| CheckError::Catalog(e.to_string()))?;
         for w in e.weapons {
             self.add_weapon(w)?;
         }
@@ -51,12 +48,12 @@ impl Defense {
     }
 }
 
-pub(in super::super) fn is_zero(n: &u32) -> bool {
+pub(super) fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
 impl AttackRecord {
-    pub(in super::super) fn seal(core: AttackCore) -> AttackRecord {
+    pub(super) fn seal(core: AttackCore) -> AttackRecord {
         let digest = core.fingerprint();
         AttackRecord { core, digest }
     }
@@ -137,19 +134,13 @@ impl AttackRecord {
 
     /// Degree of the attack check (Impossible if none was rolled).
     pub fn degree(&self) -> Degree {
-        self.core
-            .attack
-            .as_ref()
-            .map_or(Degree::Impossible, |c| c.degree())
+        self.core.attack.as_ref().map_or(Degree::Impossible, |c| c.degree())
     }
 }
 
 /// Order-independent armour list: sorted by fingerprint.
-pub(in super::super) fn armor_list(armor: &[ArmorLayer]) -> Vec<ArmorLayer> {
-    let mut v: Vec<(String, ArmorLayer)> = armor
-        .iter()
-        .map(|a| (a.fingerprint().hex(), a.clone()))
-        .collect();
+pub(super) fn armor_list(armor: &[ArmorLayer]) -> Vec<ArmorLayer> {
+    let mut v: Vec<(String, ArmorLayer)> = armor.iter().map(|a| (a.fingerprint().hex(), a.clone())).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v.into_iter().map(|(_, a)| a).collect()
 }
@@ -158,9 +149,7 @@ pub(in super::super) fn armor_list(armor: &[ArmorLayer]) -> Vec<ArmorLayer> {
 pub fn strike_speed(attacker: &Actor, weapon: &Weapon) -> f64 {
     match weapon.powered {
         Power::Stored => weapon.speed_m_s,
-        Power::Body => {
-            weapon.speed_m_s * math::sqrt(math::clamp(capacities(attacker).strength, 0.0, 1.3))
-        }
+        Power::Body => weapon.speed_m_s * math::sqrt(math::clamp(capacities(attacker).strength, 0.0, 1.3)),
     }
 }
 
@@ -177,13 +166,13 @@ pub fn pick_part(body: &Body, roll: u8) -> BodyPart {
     BodyPart::RightLeg
 }
 
-pub(in super::super) fn reaction_s(caps_reaction: f64) -> f64 {
+pub(super) fn reaction_s(caps_reaction: f64) -> f64 {
     REF_REACTION_MS / caps_reaction.max(0.01) / 1000.0
 }
 
 /// Why this defence cannot even be tried against a missile, or None.
 #[allow(clippy::too_many_arguments)]
-pub(in super::super) fn defense_block(
+pub(super) fn defense_block(
     rules: &Rules,
     defender: &Actor,
     weapon: &Weapon,
@@ -205,23 +194,9 @@ pub(in super::super) fn defense_block(
     }
     let (v_check, flight_s) = if rules.missile_impact_timing {
         let mean = (v0 + v_impact) / 2.0;
-        (
-            v_impact,
-            if mean > 0.0 {
-                distance / mean
-            } else {
-                f64::INFINITY
-            },
-        )
+        (v_impact, if mean > 0.0 { distance / mean } else { f64::INFINITY })
     } else {
-        (
-            weapon.speed_m_s,
-            if weapon.speed_m_s > 0.0 {
-                distance / weapon.speed_m_s
-            } else {
-                f64::INFINITY
-            },
-        )
+        (weapon.speed_m_s, if weapon.speed_m_s > 0.0 { distance / weapon.speed_m_s } else { f64::INFINITY })
     };
     if v_check > FAST_MISSILE_M_S || flight_s < reaction_s(caps.reaction) {
         return Some(AttackReason::TooFastToReact);
@@ -289,10 +264,7 @@ impl Judge {
                 adv = adv.saturating_add(1);
             }
         }
-        if defender.has(Condition::Blinded)
-            || defender.has(Condition::Grabbed)
-            || !can_act(defender)
-        {
+        if defender.has(Condition::Blinded) || defender.has(Condition::Grabbed) || !can_act(defender) {
             adv = adv.saturating_add(1);
         }
         let mut modifier = opts.aim.map_or(0.0, |p| AIM_PENALTY[p as usize]);
@@ -314,38 +286,20 @@ impl Judge {
         if let (true, Some(dskill)) = (hit, opts.defense.skill()) {
             if can_act(defender) {
                 let blocked = if ranged {
-                    defense_block(
-                        &self.rules,
-                        defender,
-                        weapon,
-                        distance,
-                        opts.defense,
-                        opts.anticipated,
-                        v0,
-                        impact,
-                    )
+                    defense_block(&self.rules, defender, weapon, distance, opts.defense, opts.anticipated, v0, impact)
                 } else {
                     None
                 };
                 if let Some(b) = blocked {
                     core.reason = Some(b);
                 } else {
-                    let speed_for_mod = if self.rules.missile_impact_timing {
-                        impact
-                    } else {
-                        weapon.speed_m_s
-                    };
+                    let speed_for_mod = if self.rules.missile_impact_timing { impact } else { weapon.speed_m_s };
                     let dmod = match (ranged, speed_for_mod > FAST_MISSILE_M_S) {
                         (false, _) => 0.0,
                         (true, true) => -60.0,
                         (true, false) => -25.0,
                     };
-                    let dctx = CheckCtx {
-                        env: opts.env.clone(),
-                        modifier: dmod,
-                        disadvantage: opts.defense_disadvantage,
-                        ..CheckCtx::default()
-                    };
+                    let dctx = CheckCtx { env: opts.env.clone(), modifier: dmod, disadvantage: opts.defense_disadvantage, ..CheckCtx::default() };
                     let d = self.check(defender, dskill, src, &key.sub("def"), &dctx)?;
                     hit = opposed(&a, &d, true).active_won;
                     core.defense = Some(d);
@@ -357,10 +311,7 @@ impl Judge {
         if hit {
             core.part = Some(match opts.aim {
                 Some(p) => p,
-                None => pick_part(
-                    &defender.body,
-                    src.d100(&key.sub(("loc", attacker.id, defender.id))),
-                ),
+                None => pick_part(&defender.body, src.d100(&key.sub(("loc", attacker.id, defender.id)))),
             });
         }
         Ok(AttackRecord::seal(core))
@@ -371,25 +322,17 @@ impl Judge {
 
 /// Contact-area density of a blunt blow: clamp((40/contact)^.25, .8, 1.5) for a true blunt weapon, else 1
 /// (armour spreads a stopped missile; only a blunt face concentrates force).
-pub(in super::super) fn blunt_density(weapon: &Weapon) -> f64 {
+pub(super) fn blunt_density(weapon: &Weapon) -> f64 {
     if weapon.kind == DamageKind::Blunt {
-        math::clamp(
-            math::powf(40.0 / weapon.contact_cm2.max(0.01), 0.25),
-            0.8,
-            1.5,
-        )
+        math::clamp(math::powf(40.0 / weapon.contact_cm2.max(0.01), 0.25), 0.8, 1.5)
     } else {
         1.0
     }
 }
 
 /// Edge density of a cut or thrust: clamp((4/contact)^.25, .7, 1.6).
-pub(in super::super) fn edge_density(weapon: &Weapon) -> f64 {
-    math::clamp(
-        math::powf(4.0 / weapon.contact_cm2.max(0.01), 0.25),
-        0.7,
-        1.6,
-    )
+pub(super) fn edge_density(weapon: &Weapon) -> f64 {
+    math::clamp(math::powf(4.0 / weapon.contact_cm2.max(0.01), 0.25), 0.7, 1.6)
 }
 
 /// Body-size factor: clamp((mass/70)^(2/3), .1, 1.2).
@@ -399,13 +342,7 @@ pub fn size_factor(mass_kg: f64) -> f64 {
 
 /// \[NEW\] Injury ratio of a net energy on a part for any source (falls, crushes, hazards): blunt against
 /// BLUNT_TOLERANCE_J, cut/pierce against TOLERANCE_J * KIND_FACTOR, scaled by `density` and body size.
-pub fn injury_ratio(
-    net_j: f64,
-    part: BodyPart,
-    kind: DamageKind,
-    density: f64,
-    target_mass_kg: f64,
-) -> f64 {
+pub fn injury_ratio(net_j: f64, part: BodyPart, kind: DamageKind, density: f64, target_mass_kg: f64) -> f64 {
     let size = size_factor(target_mass_kg);
     match kind {
         DamageKind::Blunt => net_j * density / (BLUNT_TOLERANCE_J[part as usize] * size),
@@ -414,41 +351,25 @@ pub fn injury_ratio(
 }
 
 /// Energy reaching the body as a bruise when nothing penetrates.
-pub(in super::super) fn blunt_net(energy: f64, kind: DamageKind, layers: &[&ArmorLayer]) -> f64 {
+pub(super) fn blunt_net(energy: f64, kind: DamageKind, layers: &[&ArmorLayer]) -> f64 {
     if kind != DamageKind::Blunt || layers.iter().any(|a| a.rigid) {
         return energy * BLUNT_TRANSFER;
     }
-    let soft: f64 = layers
-        .iter()
-        .map(|a| a.absorb_j[DamageKind::Blunt.index()])
-        .sum();
+    let soft: f64 = layers.iter().map(|a| a.absorb_j[DamageKind::Blunt.index()]).sum();
     (energy - soft).max(energy * BLUNT_TRANSFER)
 }
 
 /// The damage formula of p6 3.14 `resolve_damage` for given faces of the spread, vessel and vital dice.
-pub fn damage_calc(
-    rules: &Rules,
-    inp: &DamageInput<'_>,
-    spread_roll: u8,
-    vessel_roll: u8,
-    vital_roll: u8,
-) -> DamageCalc {
+pub fn damage_calc(rules: &Rules, inp: &DamageInput<'_>, spread_roll: u8, vessel_roll: u8, vital_roll: u8) -> DamageCalc {
     let w = inp.weapon;
     let part = inp.part;
     let pi = part as usize;
     let spread = 0.85 + 0.3 * f64::from(spread_roll.clamp(1, 100) - 1) / 99.0;
-    let energy =
-        kinetic_energy_j(w.mass_kg, inp.impact_speed_m_s) * spread * degree_bonus(inp.degree);
+    let energy = kinetic_energy_j(w.mass_kg, inp.impact_speed_m_s) * spread * degree_bonus(inp.degree);
     let layers: Vec<&ArmorLayer> = inp.armor.iter().filter(|a| a.covers(part)).collect();
     let absorbed: f64 = layers.iter().map(|a| a.absorb_j[w.kind.index()]).sum();
     let bnet = blunt_net(energy, w.kind, &layers);
-    let br = injury_ratio(
-        bnet,
-        part,
-        DamageKind::Blunt,
-        blunt_density(w),
-        inp.target_mass_kg,
-    );
+    let br = injury_ratio(bnet, part, DamageKind::Blunt, blunt_density(w), inp.target_mass_kg);
     let mut sev = grade(br);
     if rules.blunt_cap && sev > BLUNT_MAX_SEVERITY[pi].min(4) {
         let vital = sev >= 5
@@ -473,25 +394,12 @@ pub fn damage_calc(
     let mut striker = 0;
     if w.bare_hand && layers.iter().any(|a| a.rigid) {
         let e = energy * (1.0 - BLUNT_TRANSFER);
-        striker = grade(injury_ratio(
-            e,
-            STRIKER_PART,
-            DamageKind::Blunt,
-            blunt_density(w),
-            inp.attacker_mass_kg,
-        ));
+        striker = grade(injury_ratio(e, STRIKER_PART, DamageKind::Blunt, blunt_density(w), inp.attacker_mass_kg));
         if rules.blunt_cap {
             striker = striker.min(BLUNT_MAX_SEVERITY[STRIKER_PART as usize].min(4));
         }
     }
-    DamageCalc {
-        energy_j: energy,
-        net_j: net,
-        absorbed_j: energy.min(absorbed),
-        kind,
-        severity: sev,
-        striker_severity: striker,
-    }
+    DamageCalc { energy_j: energy, net_j: net, absorbed_j: energy.min(absorbed), kind, severity: sev, striker_severity: striker }
 }
 
 impl DamageRecord {

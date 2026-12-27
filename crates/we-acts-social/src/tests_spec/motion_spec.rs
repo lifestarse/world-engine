@@ -57,28 +57,18 @@ fn wild_horse_is_extreme_not_refused() {
     let x = me().with(h);
     let f = MFrame::new(MCls::Mount, p(1)).inst(z(7));
     judge(&f, &x).unwrap();
-    assert_eq!(
-        check_spec(&f, &x, None).unwrap().difficulty,
-        Difficulty::Extreme
-    );
+    assert_eq!(check_spec(&f, &x, None).unwrap().difficulty, Difficulty::Extreme);
 }
 
 #[test]
 fn roll_someones_barrel_flags_use_of_others() {
-    let mut b = PEnt::new(EntKind::Thing, z(8))
-        .tag("barrel")
-        .at(1.0)
-        .mass(60.0);
+    let mut b = PEnt::new(EntKind::Thing, z(8)).tag("barrel").at(1.0).mass(60.0);
     b.owner = Some(p(9));
     let x = me().with(b);
     let f = MFrame::new(MCls::Roll, p(1)).patient(z(8));
     judge(&f, &x).unwrap();
     let fl = society_flags(&f, &x);
-    assert!(
-        fl.iter()
-            .any(|g| matches!(g, SocietyFlag::UseOfOthers { owner, .. } if *owner == p(9))),
-        "{fl:?}"
-    );
+    assert!(fl.iter().any(|g| matches!(g, SocietyFlag::UseOfOthers { owner, .. } if *owner == p(9))), "{fl:?}");
 }
 
 #[test]
@@ -86,40 +76,20 @@ fn forced_degrees_jump_and_ford() {
     let f = MFrame::new(MCls::Jump, p(1));
     let x = me();
     let mut k = MCost::default();
-    k.jump = Some(JumpCalc {
-        margin: 2.0,
-        drop_m: 0.0,
-        into_water: false,
-        reach_m: 2.0,
-    });
+    k.jump = Some(JumpCalc { margin: 2.0, drop_m: 0.0, into_water: false, reach_m: 2.0 });
     assert_eq!(forced_degree(&f, &x, &k), Some(Degree::Fumble));
-    k.jump = Some(JumpCalc {
-        margin: 0.5,
-        drop_m: 0.0,
-        into_water: false,
-        reach_m: 2.0,
-    });
+    k.jump = Some(JumpCalc { margin: 0.5, drop_m: 0.0, into_water: false, reach_m: 2.0 });
     assert_eq!(forced_degree(&f, &x, &k), None);
     let y = me().with(zone(1, 1.0, 2.0));
     let g = MFrame::new(MCls::Ford, p(1)).dest(z(1));
-    assert_eq!(
-        forced_degree(&g, &y, &MCost::default()).map(Degree::value),
-        Some(-3)
-    );
+    assert_eq!(forced_degree(&g, &y, &MCost::default()).map(Degree::value), Some(-3));
 }
 
 #[test]
 fn ford_process_progress_by_degree() {
     let x = me().with(zone(1, 0.5, 0.2));
     let f = MFrame::new(MCls::Ford, p(1)).dest(z(1));
-    let k = MCost {
-        seconds: Some(40.0),
-        speed_ms: 0.5,
-        metres: Some(20.0),
-        met: Some(Met::Ford),
-        process: true,
-        ..MCost::default()
-    };
+    let k = MCost { seconds: Some(40.0), speed_ms: 0.5, metres: Some(20.0), met: Some(Met::Ford), process: true, ..MCost::default() };
     let o = outcome(&f, &x, Some(1), &k);
     let pr = o.process.clone().unwrap();
     assert!((pr.done_m - 3.0).abs() < 1e-9 && !pr.finished, "{pr:?}");
@@ -130,24 +100,13 @@ fn ford_process_progress_by_degree() {
 
 #[test]
 fn climb_fall_wounds_on_soil() {
-    let tree = {
-        let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(1.0);
-        t.height_m = Some(4.0);
-        t
-    };
+    let tree = { let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(1.0); t.height_m = Some(4.0); t };
     let x = me().with(tree);
     let f = MFrame::new(MCls::Climb, p(1)).dest(z(3));
     let k = cost(&f, &x);
     assert!(k.up_m > 0.0, "{k:?}");
     let o = outcome(&f, &x, Some(-3), &k);
-    let w = o
-        .effects
-        .iter()
-        .find_map(|e| match e {
-            SocEffect::Wound { who, wound } if *who == Ent::Actor(p(1)) => Some(wound.clone()),
-            _ => None,
-        })
-        .expect("fall wound");
+    let w = o.effects.iter().find_map(|e| match e { SocEffect::Wound { who, wound } if *who == Ent::Actor(p(1)) => Some(wound.clone()), _ => None }).expect("fall wound");
     assert_eq!(w.cause, "fall:soil");
     assert!(w.severity >= 1);
     assert_eq!(o.result, "fumble");
@@ -186,28 +145,10 @@ fn sneak_signature_by_degree() {
 fn offer_ford_first_and_rich() {
     let mut horse = PEnt::new(EntKind::Beast, z(7)).at(1.0).mass(500.0);
     horse.temper = Some(Temper::Tame);
-    let tree = {
-        let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(2.0);
-        t.height_m = Some(4.0);
-        t
-    };
-    let x = me()
-        .with(zone(1, 0.5, 0.2))
-        .with(horse)
-        .with(
-            PEnt::new(EntKind::Thing, z(8))
-                .tag("barrel")
-                .at(1.0)
-                .mass(60.0),
-        )
-        .with(tree)
-        .with(boat(false));
+    let tree = { let mut t = PEnt::new(EntKind::Thing, z(3)).tag("tree").at(2.0); t.height_m = Some(4.0); t };
+    let x = me().with(zone(1, 0.5, 0.2)).with(horse).with(PEnt::new(EntKind::Thing, z(8)).tag("barrel").at(1.0).mass(60.0)).with(tree).with(boat(false));
     let rows = offer(&x);
-    assert_eq!(
-        rows.first().map(|r| r.cls.as_str()),
-        Some("motion.ford"),
-        "{rows:?}"
-    );
+    assert_eq!(rows.first().map(|r| r.cls.as_str()), Some("motion.ford"), "{rows:?}");
     for c in ["motion.mount", "motion.roll", "motion.climb", "motion.row"] {
         assert!(rows.iter().any(|r| r.cls == c), "missing {c}: {rows:?}");
     }
@@ -237,26 +178,14 @@ fn cart_facts(cart_kg: Option<f64>, beast_kg: Option<f64>, beast: bool, cargo: f
 
 #[test]
 fn cart_speed_unloaded_loaded_and_too_heavy() {
-    let f = {
-        let mut f = MFrame::new(MCls::Drive, p(1)).inst(z(20));
-        f.amount = Some(100.0);
-        f.manner = Some(MManner::Away);
-        f
-    };
+    let f = { let mut f = MFrame::new(MCls::Drive, p(1)).inst(z(20)); f.amount = Some(100.0); f.manner = Some(MManner::Away); f };
     let x = cart_facts(Some(400.0), Some(500.0), true, 0.0);
     let k0 = cost(&f, &x);
     assert!(k0.gap.is_none() && k0.refuse.is_none(), "{k0:?}");
     assert_eq!(k0.speed_ms, we_space::transport::STEP_MS);
     let y = cart_facts(Some(400.0), Some(500.0), true, 1500.0);
     let k1 = cost(&f, &y);
-    let want = we_space::transport::cart_speed_ms(
-        400.0 + 1500.0 + 70.0,
-        500.0,
-        y.place.surface.crr(),
-        0.0,
-        we_space::transport::STEP_MS,
-    )
-    .unwrap();
+    let want = we_space::transport::cart_speed_ms(400.0 + 1500.0 + 70.0, 500.0, y.place.surface.crr(), 0.0, we_space::transport::STEP_MS).unwrap();
     assert!((k1.speed_ms - want).abs() < 1e-12, "{} {want}", k1.speed_ms);
     assert!(k1.speed_ms > 0.0 && k1.speed_ms < k0.speed_ms);
     let w = cart_facts(Some(400.0), Some(500.0), true, 10_000.0);

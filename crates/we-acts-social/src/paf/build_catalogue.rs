@@ -7,29 +7,19 @@ impl PafClass {
     }
 }
 
-pub(in super::super) fn steps(
-    raw: &[Vec<String>],
-    cls: &str,
-    errs: &mut Vec<DataError>,
-) -> Vec<PStep> {
+pub(super) fn steps(raw: &[Vec<String>], cls: &str, errs: &mut Vec<DataError>) -> Vec<PStep> {
     let mut out = Vec::new();
     for s in raw {
         let Some(head) = s.first() else { continue };
         let Some(prim) = Prim::from_key(head) else {
-            errs.push(DataError {
-                class: cls.into(),
-                what: format!("prim {head}"),
-            });
+            errs.push(DataError { class: cls.into(), what: format!("prim {head}") });
             continue;
         };
         let mut roles = Vec::new();
         for r in &s[1..] {
             match PRole::from_key(r) {
                 Some(x) => roles.push(x),
-                None => errs.push(DataError {
-                    class: cls.into(),
-                    what: format!("role {r}"),
-                }),
+                None => errs.push(DataError { class: cls.into(), what: format!("role {r}") }),
             }
         }
         out.push(PStep { prim, roles });
@@ -37,25 +27,14 @@ pub(in super::super) fn steps(
     out
 }
 
-pub(in super::super) fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
+pub(super) fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
     let mut errs = Vec::new();
     let raw: BTreeMap<String, RawClass> = match serde_json::from_str(CLASSES_JSON) {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                Vec::new(),
-                vec![DataError {
-                    class: "*".into(),
-                    what: e.to_string(),
-                }],
-            )
-        }
+        Err(e) => return (Vec::new(), vec![DataError { class: "*".into(), what: e.to_string() }]),
     };
     if let Err(what) = traces() {
-        errs.push(DataError {
-            class: "*".into(),
-            what,
-        });
+        errs.push(DataError { class: "*".into(), what });
     }
     let mut out = Vec::new();
     for (name, r) in raw {
@@ -64,10 +43,7 @@ pub(in super::super) fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
             let s = s.as_ref()?;
             let k = skill(s);
             if k.is_none() {
-                errs.push(DataError {
-                    class: name.clone(),
-                    what: format!("skill {s}"),
-                });
+                errs.push(DataError { class: name.clone(), what: format!("skill {s}") });
             }
             k
         };
@@ -76,25 +52,14 @@ pub(in super::super) fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
         let mut fx = BTreeMap::new();
         for (g, rows) in &r.fx {
             let Some(grade) = Grade::from_key(g) else {
-                errs.push(DataError {
-                    class: name.clone(),
-                    what: format!("grade {g}"),
-                });
+                errs.push(DataError { class: name.clone(), what: format!("grade {g}") });
                 continue;
             };
             let mut v = Vec::new();
             for [who, what, key, delta] in rows {
                 match (FxWho::from_key(who), FxWhat::from_key(what)) {
-                    (Some(w), Some(t)) => v.push(FxRow {
-                        who: w,
-                        what: t,
-                        key: key.clone(),
-                        delta: delta.clone(),
-                    }),
-                    _ => errs.push(DataError {
-                        class: name.clone(),
-                        what: format!("fx {who}/{what}"),
-                    }),
+                    (Some(w), Some(t)) => v.push(FxRow { who: w, what: t, key: key.clone(), delta: delta.clone() }),
+                    _ => errs.push(DataError { class: name.clone(), what: format!("fx {who}/{what}") }),
                 }
             }
             fx.insert(grade, v);
@@ -195,11 +160,8 @@ impl TraceBase {
 }
 
 /// The embedded trace table, or why it does not parse.
-pub(in super::super) fn traces() -> Result<&'static BTreeMap<String, TraceDef>, String> {
-    TRACES
-        .get_or_init(|| serde_json::from_str(TRACES_JSON).map_err(|e| format!("trace table: {e}")))
-        .as_ref()
-        .map_err(Clone::clone)
+pub(super) fn traces() -> Result<&'static BTreeMap<String, TraceDef>, String> {
+    TRACES.get_or_init(|| serde_json::from_str(TRACES_JSON).map_err(|e| format!("trace table: {e}"))).as_ref().map_err(Clone::clone)
 }
 
 /// The rows of the trace table. A table that does not parse has none: it is then a data error, and
@@ -216,23 +178,16 @@ pub fn society_table() -> &'static BTreeMap<String, SocietyRow> {
 /// Life of a trace by its row of the trace table, minutes. A key without a row has no life: that is an
 /// error of the data.
 pub(crate) fn trace_life_min(key: &str) -> Result<f64, String> {
-    traces()?
-        .get(key)
-        .map(|d| d.base.life_min())
-        .ok_or_else(|| format!("trace {key}: no row in the trace table"))
+    traces()?.get(key).map(|d| d.base.life_min()).ok_or_else(|| format!("trace {key}: no row in the trace table"))
 }
 
-pub(in super::super) fn forms() -> Option<&'static FormSpace> {
-    FORMS
-        .get_or_init(|| serde_json::from_str(CUSTOMS_JSON).ok())
-        .as_ref()
+pub(super) fn forms() -> Option<&'static FormSpace> {
+    FORMS.get_or_init(|| serde_json::from_str(CUSTOMS_JSON).ok()).as_ref()
 }
 
 /// Stable hash of key parts through the we-core streams (replaces the reference's SHA-256 prefix).
 pub fn stable(lang_seed: u64, parts: &[&str]) -> u64 {
-    let mut s = Stream::root(WorldSeed(lang_seed))
-        .domain(DOMAIN)
-        .sub("paf.customs".to_string());
+    let mut s = Stream::root(WorldSeed(lang_seed)).domain(DOMAIN).sub("paf.customs".to_string());
     for p in parts {
         s = s.sub((*p).to_string());
     }
@@ -240,39 +195,33 @@ pub fn stable(lang_seed: u64, parts: &[&str]) -> u64 {
 }
 
 impl Keyer<'_> {
-    pub(in super::super) fn h(&self, parts: &[&str]) -> u64 {
+    pub(super) fn h(&self, parts: &[&str]) -> u64 {
         let mut v = vec![self.faith, self.kind];
         v.extend_from_slice(parts);
         stable(self.seed, &v)
     }
 
-    pub(in super::super) fn order(&self, opts: &[String], field: &str) -> Vec<String> {
-        let mut v: Vec<(u64, String)> = opts
-            .iter()
-            .map(|o| (self.h(&[field, o]), o.clone()))
-            .collect();
+    pub(super) fn order(&self, opts: &[String], field: &str) -> Vec<String> {
+        let mut v: Vec<(u64, String)> = opts.iter().map(|o| (self.h(&[field, o]), o.clone())).collect();
         v.sort();
         v.into_iter().map(|(_, o)| o).collect()
     }
 
-    pub(in super::super) fn pick<T: Clone>(&self, opts: &[T], field: &str) -> Option<T> {
+    pub(super) fn pick<T: Clone>(&self, opts: &[T], field: &str) -> Option<T> {
         if opts.is_empty() {
             return None;
         }
-        opts.get((self.h(&[field]) % opts.len() as u64) as usize)
-            .cloned()
+        opts.get((self.h(&[field]) % opts.len() as u64) as usize).cloned()
     }
 
-    pub(in super::super) fn span(&self, r: [u32; 2], field: &str) -> u32 {
+    pub(super) fn span(&self, r: [u32; 2], field: &str) -> u32 {
         let (lo, hi) = (r[0].min(r[1]), r[0].max(r[1]));
         lo + (self.h(&["span", field]) % u64::from(hi - lo + 1)) as u32
     }
 }
 
-pub(in super::super) fn strs(v: &[serde_json::Value]) -> Vec<String> {
-    v.iter()
-        .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string))
-        .collect()
+pub(super) fn strs(v: &[serde_json::Value]) -> Vec<String> {
+    v.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect()
 }
 
 /// The name key of one named custom entry: a structured raw key "paf:<faith>:<group>:<key>:<seed>",
@@ -284,23 +233,12 @@ pub fn custom_name_key(faith: &str, group: &str, key: &str, seed: u64) -> we_nam
 /// Turn the name seeds of a faith's customs into words of language `lang` through we-names (s05 NameKind::Faith).
 /// Deterministic: each entry is a `NameRequest{kind: Faith, key: custom_name_key(..)}`, so the same
 /// (language, customs) always gives the same words. Entries the service refuses are left out. [NEW]
-pub fn name_customs(
-    c: &Customs,
-    svc: &we_names::NameService,
-    lang: we_names::LanguageId,
-) -> CustomsNames {
+pub fn name_customs(c: &Customs, svc: &we_names::NameService, lang: we_names::LanguageId) -> CustomsNames {
     let mk = |group: &str, key: &str, seed: u64| -> Option<String> {
-        let req = we_names::NameRequest::new(
-            lang,
-            we_names::NameKind::Faith,
-            custom_name_key(&c.faith, group, key, seed),
-        );
+        let req = we_names::NameRequest::new(lang, we_names::NameKind::Faith, custom_name_key(&c.faith, group, key, seed));
         svc.make(&req).ok().map(|r| r.display().to_string())
     };
-    let mut out = CustomsNames {
-        faith: c.faith.clone(),
-        ..CustomsNames::default()
-    };
+    let mut out = CustomsNames { faith: c.faith.clone(), ..CustomsNames::default() };
     for a in &c.addressee {
         if let Some(n) = mk("addressee", &a.key, a.name_seed) {
             out.addressee.insert(a.key.clone(), n);
@@ -318,11 +256,7 @@ pub fn name_customs(
     }
     for r in &c.rites {
         // A festival rite shares its festival's seed and so its word.
-        let n = c
-            .festivals
-            .iter()
-            .find(|f| f.key == r.key && f.name_seed == r.name_seed)
-            .and_then(|f| out.festival.get(&f.key).cloned());
+        let n = c.festivals.iter().find(|f| f.key == r.key && f.name_seed == r.name_seed).and_then(|f| out.festival.get(&f.key).cloned());
         if let Some(n) = n.or_else(|| mk("rite", &r.key, r.name_seed)) {
             out.rite.insert(r.key.clone(), n);
         }
@@ -331,77 +265,27 @@ pub fn name_customs(
 }
 
 /// Customs of a world faith: None for an unknown kind; an override (the world stores customs) wins.
-pub fn customs_of(
-    faith: &str,
-    kind: &str,
-    lang_seed: u64,
-    over: Option<&Customs>,
-) -> Option<Customs> {
+pub fn customs_of(faith: &str, kind: &str, lang_seed: u64, over: Option<&Customs>) -> Option<Customs> {
     if let Some(o) = over {
         return Some(o.clone());
     }
     let fk = FaithKind::from_key(kind)?;
     let fs = forms()?;
-    let k = Keyer {
-        seed: lang_seed,
-        faith,
-        kind,
-    };
-    let form = |f: &str| -> Vec<serde_json::Value> {
-        fs.forms
-            .get(f)
-            .and_then(|m| m.get(kind))
-            .cloned()
-            .unwrap_or_default()
-    };
-    let range = |f: &str| -> [u32; 2] {
-        fs.ranges
-            .get(f)
-            .and_then(|m| m.get(kind))
-            .copied()
-            .unwrap_or([0, 0])
-    };
-    let passage = |p: &str| -> Vec<String> {
-        fs.passages
-            .get(p)
-            .and_then(|m| m.get(kind))
-            .cloned()
-            .unwrap_or_default()
-    };
-    let addressee = k
-        .order(&strs(&form("addressee")), "addressee")
-        .into_iter()
-        .map(|a| Named {
-            name_seed: k.h(&["name", &a]),
-            key: a,
-        })
-        .collect();
+    let k = Keyer { seed: lang_seed, faith, kind };
+    let form = |f: &str| -> Vec<serde_json::Value> { fs.forms.get(f).and_then(|m| m.get(kind)).cloned().unwrap_or_default() };
+    let range = |f: &str| -> [u32; 2] { fs.ranges.get(f).and_then(|m| m.get(kind)).copied().unwrap_or([0, 0]) };
+    let passage = |p: &str| -> Vec<String> { fs.passages.get(p).and_then(|m| m.get(kind)).cloned().unwrap_or_default() };
+    let addressee = k.order(&strs(&form("addressee")), "addressee").into_iter().map(|a| Named { name_seed: k.h(&["name", &a]), key: a }).collect();
     let prayer = Prayer {
         posture: k.order(&strs(&form("prayer_posture")), "prayer_posture"),
-        voice: k
-            .pick(&strs(&form("prayer_voice")), "prayer_voice")
-            .unwrap_or_default(),
+        voice: k.pick(&strs(&form("prayer_voice")), "prayer_voice").unwrap_or_default(),
         place: k.order(&strs(&form("prayer_place")), "prayer_place"),
         times: strs(&form("prayer_times")),
     };
-    let blood = form("blood_offering")
-        .iter()
-        .filter_map(serde_json::Value::as_bool)
-        .collect::<Vec<_>>();
-    let offering = OfferingCustom {
-        manner: k.order(&strs(&form("offering_manner")), "offering_manner"),
-        what: k.order(&strs(&form("offering_what")), "offering_what"),
-        blood: k.pick(&blood, "blood").unwrap_or(false),
-    };
-    let abl = form("ablution")
-        .iter()
-        .filter_map(serde_json::Value::as_bool)
-        .collect::<Vec<_>>();
-    let mut cands: Vec<(&String, &FestDef)> = fs
-        .festivals
-        .iter()
-        .filter(|(_, f)| f.kinds.iter().any(|x| x == kind))
-        .collect();
+    let blood = form("blood_offering").iter().filter_map(serde_json::Value::as_bool).collect::<Vec<_>>();
+    let offering = OfferingCustom { manner: k.order(&strs(&form("offering_manner")), "offering_manner"), what: k.order(&strs(&form("offering_what")), "offering_what"), blood: k.pick(&blood, "blood").unwrap_or(false) };
+    let abl = form("ablution").iter().filter_map(serde_json::Value::as_bool).collect::<Vec<_>>();
+    let mut cands: Vec<(&String, &FestDef)> = fs.festivals.iter().filter(|(_, f)| f.kinds.iter().any(|x| x == kind)).collect();
     cands.sort_by_key(|(n, _)| (k.h(&["festival", n]), (*n).clone()));
     let n = (k.span(range("festival_count"), "festival_count") as usize).min(cands.len());
     let festivals: Vec<Festival> = cands
@@ -410,38 +294,16 @@ pub fn customs_of(
         .map(|(key, f)| {
             let shift = ((k.h(&["festival_at", key]) % 21) as f64 - 10.0) / 365.0;
             let at = (f.at + shift).rem_euclid(1.0);
-            Festival {
-                key: key.clone(),
-                name_seed: k.h(&["name", key]),
-                at,
-                days: k.span(f.days, &format!("festival_days.{key}")).max(1),
-                acts: f.acts.clone(),
-            }
+            Festival { key: key.clone(), name_seed: k.h(&["name", key]), at, days: k.span(f.days, &format!("festival_days.{key}")).max(1), acts: f.acts.clone() }
         })
         .collect();
     let sacred = k
-        .order(
-            &fs.sacred_kinds.get(kind).cloned().unwrap_or_default(),
-            "sacred",
-        )
+        .order(&fs.sacred_kinds.get(kind).cloned().unwrap_or_default(), "sacred")
         .into_iter()
-        .map(|s| Sacred {
-            key: format!("{faith}:{s}"),
-            name_seed: k.h(&["name", &s]),
-            kind: s,
-        })
+        .map(|s| Sacred { key: format!("{faith}:{s}"), name_seed: k.h(&["name", &s]), kind: s })
         .collect();
-    let mut rites: Vec<Named> = ["birth", "age", "wedding", "death"]
-        .iter()
-        .map(|p| Named {
-            key: (*p).to_string(),
-            name_seed: k.h(&["rite", p]),
-        })
-        .collect();
-    rites.extend(festivals.iter().map(|f| Named {
-        key: f.key.clone(),
-        name_seed: f.name_seed,
-    }));
+    let mut rites: Vec<Named> = ["birth", "age", "wedding", "death"].iter().map(|p| Named { key: (*p).to_string(), name_seed: k.h(&["rite", p]) }).collect();
+    rites.extend(festivals.iter().map(|f| Named { key: f.key.clone(), name_seed: f.name_seed }));
     let mut signs = k.order(&strs(&form("mourning_signs")), "mourning_signs");
     signs.truncate(2);
     Some(Customs {
@@ -455,14 +317,10 @@ pub fn customs_of(
         mourning_signs: signs,
         memorial_after_days: k.span(range("memorial_after_days"), "memorial_after_days"),
         fast_days: k.span(range("fast_days"), "fast_days"),
-        fast_rule: k
-            .pick(&strs(&form("fast_rule")), "fast_rule")
-            .unwrap_or_default(),
+        fast_rule: k.pick(&strs(&form("fast_rule")), "fast_rule").unwrap_or_default(),
         divination: k.order(&strs(&form("divination")), "divination"),
         ablution: k.pick(&abl, "ablution").unwrap_or(false),
-        officiant: k
-            .pick(&strs(&form("rite_officiant")), "rite_officiant")
-            .unwrap_or_default(),
+        officiant: k.pick(&strs(&form("rite_officiant")), "rite_officiant").unwrap_or_default(),
         passages: Passages {
             birth: passage("birth"),
             naming_after_days: k.span(range("naming_after_days"), "naming_after_days"),
@@ -479,9 +337,7 @@ pub fn customs_of(
 
 /// The festival running today: ((year_frac − at) mod 1)·year_days < days.
 pub fn festival_on(c: &Customs, year_frac: f64, year_days: f64) -> Option<&Festival> {
-    c.festivals
-        .iter()
-        .find(|f| (year_frac - f.at).rem_euclid(1.0) * year_days < f64::from(f.days))
+    c.festivals.iter().find(|f| (year_frac - f.at).rem_euclid(1.0) * year_days < f64::from(f.days))
 }
 
 /// A festival within the next 3 days: 0 < ((at − year_frac) mod 1)·year_days ≤ 3.
@@ -508,18 +364,18 @@ pub fn omen_of(h: u64, degree: i8) -> &'static str {
     }
 }
 
-pub(in super::super) fn year_days() -> f64 {
+pub(super) fn year_days() -> f64 {
     360.0
 }
 
-pub(in super::super) fn onef() -> f64 {
+pub(super) fn onef() -> f64 {
     1.0
 }
 
-pub(in super::super) fn step_min() -> f64 {
+pub(super) fn step_min() -> f64 {
     1.0
 }
 
-pub(in super::super) fn day_min() -> f64 {
+pub(super) fn day_min() -> f64 {
     1440.0
 }

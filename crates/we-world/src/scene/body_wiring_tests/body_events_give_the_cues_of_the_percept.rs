@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(in super::super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
+pub(super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
     let (e, mut run, me) = rainy_scene(false);
     let at = run.next_time();
     dry_day(&mut run);
@@ -10,13 +10,7 @@ pub(in super::super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
     // It rains on mud outside: not on this floor.
     assert_eq!(act_seconds(&e, &run, me, &act("step"), at), dry);
     // Neither the hillside nor the night outside is in the room; the air still is.
-    let b =
-        e.st.people
-            .get(me.person().unwrap())
-            .unwrap()
-            .body
-            .as_ref()
-            .unwrap();
+    let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
     let hill = we_contracts::body::BodyEnv {
         air_c: Some(4.0),
         slope_deg: Some(20.0),
@@ -34,19 +28,14 @@ pub(in super::super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
 }
 
 #[test]
-pub(in super::super) fn carried_gear_slows_a_timed_step_but_not_hand_work() {
+pub(super) fn carried_gear_slows_a_timed_step_but_not_hand_work() {
     let (mut e, mut run, me) = rainy_scene(true);
     let at = run.next_time();
     dry_day(&mut run);
     let secs = |e: &Engine<MemStore>, verb: &str| act_seconds(e, &run, me, &act(verb), at);
     let (step, door) = (secs(&e, "step"), secs(&e, "open_door"));
     let pid = me.person().unwrap();
-    e.st.people
-        .get_mut(pid)
-        .unwrap()
-        .ext
-        .gear
-        .insert("mail".into(), 3);
+    e.st.people.get_mut(pid).unwrap().ext.gear.insert("mail".into(), 3);
     assert!(we_sim::gear::gear_kg(&e.st, pid) > 20.0);
     let loaded = secs(&e, "step");
     assert!(loaded > step && loaded < 60.0, "{loaded} vs {step}");
@@ -57,17 +46,13 @@ pub(in super::super) fn carried_gear_slows_a_timed_step_but_not_hand_work() {
 /// REQ-SOC-6: a pending door act lasts what the timing port says of this body, and the words
 /// said with it add their syllables.
 #[test]
-pub(in super::super) fn a_pending_door_act_takes_the_seconds_of_the_timing_port() {
+pub(super) fn a_pending_door_act_takes_the_seconds_of_the_timing_port() {
     use we_contracts::ports::{BodyTiming, TimedAct};
     let (mut e, mut run, me) = rainy_scene(true);
     let (pid, at) = (me.person().unwrap(), run.next_time());
     dry_day(&mut run);
     let mut said = act("open_door");
-    said.say = Some((
-        SpeechText("Come in".into()),
-        Volume::Normal,
-        SpeechAct::Statement,
-    ));
+    said.say = Some((SpeechText("Come in".into()), Volume::Normal, SpeechAct::Statement));
     let words = f64::from(stage::syllables("Come in")) / e.or.body.cfg.syl_per_s;
     assert!(words > 0.0);
     let mut last = 0.0;
@@ -79,9 +64,7 @@ pub(in super::super) fn a_pending_door_act_takes_the_seconds_of_the_timing_port(
             or: &e.or,
             at,
         };
-        let door = port
-            .action_seconds(me, TimedAct::DoorOpen)
-            .expect("sound hands");
+        let door = port.action_seconds(me, TimedAct::DoorOpen).expect("sound hands");
         assert!(door > last, "cold hands are slower: {door} vs {last}");
         assert_eq!(act_seconds(&e, &run, me, &act("open_door"), at), door);
         assert_eq!(act_seconds(&e, &run, me, &said, at), door + words);
@@ -91,7 +74,7 @@ pub(in super::super) fn a_pending_door_act_takes_the_seconds_of_the_timing_port(
 
 /// An act the body has no speed for is resolved last; an actor without a known body takes no time.
 #[test]
-pub(in super::super) fn an_act_without_an_end_comes_last_and_an_unknown_body_takes_no_time() {
+pub(super) fn an_act_without_an_end_comes_last_and_an_unknown_body_takes_no_time() {
     let (mut e, mut run, me) = rainy_scene(true);
     let (pid, at) = (me.person().unwrap(), run.next_time());
     dry_day(&mut run);
@@ -104,7 +87,7 @@ pub(in super::super) fn an_act_without_an_end_comes_last_and_an_unknown_body_tak
 }
 
 #[test]
-pub(in super::super) fn an_approach_covers_the_metres_of_this_body_on_this_ground() {
+pub(super) fn an_approach_covers_the_metres_of_this_body_on_this_ground() {
     let (mut e, mut run, me) = rainy_scene(true);
     let (pid, at) = (me.person().unwrap(), run.next_time());
     let other = run.scene.actors.keys().copied().find(|a| *a != me).unwrap();
@@ -113,8 +96,7 @@ pub(in super::super) fn an_approach_covers_the_metres_of_this_body_on_this_groun
         let far = run.scene.side_m - 1.0;
         let from = we_core::geo::Xy { x: 1.0, y: 1.0 };
         run.scene.set_pos(me, from);
-        run.scene
-            .set_pos(other, we_core::geo::Xy { x: far, y: far });
+        run.scene.set_pos(other, we_core::geo::Xy { x: far, y: far });
         e.load_speeds(&mut run.scene, run.site, at);
         let go = we_links::Intent::new(we_links::ActionId::Approach, Target::Actor(other));
         e.links.apply(&mut run.scene, me, &go).unwrap();
@@ -140,7 +122,7 @@ pub(in super::super) fn an_approach_covers_the_metres_of_this_body_on_this_groun
 }
 
 #[test]
-pub(in super::super) fn the_speeds_of_the_cast_are_read_at_the_open_and_before_every_moment() {
+pub(super) fn the_speeds_of_the_cast_are_read_at_the_open_and_before_every_moment() {
     let (mut e, mut run, me) = rainy_scene(true);
     let (id, at) = (run.id, run.next_time());
     for x in run.scene.actors.values() {
@@ -150,20 +132,14 @@ pub(in super::super) fn the_speeds_of_the_cast_are_read_at_the_open_and_before_e
     e.load_speeds(&mut run.scene, run.site, at);
     let before = run.scene.actors[&me].walk_ms.unwrap();
     let swim = |e: &mut Engine<MemStore>, run: &mut SceneRun, skill: f64| {
-        let body =
-            e.st.people
-                .get_mut(me.person().unwrap())
-                .and_then(|x| x.body.as_mut());
+        let body = e.st.people.get_mut(me.person().unwrap()).and_then(|x| x.body.as_mut());
         body.unwrap().profile.swim = skill;
         e.load_speeds(&mut run.scene, run.site, at);
         run.scene.actors[&me].swim_ms.unwrap()
     };
     let (poor, good) = (swim(&mut e, &mut run, 20.0), swim(&mut e, &mut run, 90.0));
     assert!(good > poor, "the swimmer's own skill: {good} vs {poor}");
-    let body =
-        e.st.people
-            .get_mut(me.person().unwrap())
-            .and_then(|x| x.body.as_mut());
+    let body = e.st.people.get_mut(me.person().unwrap()).and_then(|x| x.body.as_mut());
     body.unwrap().profile.age = 3.0;
     assert!(!run.ready);
     e.scenes.insert(id, run);
@@ -173,7 +149,7 @@ pub(in super::super) fn the_speeds_of_the_cast_are_read_at_the_open_and_before_e
 }
 
 #[test]
-pub(in super::super) fn a_newcomer_has_the_speeds_of_his_own_body_before_his_first_moment() {
+pub(super) fn a_newcomer_has_the_speeds_of_his_own_body_before_his_first_moment() {
     let (mut e, run, _) = rainy_scene(true);
     let id = run.id;
     let who = people(&e)
@@ -181,22 +157,14 @@ pub(in super::super) fn a_newcomer_has_the_speeds_of_his_own_body_before_his_fir
         .find(|p| !run.scene.actors.contains_key(&ActorId::Person(*p)))
         .expect("a third person");
     e.scenes.insert(id, run);
-    let body =
-        e.st.people
-            .get_mut(who)
-            .and_then(|x| x.body.as_mut())
-            .unwrap();
+    let body = e.st.people.get_mut(who).and_then(|x| x.body.as_mut()).unwrap();
     body.posture = Posture::Stand;
     body.profile.age = 3.0;
     body.profile.swim = 90.0;
     body.pain = 50.0;
     e.admit(id, who).unwrap();
     let a = &e.scenes[&id].scene.actors[&ActorId::Person(who)];
-    assert_eq!(
-        (a.pain, a.needs.is_some()),
-        (0.5, true),
-        "his state comes in with him"
-    );
+    assert_eq!((a.pain, a.needs.is_some()), (0.5, true), "his state comes in with him");
     // Not the figures of the bare actor sheet (1.4, 4.0 and 0.8 m/s): a toddler walks 0.9 m/s
     // at most, and this one swims well.
     let (walk, run, swim) = (a.walk_ms.unwrap(), a.run_ms.unwrap(), a.swim_ms.unwrap());
@@ -206,7 +174,7 @@ pub(in super::super) fn a_newcomer_has_the_speeds_of_his_own_body_before_his_fir
 }
 
 #[test]
-pub(in super::super) fn who_lies_in_the_scene_crawls_though_his_body_row_stands() {
+pub(super) fn who_lies_in_the_scene_crawls_though_his_body_row_stands() {
     let (e, mut run, me) = rainy_scene(true);
     let at = run.next_time();
     dry_day(&mut run);
@@ -218,20 +186,14 @@ pub(in super::super) fn who_lies_in_the_scene_crawls_though_his_body_row_stands(
     };
     let (_, up) = speeds(&mut run, Posture::Stand);
     let (walk, down) = speeds(&mut run, Posture::LieDown);
-    let b =
-        e.st.people
-            .get(me.person().unwrap())
-            .unwrap()
-            .body
-            .as_ref()
-            .unwrap();
+    let b = e.st.people.get(me.person().unwrap()).unwrap().body.as_ref().unwrap();
     assert_eq!(b.posture, Posture::Stand);
     assert_eq!(walk, down, "one crawl speed");
     assert!(down > 0.0 && down < up, "{down} vs {up}");
 }
 
 #[test]
-pub(in super::super) fn a_dry_room_is_walked_as_a_floor_and_not_as_earth() {
+pub(super) fn a_dry_room_is_walked_as_a_floor_and_not_as_earth() {
     use we_body::locomotion::{speed_ms, Gait, Ground, MoveEnv};
     let (e, mut run, me) = rainy_scene(false);
     assert!(run.scene.indoors);
@@ -263,7 +225,7 @@ pub(in super::super) fn a_dry_room_is_walked_as_a_floor_and_not_as_earth() {
 }
 
 #[test]
-pub(in super::super) fn rain_starts_with_a_sound_and_snow_does_not() {
+pub(super) fn rain_starts_with_a_sound_and_snow_does_not() {
     // Whether the scene hears rain start when this precipitation begins at this air temperature.
     let heard = |air_c: f64, precip_mm_h: f64, snow_mm_h: f64| {
         let mut e = bare(65, 3, |c| {
@@ -293,7 +255,7 @@ pub(in super::super) fn rain_starts_with_a_sound_and_snow_does_not() {
 }
 
 #[test]
-pub(in super::super) fn body_events_give_the_cues_of_the_perception_rules() {
+pub(super) fn body_events_give_the_cues_of_the_perception_rules() {
     use crate::moment::BodyCue;
     let at = Instant::default();
     for (kind, cause, want) in [

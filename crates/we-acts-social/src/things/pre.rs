@@ -5,71 +5,23 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
     let c = class(f.cls);
     let me = x.actor;
     // Delegates first.
-    let pperson = f.patient.iter().find_map(|e| {
-        if let XEnt::Person(a) = e {
-            Some(*a)
-        } else {
-            None
-        }
-    });
-    let pdoor = f.patient.iter().find_map(|e| {
-        if let XEnt::Door(d) = e {
-            Some(*d)
-        } else {
-            None
-        }
-    });
+    let pperson = f.patient.iter().find_map(|e| if let XEnt::Person(a) = e { Some(*a) } else { None });
+    let pdoor = f.patient.iter().find_map(|e| if let XEnt::Door(d) = e { Some(*d) } else { None });
     if f.cls == XCls::Tie {
         if let Some(p) = pperson {
-            return XVerdict {
-                delegate: Some(Delegate::new(
-                    Subsystem::Link,
-                    "bind_prisoner",
-                    Some(Ent::Actor(p)),
-                    TargetKind::Person,
-                )),
-                ..XVerdict::yes()
-            };
+            return XVerdict { delegate: Some(Delegate::new(Subsystem::Link, "bind_prisoner", Some(Ent::Actor(p)), TargetKind::Person)), ..XVerdict::yes() };
         }
     }
     if f.cls == XCls::Break {
         if let Some(d) = pdoor {
-            return XVerdict {
-                delegate: Some(Delegate::new(
-                    Subsystem::Body,
-                    "kick_door",
-                    Some(Ent::Door(d)),
-                    TargetKind::Door,
-                )),
-                ..XVerdict::yes()
-            };
+            return XVerdict { delegate: Some(Delegate::new(Subsystem::Body, "kick_door", Some(Ent::Door(d)), TargetKind::Door)), ..XVerdict::yes() };
         }
     }
     if f.cls == XCls::Buy && matches!(f.source, None | Some(XEnt::Place(_))) && !x.present_sellers {
-        return XVerdict {
-            delegate: Some(Delegate::new(
-                Subsystem::Shop,
-                "buy",
-                x.place.map(Ent::Place),
-                TargetKind::Place,
-            )),
-            ..XVerdict::yes()
-        };
+        return XVerdict { delegate: Some(Delegate::new(Subsystem::Shop, "buy", x.place.map(Ent::Place), TargetKind::Place)), ..XVerdict::yes() };
     }
-    if f.cls == XCls::Pay
-        && f.recipient.is_empty()
-        && x.rent_place
-        && !x.debts.iter().any(|d| d.debtor == me && d.good.is_none())
-    {
-        return XVerdict {
-            delegate: Some(Delegate::new(
-                Subsystem::Person,
-                "pay_rent",
-                x.place.map(Ent::Place),
-                TargetKind::Place,
-            )),
-            ..XVerdict::yes()
-        };
+    if f.cls == XCls::Pay && f.recipient.is_empty() && x.rent_place && !x.debts.iter().any(|d| d.debtor == me && d.good.is_none()) {
+        return XVerdict { delegate: Some(Delegate::new(Subsystem::Person, "pay_rent", x.place.map(Ent::Place), TargetKind::Place)), ..XVerdict::yes() };
     }
     // Roles.
     if c.need_patient && f.patient.is_empty() {
@@ -90,10 +42,7 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
     if !x.awake {
         return XVerdict::no(XReason::Asleep);
     }
-    let grasp = c
-        .pre
-        .iter()
-        .any(|p| matches!(p, XPre::Grasp | XPre::Hands2 | XPre::Fine));
+    let grasp = c.pre.iter().any(|p| matches!(p, XPre::Grasp | XPre::Hands2 | XPre::Fine));
     if grasp && x.species.hands == 0 && !x.species.mouth {
         return XVerdict::no(XReason::NoGrasp);
     }
@@ -120,26 +69,16 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
     v
 }
 
-pub(in super::super) fn amount(f: &XFrame) -> u32 {
+pub(super) fn amount(f: &XFrame) -> u32 {
     f.amount.unwrap_or(1).max(1)
 }
 
-pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
+pub(super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -> Option<XReason> {
     use XPre as P;
     use XReason as R;
     let me = x.actor;
-    let items: Vec<(ItemId, &XItem)> = f
-        .items()
-        .into_iter()
-        .filter_map(|i| x.items.get(&i).map(|it| (i, it)))
-        .collect();
-    let door = f.patient.iter().find_map(|e| {
-        if let XEnt::Door(d) = e {
-            x.doors.get(d).map(|dd| (*d, dd))
-        } else {
-            None
-        }
-    });
+    let items: Vec<(ItemId, &XItem)> = f.items().into_iter().filter_map(|i| x.items.get(&i).map(|it| (i, it))).collect();
+    let door = f.patient.iter().find_map(|e| if let XEnt::Door(d) = e { x.doors.get(d).map(|dd| (*d, dd)) } else { None });
     let container = items.iter().find(|(_, it)| it.is_container()).copied();
     let other = the_other(f);
     let mouth_only = x.species.hands == 0 && x.species.mouth;
@@ -150,15 +89,9 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             if door.is_some() {
                 return None;
             }
-            items
-                .iter()
-                .any(|(_, it)| !reach(x, it))
-                .then_some(R::OutOfReach)
+            items.iter().any(|(_, it)| !reach(x, it)).then_some(R::OutOfReach)
         }
-        P::ReachOrHand => items
-            .iter()
-            .any(|(i, it)| !reach(x, it) && !x.carried(*i))
-            .then_some(R::OutOfReach),
+        P::ReachOrHand => items.iter().any(|(i, it)| !reach(x, it) && !x.carried(*i)).then_some(R::OutOfReach),
         P::Holdable => {
             for (_, it) in &items {
                 if mouth_only && size_rank(it.size) > 2 {
@@ -170,13 +103,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             }
             None
         }
-        P::NotInOthersHands => items
-            .iter()
-            .any(|(_, it)| {
-                matches!(it.slot, Slot::Hand | Slot::Worn)
-                    && matches!(it.holder, Ent::Actor(a) if a != me && x.present.contains(&a))
-            })
-            .then_some(R::InOthersHands),
+        P::NotInOthersHands => items.iter().any(|(_, it)| matches!(it.slot, Slot::Hand | Slot::Worn) && matches!(it.holder, Ent::Actor(a) if a != me && x.present.contains(&a))).then_some(R::InOthersHands),
         P::ContainerOpen => {
             for (_, it) in &items {
                 if let Ent::Item(c) = it.holder {
@@ -192,36 +119,21 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             }
             None
         }
-        P::InHand => items
-            .iter()
-            .any(|(_, it)| !(it.slot == Slot::Hand && it.holder == Ent::Actor(me)))
-            .then_some(R::NotInHand),
+        P::InHand => items.iter().any(|(_, it)| !(it.slot == Slot::Hand && it.holder == Ent::Actor(me))).then_some(R::NotInHand),
         P::ReachDest => match &f.destination {
-            Some(XEnt::Item(d)) => x
-                .items
-                .get(d)
-                .is_none_or(|it| !reach(x, it))
-                .then_some(R::OutOfReach),
+            Some(XEnt::Item(d)) => x.items.get(d).is_none_or(|it| !reach(x, it)).then_some(R::OutOfReach),
             Some(XEnt::OwnBag) => None,
             _ => Some(R::WrongDestination),
         },
         P::Fits => match &f.destination {
-            Some(XEnt::OwnBag) => items
-                .iter()
-                .any(|(_, it)| size_rank(it.size) >= 3)
-                .then_some(R::DoesNotFit),
+            Some(XEnt::OwnBag) => items.iter().any(|(_, it)| size_rank(it.size) >= 3).then_some(R::DoesNotFit),
             Some(XEnt::Item(d)) => {
-                let Some(dc) = x.items.get(d) else {
-                    return Some(R::NoSuch);
-                };
+                let Some(dc) = x.items.get(d) else { return Some(R::NoSuch) };
                 if !dc.is_container() {
                     return Some(R::NotContainer);
                 }
                 let holds = dc.container.map_or(ItemSize::Small, |s| s.holds);
-                items
-                    .iter()
-                    .any(|(_, it)| size_rank(it.size) > size_rank(Some(holds)))
-                    .then_some(R::DoesNotFit)
+                items.iter().any(|(_, it)| size_rank(it.size) > size_rank(Some(holds))).then_some(R::DoesNotFit)
             }
             _ => Some(R::WrongDestination),
         },
@@ -239,9 +151,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
         }
         P::Openable => match (door, container) {
             (Some(_), _) => None,
-            (None, Some((_, it))) => {
-                (!it.container.is_none_or(|s| s.openable)).then_some(R::NotOpenable)
-            }
+            (None, Some((_, it))) => (!it.container.is_none_or(|s| s.openable)).then_some(R::NotOpenable),
             _ => Some(R::NotOpenable),
         },
         P::NotLocked => match (door, container) {
@@ -256,9 +166,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
         },
         P::Lockable => match (door, container) {
             (Some((_, d)), _) => (!d.lockable).then_some(R::NoLock),
-            (None, Some((_, it))) => {
-                (!it.container.is_some_and(|s| s.lockable)).then_some(R::NoLock)
-            }
+            (None, Some((_, it))) => (!it.container.is_some_and(|s| s.lockable)).then_some(R::NoLock),
             _ => Some(R::NoLock),
         },
         P::IsClosed => match (door, container) {
@@ -312,13 +220,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
                 return None;
             }
             let pick = match &f.instrument {
-                Some(XEnt::Item(i)) => x
-                    .items
-                    .get(i)
-                    .filter(|it| {
-                        x.carried(*i) && matches!(it.kind, ItemKind::Tool | ItemKind::Weapon)
-                    })
-                    .map(|_| *i),
+                Some(XEnt::Item(i)) => x.items.get(i).filter(|it| x.carried(*i) && matches!(it.kind, ItemKind::Tool | ItemKind::Weapon)).map(|_| *i),
                 _ => None,
             };
             match pick {
@@ -332,42 +234,22 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
         }
         P::HideSpot => {
             let bag = matches!(f.destination, Some(XEnt::OwnBag));
-            items
-                .iter()
-                .any(|(_, it)| {
-                    if bag {
-                        size_rank(it.size) >= 3
-                    } else {
-                        size_rank(it.size) >= 4
-                    }
-                })
-                .then_some(if bag { R::DoesNotFit } else { R::TooBigToHide })
+            items.iter().any(|(_, it)| if bag { size_rank(it.size) >= 3 } else { size_rank(it.size) >= 4 }).then_some(if bag { R::DoesNotFit } else { R::TooBigToHide })
         }
         P::LightOrTouch => {
             // [NEW] s13 11 bug 1: searching in total darkness gropes (touch) only within arm's reach:
             // refused when nothing is within reach and it is pitch dark.
             let dark = x.lux.is_some_and(|l| l < 0.1);
-            let any_reach = !items.is_empty()
-                || f.patient.iter().any(|e| matches!(e, XEnt::Person(_)))
-                || x.items.values().any(|it| reach(x, it));
+            let any_reach = !items.is_empty() || f.patient.iter().any(|e| matches!(e, XEnt::Person(_))) || x.items.values().any(|it| reach(x, it));
             (dark && !any_reach).then_some(R::Dark)
         }
         P::Rope => {
             let named = match &f.instrument {
-                Some(XEnt::Item(i)) => x
-                    .items
-                    .get(i)
-                    .filter(|it| it.tags.contains("rope") && (reach(x, it) || x.carried(*i)))
-                    .map(|_| *i),
+                Some(XEnt::Item(i)) => x.items.get(i).filter(|it| it.tags.contains("rope") && (reach(x, it) || x.carried(*i))).map(|_| *i),
                 _ => None,
             };
             let pats = f.items();
-            let found = named.or_else(|| {
-                x.items
-                    .iter()
-                    .find(|(i, it)| it.tags.contains("rope") && x.carried(**i) && !pats.contains(i))
-                    .map(|(i, _)| *i)
-            });
+            let found = named.or_else(|| x.items.iter().find(|(i, it)| it.tags.contains("rope") && x.carried(**i) && !pats.contains(i)).map(|(i, _)| *i));
             match found {
                 Some(r) => {
                     v.tool = Some(r);
@@ -376,27 +258,15 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
                 None => Some(R::NoRope),
             }
         }
-        P::IsTied => items
-            .iter()
-            .any(|(i, _)| !x.store.tied.contains_key(i))
-            .then_some(R::NotTied),
-        P::NotTied => items
-            .iter()
-            .any(|(i, _)| x.store.tied.contains_key(i))
-            .then_some(R::Tied),
-        P::NotBroken => items
-            .iter()
-            .any(|(_, it)| it.broken)
-            .then_some(R::AlreadyBroken),
+        P::IsTied => items.iter().any(|(i, _)| !x.store.tied.contains_key(i)).then_some(R::NotTied),
+        P::NotTied => items.iter().any(|(i, _)| x.store.tied.contains_key(i)).then_some(R::Tied),
+        P::NotBroken => items.iter().any(|(_, it)| it.broken).then_some(R::AlreadyBroken),
         P::LiftableOrScales => {
             let scales = matches!(&f.instrument, Some(XEnt::Item(i)) if x.items.get(i).is_some_and(|it| it.tags.contains("scales")));
             if scales {
                 return None;
             }
-            items
-                .iter()
-                .any(|(i, it)| !x.carried(*i) && !x.can_hold(me, it))
-                .then_some(R::CannotLift)
+            items.iter().any(|(i, it)| !x.carried(*i) && !x.can_hold(me, it)).then_some(R::CannotLift)
         }
         P::Have => {
             if f.patient.contains(&XEnt::Cash) {
@@ -406,10 +276,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
                 let need = if f.cls == XCls::Share { 1 } else { amount(f) };
                 return (x.good_of(me, &g) < need).then_some(R::NotHave);
             }
-            items
-                .iter()
-                .any(|(i, _)| !x.carried(*i))
-                .then_some(R::NotHave)
+            items.iter().any(|(i, _)| !x.carried(*i)).then_some(R::NotHave)
         }
         P::Own => items.iter().any(|(_, it)| !x.mine(it)).then_some(R::NotOwn),
         P::RecipientHere | P::SourceHere => {
@@ -456,78 +323,40 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             None => Some(R::NoPrice),
         },
         P::CashEnough => {
-            let need = if f.cls == XCls::Pay {
-                f.amount
-                    .unwrap_or_else(|| open_cash_debt(x, me, f.recipient.first().copied()))
-            } else {
-                v.price.unwrap_or(0)
-                    * if counted_name(f).is_some() {
-                        amount(f)
-                    } else {
-                        1
-                    }
-            };
+            let need = if f.cls == XCls::Pay { f.amount.unwrap_or_else(|| open_cash_debt(x, me, f.recipient.first().copied())) } else { v.price.unwrap_or(0) * if counted_name(f).is_some() { amount(f) } else { 1 } };
             (x.cash_of(me) < need).then_some(R::NotEnough)
         }
-        P::AmountKnown => (f.amount.is_none()
-            && open_cash_debt(x, me, f.recipient.first().copied()) == 0)
-            .then_some(R::HowMuch),
+        P::AmountKnown => (f.amount.is_none() && open_cash_debt(x, me, f.recipient.first().copied()) == 0).then_some(R::HowMuch),
         P::SellerHas | P::OtherHas => {
-            let Some(o) = other else {
-                return Some(R::NoPerson);
-            };
-            let item = if p == P::OtherHas {
-                f.material.clone()
-            } else {
-                f.patient.first().cloned()
-            };
+            let Some(o) = other else { return Some(R::NoPerson) };
+            let item = if p == P::OtherHas { f.material.clone() } else { f.patient.first().cloned() };
             let has = match item {
                 Some(XEnt::Counted(g)) => x.good_of(o, g.as_str()) > 0,
-                Some(XEnt::Item(i)) => x
-                    .items
-                    .get(&i)
-                    .is_some_and(|it| x.holder_person(it) == Some(o)),
+                Some(XEnt::Item(i)) => x.items.get(&i).is_some_and(|it| x.holder_person(it) == Some(o)),
                 Some(XEnt::Cash) => x.cash_of(o) > 0,
                 _ => false,
             };
-            (!has).then_some(if p == P::OtherHas {
-                R::OtherHasNone
-            } else {
-                R::SellerHasNone
-            })
+            (!has).then_some(if p == P::OtherHas { R::OtherHasNone } else { R::SellerHasNone })
         }
         P::SellerAgrees | P::BuyerAgrees => {
-            let Some(o) = other else {
-                return Some(R::NoPerson);
-            };
+            let Some(o) = other else { return Some(R::NoPerson) };
             let party = x.parties.get(&o).cloned().unwrap_or_default();
             if party.agent {
                 v.proposal = true;
                 return None;
             }
             let price = v.price.unwrap_or(0);
-            let fair = good_key(f, x)
-                .and_then(|g| x.prices.get(&g).copied())
-                .unwrap_or(price);
+            let fair = good_key(f, x).and_then(|g| x.prices.get(&g).copied()).unwrap_or(price);
             let (_, floor, ask) = band(fair);
             match f.cls {
-                XCls::Buy => (price < floor
-                    || !consents(&party, f64::from(price), f64::from(floor)))
-                .then_some(R::Refused),
-                XCls::Sell => (price > ask || !consents(&party, f64::from(ask), f64::from(price)))
-                    .then_some(R::Refused),
+                XCls::Buy => (price < floor || !consents(&party, f64::from(price), f64::from(floor))).then_some(R::Refused),
+                XCls::Sell => (price > ask || !consents(&party, f64::from(ask), f64::from(price))).then_some(R::Refused),
                 _ => {
                     // Barter: value of what the other receives versus gives.
                     let val = |e: &Option<XEnt>| -> f64 {
                         match e {
-                            Some(XEnt::Item(i)) => x
-                                .items
-                                .get(i)
-                                .and_then(|it| x.prices.get(&it.spec))
-                                .map_or(1.0, |p| f64::from(*p)),
-                            Some(XEnt::Counted(g)) => {
-                                x.prices.get(g.as_str()).map_or(1.0, |p| f64::from(*p))
-                            }
+                            Some(XEnt::Item(i)) => x.items.get(i).and_then(|it| x.prices.get(&it.spec)).map_or(1.0, |p| f64::from(*p)),
+                            Some(XEnt::Counted(g)) => x.prices.get(g.as_str()).map_or(1.0, |p| f64::from(*p)),
                             Some(XEnt::Cash) => 1.0,
                             _ => 0.0,
                         }
@@ -539,38 +368,20 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             }
         }
         P::BuyerCash => {
-            let Some(o) = other else {
-                return Some(R::NoPerson);
-            };
-            (x.cash_of(o)
-                < v.price.unwrap_or(0)
-                    * if counted_name(f).is_some() {
-                        amount(f)
-                    } else {
-                        1
-                    })
-            .then_some(R::BuyerPoor)
+            let Some(o) = other else { return Some(R::NoPerson) };
+            (x.cash_of(o) < v.price.unwrap_or(0) * if counted_name(f).is_some() { amount(f) } else { 1 }).then_some(R::BuyerPoor)
         }
         P::Foreign => {
-            if f.patient
-                .iter()
-                .any(|e| matches!(e, XEnt::Counted(_) | XEnt::Cash))
-                && !matches!(f.source, Some(XEnt::Person(_)))
-            {
+            if f.patient.iter().any(|e| matches!(e, XEnt::Counted(_) | XEnt::Cash)) && !matches!(f.source, Some(XEnt::Person(_))) {
                 return Some(R::Whose);
             }
-            items
-                .iter()
-                .any(|(i, it)| x.carried(*i) || it.owner == Some(me))
-                .then_some(R::AlreadyYours)
+            items.iter().any(|(i, it)| x.carried(*i) || it.owner == Some(me)).then_some(R::AlreadyYours)
         }
         P::Pocketable => {
             for (_, it) in &items {
                 if let Some(holder) = x.holder_person(it).filter(|h| *h != me) {
                     if x.present.contains(&holder) {
-                        if matches!(it.slot, Slot::Hand | Slot::Worn)
-                            && it.holder == Ent::Actor(holder)
-                        {
+                        if matches!(it.slot, Slot::Hand | Slot::Worn) && it.holder == Ent::Actor(holder) {
                             return Some(R::InOthersHands);
                         }
                         if size_rank(it.size) > 1 {
@@ -585,10 +396,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             }
             None
         }
-        P::ForeignOrLost => items
-            .iter()
-            .any(|(_, it)| it.owner == Some(me))
-            .then_some(R::AlreadyYours),
+        P::ForeignOrLost => items.iter().any(|(_, it)| it.owner == Some(me)).then_some(R::AlreadyYours),
         P::Divisible => {
             let n = sharers(f, x).len() as u32;
             if n < 2 {
@@ -597,11 +405,7 @@ pub(in super::super) fn pre(p: XPre, f: &XFrame, x: &XFacts, v: &mut XVerdict) -
             if !items.is_empty() {
                 return Some(R::Indivisible);
             }
-            let have = if f.patient.contains(&XEnt::Cash) {
-                x.cash_of(me)
-            } else {
-                counted_name(f).map_or(0, |g| x.good_of(me, &g))
-            };
+            let have = if f.patient.contains(&XEnt::Cash) { x.cash_of(me) } else { counted_name(f).map_or(0, |g| x.good_of(me, &g)) };
             let total = f.amount.map_or(have, |a| a.min(have));
             (total < n * SHARE_MIN_EACH).then_some(R::NotHave)
         }

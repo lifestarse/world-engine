@@ -19,14 +19,8 @@ fn known_person_occupation_is_optional_and_round_trips() {
     let old = r#"{"person_id":5,"name":"Ana","relation":"mother","settlement_id":{"cell":1,"nth":0},"city":"Oak"}"#;
     let k: KnownPerson = serde_json::from_str(old).unwrap();
     assert_eq!(k.occupation, None, "an older record has no occupation");
-    assert!(
-        !serde_json::to_string(&k).unwrap().contains("occupation"),
-        "None is not written"
-    );
-    let with = KnownPerson {
-        occupation: Some(PropKey::new("weaver").unwrap()),
-        ..k
-    };
+    assert!(!serde_json::to_string(&k).unwrap().contains("occupation"), "None is not written");
+    let with = KnownPerson { occupation: Some(PropKey::new("weaver").unwrap()), ..k };
     let text = serde_json::to_string(&with).unwrap();
     assert!(text.contains(r#""occupation":"weaver""#), "{text}");
     assert_eq!(serde_json::from_str::<KnownPerson>(&text).unwrap(), with);
@@ -44,13 +38,7 @@ fn memory_rows() {
     let x = FactId::new("x.y").unwrap();
     assert!(FactId::new("Плохо").is_err());
     assert!(parse::<MemoryRow>(r#"{"actor":{"person":1},"fact_id":"x.y","value":1,"t":{"minute":2,"ms":0},"source":"shown"}"#).is_err());
-    let mut r = MemoryRow::new(
-        a(1),
-        x.clone(),
-        SimpleValue::int(1),
-        Instant::at_minute(2),
-        MemorySource::Heard,
-    );
+    let mut r = MemoryRow::new(a(1), x.clone(), SimpleValue::int(1), Instant::at_minute(2), MemorySource::Heard);
     assert!(r.check().is_err(), "heard without frm");
     r.frm = Some(a(2));
     r.topic = Some(MemoryTopic::People);
@@ -64,51 +52,20 @@ fn memory_rows() {
 
 #[test]
 fn tie_rows_sparse() {
-    let t = TieRow {
-        a: a(1),
-        b: a(2),
-        close: 10,
-        trust: -5,
-        since: Instant::ZERO,
-        fear: 0,
-        respect: 3,
-        grudge: 0,
-        debt: 0,
-    };
+    let t = TieRow { a: a(1), b: a(2), close: 10, trust: -5, since: Instant::ZERO, fear: 0, respect: 3, grudge: 0, debt: 0 };
     let j = to_json(&t).unwrap();
     assert!(!j.contains("fear") && j.contains("respect"));
     assert_eq!(parse::<TieRow>(&j).unwrap(), t);
-    assert!(TieRow {
-        b: a(1),
-        ..t.clone()
-    }
-    .check()
-    .is_err());
+    assert!(TieRow { b: a(1), ..t.clone() }.check().is_err());
     assert!(TieRow { close: 101, ..t }.check().is_err());
 }
 
 #[test]
 fn place_query_roll() {
-    let s = SiteId {
-        cell: CellId(1),
-        nth: 0,
-    };
-    assert!(PlaceQuery {
-        settlement_id: s,
-        roll: 1.0
-    }
-    .check()
-    .is_err());
-    assert!(PlaceQuery {
-        settlement_id: s,
-        roll: 0.0
-    }
-    .check()
-    .is_ok());
-    assert!(
-        parse::<PlaceQuery>(r#"{"settlement_id":{"cell":1,"nth":0},"roll":0.5,"extra":1}"#)
-            .is_err()
-    );
+    let s = SiteId { cell: CellId(1), nth: 0 };
+    assert!(PlaceQuery { settlement_id: s, roll: 1.0 }.check().is_err());
+    assert!(PlaceQuery { settlement_id: s, roll: 0.0 }.check().is_ok());
+    assert!(parse::<PlaceQuery>(r#"{"settlement_id":{"cell":1,"nth":0},"roll":0.5,"extra":1}"#).is_err());
 }
 
 /// A valid non-human species: every value differs from the human template.
@@ -140,11 +97,7 @@ fn species() -> SpeciesProfile {
 /// Valid conditions of a living sea world with vents.
 fn conditions() -> PlanetConditions {
     PlanetConditions {
-        planet: PlanetRef {
-            seed: WorldSeed(1),
-            path: [1, 2, 3, 4, 5],
-            planet_id: PlanetId(3),
-        },
+        planet: PlanetRef { seed: WorldSeed(1), path: [1, 2, 3, 4, 5], planet_id: PlanetId(3) },
         world_type: "ocean".into(),
         star_class: "K1V".into(),
         star_mass_sun: 0.8,
@@ -171,15 +124,9 @@ fn conditions() -> PlanetConditions {
 /// The JSON of a valid record without one key must be refused, and the error must name the key.
 fn assert_required<T: Record + core::fmt::Debug>(x: &T, key: &str) {
     let mut v: serde_json::Value = serde_json::from_str(&to_json(x).unwrap()).unwrap();
-    assert!(
-        v.as_object_mut().unwrap().remove(key).is_some(),
-        "{key} is not written"
-    );
+    assert!(v.as_object_mut().unwrap().remove(key).is_some(), "{key} is not written");
     match parse::<T>(&v.to_string()) {
-        Err(ContractError::Parse { reason, .. }) => assert!(
-            reason.contains(&format!("missing field `{key}`")),
-            "{key}: {reason}"
-        ),
+        Err(ContractError::Parse { reason, .. }) => assert!(reason.contains(&format!("missing field `{key}`")), "{key}: {reason}"),
         other => panic!("a record without {key} gave {other:?}"),
     }
 }
@@ -189,49 +136,20 @@ fn species_profile_body_ranges() {
     assert_eq!(species().check(), Ok(()));
     // The ends of the closed ranges are valid.
     for (manipulator, tech_cap) in [(0.0, 0), (1.0, 16)] {
-        assert_eq!(
-            SpeciesProfile {
-                manipulator,
-                tech_cap,
-                ..species()
-            }
-            .check(),
-            Ok(())
-        );
+        assert_eq!(SpeciesProfile { manipulator, tech_cap, ..species() }.check(), Ok(()));
     }
     let mut bad: Vec<(SpeciesProfile, &str)> = Vec::new();
     for mass_kg in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        bad.push((
-            SpeciesProfile {
-                mass_kg,
-                ..species()
-            },
-            "species.mass_kg",
-        ));
+        bad.push((SpeciesProfile { mass_kg, ..species() }, "species.mass_kg"));
     }
     for manipulator in [-0.1, 1.1, f64::NAN] {
-        bad.push((
-            SpeciesProfile {
-                manipulator,
-                ..species()
-            },
-            "species.manipulator",
-        ));
+        bad.push((SpeciesProfile { manipulator, ..species() }, "species.manipulator"));
     }
-    bad.push((
-        SpeciesProfile {
-            tech_cap: 17,
-            ..species()
-        },
-        "species.tech_cap",
-    ));
+    bad.push((SpeciesProfile { tech_cap: 17, ..species() }, "species.tech_cap"));
     for (p, field) in &bad {
         let fields: Vec<Option<&str>> = p.errors().iter().map(|e| e.field()).collect();
         assert_eq!(fields, [Some(*field)], "{p:?}");
-        assert!(
-            to_json(p).is_err(),
-            "an invalid profile is never written: {p:?}"
-        );
+        assert!(to_json(p).is_err(), "an invalid profile is never written: {p:?}");
     }
 }
 
@@ -245,10 +163,7 @@ fn species_profile_new_fields_required() {
 #[test]
 fn species_profile_round_trip() {
     for sex_system in SexSystem::ALL.iter().copied() {
-        let p = SpeciesProfile {
-            sex_system,
-            ..species()
-        };
+        let p = SpeciesProfile { sex_system, ..species() };
         assert_eq!(parse::<SpeciesProfile>(&to_json(&p).unwrap()).unwrap(), p);
     }
 }
@@ -257,10 +172,7 @@ fn species_profile_round_trip() {
 fn planet_conditions_vents_required_and_round_trip() {
     assert_required(&conditions(), "hydrothermal_vents");
     for hydrothermal_vents in [true, false] {
-        let c = PlanetConditions {
-            hydrothermal_vents,
-            ..conditions()
-        };
+        let c = PlanetConditions { hydrothermal_vents, ..conditions() };
         assert_eq!(parse::<PlanetConditions>(&to_json(&c).unwrap()).unwrap(), c);
     }
 }

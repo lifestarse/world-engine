@@ -501,6 +501,7 @@ impl NameService {
             format!("{}|{}|v{}", lang.text(), key.canonical(), variant)
         }
     }
+
 }
 
 #[cfg(test)]

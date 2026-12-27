@@ -8,8 +8,7 @@ use we_core::time::Span;
 fn bare(seed: u64) -> Engine<MemStore> {
     let mut s: GenesisSpec = serde_json::from_str("{}").expect("default genesis spec");
     s.persons = 4;
-    Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new())
-        .expect("bare genesis")
+    Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).expect("bare genesis")
 }
 
 /// Rolls back to `to`, which must be refused before anything is written: the record head, the
@@ -18,21 +17,9 @@ fn refused_rollback(e: &mut Engine<MemStore>, to: EventSeq) -> RollbackError {
     let (head, pending) = (e.record.head(), e.record.pending());
     let fp = e.fingerprint().expect("fingerprint");
     let err = e.rollback(to).expect_err("the save point is refused");
-    assert_eq!(
-        e.record.head(),
-        head,
-        "a refused rollback does not rewind the record"
-    );
-    assert_eq!(
-        e.record.pending(),
-        pending,
-        "a refused rollback commits no pending row"
-    );
-    assert_eq!(
-        e.fingerprint().expect("fingerprint"),
-        fp,
-        "a refused rollback keeps the world"
-    );
+    assert_eq!(e.record.head(), head, "a refused rollback does not rewind the record");
+    assert_eq!(e.record.pending(), pending, "a refused rollback commits no pending row");
+    assert_eq!(e.fingerprint().expect("fingerprint"), fp, "a refused rollback keeps the world");
     err
 }
 
@@ -46,11 +33,7 @@ impl EventStore for FailsLater {
     fn head(&self) -> Head {
         self.inner.head()
     }
-    fn append(
-        &mut self,
-        rows: &[Row],
-        snapshot: Option<&SnapshotWrite>,
-    ) -> Result<Head, StoreError> {
+    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
         let left = self.fail_after;
         self.fail_after = left.and_then(|n| n.checked_sub(1));
         if left == Some(0) {
@@ -89,10 +72,7 @@ impl EventStore for FailsLater {
 fn a_store_failure_while_opening_is_not_a_failed_replay() {
     let mut e = bare(16);
     e.close().expect("close");
-    let store = FailsLater {
-        inner: e.into_store(),
-        fail_after: Some(0),
-    };
+    let store = FailsLater { inner: e.into_store(), fail_after: Some(0) };
     match Engine::open(store, None) {
         Err(LoadError::Store(StoreError::Io(m))) => assert!(m.contains("injected"), "{m}"),
         Err(other) => panic!("expected the error of the store, got {other:?}"),
@@ -106,10 +86,7 @@ fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
     let mut e = bare(15);
     let sp = e.save_point().expect("save point");
     e.close().expect("close");
-    let store = FailsLater {
-        inner: e.into_store(),
-        fail_after: None,
-    };
+    let store = FailsLater { inner: e.into_store(), fail_after: None };
     let mut e = Engine::open(store, Some(cfg.clone())).expect("open with another configuration");
 
     e.record.store_mut().fail_after = Some(1);
@@ -118,10 +95,7 @@ fn failed_rollback_commit(cfg: &EngineConfig) -> Engine<FailsLater> {
         other => panic!("expected a failed commit after the rewind, got {other:?}"),
     }
     assert!(e.degraded().is_some());
-    assert!(
-        e.record.pending() > 0,
-        "the RolledBack row waits for the retry"
-    );
+    assert!(e.record.pending() > 0, "the RolledBack row waits for the retry");
     e
 }
 
@@ -140,10 +114,7 @@ fn the_retry_of_a_failed_rollback_commit_stores_the_config_of_the_engine() {
     let (fp, now) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("reopen");
     assert_eq!(again.config(), &cfg);
-    assert_eq!(
-        (again.fingerprint().expect("fingerprint"), again.now()),
-        (fp, now)
-    );
+    assert_eq!((again.fingerprint().expect("fingerprint"), again.now()), (fp, now));
 }
 
 /// The largest row limit (`--save-every` takes any u64) leaves no room above the count of a due
@@ -178,21 +149,15 @@ fn another_names_generator_is_refused_before_the_world_is_derived() {
         e.record
             .commit(Some(SnapshotWrite { bytes, keep: false }))
             .expect("the record takes any snapshot bytes");
-        Engine::open(e.into_store(), None)
-            .map(|_| ())
-            .expect_err("refused")
+        Engine::open(e.into_store(), None).map(|_| ()).expect_err("refused")
     };
     match open_edited(None) {
         LoadError::Genesis(GenesisError::Config(m)) => assert!(m.contains("cosmos_subdiv"), "{m}"),
         other => panic!("expected a refused configuration, got {other:?}"),
     }
-    let engine = genesis::world_names()
-        .generator_hash()
-        .expect("names generator hash");
+    let engine = genesis::world_names().generator_hash().expect("names generator hash");
     match open_edited(Some(Hash128::ZERO)) {
-        LoadError::NamesGenerator { save, engine: g } => {
-            assert_eq!((save, g), (Hash128::ZERO, engine))
-        }
+        LoadError::NamesGenerator { save, engine: g } => assert_eq!((save, g), (Hash128::ZERO, engine)),
         other => panic!("expected a names generator mismatch, got {other:?}"),
     }
 }
@@ -217,8 +182,7 @@ fn a_save_whose_home_or_year_is_derived_differently_is_refused() {
     other.snapshot_every_rows += 1;
 
     open_moved(|_| {}, Some(sim.clone())).expect("a sim override that moves nothing is taken");
-    let moves: [fn(&mut genesis::GenesisInfo); 2] =
-        [|i| i.home_site.nth += 1, |i| i.year += 2000.0];
+    let moves: [fn(&mut genesis::GenesisInfo); 2] = [|i| i.home_site.nth += 1, |i| i.year += 2000.0];
     for m in moves {
         match open_moved(m, Some(sim.clone())) {
             Err(LoadError::WorldKeys(m)) => assert!(m.starts_with("sim (home "), "{m}"),
@@ -304,8 +268,7 @@ fn a_save_point_of_another_snapshot_format_is_not_restored() {
         }
         other => panic!("expected a version mismatch, got {other:?}"),
     }
-    e.rollback(sp)
-        .expect("the save point of this format still restores");
+    e.rollback(sp).expect("the save point of this format still restores");
 }
 
 /// A read-only engine writes nothing, whatever its store allows: `MemStore` takes every append,
@@ -317,12 +280,8 @@ fn a_read_only_engine_refuses_a_rollback_before_the_rewind() {
     e.advance(Span::hours(1)).expect("advance");
     e.close().expect("close");
     let mut ro = Engine::open_read_only(e.into_store(), None).expect("read-only open");
-    ro.advance(Span::hours(1))
-        .expect("a read-only engine advances in memory");
-    assert!(
-        ro.record.pending() > 0,
-        "the in-memory run left rows a rewind would commit"
-    );
+    ro.advance(Span::hours(1)).expect("a read-only engine advances in memory");
+    assert!(ro.record.pending() > 0, "the in-memory run left rows a rewind would commit");
     match refused_rollback(&mut ro, sp) {
         RollbackError::Store(StoreError::ReadOnly(m)) => assert!(m.contains("read-only"), "{m}"),
         other => panic!("expected a read-only refusal, got {other:?}"),

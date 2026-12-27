@@ -40,9 +40,7 @@ fn tokens(path: &str) -> Result<Vec<String>, PatchError> {
     if path.is_empty() {
         return Err(PatchError::RootReplace);
     }
-    let rest = path
-        .strip_prefix('/')
-        .ok_or_else(|| PatchError::BadPath(path.to_string()))?;
+    let rest = path.strip_prefix('/').ok_or_else(|| PatchError::BadPath(path.to_string()))?;
     rest.split('/')
         .map(|t| {
             let mut out = String::with_capacity(t.len());
@@ -67,37 +65,22 @@ fn index(tok: &str, len: usize, allow_end: bool, path: &str) -> Result<usize, Pa
     if tok == "-" && allow_end {
         return Ok(len);
     }
-    if tok.is_empty()
-        || (tok.len() > 1 && tok.starts_with('0'))
-        || !tok.bytes().all(|b| b.is_ascii_digit())
-    {
+    if tok.is_empty() || (tok.len() > 1 && tok.starts_with('0')) || !tok.bytes().all(|b| b.is_ascii_digit()) {
         return Err(PatchError::BadPath(path.to_string()));
     }
-    let i: usize = tok
-        .parse()
-        .map_err(|_| PatchError::BadPath(path.to_string()))?;
-    let max = if allow_end {
-        len
-    } else {
-        len.saturating_sub(1)
-    };
+    let i: usize = tok.parse().map_err(|_| PatchError::BadPath(path.to_string()))?;
+    let max = if allow_end { len } else { len.saturating_sub(1) };
     if i > max || (!allow_end && len == 0) {
         return Err(PatchError::Missing(path.to_string()));
     }
     Ok(i)
 }
 
-fn parent<'a>(
-    doc: &'a mut Value,
-    toks: &[String],
-    path: &str,
-) -> Result<&'a mut Value, PatchError> {
+fn parent<'a>(doc: &'a mut Value, toks: &[String], path: &str) -> Result<&'a mut Value, PatchError> {
     let mut cur = doc;
     for t in toks {
         cur = match cur {
-            Value::Object(m) => m
-                .get_mut(t)
-                .ok_or_else(|| PatchError::Missing(path.to_string()))?,
+            Value::Object(m) => m.get_mut(t).ok_or_else(|| PatchError::Missing(path.to_string()))?,
             Value::Array(a) => {
                 let i = index(t, a.len(), false, path)?;
                 &mut a[i]
@@ -111,20 +94,14 @@ fn parent<'a>(
 /// JSON equality with numbers compared by value (RFC 6902 4.6: 1 == 1.0).
 pub fn json_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
-                (Some(p), Some(q), _, _) => p == q,
-                (_, _, Some(p), Some(q)) => p == q,
-                _ => x.as_f64() == y.as_f64(),
-            }
-        }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_eq(p, q))
-        }
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
+            (Some(p), Some(q), _, _) => p == q,
+            (_, _, Some(p), Some(q)) => p == q,
+            _ => x.as_f64() == y.as_f64(),
+        },
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_eq(p, q)),
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w)))
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w)))
         }
         _ => a == b,
     }
@@ -151,8 +128,7 @@ fn apply_one(doc: &mut Value, op: &PatchOp) -> Result<(), PatchError> {
         },
         PatchOp::Remove { .. } => match p {
             Value::Object(m) => {
-                m.remove(last)
-                    .ok_or_else(|| PatchError::Missing(path.to_string()))?;
+                m.remove(last).ok_or_else(|| PatchError::Missing(path.to_string()))?;
             }
             Value::Array(a) => {
                 let i = index(last, a.len(), false, path)?;
@@ -162,9 +138,7 @@ fn apply_one(doc: &mut Value, op: &PatchOp) -> Result<(), PatchError> {
         },
         PatchOp::Replace { value, .. } => {
             let slot = match p {
-                Value::Object(m) => m
-                    .get_mut(last)
-                    .ok_or_else(|| PatchError::Missing(path.to_string()))?,
+                Value::Object(m) => m.get_mut(last).ok_or_else(|| PatchError::Missing(path.to_string()))?,
                 Value::Array(a) => {
                     let i = index(last, a.len(), false, path)?;
                     &mut a[i]
@@ -175,9 +149,7 @@ fn apply_one(doc: &mut Value, op: &PatchOp) -> Result<(), PatchError> {
         }
         PatchOp::Test { value, .. } => {
             let cur = match p {
-                Value::Object(m) => m
-                    .get(last)
-                    .ok_or_else(|| PatchError::Missing(path.to_string()))?,
+                Value::Object(m) => m.get(last).ok_or_else(|| PatchError::Missing(path.to_string()))?,
                 Value::Array(a) => {
                     let i = index(last, a.len(), false, path)?;
                     &a[i]
