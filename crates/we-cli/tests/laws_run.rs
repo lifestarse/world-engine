@@ -363,15 +363,50 @@ fn the_shipped_dam_breaks_and_the_water_goes_down_the_river() {
     assert_eq!(v["gaps"], json!([]));
     assert_eq!(v["books"]["close"], true);
 
-    // The dam itself has no height, so the fall of its soil is not counted, and that is told.
-    let text = "height of what goes between dam.dam and dam.r1 is not counted: dam.dam has no z";
-    let unbooked = v["unbooked"].as_array().unwrap();
-    assert_eq!(unbooked.len(), 1, "{unbooked:?}");
-    assert_eq!(unbooked[0]["text"], text);
-    let asked = good(&["why", "dam", "breach.wear"]);
+    // The soil that is worn away falls from the dam at 39 m to the river at 18 m.
+    let worn = 5e7 - level(1, "dam.dam", "kg.soil");
+    assert!(worn > 1e5, "{worn}");
+    let fell = worn * 9.80665 * 21.0;
+    let height = level(1, "dam.dam", "height");
+    assert!((height + fell).abs() < 1e-6 * fell, "{height}, not -{fell}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without its height nobody knows how deep the soil of the dam falls. So nothing is worn away, and it is told which node lacks which word.
+#[test]
+fn a_dam_without_a_height_is_not_worn_and_run_and_why_say_so() {
+    let dir = tmp("flat-dam");
+    let file = one_thing(&dir, "dam", |x| {
+        let par = x["nodes"]["dam"]["par"].as_object_mut().unwrap();
+        par.remove("z").unwrap();
+    });
+    let v = good(&["run", &file, "--for", "10m"]);
+    assert_eq!(
+        v["wakes"]["my_dam"]["laws"],
+        json!(["breach.flow", "river"])
+    );
+    let dam = &v["states"][0]["nodes"]["my_dam.dam"];
+    assert_eq!(num(&dam["width"]["value"]), 1.0);
+    assert_eq!(num(&dam["kg.soil"]["value"]), 5e7);
+    let gaps = v["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let gap = &gaps[0];
+    assert_eq!(
+        (&gap["at_ms"], &gap["sort"], &gap["text"]),
+        (
+            &json!(0),
+            &json!("no word my_dam.dam z"),
+            &json!("does nothing: it moves mass between my_dam.dam and my_dam.r1, and its height cannot be counted, because my_dam.dam has no z")
+        )
+    );
+    assert_eq!(v["books"]["close"], true);
+
+    let asked = good(&["why", "my_dam", "breach.wear", "--file", &file]);
     let place = &asked["places"][0];
-    assert_eq!(place["at"], unbooked[0]["at"]);
-    assert_eq!(place["unbooked"], json!([text]));
+    assert_eq!((&place["at"], &place["acts"]), (&gap["at"], &json!(false)));
+    let lacks = place["lacks"].as_array().unwrap();
+    assert_eq!(lacks.len(), 1, "{lacks:?}");
+    assert_eq!(lacks[0]["word"], "c.z");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

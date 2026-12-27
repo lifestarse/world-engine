@@ -34,11 +34,20 @@ Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
 * The rule `cut` in `run/step/solve.rs` answers the first (entry 76). Only a small model of one store has been run. If a
   test fails, look first at `a.balloon` (tight), `a.rocket` and the cases with friction or impacts: a strongly bent, damped
   rate can now get `too fast` where it had no gap. Find the cause before an expected value is changed.
-* The second is now told: `run` and `why` have a new key `unbooked` (entry 74). It changes no number and is no gap.
+* The second: the owner decided on 2026-12-27 to change the calculation (entry 74, "Binding", point 2). Mass goes between two nodes only
+  if both have a height or neither has one; else the law does nothing there, `why` lists the word and `run` tells the gap
+  `no word <node> <word>`. The key `unbooked` that was there for a moment is gone.
+* The shipped dam now has `z` = 39 m, so the fall of its soil is counted: 7.47e8 J in 24 hours. The river gets warmer by at most 0.0004 K;
+  water, soil, sill and width stay as they were.
+* Nine recorded cases get the height that they lack (`given` in `accounts.json`). Numbers move in `five.dam`, `a.balloon` and `a.rocket`
+  only. The new ones are from a copy of kernel.py with only this rule changed. If one of these fails, look first at
+  `~out.E.height` of `a.balloon` (its band of 400 J is worked out from that of the oxygen, not measured).
+* Whoever wrote a thing with `z` at only one of two nodes between which mass goes must give it to the other one too, or to neither. That
+  holds also for a node with `z` for the sake of signals, such as a fire beside an air without `z`.
 
 OPEN:
 
-1. Build, clippy and all tests of we-laws and we-cli for the two changes above. Then replace the counts here and the speeds in
+1. Build, clippy and all tests of we-laws and we-cli for the changes above. Then replace the counts here and the speeds in
    section 5; the law calls can change.
 2. Run the tests of the whole workspace once, at the commit that is to be merged. This has not been done on this branch.
 3. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
@@ -55,9 +64,8 @@ OPEN:
    about 7 % too little, because it divides by `q`, the heat at 298.15 K.
 5. A law that only sends from an outside node over a link sleeps, with a true reason, as in the prototype. Shall it act?
 6. Accept or reject each of the points 1 to 8 of section 5, "Can still be wrong without a gap". None is accepted yet.
-7. Point 9 of section 5: is it enough that `unbooked` tells it? The other way is that the law sleeps or stops with a gap.
-   That would reverse point 2 of "Binding" in entry 74, and the shipped dam and perhaps some recorded cases would need a `z`:
-   without one the breach would stop growing (`breach.wear`, soil from `dam` without `z` to `r1` with it).
+7. DONE, decided by the owner on 2026-12-27: mass whose height is known at only one of two nodes does not move, and that is a gap
+   (entry 74, "Binding", point 2).
 
 ## 4. Left for branch 2 (laws-living)
 
@@ -91,8 +99,8 @@ Each is refused by name with "not in this build yet", except `pass`.
 
 **Told too late or too roughly:**
 
-9. If only one of two nodes has the word of its height, the work of lifting moved mass is not counted. The law acts, and only
-   `unbooked` says so (entry 74).
+9. That a law does nothing because only one of two nodes has a height is told by `run` and `why`; `check` places nothing and does not
+   see it (entry 74). Mass from or to `w` has no height at all.
 10. `check` places nothing. The same flow in two laws, a circle of `instead_of` and a `state` on a stored word are told only
     by `run` and `why`. A reaction whose masses do not balance once its numbers are whole stops the run with an error.
 11. Two things that link to each other can never both be placed, and `check` does not say so.

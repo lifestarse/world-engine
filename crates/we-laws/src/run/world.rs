@@ -31,7 +31,8 @@ pub struct GapNote {
     /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `too fast`, `budget`, `unbounded`. Of a
     /// carrier also `no place <node>`, `no word <node> <word>`, `no word <from> <to> <word>`, `distance <from> <to>`, `range <what is sent> <from>`,
     /// and `math speed`, `math <what is felt>`, `range <formula>.<input>`, each with ` <from> <to>` after it. Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events),
-    /// of a law `unpaid` (it says more than it does, because it acts only in part). Without
+    /// of a law `unpaid` (it says more than it does, because it acts only in part), and `no word <node> <word>` (it would move mass between two nodes, and
+    /// only the other one has a word that is needed to count what goes along; told when the laws are bound). Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,
@@ -80,13 +81,11 @@ pub enum Why {
     /// It has every word. `now`: its condition holds at this instant. `text` is the condition as it is written, empty without one.
     /// `because`: the gap that keeps the condition from being worked out now; or why a running row does nothing, or less than 0.9 of what it says,
     /// although its condition holds (a gap, an empty store, a strict threshold, 0 K). None: it acts, or its condition is simply not true.
-    /// `unbooked`: as in [`World::unbooked`].
     Acts {
         key: String,
         now: bool,
         text: String,
         because: Option<String>,
-        unbooked: Vec<String>,
     },
     Sleeps {
         key: String,
@@ -256,15 +255,6 @@ impl World {
     /// All gaps so far, by key and sort.
     pub fn gaps(&self) -> impl Iterator<Item = &GapRow> + '_ {
         self.gaps.values()
-    }
-    /// What the mass that a law moves would take along, such as its height, but does not, because only one of the two nodes has a word that is
-    /// needed for it: the key of the law and a text, in the order of the keys. The law acts all the same, so this is no gap.
-    pub fn unbooked(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
-        let laws = self.binding.laws.iter();
-        laws.flat_map(|l| {
-            let texts = l.unbooked.iter();
-            texts.map(move |text| (l.key.as_str(), text.as_str()))
-        })
     }
     /// It was opened with another book than it was saved with.
     pub fn book_changed(&self) -> bool {
@@ -538,12 +528,16 @@ impl World {
     }
 
     /// Binds all laws, when all islands stand at now. An island that is not the same set of nodes as before starts with a
-    /// short step; the steps of this day count on. Then who came or went is told or heard to stop (`bound_anew`).
+    /// short step; the steps of this day count on. Then who came or went is told or heard to stop (`bound_anew`). A law that sleeps although it would
+    /// act here is told as a gap ([`super::bind::Asleep::gaps`]).
     pub(super) fn rebind(&mut self, remembered: BTreeMap<String, Memory>) -> Result<()> {
         let heard_before = self.ears();
         let old = self.bind(remembered)?;
         let before: BTreeSet<&[String]> = old.islands.iter().map(|i| i.nodes.as_slice()).collect();
         let new = Arc::clone(&self.binding);
+        for gap in new.asleep.iter().flat_map(|a| &a.gaps) {
+            self.note(self.now_ms, gap.clone());
+        }
         for island in &new.islands {
             if before.contains(island.nodes.as_slice()) {
                 continue;

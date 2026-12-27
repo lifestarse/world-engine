@@ -5,7 +5,7 @@
 //! ([`limits_with_units`]).
 //!
 //! One file there is ours: `accounts.json`. It has the accounts of the outside at the end of each run and says itself how they were made. For
-//! some cases it has more: `by_hand` as in the files of the cases, `instead` with what takes the place of numbers and lines that the prototype
+//! some cases it has more: `given` with what the file of the case lacks for this build ([`give`]), `by_hand` as in the files of the cases, `instead` with what takes the place of numbers and lines that the prototype
 //! gets wrong, `unpaid` with the laws of which this build says so and the prototype says nothing, and `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each
 //! says why.
 //!
@@ -39,11 +39,44 @@ pub fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/run")
 }
 
-/// A file of [`dir`], without its ending.
+/// A file of [`dir`], without its ending. A case has with it what accounts.json says that is `given`.
 pub fn data(name: &str) -> Value {
+    let mut row = as_it_stands(name);
+    if name != ACCOUNTS {
+        give(&mut row, &as_it_stands(ACCOUNTS)[name]["given"]);
+    }
+    row
+}
+
+const ACCOUNTS: &str = "accounts";
+
+/// A file of [`dir`] and nothing else.
+fn as_it_stands(name: &str) -> Value {
     let path = dir().join(format!("{name}.json"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Gives a case what it lacks: words of nodes (`nodes`) and who pays for what the moves of a law lift (`by`). kernel.py lets mass go from a node
+/// with a height to one without and books nothing; here it would stand still. Each must be new, and its place must be there.
+fn give(row: &mut Value, given: &Value) {
+    for x in list(given, "nodes") {
+        let (thing, node) = text(&x["node"]).split_once('.').unwrap();
+        let mut placed = row["place"].as_array_mut().unwrap().iter_mut();
+        let there = placed.find(|p| p["as"] == thing).unwrap();
+        let node = there["thing"]["nodes"].get_mut(node).unwrap();
+        let old = node["par"].get(text(&x["word"]));
+        assert!(old.is_none(), "{x} is there: {old:?}");
+        node["par"][text(&x["word"])] = x["value"].clone();
+    }
+    for x in list(given, "by") {
+        let laws = row["book"]["laws"].as_array_mut().unwrap();
+        let law = laws.iter_mut().find(|l| l["id"] == x["law"]).unwrap();
+        let mut acts = law["do"].as_array_mut().unwrap().iter_mut();
+        let act = acts.find(|a| a.get("move").is_some()).unwrap();
+        assert!(act.get("by").is_none(), "{x} is there: {act}");
+        act["by"] = x["by"].clone();
+    }
 }
 
 pub struct Case {

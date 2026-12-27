@@ -605,10 +605,15 @@ So mass that falls warms the place where it lands. Mass that rises needs somebod
 * A push or a flow that `a.height` pays **goes on for ever**, and only the number falls below 0; that is no gap. Say when it ends: by the place (`a.z>0 m`), by what is left (`a.kg.water>0 kg`), or by
   `a.height>0*a.height` if you gave the start value. Or let a store of your own pay, a word in J: that one runs out.
 * The shipped law `fall` pulls everything that has `z` and the state `vz`, while `z` is above 0. Do not write the weight along `z` a second time.
-* When a law moves mass between two nodes that both have `z`, the kernel books the fall: it goes out of `height` of the node that gives, into heat of the node that takes. If falling water shall
-  do work, leave `z` out of at least one of the two nodes and let the law share out the energy itself, as below. With both, the fall would be paid twice. If only one of the two has `z`, the mass moves and the kernel counts no fall and no lift; `run` and `why` say so under `unbooked`.
+* When a law moves mass between two nodes that both have `z`, the kernel books the height, once: a fall goes out of `height` of the node that gives, into heat of the node that takes; a lift is paid by `by`. Do not write
+  the fall out of `a.height` in the law as well, for then it is paid twice.
+* **Give `z` to both nodes or to neither.** If only one of the two has it, nobody can know how deep the mass falls. Then the law does nothing there, not even its other actions: `why` lists the word that is lacking, and `run` tells the gap
+  `no word <node> <word>`. This holds for every word of a row of `with_mass`, for the gas that a `turn` gives to another node, and for a node that has `z` for another reason, such as a signal: a fire with `z` needs an air with `z`.
+  If neither has it, no height is known there, and the mass moves without one. What a move takes from the outside `w`, or gives to it, has no second node and no height.
+* If falling mass shall do work, let the kernel book the fall and take the work out of the heat of the node that takes, in the same law, with `makes_work`, as below. The energy goes through that heat and is counted once: with a share of 0.8 the
+  node keeps 0.2 of the fall. The depth is `a.z-b.z`, the same words that the kernel reads; do not write it a second time as a number of the link.
 
-A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel, which stores 0.8 of the work; the rest is heat:
+A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel, which stores 0.8 of the energy of the fall; the rest is heat:
 
 <!-- file: water.json -->
 ```json
@@ -616,7 +621,6 @@ A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel
   "book": {
     "words": {
       "guide_flow": ["kg s^-1", "water that runs through the wheel"],
-      "guide_head": ["m", "how deep it falls"],
       "guide_wound": ["J", "work that the wheel has stored"]
     },
     "laws": [
@@ -632,12 +636,12 @@ A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel
         "id": "guide.wheel.turns",
         "on": ["a", "b"],
         "path": "flow",
-        "when": "a.kg.water>0 kg and a.height>0*a.height",
-        "let": {"power": "l.guide_flow*w.g*l.guide_head"},
+        "makes_work": "water that falls on a wheel",
+        "when": "a.kg.water>0 kg",
+        "let": {"power": "l.guide_flow*w.g*(a.z-b.z)"},
         "do": [
           {"move": "l.guide_flow", "of": "water", "from": "a", "to": "b"},
-          {"energy": "0.8*power", "from": "a.height", "to": "b.guide_wound"},
-          {"energy": "0.2*power", "from": "a.height", "to": "b"}
+          {"energy": "0.8*power", "from": "b", "to": "b.guide_wound"}
         ],
         "status": "model"
       }
@@ -651,16 +655,16 @@ A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel
     },
     "guide_mill": {
       "nodes": {
-        "pond": {"stuff": {"water": "2000 kg"}, "energy": {"height": "39226.6 J"}},
-        "wheel": {"stuff": {"water": "100 kg"}, "energy": {"guide_wound": "0 J"}}
+        "pond": {"stuff": {"water": "2000 kg"}, "par": {"z": "2 m"}, "energy": {"height": "39226.6 J"}},
+        "wheel": {"stuff": {"water": "100 kg"}, "par": {"z": "0 m"}, "energy": {"guide_wound": "0 J"}}
       },
-      "links": [{"a": "pond", "b": "wheel", "par": {"guide_flow": "10 kg s^-1", "guide_head": "2 m"}}]
+      "links": [{"a": "pond", "b": "wheel", "par": {"guide_flow": "10 kg s^-1"}}]
     }
   }
 }
 ```
 
-1 kg x 9.80665 x 10 m = 98.0665 J, and 2000 kg x 9.80665 x 2 m = 39226.6 J. The stone lands after 1.43 s, and 98 J warm it by 0.098 K. The pond is empty after 200 s.
+1 kg x 9.80665 x 10 m = 98.0665 J, and 2000 kg x 9.80665 x 2 m = 39226.6 J. The stone lands after 1.43 s, and 98 J warm it by 0.098 K. The pond is empty after 200 s. Of its 39226.6 J the wheel has stored 31381.3 J then, and 7845.3 J warm 2100 kg of water by 0.0009 K.
 
 <!-- numbers: water.json -->
 | At | Node | Word | Value | Within |
@@ -674,6 +678,7 @@ A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel
 | 10 s | `guide_mill.wheel` | `guide_wound` | 1569.1 J | 1 |
 | 300 s | `guide_mill.pond` | `height` | 0 J | 40 |
 | 300 s | `guide_mill.wheel` | `guide_wound` | 31381.3 J | 40 |
+| 300 s | `guide_mill.wheel` | `T` | 288.1509 K | 0.0002 |
 
 ## 8. Things
 
@@ -838,7 +843,7 @@ The click is heard exactly 100 ms after it was sent. There are no gaps and the b
 
 ## 10. How to read the answer
 
-`run` gives `wakes` (which laws act on each thing, and which events happen at once), `nearly` (below), `states`, `events`, `gaps`, `unbooked` (below), `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
+`run` gives `wakes` (which laws act on each thing, and which events happen at once), `nearly` (below), `states`, `events`, `gaps`, `outside`, `books` and, if asked, `seen`. `books` must say `"close": true`. If a law is missing under
 `wakes`, ask `why`: it lists for each place where the letters fit every word that is lacking, with unit and meaning, or another reason under `because`.
 If the law acts there, `because` says why its condition cannot be worked out now, or why it does nothing or only a part of what it says, if that is so. If the letters fit nowhere,
 `hint` says what the law needs, such as a link.
@@ -849,8 +854,8 @@ law is not meant. `why` gives the places with the fewest lacking words first.
 
 Units are told in base units: `kg m^2 s^-2` is J, `kg s^-3` is W m^-2, `m^-2 cd` is lx.
 
-`unbooked` is no gap. It names each law (`at`) that moves mass between two nodes of which only one has a word that is needed to count what goes along, such as `z`: the mass moves, its height is not counted.
-If you left the word out on purpose, all is well; else give it to both nodes. `why` tells the same under `unbooked` for each place where the law acts.
+One lacking word is a gap: a law that has all else and would move mass between two nodes, of which only one has the word that counts what goes along, such as `z` (7). It is told as soon as the thing is placed, also when the condition of the law
+does not hold yet. `why` lists the word.
 
 An event with `"done": false` was due and could not happen; a gap says why.
 
@@ -865,13 +870,14 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `backwards` | the reaction would run back | `"reverse": true`, or a condition |
 | `motion` | a push that only heat pays would drive | name a store under `by` |
 | `lift` | mass goes up and nobody pays | `by` in the move |
+| `no word <node> <word>` of a law | the law would move mass between two nodes, and this one lacks a word that the other has, such as `z`. So nobody can know what the mass takes along, and it does not move | give the node the word, or take it from the other node too |
 | `inertia` | an inertia would not stay above 0, or something without mass is pushed | a condition |
 | `not done` | an event wanted more than there is, would bring a state above its `max` or below its `min`, or read what has no value | ask in `when` whether there is enough; for a limit write the difference to it |
 | `stuck` | even the shortest step gives no result, for example because something grows more than about thirtyfold in 1 ms (its rate rises by more than about 3400 s^-1 times what it gains); everything that is stepped together with it stands still for that step. A slow row that lifts itself over its own strict threshold is no such case: it goes on | look for a rate that is far too large |
 | `too fast` | something grows by more than about 40 % in the shortest step (1 ms; 1 s after `budget`), or a row that has just passed its own strict threshold changes a store by more in that step than the error allows, or a store is brought to its aim so fast (a rate of more than about 1700 s^-1 times what is left) that the shortest step would throw it past the aim and over a threshold (strict or not, also that of an event or of an `if`), to the end of something that a reaction eats, to where a reaction would have to run backwards, or to where a function such as `max` cuts the rate off; the law goes on, but the amount is rough | look for a rate that is far too large, or write what limits the growth; if only the first ms after a threshold is meant, nothing need be done |
 | `budget` | too many steps in one day; what follows is rougher | look for a law that switches on and off, or a rate far too large |
 | `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`); or a condition could not be proved over a whole step (`gamma`, `tan`, or a very fast to and fro), and the rest of the step was only looked at in 16 places, so a short change may have been missed. The law goes on working | write it otherwise, with fewer fast changes |
-| `no place <node>`, `no word <node> <word>` | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |
+| `no place <node>`, `no word <node> <word>` of a carrier | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |
 | `distance <from> <to>` | the distance is no finite number | look at the places |
 | `overdrawn` | more energy was taken from a carrier than was sent | either the hearers together have more surface than there is around the sender; or the source grows weaker and they still feel the value told last: a smaller `step` (6) |
 | `unpaid` | a running row says more than it sends: it acts only in part, because it stands near a strict threshold (`<`, `>`), near the end of a store or near 0 K, and what it says is more than a tenth too high. It is told as long as somebody feels the signal, also when that is weak | let what is sent and its energy both hang on what is left, over a wide range, such as `10 W*min(1, a.held/20 J)`; a strict condition is no cure, the row can hover at it |

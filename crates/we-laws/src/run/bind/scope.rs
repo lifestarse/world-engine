@@ -4,6 +4,7 @@
 use super::super::gauge::{Gauge, Reader, Warmth, EMPTY};
 use super::super::place::{Node as Spot, Places};
 use super::super::store::{SlotId, Stores};
+use super::super::world::GapNote;
 use super::super::Ms;
 use super::Site;
 use crate::book::scope::{has_tag, over, LawScope, Met, Over, AXES};
@@ -13,7 +14,7 @@ use crate::expr::code::{Code, Fn1, Op};
 use crate::expr::{compile, Expr, Named, Node, Scope, Stop, Ty};
 use crate::formula::{FormulaId, Signature};
 use crate::unit::Units;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A store that must be made before a law can be bound.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,6 +107,8 @@ pub struct PlaceScope<'a> {
     table: LawScope<'a>,
     /// Who `b` and `l` are inside a `sum`.
     neighbour: Option<Neighbour>,
+    /// Words that the law lacks only because mass must not move without them ([`PlaceScope::one_sided`]), each with the gap that tells it.
+    uncounted: BTreeMap<String, GapNote>,
     /// Inside an energy of `with_mass`: the letters of the row that give and take the mass. It calls them `a` and `b`.
     carried: Option<[String; 2]>,
 }
@@ -146,6 +149,7 @@ impl<'a> PlaceScope<'a> {
             wants: Vec::new(),
             table: LawScope::new(book, law, reaction)?,
             neighbour: None,
+            uncounted: BTreeMap::new(),
             carried: None,
         })
     }
@@ -255,7 +259,7 @@ impl<'a> PlaceScope<'a> {
     }
 
     /// What a kg takes along from `giver` to `taker`, by an energy of `with_mass`. Else the words of it that the two do not have, each with the
-    /// letter of the law. Then it does not count, and the law does not lack these words.
+    /// letter of the law. Whether the law lacks them is for [`super::push::counted`] to say.
     pub(super) fn with_mass(
         &mut self,
         energy: &Expr,
@@ -276,6 +280,54 @@ impl<'a> PlaceScope<'a> {
         };
         self.carry(before);
         made
+    }
+
+    /// Notes as lacking each word of an energy of `with_mass` that exactly one of two nodes has. `without`: the words that they do not have, each with
+    /// its letter. None: there is no such word, and what neither has is not known here.
+    pub(super) fn one_sided(
+        &mut self,
+        field: &str,
+        (giver, taker): (&str, &str),
+        without: &BTreeSet<String>,
+    ) -> Result<Option<LawsError>> {
+        let (from, to) = (&self.spot(giver)?.name, &self.spot(taker)?.name);
+        let mut fault = None;
+        for (letter, name, other) in [(giver, from, taker), (taker, to, giver)] {
+            let start = format!("{letter}.");
+            for word in without.iter().filter_map(|w| w.strip_prefix(&start)) {
+                if without.contains(&format!("{other}.{word}")) {
+                    continue;
+                }
+                let lacking = format!("{letter}.{word}");
+                let gap = GapNote {
+                    at: self.site.key(self.law),
+                    sort: format!("no word {name} {word}"),
+                    text: format!(
+                        "does nothing: it moves mass between {from} and {to}, and its {field} cannot be counted, because {name} has no {word}"
+                    ),
+                };
+                self.uncounted.entry(lacking.clone()).or_insert(gap);
+                fault = Some(self.lacking(lacking));
+            }
+        }
+        Ok(fault)
+    }
+
+    /// The gaps of a law that lacks nothing but words without which mass must not move. It would act here, so its sleep is told. Empty if it lacks
+    /// another word too: then it is not meant for this place. Empty also where nothing can change.
+    pub(super) fn untold(&self) -> Vec<GapNote> {
+        let mut gaps: Vec<GapNote> = Vec::new();
+        for word in &self.lacks {
+            match self.uncounted.get(word) {
+                Some(gap) if !gaps.contains(gap) => gaps.push(gap.clone()),
+                Some(_) => {}
+                None => return Vec::new(),
+            }
+        }
+        if self.all_outside() {
+            gaps.clear();
+        }
+        gaps
     }
 
     /// A name in an energy of `with_mass`. Numbers and lets of the law mean nothing there.

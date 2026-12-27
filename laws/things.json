@@ -105,7 +105,8 @@
      "tc": "10 Pa",
      "face_slope": "0.3",
      "thick": "20 m",
-     "top": "10 m"
+     "top": "10 m",
+     "z": "39 m"
     },
     "state": {
      "width": "1 m",

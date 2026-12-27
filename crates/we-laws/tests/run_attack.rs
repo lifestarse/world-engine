@@ -860,14 +860,24 @@ fn what_moves_up_needs_a_payer_and_what_moves_down_does_not() {
     near(value(&w, "t.n", "height"), moved * 9.8, 1e-6);
     assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
 
-    // Where only one height is known nothing is lifted, and it moves.
+    // Where only one height is known nobody knows whether it goes up, so it stands still too. (Until the decision of 2026-12-27 it moved: see
+    // `mass_moves_between_two_heights_or_where_none_is_known`.)
     let w = after(&law, json!({"damp": "1"}));
-    near(value(&w, "t.o", "kg.ore"), 3.5, 1e-4);
-    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+    assert_eq!(value(&w, "t.o", "kg.ore"), 2.0);
+    assert_eq!(gaps(&w), [unknown_height("slides", "n")]);
 }
 
+/// The gap of a law that would move mass between `t.n` and `t.o`, of which this one has no `z`.
+fn unknown_height(law: &str, node: &str) -> String {
+    format!(
+        "{law}@t.n>t.o/t#0 no word t.{node} z: does nothing: it moves mass between t.n and t.o, and its height cannot be counted, because t.{node} has no z"
+    )
+}
+
+/// This test asked until 2026-12-27 that the mass moves where only one height is known, and is told as not counted. The owner decided otherwise
+/// (DECISIONS.md, entry 74, "Binding", point 2): mass never changes its height without a booking, so there it stands still, with a gap.
 #[test]
-fn mass_whose_height_is_not_counted_moves_and_is_told() {
+fn mass_moves_between_two_heights_or_where_none_is_known() {
     let mut book = book_with(
         json!([{"id": "slides", "on": ["a", "b"], "do": [
             {"move": "l.gate*1 kg s^-1", "of": "grit", "from": "a", "to": "b"}
@@ -877,10 +887,9 @@ fn mass_whose_height_is_not_counted_moves_and_is_told() {
     for kind in ["ore", "sand"] {
         book["kinds"][kind]["tags"] = json!(["grit"]);
     }
-    let told = "height of what goes between t.n and t.o is not counted: ";
     for (n, o, without) in [
-        (None, Some("100 m"), Some("t.n has no z")),
-        (Some("100 m"), None, Some("t.o has no z")),
+        (None, Some("100 m"), Some(("n", "a.z"))),
+        (Some("100 m"), None, Some(("o", "b.z"))),
         (Some("3 m"), Some("1 m"), None),
         // Neither node knows of heights.
         (None, None, None),
@@ -892,22 +901,148 @@ fn mass_whose_height_is_not_counted_moves_and_is_told() {
         }
         let mut w = world_of(&book, &thing);
         w.run_to(1000).unwrap();
-        let moved = value(&w, "t.o", "kg.ore") - 2.0 + value(&w, "t.o", "kg.sand");
-        near(moved, 1.0, 1e-4);
-        assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
         closes(&w);
-
-        // Two kinds move, and it is told once.
-        let want: Vec<String> = without.map(|x| format!("{told}{x}")).into_iter().collect();
+        let left = value(&w, "t.n", "kg.ore") + value(&w, "t.n", "kg.sand");
         let all = w.why("t", "slides").unwrap();
-        let [Why::Acts { key, unbooked, .. }] = all.as_slice() else {
-            panic!("{all:?}");
+        let Some((node, word)) = without else {
+            near(left, 3.0, 1e-4);
+            assert!(matches!(all[..], [Why::Acts { .. }]), "{all:?}");
+            assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+            continue;
         };
-        assert_eq!(unbooked, &want);
-        let listed: Vec<(&str, &str)> = w.unbooked().collect();
-        let same: Vec<(&str, &str)> = want.iter().map(|x| (key.as_str(), x.as_str())).collect();
-        assert_eq!(listed, same);
+        assert_eq!(left, 4.0);
+        assert!(
+            matches!(&all[..], [Why::Sleeps { lacks, because: None, .. }] if *lacks == [word]),
+            "{all:?}"
+        );
+        // Two kinds would move, and it is told once, from the start.
+        assert_eq!(gaps(&w), [unknown_height("slides", node)]);
+        assert!(w.gaps().all(|g| g.first_ms == 0));
     }
+}
+
+/// 1 kg goes at 0.5 s from `n` to `o`, once in the time that is looked at, on a planet with 9.80665 m/s^2.
+fn one_kg(mut law: Value, n: &str, o: &str) -> World {
+    law["on"] = json!(["a", "b"]);
+    law["at"] = json!("0.5 s");
+    law["every"] = json!("1000 s");
+    let mut book = book_with(json!([law]), json!([]));
+    book["world"]["g"] = json!("9.80665 m s^-2");
+    let node =
+        |z: &str| json!({"stuff": {"ore": "2 kg"}, "energy": {"held": "5000 J"}, "par": {"z": z}});
+    let thing = json!({
+        "nodes": {"n": node(n), "o": node(o)},
+        "links": [{"a": "n", "b": "o", "par": {"lot": "1 kg"}}]
+    });
+    let mut w = world_of(&book, &thing);
+    w.run_to(1000).unwrap();
+    assert_eq!(value(&w, "t.o", "kg.ore"), 3.0);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+    closes(&w);
+    w
+}
+
+/// 1 kg x 9.80665 m/s^2 x 100 m.
+const HUNDRED_METRES: f64 = 980.665;
+
+#[test]
+fn a_kg_that_goes_up_a_hundred_metres_costs_its_payer_980_665_joules() {
+    let law = json!({"id": "lifts", "do": [
+        {"move": "l.lot", "of": "ore", "from": "a", "to": "b", "by": "a.held"}
+    ]});
+    let w = one_kg(law, "0 m", "100 m");
+    near(value(&w, "t.n", "held"), 5000.0 - HUNDRED_METRES, 1e-9);
+    near(value(&w, "t.n", "height"), HUNDRED_METRES, 1e-9);
+    for node in ["t.n", "t.o"] {
+        near(value(&w, node, "T"), 300.0, 1e-9);
+    }
+}
+
+/// The kernel books the fall once, as heat where the mass lands; a law takes its share out of that heat. Nothing is counted twice.
+#[test]
+fn a_law_shares_out_a_fall_that_is_booked_once() {
+    let falls = json!({"move": "l.lot", "of": "ore", "from": "a", "to": "b"});
+    let works = json!({"energy": "0.8*l.lot*w.g*(a.z-b.z)", "from": "b", "to": "b.held"});
+    for (share, acts) in [(0.0, json!([falls])), (0.8, json!([falls, works]))] {
+        let law = json!({"id": "falls", "makes_work": "for the test", "do": acts});
+        let w = one_kg(law, "100 m", "0 m");
+        near(value(&w, "t.n", "height"), -HUNDRED_METRES, 1e-9);
+        near(
+            value(&w, "t.o", "held"),
+            5000.0 + share * HUNDRED_METRES,
+            1e-9,
+        );
+        // 3 kg with 1000 J/(kg K) hold the rest.
+        let heat = 3000.0 * (value(&w, "t.o", "T") - 300.0);
+        near(heat, (1.0 - share) * HUNDRED_METRES, 1e-6);
+        near(value(&w, "t.n", "held"), 5000.0, 1e-9);
+        near(value(&w, "t.n", "T"), 300.0, 1e-9);
+    }
+}
+
+/// Moves ore from `n`, which has no height, to `o`, which has one, and counts besides.
+fn slides_and_counts() -> Value {
+    json!({"id": "slides", "on": ["a", "b"], "do": [
+        {"state": "a.mark", "by": "1 s^-1"},
+        {"move": "l.gate*1 kg s^-1", "of": "ore", "from": "a", "to": "b"}
+    ]})
+}
+
+#[test]
+fn a_law_that_must_not_move_mass_does_nothing_and_is_told_if_nobody_stands_in_for_it() {
+    let after = |laws: Value, par: Value| {
+        let mut w = world(laws, &joined(par));
+        w.run_to(2000).unwrap();
+        closes(&w);
+        assert_eq!(value(&w, "t.o", "kg.ore"), 2.0);
+        w
+    };
+    // Not one of its actions is done.
+    let w = after(json!([slides_and_counts()]), json!({}));
+    assert_eq!(value(&w, "t.n", "mark"), 0.0);
+    assert_eq!(gaps(&w), [unknown_height("slides", "n")]);
+
+    // It lacks another word too, so it is not meant for this place: `why` lists both, and there is no gap.
+    let mut wet = slides_and_counts();
+    wet["when"] = json!("a.damp>0");
+    let w = after(json!([wet]), json!({}));
+    let all = w.why("t", "slides").unwrap();
+    assert!(
+        matches!(&all[..], [Why::Sleeps { lacks, .. }] if *lacks == ["a.damp", "a.z"]),
+        "{all:?}"
+    );
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+
+    // Another law stands in its place.
+    let counts = json!({"id": "counts", "on": ["a", "b"], "instead_of": ["slides"], "do": [
+        {"state": "a.mark", "by": "1 s^-1"}
+    ]});
+    let w = after(json!([slides_and_counts(), counts]), json!({}));
+    near(value(&w, "t.n", "mark"), 2.0, 1e-9);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+}
+
+#[test]
+fn a_height_that_is_not_known_leaves_the_same_bits_however_the_world_is_run() {
+    let counts = json!({"id": "counts", "on": ["a"], "do": [{"state": "a.mark", "by": "1 s^-1"}]});
+    let thing = joined(json!({}));
+    let mut once = world(json!([slides_and_counts(), counts]), &thing);
+    once.run_to(3000).unwrap();
+    let bits = once.save().unwrap();
+    near(value(&once, "t.n", "mark"), 3.0, 1e-9);
+    assert_eq!(gaps(&once), [unknown_height("slides", "n")]);
+
+    // The rows in another order, in slices, with looks, and saved and opened on the way.
+    let mut w = world(json!([counts, slides_and_counts()]), &thing);
+    for at in [0, 1, 700, 1500, 2999] {
+        w.run_to(at).unwrap();
+        w.look(3000).unwrap();
+        w = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+    }
+    w.run_to(3000).unwrap();
+    assert_eq!(w.save().unwrap(), bits);
+    assert!(w.gaps().eq(once.gaps()));
+    closes(&w);
 }
 
 // ---- motion ----

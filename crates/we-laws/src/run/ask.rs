@@ -342,7 +342,6 @@ impl World {
                     now: on,
                     text: text.to_string(),
                     because,
-                    unbooked: l.unbooked.clone(),
                 };
                 out.push((0, l.key.clone(), acts));
             }

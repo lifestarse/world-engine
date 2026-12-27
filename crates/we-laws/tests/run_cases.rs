@@ -285,6 +285,68 @@ fn what_accounts_json_puts_in_place_of_a_line_is_about_the_same_event() {
     assert_eq!(found, [1, 1]);
 }
 
+/// What accounts.json gives to a case is what it lacks: without it a law stands still and says why.
+#[test]
+fn what_is_given_to_a_case_is_what_it_lacks() {
+    let gaps = |row: &Value| -> BTreeSet<String> {
+        let run = Case::of(row.clone(), None).unwrap().run(&Plan::default());
+        run.last.gaps().map(|g| g.note.sort.clone()).collect()
+    };
+    let mut ids = Vec::new();
+    for (id, own) in data("accounts").as_object().unwrap() {
+        let given = &own["given"];
+        if given.is_null() {
+            continue;
+        }
+        assert!(given["why"].is_string(), "{id}");
+        let mut row = data(id);
+        row["read"] = json!({"at_ms": [0]});
+        assert_eq!(gaps(&row), BTreeSet::new(), "{id}");
+        let mut want = BTreeSet::new();
+        for x in rows(&given["nodes"]) {
+            let (node, word) = (x["node"].as_str().unwrap(), x["word"].as_str().unwrap());
+            let name = node.strip_prefix("x.").unwrap();
+            let par = &mut row["place"][0]["thing"]["nodes"][name]["par"];
+            let had = par.as_object_mut().unwrap().remove(word);
+            assert_eq!(had.as_ref(), Some(&x["value"]), "{id}: {x}");
+            want.insert(format!("no word {node} {word}"));
+        }
+        assert!(!want.is_empty(), "{id}");
+        assert_eq!(gaps(&row), want, "{id}");
+        ids.push(id.clone());
+    }
+    let all = [
+        "a.balloon",
+        "a.rocket",
+        "attack.river_160",
+        "attack.river_20",
+        "attack.river_80",
+        "attack.walk_to_fire",
+        "attack.warming",
+        "five.dam",
+        "people.relay_mirror",
+    ];
+    assert_eq!(ids, all);
+}
+
+/// The soil that is worn off a dam at 39 m comes to rest at 18 m. The sum by hand has nothing from a kernel but how much soil went.
+#[test]
+fn the_soil_of_a_dam_falls_from_the_dam_to_the_river() {
+    let run = Case::load("five.dam").unwrap().run(&Plan::default());
+    let at_end = |node: &str, word: &str| run.last.get(node, word).unwrap().unwrap().value;
+    let worn = 5e7 - at_end("x.dam", "kg.soil");
+    assert!(worn > 3.5e6, "{worn} kg");
+    let fell = worn * 9.80665 * (39.0 - 18.0);
+    let height = at_end("x.dam", "height");
+    assert!(
+        (height + fell).abs() < 1e-9 * fell,
+        "{height:e} J, by hand -{fell:e} J"
+    );
+    // The breach went on growing.
+    assert!(at_end("x.dam", "width") > 5.0);
+    assert_eq!(run.last.gaps().count(), 0);
+}
+
 /// The book it opens with has seven counted kinds that nothing in the case uses. Without them the rest of the case runs.
 #[test]
 fn time_own_unit_book_grows_without_the_counted_kinds() {
@@ -477,8 +539,9 @@ fn a_stone_bursts_a_little_below_the_height_of_the_closed_formula() {
 }
 
 /// The energy of a rocket, added up without either kernel. With v(t) = 2500 ln(5000 / (5000 - 40 t)) - g t the fuel gives 1.25e10 J in 100 s; the ship
-/// has 0.5 * 1000 * v(100)^2 = 4.6297e9 J of motion then, and lifting what is still aboard took the integral of m g v, 2.0623e9 J. The gas has the rest,
-/// 5.8080e9 J, less 4000 * 1500 * 10 J because it leaves at 288.15 K and heat is counted from 298.15 K. The prototype has 1.4e9 J of it in the ship.
+/// has 0.5 * 1000 * v(100)^2 = 4.6297e9 J of motion then, and it stands at z(100) = 1 m + 2500 * (100 - 25 ln 5) m - g * 5000 = 100378 m. All had 5000 g * 1 m
+/// at the start, so the height of the ship is 1000 g z(100) - 5000 g * 1 m = 9.8432e8 J. The gas falls to the ground and has the rest,
+/// 6.8860e9 J, less 4000 * 1500 * 10 J because it leaves at 288.15 K and heat is counted from 298.15 K. The prototype has 1.4e9 J of it in the ship.
 #[test]
 fn the_gas_of_a_rocket_takes_its_motion_along() {
     let tight = Plan {
@@ -488,12 +551,16 @@ fn the_gas_of_a_rocket_takes_its_motion_along() {
     let run = Case::load("a.rocket").unwrap().run(&tight);
     let rows = run.last.account();
     let heat = rows.iter().find(|row| row.name == "x.sky.H").unwrap();
-    let want = 5.7480e9;
-    assert!(
-        (heat.amount - want).abs() < 1e-3 * want,
-        "{:e} J is not {want:e} J",
-        heat.amount
-    );
+    let height = run.last.get("x.ship", "height").unwrap().unwrap();
+    for (got, want, off) in [
+        (heat.amount, 6.8260e9, 1e-3),
+        (height.value, 9.8432e8, 2e-3),
+    ] {
+        assert!(
+            (got - want).abs() < off * want,
+            "{got:e} J is not {want:e} J"
+        );
+    }
 }
 
 /// What is left of a value, or of a distance, that shrinks after it was told, before it is told anew. A tenth of what was told is let pass, and

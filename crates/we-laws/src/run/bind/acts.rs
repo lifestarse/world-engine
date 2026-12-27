@@ -329,7 +329,8 @@ fn moves(
 }
 
 /// One kind goes from a letter (None: the outside) to another and takes its heat along. With a tag `rate` is the amount of all kinds
-/// that have it, and this one goes by its share. Height and motion go along ([`push::heights`], [`push::loads`]).
+/// that have it, and this one goes by its share. Height and motion go along ([`push::heights`], [`push::loads`]); where the height
+/// of only one of the two nodes is known, nothing goes ([`push::counted`]).
 ///
 /// Temperature and share are those of the side that gives, which is the taker of the law while the amount is below 0. What comes
 /// from the outside is like what is at the letter to which it comes.
@@ -373,7 +374,11 @@ fn carry(
         true => content(s, kind, first, Course::On).map(Some),
         false => Ok(None),
     };
-    let (from, to, brings, rate) = (from?, to?, brings?, rate?);
+    let carried = match (giver, taker) {
+        (Some(a), Some(b)) if kind.kg != 0.0 => push::counted(s, a, b),
+        _ => Ok(Vec::new()),
+    };
+    let (from, to, brings, rate, carried) = (from?, to?, brings?, rate?, carried?);
     let (mut on, mut back) = (Vec::new(), Vec::new());
     if let Some(tag) = tag {
         on = share(s, kind, tag, first)?;
@@ -408,7 +413,7 @@ fn carry(
     if kind.kg != 0.0 {
         push::loads(s, d, flow, &amount, kind.kg, (giver, taker))?;
         if let (Some(a), Some(b)) = (giver, taker) {
-            push::heights(s, d, &amount, kind.kg, (a, b), by)?;
+            push::heights(s, d, (&amount, kind.kg), (a, b), carried, by)?;
         }
     }
     Ok(())
@@ -417,6 +422,7 @@ fn carry(
 /// A turnover of the reaction. Gases of another node take their heat, motion and height along as in [`carry`].
 ///
 /// A turn has no `by`, so nobody pays when they rise: then the law does nothing and says so ([`super::Bound::lifts`]).
+/// It does nothing either where the height of only one of the two nodes is known ([`push::counted`]).
 fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Result<()> {
     let book = s.book;
     let Some(r) = s.reaction else {
@@ -453,11 +459,15 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
     let kg_over = if apart { mass_over(&kinds) } else { 0.0 };
     kinds.retain(|(k, _)| apart && k.gas && has_content(k));
     let brings = gases_bring(s, &kinds, gas, Course::On);
+    let carried = match kg_over != 0.0 {
+        true => push::counted(s, "a", gas),
+        false => Ok(Vec::new()),
+    };
     let rate = rate(s, amount)?;
     if let Some(e) = fault {
         return Err(e);
     }
-    let brings = brings?;
+    let (brings, carried) = (brings?, carried?);
     let turned = What::Turn {
         parts,
         reverse: r.reverse,
@@ -480,7 +490,7 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
     }
     if kg_over != 0.0 {
         push::loads(s, d, flow, &rate, kg_over, (Some("a"), Some(gas)))?;
-        push::heights(s, d, &rate, kg_over, ("a", gas), None)?;
+        push::heights(s, d, (&rate, kg_over), ("a", gas), carried, None)?;
     }
     Ok(())
 }
@@ -773,6 +783,28 @@ mod tests {
             near(&w, "b", "kg.g1", 2.0);
             near(&w, "a", "height", 0.0);
         }
+    }
+
+    #[test]
+    fn a_turn_whose_gas_goes_to_an_unknown_height_does_nothing_and_says_so() {
+        let turn = json!({"k1": -1, "g1": 1});
+        for (a, b, without) in [
+            (high(solid(), "5 m"), gas(), "no word t.b z"),
+            (solid(), high(gas(), "5 m"), "no word t.a z"),
+        ] {
+            for rate in ["l.pump", "-l.pump"] {
+                let act = json!({"turn": rate, "gas": "b"});
+                let w = ran(100, act, turn.clone(), a.clone(), b.clone());
+                let sorts: Vec<&str> = w.gaps().map(|g| g.note.sort.as_str()).collect();
+                assert_eq!(sorts, [without], "{rate}");
+                near(&w, "a", "kg.k1", 10.0);
+                near(&w, "b", "kg.g1", 2.0);
+            }
+        }
+        // With no height at all it goes.
+        let act = json!({"turn": "l.pump", "gas": "b"});
+        let w = after(100, act, solid(), gas());
+        near(&w, "b", "kg.g1", 3.0);
     }
 
     #[test]

@@ -1,23 +1,92 @@
 {
- "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). They were made with energy that is sent written as a move to the carrier, not watched for the end of the heat of its giver; kernel.py with the sends as they stand gives the same amounts, checked to 1e-9 of each for every case that runs here and in which something is sent. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 5.7480e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. The nine cases of commit 4 are from kernel.py as it is, with its sends; it is short in the time on the way, but no account changes by that. Four more keys stand beside the accounts of some cases, read by tests/common/case.rs. unpaid: the laws of which this build says that they say more than they send, one gap each; why tells it. instead: numbers (values) and lines (by_hand) that take the place of those in the file of the case, because kernel.py is wrong there, or the instants that are read (read_at_ms), because the same thing happens at another one here; why tells it. by_hand: as in the files of the cases. bands: abs, or rel as a share of the number, is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why). A band with carrier in place of node is for what is sent and felt of it, with r_m only at that distance.",
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). They were made with energy that is sent written as a move to the carrier, not watched for the end of the heat of its giver; kernel.py with the sends as they stand gives the same amounts, checked to 1e-9 of each for every case that runs here and in which something is sent. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 6.8260e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. The nine cases of commit 4 are from kernel.py as it is, with its sends; it is short in the time on the way, but no account changes by that. Five more keys stand beside the accounts of some cases, read by tests/common/case.rs. given: a word of a node (nodes), or who pays for what a move lifts (by), that the file of the case does not have and without which mass does not move here, because only one of the two nodes has a height; why tells where the value comes from. unpaid: the laws of which this build says that they say more than they send, one gap each; why tells it. instead: numbers (values) and lines (by_hand) that take the place of those in the file of the case, because kernel.py is wrong there, or the instants that are read (read_at_ms), because the same thing happens at another one here; why tells it. by_hand: as in the files of the cases. bands: abs, or rel as a share of the number, is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why). A band with carrier in place of node is for what is sent and felt of it, with r_m only at that distance. The accounts of five.dam, a.balloon and a.rocket are from a copy of kernel.py with that rule and with what is given.",
  "a.balloon": {
+  "given": {
+   "why": "Gas goes from the bag to the sky and back, and only the bag had a height. What the sky takes and gives is counted at the ground from which the bag rises: 0 m. Air that is drunk must rise to the bag, and so must the little that is spilled while the bag dips below 0 m at a hop. It is carried by the air around, like the bag itself (floats): by is b.height.",
+   "nodes": [
+    {
+     "node": "x.sky",
+     "word": "z",
+     "value": "0 m"
+    }
+   ],
+   "by": [
+    {
+     "law": "drinks.air",
+     "by": "b.height"
+    },
+    {
+     "law": "spills",
+     "by": "b.height"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 3600000,
    "amounts": {
-    "x.sky.H": 487190118.475849,
-    "x.sky.E.height": -8084777.757261161,
-    "x.sky.kg.nitrogen": 703.6313520195522,
-    "x.sky.kg.oxygen": -0.48895883031930654
+    "x.sky.H": 487326200.03926915,
+    "x.sky.E.height": -8093290.845206252,
+    "x.sky.kg.nitrogen": 703.6383622869906,
+    "x.sky.kg.oxygen": -0.48763034352993284,
+    "~out.E.height": 6547.448385092098
    }
   },
   "tight": {
    "at_ms": 3600000,
    "amounts": {
-    "x.sky.H": 487191881.5160273,
-    "x.sky.E.height": -8078405.031440316,
-    "x.sky.kg.nitrogen": 703.6214532812637,
-    "x.sky.kg.oxygen": -0.48992498964075776
+    "x.sky.H": 487325676.5547544,
+    "x.sky.E.height": -8085014.833905217,
+    "x.sky.kg.nitrogen": 703.6214619748769,
+    "x.sky.kg.oxygen": -0.48992117311061384,
+    "~out.E.height": 6577.907830791963
    }
+  },
+  "instead": {
+   "why": "From a copy of kernel.py with only this rule changed: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The gas that is spilled falls to the ground, so its height leaves the bag. By hand: from 600 s on what is left in the bag and its iron, 2591.9 kg, hangs 312.2 m high, 7.935e6 J; less 3295 kg x 9.80665 m s^-2 x 0.5 m = 1.6e4 J that it had at the start, and less the 7e3 J of the air that was drunk, which stand in the account of the side that gave it: 7.912e6 J. Before, the height of what had left stayed in the bag.",
+   "values": [
+    {
+     "at_ms": 180000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 2041753.713411228,
+     "tight": 2108366.688962481
+    },
+    {
+     "at_ms": 300000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 6050191.110822592,
+     "tight": 6085633.529488281
+    },
+    {
+     "at_ms": 600000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7938806.65410479,
+     "tight": 7932357.614316357
+    },
+    {
+     "at_ms": 1200000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7915654.625742079,
+     "tight": 7910020.477070159
+    },
+    {
+     "at_ms": 1800000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7914982.412550445,
+     "tight": 7913140.47907007
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7919362.973038242,
+     "tight": 7911432.937380542
+    }
+   ]
   },
   "bands": [
    {
@@ -155,6 +224,14 @@
     "to_ms": 3600000,
     "abs": 0.03,
     "why": "what the bag has drunk by then, as in the bag at 600 s"
+   },
+   {
+    "node": "~out.E",
+    "word": "height",
+    "from_ms": 3600000,
+    "to_ms": 3600000,
+    "abs": 400,
+    "why": "what the bag has drunk, lifted from the ground to the bag. It is as unsteady as the oxygen of the sky, for which 0.03 kg is allowed: with 0.23 of the air that is 0.13 kg, and 0.13 kg x 9.80665 m s^-2 x 312 m is 400 J"
    }
   ]
  },
@@ -171,50 +248,60 @@
   }
  },
  "a.rocket": {
+  "given": {
+   "why": "The gas goes from the ship to the sky, and only the ship had a height. What the sky takes is counted at the ground from which the ship rises: 0 m.",
+   "nodes": [
+    {
+     "node": "x.sky",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 100000,
    "amounts": {
-    "x.sky.H": 5777087376.715706,
-    "x.sky.kg.propellant": 3999.895136203663
+    "x.sky.H": 6854983318.715564,
+    "x.sky.kg.propellant": 3999.8902564139144
    }
   },
   "tight": {
    "at_ms": 100000,
    "amounts": {
-    "x.sky.H": 5750955583.459144,
-    "x.sky.kg.propellant": 3999.9148658556755
+    "x.sky.H": 6828838272.727422,
+    "x.sky.kg.propellant": 3999.914865855676
    }
   },
   "instead": {
-   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K. The propellant from 90 s on is from another copy of kernel.py, with only this changed: what a row brings to a store counts against what it takes from it as the row fades near the end of that store (DECISIONS.md, entry 76). Above 1250 m/s the gas brings energy back to fuel_E, so the row fades less. By hand 400 kg are left at 90 s; kernel.py as it is has 400.0423.",
+   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K. The propellant from 90 s on is from another copy of kernel.py, with only this changed: what a row brings to a store counts against what it takes from it as the row fades near the end of that store (DECISIONS.md, entry 76). Above 1250 m/s the gas brings energy back to fuel_E, so the row fades less. By hand 400 kg are left at 90 s; kernel.py as it is has 400.0423. The height and the temperature are from the first of these two copies with one rule more: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The gas falls to the ground, so its height leaves the ship. By hand the ship alone has 1000 kg x 9.80665 m s^-2 x 100378 m at 100 s, less 5000 kg x 9.80665 m s^-2 x 1 m at the start: 9.843e8 J.",
    "values": [
     {
      "at_ms": 10000,
      "node": "x.ship",
      "word": "T",
-     "normal": 288.15372016233147,
-     "tight": 288.1503646087964
+     "normal": 288.1537105613443,
+     "tight": 288.15036442207133
     },
     {
      "at_ms": 50000,
      "node": "x.ship",
      "word": "T",
-     "normal": 288.74016438618884,
-     "tight": 288.20912286854565
+     "normal": 288.74040639979825,
+     "tight": 288.20912268181945
     },
     {
      "at_ms": 90000,
      "node": "x.ship",
      "word": "T",
-     "normal": 305.3293824610861,
-     "tight": 289.8618696496046
+     "normal": 305.2824732308442,
+     "tight": 289.8618694628607
     },
     {
      "at_ms": 100000,
      "node": "x.ship",
      "word": "T",
-     "normal": 337.4813986251717,
-     "tight": 292.96517559752004
+     "normal": 336.1608810619423,
+     "tight": 292.96517541074263
     },
     {
      "at_ms": 90000,
@@ -229,6 +316,34 @@
      "word": "kg.propellant",
      "normal": 0.09900066854567222,
      "tight": 0.07910273339197155
+    },
+    {
+     "at_ms": 10000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 24259971.73879243,
+     "tight": 24242426.139716927
+    },
+    {
+     "at_ms": 50000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 500231480.8680799,
+     "tight": 499114948.22919947
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 1022225457.6540892,
+     "tight": 1015313654.8880885
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 994880829.2174464,
+     "tight": 985425966.6712883
     }
    ]
   },
@@ -542,6 +657,16 @@
   }
  },
  "attack.river_160": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 7200000,
    "amounts": {}
@@ -552,6 +677,16 @@
   }
  },
  "attack.river_20": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 7200000,
    "amounts": {}
@@ -562,6 +697,16 @@
   }
  },
  "attack.river_80": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 7200000,
    "amounts": {}
@@ -598,6 +743,16 @@
   }
  },
  "attack.walk_to_fire": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 1200000,
    "amounts": {
@@ -710,6 +865,16 @@
   ]
  },
  "attack.warming": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 1200000,
    "amounts": {
@@ -1058,19 +1223,216 @@
   }
  },
  "five.dam": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
   "normal": {
    "at_ms": 86400000,
    "amounts": {
-    "x.sea.H": -1.4804187464764838e+16,
+    "x.sea.H": -1.4804186760483298e+16,
     "x.sea.kg.water": 930643920.1164207
    }
   },
   "tight": {
    "at_ms": 86400000,
    "amounts": {
-    "x.sea.H": -1.4804102780365612e+16,
+    "x.sea.H": -1.4804102076082618e+16,
     "x.sea.kg.water": 930638596.5198499
    }
+  },
+  "instead": {
+   "why": "From a copy of kernel.py with only this rule changed: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The soil that is worn away falls 21 m, from 39 m to r1 at 18 m, and that is heat in r1, which goes on down the river with the water. By hand 3628076.3 kg x 9.80665 m s^-2 x 21 m = 7.4716e8 J in 24 h; the height of the dam falls by that. The river gets warmer by less than 0.0004 K. No amount of water or soil moves.",
+   "values": [
+    {
+     "at_ms": 1800000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17808434561744,
+     "tight": 288.17808434686316
+    },
+    {
+     "at_ms": 1800000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1797371209489,
+     "tight": 288.17973706597394
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.1783166702471,
+     "tight": 288.17831666700806
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.18257945706307,
+     "tight": 288.182579469002
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.18485640373484,
+     "tight": 288.18485634208844
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1640947629343,
+     "tight": 288.16409384024433
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17830923019216,
+     "tight": 288.17830922247083
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.18299256811736,
+     "tight": 288.1829925706746
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1875844103388,
+     "tight": 288.18758441549403
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.19191172203745,
+     "tight": 288.1919117318036
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1955067414807,
+     "tight": 288.1955067421199
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.1782821041728,
+     "tight": 288.17828178098966
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1829790218706,
+     "tight": 288.18297912586297
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.18767205520896,
+     "tight": 288.1876721067919
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1923427129482,
+     "tight": 288.1923427311015
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1970033574643,
+     "tight": 288.19700338299435
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17828749489854,
+     "tight": 288.1782841964538
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1829725940237,
+     "tight": 288.1829718411514
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1876610391254,
+     "tight": 288.18766043783023
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1923505401195,
+     "tight": 288.19234995867095
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1970410672752,
+     "tight": 288.1970404121994
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.178477313204,
+     "tight": 288.17847382641816
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1831509835797,
+     "tight": 288.18315131520956
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1878297686134,
+     "tight": 288.1878302968023
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.19251005477236,
+     "tight": 288.1925105138548
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.19719568366475,
+     "tight": 288.1971960640907
+    }
+   ]
   }
  },
  "five.stone": {
@@ -1553,6 +1915,16 @@
   }
  },
  "people.relay_mirror": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
   "unpaid": {
    "why": "The last crumbs of the wood burn only in part, near the end of the store, but the fire still says its whole power, and the near ring still feels that light. The rule worked out along the steps of kernel.py: from 1786.9 s on, with 0.89 of the power done, 326 W said and 90 kW the most before. The prototype says nothing.",
    "laws": [

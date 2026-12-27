@@ -110,7 +110,8 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
 ///
 /// A law sleeps with `no node inside has a part in it that can change` if its `a` is outside and it reads and changes no store of a node inside: also one that only
 /// sends from an outside node along a link to a node inside. If a word is lacking, all words that it lacks are listed
-/// (`missing`): every name of `exprs` that cannot be read, the stores of its ends, the kinds of its reaction (`a.kg.<kind>`).
+/// (`missing`): every name of `exprs` that cannot be read, the stores of its ends, the kinds of its reaction (`a.kg.<kind>`), and the words of
+/// `with_mass` that only one of two nodes has between which it moves mass. If it lacks only such words, that is a gap ([`Asleep::gaps`]).
 pub fn law(
     book: &Book,
     places: &Places,
@@ -188,6 +189,7 @@ fn asleep_or(mut s: PlaceScope<'_>, e: LawsError) -> Result<Built> {
             site: s.site.clone(),
             lacks: lacks.into_iter().collect(),
             because,
+            gaps: s.untold(),
         }))
     };
     if !s.lacks.is_empty() {
@@ -266,7 +268,6 @@ fn finish(
         heat,
         ways,
         lifts,
-        unbooked,
         loads: planned,
         sends,
         masses: _,
@@ -355,6 +356,7 @@ fn finish(
             site: site.clone(),
             lacks: Vec::new(),
             because: Some(OUTSIDE.to_string()),
+            gaps: Vec::new(),
         }));
     }
     let bound = Bound {
@@ -368,7 +370,6 @@ fn finish(
         flows,
         heat,
         lifts,
-        unbooked: unbooked.into_iter().collect(),
         loads,
         sends,
         eats,

@@ -17,6 +17,7 @@ use super::motion::Mover;
 use super::place::Places;
 use super::signal::Wave;
 use super::store::{SlotId, Stores};
+use super::world::GapNote;
 use super::Ms;
 use crate::book::{Book, Grain, Law};
 use crate::error::{LawsError, Result};
@@ -263,9 +264,6 @@ pub struct Bound {
     pub heat: Vec<HeatPass>,
     /// What is lifted here and paid by nobody (`lift`): if one of these is above 0, the law does nothing and says so.
     pub lifts: Vec<Code>,
-    /// What mass that moves here would take along by a row of `with_mass`, but does not, because only one of the two nodes has a word of it. It
-    /// stops nothing and is no gap: whoever writes a thing may leave the word out on purpose.
-    pub unbooked: Vec<String>,
     pub loads: Vec<Load>,
     /// In the order of `do`.
     pub sends: Vec<Send>,
@@ -299,6 +297,9 @@ pub struct Asleep {
     pub lacks: Vec<String>,
     /// Another reason: `<other law> takes its place`, `no node inside has a part in it that can change`.
     pub because: Option<String>,
+    /// It lacks nothing but words that one of two nodes has and the other not, and without which mass must not move from one to the other
+    /// (`with_mass`): one gap for each word. Empty in every other case.
+    pub gaps: Vec<GapNote>,
 }
 
 /// What is stepped together. Nobody else reads or changes its stores.
@@ -430,6 +431,16 @@ impl Round<'_> {
             replaced.note(law, site);
         }
 
+        // Where another law stands instead, nobody misses the one that sleeps.
+        for one in asleep.iter_mut().filter(|a| !a.gaps.is_empty()) {
+            let Some(law) = book.laws.get(&one.law) else {
+                continue;
+            };
+            if replaced.by(law, &one.site)?.is_some() {
+                one.gaps.clear();
+            }
+        }
+
         let mut faults = BTreeMap::new();
         for (law, site, e) in self.refused {
             match replaced.by(law, &site)? {
@@ -505,6 +516,7 @@ fn replaced_at(law: &Law, site: Site, because: String) -> Asleep {
         site,
         lacks: Vec::new(),
         because: Some(because),
+        gaps: Vec::new(),
     }
 }
 

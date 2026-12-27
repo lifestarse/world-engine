@@ -984,8 +984,21 @@ fn what_falls_warms_where_it_lands_and_what_is_lifted_unpaid_is_told() {
     );
     assert_eq!(s.islands(), [["x.n"]]);
 
-    // Where a node has no height, nothing is counted, nothing is lacking and no store is made.
+    // Where only one node has a height, nobody knows what to count: the law sleeps, says so, and makes no store.
     thing["nodes"]["o"] = hot();
+    let s = bind(&ahead, &thing);
+    assert_eq!(s.lacks("slides", "x.n"), ["b.z"]);
+    let [gap] = s.asleep("slides", "x.n").gaps.as_slice() else {
+        panic!("{:?}", s.binding.asleep);
+    };
+    assert_eq!(
+        (gap.at.as_str(), gap.sort.as_str()),
+        (SLIDES, "no word x.o z")
+    );
+    assert_eq!(s.stores.find("x.n.E.height"), None);
+
+    // Where neither has one, there are no heights here: nothing is counted, nothing is lacking and no store of a height is made.
+    thing["nodes"]["n"] = hot();
     let s = bind(&ahead, &thing);
     s.does(SLIDES, &[KG, WARM]);
     assert!(s.lifts(SLIDES).is_empty() && s.binding.asleep.is_empty());
