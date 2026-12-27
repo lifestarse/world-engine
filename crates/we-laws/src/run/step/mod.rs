@@ -126,8 +126,8 @@ pub struct Ahead {
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. So does what grows faster than the
 ///    shortest step can follow; what grows fast but can be followed roughly is taken with the gap `too fast`, and so is a step off by more
-///    than is allowed in which a row leaves the ramp of its strict condition, and one that would throw a stiff row past its strict threshold
-///    ([`solve::solve`]). A condition that loses its value inside the step that is taken is
+///    than is allowed in which a row leaves the ramp of its strict condition, and one that would throw something stiff past its aim
+///    and over a threshold, or far past its aim because a row falls asleep in it ([`solve::solve`]). A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]), and so is one that could not be proved over it and was only looked at in places ([`locate::Found::gaps`]).
 ///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), or if somebody who is heard or
 ///    hears goes too far in it (`sends::too_far`), but not below the floor of number 5.

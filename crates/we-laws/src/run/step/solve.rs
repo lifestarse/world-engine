@@ -1,11 +1,11 @@
 //! ROS2, a method of second order for stiff equations, with an error estimate (`solve_step` of kernel.py).
-use super::super::bind::{Bound, Flow, Island, What};
+use super::super::bind::{Bound, Flow, Island, Pulse, What};
 use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
 use super::eval::{
-    capacity, gauge, is_energy, rates, reach, seat, seconds, temperature, Flags, OnSide, Point,
-    Rest,
+    capacity, flags, gauge, is_energy, rates, reach, seat, seconds, temperature, Flags, OnSide,
+    Point, Rest,
 };
 use super::stretch::Course;
 use super::Ctx;
@@ -110,8 +110,9 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// a row that damps cannot pass its aim. The two stages are taken only if that has no answer either. Each way the gap `too fast` is told.
 ///
 /// The same comes from the other side: a stiff row that is whole at the start can be read below its threshold by the second stage. The
-/// correction it would make there is then missing. So a `last` step that throws a row in this way is worked out with one stage too, and
-/// told (`instead`).
+/// correction it would make there is then missing. And without any ramp two stages pass the aim of something stiff by up to a fifth of the way. If
+/// a threshold lies there, the row sleeps from then on, or an event happens that was never due. So a `last` step that throws a store past its aim
+/// in one of these ways is worked out with one stage too, and told (`instead`).
 ///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
@@ -138,7 +139,7 @@ pub fn solve(
             };
             found = held(rough).or(fine);
         }
-    } else if span.last && ramps && !span.rough {
+    } else if span.last && !span.rough && calm(&found) {
         let other = found
             .as_ref()
             .and_then(|(two, _)| instead(ctx, island, acting, span, two, calls));
@@ -156,13 +157,20 @@ pub fn solve(
     Some(trial)
 }
 
-/// What is taken instead of the `two` stages of a `last` step if they throw a row past its strict threshold: one stage, and it is rough.
+/// What is taken instead of the `two` stages of a `last` step if they throw a store past its aim and that matters: one stage, and it is rough.
 /// None: they stay.
 ///
-/// A row is thrown if the second stage reads less of it than its whole, because of its ramps, and if it then does more than [`THROW`] times
-/// what it does with one stage, by more than the error allows to a store that it reaches. A row that only comes to its threshold and stops
-/// there does less than with one stage. If one stage has no answer, there is nothing to compare with: then the two stages stay, and are
-/// rough if their error is above 1.
+/// A store lies past its aim if all that acts, each row whole and on the side on which it began, would bring it back from where the two stages
+/// leave it, by more than the error allows. What only comes to a threshold, or hovers there, is not brought back: beyond the threshold the
+/// whole row would drive it on. This matters in two cases:
+///
+/// * A condition that reads the store has changed ([`turned`]): a row may sleep now that should bring it back, or something may begin that was
+///   never due.
+/// * A row with a ramp reaches the store, and it changes by more than [`THROW`] times what one stage lets it change, all flows added: the
+///   second stage has read the row where it sleeps.
+///
+/// If a law has no value where the two stages end, nobody knows what it would do there. Then an error above 1 counts as past the aim. If
+/// one stage has no answer, the two stay, and are rough if a condition has changed or their error is above 1.
 fn instead(
     ctx: &Ctx<'_>,
     island: usize,
@@ -171,35 +179,60 @@ fn instead(
     two: &Trial,
     calls: &mut u64,
 ) -> Option<(Trial, bool)> {
-    let then = span.start.iter().zip(&two.first).map(|(x, d)| x + d);
-    let then: Vec<f64> = then.collect();
+    let isl = ctx.binding.islands.get(island)?;
+    let laws: Vec<(&Bound, &Flags)> = acting
+        .iter()
+        .filter_map(|(l, flags)| Some((ctx.binding.laws.get(*l)?, *flags)))
+        .collect();
+    let dt = seconds(span.length_ms);
+    let places = span.start.len();
+    let change = net(ctx, island, places, &laws, &two.amounts);
+    let end: Vec<f64> = span.start.iter().zip(&change).map(|(x, d)| x + d).collect();
     let point = Point {
         ctx,
-        values: &then,
+        values: &end,
         at_ms: span.start_ms.saturating_add(span.length_ms),
     };
     let mut stack = Vec::new();
-    // The places in `acting` of the rows that the second stage reads on or below their ramps.
-    let mut faded = Vec::new();
-    for (k, (l, flags)) in acting.iter().enumerate() {
-        let Some(law) = ctx.binding.laws.get(*l).filter(|law| has_ramp(law)) else {
-            continue;
-        };
-        *calls += 2;
-        // Without a value there the second stage took the rates of the start.
-        let Ok(now) = rates(&point, law, flags, &mut stack) else {
-            continue;
-        };
-        let less = match rates(&point, &without_ramps(law), flags, &mut stack) {
-            Ok(whole) => now.iter().zip(&whole).any(|(r, w)| r.abs() < w.abs()),
-            // Only a row that sleeps has a value where the whole one has none.
-            Err(_) => true,
-        };
-        if less {
-            faded.push((k, law));
+    // What the whole rows would do in one more step from there.
+    let mut whole = Vec::with_capacity(laws.len());
+    let mut unknown = BTreeSet::new();
+    for (law, flags) in &laws {
+        *calls += 1;
+        whole.push(
+            match rates(&point, &without_ramps(law), flags, &mut stack) {
+                Ok(v) => v.iter().map(|r| dt * r).collect(),
+                Err(rest) => {
+                    if matches!(rest, Rest::Gap(_)) && two.error > 1.0 {
+                        for f in &law.flows {
+                            into(ctx, island, &f.what, |place, _| {
+                                unknown.insert(place);
+                            });
+                        }
+                    }
+                    vec![0.0; law.flows.len()]
+                }
+            },
+        );
+    }
+    let back = net(ctx, island, places, &laws, &whole);
+    // The places of the stores past their aim, with what the error allows.
+    let mut past = BTreeMap::new();
+    for place in &isl.moving {
+        let row = ctx.stores.row(*isl.slots.get(*place)?)?;
+        let most = allowed(row, *span.start.get(*place)?, ctx.tol);
+        let (d, b) = (*change.get(*place)?, *back.get(*place)?);
+        let comes_back = b.abs() > most && (b > 0.0) != (d > 0.0) && d != 0.0;
+        if comes_back || (unknown.contains(place) && d.abs() > most) {
+            past.insert(*place, most);
         }
     }
-    if faded.is_empty() {
+    if past.is_empty() {
+        return None;
+    }
+    let turned = turned(isl, span, &point, &mut stack);
+    let turned = turned.iter().any(|place| past.contains_key(place));
+    if !turned && !laws.iter().any(|(law, _)| has_ramp(law)) {
         return None;
     }
     let rough = Span {
@@ -207,23 +240,77 @@ fn instead(
         ..span
     };
     let Some((one, _)) = work_out(ctx, island, acting, rough, Ramps::Followed, calls) else {
-        return (two.error > 1.0).then(|| (two.clone(), true));
+        return (turned || two.error > 1.0).then(|| (two.clone(), true));
     };
-    let mut thrown = false;
-    for (k, law) in faded {
-        let amounts = two.amounts.get(k)?.iter().zip(one.amounts.get(k)?);
-        for (f, (a, b)) in law.flows.iter().zip(amounts) {
-            let more = a.abs() - THROW * b.abs();
-            reach(&f.what, |s, x| {
-                let place = seat(ctx, s).filter(|seat| seat.island == island);
-                let is = place.and_then(|seat| span.start.get(seat.place));
-                if let (Some(row), Some(is)) = (ctx.stores.row(s), is) {
-                    thrown |= more * x.abs() > allowed(row, *is, ctx.tol);
+    let less = net(ctx, island, places, &laws, &one.amounts);
+    let mut thrown = turned;
+    for (law, _) in laws.iter().filter(|(law, _)| has_ramp(law)) {
+        for f in &law.flows {
+            into(ctx, island, &f.what, |place, _| {
+                if let Some(most) = past.get(&place) {
+                    thrown |= change[place].abs() - THROW * less[place].abs() > *most;
                 }
             });
         }
     }
     thrown.then_some((one, true))
+}
+
+/// As [`reach`], with the place in the island of each store that belongs to it.
+fn into(ctx: &Ctx<'_>, island: usize, what: &What, mut f: impl FnMut(usize, f64)) {
+    reach(what, |s, x| {
+        if let Some(seat) = seat(ctx, s).filter(|seat| seat.island == island) {
+            f(seat.place, x);
+        }
+    });
+}
+
+/// What these amounts of all flows bring to each of the `places` of the island together.
+fn net(
+    ctx: &Ctx<'_>,
+    island: usize,
+    places: usize,
+    laws: &[(&Bound, &Flags)],
+    amounts: &[Vec<f64>],
+) -> Vec<f64> {
+    let mut sum = vec![0.0; places];
+    for ((law, _), amounts) in laws.iter().zip(amounts) {
+        for (f, amount) in law.flows.iter().zip(amounts) {
+            into(ctx, island, &f.what, |place, x| sum[place] += x * amount);
+        }
+    }
+    sum
+}
+
+/// The places of the stores that a condition reads which is not at `end` what it was at the start of the step: whether a law acts, or a side
+/// of an `if` in a running row that acts. Dated rows are left out: their condition is asked only at their dates.
+fn turned(isl: &Island, span: Span<'_>, end: &Point<'_>, stack: &mut Vec<f64>) -> BTreeSet<usize> {
+    let ctx = end.ctx;
+    let start = Point {
+        ctx,
+        values: span.start,
+        at_ms: span.start_ms,
+    };
+    let mut places = BTreeSet::new();
+    for law in isl.laws.iter().filter_map(|l| ctx.binding.laws.get(*l)) {
+        if law.leaves.is_empty() || matches!(law.pulse, Pulse::Dated { .. }) {
+            continue;
+        }
+        let (was, now) = (flags(&start, law, stack), flags(end, law, stack));
+        let chooses = law.pulse == Pulse::Running && was.on && was.ifs != now.ifs;
+        if was.on == now.on && !chooses {
+            continue;
+        }
+        let leaves = law.leaves.iter().zip(was.leaves.iter().zip(&now.leaves));
+        for (leaf, _) in leaves.filter(|(_, (was, now))| was != now) {
+            for op in leaf.margin.ops() {
+                let Op::Slot(n) = op else { continue };
+                let read = gauge(ctx, *n).map_or(Vec::new(), |g| g.stores());
+                places.extend(read.iter().filter_map(|s| Some(seat(ctx, *s)?.place)));
+            }
+        }
+    }
+    places
 }
 
 /// What the slopes know of the ramps of strict conditions. The rates themselves always have them.
@@ -1148,6 +1235,84 @@ mod tests {
         let (w, gaps) = after_from("1.5", 1000, json!([falls]));
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "x", -0.5, 0.5);
+    }
+
+    /// What throws a store is the sum of all that reaches it, however it is written.
+    #[test]
+    fn a_stiff_rate_in_several_parts_is_not_thrown_past_its_threshold() {
+        let (gain, loss) = ("30000 s^-1", "-30000 s^-1*a.x");
+        let one_law = json!([{"id": "l1", "on": ["a"], "when": "a.x>0", "do": [
+            {"state": "a.x", "by": gain}, {"state": "a.x", "by": loss}
+        ]}]);
+        let two_laws = json!([
+            adds("l1", "a.x>0", "a.x", gain),
+            adds("l2", "a.x>0", "a.x", loss)
+        ]);
+        // Only the supply has a condition. Without it x would rest at 0.3.
+        let damped_by_another = json!([
+            adds("l1", "a.x>0.5", "a.x", "21000 s^-1"),
+            {"id": "l2", "on": ["a"], "do": [{"state": "a.x", "by": "-30000 s^-1*(a.x-0.3)"}]}
+        ]);
+        for laws in [one_law, two_laws, damped_by_another] {
+            let (w, gaps) = after_from("1.5", 1000, laws.clone());
+            assert_eq!(gaps, [TOO_FAST], "{laws}");
+            near(&w, "x", 1.0, 1e-3);
+        }
+    }
+
+    /// The row ends rightly, but what it brings to its aim meanwhile must not be left far beyond it.
+    #[test]
+    fn a_row_that_falls_asleep_throws_nothing_else() {
+        let laws = json!([{"id": "l1", "on": ["a"], "when": "a.x>0", "do": [
+            {"state": "a.x", "by": "-1000 s^-1"}, {"state": "a.y", "by": "30000 s^-1*(1-a.y)"}
+        ]}]);
+        let (w, gaps) = after_from("0.5", 1000, laws);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "y", 1.0, 0.05);
+    }
+
+    /// Without a ramp the second stage reads the row whole, and two stages still pass the aim by up to a fifth of the way.
+    #[test]
+    fn a_stiff_row_without_a_ramp_is_not_thrown_past_its_threshold() {
+        for (x, by) in [
+            ("10", "30000 s^-1*(1-a.x)"),
+            ("10", "5000 s^-1*(1-a.x)"),
+            // Here the two stages see no error at all.
+            ("12", "3414 s^-1*(1-a.x)"),
+        ] {
+            let (w, gaps) = after_from(x, 1000, json!([adds("l1", "a.x>=0", "a.x", by)]));
+            assert_eq!(gaps, [TOO_FAST], "{x} {by}");
+            near(&w, "x", 1.0, 1e-3);
+        }
+        // Far from the threshold nothing is lost by it.
+        let stays = adds("l1", "a.x>=-5", "a.x", "30000 s^-1*(1-a.x)");
+        let (w, gaps) = after_from("10", 1000, json!([stays]));
+        assert!(gaps.is_empty(), "{gaps:?}");
+        near(&w, "x", 1.0, 1e-3);
+        // Where it is thrown to, the rate has no value.
+        let ends = adds("l1", "a.x>=0", "a.x", "30000 s^-1*(1-sqrt(a.x))");
+        let (_, gaps) = after_from("10", 1000, json!([ends]));
+        assert!(gaps.iter().any(|g| g == TOO_FAST), "{gaps:?}");
+    }
+
+    #[test]
+    fn what_is_thrown_past_its_aim_starts_no_event_and_changes_no_side() {
+        let falls =
+            json!({"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": "30000 s^-1*(1-a.x)"}]});
+        let event = json!({
+            "id": "l2", "on": ["a"], "event": true, "when": "a.x<0",
+            "do": [{"state": "a.y", "by": "1"}]
+        });
+        let (w, gaps) = after_from("10", 1000, json!([falls, event]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", 1.0, 1e-3);
+        near(&w, "y", 0.0, 0.0);
+        let chooses = json!({"id": "l1", "on": ["a"], "do": [
+            {"state": "a.x", "by": "if(a.x>=0, 30000 s^-1*(1-a.x), 0 s^-1)"}
+        ]});
+        let (w, gaps) = after_from("10", 1000, json!([chooses]));
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", 1.0, 1e-3);
     }
 
     #[test]
