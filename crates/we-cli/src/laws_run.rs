@@ -40,7 +40,8 @@ const SUGGESTIONS: usize = 5;
 /// "links": {<link>: the same}}],
 /// "events": [{"at_ms", "law", "node", "done"}], "gaps": [{"at_ms", "at", "sort", "text"}], "outside": [{"name", "value", "unit"}],
 /// "books": {"close": true, "off": {"J": "0", "kg": "0"}}}` (`off` in grains; `"parts"` in it holds the parts of kinds not counted in kg that are
-/// not 0, if there are any). The value of a word that has none now is null. Books that do not close give `"ok": false` and the exit code of a fault.
+/// not 0, if there are any). Places and speeds stand among the words of a node, like all its states. `wakes` names laws of the book only; that a
+/// speed changes a place is none. The value of a word that has none now is null. Books that do not close give `"ok": false` and the exit code of a fault.
 pub fn run(
     file: &Path,
     span: &str,

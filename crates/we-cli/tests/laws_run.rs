@@ -296,27 +296,82 @@ fn the_same_command_gives_the_same_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The dam of the shipped files, half an hour after the breach began; the numbers are those of the prototype.
+/// The dam of the shipped files, half an hour and two hours after the breach began; the numbers are those of the prototype.
 #[test]
 fn the_shipped_dam_breaks_and_the_water_goes_down_the_river() {
     let dir = tmp("dam");
     let text = std::fs::read_to_string(shipped().join("things.json")).unwrap();
     let all: Value = serde_json::from_str(&text).unwrap();
     let file = put(&dir, "dam.json", &json!({"dam": all["dam"]}).to_string());
-    let v = good(&["run", &file, "--for", "30m"]);
+    let v = good(&["run", &file, "--for", "2h", "--at", "30m"]);
     let laws = json!(["breach.flow", "breach.wear", "river"]);
     assert_eq!(v["wakes"]["dam"]["laws"], laws);
-    let nodes = &v["states"][0]["nodes"];
-    for (node, word, want, off) in [
-        ("dam.dam", "width", 1.9694, 0.01),
-        ("dam.dam", "sill", 7.5275, 0.01),
-        ("dam.lake", "kg.water", 9.873e8, 2e5),
-        ("dam.r1", "kg.water", 1.0742e7, 1e5),
+    let level = |state: usize, node: &str, word: &str| {
+        num(&v["states"][state]["nodes"][node][word]["value"])
+    };
+    for (state, node, word, want, off) in [
+        (0, "dam.dam", "width", 1.9694, 0.01),
+        (0, "dam.dam", "sill", 7.5275, 0.01),
+        (0, "dam.lake", "kg.water", 9.873e8, 2e5),
+        (0, "dam.r1", "kg.water", 1.0742e7, 1e5),
+        (1, "dam.dam", "width", 5.5284, 0.01),
+        (1, "dam.dam", "sill", 5.8001, 0.01),
+        (1, "dam.lake", "kg.water", 8.5689e8, 2e5),
+        (1, "dam.r5", "kg.water", 7.681e6, 1e5),
     ] {
-        let got = num(&nodes[node][word]["value"]);
+        let got = level(state, node, word);
         assert!((got - want).abs() < off, "{node} {word}: {got}");
     }
+
+    // The account: what is no longer in the lake and the river is in the sea.
+    let account = v["outside"].as_array().unwrap();
+    let names: Vec<&Value> = account.iter().map(|a| &a["name"]).collect();
+    assert_eq!(names, ["dam.sea.H", "dam.sea.kg.water"]);
+    assert_eq!(
+        (&account[0]["unit"], &account[1]["unit"]),
+        (&json!("J"), &json!("kg"))
+    );
+    let sea = num(&account[1]["value"]);
+    assert!((sea - 2.6736e6).abs() < 5e4, "{sea}");
+    let inland = ["lake", "r1", "r2", "r3", "r4", "r5"];
+    let inland = inland.map(|n| level(1, &format!("dam.{n}"), "kg.water"));
+    let all = sea + inland.iter().sum::<f64>();
+    assert!((all - 1.001e9).abs() < 1e-3, "{all}");
     assert_eq!(v["gaps"], json!([]));
+    assert_eq!(v["books"]["close"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Places, speeds and heights stand among the other states. That a speed changes a place is no law of the book, so `wakes` does not name it.
+#[test]
+fn what_falls_is_told_with_its_place_and_its_speed() {
+    let dir = tmp("fall");
+    let apple = json!({"nodes": {"apple": {
+        "stuff": {"rock": "1 kg"}, "state": {"z": "1000 m", "vz": "0 m s^-1"}
+    }}});
+    let file = put(&dir, "apple.json", &json!({ "tree": apple }).to_string());
+    let v = good(&["run", &file, "--for", "10s", "--at", "4s"]);
+    let wakes = json!({"tree": {"laws": ["fall"], "at_once": []}});
+    assert_eq!(v["wakes"], wakes);
+    let g = 9.80665_f64;
+    for (state, t) in [(0_usize, 4.0_f64), (1, 10.0)] {
+        let apple = &v["states"][state]["nodes"]["tree.apple"];
+        assert_eq!(apple["z"]["unit"], "m");
+        assert_eq!(apple["vz"]["unit"], "m s^-1");
+        let fallen = g * t * t / 2.0;
+        for (word, want) in [
+            ("z", 1000.0 - fallen),
+            ("vz", -g * t),
+            ("height", -g * fallen),
+        ] {
+            let got = num(&apple[word]["value"]);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{word} after {t} s: {got}, not {want}"
+            );
+        }
+    }
+    assert_eq!((&v["gaps"], &v["outside"]), (&json!([]), &json!([])));
     assert_eq!(v["books"]["close"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_laws::json::parse;
 use we_laws::run::grains::Grains;
-use we_laws::run::{Ms, World};
+use we_laws::run::{Event, Ms, World};
 use we_laws::thing::Thing;
 
 const MINUTE: Ms = 60_000;
@@ -83,11 +83,15 @@ fn same(what: &str, once: &Run, other: &Run) {
 }
 
 fn same_bits(id: &str, until: Option<Ms>) {
-    let mut dice = Dice(id.len() as u64);
-    let row = row_of(id, until);
+    same_bits_of(row_of(id, until), Dice(id.len() as u64));
+}
+
+fn same_bits_of(row: Value, mut dice: Dice) {
     let case = case_of(&row, None);
     let once = case.run(&Plan::default());
     assert_eq!(once.faults, Vec::<String>::new());
+    let books = once.last.books().unwrap();
+    assert!(books.is_zero(), "{books:?}");
     let end = once.end_ms;
 
     let sliced = Plan {
@@ -167,6 +171,95 @@ same_bits! {
     a_runner_whose_food_ends = "life.runner_food_ends", None;
     a_ball_bounces = "time.ball_bounces", None;
     a_skater = "time.skater", None;
+    a_dam_breaks = "five.dam", None;
+    a_cart = "attack.cart", None;
+    a_balloon = "a.balloon", None;
+}
+
+/// Everything that moves at once: three carts in a row; the first is pulled, grips the second, pours sand into it and draws its arms in until its store
+/// is short; the second pours into the third and lifts what it pours. Every 7 s some sand is thrown back.
+fn carts() -> Value {
+    let book = json!({
+        "world": {"T_air": "300 K", "g": "9.8 m s^-2"},
+        "motions": {"x": {"speed": "vx", "inertia": "m"}, "turned": {"speed": "spin", "inertia": "I"}},
+        "with_mass": [{"store": "height", "energy": "w.g*(a.z-b.z)"}],
+        "fields": ["height"],
+        "words": {
+            "x": ["m", "place"], "vx": ["m s^-1", "speed"], "z": ["m", "height"],
+            "turned": ["1", "how far it has turned"], "spin": ["s^-1", "how fast it turns"],
+            "I": ["kg m^2", "what resists turning"], "slim": ["kg m^2 s^-1", "how fast it draws in"],
+            "held": ["J", "what is stored"], "pull": ["N", "a steady force"],
+            "grip": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is poured"], "lot": ["kg", "what is thrown"]
+        },
+        "kinds": {
+            "ore": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}, "sand": {"of": {"e": 1}, "c_p": "800 J kg^-1 K^-1"}
+        },
+        "reactions": [],
+        "laws": [
+            {"id": "pulls", "on": ["a"], "do": [{"push": "a.pull", "by": "a.held"}]},
+            {"id": "grips", "on": ["a", "b"], "do": [{"push": "-l.grip*(a.vx-b.vx)", "to": "b", "against": "b"}]},
+            {"id": "pours", "on": ["a", "b"], "do": [
+                {"move": "l.pump", "of": "sand", "from": "a", "to": "b", "by": "a.held"}
+            ]},
+            {"id": "draws", "on": ["a"], "do": [{"state": "a.I", "by": "-a.slim*a.I/(1 kg m^2)", "pays": "a.held"}]},
+            {"id": "throws", "on": ["a", "b"], "every": "7 s", "at": "7 s", "do": [
+                {"move": "l.lot", "of": "sand", "from": "b", "to": "a", "by": "b.held"}
+            ]}
+        ]
+    });
+    let thing = json!({
+        "nodes": {
+            "p": {
+                "stuff": {"ore": "10 kg", "sand": "5 kg"}, "energy": {"held": "900 J"}, "T": "350 K",
+                "par": {"z": "0 m", "pull": "8 N", "slim": "0.05 kg m^2 s^-1"},
+                "state": {"vx": "2 m s^-1", "I": "3 kg m^2", "spin": "1.5 s^-1"}
+            },
+            "q": {
+                "stuff": {"ore": "7 kg", "sand": "2 kg"}, "energy": {"held": "400 J"},
+                "par": {"z": "0.5 m"}, "state": {"vx": "-1 m s^-1"}
+            },
+            "r": {
+                "stuff": {"ore": "4 kg"}, "energy": {"held": "50 J"},
+                "par": {"z": "1.5 m"}, "state": {"vx": "0.3 m s^-1"}
+            }
+        },
+        "links": [
+            {"a": "p", "b": "q", "par": {"grip": "1.7 kg s^-1", "pump": "0.03 kg s^-1", "lot": "0.1 kg"}},
+            {"a": "q", "b": "r", "par": {"grip": "0.9 kg s^-1", "pump": "0.05 kg s^-1"}}
+        ]
+    });
+    let mut values = Vec::new();
+    for at in [5000, 20_000, 40_000] {
+        for (node, word, unit) in [
+            ("x.p", "vx", "m s^-1"),
+            ("x.p", "I", "kg m^2"),
+            ("x.p", "held", "J"),
+            ("x.q", "x", "m"),
+            ("x.r", "T", "K"),
+        ] {
+            values.push(json!({"at_ms": at, "node": node, "word": word, "unit": unit}));
+        }
+    }
+    json!({
+        "id": "carts", "book": book, "place": [{"as": "x", "thing": thing}],
+        "read": {"at_ms": [5000, 20_000, 40_000]}, "expected": {"values": values}
+    })
+}
+
+#[test]
+fn carts_that_pull_grip_pour_and_turn() {
+    let row = carts();
+    let once = case_of(&row, None).run(&Plan::default());
+    // Each of the laws does something.
+    let value = |at: Ms, node: &str, word: &str| {
+        once.values[&(at, node.to_string(), word.to_string())].unwrap()
+    };
+    let (first, last) = (value(5000, "x.p", "I"), value(40_000, "x.p", "I"));
+    assert!(last < first && first < 3.0, "{first} and {last} kg m^2");
+    assert!(value(40_000, "x.p", "held") < 900.0);
+    let thrown = once.events.iter().filter(|e| e.law == "throws" && e.done);
+    assert_eq!(thrown.count(), 5);
+    same_bits_of(row, Dice(5));
 }
 
 // ---- several things in one world ----
@@ -285,5 +378,62 @@ fn the_order_of_the_keys_of_a_thing_changes_no_bit() {
         assert_eq!(first_difference(&once.bits, &w.save().unwrap()), None);
         assert_eq!(once.events, w.events());
         texts.push(text);
+    }
+}
+
+/// The thing with its links in the opposite order. Links are named by their place in the list.
+fn links_turned(thing: &Value) -> Value {
+    let mut turned = thing.clone();
+    turned["links"].as_array_mut().unwrap().reverse();
+    turned
+}
+
+/// A save of a world with [`links_turned`], with the names that the links have in the other one. There are at most ten of them.
+fn with_old_names(bits: &str, links: usize) -> String {
+    assert!((1..=10).contains(&links));
+    let mut text = bits.to_string();
+    for i in 0..links {
+        text = text.replace(&format!("x#{i}"), &format!("x%{}", links - 1 - i));
+    }
+    text.replace("x%", "x#")
+}
+
+/// Nodes, their keys and the links in another order.
+fn order_of_parts(row: &Value) {
+    let once = case_of(row, None).run(&Plan::default());
+    assert_eq!(once.faults, Vec::<String>::new());
+    let book = Arc::new(once.last.book().clone());
+    let thing = &row["place"][0]["thing"];
+    let links = thing["links"].as_array().unwrap().len();
+    let turned = links_turned(thing);
+    for seed in 1..=2 {
+        let text = shuffled(&turned, seed);
+        let other = Thing::read(&book, "x", &parse("x", &text).unwrap()).unwrap();
+        let mut w = World::new(Arc::clone(&book), World::TOLERANCE).unwrap();
+        w.place("x", &other).unwrap();
+        w.run_to(once.end_ms).unwrap();
+        assert!(w.books().unwrap().is_zero());
+        // The names stand in another order in the text now, so the texts are compared as JSON.
+        let read = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        let bits = with_old_names(&w.save().unwrap(), links);
+        assert!(
+            read(&once.bits) == read(&bits),
+            "{:?}",
+            first_difference(&once.bits, &bits)
+        );
+        let told = |all: &[Event]| -> Vec<(Ms, String, String, bool)> {
+            let all = all.iter();
+            all.map(|e| (e.at_ms, e.law.clone(), e.node.clone(), e.done))
+                .collect()
+        };
+        assert_eq!(told(&once.events), told(w.events()));
+    }
+}
+
+#[test]
+fn the_order_of_nodes_and_links_changes_no_bit_of_motion() {
+    order_of_parts(&carts());
+    for id in ["five.dam", "five.stone", "a.rocket"] {
+        order_of_parts(&row_of(id, None));
     }
 }

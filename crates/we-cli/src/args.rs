@@ -290,8 +290,8 @@ pub enum LawsWhat {
     ///
     /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
     /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
-    /// books close to the last grain. A gap is something that the laws cannot tell; it is never replaced by a
-    /// guess.
+    /// books close to the last grain. Places, speeds and heights are told like all other states. A gap is something that
+    /// the laws cannot tell; it is never replaced by a guess.
     #[command(after_long_help = RUN_HELP)]
     Run {
         /// JSON file with things, or with a book and things (as `we laws check` takes it).

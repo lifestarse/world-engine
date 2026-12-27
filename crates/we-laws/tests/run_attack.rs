@@ -649,6 +649,29 @@ fn cold_that_warms_the_hot_stands_still_unless_the_book_allows_it() {
     near(value(&w, "t.q", "T"), 290.0 + apart, 0.02);
     assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
     closes(&w);
+
+    // One law alone may do it if it says by what. It does the same as in a book without the rule.
+    let free = ["t.p", "t.q"].map(|n| value(&w, n, "T"));
+    book["law_of_heat"] = json!(true);
+    book["laws"][0]["makes_work"] = json!("for the test");
+    let mut w = world_of(&book, &thing);
+    w.run_to(100_000).unwrap();
+    near(value(&w, "t.p", "T"), free[0], 1e-9);
+    near(value(&w, "t.q", "T"), free[1], 1e-9);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+    closes(&w);
+
+    // A book without the rule lets heat go where it likes, but not become motion.
+    let drives = json!([{"id": "drives", "on": ["a"], "do": [{"push": "1 N", "to": "a"}]}]);
+    let mut book = book_with(drives, json!([]));
+    book["law_of_heat"] = json!(false);
+    let mut w = world_of(&book, &one(moving("1 kg", "1 m s^-1")));
+    w.run_to(5000).unwrap();
+    assert_eq!(value(&w, "t.a", "vx"), 1.0);
+    near(value(&w, "t.a", "T"), 300.0, 1e-9);
+    let told = ["drives@t.a motion: would make motion out of heat"];
+    assert_eq!(gaps(&w), told);
+    closes(&w);
 }
 
 #[test]
@@ -805,4 +828,220 @@ fn what_moves_up_needs_a_payer_and_what_moves_down_does_not() {
     let w = after(&law, json!({"damp": "1"}));
     near(value(&w, "t.o", "kg.ore"), 3.5, 1e-4);
     assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+}
+
+// ---- motion ----
+
+fn moving(ore: &str, vx: &str) -> Value {
+    json!({"stuff": {"ore": ore}, "state": {"vx": vx}})
+}
+
+/// The energy of motion, J.
+fn motion(w: &World, node: &str) -> f64 {
+    let v = value(w, node, "vx");
+    0.5 * value(w, node, "m") * v * v
+}
+
+/// A push of this force that the outside pays.
+fn pushed(force: &str) -> Value {
+    json!({"id": "pushes", "on": ["a"], "outside": "for the test", "do": [{"push": force, "by": "w"}]})
+}
+
+#[test]
+fn a_force_that_is_no_number_pushes_nothing_and_is_told() {
+    let counts = json!({"id": "counts", "on": ["a"], "do": [{"state": "a.last", "by": "1 s^-1"}]});
+    let mut node = moving("2 kg", "3 m s^-1");
+    for word in ["mark", "last"] {
+        node["state"][word] = json!("0");
+    }
+    // The root of something below 0, a division by 0, more than any f64.
+    for force in [
+        "1 N*sqrt(-1-a.mark^2)",
+        "(1 N)/a.mark",
+        "1 N*exp(1000+a.mark)",
+    ] {
+        let mut w = world(json!([pushed(force), counts]), &one(node.clone()));
+        w.run_to(4000).unwrap();
+        assert_eq!(value(&w, "t.a", "vx"), 3.0, "{force}");
+        near(value(&w, "t.a", "x"), 12.0, 1e-9);
+        // The others go on.
+        near(value(&w, "t.a", "last"), 4.0, 1e-9);
+        let told = gaps(&w);
+        let start = "pushes@t.a math: cannot be computed: ";
+        assert!(
+            matches!(&told[..], [one] if one.starts_with(start)),
+            "{force}: {told:?}"
+        );
+        closes(&w);
+    }
+}
+
+#[test]
+fn a_force_that_no_ledger_holds_changes_nothing() {
+    let mut w = world(json!([pushed("1e25 N")]), &one(moving("1 kg", "3 m s^-1")));
+    let text = w.save().unwrap();
+    for _ in 0..2 {
+        // 1e22 m/s after 1 ms would be 5e43 J.
+        let e = w.run_to(1000).unwrap_err();
+        assert!(is_ledger(&e), "{e}");
+        assert_eq!((w.now_ms(), w.save().unwrap() == text), (0, true));
+        closes(&w);
+    }
+}
+
+#[test]
+fn a_speed_stops_growing_where_the_ledger_ends() {
+    // 0.5 x 1 kg x v^2 reaches 2^127 J at 2^64 m/s, 446.7 ms from the start.
+    let node = one(moving("1 kg", "1.8e19 m s^-1"));
+    let mut w = world(json!([pushed("1e18 N")]), &node);
+    let first = w.run_to(1000).unwrap_err();
+    assert!(is_ledger(&first), "{first}");
+    assert!((440..=446).contains(&w.now_ms()), "{} ms", w.now_ms());
+    let v = 1.8e19 + 1e15 * w.now_ms() as f64;
+    near(value(&w, "t.a", "vx"), v, 1e-9 * v);
+    closes(&w);
+    let text = w.save().unwrap();
+    assert_eq!(w.run_to(1000).unwrap_err(), first);
+    assert_eq!(w.save().unwrap(), text);
+    let mut again = World::load(Arc::new(w.book().clone()), &text).unwrap();
+    assert_eq!(again.run_to(1000).unwrap_err(), first);
+}
+
+#[test]
+fn two_who_draw_from_one_nearly_empty_payer_share_it() {
+    let pulls = |id: &str, sign: &str, gate: &str| {
+        json!({"id": id, "on": ["a", "b"], "when": gate, "do": [
+            {"push": format!("{sign}l.gate*5 N"), "by": "b.held"}
+        ]})
+    };
+    // One law at two places, and two laws of which each has its own.
+    let books = [
+        json!([pulls("draws", "", "l.gate>0")]),
+        json!([
+            pulls("draws", "", "l.gate>0 and a.mark<0.5"),
+            pulls("tugs", "-", "l.gate>0 and a.mark>0.5")
+        ]),
+    ];
+    let mut q = moving("1 kg", "0 m s^-1");
+    q["state"]["mark"] = json!("1");
+    let mut p = moving("1 kg", "0 m s^-1");
+    p["state"]["mark"] = json!("0");
+    let thing = json!({
+        "nodes": {"p": p, "q": q, "s": {"stuff": {"ore": "1 kg"}, "energy": {"held": "1e-6 J"}}},
+        "links": [
+            {"a": "p", "b": "s", "par": {"gate": "1"}},
+            {"a": "q", "b": "s", "par": {"gate": "1"}}
+        ]
+    });
+    for laws in books {
+        let mut w = world(laws, &thing);
+        let mut before = 1e-6;
+        for at in [1, 2, 10, 100, 1000, 10_000, 60_000] {
+            w.run_to(at).unwrap();
+            assert_eq!(below_zero(&w), Vec::<String>::new());
+            let left = value(&w, "t.s", "held");
+            assert!((0.0..=before).contains(&left), "{left:e} after {before:e}");
+            let (p, q) = (motion(&w, "t.p"), motion(&w, "t.q"));
+            near(p, q, 1e-15);
+            near(p + q + left, 1e-6, 1e-15);
+            closes(&w);
+            before = left;
+        }
+        // They did get some of it: with 5 N both would have 25 J after the first second.
+        assert!(before < 5e-7, "{before:e} J are left");
+        near(value(&w, "t.s", "T"), 300.0, 1e-9);
+    }
+}
+
+#[test]
+fn a_push_against_itself_does_nothing() {
+    let laws = json!([{"id": "pulls.its.hair", "on": ["a"], "do": [
+        {"push": "50 N", "by": "a.held", "against": "a"}
+    ]}]);
+    let mut node = moving("2 kg", "3 m s^-1");
+    node["energy"] = json!({"held": "1000 J"});
+    let mut w = world(laws, &one(node));
+    for at in [1, 1000, 60_000] {
+        w.run_to(at).unwrap();
+        assert_eq!(value(&w, "t.a", "vx"), 3.0);
+        assert_eq!(value(&w, "t.a", "held"), 1000.0);
+        near(value(&w, "t.a", "T"), 300.0, 1e-9);
+        near(value(&w, "t.a", "x"), 0.003 * at as f64, 1e-9);
+        closes(&w);
+    }
+}
+
+#[test]
+fn an_event_whose_payer_is_short_for_all_of_it_does_nothing_of_it() {
+    // The push takes 100 J and the heat 30 J. Each alone could be paid out of 110 J.
+    let laws = json!([{"id": "hurls", "on": ["a"], "event": true, "num": {"kick": "20 N s", "heat": "30 J"}, "do": [
+        {"push": "kick", "by": "a.held"},
+        {"energy": "heat", "from": "a.held", "to": "a"},
+        {"state": "a.mark", "by": "1"}
+    ]}]);
+    let run = |held: &str| {
+        let mut node = moving("2 kg", "0 m s^-1");
+        node["energy"] = json!({ "held": held });
+        node["state"]["mark"] = json!("0");
+        let mut w = world(laws.clone(), &one(node));
+        w.run_to(1000).unwrap();
+        closes(&w);
+        w
+    };
+    let w = run("110 J");
+    let now = ["vx", "x", "mark", "held"].map(|word| value(&w, "t.a", word));
+    assert_eq!(now, [0.0, 0.0, 0.0, 110.0]);
+    near(value(&w, "t.a", "T"), 300.0, 1e-9);
+    assert_eq!(events(&w), [(0, "hurls", false)]);
+    let told = ["hurls@t.a not done: not done: too little of t.a.E.held"];
+    assert_eq!(gaps(&w), told);
+
+    // To the last joule it is done.
+    let w = run("130 J");
+    let now = ["vx", "mark", "held"].map(|word| value(&w, "t.a", word));
+    assert_eq!(now, [10.0, 1.0, 0.0]);
+    near(value(&w, "t.a", "T"), 300.015, 1e-9);
+    assert_eq!(events(&w), [(0, "hurls", true)]);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+}
+
+/// Mass that goes round between things that move only evens out their speeds. However long the steps get, it must never make motion out of heat.
+#[test]
+fn mass_that_goes_in_a_ring_never_makes_motion() {
+    let laws = json!([{"id": "passes", "on": ["a", "b"], "do": [
+        {"move": "l.pump", "of": "ore", "from": "a", "to": "b"}
+    ]}]);
+    let link = |a: &str, b: &str| json!({"a": a, "b": b, "par": {"pump": "0.2 kg s^-1"}});
+    let mut thing = json!({
+        "nodes": {
+            "p": moving("4 kg", "9 m s^-1"), "q": moving("2 kg", "-6 m s^-1"), "r": moving("3 kg", "1 m s^-1")
+        },
+        "links": [link("p", "q"), link("q", "r"), link("r", "p")]
+    });
+    thing["nodes"]["p"]["T"] = json!("350 K");
+    let nodes = ["t.p", "t.q", "t.r"];
+    let sum = |w: &World, of: &dyn Fn(&str) -> f64| -> f64 {
+        assert!(gaps(w).is_empty(), "{:?}", gaps(w));
+        nodes.iter().map(|n| of(n)).sum()
+    };
+    let mut w = world(laws, &thing);
+    let mut before = 199.5;
+    near(sum(&w, &|n| motion(&w, n)), before, 1e-9);
+    for s in [1, 5, 10, 30, 60, 100, 200, 300, 1000, 10_000] {
+        w.run_to(s * 1000).unwrap();
+        closes(&w);
+        let seen = w.look(s * 1000).unwrap();
+        let momentum = sum(&seen, &|n| value(&seen, n, "m") * value(&seen, n, "vx"));
+        near(momentum, 27.0, 1e-6);
+        let now = sum(&seen, &|n| motion(&seen, n));
+        assert!(now <= before + 1e-6, "{now} J after {before} J, at {s} s");
+        // The heat of 4 kg at 350 K and 5 kg at 300 K, and what the motion has lost.
+        let heat = sum(&seen, &|n| {
+            1000.0 * value(&seen, n, "m") * (value(&seen, n, "T") - 300.0)
+        });
+        near(heat, 200_000.0 + 199.5 - now, 1e-5);
+        before = now;
+    }
+    // All go with the mean speed: 0.5 x 9 kg x (3 m/s)^2.
+    near(before, 40.5, 1e-3);
 }

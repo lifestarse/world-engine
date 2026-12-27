@@ -15,8 +15,6 @@ use crate::book::Grain;
 use crate::error::{LawsError, Result};
 use std::collections::BTreeMap;
 
-/// A node of which no more than this share of its mass is left has run empty: a quotient by the rest would only be rounding.
-const TRACE: f64 = 1e-9;
 /// Work below this share of push times speeds is the rounding of a push that does none.
 const SLACK: f64 = 1e-12;
 
@@ -55,16 +53,20 @@ pub(super) enum Cut {
 /// `start` are the values at the start; `values` those after everything else (states and grains) was posted, speeds and places still as at the start.
 /// `deeds` have their final shares.
 ///
-/// Notation, for one mover: m0 and m1 its inertia in `start` and in `values`, v0 its speed, A the sum over all flows of all deeds that change the speed
-/// ([`super::eval::reach`]) of amount x share.
+/// Notation, for one mover: m0 and m1 its inertia in `start` and in `values`, v0 its speed, A what the pushes alone do to it: (sum of P) / ((m0 + m1)/2),
+/// in an event (sum of P) / m0.
 /// * **Impulse.** Of a push with amount a: running P = a (m0 + m1)/2, in an event P = a m0. The node `against` gets -P.
-/// * **An event** pushes first; then mass moves, then an inertia changes. The amounts that are there for the solver say nothing in it, so A is
-///   (sum of P)/m0.
-/// * **Mean speed** w: (v0 + v1)/2 if the mover has no moved mass and no changed inertia (then the work is exact), else v0 + A/2.
-/// * **Moved mass** ([`super::super::bind::Load`]), x kg from giver to taker (the sign turns them round): it leaves with v0 + A/2 of the giver, in an event
-///   with v0 + A; one that stands still or is outside has 0. It takes x v out of the giver and brings it to the taker.
-/// * **New speed**: m1 v1 = m0 v0 + sum of P + what came - what went. An inertia that changes by a state keeps m v in the same way. A mover without anything that
-///   changes its speed or inertia keeps the bits of its speed. One that has run empty has v0 + A. A speed keeps within its limits like any state.
+/// * **An event** pushes first; then mass moves, then an inertia changes.
+/// * **Moved mass** ([`super::super::bind::Load`]), x kg from giver to taker (the sign turns them round): it takes x u out of the giver and brings it to the
+///   taker. u = b + lag D, with b = v0 + A/2 (in an event v0 + A) and D what the mass that came has changed in the speed of the giver; one that stands still or
+///   is outside has u = 0. No more goes than the giver held at the start: lag = 1/2, the rule of the middle, and in an event 0. Else mass passes through, and it
+///   leaves well mixed: lag = 1. So each speed is a mean of those that there are, however much passes in one step: moved mass evens speeds out and never
+///   makes motion ([`Motion::carry`]).
+/// * **New speed**: m1 v1 = m0 v0 + sum of P + what came - what went, which is v1 = v0 + A + D with moved mass, also for one that has run empty. An inertia that
+///   changes by a state keeps m v in the same way. A mover without anything that changes its speed or inertia keeps the bits of its speed. A speed keeps within its
+///   limits like any state.
+/// * **Mean speed** w: (v0 + v1)/2 without moved mass and changed inertia; then the work is exact. With moved mass that at which the pushes leave nothing to the
+///   rest: (m0 b + m1 (b + D) + (m1 - m0) A/4) / (m0 + m1), in an event v0 + A/2. With a changed inertia v0 + (what the solver found for the speed)/2.
 /// * **Work** of a push: W = P (w - w of the node against). W > 0 comes out of `by`, else -W goes into `to`.
 /// * **Rest**: for each mover, energy before + work + 0.5 |x| v^2 of what came - that of what went - energy after. The packets of moved mass that reach a side that
 ///   stands still go into its heat. The rest goes, in grains, to the heat of the node if mass was moved; to `pays` if the inertia is a state that changed; else it is
@@ -124,14 +126,15 @@ struct Moving<'a> {
     m1: f64,
     v0: f64,
     v1: f64,
-    /// A of a running step, as the solver found it.
+    /// What all flows do to the speed, as the solver found it ([`super::eval::reach`]).
     change: f64,
     /// The sum of P.
     impulse: f64,
-    /// What moved mass changes in the momentum, but for the part that it has at the speed v0.
-    carried: f64,
-    /// kg that came.
+    /// D.
+    joined: f64,
+    /// kg that came, and kg that went.
     came: f64,
+    gone: f64,
     /// The first deed that moved mass to it or from it.
     loaded: Option<usize>,
     /// The deed that changed its inertia the most, and who pays.
@@ -151,42 +154,90 @@ impl Moving<'_> {
         matches!(self.mover.inertia, Inertia::Read(Gauge::Level(_))) && !self.same_inertia()
     }
 
-    /// A.
-    fn turn(&self, event: bool) -> f64 {
-        match event {
-            false => self.change,
-            true if self.impulse == 0.0 => 0.0,
-            true => self.impulse / self.m0,
+    /// What the pushes have done to the speed when mass leaves: b - v0.
+    fn turned(&self, event: bool) -> f64 {
+        if self.impulse == 0.0 {
+            0.0
+        } else if event {
+            self.impulse / self.m0
+        } else {
+            self.impulse / (self.m0 + self.m1)
         }
     }
 
-    /// The speed of the mass that leaves it.
-    fn leaving(&self, event: bool) -> f64 {
-        let turn = self.turn(event);
-        self.v0 + if event { turn } else { turn / 2.0 }
+    /// b.
+    fn pushed(&self, event: bool) -> f64 {
+        self.v0 + self.turned(event)
+    }
+
+    /// How much of D the mass that leaves has already.
+    fn lag(&self, event: bool) -> f64 {
+        if self.gone > self.m0 {
+            1.0
+        } else if event {
+            0.0
+        } else {
+            0.5
+        }
+    }
+
+    /// The part of the start that is not gone, in the equation of D.
+    fn stays(&self, lag: f64) -> f64 {
+        self.m0 - (1.0 - lag) * self.gone
+    }
+
+    /// How much of the speed belongs to the mass that came, 0 to 1.
+    fn fresh(&self, event: bool) -> f64 {
+        if self.came > 0.0 {
+            self.came / (self.stays(self.lag(event)) + self.came)
+        } else {
+            0.0
+        }
+    }
+
+    /// What 1 N s more would do to v1, if no other speed changed by it.
+    fn answer(&self, event: bool) -> f64 {
+        if self.loaded.is_none() {
+            1.0 / self.m1
+        } else if event {
+            (1.0 - self.fresh(event)) / self.m0
+        } else {
+            (2.0 - self.fresh(event)) / (self.m0 + self.m1)
+        }
     }
 
     /// w, when v1 is known.
     fn mean(&self, event: bool) -> f64 {
-        if self.loaded.is_some() || self.spun() {
-            self.v0 + self.turn(event) / 2.0
+        let turned = self.turned(event);
+        if self.loaded.is_some() {
+            if event {
+                return self.v0 + turned / 2.0;
+            }
+            let more = self.m1 * self.joined + (self.m1 - self.m0) * turned / 2.0;
+            self.v0 + turned + more / (self.m0 + self.m1)
+        } else if self.spun() {
+            let turned = if event { turned } else { self.change };
+            self.v0 + turned / 2.0
         } else {
             self.v0 / 2.0 + self.v1 / 2.0
         }
     }
 
     fn new_speed(&self, event: bool) -> f64 {
+        if self.loaded.is_some() {
+            let turned = self.turned(event);
+            let pushed = if event { turned } else { 2.0 * turned };
+            let more = pushed + self.joined;
+            return if more == 0.0 { self.v0 } else { self.v0 + more };
+        }
         let spun = match self.spun() {
             true => (self.m0 - self.m1) * self.v0,
             false => 0.0,
         };
-        // m1 (v1 - v0): so what stays behind when mass leaves is not found as the difference of two large numbers.
-        let more = self.impulse + self.carried + spun;
+        // m1 (v1 - v0).
+        let more = self.impulse + spun;
         if more == 0.0 {
             return self.v0;
-        }
-        if self.loaded.is_some() && !(self.m1 > TRACE * (self.m0 + self.came)) {
-            return self.v0 + self.turn(event);
         }
         self.v0 + more / self.m1
     }
@@ -223,6 +274,56 @@ struct Packet {
     to: Option<usize>,
     /// The heat of the side that takes.
     heat: SlotId,
+}
+
+/// The equation of one mover through which mass passes, for y = lag D:
+/// (keeps + sum of `from`) y = pull + sum over `from` of kg x y of that mover.
+#[derive(Default)]
+struct Mix {
+    /// kg that hold on to b: its own, and what came from those whose speed is known.
+    keeps: f64,
+    /// Sum of kg x (b of the giver - own b).
+    pull: f64,
+    /// kg by the mover that gave them, only of those that have an equation too.
+    from: BTreeMap<usize, f64>,
+}
+
+/// Solves them. One mover after the other is taken out, and what it gave counts as given by those from whom it had it. Kilograms are only added, multiplied and
+/// divided here, never subtracted, so no rounding makes a weight negative.
+fn mixed(mut rows: BTreeMap<usize, Mix>) -> BTreeMap<usize, f64> {
+    let mut taken = Vec::with_capacity(rows.len());
+    while let Some((k, mut row)) = rows.pop_first() {
+        // What comes back to it changes nothing.
+        row.from.remove(&k);
+        let mut all = row.from.values().fold(row.keeps, |sum, kg| sum + kg);
+        if !(all > 0.0) {
+            // Nothing tells it another speed.
+            row = Mix {
+                keeps: 1.0,
+                ..Mix::default()
+            };
+            all = 1.0;
+        }
+        for other in rows.values_mut() {
+            let Some(kg) = other.from.remove(&k) else {
+                continue;
+            };
+            let part = kg / all;
+            other.keeps += part * row.keeps;
+            other.pull += part * row.pull;
+            for (j, x) in &row.from {
+                *other.from.entry(*j).or_default() += part * x;
+            }
+        }
+        taken.push((k, row, all));
+    }
+    let mut out: BTreeMap<usize, f64> = BTreeMap::new();
+    for (k, row, all) in taken.into_iter().rev() {
+        let known = row.from.iter().filter_map(|(j, kg)| Some(kg * out.get(j)?));
+        let sum = known.fold(row.pull, |sum, x| sum + x);
+        out.insert(k, sum / all);
+    }
+    out
 }
 
 struct Motion<'a> {
@@ -267,8 +368,9 @@ impl<'a> Motion<'a> {
                 v1: v0,
                 change: 0.0,
                 impulse: 0.0,
-                carried: 0.0,
+                joined: 0.0,
                 came: 0.0,
+                gone: 0.0,
                 loaded: None,
                 spun_by: None,
                 pushed_by: None,
@@ -414,20 +516,62 @@ impl<'a> Motion<'a> {
         None
     }
 
-    /// Moved mass takes its momentum along.
+    /// Moved mass takes its momentum along: the speed of each packet, and D of each mover.
+    ///
+    /// With x the kg that came from each giver, and u = b + lag D its speed: (m0 - (1 - lag) gone + came) D = sum of x (u - b). All weights are 0 or more,
+    /// and with the mean speed of [`Moving::mean`] the heat of meeting that is left in a mover is 0 or more too.
     fn carry(&mut self) {
-        for p in &mut self.packets {
-            p.speed = p.from.map_or(0.0, |i| self.movers[i].leaving(self.event));
-            if let Some(i) = p.from {
+        let event = self.event;
+        for p in &self.packets {
+            for i in [p.from, p.to].into_iter().flatten() {
                 let m = &mut self.movers[i];
-                m.carried -= p.kg * (p.speed - m.v0);
                 m.loaded = m.loaded.or(Some(p.deed));
             }
+            if let Some(i) = p.from {
+                self.movers[i].gone += p.kg;
+            }
             if let Some(i) = p.to {
-                let m = &mut self.movers[i];
-                m.carried += p.kg * (p.speed - m.v0);
-                m.came += p.kg;
-                m.loaded = m.loaded.or(Some(p.deed));
+                self.movers[i].came += p.kg;
+            }
+        }
+        // Where the mass that leaves has something of what came, the speeds hang on each other.
+        let mut rows = BTreeMap::new();
+        for (i, m) in self.movers.iter().enumerate() {
+            let lag = m.lag(event);
+            if m.came > 0.0 && m.gone > 0.0 && lag > 0.0 {
+                let keeps = (m.stays(lag) + (1.0 - lag) * m.came) / lag;
+                let row = Mix {
+                    keeps,
+                    ..Mix::default()
+                };
+                rows.insert(i, row);
+            }
+        }
+        let pushed: Vec<f64> = self.movers.iter().map(|m| m.pushed(event)).collect();
+        let speed = |i: Option<usize>| i.map_or(0.0, |i| pushed[i]);
+        for p in &self.packets {
+            let open = p.from.filter(|i| rows.contains_key(i));
+            let Some((i, row)) = p.to.and_then(|i| Some((i, rows.get_mut(&i)?))) else {
+                continue;
+            };
+            row.pull += p.kg * (speed(p.from) - pushed[i]);
+            match open {
+                Some(j) => *row.from.entry(j).or_default() += p.kg,
+                None => row.keeps += p.kg,
+            }
+        }
+        let mixed = mixed(rows);
+        let mut pulls = vec![0.0; self.movers.len()];
+        for p in &mut self.packets {
+            let more = p.from.and_then(|i| mixed.get(&i)).copied();
+            p.speed = speed(p.from) + more.unwrap_or(0.0);
+            if let Some(i) = p.to {
+                pulls[i] += p.kg * (p.speed - pushed[i]);
+            }
+        }
+        for (m, pull) in self.movers.iter_mut().zip(pulls) {
+            if m.came > 0.0 {
+                m.joined = pull / (m.stays(m.lag(event)) + m.came);
             }
         }
     }
@@ -446,7 +590,8 @@ impl<'a> Motion<'a> {
                 continue;
             }
             // What this push alone does to the speed at the end.
-            let own = s.impulse / of.m1 + against.map_or(0.0, |m| s.impulse / m.m1);
+            let answer = |m: &Moving<'_>| s.impulse * m.answer(self.event);
+            let own = answer(of) + against.map_or(0.0, answer);
             let share = match s.impulse * apart(|m| m.v0) > 0.0 {
                 true => 0.0,
                 false => (own - apart(|m| m.v1)) / own,
@@ -815,6 +960,56 @@ mod tests {
         let o = run(&w, &[(pours, vec![0.5])], &after, SECOND).unwrap();
         assert_eq!(o.of(&w, "t.a.u"), 3.0);
         near(o.paid(&w, "t.b.H"), 0.5 * 0.5 * 9.0);
+    }
+
+    /// `a` and `b` hand each other so many kg in one step, so both keep their mass.
+    fn hand_over(w: &World, kg: f64, push: Option<(What, f64)>, manner: Manner) -> Outcome {
+        let (what, load) = load(w);
+        let pours = law(w, vec![what], vec![load]);
+        let mut laws = vec![(pours.clone(), vec![kg]), (pours, vec![-kg])];
+        if let Some((push, a)) = push {
+            laws.push((law(w, vec![push], Vec::new()), vec![a]));
+        }
+        run(w, &laws, &[], manner).unwrap()
+    }
+
+    #[test]
+    fn however_much_passes_it_only_evens_out_the_speeds() {
+        let w = scene();
+        // Ten times what `a` holds: 22 ua = 6 + 20 ub and 26 ub = 20 ua.
+        for manner in [SECOND, Manner::Event] {
+            let o = hand_over(&w, 20.0, None, manner);
+            near(o.of(&w, "t.a.u"), 156.0 / 172.0);
+            near(o.of(&w, "t.b.u"), 120.0 / 172.0);
+        }
+        for kg in [0.5, 2.0, 2.1, 7.0, 1e3, 1e6] {
+            for manner in [SECOND, Manner::Event] {
+                for push in [None, Some(1.0), Some(-0.5)] {
+                    let by_hand = push.map(|a| (self::push(&w, "t.a.E.held", false), a));
+                    let o = hand_over(&w, kg, by_hand, manner);
+                    let (ua, ub) = (o.of(&w, "t.a.u"), o.of(&w, "t.b.u"));
+                    let momentum = 6.0 + 2.0 * push.unwrap_or(0.0);
+                    assert!((2.0 * ua + 6.0 * ub - momentum).abs() < 1e-6, "{kg} kg");
+                    assert!((0.0..=5.0).contains(&ua), "{ua} m/s with {kg} kg");
+                    assert!((0.0..=5.0).contains(&ub), "{ub} m/s with {kg} kg");
+                    // Meeting only warms.
+                    for heat in ["t.a.H", "t.b.H"] {
+                        let got = o.paid(&w, heat);
+                        assert!(got > -1e-6, "{heat} gets {got} J with {kg} kg");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn little_that_passes_follows_the_closed_formula() {
+        let w = scene();
+        // The speed between the two falls with exp(-kg (1/2 + 1/6)); the rule of the middle is off by a twelfth of the cube.
+        let o = hand_over(&w, 0.1, None, SECOND);
+        let apart = o.of(&w, "t.a.u") - o.of(&w, "t.b.u");
+        let want = 3.0 * we_core::math::exp(-0.2 / 3.0);
+        assert!((apart - want).abs() < 1e-4, "{apart} is not {want}");
     }
 
     #[test]
