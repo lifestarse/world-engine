@@ -4,7 +4,8 @@ use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
 use super::eval::{
-    capacity, gauge, rates, reach, seat, seconds, temperature, Flags, OnSide, Point, Rest,
+    capacity, gauge, is_energy, rates, reach, seat, seconds, temperature, Flags, OnSide, Point,
+    Rest,
 };
 use super::stretch::Course;
 use super::Ctx;
@@ -59,7 +60,8 @@ pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
 ///
 /// Slopes by difference quotients, one store after the other, only for the laws that read it. Time is one of the unknowns: its slope is the
 /// change of a rate from the first to the last ms of the step while all stores stand still. The equations are solved sparsely in the order of
-/// [`super::super::bind::Island::moving`]. The conditions and the side of every `if` are those of the start in both stages, the slopes
+/// [`super::super::bind::Island::moving`], which hangs on names only. Every store that a flow reaches (`reach`) is an unknown: speeds and places too, and those who pay
+/// for work or take its heat. A store that is only read is none and costs nothing. The conditions and the side of every `if` are those of the start in both stages, the slopes
 /// and the drift.
 ///
 /// A law that cannot be worked out at the start rests for the step, with its gap. If it could act at the end of the step, what it leaves undone
@@ -221,7 +223,7 @@ pub fn solve(
     if span.rough {
         for ((law, _), from) in laws.iter().zip(&from) {
             let own = *from..*from + law.flows.len();
-            with_stuff(isl, law, &rate0[own.clone()], &mut flow1[own]);
+            with_stuff(ctx, isl, law, &rate0[own.clone()], &mut flow1[own]);
         }
         let amounts = by_law(&laws, flow1.iter().map(|f| dt * f));
         let mut all = first.iter().chain(amounts.iter().flatten());
@@ -382,17 +384,25 @@ fn by_law(laws: &[(&Bound, &Flags)], mut all: impl Iterator<Item = f64>) -> Vec<
 /// Heat that goes with stuff follows the flow that moves the stuff. Here it gets the amount that belongs to what really moves, at the
 /// temperature that the giver has at the start: so what stays behind keeps its temperature. `start` are the rates of the law at the
 /// start. If the stuff did not move there, or turned round since, the giver of the start says nothing, and the flow stays as it is.
-fn with_stuff(isl: &Island, law: &Bound, start: &[f64], flows: &mut [f64]) {
+///
+/// Only a pair of heat that is not noted in [`Bound::heat`] goes with stuff. All else stays as it is: speeds and work, height, and heat that passes
+/// by itself.
+fn with_stuff(ctx: &Ctx<'_>, isl: &Island, law: &Bound, start: &[f64], flows: &mut [f64]) {
     let of_a_node = |s: SlotId| isl.warmth.iter().any(|w| w.heat == s);
     let mut stuff = None;
     for (i, f) in law.flows.iter().enumerate() {
-        let heat =
-            matches!(f.what, What::Pair { from, to, .. } if of_a_node(from) || of_a_node(to));
-        if !heat {
-            stuff = Some(i);
-            continue;
+        match &f.what {
+            What::Turn { .. } => {
+                stuff = Some(i);
+                continue;
+            }
+            What::Pair { .. } if !is_energy(ctx, &f.what) => {
+                stuff = Some(i);
+                continue;
+            }
+            What::Pair { from, to, .. } if of_a_node(*from) || of_a_node(*to) => {}
+            _ => continue,
         }
-        // Heat that passes by itself is noted there.
         if law.heat.iter().any(|h| h.flow == i) {
             continue;
         }

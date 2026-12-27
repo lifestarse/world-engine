@@ -6,7 +6,8 @@
 use super::bind::{Binding, Island, Pulse};
 use super::books::{AccountRow, Totals};
 use super::grains::Grains;
-use super::place::{Pace, Places, FIRST_STEP_MS, HEAT};
+use super::motion;
+use super::place::{Node, Pace, Places, FIRST_STEP_MS, HEAT};
 use super::step::{advance, Ahead, Ctx, Memory, DAY_MS};
 use super::store::{Owner, SlotId, Sort, Stores};
 use super::{Ms, MAX_MS, T0};
@@ -19,12 +20,15 @@ use crate::thing::Thing;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// The account of the energy that a hand gives or takes.
+const HAND: &str = "~out.E.given/hand";
+
 /// Something the kernel cannot do right, told by a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GapNote {
     /// The key of the law at its place, or the name of an island (its first node).
     pub at: String,
-    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `not done`, `stuck`, `budget`, `unbounded`. Without
+    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,
@@ -190,6 +194,10 @@ impl World {
     ///
     /// A kind or a field that the node did not have gets a store. Then all islands are brought to now and all laws are bound anew,
     /// because some may wake. Heat may be taken down to 0 K, that not included.
+    ///
+    /// Mass comes with the speed of the node and is taken with it, so no speed changes; the energy of that motion is booked on `~out.E.given/hand`
+    /// too. Taking the last mass of a node that moves is refused, because there would be a speed of nothing: set the speed to 0 before. A field
+    /// such as height does not change with it; it can be given for itself.
     pub fn give(&mut self, node: &str, store: &str, amount: &Quantity) -> Result<()> {
         if !self.places.nodes.contains_key(node) {
             return Err(self.no_place(node, false));
@@ -206,6 +214,9 @@ impl World {
 
     /// Sets a state from outside, such as a hand on a switch; within its limits. `node` may also name a link (`thing#0`).
     /// Another pace of time than 1 is `not_yet("time_rate other than 1")`.
+    ///
+    /// Setting a speed, or the inertia of a node that moves, changes its energy of motion; the difference is booked on `~out.E.given/hand`. Setting a
+    /// place books nothing. Refused: an inertia that is not above 0; a speed other than 0 for a node without mass.
     pub fn set(&mut self, node: &str, state: &str, value: &Quantity) -> Result<()> {
         let states = match (self.places.nodes.get(node), self.places.links.get(node)) {
             (Some(n), _) if n.outside => {
@@ -499,6 +510,7 @@ impl World {
                 None => self.air()?,
             }
         };
+        let before = self.motion_of(node)?;
         let slot = self
             .places
             .stuff(&self.book, &mut self.stores, node, &kind.id)?;
@@ -508,10 +520,14 @@ impl World {
 
         let heat = finite(x * (kind.h + kind.c_p * (warmth - T0)))?;
         if heat != 0.0 {
-            let slot = self.heat_of(node)?;
-            let account = self.stores.energy_account("~out.E.given/hand")?;
+            let slot = self.node(node)?.heat;
+            let account = self.stores.energy_account(HAND)?;
             self.pay(slot, account, heat, Grain::Fine)?;
         }
+        if x < 0.0 && kind.kg != 0.0 {
+            motion::no_empty_flight(&self.book, &self.stores, self.node(node)?)?;
+        }
+        self.pay_motion(node, before)?;
         if new {
             self.rebind(BTreeMap::new())?;
         }
@@ -519,9 +535,7 @@ impl World {
     }
 
     fn give_joules(&mut self, node: &str, store: &str, amount: &Quantity) -> Result<()> {
-        let Some(n) = self.places.nodes.get(node) else {
-            return Err(LawsError::why("is no node"));
-        };
+        let n = self.node(node)?;
         let outside = n.outside;
         let mut slot = match store {
             HEAT => Some(n.heat),
@@ -554,7 +568,7 @@ impl World {
         let Some(slot) = slot else {
             return Err(LawsError::why(format!("has no store \"{store}\"")));
         };
-        let account = self.stores.energy_account("~out.E.given/hand")?;
+        let account = self.stores.energy_account(HAND)?;
         self.pay(slot, account, x, Grain::Fine)?;
         if store == HEAT && x < 0.0 && !outside {
             self.still_warm(node)?;
@@ -595,7 +609,7 @@ impl World {
             Some(t) => t > 0.0,
             None => {
                 let left = self.read(node, "heat")?.map_or(0.0, |q| q.value);
-                let all = self.stores.value(self.heat_of(node)?);
+                let all = self.stores.value(self.node(node)?.heat);
                 // The difference of two large numbers: a hair below 0 is 0.
                 left >= -1e-12 * all.abs().max(1.0)
             }
@@ -606,10 +620,24 @@ impl World {
         Err(LawsError::why("more heat is asked for than is there"))
     }
 
-    fn heat_of(&self, node: &str) -> Result<SlotId> {
-        let n = self.places.nodes.get(node);
-        n.map(|n| n.heat)
-            .ok_or_else(|| LawsError::why("is no node"))
+    fn node(&self, name: &str) -> Result<&Node> {
+        let n = self.places.nodes.get(name);
+        n.ok_or_else(|| LawsError::why("is no node"))
+    }
+
+    fn motion_of(&self, node: &str) -> Result<Grains> {
+        motion::of_node(&self.book, &self.stores, self.node(node)?)
+    }
+
+    /// The hand gives what the motion of a node has more than `before`, or gets what it has less.
+    fn pay_motion(&mut self, node: &str, before: Grains) -> Result<()> {
+        let after = self.motion_of(node)?;
+        if after == before {
+            return Ok(());
+        }
+        let less = before.add_to(HAND, after.negated(), Grain::Fine)?;
+        let account = self.stores.energy_account(HAND)?;
+        self.stores.shift(account, less)
     }
 
     /// The temperature of the air of the world, K.
@@ -645,10 +673,19 @@ impl World {
                 g(hi, 6)
             )));
         }
-        if let Owner::Node(node) = &row.owner {
-            self.ready(node, false)?;
+        let Owner::Node(node) = &row.owner else {
+            return Err(LawsError::why("is an account; nobody sets it").at(&row.name));
+        };
+        self.ready(node, false)?;
+        let before = self.motion_of(node)?;
+        self.stores.set_state(slot, x)?;
+        let n = self.node(node)?;
+        motion::check(&self.book, &self.stores, n)?;
+        let ways = motion::movers(&self.book, n)?;
+        if ways.iter().any(|m| m.speed == slot) {
+            motion::no_empty_flight(&self.book, &self.stores, n)?;
         }
-        self.stores.set_state(slot, x)
+        self.pay_motion(node, before)
     }
 
     /// No node and no link has another pace of time than 1, neither as a state nor as a fixed value.

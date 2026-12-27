@@ -6,6 +6,7 @@ use we_laws::book::Grain;
 use we_laws::run::grains::Grains;
 use we_laws::run::place::{notice, Places};
 use we_laws::run::store::{Owner, SlotId, Sort, StoreRow, Stores};
+use we_laws::run::Totals;
 use we_laws::thing::Thing;
 use we_laws::{check, Book, LawsError, Sources};
 
@@ -15,10 +16,16 @@ fn book() -> Book {
     let v = json!({
         "world": {"T_air": "288.15 K"},
         "fields": ["height"],
-        "motions": {"x": {"speed": "vx", "inertia": "m"}},
+        "motions": {
+            "x": {"speed": "vx", "inertia": "m"},
+            "turned": {"speed": "spin", "inertia": "I"}
+        },
         "words": {
             "x": ["m", "place along x"],
             "vx": ["m s^-1", "speed along x"],
+            "turned": ["1", "angle"],
+            "spin": ["s^-1", "speed of turning"],
+            "I": ["kg m^2", "what resists a turn"],
             "size": ["m", "how long it is"],
             "held": ["J", "what is stored"],
             "open": ["1", "how far it is open"],
@@ -429,11 +436,31 @@ fn what_cannot_be_placed_leaves_no_trace() {
         "t#1: has the state open, but all its ends are outside, where nothing changes",
     );
 
-    let t = w.thing(
-        "t",
-        &json!({"nodes": {"a": {}, "n": {"state": {"vx": "1 m s^-1"}}}}),
-    );
-    w.refused("t", &t, "motion (t.n.vx) is not in this build yet");
+    for (n, want) in [
+        (
+            json!({"state": {"vx": "1 m s^-1"}}),
+            "t.n: without any mass it cannot have the speed vx = 1",
+        ),
+        (
+            json!({"stuff": {"ore": "1 kg"}, "state": {"spin": "0 s^-1"}}),
+            "t.n: has the speed spin, but not its inertia I",
+        ),
+        (
+            json!({"state": {"spin": "0 s^-1"}, "par": {"I": "0 kg m^2"}}),
+            "t.n: its inertia I is 0; it must be above 0",
+        ),
+        (
+            json!({"state": {"spin": "1 s^-1", "I": "-2 kg m^2"}}),
+            "t.n: its inertia I is -2; it must be above 0",
+        ),
+        (
+            json!({"outside": true, "stuff": {"ore": "1 kg"}, "state": {"vx": "1 m s^-1"}}),
+            "t.n: is outside and has the speed vx; nothing moves it",
+        ),
+    ] {
+        let t = w.thing("t", &json!({"nodes": {"a": {}, "n": n}}));
+        w.refused("t", &t, want);
+    }
     let t = w.thing(
         "t",
         &json!({"nodes": {"a": {}, "n": {"state": {"H": "1"}}}}),
@@ -465,6 +492,51 @@ fn what_cannot_be_placed_leaves_no_trace() {
 
     w.add("t", &plain).unwrap();
     assert!(w.places.nodes.contains_key("t.b"));
+}
+
+#[test]
+fn what_has_a_speed_has_a_place_and_energy_of_motion() {
+    let placed = |v: &str, spin: &str| {
+        let mut w = Site::new();
+        w.put(
+            "x",
+            &json!({"nodes": {
+                "n": {"stuff": {"ore": "2 kg"}, "state": {"vx": v}, "par": {"x": "5 m", "size": "1 m"}},
+                "p": {"stuff": {"ore": "1 kg"}, "state": {"vx": "0 m s^-1", "x": {"value": "7 m", "scale": 0.5}}},
+                "wheel": {"state": {"spin": spin}, "par": {"I": "4 kg m^2"}},
+                "empty": {"state": {"vx": "0 m s^-1"}},
+                "o": {"outside": true, "state": {"vx": "0 m s^-1"}, "par": {"x": "9 m"}}
+            }}),
+        );
+        w
+    };
+    let w = placed("3 m s^-1", "2 s^-1");
+    // Taken from the numbers, left as it was given, or 0. Metres count from 1 on, all else from 0.01.
+    for (name, value, scale) in [
+        ("x.n.x", 5.0, 1.0),
+        ("x.p.x", 7.0, 0.5),
+        ("x.empty.x", 0.0, 1.0),
+        ("x.wheel.turned", 0.0, 0.01),
+    ] {
+        let r = w.row(name);
+        assert_eq!((r.sort, r.scale), (Sort::State, scale), "{name}");
+        assert_eq!((r.lo, r.hi, r.fixed), (None, None, false), "{name}");
+        assert_eq!(w.value(name), value, "{name}");
+    }
+    let n = &w.places.nodes["x.n"];
+    assert_eq!(n.state["x"], w.slot("x.n.x"));
+    let par: Vec<&str> = n.par.keys().map(String::as_str).collect();
+    assert_eq!(par, ["size"]);
+    // What is outside never moves; its place stays a number.
+    assert_eq!(w.places.nodes["x.o"].par["x"], 9.0);
+    assert_eq!(w.stores.find("x.o.x"), None);
+
+    let sum = |w: &Site| Totals::of(&w.book, &w.places, &w.stores).unwrap();
+    let still = placed("0 m s^-1", "0 s^-1");
+    let more = sum(&w).minus(&sum(&still)).unwrap();
+    // 0.5 x 2 x 3^2 and 0.5 x 4 x 2^2.
+    assert_eq!(more.joules, Grains::of("", 17.0, Grain::Fine).unwrap());
+    assert!(more.kg.is_zero() && more.parts.is_empty());
 }
 
 #[test]

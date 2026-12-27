@@ -1,5 +1,276 @@
 {
- "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). Sending is written as energy that moves to the carrier, as sends_as_moves in tests/common/case.rs does; a flow to a carrier is not watched for the end of the heat of its giver, as a send is not. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J.",
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). Sending is written as energy that moves to the carrier, as sends_as_moves in tests/common/case.rs does; a flow to a carrier is not watched for the end of the heat of its giver, as a send is not. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 5.7480e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. Three more keys stand beside the accounts of some cases, read by tests/common/case.rs. instead: numbers that take the place of those in the file of the case, because kernel.py is wrong there. by_hand: as in the files of the cases. bands: abs is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why).",
+ "a.balloon": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.sky.H": 487190118.475849,
+    "x.sky.E.height": -8084777.757261161,
+    "x.sky.kg.nitrogen": 703.6313520195522,
+    "x.sky.kg.oxygen": -0.48895883031930654
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.sky.H": 487191881.5160273,
+    "x.sky.E.height": -8078405.031440316,
+    "x.sky.kg.nitrogen": 703.6214532812637,
+    "x.sky.kg.oxygen": -0.48992498964075776
+   }
+  },
+  "bands": [
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 1,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 2,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 30000,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 13,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 0.046,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 340000,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 3.3,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 7.6,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 0.046,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 200000,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 2,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.011,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.1,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.oxygen",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.03,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 600000,
+    "to_ms": 3600000,
+    "abs": 2,
+    "why": "unsteady: a tenth of a kelvin, about 20 m per K; the height is weighed with 2590 kg"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 600000,
+    "to_ms": 3600000,
+    "abs": 51000,
+    "why": "unsteady: a tenth of a kelvin, about 20 m per K; the height is weighed with 2590 kg"
+   },
+   {
+    "node": "x.sky",
+    "word": "kg.oxygen",
+    "from_ms": 3600000,
+    "to_ms": 3600000,
+    "abs": 0.03,
+    "why": "what the bag has drunk by then, as in the bag at 600 s"
+   }
+  ]
+ },
+ "a.rocket": {
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {
+    "x.sky.H": 5777087376.715706,
+    "x.sky.kg.propellant": 3999.895136203663
+   }
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {
+    "x.sky.H": 5750955583.459144,
+    "x.sky.kg.propellant": 3999.9148658556755
+   }
+  },
+  "instead": {
+   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K.",
+   "values": [
+    {
+     "at_ms": 10000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 288.15372016233147,
+     "tight": 288.1503646087964
+    },
+    {
+     "at_ms": 50000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 288.74016438618884,
+     "tight": 288.20912286854565
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 305.3293824610861,
+     "tight": 289.8618696496046
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 337.4813986251717,
+     "tight": 292.96517559752004
+    }
+   ]
+  },
+  "by_hand": [
+   {
+    "at_ms": 10000,
+    "node": "x.ship",
+    "word": "T",
+    "value": 288.15,
+    "rel_tol": 0.0001,
+    "how": "nothing heats the ship"
+   },
+   {
+    "at_ms": 50000,
+    "node": "x.ship",
+    "word": "T",
+    "value": 288.15,
+    "rel_tol": 0.003,
+    "how": "nothing heats the ship"
+   }
+  ]
+ },
+ "a.skater": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "bands": [
+   {
+    "node": "x.s",
+    "word": "spin",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.12,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   },
+   {
+    "node": "x.s",
+    "word": "I",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.005,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   },
+   {
+    "node": "x.s",
+    "word": "food",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 1.44,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   }
+  ]
+ },
+ "attack.cart": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
  "attack.cold_box": {
   "normal": {
    "at_ms": 172800000,
@@ -12,6 +283,26 @@
    "amounts": {
     "x.mains.E.net": -736437.2000000001
    }
+  }
+ },
+ "attack.cold_box_unpaid": {
+  "normal": {
+   "at_ms": 43200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 43200000,
+   "amounts": {}
+  }
+ },
+ "attack.cold_warms_hot": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
   }
  },
  "attack.crowd": {
@@ -96,6 +387,36 @@
    }
   }
  },
+ "attack.lift_paid": {
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {}
+  }
+ },
+ "attack.lift_unpaid": {
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {}
+  }
+ },
+ "attack.other_heat_law": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
  "attack.own_unit": {
   "normal": {
    "at_ms": 864000000,
@@ -113,6 +434,62 @@
   },
   "tight": {
    "at_ms": 21600000,
+   "amounts": {}
+  }
+ },
+ "attack.river_160": {
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.river_20": {
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.river_80": {
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.ship": {
+  "normal": {
+   "at_ms": 129600000,
+   "amounts": {
+    "x.sea.H": 545546789.0831753,
+    "x.wind.E.blowing": -545728681.1677059
+   }
+  },
+  "tight": {
+   "at_ms": 129600000,
+   "amounts": {
+    "x.sea.H": 545546613.3860973,
+    "x.wind.E.blowing": -545728505.4706261
+   }
+  }
+ },
+ "attack.two_bodies_meet": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
    "amounts": {}
   }
  },
@@ -245,6 +622,40 @@
     "~out.E.under way/air_blast": 30000000.0,
     "~out.E.under way/flash": 3000000.0,
     "x.ground.H": 60000.0
+   }
+  }
+ },
+ "five.dam": {
+  "normal": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.sea.H": -1.4804187464764838e+16,
+    "x.sea.kg.water": 930643920.1164207
+   }
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.sea.H": -1.4804102780365612e+16,
+    "x.sea.kg.water": 930638596.5198499
+   }
+  }
+ },
+ "five.stone": {
+  "normal": {
+   "at_ms": 60000,
+   "amounts": {
+    "x.here.H": 2.8477911490654824e+16,
+    "~out.E.under way/air_blast": 2646582698514393.0,
+    "~out.E.under way/flash": 294064744279377.0
+   }
+  },
+  "tight": {
+   "at_ms": 60000,
+   "amounts": {
+    "x.here.H": 2.847985474408829e+16,
+    "~out.E.under way/air_blast": 2644836744158928.0,
+    "~out.E.under way/flash": 293870749350992.0
    }
   }
  },
@@ -388,6 +799,138 @@
    "amounts": {}
   }
  },
+ "life.moth": {
+  "normal": {
+   "at_ms": 1728000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1728000000,
+   "amounts": {}
+  }
+ },
+ "life.runner_food_ends": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "bands": [
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 20000,
+    "to_ms": 20000,
+    "abs": 0.0004,
+    "why": "by hand it is 10; kernel.py comes to 9.99964 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 24000,
+    "to_ms": 24000,
+    "abs": 0.001,
+    "why": "by hand it is 10; kernel.py comes to 9.9991 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "food",
+    "from_ms": 26000,
+    "to_ms": 26000,
+    "abs": 0.5,
+    "why": "the last joule of 10000; kernel.py has 0.8 to 1.2 J at other tolerances"
+   },
+   {
+    "node": "x.hare",
+    "word": "x",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 1.2,
+    "why": "by_hand gives the food 0.02 of its value at 20 s: 48 J, 1.2 m of way"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 30000,
+    "to_ms": 30000,
+    "abs": 0.024,
+    "why": "the same: 1.2 m are 0.12 s, in which the speed falls by an eighth"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 26000,
+    "to_ms": 26000,
+    "abs": 0.003,
+    "why": "the last joule of 10000 fades out here; kernel.py comes to 9.988 at the tolerance 0.00001"
+   }
+  ]
+ },
+ "life.runner_net_push": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
+ "life.runner_stops_by_rule": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "bands": [
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 20000,
+    "to_ms": 20000,
+    "abs": 0.0004,
+    "why": "by hand it is 10; kernel.py comes to 9.99964 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "food",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 99.84,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "x",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 2.5,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "T",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 0.0072,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 30000,
+    "to_ms": 30000,
+    "abs": 0.05,
+    "why": "the same: 2.5 m are a quarter of a second, in which the speed falls by a quarter"
+   }
+  ]
+ },
  "life.scent_unread": {
   "normal": {
    "at_ms": 600000,
@@ -405,6 +948,26 @@
   },
   "tight": {
    "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.walker_one_row": {
+  "normal": {
+   "at_ms": 360000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 360000000,
+   "amounts": {}
+  }
+ },
+ "life.walker_two_rows": {
+  "normal": {
+   "at_ms": 360000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 360000000,
    "amounts": {}
   }
  },
@@ -586,6 +1149,26 @@
    }
   }
  },
+ "time.ball_bounces": {
+  "normal": {
+   "at_ms": 2000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 2000,
+   "amounts": {}
+  }
+ },
+ "time.ball_comes_to_rest": {
+  "normal": {
+   "at_ms": 31536000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 31536000000,
+   "amounts": {}
+  }
+ },
  "time.field_for_a_year": {
   "normal": {
    "at_ms": 31536000000,
@@ -681,6 +1264,50 @@
     "x.pool.kg.water": 35.00035
    }
   }
+ },
+ "time.skater": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "bands": [
+   {
+    "node": "x.sk",
+    "word": "spin",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.06,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "I",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.01,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "food",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.72,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "turned",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.24,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   }
+  ]
  },
  "time.skater_as_store": {
   "normal": {

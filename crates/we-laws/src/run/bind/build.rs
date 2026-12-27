@@ -3,8 +3,9 @@ use super::super::gauge::Gauge;
 use super::super::place::Places;
 use super::super::store::{Owner, Sort, Stores};
 use super::super::{Ms, MAX_MS};
-use super::acts::{act, reactants, Draft};
+use super::acts::{act, reactants};
 use super::conditions::{gate, ifs};
+use super::draft::Draft;
 use super::scope::{Gauges, PlaceScope, Want};
 use super::{Asleep, Bound, Flow, Gate, Leaf, Pulse, Site, What};
 use crate::book::{Book, Law, Reaction, Timing};
@@ -154,7 +155,7 @@ fn draft(s: &mut PlaceScope<'_>) -> Result<Plan> {
     for a in &law.acts {
         act(s, a, &mut draft)?;
     }
-    let ifs = ifs(s, &mut leaves)?;
+    let ifs = ifs(s, &draft.masses, &mut leaves)?;
     Ok(Plan {
         leaves,
         when,
@@ -261,6 +262,7 @@ fn finish(
         ways,
         lifts,
         loads: planned,
+        masses: _,
     } = plan.draft;
     let mut open = Vec::new();
     for (rate, fade, task) in flows {

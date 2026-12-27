@@ -14,7 +14,7 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
 | 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
-| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal, and the kernel that steps placed things in whole grains, finds events to the ms, saves and reopens. The shipped data stand in [../laws/](../laws/README.md); the crate opens no file | DECISIONS.md 72, 73 | core |
+| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal, and the kernel that steps placed things in whole grains, with pushes, height and motion, finds events to the ms, saves and reopens. The shipped data stand in [../laws/](../laws/README.md); the crate opens no file | DECISIONS.md 72 to 74 | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
 | 2 | `we-perception` | Senses and the sealed per-agent knowledge ledger | s08-knowledge-perception | core, contracts, checks |

@@ -1,4 +1,4 @@
-//! The running world against the prototype kernel.py: the cases of commit 2 (`tests/data/run`), each at the tolerances 0.1 and 0.001.
+//! The running world against the prototype kernel.py: the cases of commits 2 and 3 (`tests/data/run`), each at the tolerances 0.1 and 0.001.
 //! What is compared, and how near it must be, stands in `common/case.rs`.
 #![allow(clippy::unwrap_used)]
 
@@ -6,7 +6,9 @@ mod common;
 
 use common::case::{data, dir, Case, Run};
 use common::Plan;
+use serde_json::json;
 use std::collections::BTreeSet;
+use we_laws::run::Ms;
 
 /// Runs a case twice and compares both runs with those of the prototype.
 fn agrees(id: &str) {
@@ -59,15 +61,29 @@ macro_rules! refused {
 }
 
 cases! {
+    a_balloon = "a.balloon",
+    a_rocket = "a.rocket",
+    a_skater = "a.skater",
+    attack_cart = "attack.cart",
     attack_cold_box = "attack.cold_box",
+    attack_cold_box_unpaid = "attack.cold_box_unpaid",
+    attack_cold_warms_hot = "attack.cold_warms_hot",
     attack_crowd = "attack.crowd",
     attack_crowd_stops = "attack.crowd_stops",
     attack_day_and_night = "attack.day_and_night",
     attack_gates = "attack.gates",
     attack_half_life = "attack.half_life",
     attack_hearth_every_day = "attack.hearth_every_day",
+    attack_lift_paid = "attack.lift_paid",
+    attack_lift_unpaid = "attack.lift_unpaid",
+    attack_other_heat_law = "attack.other_heat_law",
     attack_own_unit = "attack.own_unit",
     attack_pump_that_never_stops = "attack.pump_that_never_stops",
+    attack_river_160 = "attack.river_160",
+    attack_river_20 = "attack.river_20",
+    attack_river_80 = "attack.river_80",
+    attack_ship = "attack.ship",
+    attack_two_bodies_meet = "attack.two_bodies_meet",
     b_cable_net = "b.cable_net",
     b_pile = "b.pile",
     derived_jump_in_a_rate = "derived.jump_in_a_rate",
@@ -78,6 +94,8 @@ cases! {
     five_breaker_6e32 = "five.breaker_6e32",
     five_camp_fire = "five.camp_fire",
     five_charge = "five.charge",
+    five_dam = "five.dam",
+    five_stone = "five.stone",
     g2_pile_with_floor = "g2.pile_with_floor",
     life_blossom_1 = "life.blossom_1",
     life_blossom_2 = "life.blossom_2",
@@ -91,7 +109,13 @@ cases! {
     life_ham_no_salt_notice = "life.ham_no_salt_notice",
     life_ham_salt = "life.ham_salt",
     life_ham_salt_notice = "life.ham_salt_notice",
+    life_moth = "life.moth",
+    life_runner_food_ends = "life.runner_food_ends",
+    life_runner_net_push = "life.runner_net_push",
+    life_runner_stops_by_rule = "life.runner_stops_by_rule",
     life_short_illness = "life.short_illness",
+    life_walker_one_row = "life.walker_one_row",
+    life_walker_two_rows = "life.walker_two_rows",
     new_instead_of_acts = "new.instead_of_acts",
     new_instead_of_lacks_a_word = "new.instead_of_lacks_a_word",
     new_row_in_play = "new.row_in_play",
@@ -99,13 +123,16 @@ cases! {
     regress_closed_pot = "regress.closed_pot",
     regress_leaky_room = "regress.leaky_room",
     regress_shut_room = "regress.shut_room",
+    time_ball_bounces = "time.ball_bounces",
+    time_ball_comes_to_rest = "time.ball_comes_to_rest",
     time_field_for_a_year = "time.field_for_a_year",
     time_moon_feast = "time.moon_feast",
     time_old_bone = "time.old_bone",
     time_old_bone_notice = "time.old_bone_notice",
     time_own_unit_two_ways = "time.own_unit_two_ways",
-    time_sixty_rooms_and_bucket = "time.sixty_rooms_and_bucket",
     time_sixty_rooms = "time.sixty_rooms",
+    time_sixty_rooms_and_bucket = "time.sixty_rooms_and_bucket",
+    time_skater = "time.skater",
     time_skater_as_store = "time.skater_as_store",
     time_tipping_bucket = "time.tipping_bucket",
 }
@@ -150,16 +177,57 @@ fn every_file_is_a_case_that_runs_or_is_refused_by_name() {
     assert!(files.remove("accounts"));
     let named = || RUN.iter().chain(REFUSED).map(|id| (*id).to_string());
     assert_eq!(files, named().collect::<BTreeSet<_>>());
-    // No case twice, and all of commit 2: the prototype has 53.
-    assert_eq!(named().count(), 53);
-    assert_eq!(files.len(), 53);
+    // No case twice, and all of commits 2 and 3: the prototype has 53 and 25.
+    assert_eq!(named().count(), 78);
+    assert_eq!(files.len(), 78);
     let accounts = data("accounts");
+    let mut of_commit = [0, 0];
     for id in &files {
         let row = data(id);
         assert_eq!(row["id"], id.as_str());
-        assert_eq!(row["needs_commit"]["values"], 2, "{id}");
+        match row["needs_commit"]["values"].as_u64() {
+            Some(2) => of_commit[0] += 1,
+            Some(3) => of_commit[1] += 1,
+            other => panic!("{id} needs commit {other:?}"),
+        }
         assert!(accounts[id].is_object(), "{id}");
     }
+    assert_eq!(of_commit, [53, 25]);
+    let about = accounts.as_object().unwrap().keys();
+    let about: BTreeSet<String> = about.filter(|k| *k != "about").cloned().collect();
+    assert_eq!(about, files);
+}
+
+/// A number `instead` and a band of accounts.json that belong to no reading would do nothing, and nobody would see it.
+#[test]
+fn all_that_accounts_json_says_of_a_reading_belongs_to_one() {
+    let accounts = data("accounts");
+    let mut found = 0;
+    for (id, own) in accounts.as_object().unwrap() {
+        let bands = own["bands"].as_array().into_iter().flatten();
+        let instead = own["instead"]["values"].as_array().into_iter().flatten();
+        let by_hand = own["by_hand"].as_array().into_iter().flatten();
+        for x in bands.chain(instead).chain(by_hand) {
+            let row = data(id);
+            let from = x.get("from_ms").unwrap_or(&x["at_ms"]).as_i64().unwrap();
+            let to = x.get("to_ms").unwrap_or(&x["at_ms"]).as_i64().unwrap();
+            let node = x["node"].as_str().unwrap();
+            let word = x["word"].as_str().unwrap();
+            let reads = row["expected"]["values"].as_array().unwrap().iter();
+            let read = reads.filter(|v| v["node"] == node && v["word"] == word);
+            let mut at = read.filter_map(|v| v["at_ms"].as_i64());
+            // An account is read at the end of each run.
+            let name = format!("{node}.{word}");
+            let account = own["normal"]["amounts"].get(name).is_some();
+            let end = own["normal"]["at_ms"].as_i64().unwrap();
+            assert!(
+                at.any(|t| (from..=to).contains(&t)) || (account && (from..=to).contains(&end)),
+                "{id}: {x}"
+            );
+            found += 1;
+        }
+    }
+    assert!(found > 0);
 }
 
 /// The book it opens with has seven counted kinds that nothing in the case uses. Without them the rest of the case runs.
@@ -244,4 +312,101 @@ fn a_hill_slowed_by_hand_is_the_camp_fire_a_hundred_times_later() {
             "{word}: {slow:e} and {fast:e}"
         );
     }
+}
+
+/// Both runs of the prototype: at the tolerances 0.1 and 0.001.
+fn both() -> [Plan; 2] {
+    [false, true].map(|tight| Plan {
+        tight,
+        ..Plan::default()
+    })
+}
+
+/// A case that reads these words (each with its unit) of one node at these instants instead of its own.
+fn watched(id: &str, node: &str, words: &[(&str, &str)], at: &[Ms]) -> Case {
+    let mut row = data(id);
+    row["read"] = json!({ "at_ms": at });
+    let values = at.iter().flat_map(|t| {
+        let one = move |(word, unit): &(&str, &str)| json!({"at_ms": t, "node": node, "word": word, "unit": unit});
+        words.iter().map(one)
+    });
+    row["expected"]["values"] = values.collect();
+    Case::of(row, None).unwrap()
+}
+
+/// What the case says under `holds`, looked at ten times a second: who can pay no more is pushed no more, but never turned round.
+#[test]
+fn a_runner_whose_food_ends_comes_to_rest_and_never_runs_backwards() {
+    let at: Vec<Ms> = (1..=600).map(|i| i * 100).collect();
+    let words = [("vx", "m s^-1"), ("food", "J")];
+    let case = watched("life.runner_food_ends", "x.hare", &words, &at);
+    for plan in both() {
+        let run = case.run(&plan);
+        assert_eq!(run.faults, Vec::<String>::new());
+        let of = |word: &str| -> Vec<f64> {
+            let all = all(&run, "x.hare", word).into_iter();
+            all.map(Option::unwrap).collect()
+        };
+        let (speed, food) = (of("vx"), of("food"));
+        assert_eq!((speed.len(), food.len()), (600, 600));
+        assert!(speed.iter().all(|v| *v >= -1e-3), "{speed:?}");
+        assert!(food.iter().all(|e| *e >= 0.0), "{food:?}");
+        assert!(speed[599].abs() < 1e-3, "{}", speed[599]);
+        assert!(food[599] < 1.0, "{}", food[599]);
+    }
+}
+
+/// What the case says under `holds`: the legs stop somewhere below their mark of 100 J.
+#[test]
+fn a_runner_who_stops_by_a_rule_keeps_some_of_the_last_hundred_joules() {
+    let case = Case::load("life.runner_stops_by_rule").unwrap();
+    for plan in both() {
+        let food = all(&case.run(&plan), "x.hare", "food");
+        let last = food.last().copied().flatten().unwrap();
+        assert!((0.0..=100.0).contains(&last), "{last}");
+    }
+}
+
+/// What the case says under `independent`: the closed formula for the height at which a stone bursts counts with an even speed on the
+/// way. The stepped stone gets slower, so it bursts a little lower: 0.5 % (the prototype: 7123.3 m, the formula: 7162.5 m). In one ms it falls 12 m.
+#[test]
+fn a_stone_bursts_a_little_below_the_height_of_the_closed_formula() {
+    let id = "five.stone";
+    let row = data(id);
+    let formula = &row["independent"]["burst height"];
+    assert_eq!(formula["unit"], "m");
+    let formula = formula["value"].as_f64().unwrap();
+    let case = Case::load(id).unwrap();
+    for plan in both() {
+        let run = case.run(&plan);
+        let burst = run.events.iter().find(|e| e.law == "comes.apart").unwrap();
+        let there = watched(id, "x.body", &[("z", "m")], &[burst.at_ms]).run(&plan);
+        let z = all(&there, "x.body", "z")[0].unwrap();
+        let lower = (formula - z) / formula;
+        assert!(
+            (0.0..0.0075).contains(&lower),
+            "{z} m at {} ms, by the formula {formula} m",
+            burst.at_ms
+        );
+    }
+}
+
+/// The energy of a rocket, added up without either kernel. With v(t) = 2500 ln(5000 / (5000 - 40 t)) - g t the fuel gives 1.25e10 J in 100 s; the ship
+/// has 0.5 * 1000 * v(100)^2 = 4.6297e9 J of motion then, and lifting what is still aboard took the integral of m g v, 2.0623e9 J. The gas has the rest,
+/// 5.8080e9 J, less 4000 * 1500 * 10 J because it leaves at 288.15 K and heat is counted from 298.15 K. The prototype has 1.4e9 J of it in the ship.
+#[test]
+fn the_gas_of_a_rocket_takes_its_motion_along() {
+    let tight = Plan {
+        tight: true,
+        ..Plan::default()
+    };
+    let run = Case::load("a.rocket").unwrap().run(&tight);
+    let rows = run.last.account();
+    let heat = rows.iter().find(|row| row.name == "x.sky.H").unwrap();
+    let want = 5.7480e9;
+    assert!(
+        (heat.amount - want).abs() < 1e-3 * want,
+        "{:e} J is not {want:e} J",
+        heat.amount
+    );
 }

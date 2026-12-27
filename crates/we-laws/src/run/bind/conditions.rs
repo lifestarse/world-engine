@@ -62,9 +62,15 @@ fn leaf(s: &mut PlaceScope<'_>, op: CmpOp, left: &Node, right: &Node) -> Result<
     })
 }
 
-/// The conditions of every `if` in the actions of the law and in the lets that they use, for each neighbour of a `sum` too.
-pub(super) fn ifs(s: &mut PlaceScope<'_>, leaves: &mut Vec<Leaf>) -> Result<Vec<Gate>> {
-    let law = s.law;
+/// The conditions of every `if` in the actions of the law and in the lets that they use, for each neighbour of a `sum` too, and in the
+/// energies of `with_mass` that its moves read (`masses`, see [`super::draft::Draft`]). The rates may hold several copies of one `if`; it
+/// stands here once, because all copies change together.
+pub(super) fn ifs(
+    s: &mut PlaceScope<'_>,
+    masses: &BTreeSet<(usize, String, String)>,
+    leaves: &mut Vec<Leaf>,
+) -> Result<Vec<Gate>> {
+    let (book, law) = (s.book, s.law);
     let mut used: BTreeSet<&str> = BTreeSet::new();
     for e in law.acts.iter().flat_map(Act::exprs) {
         used.extend(e.node.names());
@@ -83,6 +89,15 @@ pub(super) fn ifs(s: &mut PlaceScope<'_>, leaves: &mut Vec<Leaf>) -> Result<Vec<
     }
     for e in law.acts.iter().flat_map(Act::exprs) {
         inside(s, &e.node, leaves, &mut out)?;
+    }
+    for (row, giver, taker) in masses {
+        let Some(one) = book.settings.with_mass.get(*row) else {
+            continue;
+        };
+        let before = s.carry(Some([giver.clone(), taker.clone()]));
+        let made = inside(s, &one.energy.node, leaves, &mut out);
+        s.carry(before);
+        made?;
     }
     Ok(out)
 }

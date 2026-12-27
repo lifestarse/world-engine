@@ -6,6 +6,7 @@
 mod acts;
 pub mod build;
 mod conditions;
+mod draft;
 pub mod islands;
 mod push;
 pub mod scope;
@@ -86,10 +87,7 @@ pub enum What {
         grain: Grain,
     },
     /// A reaction. Without `reverse` a negative amount stops the row: `would run its reaction backwards`.
-    Turn {
-        parts: Vec<Part>,
-        reverse: bool,
-    },
+    Turn { parts: Vec<Part>, reverse: bool },
     State {
         slot: SlotId,
         /// If it is the inertia of a motion of its node: one for each such motion.
@@ -108,9 +106,7 @@ pub enum What {
         from_heat: bool,
     },
     /// The change of a speed that follows from another flow of the law. For the solver alone.
-    Follow {
-        speed: SlotId,
-    },
+    Follow { speed: SlotId },
     /// The power of a push, or what else becomes of the energy of motion. For the solver alone.
     Work {
         store: SlotId,
@@ -118,10 +114,7 @@ pub enum What {
         gives: bool,
     },
     /// What has a speed changes its place. The rate is the speed.
-    Way {
-        place: SlotId,
-        speed: SlotId,
-    },
+    Way { place: SlotId, speed: SlotId },
 }
 
 impl What {
@@ -163,7 +156,8 @@ pub struct Flow {
 pub struct HeatPass {
     /// Place in [`Bound::flows`].
     pub flow: usize,
-    /// The temperature of the giver and of the taker, if that end is the heat of a node.
+    /// The temperature of the giver and of the taker, if that end is the heat of a node. None also for an outside node that has no
+    /// temperature, where a push, height or motion gives heat or takes it (its heat never changes).
     pub from: Option<Code>,
     pub to: Option<Code>,
     /// Not held to the second law: the row says `makes_work`, or the energy goes to a carrier.
@@ -248,8 +242,8 @@ pub struct Bound {
     pub pulse: Pulse,
     pub leaves: Vec<Leaf>,
     pub when: Gate,
-    /// The conditions of every `if` that a rate or a let used by one contains, for each neighbour of a `sum` too; a change of one
-    /// is looked for like a change of `when`. Those inside formulas of the library are not in it.
+    /// The conditions of every `if` that a rate or a let used by one contains, for each neighbour of a `sum` and in the energies of
+    /// `with_mass` too; a change of one is looked for like a change of `when`. Those inside formulas of the library are not in it.
     pub ifs: Vec<Gate>,
     pub flows: Vec<Flow>,
     pub heat: Vec<HeatPass>,

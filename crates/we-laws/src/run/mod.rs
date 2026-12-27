@@ -4,11 +4,11 @@
 //! |---|---|
 //! | [`grains`] | whole numbers of 192 bits, in which everything that is kept is counted |
 //! | [`store`] | the table of stores, states and accounts, and what is in them |
-//! | [`place`] | nodes, links and references; a described thing becomes part of the world |
-//! | [`motion`] | what moves, what resists a push, the energy of motion |
+//! | [`place`] | nodes, links and references; a described thing becomes part of the world; what has a speed gets a place |
+//! | [`motion`] | what moves, what resists a push, the energy of motion (it has no store; the sums and every input count it) |
 //! | [`gauge`] | what an expression reads at a place, on plain numbers and on lines with a band |
-//! | [`bind`] | which law acts where, what the others lack, and which nodes are stepped together |
-//! | [`step`] | one step of one island: rates, solver, posting, search for changed conditions, events |
+//! | [`bind`] | which law acts where, what the others lack, pushes and what mass takes along, and which nodes are stepped together |
+//! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
 //! | [`world`] | the front door: place, run, look, give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text and back |
@@ -19,8 +19,8 @@
 //! as a finished look-ahead; everything is walked in the order of names; no gauge reads a sum of small time steps, only
 //! whole ms.
 //!
-//! **Later parts.** Signals add variants to [`bind::What`] and accounts to [`store`]; counted kinds, chance
-//! and changes of what exists come with branch 2 and are refused by name until then.
+//! **Later parts.** Signals (`send`, `gets`) are the next part of this branch; counted kinds, chance, rooms and changes of what exists come with
+//! branch 2. A law that needs one of them is refused by name until then.
 
 pub mod ask;
 pub mod bind;

@@ -6,14 +6,17 @@
 //! book. Only the look-ahead and the list of events are left out. f64 stand as the 16 hex digits of their bits, grains as decimal text.
 //!
 //! Every word is saved with its unit; if the book now gives it another one, the save is refused. The same for the unit of a kind,
-//! and for its kg, its shares, h and c_p: with another number there would be mass or warmth from nowhere.
+//! and for its kg, its shares, h and c_p: with another number there would be mass or warmth from nowhere. The same for the motions of the
+//! book whose speed some node has: a place and a speed are saved as states, and their energy hangs on which inertia belongs to them.
 use super::books::{kept, kind_of};
 use super::grains::Grains;
+use super::motion;
 use super::place::{Link, Node, Pace, Places};
 use super::step::{Memory, LONGEST_MS};
 use super::store::{Owner, Sort, StoreRow, Stores};
 use super::world::{GapNote, GapRow, World};
 use super::{Ms, Totals, MAX_MS};
+use crate::book::settings::Motion;
 use crate::book::{Book, Kind};
 use crate::error::{LawsError, Result};
 use crate::json::{self, Row};
@@ -22,16 +25,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_core::canon::to_canon_string;
 
-/// The number of the form; another one is refused.
-pub const FORMAT: u32 = 1;
+/// The number of the form; another one is refused. 2: with `motions`.
+pub const FORMAT: u32 = 2;
 
-const KEYS: [&str; 15] = [
-    "format", "book", "laws", "now_ms", "tol", "kinds", "words", "fields", "nodes", "links",
-    "stores", "memory", "placed", "gaps", "about",
+const KEYS: [&str; 16] = [
+    "format", "book", "laws", "now_ms", "tol", "kinds", "words", "fields", "motions", "nodes",
+    "links", "stores", "memory", "placed", "gaps", "about",
 ];
 /// What the text is, for whoever opens the file.
 const ABOUT: &str = "a world of we-laws";
 const KIND_KEYS: [&str; 5] = ["unit", "kg", "h", "c_p", "of"];
+const MOTION_KEYS: [&str; 2] = ["speed", "inertia"];
 const NODE_KEYS: [&str; 11] = [
     "outside",
     "stuff",
@@ -119,6 +123,12 @@ pub fn save(world: &World) -> Result<String> {
         of_words.insert(w.to_string(), Value::String(unit));
     }
 
+    let mut moving = Map::new();
+    for (place, m) in motions(book, &world.places) {
+        let row = json!({"speed": m.speed, "inertia": m.inertia});
+        moving.insert(place.to_string(), row);
+    }
+
     let mut memory = Map::new();
     for (law, m) in world.binding.laws.iter().zip(&world.memory) {
         if *m != Memory::default() {
@@ -148,6 +158,7 @@ pub fn save(world: &World) -> Result<String> {
         "kinds": of_kinds,
         "words": of_words,
         "fields": fields,
+        "motions": moving,
         "nodes": nodes,
         "links": links,
         "stores": stores,
@@ -160,6 +171,15 @@ pub fn save(world: &World) -> Result<String> {
         "gaps": gaps,
     });
     to_canon_string(&all).map_err(|e| LawsError::why(format!("the world cannot be saved: {e}")))
+}
+
+/// The motions of the book whose speed is a state of some node, by place. An outside node counts too: it stands still only as long as this is
+/// a speed.
+fn motions<'a>(book: &'a Book, places: &Places) -> BTreeMap<&'a str, &'a Motion> {
+    let has = |speed: &str| places.nodes.values().any(|n| n.state.contains_key(speed));
+    let all = book.settings.motions.iter();
+    let there = all.filter(|(_, m)| has(&m.speed));
+    there.map(|(place, m)| (place.as_str(), m)).collect()
 }
 
 fn node_json(n: &Node) -> Value {
@@ -216,6 +236,8 @@ fn hex(x: f64) -> String {
 /// Opens a save with a book that may have grown since: new rows act from now on ([`World::book_changed`] is then true). A kind, field
 /// or word that the save needs and the book lacks is refused by name. Unknown keys, a missing key or a number of wrong form are
 /// [`crate::LawsError::Save`]; so is a save whose parts do not fit each other (a store without its node, grains and value that differ).
+/// A book by which a saved speed moves another place, or has another inertia, or is no speed at all, is refused: the energy of motion would
+/// change from nowhere. So is one that makes a speed of what was only a state.
 ///
 /// With another book the islands are first brought to now by the laws that the old book had too (by id), then all laws are
 /// bound. A row that was edited so that it joins nodes which were stepped apart acts from now on as well. A share that only one of
@@ -279,6 +301,10 @@ impl Saved {
         made.expect_stores(&row)?;
         let stores = made.stores(book, &row)?;
         let places = made.places(&row, &stores)?;
+        check_motions(book, &places, &row)?;
+        for node in places.nodes.values() {
+            motion::check(book, &stores, node)?;
+        }
         Ok(Saved {
             same_book: hash == book.hash.hex(),
             laws: row.texts("laws")?.into_iter().collect(),
@@ -673,6 +699,36 @@ fn check_words(book: &Book, top: &Row<'_>) -> Result<BTreeSet<String>> {
         out.insert(name);
     }
     Ok(out)
+}
+
+/// The speeds of the save move the same places with the same inertia as in the book.
+fn check_motions(book: &Book, places: &Places, top: &Row<'_>) -> Result<()> {
+    let is = motions(book, places);
+    let mut was = BTreeMap::new();
+    for (place, v) in top.pairs("motions")? {
+        let at = format!("motion {place}");
+        let row = exact(&at, v, &MOTION_KEYS)?;
+        let m = Motion {
+            speed: row.str("speed")?.to_string(),
+            inertia: row.str("inertia")?.to_string(),
+        };
+        was.insert(place, m);
+    }
+    let tell = |m: Option<&Motion>| match m {
+        Some(m) => format!("with the speed {} and the inertia {}", m.speed, m.inertia),
+        None => "not at all".to_string(),
+    };
+    for place in was.keys().chain(is.keys()) {
+        let (old, new) = (was.get(place), is.get(place).copied());
+        if old != new {
+            return wrong(format!(
+                "its nodes move along {place} {}, by the book {}; the energy of motion would not be the same",
+                tell(old),
+                tell(new)
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn refs(row: &Row<'_>) -> Result<BTreeMap<String, String>> {

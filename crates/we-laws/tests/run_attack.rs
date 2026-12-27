@@ -11,7 +11,7 @@ use common::Plan;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use we_laws::run::{Ms, World};
+use we_laws::run::{Ms, Why, World};
 use we_laws::thing::Thing;
 use we_laws::{check, Book, LawsError, Quantity, Sources};
 
@@ -738,33 +738,71 @@ fn what_arrives_is_refused_by_name_only_where_it_would_be_read() {
 }
 
 #[test]
-fn a_push_is_refused_by_name_only_where_something_moves() {
-    let law = json!({"id": "pushes", "on": ["a"], "do": [{"push": "1 N", "to": "a"}]});
-    // What moves cannot even be placed, whoever pushes it.
-    let mut with = joined(json!({}));
-    with["nodes"]["n"]["state"]["vx"] = json!("0 m s^-1");
-    let want = "motion (u.n.vx) is not in this build yet";
-    refused_only_where_it_acts(law, joined(json!({})), "a.vx", with, want);
+fn a_push_acts_only_where_something_moves() {
+    let law = json!({"id": "pushes", "on": ["a"], "outside": "for the test", "do": [{"push": "1 N", "by": "w"}]});
+    let mut thing = joined(json!({}));
+    thing["nodes"]["n"]["state"]["vx"] = json!("3 m s^-1");
+    let mut w = world(json!([law]), &thing);
+    let why = w.why("t", "pushes").unwrap();
+    let acts: Vec<&Why> = why
+        .iter()
+        .filter(|x| matches!(x, Why::Acts { .. }))
+        .collect();
+    assert!(
+        matches!(acts[..], [Why::Acts { key, now: true, .. }] if key == "pushes@t.n"),
+        "{why:?}"
+    );
+    let sleeps = |x: &Why| matches!(x, Why::Sleeps { key, lacks, .. } if key == "pushes@t.o" && *lacks == ["a.vx"]);
+    assert!(why.len() == 2 && why.iter().any(sleeps), "{why:?}");
+
+    // 1 N on 2 kg.
+    w.run_to(2000).unwrap();
+    near(value(&w, "t.n", "vx"), 4.0, 1e-9);
+    near(value(&w, "t.n", "x"), 7.0, 1e-9);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+    closes(&w);
 }
 
 #[test]
-fn a_move_is_refused_by_name_only_where_it_would_lift() {
+fn what_moves_up_needs_a_payer_and_what_moves_down_does_not() {
     let law = json!({"id": "slides", "on": ["a", "b"], "when": "a.damp>0", "do": [
         {"move": "l.gate*1 kg s^-1", "of": "ore", "from": "a", "to": "b"}
     ]});
-    let want = "slides: height (with_mass) is not in this build yet";
-    let with = joined(json!({"damp": "1", "z": "3 m"}));
-    refused_only_where_it_acts(
-        law.clone(),
-        joined(json!({"z": "3 m"})),
-        "a.damp",
-        with,
-        want,
-    );
+    let after = |law: &Value, par: Value| {
+        let mut w = world(json!([law]), &joined(par));
+        w.run_to(1500).unwrap();
+        closes(&w);
+        w
+    };
+    // Down by 2 m: what the height loses is heat where it lands.
+    let w = after(&law, json!({"damp": "1", "z": "3 m"}));
+    let moved = value(&w, "t.o", "kg.ore") - 2.0;
+    near(moved, 1.5, 1e-4);
+    near(value(&w, "t.n", "height"), -moved * 9.8 * 2.0, 1e-6);
+    let warm = 1000.0 * (2.0 + moved) * (value(&w, "t.o", "T") - 300.0);
+    near(warm, moved * 9.8 * 2.0, 1e-3);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+
+    // Up by 1 m and nobody pays: it stands still and says so.
+    let up = json!({"damp": "1", "z": "0 m"});
+    let w = after(&law, up.clone());
+    assert_eq!(value(&w, "t.o", "kg.ore"), 2.0);
+    assert_eq!(value(&w, "t.n", "height"), 0.0);
+    let told = "slides@t.n>t.o/t#0 lift: lifts mass and nobody pays for it; say \"by\" in the move";
+    assert_eq!(gaps(&w), [told]);
+
+    // With somebody who pays it goes up.
+    let mut paid = law.clone();
+    paid["do"][0]["by"] = json!("w");
+    paid["outside"] = json!("for the test");
+    let w = after(&paid, up);
+    let moved = value(&w, "t.o", "kg.ore") - 2.0;
+    near(moved, 1.5, 1e-4);
+    near(value(&w, "t.n", "height"), moved * 9.8, 1e-6);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
 
     // Where only one height is known nothing is lifted, and it moves.
-    let mut w = world(json!([law]), &joined(json!({"damp": "1"})));
-    w.run_to(1500).unwrap();
+    let w = after(&law, json!({"damp": "1"}));
     near(value(&w, "t.o", "kg.ore"), 3.5, 1e-4);
-    closes(&w);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
 }

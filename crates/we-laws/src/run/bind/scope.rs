@@ -10,7 +10,7 @@ use crate::book::scope::{has_tag, over, LawScope, Met, Over, AXES};
 use crate::book::{Book, Law, Reaction};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Fn1, Op};
-use crate::expr::{compile, Named, Node, Scope, Stop, Ty};
+use crate::expr::{compile, Expr, Named, Node, Scope, Stop, Ty};
 use crate::formula::{FormulaId, Signature};
 use crate::unit::Units;
 use std::collections::BTreeMap;
@@ -94,6 +94,8 @@ pub struct PlaceScope<'a> {
     table: LawScope<'a>,
     /// Who `b` and `l` are inside a `sum`.
     neighbour: Option<Neighbour>,
+    /// Inside an energy of `with_mass`: the letters of the row that give and take the mass. It calls them `a` and `b`.
+    carried: Option<[String; 2]>,
 }
 
 impl<'a> PlaceScope<'a> {
@@ -132,6 +134,7 @@ impl<'a> PlaceScope<'a> {
             wants: Vec::new(),
             table: LawScope::new(book, law, reaction)?,
             neighbour: None,
+            carried: None,
         })
     }
 
@@ -232,6 +235,61 @@ impl<'a> PlaceScope<'a> {
             None => Met::Reference,
         }));
         std::mem::replace(&mut self.neighbour, to)
+    }
+
+    /// Goes into an energy of `with_mass` between a giver and a taker, or with None back to the row; gives where it was before.
+    pub(super) fn carry(&mut self, to: Option<[String; 2]>) -> Option<[String; 2]> {
+        std::mem::replace(&mut self.carried, to)
+    }
+
+    /// What a kg takes along from `giver` to `taker`, by an energy of `with_mass`. None: one of the two lacks a word of it, and so it does not
+    /// count; the word is not lacking.
+    pub(super) fn with_mass(
+        &mut self,
+        energy: &Expr,
+        giver: &str,
+        taker: &str,
+    ) -> Result<Option<Vec<Op>>> {
+        let before = self.carry(Some([giver.to_string(), taker.to_string()]));
+        let (lacks, wants) = (self.lacks.len(), self.wants.len());
+        // Every name is asked for, so that it does not matter which one is lacking. Only what this notes is of interest.
+        for name in energy.node.names() {
+            drop(self.name(name));
+        }
+        let made = if self.lacks.len() > lacks {
+            self.lacks.truncate(lacks);
+            self.wants.truncate(wants);
+            Ok(None)
+        } else {
+            compile(&energy.node, self).map(|(code, _)| Some(code.ops().to_vec()))
+        };
+        self.carry(before);
+        made
+    }
+
+    /// A name in an energy of `with_mass`. Numbers and lets of the law mean nothing there.
+    fn of_mass(&mut self, [giver, taker]: &[String; 2], name: &str) -> Result<Named> {
+        let book = self.book;
+        let (letter, what) = match name.split_once('.') {
+            Some(("w", what)) => {
+                let known = self.table.name(name)?;
+                if !known.ops.iter().any(|op| matches!(op, Op::Slot(_))) {
+                    return Ok(known);
+                }
+                let ops = self.cycle(what)?;
+                return Ok(Named { ops, ty: known.ty });
+            }
+            Some(("a", what)) => (giver, what),
+            Some(("b", what)) => (taker, what),
+            _ => {
+                return Err(LawsError::why(format!(
+                    "{name} means nothing in an energy of \"with_mass\""
+                )))
+            }
+        };
+        let ty = Ty::Num(book.settings.word(what)?.dim.clone());
+        let ops = self.of_node(letter, what)?;
+        Ok(Named { ops, ty })
     }
 
     /// A gauge of a node. What an outside node keeps never changes, so it is worked out now.
@@ -594,6 +652,9 @@ impl Reader<f64> for AsTheyAre<'_> {
 
 impl Scope for PlaceScope<'_> {
     fn name(&mut self, name: &str) -> Result<Named> {
+        if let Some(ends) = self.carried.clone() {
+            return self.of_mass(&ends, name);
+        }
         if let Some((_, worked_out)) = self.lets.iter().find(|(n, _)| n == name) {
             return Ok(worked_out.clone());
         }

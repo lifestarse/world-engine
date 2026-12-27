@@ -1,6 +1,6 @@
 # Laws, kinds and things as data
 
-These files are read by the crate `we-laws` (DECISIONS.md 72, 73). The code is only a general kernel: what burns, falls or
+These files are read by the crate `we-laws` (DECISIONS.md 72 to 74). The code is only a general kernel: what burns, falls or
 flows stands here, not in Rust.
 
 | File | What it holds |
@@ -40,8 +40,9 @@ Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the sa
 `we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
 `we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
 
-None of the five things here can be placed yet. They send, push or lift something, or have a speed, and that comes with
-later parts; the answer names what is missing. So try a thing that only holds and passes on heat. Save this as `pan.json`:
+Of the five things here only the dam can be placed yet: `we laws why dam river` tells where its water flows. The other
+four send something, and that comes with a later part; the answer names what is missing. A small thing to begin with is one
+that only holds and passes on heat. Save this as `pan.json`:
 
     {
       "hot_pan": {

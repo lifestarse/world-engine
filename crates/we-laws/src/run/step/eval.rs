@@ -15,6 +15,8 @@ use we_core::math;
 const RAMP: f64 = 1e-3;
 /// A row fades when less than about this share of the scale of a store is left.
 const FADE: f64 = 0.01;
+/// A push out of heat may not drive (`would make motion out of heat`).
+pub(super) const MOTION_OUT_OF_HEAT: &str = "would make motion out of heat";
 /// Below this temperature a giver of heat gives less and less, K.
 const COLD: f64 = 1.001;
 
@@ -254,8 +256,9 @@ fn sides(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Option<Vec<bool>>
         at,
         met: Cell::new(Vec::new()),
     };
-    for f in &law.flows {
-        run(&at.ctx.book.library, &f.rate, &noting, &[], stack).ok()?;
+    // In the order in which [`rates`] works them out.
+    for code in law.flows.iter().map(|f| &f.rate).chain(&law.lifts) {
+        run(&at.ctx.book.library, code, &noting, &[], stack).ok()?;
     }
     Some(noting.met.into_inner())
 }
@@ -265,7 +268,7 @@ fn sides(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Option<Vec<bool>>
 pub enum Rest {
     /// It reads the temperature of something empty. No gap.
     Empty,
-    /// A gap: outside a range, no finite value, a reaction backwards, heat uphill.
+    /// A gap: outside a range, no finite value, a reaction backwards, motion out of heat, a lift without pay, heat uphill.
     Gap(GapNote),
 }
 
@@ -289,12 +292,17 @@ fn rest(ctx: &Ctx<'_>, key: &str, stop: Stop) -> Rest {
     }
 }
 
-fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
-    Rest::Gap(GapNote {
+/// The gap of a law that is not done.
+pub(super) fn refused(law: &Bound, sort: &str, text: &str) -> GapNote {
+    GapNote {
         at: law.key.clone(),
         sort: sort.to_string(),
         text: text.to_string(),
-    })
+    }
+}
+
+fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
+    Rest::Gap(refused(law, sort, text))
 }
 
 /// One amount for each flow, per second in a running row (`rates`).
@@ -306,11 +314,15 @@ fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
 /// * For a running row all are multiplied by one factor: the least of the ramp (the leaves with a ramp count margin / (1e-3 size) cut to 0..1, the
 ///   others 0 or 1, and `and` / `or` take the least / the most; a leaf that cannot be worked out counts 0), of x / (x + 0.01 scale) for each store in
 ///   `stock` that gives in a flow that fades or carries energy, and of T - 0.001 for a giver of heat below 1.001 K.
+///   So a push fades near the end of its payer only while it drives: only then its [`What::Work`] gives. A fixed payer has no end.
 /// * A turn without `reverse` below 0 (more than 1e-30): `would run its reaction backwards`.
-/// * The second law, unless the book switches it off: the sum over the heat passes that are not `free` of amount / T of the taker minus amount /
+/// * A push whose payer is heat may only brake, whatever the book says of the second law: with r its rate and dv the speed against the other (against 0
+///   without one), r dv above 1e-12 |r|, or any r at dv = 0, is `would make motion out of heat`.
+/// * Mass that goes up while nobody pays ([`Bound::lifts`] above 0): `lifts mass and nobody pays for it; say "by" in the move`.
+/// * The second law (lines 975-978), unless the book switches it off: the sum over the heat passes that are not `free` of amount / T of the taker minus amount /
 ///   T of the giver must not be below 0 (slack as in the prototype): `would make heat run uphill without enough work to pay for it`. The
-///   temperature of an empty taker is not known; the law acts only if it is right whatever that temperature is, else it rests. Its
-///   cases are tests of part 3; it stands here because a law that breaks it must never pass in silence.
+///   temperature of an empty taker is not known; the law acts only if it is right whatever that temperature is, else it rests. The work
+///   of a push and what moved mass brings are `free` passes and do not count.
 pub fn rates(
     at: &Point<'_>,
     law: &Bound,
@@ -349,6 +361,19 @@ pub fn rates(
         }
         out.push(if one_way { r.max(0.0) } else { r });
     }
+    for code in &law.lifts {
+        let x = run(lib, code, &env, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;
+        if x > 0.0 {
+            return Err(refusal(
+                law,
+                "lift",
+                "lifts mass and nobody pays for it; say \"by\" in the move",
+            ));
+        }
+    }
+    if makes_motion_of_heat(at, law, &out) {
+        return Err(refusal(law, "motion", MOTION_OUT_OF_HEAT));
+    }
     if at.ctx.book.settings.law_of_heat {
         second_law(at, law, &out, stack)?;
     }
@@ -385,6 +410,24 @@ fn share(g: &Gate, parts: &[f64]) -> f64 {
         Gate::And(v) => v.iter().map(|g| share(g, parts)).fold(1.0, f64::min),
         Gate::Or(v) => v.iter().map(|g| share(g, parts)).fold(0.0, f64::max),
     }
+}
+
+/// Would a push drive that is paid by heat?
+fn makes_motion_of_heat(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> bool {
+    law.flows.iter().zip(amounts).any(|(f, r)| {
+        let What::Push {
+            speed,
+            other,
+            from_heat: true,
+            ..
+        } = &f.what
+        else {
+            return false;
+        };
+        let of = |s: SlotId| level(at.ctx, at.values, s);
+        let dv = of(*speed) - other.map_or(0.0, of);
+        *r != 0.0 && (dv == 0.0 || r * dv > 1e-12 * r.abs())
+    })
 }
 
 fn second_law(

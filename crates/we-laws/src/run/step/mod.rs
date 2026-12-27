@@ -6,14 +6,18 @@
 //! | [`stretch`] | all stores over a part of a step, as lines | `Bend`, `bent`, `at` |
 //! | [`solve`] | ROS2 with an error estimate | `solve_step`, `denom` |
 //! | `impulse` | pushes, moved mass and changed inertia become speeds and work | `post` from line 1168 on, `meet` |
-//! | [`post`] | amounts become grains; nobody gives more than he has | `post` |
+//! | `shares` | how much of each law is done, so that nobody gives more than he has | `post` up to line 1138 |
+//! | [`post`] | amounts become grains; one number on both sides | `post` |
+//! | `heat` | the last heat of a node that runs empty; heat that is not there | `post`, and new |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
+mod heat;
 mod impulse;
 pub mod locate;
 pub mod post;
+mod shares;
 pub mod solve;
 pub mod stretch;
 
@@ -27,7 +31,7 @@ use super::Ms;
 use crate::book::Book;
 use crate::error::{LawsError, Result};
 use eval::{flags, rates, seconds, temperature, Flags, Point, Rest};
-use post::Manner;
+use post::{Manner, Posted};
 use solve::Span;
 use stretch::Course;
 use we_core::math;
@@ -98,7 +102,7 @@ pub struct Ahead {
 ///    again, the step is 1 ms long.
 /// 2. The first try is `pace.step_ms`, not over `longest_ms` of the island, [`LONGEST_MS`], the next date and `limit` (an instant that must
 ///    not be passed: an input, or the end of a look). If `limit` is not after now and no event is due, the step has length 0 and changes nothing.
-/// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a node that still holds
+/// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a law had to be cut because of motion ([`post::post`]), if a node that still holds
 ///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms: if something would not be above
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
@@ -363,9 +367,8 @@ fn attempt(
         return Ok(Tried::Shorter((length as f64 * share) as Ms));
     }
     let laws: Vec<usize> = acting.iter().map(|(l, _)| *l).collect();
-    let manner = Manner::Running {
-        length_s: seconds(length),
-    };
+    let length_s = seconds(length);
+    let manner = Manner::Running { length_s };
     let mut posted = match post::post(ctx, island, &laws, &trial.amounts, span.start, manner) {
         // What comes in a shorter step may still fit the ledger.
         Err(LawsError::Ledger { .. }) if !span.last => return Ok(Tried::Shorter(length / 2)),
@@ -394,17 +397,19 @@ fn attempt(
             &laws,
             &trial.amounts,
             span.start,
-            Manner::Rough,
+            Manner::Rough { length_s },
         )?;
         if posted.moved.is_empty() || !frozen(ctx, isl, &posted.values).is_empty() {
             return Ok(stuck());
         }
     }
+    let mut gaps = trial.gaps;
+    gaps.extend(posted.gaps);
     Ok(Tried::Done(Done {
         values: posted.values,
         moved: posted.moved,
         first: trial.first,
-        gaps: trial.gaps,
+        gaps,
         error: trial.error,
     }))
 }
@@ -447,19 +452,27 @@ fn fire(
                 point.values,
                 Manner::Event,
             )?;
-            let mut short = posted.short;
-            if short.is_empty() {
-                short = frozen(ctx, isl, &posted.values);
+            let Posted {
+                values,
+                moved,
+                mut short,
+                gaps,
+                ..
+            } = posted;
+            let sound = gaps.is_empty();
+            out.gaps.extend(gaps);
+            if sound && short.is_empty() {
+                short = frozen(ctx, isl, &values);
             }
-            if short.is_empty() {
-                done = true;
-                out.values = posted.values;
-                out.moved = posted.moved;
-            } else {
+            if !short.is_empty() {
                 let names = short.iter().filter_map(|s| ctx.stores.row(*s));
                 let names: Vec<&str> = names.map(|r| r.name.as_str()).collect();
                 out.gaps
                     .push(not_done(format!("too little of {}", names.join(", "))));
+            } else if sound {
+                done = true;
+                out.values = values;
+                out.moved = moved;
             }
         }
     }

@@ -1,6 +1,6 @@
 //! Nodes, links and references (`add`, `add_node`, `add_link`, `stuff`, `store`, `notice`, `state`, `temp` of
 //! kernel.py).
-use super::motion::movers;
+use super::motion;
 use super::step::DAY_MS;
 use super::store::{Owner, SlotId, Sort, StoreRow, Stores};
 use super::{Ms, T0};
@@ -95,7 +95,8 @@ impl Places {
     /// on a link whose ends are all outside; more than the ledger holds; a T that nothing in the node can have (`warmth`).
     ///
     /// A node with the speed of a motion as a state can move: its place is a state too (`movable`, lines 369-373), taken from the numbers of
-    /// the node or else 0. Refused: such a node without its inertia, and an outside node with a speed other than 0.
+    /// the node or else 0. Refused: such a node without its inertia or with one that is not above 0; a node without mass that has a speed
+    /// other than 0 where the mass is the inertia (at speed 0 it may stand there empty); an outside node with a speed other than 0.
     pub fn add(
         &mut self,
         book: &Book,
@@ -326,17 +327,8 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
 fn movable(book: &Book, stores: &mut Stores, node: &mut Node) -> Result<()> {
     let metre = book.units.parse("m")?;
     for (place, m) in &book.settings.motions {
-        let Some(speed) = node.state.get(&m.speed) else {
-            continue;
-        };
-        if node.outside {
-            if stores.value(*speed) != 0.0 {
-                let why = format!("is outside and has the speed {}; nothing moves it", m.speed);
-                return Err(LawsError::why(why).at(&node.name));
-            }
-            continue;
-        }
-        if node.state.contains_key(place) {
+        let moves = !node.outside && node.state.contains_key(&m.speed);
+        if !moves || node.state.contains_key(place) {
             continue;
         }
         let long = book.settings.word(place)?.dim == metre;
@@ -349,7 +341,8 @@ fn movable(book: &Book, stores: &mut Stores, node: &mut Node) -> Result<()> {
         let slot = open_state(stores, &node.name, &node.name, place, &row)?;
         node.state.insert(place.clone(), slot);
     }
-    movers(book, node).map(drop)
+    motion::check(book, stores, node)?;
+    motion::no_empty_flight(book, stores, node)
 }
 
 /// The ends of a link: the full name of each node, and whether it is outside.

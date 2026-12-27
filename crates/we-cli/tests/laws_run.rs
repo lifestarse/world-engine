@@ -296,7 +296,32 @@ fn the_same_command_gives_the_same_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Pushes and signals come with later parts; until then a thing that needs them is refused with the name of the law.
+/// The dam of the shipped files, half an hour after the breach began; the numbers are those of the prototype.
+#[test]
+fn the_shipped_dam_breaks_and_the_water_goes_down_the_river() {
+    let dir = tmp("dam");
+    let text = std::fs::read_to_string(shipped().join("things.json")).unwrap();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let file = put(&dir, "dam.json", &json!({"dam": all["dam"]}).to_string());
+    let v = good(&["run", &file, "--for", "30m"]);
+    let laws = json!(["breach.flow", "breach.wear", "river"]);
+    assert_eq!(v["wakes"]["dam"]["laws"], laws);
+    let nodes = &v["states"][0]["nodes"];
+    for (node, word, want, off) in [
+        ("dam.dam", "width", 1.9694, 0.01),
+        ("dam.dam", "sill", 7.5275, 0.01),
+        ("dam.lake", "kg.water", 9.873e8, 2e5),
+        ("dam.r1", "kg.water", 1.0742e7, 1e5),
+    ] {
+        let got = num(&nodes[node][word]["value"]);
+        assert!((got - want).abs() < off, "{node} {word}: {got}");
+    }
+    assert_eq!(v["gaps"], json!([]));
+    assert_eq!(v["books"]["close"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Signals come with a later part; until then a thing that needs them is refused with the name of the law.
 #[test]
 fn a_thing_whose_laws_send_is_refused_by_name() {
     let dir = tmp("send");

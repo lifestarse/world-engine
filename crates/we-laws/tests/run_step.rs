@@ -26,7 +26,10 @@ const TIGHT: f64 = 0.001;
 
 fn checked(laws: Value, reactions: Value, thing: &Value) -> Checked {
     let book = json!({
-        "world": {"T_air": "300 K", "c": "299792458 m s^-1"},
+        "world": {"T_air": "300 K", "c": "299792458 m s^-1", "g": "10 m s^-2"},
+        "fields": ["height"],
+        "motions": {"p": {"speed": "u", "inertia": "m"}, "ang": {"speed": "om", "inertia": "moi"}},
+        "with_mass": [{"store": "height", "energy": "w.g*(a.z-b.z)"}],
         "cycles": {"round": "1000 s"},
         "words": {
             "x": ["1", "a number"],
@@ -39,7 +42,15 @@ fn checked(laws: Value, reactions: Value, thing: &Value) -> Checked {
             "held": ["J", "what is stored"],
             "drain": ["W", "what is drawn out"],
             "cond": ["W K^-1", "heat that passes for each degree"],
-            "pump": ["kg s^-1", "what is pumped"]
+            "pump": ["kg s^-1", "what is pumped"],
+            "p": ["m", "a place on a way"],
+            "u": ["m s^-1", "how fast it goes on it"],
+            "pull": ["kg m s^-2", "a force"],
+            "drag": ["kg s^-1", "force for each m/s"],
+            "ang": ["1", "how far it has turned"],
+            "om": ["s^-1", "how fast it turns"],
+            "moi": ["kg m^2", "what resists turning"],
+            "slim": ["kg m^2 s^-1", "how fast that gets less"]
         },
         "kinds": {
             "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
@@ -664,6 +675,403 @@ fn a_law_with_dates_happens_on_each_if_its_condition_holds_then() {
     assert_eq!(of("rings"), [5000, 15_000, 25_000, 35_000]);
     assert_eq!(of("third"), [25_000, 35_000]);
     assert_eq!((get(&w, "a", "x"), get(&w, "a", "y")), (4.0, 2.0));
+}
+
+// ---- motion ----
+
+/// What a speed holds, J.
+fn motion(w: &World, node: &str, kg: f64) -> f64 {
+    let u = get(w, node, "u");
+    0.5 * kg * u * u
+}
+
+/// A row for `a`, and beside the push whatever else it says.
+fn pushes(push: Value) -> Value {
+    json!([{"id": "pushes", "on": ["a"], "do": [push]}])
+}
+
+fn runner(kg: &str, u: &str, held: &str) -> Value {
+    one(json!({
+        "stuff": {"k1": kg}, "energy": {"held": held}, "state": {"u": u, "x": "0"},
+        "par": {"pull": "10 kg m s^-2", "drag": "0.5 kg s^-1"}
+    }))
+}
+
+#[test]
+fn a_constant_force_moves_as_the_closed_formula_says() {
+    let laws = json!([{"id": "pushes", "on": ["a"], "outside": "for the test", "do": [{"push": "a.pull", "along": "p", "by": "w"}]}]);
+    for tol in [World::TOLERANCE, TIGHT] {
+        let mut w = world(laws.clone(), &runner("2 kg", "1 m s^-1", "0 J"), tol);
+        for s in [1, 7, 60] {
+            w.run_to(s * 1000).unwrap();
+            let t = s as f64;
+            let seen = w.look(s * 1000).unwrap();
+            near(get(&seen, "a", "u"), 1.0 + 5.0 * t, 1e-9 * t);
+            near(get(&seen, "a", "p"), t + 2.5 * t * t, 1e-9 * t * t);
+            closes(&seen);
+        }
+        assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+    }
+}
+
+#[test]
+fn a_store_pays_for_a_push_what_the_speed_gains() {
+    let mut w = world(
+        pushes(json!({"push": "a.pull", "along": "p", "by": "a.held"})),
+        &runner("2 kg", "0 m s^-1", "1000 J"),
+        World::TOLERANCE,
+    );
+    for s in 1..=5 {
+        w.run_to(s * 1000).unwrap();
+        closes(&w);
+        near(1000.0 - get(&w, "a", "held"), motion(&w, "a", 2.0), 1e-9);
+    }
+    let end = w.look(5000).unwrap();
+    near(get(&end, "a", "u"), 25.0, 0.01);
+    // Nothing of it became heat.
+    near(get(&end, "a", "T"), 300.0, 1e-9);
+}
+
+#[test]
+fn braking_goes_into_heat() {
+    for (tol, off) in [(World::TOLERANCE, 0.05), (TIGHT, 5e-4)] {
+        let mut w = world(
+            pushes(json!({"push": "-a.drag*a.u", "along": "p", "to": "a"})),
+            &runner("1 kg", "10 m s^-1", "0 J"),
+            tol,
+        );
+        w.run_to(4000).unwrap();
+        let end = w.look(4000).unwrap();
+        near(get(&end, "a", "u"), 10.0 * math::exp(-2.0), off);
+        let warm = 1000.0 * (get(&end, "a", "T") - 300.0);
+        near(warm, 50.0 - motion(&end, "a", 1.0), 1e-6);
+        assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+        closes(&end);
+    }
+}
+
+/// `a` and `b` with one link.
+fn pair(a: Value, b: Value, par: Value) -> Value {
+    json!({"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b", "par": par}]})
+}
+
+#[test]
+fn a_push_against_another_keeps_the_sum_of_momentum() {
+    let laws = json!([{"id": "pushes", "on": ["a", "b"], "do": [
+        {"push": "l.pull-l.drag*(a.u-b.u)", "along": "p", "by": "a.held", "to": "b", "against": "b"}
+    ]}]);
+    let thing = pair(
+        json!({"stuff": {"k1": "1 kg"}, "energy": {"held": "1e4 J"}, "state": {"u": "3 m s^-1"}}),
+        json!({"stuff": {"k1": "4 kg"}, "state": {"u": "-1 m s^-1"}}),
+        json!({"pull": "10 kg m s^-2", "drag": "0.5 kg s^-1"}),
+    );
+    let mut w = world(laws, &thing, World::TOLERANCE);
+    for s in 1..=20 {
+        w.run_to(s * 1000).unwrap();
+        near(get(&w, "a", "u") + 4.0 * get(&w, "b", "u"), -1.0, 1e-9);
+        closes(&w);
+    }
+    assert!(get(&w, "a", "u") > 10.0);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+}
+
+#[test]
+fn an_event_stops_something_and_keeps_its_energy() {
+    let laws = json!([{"id": "stops", "on": ["a"], "event": true, "do": [
+        {"push": "-a.m*a.u", "along": "p", "to": "a.held"}
+    ]}]);
+    let mut w = world(laws, &runner("2 kg", "7 m s^-1", "1 J"), World::TOLERANCE);
+    w.run_to(1000).unwrap();
+    assert!(w.events()[0].done, "{:?}", gaps(&w));
+    near(get(&w, "a", "u"), 0.0, 1e-12);
+    near(get(&w, "a", "held"), 50.0, 1e-9);
+    closes(&w);
+}
+
+#[test]
+fn an_event_that_its_payer_cannot_pay_does_nothing() {
+    // 0.5 x 2 kg x (10 m/s)^2 = 100 J. At the start it stands, so force times speed says 0.
+    let hurls = |held: &str| {
+        let laws = json!([{"id": "hurls", "on": ["a"], "event": true, "num": {"kick": "20 kg m s^-1"}, "do": [
+            {"push": "kick", "along": "p", "by": "a.held"}, {"state": "a.x", "by": "1"}
+        ]}]);
+        let mut w = world(laws, &runner("2 kg", "0 m s^-1", held), World::TOLERANCE);
+        w.run_to(1000).unwrap();
+        closes(&w);
+        w
+    };
+    let w = hurls("101 J");
+    assert_eq!((get(&w, "a", "u"), get(&w, "a", "x")), (10.0, 1.0));
+    near(get(&w, "a", "held"), 1.0, 1e-9);
+    let w = hurls("99 J");
+    assert_eq!((get(&w, "a", "u"), get(&w, "a", "x")), (0.0, 0.0));
+    assert_eq!(get(&w, "a", "held"), 99.0);
+    let told = ["hurls@t.a not done: not done: too little of t.a.E.held"];
+    assert_eq!(gaps(&w), told);
+}
+
+#[test]
+fn a_payer_that_runs_out_stops_the_push_and_not_the_speed() {
+    for tol in [World::TOLERANCE, TIGHT] {
+        let mut w = world(
+            pushes(json!({"push": "a.pull", "along": "p", "by": "a.held"})),
+            &runner("1 kg", "0 m s^-1", "50 J"),
+            tol,
+        );
+        let mut before = 0.0;
+        for ms in 1..=400 {
+            w.run_to(ms * 50).unwrap();
+            let u = get(&w, "a", "u");
+            assert!(u >= before - 1e-6, "{u} after {before} at {} ms", ms * 50);
+            assert!(get(&w, "a", "held") >= 0.0);
+            near(50.0 - get(&w, "a", "held"), motion(&w, "a", 1.0), 1e-9);
+            closes(&w);
+            before = u;
+        }
+        // All of it is in the speed.
+        near(before, 10.0, 0.01);
+    }
+}
+
+#[test]
+fn heat_brakes_and_does_not_drive() {
+    let mut w = world(
+        pushes(json!({"push": "a.pull", "along": "p", "to": "a"})),
+        &runner("1 kg", "10 m s^-1", "0 J"),
+        World::TOLERANCE,
+    );
+    w.run_to(5000).unwrap();
+    assert_eq!(get(&w, "a", "u"), 10.0);
+    let told = ["pushes@t.a motion: would make motion out of heat"];
+    assert_eq!(gaps(&w), told);
+    closes(&w);
+
+    // An event that would throw it back harder than it came.
+    let laws = json!([{"id": "stops", "on": ["a"], "event": true, "do": [
+        {"push": "-3*a.m*a.u", "along": "p", "to": "a"}
+    ]}]);
+    let mut w = world(laws, &runner("1 kg", "10 m s^-1", "0 J"), World::TOLERANCE);
+    w.run_to(1000).unwrap();
+    assert_eq!((get(&w, "a", "u"), w.events()[0].done), (10.0, false));
+    let told = ["stops@t.a motion: would make motion out of heat"];
+    assert_eq!(gaps(&w), told);
+    closes(&w);
+}
+
+#[test]
+fn a_constant_friction_ends_within_a_ms_of_rest() {
+    let laws = json!([{"id": "rubs", "on": ["a"], "when": "a.u>0*a.u", "do": [
+        {"push": "-a.pull", "along": "p", "to": "a"}
+    ]}]);
+    let mut w = world(laws, &runner("1 kg", "3 m s^-1", "0 J"), World::TOLERANCE);
+    w.run_to(2000).unwrap();
+    let end = w.look(2000).unwrap();
+    // 10 m/s^2 in 1 ms, and then it is off.
+    assert!(get(&end, "a", "u").abs() < 0.011, "{}", get(&end, "a", "u"));
+    near(get(&end, "a", "p"), 0.45, 0.02);
+    closes(&end);
+}
+
+#[test]
+fn mass_takes_its_speed_along() {
+    let par = json!({"pump": "0.1 kg s^-1"});
+    let a = json!({"stuff": {"k1": "10 kg"}, "state": {"u": "2 m s^-1"}});
+    let run = |b: Value| {
+        let mut w = world(pump(), &pair(a.clone(), b, par.clone()), World::TOLERANCE);
+        w.run_to(10_000).unwrap();
+        let end = w.look(10_000).unwrap();
+        assert!(gaps(&end).is_empty(), "{:?}", gaps(&end));
+        // The rest of it goes on as it went.
+        assert_eq!(get(&end, "a", "u"), 2.0);
+        closes(&end);
+        end
+    };
+    // To something else that moves: 1 kg with 2 m/s to 10 kg at rest.
+    let w = run(json!({"stuff": {"k1": "10 kg"}, "state": {"u": "0 m s^-1"}}));
+    let moved = get(&w, "b", "kg.k1") - 10.0;
+    near(moved, 1.0, 1e-3);
+    near(get(&w, "b", "u"), 2.0 * moved / (10.0 + moved), 1e-9);
+    let warm = 2.0 * moved - motion(&w, "b", 10.0 + moved);
+    near(
+        1000.0 * (10.0 + moved) * (get(&w, "b", "T") - 300.0),
+        warm,
+        1e-2,
+    );
+    // To something that stands: all of it is heat.
+    let w = run(json!({"stuff": {"k1": "10 kg"}}));
+    let moved = get(&w, "b", "kg.k1") - 10.0;
+    near(
+        1000.0 * (10.0 + moved) * (get(&w, "b", "T") - 300.0),
+        2.0 * moved,
+        1e-2,
+    );
+    // To the outside.
+    run(json!({"outside": true, "stuff": {"k1": "10 kg"}}));
+}
+
+#[test]
+fn a_moving_tank_that_runs_dry_gives_all_its_motion() {
+    let thing = pair(
+        json!({"stuff": {"k1": "2 kg"}, "T": "350 K", "state": {"u": "5 m s^-1"}}),
+        json!({"stuff": {"k1": "3 kg"}, "state": {"u": "0 m s^-1"}}),
+        json!({"pump": "0.1 kg s^-1"}),
+    );
+    let mut w = world(pump(), &thing, World::TOLERANCE);
+    w.run_to(60_000).unwrap();
+    assert_eq!(get(&w, "a", "kg.k1"), 0.0);
+    assert_eq!(get(&w, "a", "u"), 5.0);
+    near(get(&w, "b", "u"), 2.0, 1e-9);
+    // Two at 350 K and three at 300 K, and 25 J - 10 J from the meeting.
+    near(get(&w, "b", "T"), 320.0 + 15.0 / 5000.0, 1e-6);
+    closes(&w);
+}
+
+fn turner(moi: &str, om: &str, held: &str) -> Value {
+    one(json!({
+        "stuff": {"k1": "1 kg"}, "energy": {"held": held}, "state": {"moi": moi, "om": om},
+        "par": {"slim": "0.1 kg m^2 s^-1"}
+    }))
+}
+
+#[test]
+fn what_draws_in_turns_faster_and_pays_for_it() {
+    let laws = json!([{"id": "draws", "on": ["a"], "do": [{"state": "a.moi", "by": "-a.slim", "pays": "a.held"}]}]);
+    let mut w = world(
+        laws,
+        &turner("2 kg m^2", "3 s^-1", "100 J"),
+        World::TOLERANCE,
+    );
+    w.run_to(10_000).unwrap();
+    let end = w.look(10_000).unwrap();
+    let (moi, om) = (get(&end, "a", "moi"), get(&end, "a", "om"));
+    near(moi, 1.0, 1e-2);
+    near(moi * om, 6.0, 1e-9);
+    near(
+        get(&end, "a", "held"),
+        100.0 - (0.5 * moi * om * om - 9.0),
+        1e-9,
+    );
+    assert!(gaps(&end).is_empty(), "{:?}", gaps(&end));
+    closes(&end);
+}
+
+#[test]
+fn an_inertia_stays_above_zero() {
+    let laws = |by: &str, event: bool| {
+        let act = json!({"state": "a.moi", "by": by, "pays": "a.held"});
+        let mut law = json!({"id": "draws", "on": ["a"], "do": [act]});
+        if event {
+            law["event"] = json!(true);
+        }
+        json!([law])
+    };
+    let told = "draws@t.a inertia: an inertia must stay above zero".to_string();
+    // It would be 0 after 2 s.
+    let mut w = world(
+        laws("-a.slim", false),
+        &turner("0.2 kg m^2", "0 s^-1", "100 J"),
+        World::TOLERANCE,
+    );
+    w.run_to(2100).unwrap();
+    assert!(get(&w, "a", "moi") > 0.0);
+    assert!(gaps(&w).contains(&told), "{:?}", gaps(&w));
+    closes(&w);
+
+    let mut w = world(
+        laws("-a.moi", true),
+        &turner("2 kg m^2", "3 s^-1", "100 J"),
+        World::TOLERANCE,
+    );
+    w.run_to(1000).unwrap();
+    assert_eq!((get(&w, "a", "moi"), get(&w, "a", "om")), (2.0, 3.0));
+    assert_eq!((gaps(&w), w.events()[0].done), (vec![told], false));
+    closes(&w);
+}
+
+#[test]
+fn what_is_lifted_needs_somebody_who_pays() {
+    let run = |by: Option<&str>| {
+        let mut act = json!({"move": "l.pump", "of": "k1", "from": "a", "to": "b"});
+        if let Some(by) = by {
+            act["by"] = json!(by);
+        }
+        let laws = json!([{"id": "pumps", "on": ["a", "b"], "do": [act]}]);
+        let thing = pair(
+            json!({"stuff": {"k1": "5 kg"}, "energy": {"held": "1e4 J"}, "par": {"z": "0 m"}}),
+            json!({"stuff": {"k1": "1 kg"}, "par": {"z": "20 m"}}),
+            json!({"pump": "0.1 kg s^-1"}),
+        );
+        let mut w = world(laws, &thing, World::TOLERANCE);
+        w.run_to(10_000).unwrap();
+        closes(&w);
+        w.look(10_000).unwrap()
+    };
+    let w = run(None);
+    assert_eq!(get(&w, "a", "kg.k1"), 5.0);
+    let told =
+        ["pumps@t.a>t.b/t#0 lift: lifts mass and nobody pays for it; say \"by\" in the move"];
+    assert_eq!(gaps(&w), told);
+    let w = run(Some("a.held"));
+    let moved = 5.0 - get(&w, "a", "kg.k1");
+    near(moved, 1.0, 1e-2);
+    // 10 m/s^2 x 20 m.
+    near(1e4 - get(&w, "a", "held"), 200.0 * moved, 1e-6);
+    assert!(gaps(&w).is_empty(), "{:?}", gaps(&w));
+}
+
+#[test]
+fn the_edge_of_a_place_is_found_to_the_ms() {
+    // 2.5 m/s^2 x t^2 = 10 m after 2 s.
+    let laws = json!([
+        {"id": "pushes", "on": ["a"], "outside": "for the test", "do": [{"push": "a.pull", "along": "p", "by": "w"}]},
+        {"id": "marks", "on": ["a"], "event": true, "num": {"far": "10 m"}, "when": "a.p>far", "do": [{"state": "a.x", "by": "1"}]}
+    ]);
+    for tol in [World::TOLERANCE, TIGHT] {
+        let mut w = world(laws.clone(), &runner("2 kg", "0 m s^-1", "0 J"), tol);
+        w.run_to(3000).unwrap();
+        assert_eq!(dates(&w).len(), 1);
+        near(dates(&w)[0] as f64, 2001.0, 1.0);
+    }
+}
+
+#[test]
+fn slices_change_no_bit_of_motion() {
+    let make = || {
+        let laws = json!([
+            {"id": "pushes", "on": ["a", "b"], "do": [
+                {"push": "l.pull-l.drag*(a.u-b.u)", "along": "p", "by": "a.held", "to": "b", "against": "b"}
+            ]},
+            {"id": "pumps", "on": ["a", "b"], "do": [{"move": "l.pump", "of": "k1", "from": "a", "to": "b"}]}
+        ]);
+        let thing = pair(
+            json!({"stuff": {"k1": "3 kg"}, "energy": {"held": "200 J"}, "state": {"u": "3 m s^-1"}}),
+            json!({"stuff": {"k1": "4 kg"}, "state": {"u": "-1 m s^-1"}}),
+            json!({"pull": "10 kg m s^-2", "drag": "0.5 kg s^-1", "pump": "0.1 kg s^-1"}),
+        );
+        world(laws, &thing, World::TOLERANCE)
+    };
+    let mut whole = make();
+    whole.run_to(20_000).unwrap();
+    closes(&whole);
+    let mut sliced = make();
+    for ms in (0..=20_000).step_by(617).chain([20_000]) {
+        sliced.run_to(ms).unwrap();
+        closes(&sliced.look(ms + 5).unwrap());
+    }
+    assert_eq!(whole.save().unwrap(), sliced.save().unwrap());
+}
+
+#[test]
+fn what_is_only_read_is_no_unknown() {
+    let scene = Scene::new(
+        json!([{"id": "rises", "on": ["a"], "do": [{"state": "a.x", "by": "a.k*a.y*(a.T/a.T)"}]}]),
+        &one(
+            json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0", "y": "1"}, "par": {"k": "1 s^-1"}}),
+        ),
+    );
+    let island = &scene.binding.islands[0];
+    assert_eq!(island.moving, [scene.place("t.a.x")]);
+    assert!(island.slots.len() > 3);
 }
 
 // ---- the length of a step ----

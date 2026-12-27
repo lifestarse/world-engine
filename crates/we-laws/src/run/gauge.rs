@@ -18,6 +18,10 @@ use crate::thing::LEAST_CAPACITY;
 /// a law that reads it rests.
 pub const EMPTY: &str = "the temperature of something empty";
 
+/// The mass of a node is read with this much more, kg, so that a rate can be divided by it. A node whose mass is read as no more than
+/// this has none: one grain of mass alone would be seen beside it.
+pub const NO_MASS: f64 = 1e-30;
+
 /// The heat of a node and what holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warmth {
@@ -82,7 +86,7 @@ pub enum Gauge {
     Level(SlotId),
     /// An amount of a kind, or of all kinds with a tag: the sum of max(x, 0).
     Amount(Vec<SlotId>),
-    /// `a.m`: the sum of amount x kg, plus 1e-30 kg.
+    /// `a.m`: the sum of amount x kg, plus [`NO_MASS`].
     Mass(Vec<(SlotId, f64)>),
     /// `a.gas`: the sum of max(x, 0) / M.
     Moles(Vec<(SlotId, f64)>),
@@ -141,9 +145,8 @@ impl Gauge {
         match self {
             Gauge::Level(s) => at.level(*s),
             Gauge::Amount(kinds) => total(kinds.iter().map(|s| there(at, *s))),
-            Gauge::Mass(kinds) => {
-                total(kinds.iter().map(|(s, kg)| at.level(*s)?.mul(V::of(*kg))))?.add(V::of(1e-30))
-            }
+            Gauge::Mass(kinds) => total(kinds.iter().map(|(s, kg)| at.level(*s)?.mul(V::of(*kg))))?
+                .add(V::of(NO_MASS)),
             Gauge::Moles(kinds) => total(
                 kinds
                     .iter()

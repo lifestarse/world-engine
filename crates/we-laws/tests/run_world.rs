@@ -472,3 +472,198 @@ fn time_only_goes_on_and_not_for_ever() {
         );
     }
 }
+
+/// What moves along x and is slowed by rubbing, which warms it; sand that trickles out of it; a wheel that turns.
+fn moving_book() -> Value {
+    json!({
+        "world": {"T_air": "288.15 K"},
+        "motions": {
+            "x": {"speed": "vx", "inertia": "m"},
+            "turned": {"speed": "spin", "inertia": "I"}
+        },
+        "words": {
+            "x": ["m", "place along x"],
+            "vx": ["m s^-1", "speed along x"],
+            "turned": ["1", "angle"],
+            "spin": ["s^-1", "speed of turning"],
+            "I": ["kg m^2", "what resists a turn"],
+            "heft": ["kg", "another inertia"],
+            "rub": ["kg s^-1", "force of rubbing per speed"],
+            "loose": ["s^-1", "share that trickles in a second"]
+        },
+        "kinds": {
+            "ore": {"of": {"ore": 1}, "c_p": "1000 J kg^-1 K^-1"},
+            "sand": {"of": {"sand": 1}, "h": "-3e5 J kg^-1", "c_p": "800 J kg^-1 K^-1"}
+        },
+        "laws": [
+            {"id": "rubs", "on": ["a"], "do": [{"push": "-a.rub*a.vx", "along": "x", "to": "a"}]},
+            {"id": "trickles", "on": ["a", "b"],
+             "do": [{"move": "l.loose*a.kg.sand", "of": "sand", "from": "a", "to": "b"}]}
+        ]
+    })
+}
+
+fn moving_things() -> Value {
+    json!({
+        "nodes": {
+            "sled": {"stuff": {"ore": "10 kg", "sand": "4 kg"}, "T": "300 K",
+                     "state": {"vx": "5 m s^-1"}, "par": {"x": "2 m", "rub": "0.5 kg s^-1"}},
+            "tray": {"stuff": {"ore": "1 kg"}, "T": "300 K"},
+            "wheel": {"state": {"spin": "3 s^-1", "I": "2 kg m^2"}},
+            "frame": {"state": {"vx": "0 m s^-1"}}
+        },
+        "links": [{"a": "sled", "b": "tray", "par": {"loose": "0.01 s^-1"}}]
+    })
+}
+
+fn moving() -> World {
+    let (book, thing) = checked(&moving_book(), &moving_things());
+    let mut w = World::new(book, World::TOLERANCE).unwrap();
+    w.place("x", &thing).unwrap();
+    w
+}
+
+/// What the hand gave in joules; below 0, as it came out of the outside.
+fn by_hand(w: &World) -> f64 {
+    let account = w.account();
+    let row = account.iter().find(|r| r.name == "~out.E.given/hand");
+    row.map_or(0.0, |r| r.amount)
+}
+
+#[test]
+fn a_hand_on_a_speed_or_an_inertia_pays_for_the_motion() {
+    let mut w = moving();
+    w.run_to(10_001).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+    assert_eq!(by_hand(&w), 0.0);
+    // 0.5 I spin^2: 9 J, then 25 J, then 50 J. A place costs nothing.
+    for (word, to, paid) in [
+        ("spin", "5 s^-1", -16.0),
+        ("I", "4 kg m^2", -41.0),
+        ("turned", "100", -41.0),
+        ("spin", "0 s^-1", 9.0),
+    ] {
+        let to = q(&w, to);
+        w.set("x.wheel", word, &to).unwrap();
+        assert_eq!(value(&w, "x.wheel", word), to.value);
+        assert_eq!(by_hand(&w), paid, "{word}");
+        assert!(w.books().unwrap().is_zero(), "{word}");
+    }
+    w.run_to(60_000).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+}
+
+#[test]
+fn given_mass_comes_with_the_speed_of_its_node() {
+    let mut w = moving();
+    w.run_to(10_001).unwrap();
+    let (v, t) = (value(&w, "x.sled", "vx"), value(&w, "x.sled", "T"));
+    assert!(v > 0.0 && v < 5.0, "{v}");
+    let (some, back) = (q(&w, "3 kg"), q(&w, "-3 kg"));
+    w.give("x.sled", "ore", &some).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+    assert_eq!(value(&w, "x.sled", "vx").to_bits(), v.to_bits());
+    let want = 3.0 * 1000.0 * (t - 298.15) + 0.5 * 3.0 * v * v;
+    assert!((by_hand(&w) + want).abs() < 1e-6, "{} {want}", by_hand(&w));
+    w.give("x.sled", "ore", &back).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+    assert_eq!(value(&w, "x.sled", "vx").to_bits(), v.to_bits());
+    assert!(by_hand(&w).abs() < 1e-6, "{}", by_hand(&w));
+    w.run_to(60_000).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+}
+
+#[test]
+fn nothing_cannot_have_a_speed() {
+    let mut w = moving();
+    w.run_to(1_500).unwrap();
+    let (rest, go) = (q(&w, "0 m s^-1"), q(&w, "2 m s^-1"));
+    let (some, back) = (q(&w, "2 kg"), q(&w, "-2 kg"));
+    let text = w.save().unwrap();
+    for (node, word, to, says) in [
+        ("x.frame", "vx", "2 m s^-1", "x.frame: without any mass"),
+        ("x.wheel", "I", "0 kg m^2", "x.wheel: its inertia I is 0"),
+        ("x.wheel", "I", "-1 kg m^2", "x.wheel: its inertia I is -1"),
+    ] {
+        let to = q(&w, to);
+        let e = w.set(node, word, &to).unwrap_err().to_string();
+        assert!(e.starts_with(says), "{e}");
+        assert_eq!(w.save().unwrap(), text, "{node} {word}");
+    }
+
+    w.give("x.frame", "ore", &some).unwrap();
+    w.set("x.frame", "vx", &go).unwrap();
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+    let text = w.save().unwrap();
+    // The last mass does not go while it moves, and no energy is left behind in silence.
+    let e = w.give("x.frame", "ore", &back).unwrap_err().to_string();
+    assert!(e.contains("without any mass"), "{e}");
+    assert_eq!(w.save().unwrap(), text);
+    w.set("x.frame", "vx", &rest).unwrap();
+    w.give("x.frame", "ore", &back).unwrap();
+    assert_eq!(value(&w, "x.frame", "kg.ore"), 0.0);
+    assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
+}
+
+#[test]
+fn slices_and_looks_change_no_bit_of_a_motion() {
+    let story = |cuts: &[i64]| {
+        let mut w = moving();
+        for part in [0..20_000, 20_000..60_000] {
+            for cut in cuts.iter().filter(|c| part.contains(*c)) {
+                w.run_to(*cut).unwrap();
+                w.look(cut + 77).unwrap();
+                w.get("x.sled", "x").unwrap();
+            }
+            w.run_to(part.end).unwrap();
+            let faster = q(&w, "6 m s^-1");
+            w.set("x.sled", "vx", &faster).unwrap();
+        }
+        w.run_to(100_000).unwrap();
+        w
+    };
+    let whole = story(&[]);
+    let mut dice = Dice(11);
+    let mut cuts: Vec<i64> = (0..60).map(|_| dice.below(60_000)).collect();
+    cuts.sort_unstable();
+    assert_eq!(whole.save().unwrap(), story(&cuts).save().unwrap());
+    assert!(whole.books().unwrap().is_zero(), "{:?}", whole.books());
+    let (x, v) = (value(&whole, "x.sled", "x"), value(&whole, "x.sled", "vx"));
+    assert!(v > 0.0 && v < 6.0, "{v}");
+    assert!(x > 2.0 && x < 2.0 + 6.0 * 100.0, "{x}");
+}
+
+#[test]
+fn place_speed_and_mass_are_read_at_any_look() {
+    let w = moving();
+    let mut before = 2.0;
+    for at in [1, 500, 7_777, 30_000] {
+        let seen = w.look(at).unwrap();
+        let x = value(&seen, "x.sled", "x");
+        assert!(x > before, "{at}: {x}");
+        before = x;
+        assert!(value(&seen, "x.sled", "vx") < 5.0);
+        assert!(value(&seen, "x.sled", "m") < 14.0);
+        // Nothing slows the wheel.
+        assert_eq!(value(&seen, "x.wheel", "spin"), 3.0);
+        let turned = 3.0 * at as f64 / 1000.0;
+        assert!((value(&seen, "x.wheel", "turned") - turned).abs() < 1e-9);
+    }
+    let words = w.words("x.sled").unwrap();
+    assert_eq!(words, ["T", "kg.ore", "kg.sand", "vx", "x"]);
+}
+
+#[test]
+fn that_a_speed_changes_a_place_is_no_law_of_the_book() {
+    let w = moving();
+    let wakes = w.wakes("x");
+    let laws: Vec<&str> = wakes.laws.iter().map(String::as_str).collect();
+    assert_eq!(laws, ["rubs", "trickles"]);
+    assert!(wakes.at_once.is_empty());
+    let all = w.why("x", "rubs").unwrap();
+    // It acts on the sled; the three others lack a word.
+    let acts = |w: &&Why| matches!(w, Why::Acts { .. });
+    assert_eq!((all.len(), all.iter().filter(acts).count()), (4, 1));
+    let e = w.why("x", "~moves").unwrap_err().to_string();
+    assert_eq!(e, "no law \"~moves\"; there is rubs, trickles");
+}

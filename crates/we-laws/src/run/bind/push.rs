@@ -1,20 +1,23 @@
 //! Pushes, and what mass takes along when it moves: height and motion (the `push`, `with_mass` and `pays` parts of `build`, lines 789-859
 //! of kernel.py, the synthetic row `~moves`, lines 671-675, and `meet`, lines 1191-1209, as far as the solver must see it).
-use super::super::gauge::Gauge;
+use super::super::gauge::{Gauge, Warmth, EMPTY};
 use super::super::motion::movers;
 use super::super::place::Places;
 use super::super::store::SlotId;
-use super::acts::{Draft, Side};
-use super::scope::{Gauges, PlaceScope};
+use super::acts::{end, heat_of, rate};
+use super::draft::{Draft, LoadTask, Side, Task};
+use super::scope::{AsTheyAre, Gauges, PlaceScope, Want};
 use super::{Bound, Flow, Gate, Pulse, Site, What};
-use crate::book::{Book, End};
-use crate::error::Result;
+use crate::book::{Book, End, Grain, Motion};
+use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
-use crate::expr::Expr;
+use crate::expr::{Expr, Stop};
 use std::collections::BTreeSet;
 
 /// The beginning of the key of a row that no law of the book says: what has a speed changes its place.
 const MOVES: &str = "~moves";
+/// Mass that arrives is never divided by a smaller mass than this, kg: a node may start empty.
+const LEAST_MASS: f64 = 1e-9;
 
 /// A row for every node and way on which it moves: `~moves@<node>.<way>`, running, with one [`What::Way`] whose rate is the speed
 /// (lines 671-675). It has no condition and no heat, and its law is no law of the book.
@@ -27,7 +30,8 @@ pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<
                 continue;
             };
             // The name under which the laws read it too.
-            let gauge = gauges.number(&format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
+            let gauge =
+                gauges.number(&format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
             out.push(Bound {
                 key: format!("{MOVES}@{}.{place}", node.name),
                 law: MOVES.to_string(),
@@ -79,8 +83,8 @@ pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<
 /// 4. [`What::Work`] that the taker gets: max(-F (v - vo), 0).
 ///
 /// In an event the parts 2 to 4 are there too, with the same codes; nothing uses their amounts then. F is copied into each: an `if` in it is
-/// met in each flow alike. If the payer or the taker is the heat of a node, a [`super::HeatPass`] with `free: true` for its part, so that this heat is
-/// not taken for heat that goes with stuff and an event or a short step sees that it cannot take more than there is.
+/// met in each flow alike. If the payer or the taker is the heat of a node, a [`super::HeatPass`] with `free: true` for its part, so that
+/// an event or a short step sees that it cannot take more than there is.
 pub(super) fn push(
     s: &mut PlaceScope<'_>,
     d: &mut Draft,
@@ -90,15 +94,133 @@ pub(super) fn push(
     (by, to): (Option<&End>, Option<&End>),
     against: Option<&str>,
 ) -> Result<()> {
-    todo!("commit 3, task bind")
+    let (book, law) = (s.book, s.law);
+    let Some(m) = book.settings.motions.get(along) else {
+        return Err(LawsError::why(format!("no motion \"{along}\" in the book")));
+    };
+    let (Some(payer), Some(taker)) = (by.or(to), to.or(by)) else {
+        return Err(LawsError::why(
+            "a push needs \"by\" (who pays for its work) or \"to\" (who takes the heat)",
+        ));
+    };
+    let force = rate(s, force);
+    let (gives, takes) = (end(s, payer), end(s, taker));
+    let (hot, cold) = (heat_at(s, payer), heat_at(s, taker));
+    let speed = match speed_at(s, Some(of), &m.speed) {
+        Ok(None) => Err(s.lacking(format!("{of}.{}", m.speed))),
+        Ok(Some(speed)) => Ok(speed),
+        Err(e) => Err(e),
+    };
+    let other = speed_at(s, against, &m.speed);
+    let (force, gives, takes, hot, cold) = (force?, gives?, takes?, hot?, cold?);
+    let ((speed, v), other) = (speed?, other?);
+
+    let from_heat = match payer {
+        End::Node(letter) => !s.spot(letter)?.outside && law.makes_work.is_none(),
+        _ => false,
+    };
+    let mut drives = force.clone();
+    drives.extend(s.of_node(of, &m.inertia)?);
+    drives.push(Op::Div);
+    let task = Task::Push {
+        speed,
+        other: other.as_ref().map(|(slot, _)| *slot),
+        by: gives.clone(),
+        to: takes.clone(),
+        from_heat,
+    };
+    d.flows.push((Code::new(drives)?, false, task));
+    if let (Some(letter), Some((slot, _))) = (against, &other) {
+        let mut back = force.clone();
+        back.extend(s.of_node(letter, &m.inertia)?);
+        back.extend([Op::Div, Op::Neg]);
+        let task = Task::Ready(What::Follow { speed: *slot });
+        d.flows.push((Code::new(back)?, false, task));
+    }
+
+    let mut power = force;
+    power.extend(faster(Some(&v), other.as_ref().map(|(_, vo)| vo)));
+    power.push(Op::Mul);
+    if !from_heat {
+        let mut ops = power.clone();
+        ops.extend([Op::Const(0.0), Op::Max]);
+        let task = Task::Work {
+            store: gives,
+            gives: true,
+        };
+        d.passes(ops, task, (hot, None), true)?;
+    }
+    power.extend([Op::Neg, Op::Const(0.0), Op::Max]);
+    let task = Task::Work {
+        store: takes,
+        gives: false,
+    };
+    d.passes(power, task, (None, cold), true)
+}
+
+/// A state of motion as a slot and as the code that reads it.
+type Speed = (SlotId, Vec<Op>);
+
+/// The speed of a node on one way. None: it does not move on it, or is outside, or there is no letter (the outside itself).
+fn speed_at(s: &mut PlaceScope<'_>, letter: Option<&str>, word: &str) -> Result<Option<Speed>> {
+    let Some(letter) = letter else {
+        return Ok(None);
+    };
+    let spot = s.spot(letter)?;
+    match spot.state.get(word).filter(|_| !spot.outside) {
+        Some(slot) => Ok(Some((*slot, s.of_node(letter, word)?))),
+        None => Ok(None),
+    }
+}
+
+/// The first speed less the second; what has none stands still.
+fn faster(v: Option<&Vec<Op>>, than: Option<&Vec<Op>>) -> Vec<Op> {
+    let mut ops = v.cloned().unwrap_or_else(|| vec![Op::Const(0.0)]);
+    if let Some(than) = than {
+        ops.extend_from_slice(than);
+        ops.push(Op::Sub);
+    }
+    ops
+}
+
+/// The temperature of an end that is the heat of a node.
+fn heat_at(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
+    match e {
+        End::Node(letter) => warm(s, letter),
+        End::Store { .. } | End::Carrier(_) | End::World => Ok(None),
+    }
+}
+
+/// The temperature of a node. None for an outside node that holds nothing with a heat capacity: its heat never changes and nothing here needs
+/// its temperature, so it is not lacking.
+fn warm(s: &mut PlaceScope<'_>, letter: &str) -> Result<Option<Code>> {
+    let (book, stores) = (s.book, s.stores);
+    let spot = s.spot(letter)?;
+    if !spot.outside {
+        return Ok(Some(Code::new(s.of_node(letter, "T")?)?));
+    }
+    let t: std::result::Result<f64, Stop> =
+        Gauge::Temperature(Warmth::of(book, spot)).read(&AsTheyAre(stores));
+    match t {
+        Ok(t) => Ok(Some(Code::new(vec![Op::Const(t)])?)),
+        Err(Stop::Math(EMPTY)) => Ok(None),
+        Err(stop) => Err(book.library.explain(stop)),
+    }
+}
+
+/// The kg that go from the giver to the taker, 0 while they go the other way. With -`kg`: those that come back.
+fn going(amount: &[Op], kg: f64) -> Vec<Op> {
+    let mut ops = amount.to_vec();
+    ops.extend([Op::Const(kg), Op::Mul, Op::Const(0.0), Op::Max]);
+    ops
 }
 
 /// Height (`with_mass`, lines 789-808): a kg that goes from `a` to `b` takes `energy(a, b)` J of each `with_mass` row along, out of the field of the
 /// one that gives. `amount` is the code of the rate of the kind, `kg` the mass of one unit, `by` who pays.
 ///
-/// A row counts only where both nodes have every word of its energy; else it is left out (the words are not lacking; see `PlaceScope::look` for
-/// how a `sum` does that). `a` in the energy is the letter that gives and `b` the one that takes, whatever they are called in the law. For x = amount x kg
-/// and e the energy per kg:
+/// A row counts only where both nodes have every word of its energy; else it is left out (the words are not lacking:
+/// [`PlaceScope::with_mass`]). `a` in the energy is the letter that gives and `b` the one that takes, whatever they are called in the law. For
+/// x = amount x kg and e the energy per kg:
 /// * the giver stands higher (e > 0): x e goes from the field of the giver into the heat of the taker;
 /// * the taker stands higher (e < 0): -x e goes from the payer `by` into the field of the giver. (A field is counted for the place where the mass was;
 ///   the prototype does so, and the sum of all books closes.) Without `by` the code -x e goes into [`super::Bound::lifts`] instead.
@@ -106,8 +228,10 @@ pub(super) fn push(
 /// When the amount is below 0 the mass goes back: the same with a and b changed about, as flows of their own whose amounts are cut to 0 while the mass
 /// goes on. (The prototype lets the first flows run backwards and takes heat for it; see DECISIONS.) Every flow is a `Task::Pair` of energy; the
 /// one that brings heat gets a [`super::HeatPass`] with `from: None`, and one whose payer is the heat of a node one with `from` that temperature; both are
-/// `free` as [`push`] says, but a payer that is heat needs `makes_work` for that. A field that is not there is wanted; that of an outside node is the account
-/// `~out.E.<field>`.
+/// `free` as [`push`] says, but a payer that is heat needs `makes_work` for that: without it the second law stops the row at run time.
+///
+/// Order for each row: down and up while the mass goes on, then down and up while it goes back. Two letters that are the same node: nothing. A
+/// field that is not there is wanted; that of an outside node is the account `~out.E.<field>`.
 pub(super) fn heights(
     s: &mut PlaceScope<'_>,
     d: &mut Draft,
@@ -116,7 +240,80 @@ pub(super) fn heights(
     (giver, taker): (&str, &str),
     by: Option<&End>,
 ) -> Result<()> {
-    todo!("commit 3, task bind")
+    let book = s.book;
+    if s.spot(giver)?.name == s.spot(taker)?.name {
+        return Ok(());
+    }
+    let mut fault = None;
+    for (row, one) in book.settings.with_mass.iter().enumerate() {
+        let on = s.with_mass(&one.energy, giver, taker)?;
+        let back = s.with_mass(&one.energy, taker, giver)?;
+        let (Some(on), Some(back)) = (on, back) else {
+            continue;
+        };
+        for (first, last, energy, kg) in [(giver, taker, on, kg), (taker, giver, back, -kg)] {
+            d.masses.insert((row, first.to_string(), last.to_string()));
+            let going = going(amount, kg);
+            let made = height(s, d, (&going, &energy), (first, last), &one.store, by);
+            fault = made.err().or(fault);
+        }
+    }
+    fault.map_or(Ok(()), Err)
+}
+
+/// One row of `with_mass` for one way of the mass: `going` kg, never below 0, with `energy` J each.
+fn height(
+    s: &mut PlaceScope<'_>,
+    d: &mut Draft,
+    (going, energy): (&[Op], &[Op]),
+    (giver, taker): (&str, &str),
+    field: &str,
+    by: Option<&End>,
+) -> Result<()> {
+    let store = field_of(s, giver, field);
+    let (heat, cold) = (heat_of(s, Some(taker)), warm(s, taker));
+    let pays = by.map(|e| (end(s, e), heat_at(s, e)));
+    let (store, heat, cold) = (store?, heat?, cold?);
+
+    let mut falls = going.to_vec();
+    falls.extend_from_slice(energy);
+    falls.extend([Op::Const(0.0), Op::Max, Op::Mul]);
+    let task = Task::Pair {
+        from: store.clone(),
+        to: heat,
+        grain: Grain::Fine,
+    };
+    d.passes(falls, task, (None, cold), true)?;
+
+    let mut rises = going.to_vec();
+    rises.extend_from_slice(energy);
+    rises.extend([Op::Neg, Op::Const(0.0), Op::Max, Op::Mul]);
+    let Some((from, hot)) = pays else {
+        d.lifts.push(Code::new(rises)?);
+        return Ok(());
+    };
+    let task = Task::Pair {
+        from: from?,
+        to: store,
+        grain: Grain::Fine,
+    };
+    let free = s.law.makes_work.is_some();
+    d.passes(rises, task, (hot?, None), free)
+}
+
+/// The store of a field in a node.
+fn field_of(s: &mut PlaceScope<'_>, letter: &str, field: &str) -> Result<Side> {
+    let spot = s.spot(letter)?;
+    if spot.outside {
+        return Ok(Side::Energy(format!("~out.E.{field}")));
+    }
+    match spot.energy.get(field) {
+        Some(slot) => Ok(Side::Store(*slot)),
+        None => Err(s.wanting(Want::Field {
+            node: spot.name.clone(),
+            field: field.to_string(),
+        })),
+    }
 }
 
 /// Motion that goes along with mass (what `meet` does after the step, lines 1191-1209). For each motion whose inertia is the mass and that at least one of
@@ -125,7 +322,8 @@ pub(super) fn heights(
 /// * the side that takes, if it moves: [`What::Follow`], rate |x| (v giver - v taker) / its mass;
 /// * [`What::Work`], rate 0.5 |x| (v giver - v taker)^2, into the heat of the side that takes, with a `free` [`super::HeatPass`].
 ///
-/// Who gives and who takes changes with the sign of x (`acts::by_course`). The speed of the side that gives does not change. The mass in the divisor is never
+/// Who gives and who takes changes with the sign of x. So these flows are there for each way of the mass, first for the way on, and those of the way on
+/// which it does not go are 0. The speed of the side that gives does not change. The mass in the divisor is never
 /// taken below 1e-9 kg, so that a node that starts empty does not stop the solver. Two letters that are the same node: nothing. None is the
 /// outside; its heat is the account `~out.E.given/<law>`.
 pub(super) fn loads(
@@ -136,14 +334,62 @@ pub(super) fn loads(
     kg: f64,
     (giver, taker): (Option<&str>, Option<&str>),
 ) -> Result<()> {
-    todo!("commit 3, task bind")
+    let book = s.book;
+    if let (Some(a), Some(b)) = (giver, taker) {
+        if s.spot(a)?.name == s.spot(b)?.name {
+            return Ok(());
+        }
+    }
+    let by_mass = |m: &&Motion| m.inertia == "m";
+    for m in book.settings.motions.values().filter(by_mass) {
+        let from = speed_at(s, giver, &m.speed)?;
+        let to = speed_at(s, taker, &m.speed)?;
+        if from.is_none() && to.is_none() {
+            continue;
+        }
+        let ways = [(&from, &to, taker, kg), (&to, &from, giver, -kg)];
+        for (first, last, letter, kg) in ways {
+            let going = going(amount, kg);
+            let faster = faster(
+                first.as_ref().map(|(_, v)| v),
+                last.as_ref().map(|(_, v)| v),
+            );
+            if let (Some((slot, _)), Some(letter)) = (last, letter) {
+                let mut ops = going.clone();
+                ops.extend_from_slice(&faster);
+                ops.push(Op::Mul);
+                ops.extend(s.of_node(letter, &m.inertia)?);
+                ops.extend([Op::Const(LEAST_MASS), Op::Max, Op::Div]);
+                let task = Task::Ready(What::Follow { speed: *slot });
+                d.flows.push((Code::new(ops)?, false, task));
+            }
+            let mut ops = going;
+            ops.extend(faster);
+            ops.extend([Op::PowI(2), Op::Mul, Op::Const(0.5), Op::Mul]);
+            let task = Task::Work {
+                store: heat_of(s, letter)?,
+                gives: false,
+            };
+            let cold = letter.map_or(Ok(None), |l| warm(s, l))?;
+            d.passes(ops, task, (None, cold), true)?;
+        }
+        d.loads.push(LoadTask {
+            flow,
+            kg,
+            from: (from.map(|(slot, _)| slot), heat_of(s, giver)?),
+            to: (to.map(|(slot, _)| slot), heat_of(s, taker)?),
+        });
+    }
+    Ok(())
 }
 
 /// The motions whose inertia is this state (lines 856-859; all of them, where the prototype keeps the last): of each the speed and who pays.
 ///
-/// Refused if there is one and the law has no `pays`: `<word> is the inertia of a motion; say with "pays" which store gives or takes the work of changing it`.
+/// Refused if there is one and the law has no `pays`: `<letter>.<word> is the inertia of a motion; say with "pays" which store gives or takes the work of changing it`
+/// (`check` refuses it before that for every place).
 /// None for a state of a link. For the solver it adds to the draft, for each, r the rate of the state, I the inertia and v the speed:
-/// [`What::Follow`] with rate -v r / I, and [`What::Work`] that the payer gives, 0.5 v^2 r (I v stays; below 0 the payer gets it).
+/// [`What::Follow`] with rate -v r / I, and [`What::Work`] that the payer gives, -0.5 v^2 r. (I v stays, so 0.5 I v^2 gets less while I grows; the amount is below 0
+/// then, and the payer gets it.)
 /// A payer that is the heat of a node gets a [`super::HeatPass`] as in [`heights`].
 pub(super) fn spins(
     s: &mut PlaceScope<'_>,
@@ -152,5 +398,41 @@ pub(super) fn spins(
     rate: &[Op],
     pays: Option<&End>,
 ) -> Result<Vec<(SlotId, Side)>> {
-    todo!("commit 3, task bind")
+    let book = s.book;
+    let mut out = Vec::new();
+    if letter == "l" {
+        return Ok(out);
+    }
+    let of_it = |m: &&Motion| m.inertia == word;
+    for m in book.settings.motions.values().filter(of_it) {
+        let Some((speed, v)) = speed_at(s, Some(letter), &m.speed)? else {
+            continue;
+        };
+        let Some(pays) = pays else {
+            return Err(LawsError::why(format!("{letter}.{word} is the inertia of a motion; say with \"pays\" which store gives or takes the work of changing it")));
+        };
+        let (store, hot) = (end(s, pays), heat_at(s, pays));
+        let (store, hot) = (store?, hot?);
+
+        let mut ops = v.clone();
+        ops.extend_from_slice(rate);
+        ops.push(Op::Mul);
+        ops.extend(s.of_node(letter, word)?);
+        ops.extend([Op::Div, Op::Neg]);
+        let task = Task::Ready(What::Follow { speed });
+        d.flows.push((Code::new(ops)?, false, task));
+
+        let mut ops = v;
+        ops.push(Op::PowI(2));
+        ops.extend_from_slice(rate);
+        ops.extend([Op::Mul, Op::Const(-0.5), Op::Mul]);
+        let task = Task::Work {
+            store: store.clone(),
+            gives: true,
+        };
+        let free = s.law.makes_work.is_some();
+        d.passes(ops, task, (hot, None), free)?;
+        out.push((speed, store));
+    }
+    Ok(out)
 }

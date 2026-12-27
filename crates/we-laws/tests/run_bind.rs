@@ -3,17 +3,30 @@
 
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use we_laws::book::Act;
+use we_laws::expr::code::Op;
 use we_laws::expr::run::{Env, Stop};
 use we_laws::expr::{run, Code};
-use we_laws::run::bind::{Asleep, Binding, Bound, Gate, Pulse, What};
+use we_laws::run::bind::{Asleep, Binding, Bound, Gate, Load, Pulse, What};
 use we_laws::run::gauge::Reader;
 use we_laws::run::place::Places;
-use we_laws::run::store::{Owner, SlotId, Sort, StoreRow, Stores};
+use we_laws::run::store::{Owner, SlotId, Stores};
 use we_laws::thing::Thing;
 use we_laws::{check, Book, Sources};
 
 /// A book with these laws, in this order.
 fn sources(laws: &[Value]) -> Sources {
+    texts(&rows(laws))
+}
+
+fn texts(book: &Value) -> Sources {
+    let mut s = Sources::default();
+    s.add("book", &book.to_string()).unwrap();
+    s
+}
+
+/// The rows of a book with these laws.
+fn rows(laws: &[Value]) -> Value {
     let mut v = json!({
         "world": {"T_air": "288.15 K", "c": "299792458 m s^-1", "g": "9.8 m s^-2"},
         "cycles": {"day": "86400 s"},
@@ -50,16 +63,17 @@ fn sources(laws: &[Value]) -> Sources {
     if !laws.iter().any(|l| l["id"] == "boils") {
         v["reactions"] = json!([]);
     }
-    let mut s = Sources::default();
-    s.add("book", &v.to_string()).unwrap();
-    s
+    v
 }
 
-fn book(laws: &[Value]) -> Book {
-    let c = check(&sources(laws), false);
+fn book(rows: &Value) -> Book {
+    let c = check(&texts(rows), false);
     assert!(c.book.is_some(), "{:?}", c.first_fault());
     c.book.unwrap()
 }
+
+/// A load: its flow, kg, the speeds of both sides and their heats.
+type LoadTold<'a> = (usize, f64, [Option<&'a str>; 2], [&'a str; 2]);
 
 /// A bound world. The stores stand at the instant 5 s after its start.
 struct Site {
@@ -69,16 +83,14 @@ struct Site {
     binding: Binding,
 }
 
-fn placed(laws: &[Value], thing: &Value) -> (Book, Places, Stores) {
-    let book = book(laws);
+fn try_bind(laws: &[Value], thing: &Value) -> Result<Site, String> {
+    bind_in(book(&rows(laws)), thing)
+}
+
+fn bind_in(book: Book, thing: &Value) -> Result<Site, String> {
     let (mut places, mut stores) = (Places::default(), Stores::default());
     let thing = Thing::read(&book, "x", thing).unwrap();
     places.add(&book, &mut stores, "x", &thing, 0).unwrap();
-    (book, places, stores)
-}
-
-fn try_bind(laws: &[Value], thing: &Value) -> Result<Site, String> {
-    let (book, mut places, mut stores) = placed(laws, thing);
     let binding = Binding::make(&book, &mut places, &mut stores).map_err(|e| e.to_string())?;
     Ok(Site {
         places,
@@ -132,6 +144,51 @@ impl Site {
         };
         (self.value(&f.rate), self.name(*from), self.name(*to))
     }
+    /// Every flow of a law: its rate and what it does.
+    fn flows(&self, key: &str) -> Vec<(f64, String)> {
+        let told = |what: &What| match what {
+            What::Pair { from, to, .. } => format!("{} -> {}", self.name(*from), self.name(*to)),
+            What::Turn { .. } => "turn".to_string(),
+            What::State { slot, .. } => format!("state {}", self.name(*slot)),
+            What::Push { speed, .. } => format!("push {}", self.name(*speed)),
+            What::Follow { speed } => format!("follow {}", self.name(*speed)),
+            What::Work { store, gives: true } => format!("out of {}", self.name(*store)),
+            What::Work { store, .. } => format!("into {}", self.name(*store)),
+            What::Way { place, .. } => format!("way {}", self.name(*place)),
+        };
+        let flows = self.law(key).flows.iter();
+        flows
+            .map(|f| (self.value(&f.rate), told(&f.what)))
+            .collect()
+    }
+    /// These are all flows of the law, in this order.
+    fn does(&self, key: &str, want: &[(f64, &str)]) {
+        let have = self.flows(key);
+        let same = |((x, a), (y, b)): (&(f64, String), &(f64, &str))| {
+            a == b && (x - y).abs() <= 1e-9 * y.abs().max(1.0)
+        };
+        let all = have.len() == want.len() && have.iter().zip(want).all(same);
+        assert!(all, "{key}\n{have:#?}\nis not\n{want:#?}");
+    }
+    /// Every note of heat: its flow, is the temperature of the giver known, that of the taker, is it free of the second law.
+    fn passes(&self, key: &str) -> Vec<(usize, bool, bool, bool)> {
+        let heat = self.law(key).heat.iter();
+        heat.map(|h| (h.flow, h.from.is_some(), h.to.is_some(), h.free))
+            .collect()
+    }
+    fn lifts(&self, key: &str) -> Vec<f64> {
+        let lifts = self.law(key).lifts.iter();
+        lifts.map(|c| self.value(c)).collect()
+    }
+    fn loads(&self, key: &str) -> Vec<LoadTold<'_>> {
+        let loads = self.law(key).loads.iter();
+        let one = |l: &Load| {
+            let speeds = [l.from.speed, l.to.speed].map(|s| s.map(|s| self.name(s)));
+            let heats = [l.from.heat, l.to.heat].map(|s| self.name(s));
+            (l.flow, l.kg, speeds, heats)
+        };
+        loads.map(one).collect()
+    }
     /// The names of the nodes of each island.
     fn islands(&self) -> Vec<Vec<&str>> {
         let names = |i: usize| {
@@ -171,6 +228,11 @@ fn near(a: f64, b: f64) {
 /// 2 kg at 398.15 K, 100 K above the zero of heat contents.
 fn hot() -> Value {
     json!({"stuff": {"ore": "2 kg"}, "T": "398.15 K", "state": {"mark": "1"}})
+}
+
+/// The same, moving along x; it has no word but its speed.
+fn runs(speed: &str) -> Value {
+    json!({"stuff": {"ore": "2 kg"}, "T": "398.15 K", "state": {"vx": speed}})
 }
 
 fn warms(path: &str) -> Value {
@@ -479,30 +541,170 @@ fn the_equations_of_a_chain_and_a_star_are_solved_from_the_ends() {
 }
 
 #[test]
-fn a_push_is_refused_by_name_only_where_something_moves() {
+fn a_push_binds_only_where_something_moves() {
     let pushes = json!({"id": "pushes", "on": ["a"], "do": [{"push": "1 N", "to": "a"}]});
     let laws = [pushes, marks("alone", json!({}))];
-    let thing = json!({"nodes": {"n": hot()}});
-    let s = bind(&laws, &thing);
-    assert_eq!(s.keys(), ["alone@x.n"]);
+    let s = bind(
+        &laws,
+        &json!({"nodes": {"n": hot(), "o": runs("3 m s^-1")}}),
+    );
+    let want = ["alone@x.n", "pushes@x.o", "~moves@x.o.x"];
+    assert_eq!(s.keys(), want);
     assert_eq!(s.lacks("pushes", "x.n"), ["a.vx"]);
+    s.does("~moves@x.o.x", &[(3.0, "way x.o.x")]);
 
-    // Nothing that moves can be placed yet, so the speed is put in by hand.
-    let (book, mut places, mut stores) = placed(&laws, &thing);
-    let row = StoreRow {
-        name: "x.n.vx".into(),
-        sort: Sort::State,
-        owner: Owner::Node("x.n".into()),
-        scale: 1e-3,
-        lo: None,
-        hi: None,
-        fixed: false,
+    // All that is lacking is told, not only the first.
+    let pushes = json!({
+        "id": "pushes", "on": ["a", "b"],
+        "do": [{"push": "l.open*a.damp*1 N", "of": "b", "by": "a.held", "against": "a"}]
+    });
+    let mut thing = two(runs("3 m s^-1"), runs("0 m s^-1"));
+    // An outside node never moves, whatever speed is said of it.
+    thing["nodes"]["o"]["outside"] = json!(true);
+    let s = bind(&[pushes], &thing);
+    assert_eq!(s.lacks("pushes", "x.n"), ["a.damp", "a.held", "b.vx"]);
+}
+
+#[test]
+fn a_push_pays_its_work_and_pushes_back() {
+    let pushes = |force: &str| {
+        json!({
+            "id": "pushes", "on": ["a", "b"],
+            "do": [{"push": force, "along": "x", "by": "a.held", "to": "b", "against": "b"}]
+        })
     };
-    let speed = stores.open(row, 0.0).unwrap();
-    let node = places.nodes.get_mut("x.n").unwrap();
-    node.state.insert("vx".into(), speed);
-    let e = Binding::make(&book, &mut places, &mut stores).unwrap_err();
-    assert_eq!(e.to_string(), "pushes: push is not in this build yet");
+    let mut n = runs("3 m s^-1");
+    n["energy"] = json!({"held": "1000 J"});
+    let mut o = runs("1 m s^-1");
+    o["stuff"]["ore"] = json!("4 kg");
+    let mut thing = two(n, o);
+    let key = "pushes@x.n>x.o/x#0";
+    // Force 6 N on 2 kg and on 4 kg; they part with 2 m/s.
+    let s = bind(&[pushes("l.open*6 N")], &thing);
+    let ahead = [
+        (3.0, "push x.n.vx"),
+        (-1.5, "follow x.o.vx"),
+        (12.0, "out of x.n.E.held"),
+        (0.0, "into x.o.H"),
+    ];
+    s.does(key, &ahead);
+    let law = s.law(key);
+    let What::Push {
+        other,
+        by,
+        to,
+        from_heat,
+        ..
+    } = &law.flows[0].what
+    else {
+        panic!("{law:?}");
+    };
+    assert_eq!(other.map(|x| s.name(x)), Some("x.o.vx"));
+    let ends = (s.name(*by), s.name(*to), *from_heat);
+    assert_eq!(ends, ("x.n.E.held", "x.o.H", false));
+    assert!(law.flows.iter().all(|f| !f.fade));
+    assert_eq!(s.passes(key), [(3, false, true, true)]);
+    // What pays can run out, and all that is read or changed joins the island.
+    assert_eq!(s.names(&law.stock), BTreeSet::from(["x.n.E.held"]));
+    let reads = s.names(&law.reads);
+    for name in ["x.n.vx", "x.o.vx", "x.n.kg.ore", "x.o.kg.ore", "x.n.E.held"] {
+        assert!(reads.contains(name), "{name}: {reads:?}");
+    }
+    assert_eq!(s.islands(), [["x.n", "x.o"]]);
+
+    let s = bind(&[pushes("-l.open*6 N")], &thing);
+    let brakes = [
+        (-3.0, "push x.n.vx"),
+        (1.5, "follow x.o.vx"),
+        (0.0, "out of x.n.E.held"),
+        (12.0, "into x.o.H"),
+    ];
+    s.does(key, &brakes);
+
+    // Against what stands still or is outside there is nobody who gets the push the other way.
+    let still = [
+        (3.0, "push x.n.vx"),
+        (18.0, "out of x.n.E.held"),
+        (0.0, "into x.o.H"),
+    ];
+    thing["nodes"]["o"] = hot();
+    let s = bind(&[pushes("l.open*6 N")], &thing);
+    s.does(key, &still);
+    // Outside, with a speed of 0 and with nothing that has a temperature.
+    for o in [runs("0 m s^-1"), json!({})] {
+        thing["nodes"]["o"] = o;
+        thing["nodes"]["o"]["outside"] = json!(true);
+        let s = bind(&[pushes("l.open*6 N")], &thing);
+        s.does(key, &still);
+        let What::Push { other, .. } = s.law(key).flows[0].what else {
+            panic!("no push");
+        };
+        assert_eq!(other, None);
+        assert_eq!(s.islands(), [["x.n"]]);
+    }
+}
+
+#[test]
+fn who_pays_a_push_takes_its_heat_if_nobody_else_is_named() {
+    let pushes = |act: Value| json!({"id": "pushes", "on": ["a"], "do": [act]});
+    let mut n = runs("3 m s^-1");
+    n["energy"] = json!({"held": "1000 J"});
+    let thing = json!({"nodes": {"n": n}});
+    let key = "pushes@x.n";
+    let s = bind(&[pushes(json!({"push": "6 N", "by": "a.held"}))], &thing);
+    let want = [
+        (3.0, "push x.n.vx"),
+        (18.0, "out of x.n.E.held"),
+        (0.0, "into x.n.E.held"),
+    ];
+    s.does(key, &want);
+    assert!(s.passes(key).is_empty());
+
+    // Heat of a node does no work of itself: nothing comes out of it.
+    let rubs = pushes(json!({"push": "-6 N", "to": "a"}));
+    let from_heat =
+        |s: &Site| matches!(s.law(key).flows[0].what, What::Push { from_heat, .. } if from_heat);
+    let s = bind(std::slice::from_ref(&rubs), &thing);
+    s.does(key, &[(-3.0, "push x.n.vx"), (18.0, "into x.n.H")]);
+    assert!(from_heat(&s));
+    assert_eq!(s.passes(key), [(1, false, true, true)]);
+    let mut works = rubs;
+    works["makes_work"] = json!("a gas that expands");
+    let s = bind(&[works], &thing);
+    let want = [
+        (-3.0, "push x.n.vx"),
+        (0.0, "out of x.n.H"),
+        (18.0, "into x.n.H"),
+    ];
+    s.does(key, &want);
+    assert!(!from_heat(&s));
+    let passes = [(1, true, false, true), (2, false, true, true)];
+    assert_eq!(s.passes(key), passes);
+}
+
+#[test]
+fn every_copy_of_a_force_holds_its_choice_and_the_choice_is_looked_for_once() {
+    let act = json!({"push": "if(a.mark>0, 6 N, 2 N)", "by": "a.held"});
+    let mut n = runs("3 m s^-1");
+    n["energy"] = json!({"held": "1000 J"});
+    n["state"]["mark"] = json!("1");
+    let pushes = json!({"id": "pushes", "on": ["a"], "do": [act]});
+    let s = bind(&[pushes], &json!({"nodes": {"n": n}}));
+    let law = s.law("pushes@x.n");
+    assert_eq!((law.ifs.len(), law.leaves.len()), (1, 1));
+    let chooses = |c: &Code| {
+        let skips = c.ops().iter().filter(|op| matches!(op, Op::SkipIfNot(_)));
+        skips.count()
+    };
+    assert!(law.flows.iter().all(|f| chooses(&f.rate) == 1));
+
+    // An energy of what is moved may hold one too, and it is looked for once for each way.
+    let mut v = rows(&[slides("l.open*0.3 kg s^-1", None)]);
+    v["with_mass"][0]["energy"] = json!("if(a.z>b.z, w.g*(a.z-b.z), 0 J kg^-1)");
+    let s = bind_in(book(&v), &slope("3 m", "1 m")).unwrap();
+    let law = s.law(SLIDES);
+    assert_eq!((law.ifs.len(), law.leaves.len()), (2, 2));
+    near(s.flows(SLIDES)[2].0, 0.3 * 9.8 * 2.0);
 }
 
 #[test]
@@ -519,20 +721,347 @@ fn what_arrives_is_refused_by_name_where_nothing_else_is_lacking() {
     assert_eq!(s.lacks("hears", "x.n"), ["a.damp"]);
 }
 
-#[test]
-fn a_move_that_lifts_is_refused_by_name() {
-    let slides = json!({
-        "id": "slides", "on": ["a", "b"],
-        "do": [{"move": "l.open*0.3 kg s^-1", "of": "ore", "from": "a", "to": "b"}]
-    });
-    let laws = [slides];
+/// Ore goes from a to b; `by` pays if it is lifted.
+fn slides(amount: &str, by: Option<&str>) -> Value {
+    let mut act = json!({"move": amount, "of": "ore", "from": "a", "to": "b"});
+    if let Some(by) = by {
+        act["by"] = json!(by);
+    }
+    json!({"id": "slides", "on": ["a", "b"], "do": [act]})
+}
+
+const SLIDES: &str = "slides@x.n>x.o/x#0";
+
+/// Two nodes at these heights; the first has something to pay with.
+fn slope(n: &str, o: &str) -> Value {
     let mut thing = two(hot(), hot());
-    thing["nodes"]["n"]["par"] = json!({"z": "3 m"});
-    // Only one height is known.
-    assert_eq!(bind(&laws, &thing).keys(), ["slides@x.n>x.o/x#0"]);
-    thing["nodes"]["o"]["par"] = json!({"z": "1 m"});
-    let want = "slides: height (with_mass) is not in this build yet";
-    refused(&laws, &thing, want);
+    thing["nodes"]["n"]["par"] = json!({"z": n});
+    thing["nodes"]["n"]["energy"] = json!({"held": "1000 J"});
+    thing["nodes"]["o"]["par"] = json!({"z": o});
+    thing
+}
+
+/// 0.3 kg/s with 100 K above the zero of heat contents, and the work of 2 m.
+const KG: (f64, &str) = (0.3, "x.n.kg.ore -> x.o.kg.ore");
+const WARM: (f64, &str) = (3e4, "x.n.H -> x.o.H");
+const WORK: f64 = 0.3 * 9.8 * 2.0;
+
+#[test]
+fn what_falls_warms_where_it_lands_and_what_is_lifted_unpaid_is_told() {
+    let ahead = [slides("l.open*0.3 kg s^-1", None)];
+    let mut thing = slope("3 m", "1 m");
+    let falls = [
+        KG,
+        WARM,
+        (WORK, "x.n.E.height -> x.o.H"),
+        (0.0, "x.o.E.height -> x.n.H"),
+    ];
+    let s = bind(&ahead, &thing);
+    s.does(SLIDES, &falls);
+    assert_eq!(s.lifts(SLIDES), [0.0, 0.0]);
+    let passes = [(2, false, true, true), (3, false, true, true)];
+    assert_eq!(s.passes(SLIDES), passes);
+    assert!(s.law(SLIDES).loads.is_empty());
+
+    // Upward, and nobody pays: the row holds what is lifted, by the way on and by the way back.
+    let s = bind(&ahead, &slope("1 m", "3 m"));
+    assert!(s.flows(SLIDES)[2..].iter().all(|(x, _)| *x == 0.0));
+    let lifts = s.lifts(SLIDES);
+    near(lifts[0], WORK);
+    assert_eq!(lifts[1..], [0.0]);
+    let s = bind(&[slides("-l.open*0.3 kg s^-1", None)], &thing);
+    let lifts = s.lifts(SLIDES);
+    assert_eq!(lifts[0], 0.0);
+    near(lifts[1], WORK);
+
+    // The field of an outside node is an account.
+    thing["nodes"]["o"]["outside"] = json!(true);
+    let s = bind(&ahead, &thing);
+    let names: Vec<String> = s.flows(SLIDES).into_iter().map(|(_, what)| what).collect();
+    assert_eq!(
+        names[2..],
+        ["x.n.E.height -> x.o.H", "~out.E.height -> x.n.H"]
+    );
+    assert_eq!(s.islands(), [["x.n"]]);
+
+    // Where a node has no height, nothing is counted, nothing is lacking and no store is made.
+    thing["nodes"]["o"] = hot();
+    let s = bind(&ahead, &thing);
+    s.does(SLIDES, &[KG, WARM]);
+    assert!(s.lifts(SLIDES).is_empty() && s.binding.asleep.is_empty());
+    assert_eq!(s.stores.find("x.n.E.height"), None);
+}
+
+#[test]
+fn a_payer_lifts_what_goes_up() {
+    let paid = |amount: &str| slides(amount, Some("a.held"));
+    let s = bind(&[paid("l.open*0.3 kg s^-1")], &slope("1 m", "3 m"));
+    // What is lifted is counted for the place where the mass was.
+    let on = [
+        KG,
+        WARM,
+        (0.0, "x.n.E.height -> x.o.H"),
+        (WORK, "x.n.E.held -> x.n.E.height"),
+        (0.0, "x.o.E.height -> x.n.H"),
+        (0.0, "x.n.E.held -> x.o.E.height"),
+    ];
+    s.does(SLIDES, &on);
+    assert!(s.lifts(SLIDES).is_empty());
+    assert!(s.names(&s.law(SLIDES).stock).contains("x.n.E.held"));
+
+    let s = bind(&[paid("-l.open*0.3 kg s^-1")], &slope("3 m", "1 m"));
+    let back = [
+        (-KG.0, KG.1),
+        (-WARM.0, WARM.1),
+        (0.0, "x.n.E.height -> x.o.H"),
+        (0.0, "x.n.E.held -> x.n.E.height"),
+        (0.0, "x.o.E.height -> x.n.H"),
+        (WORK, "x.n.E.held -> x.o.E.height"),
+    ];
+    s.does(SLIDES, &back);
+
+    // The payer is asked for even where nothing is lifted.
+    let mut thing = slope("1 m", "3 m");
+    thing["nodes"]["n"]["energy"] = json!({});
+    let s = bind(&[paid("l.open*0.3 kg s^-1")], &thing);
+    assert_eq!(s.lacks("slides", "x.n"), ["a.held"]);
+
+    // Heat pays only if the law says by what: else the second law looks at it.
+    let mut hot = slides("l.open*0.3 kg s^-1", Some("a"));
+    for free in [false, true] {
+        let s = bind(std::slice::from_ref(&hot), &thing);
+        assert_eq!(s.flows(SLIDES)[3].1, "x.n.H -> x.n.E.height");
+        let passes = [
+            (2, false, true, true),
+            (3, true, false, free),
+            (4, false, true, true),
+            (5, true, false, free),
+        ];
+        assert_eq!(s.passes(SLIDES), passes);
+        hot["makes_work"] = json!("a gas that expands");
+    }
+}
+
+#[test]
+fn mass_takes_its_motion_along() {
+    let ahead = [slides("l.open*0.3 kg s^-1", None)];
+    let mut thing = two(runs("3 m s^-1"), runs("1 m s^-1"));
+    let both = [Some("x.n.vx"), Some("x.o.vx")];
+    let heats = ["x.n.H", "x.o.H"];
+    let s = bind(&ahead, &thing);
+    // 0.3 kg/s with 2 m/s more than the 2 kg to which they come.
+    let on = [
+        KG,
+        WARM,
+        (0.3, "follow x.o.vx"),
+        (0.6, "into x.o.H"),
+        (0.0, "follow x.n.vx"),
+        (0.0, "into x.n.H"),
+    ];
+    s.does(SLIDES, &on);
+    assert_eq!(s.loads(SLIDES), [(0, 1.0, both, heats)]);
+    let passes = [(3, false, true, true), (5, false, true, true)];
+    assert_eq!(s.passes(SLIDES), passes);
+
+    let s = bind(&[slides("-l.open*0.3 kg s^-1", None)], &thing);
+    let back = [
+        (-KG.0, KG.1),
+        (-WARM.0, WARM.1),
+        (0.0, "follow x.o.vx"),
+        (0.0, "into x.o.H"),
+        (-0.3, "follow x.n.vx"),
+        (0.6, "into x.n.H"),
+    ];
+    s.does(SLIDES, &back);
+
+    // One stands still: it only gets warm.
+    thing["nodes"]["o"] = hot();
+    let s = bind(&ahead, &thing);
+    let still = [
+        KG,
+        WARM,
+        (0.5 * 0.3 * 9.0, "into x.o.H"),
+        (0.0, "follow x.n.vx"),
+        (0.0, "into x.n.H"),
+    ];
+    s.does(SLIDES, &still);
+    assert_eq!(s.loads(SLIDES), [(0, 1.0, [both[0], None], heats)]);
+
+    // An empty node does not stop the law.
+    thing["nodes"]["o"] = json!({"state": {"vx": "0 m s^-1"}});
+    let s = bind(&ahead, &thing);
+    near(s.flows(SLIDES)[2].0, 0.3 * 3.0 / 1e-9);
+}
+
+#[test]
+fn each_kind_of_a_tag_is_a_load_of_its_own() {
+    let mut act = slides("l.open*0.3 kg s^-1", None);
+    act["do"][0]["of"] = json!("solid");
+    let mut thing = two(runs("3 m s^-1"), runs("1 m s^-1"));
+    thing["nodes"]["n"]["stuff"] = json!({"ore": "2 kg", "clay": "1 kg"});
+    let s = bind(&[act], &thing);
+    let flows = s.flows(SLIDES);
+    assert_eq!(flows.len(), 12);
+    for (kind, kg, first) in [("clay", 0.1, 0), ("ore", 0.2, 6)] {
+        let what = format!("x.n.kg.{kind} -> x.o.kg.{kind}");
+        assert_eq!(flows[first].1, what);
+        // Its heat stands at once behind it.
+        assert_eq!(flows[first + 1].1, WARM.1);
+        near(flows[first + 2].0, kg * 2.0 / 2.0);
+        near(flows[first + 3].0, 0.5 * kg * 4.0);
+    }
+    let loads: Vec<usize> = s.loads(SLIDES).iter().map(|l| l.0).collect();
+    assert_eq!(loads, [0, 6]);
+}
+
+#[test]
+fn the_outside_stands_still() {
+    let rains = |from: &str, to: &str| {
+        json!({
+            "id": "rains", "on": ["a"], "outside": "it falls from the sky",
+            "do": [{"move": "0.5 kg s^-1", "of": "ore", "from": from, "to": to}]
+        })
+    };
+    let thing = json!({"nodes": {"n": runs("3 m s^-1")}});
+    let (key, given) = ("rains@x.n", "~out.E.given/rains");
+    let s = bind(&[rains("w", "a")], &thing);
+    let on = [
+        (0.5, "~out.M.given/rains/ore -> x.n.kg.ore"),
+        (5e4, "~out.E.given/rains -> x.n.H"),
+        (-0.75, "follow x.n.vx"),
+        (2.25, "into x.n.H"),
+        (0.0, "into ~out.E.given/rains"),
+    ];
+    s.does(key, &on);
+    let load = (0, 1.0, [None, Some("x.n.vx")], [given, "x.n.H"]);
+    assert_eq!(s.loads(key), [load]);
+    let s = bind(&[rains("a", "w")], &thing);
+    let off = [
+        (0.5, "x.n.kg.ore -> ~out.M.given/rains/ore"),
+        (5e4, "x.n.H -> ~out.E.given/rains"),
+        (2.25, "into ~out.E.given/rains"),
+        (0.0, "follow x.n.vx"),
+        (0.0, "into x.n.H"),
+    ];
+    s.does(key, &off);
+    let load = (0, 1.0, [Some("x.n.vx"), None], ["x.n.H", given]);
+    assert_eq!(s.loads(key), [load]);
+}
+
+#[test]
+fn a_gas_that_goes_to_another_node_takes_its_motion_along() {
+    let boils = json!({
+        "id": "boils", "on": ["a", "b", "r"],
+        "do": [{"turn": "l.open*left/4 s", "gas": "b"}]
+    });
+    let s = bind(&[boils], &two(runs("3 m s^-1"), json!({})));
+    let key = "boils@x.n>x.o/x#0:ore to fume";
+    let want = [
+        (0.5, "turn"),
+        (3e5, "x.n.H -> x.o.H"),
+        (2.25, "into x.o.H"),
+        (0.0, "follow x.n.vx"),
+        (0.0, "into x.n.H"),
+    ];
+    s.does(key, &want);
+    let load = (0, 1.0, [Some("x.n.vx"), None], ["x.n.H", "x.o.H"]);
+    assert_eq!(s.loads(key), [load]);
+}
+
+#[test]
+fn an_inertia_that_changes_has_a_payer_for_every_motion_it_carries() {
+    let grows = |pays: &str| {
+        let act = json!({"state": "a.I", "by": "4 kg m^2 s^-1", "pays": pays});
+        json!({"id": "grows", "on": ["a"], "do": [act]})
+    };
+    let turning = |law: Value| {
+        let mut v = rows(&[law]);
+        for (word, unit) in [
+            ("turned", "1"),
+            ("spin", "s^-1"),
+            ("tilt", "1"),
+            ("tips", "s^-1"),
+            ("I", "kg m^2"),
+        ] {
+            v["words"][word] = json!([unit, "for the tests"]);
+        }
+        v["motions"]["turned"] = json!({"speed": "spin", "inertia": "I"});
+        v["motions"]["tilt"] = json!({"speed": "tips", "inertia": "I"});
+        book(&v)
+    };
+    let mut n = hot();
+    n["energy"] = json!({"held": "1000 J"});
+    n["state"] = json!({"I": "2 kg m^2", "spin": "3 s^-1", "tips": "1 s^-1"});
+    let mut thing = json!({"nodes": {"n": n}});
+    let key = "grows@x.n";
+    let s = bind_in(turning(grows("a.held")), &thing).unwrap();
+    // I v stays, so 0.5 I v^2 gets less while I grows: the payer gets it.
+    let want = [
+        (-2.0, "follow x.n.tips"),
+        (-2.0, "out of x.n.E.held"),
+        (-6.0, "follow x.n.spin"),
+        (-18.0, "out of x.n.E.held"),
+        (4.0, "state x.n.I"),
+    ];
+    s.does(key, &want);
+    let What::State { spins, .. } = &s.law(key).flows[4].what else {
+        panic!("no state");
+    };
+    let spins: Vec<_> = spins
+        .iter()
+        .map(|x| (s.name(x.speed), s.name(x.pays)))
+        .collect();
+    let held = "x.n.E.held";
+    assert_eq!(spins, [("x.n.tips", held), ("x.n.spin", held)]);
+    assert!(s.passes(key).is_empty());
+    let s = bind_in(turning(grows("a")), &thing).unwrap();
+    let passes = [(1, true, false, false), (3, true, false, false)];
+    assert_eq!(s.passes(key), passes);
+
+    // Without a payer: `check` refuses it for every place, and the binding would too.
+    let mut book = turning(grows("a.held"));
+    for act in &mut book.laws.get_mut("grows").unwrap().acts {
+        if let Act::State { pays, .. } = act {
+            *pays = None;
+        }
+    }
+    let e = bind_in(book.clone(), &thing).err().unwrap();
+    assert_eq!(
+        e,
+        "grows: a.I is the inertia of a motion; say with \"pays\" which store gives or takes the work of changing it"
+    );
+    // Where nothing turns nobody has to pay.
+    thing["nodes"]["n"]["state"] = json!({"I": "2 kg m^2"});
+    let s = bind_in(book, &thing).unwrap();
+    s.does(key, &[(4.0, "state x.n.I")]);
+}
+
+#[test]
+fn what_has_a_speed_changes_its_place_in_its_own_island() {
+    let pushes = json!({"id": "pushes", "on": ["a"], "do": [{"push": "6 N", "by": "a.held"}]});
+    let stands = marks("stands", json!({"instead_of": "pushes"}));
+    let mut n = runs("3 m s^-1");
+    n["energy"] = json!({"held": "1000 J"});
+    n["state"]["mark"] = json!("1");
+    let thing = json!({"nodes": {"n": n, "o": runs("-2 m s^-1")}});
+    let s = bind(&[pushes, stands], &thing);
+    // No law takes the place of the motion itself.
+    let want = ["stands@x.n", "~moves@x.n.x", "~moves@x.o.x"];
+    assert_eq!(s.keys(), want);
+    s.does("~moves@x.o.x", &[(-2.0, "way x.o.x")]);
+    assert_eq!(
+        s.names(&s.law("~moves@x.o.x").reads),
+        BTreeSet::from(["x.o.vx"])
+    );
+    assert_eq!(s.islands(), [["x.n"], ["x.o"]]);
+    let islands = &s.binding.islands;
+    assert_eq!(
+        (&islands[0].laws[..], &islands[1].laws[..]),
+        (&[0, 1][..], &[2][..])
+    );
+    assert_eq!(s.moving(1), ["x.o.x"]);
+    let movers: Vec<&str> = islands[1].movers.iter().map(|m| s.name(m.speed)).collect();
+    assert_eq!(movers, ["x.o.vx"]);
 }
 
 #[test]
@@ -750,6 +1279,16 @@ fn what_becomes_too_long_at_a_place_is_refused_with_the_reason() {
     let thing = json!({"nodes": nodes, "links": links});
     let want = "joins: is too long: 1193 operations, at most 1000";
     refused(&[law], &thing, want);
+
+    // A force that still fits becomes too long together with the speed at which it works.
+    let mut thing = thing;
+    thing["links"].as_array_mut().unwrap().truncate(166);
+    thing["nodes"]["mid"]["state"]["vx"] = json!("1 m s^-1");
+    thing["nodes"]["mid"]["energy"] = json!({"held": "1 J"});
+    let act = json!({"push": "sum(b.mark*b.mark+b.mark)*6 N", "by": "a.held"});
+    let pushes = json!({"id": "pushes", "on": ["a"], "do": [act]});
+    let want = "pushes: is too long: 1001 operations, at most 1000";
+    refused(&[pushes], &thing, want);
 }
 
 #[test]
@@ -763,14 +1302,22 @@ fn the_order_of_rows_changes_nothing() {
         "do": [{"turn": "l.open*left/4 s", "gas": "b"}]
     });
     let damp = marks("damp", json!({"when": "a.damp>0"}));
+    let pushes = json!({
+        "id": "pushes", "on": ["a", "b"],
+        "do": [{"push": "l.open*6 N", "by": "a.held", "to": "b", "against": "b"}]
+    });
     let mut laws = vec![
         warms("touch"),
         slides,
         marks("alone", json!({})),
         damp,
         boils,
+        pushes,
     ];
-    let thing = two(hot(), hot());
+    let mut thing = slope("3 m", "1 m");
+    for (node, speed) in [("n", "3 m s^-1"), ("o", "1 m s^-1")] {
+        thing["nodes"][node]["state"]["vx"] = json!(speed);
+    }
     let first = bind(&laws, &thing);
     for _ in 0..laws.len() {
         laws.rotate_left(1);

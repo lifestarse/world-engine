@@ -1,4 +1,4 @@
-//! we-laws: laws, kinds and things are data; this crate is only a general kernel (DECISIONS.md 72, 73).
+//! we-laws: laws, kinds and things are data; this crate is only a general kernel (DECISIONS.md 72 to 74).
 //!
 //! No name of a kind, law, carrier, thing or formula of the shipped book stands in this source: a test
 //! searches for them. The crate opens no file; its callers hand it the texts.
@@ -11,7 +11,7 @@
 //! * [`thing`]: described things.
 //! * [`source`]: files put together; [`check`]: a verdict for each row.
 //! * [`run`]: a world of placed things that is stepped: stores in whole grains, laws bound to places, steps,
-//!   events, save and load.
+//!   motion, events, save and load.
 //!
 //! The rule above all others: the kernel is never wrong silently. What it cannot do right is refused with
 //! a reason, is a named gap, or is refused by name as "not in this build yet".

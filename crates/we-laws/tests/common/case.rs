@@ -3,6 +3,10 @@
 //! The files in `data/run` are copies of what the prototype kernel.py wrote; nobody edits them. Three things in them do not fit
 //! this build and are changed here, for every case alike: words without a unit ([`words_of_the_case`]), limits without a unit
 //! ([`limits_with_units`]) and sending ([`sends_as_moves`]).
+//!
+//! One file there is ours: `accounts.json`. It has the accounts of the outside at the end of each run and says itself how they were made. For
+//! some cases it has more: `by_hand` as in the files of the cases, `instead` with numbers in place of those that the prototype gets wrong, and
+//! `bands` with the distance that is allowed for a number that a small change of the step moves far in the prototype too. Each says why.
 use super::Plan;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +41,8 @@ pub struct Case {
     things: Vec<(String, Thing)>,
     /// For each row of `reopen` the book it opens with, if that is another one.
     later: Vec<Option<Arc<Book>>>,
+    /// What the checker says of pushes that hold a drive and a brake: `<law>: <note>`.
+    warnings: BTreeSet<String>,
 }
 
 /// What came out of a run.
@@ -79,7 +85,7 @@ impl Case {
         for p in &mut places {
             limits_with_units(&mut p["thing"]);
         }
-        let book = book_of(&row["book"], &places, shuffle)?;
+        let (book, warnings) = book_of(&row["book"], &places, shuffle)?;
         let mut things = Vec::new();
         for p in &places {
             let id = text(&p["as"]);
@@ -89,7 +95,7 @@ impl Case {
         for r in list(&row, "reopen") {
             later.push(match r.get("book") {
                 None | Some(Value::Null) => None,
-                Some(b) => Some(book_of(b, &places, shuffle)?),
+                Some(b) => Some(book_of(b, &places, shuffle)?.0),
             });
         }
         Ok(Case {
@@ -98,6 +104,7 @@ impl Case {
             book,
             things,
             later,
+            warnings,
         })
     }
 
@@ -218,17 +225,18 @@ impl Case {
     /// the prototype got.
     pub fn compare(&self, run: &Run, tight: bool) -> Vec<String> {
         let mut out = run.faults.clone();
+        let own = data("accounts")[self.id.as_str()].take();
         let by_hand = list(&self.row, "by_hand");
-        for h in by_hand {
+        for h in by_hand.iter().chain(list(&own, "by_hand")) {
             out.extend(self.off_by_hand(h, run, tight));
         }
         // Where the prototype is wrong its numbers say nothing.
         let wrong = |v: &Value| v.get("prototype_is_wrong").is_some();
         if !wrong(&self.row) && !by_hand.iter().any(wrong) {
-            self.compare_values(run, tight, &mut out);
+            self.compare_values(run, tight, &own, &mut out);
             self.compare_events(run, tight, &mut out);
             self.compare_laws(run, &mut out);
-            self.compare_rest(run, tight, &mut out);
+            self.compare_rest(run, tight, &own, &mut out);
         }
         out.iter()
             .map(|e| format!("{} ({}): {e}", self.id, side(tight)))
@@ -288,15 +296,16 @@ impl Case {
         at.max().unwrap_or(0)
     }
 
-    fn compare_values(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+    fn compare_values(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let rows = list(&self.row["expected"], "values");
+        let rounding = rounding(rows, own);
         // The largest amount of each word at its node, over the whole case.
         let mut most: BTreeMap<(&str, &str), f64> = BTreeMap::new();
         // How far the normal run was from the tight one, as a share: the worst of all nodes that have the word at that instant.
         let mut share: BTreeMap<(Ms, &str), f64> = BTreeMap::new();
         for v in rows {
             let (node, word) = (text(&v["node"]), text(&v["word"]));
-            let told = Told::of(&v["normal"], &v["tight"]);
+            let told = Told::of_row(v, own);
             let m = most.entry((node, word)).or_default();
             *m = [told.normal, told.tight]
                 .iter()
@@ -310,7 +319,7 @@ impl Case {
             if at > self.until(tight) || self.may_be_switched(at) {
                 continue;
             }
-            let told = Told::of(&v["normal"], &v["tight"]);
+            let told = Told::of_row(v, own);
             let place = format!("at {at} ms {node} {word}");
             let got = run.values.get(&(at, node.to_string(), word.to_string()));
             let (Some(got), want) = (got, told.of_side(tight)) else {
@@ -327,7 +336,12 @@ impl Case {
             };
             let most = most.get(&(node, word)).copied().unwrap_or(0.0);
             let share = share.get(&(at, word)).copied().unwrap_or(0.0);
-            let (aim, allowed) = told.allowed(tight, share, most, text(&v["unit"]));
+            let unit = text(&v["unit"]);
+            let (aim, allowed) = told.allowed(tight, share, most, unit);
+            let mut allowed = allowed.max(band(own, at, &format!("{node}.{word}")));
+            if is_energy(unit) {
+                allowed += rounding;
+            }
             if beyond(x, aim, allowed) {
                 out.push(format!(
                     "{place} is {x:e}; the prototype has {aim:e}, allowed is {allowed:e}"
@@ -400,6 +414,14 @@ impl Case {
     /// Which laws act, and what the others lack. Both do not hang on the tolerance.
     fn compare_laws(&self, run: &Run, out: &mut Vec<String>) {
         let expected = &self.row["expected"];
+        let warnings = list(expected, "warnings").iter();
+        let warnings: BTreeSet<String> = warnings.map(|w| text(w).to_string()).collect();
+        if self.warnings != warnings {
+            out.push(format!(
+                "the checker says {:?}; the prototype {warnings:?}",
+                self.warnings
+            ));
+        }
         let mut acts: BTreeSet<String> = BTreeSet::new();
         for (id, _) in &self.things {
             acts.extend(run.last.wakes(id).laws);
@@ -459,7 +481,7 @@ impl Case {
     }
 
     /// Gaps, states of links and the account of the outside.
-    fn compare_rest(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+    fn compare_rest(&self, run: &Run, tight: bool, own: &Value, out: &mut Vec<String>) {
         let expected = &self.row["expected"];
         let gaps: BTreeMap<&str, &str> = run
             .last
@@ -487,9 +509,7 @@ impl Case {
             }
         }
 
-        // accounts.json is not from the files of the prototype; it says itself how it was made.
-        let (accounts, nothing) = (data("accounts"), Value::Null);
-        let accounts = &accounts[&self.id];
+        let (accounts, nothing) = (own, Value::Null);
         let (own, other) = (&accounts[side(tight)], &accounts[side(!tight)]);
         assert_eq!(ms(&own["at_ms"]), run.end_ms, "accounts of {}", self.id);
         // A tight run that was cut ends at another instant; then the two say nothing of each other.
@@ -523,6 +543,7 @@ impl Case {
             // An account is the sum of all that went by, over every step; so ten floors: 3e-3 + 36 * 1e-3 is about ten times 4e-3.
             let most = 36.0 * number(&want[&r.name]).abs();
             let (aim, allowed) = told(&r.name).allowed(tight, share, most, &r.unit);
+            let allowed = allowed.max(band(accounts, run.end_ms, &r.name));
             if beyond(r.amount, aim, allowed) {
                 out.push(format!(
                     "at the end the outside account {} is {:e} {}; the prototype has {aim:e}, allowed is {allowed:e}",
@@ -567,7 +588,41 @@ fn least(unit: &str) -> f64 {
     }
 }
 
+fn is_energy(unit: &str) -> bool {
+    matches!(unit, "J" | "kg m^2 s^-2")
+}
+
+/// The rounding of f64 in the largest energy of a case, J. A store that got 3e15 J and gave them away in two parts keeps some
+/// tenths of a joule or owes them, whoever adds them up.
+fn rounding(rows: &[Value], own: &Value) -> f64 {
+    let rows = rows.iter().filter(|v| is_energy(text(&v["unit"])));
+    let values = rows.flat_map(|v| [&v["normal"], &v["tight"]]);
+    let accounts = [&own["normal"], &own["tight"]].into_iter();
+    let accounts = accounts.filter_map(|a| a["amounts"].as_object()).flatten();
+    let joules = accounts.filter(|(name, _)| !name.contains(".kg.") && !name.contains(".M."));
+    let all = values.chain(joules.map(|(_, x)| x));
+    let most = all.filter_map(Value::as_f64).map(f64::abs);
+    4.0 * f64::EPSILON * most.fold(0.0, f64::max)
+}
+
+/// The largest distance that `bands` of accounts.json gives for `node.word` at this instant; 0 if it says nothing.
+fn band(own: &Value, at: Ms, name: &str) -> f64 {
+    let bands = list(own, "bands").iter().filter(|b| {
+        (ms(&b["from_ms"])..=ms(&b["to_ms"])).contains(&at)
+            && name == format!("{}.{}", text(&b["node"]), text(&b["word"]))
+    });
+    bands.map(|b| number(&b["abs"])).fold(0.0, f64::max)
+}
+
 impl Told {
+    /// A row of `values`, or what accounts.json says `instead` of it.
+    fn of_row(v: &Value, own: &Value) -> Told {
+        let mut instead = list(&own["instead"], "values").iter();
+        let same = |i: &&Value| ["at_ms", "node", "word"].iter().all(|k| i[*k] == v[*k]);
+        let row = instead.find(same).unwrap_or(v);
+        Told::of(&row["normal"], &row["tight"])
+    }
+
     fn of(normal: &Value, tight: &Value) -> Told {
         Told {
             normal: normal.as_f64(),
@@ -591,8 +646,15 @@ impl Told {
     ///   largest that this word was; the steps are chosen by such a sum. And [`least`];
     /// * where there is no second run, nothing tells how far off the first one is: 20 floors.
     ///
-    /// Measured with the prototype itself at the tolerances 0.07, 0.13, 0.0007 and 0.0013: all cases are within half of what is allowed.
-    /// One run could not be measured: regress.closed_pot at 0.07 hangs in steps of 1 ms, in the prototype as it is.
+    /// The callers add two things: a [`band`], and for energies the [`rounding`].
+    ///
+    /// Measured with the prototype itself at the tolerances 0.07, 0.13, 0.0007 and 0.0013: all cases of commit 2 are within half of what is
+    /// allowed. One run could not be measured: regress.closed_pot at 0.07 hangs in steps of 1 ms, in the prototype as it is.
+    ///
+    /// The cases of commit 3 were measured at eight tolerances around each of the two and at 0.00001 (the rivers and the dam at two and at
+    /// 0.00001). With the bands all are within what is allowed but these, which got no band, because neither the case nor a sum by hand gives one:
+    /// * life.runner_food_ends: the speed at 30 s, normal, is off in two runs of nine (0.247 and 0.324 m/s; by hand 0.183);
+    /// * time.ball_comes_to_rest, normal: 19, 19 and 18 bounces in three runs of nine, else 21, and with them the height at rest.
     fn allowed(&self, tight: bool, share: f64, most: f64, unit: &str) -> (f64, f64) {
         let aim = self.tight.or(self.normal).unwrap();
         let tol = if tight { TIGHT } else { World::TOLERANCE };
@@ -657,8 +719,12 @@ fn says(lack: &str, word: &str) -> bool {
     lack == word || (word.starts_with("b.") && lack.contains(": no neighbour"))
 }
 
-/// The shipped library with the book of a case.
-fn book_of(book: &Value, places: &[Value], shuffle: Option<u64>) -> Result<Arc<Book>, LawsError> {
+/// The shipped library with the book of a case, and what the checker says of its pushes.
+fn book_of(
+    book: &Value,
+    places: &[Value],
+    shuffle: Option<u64>,
+) -> Result<(Arc<Book>, BTreeSet<String>), LawsError> {
     let mut book = book.clone();
     sends_as_moves(&mut book);
     words_of_the_case(&mut book, places);
@@ -676,7 +742,11 @@ fn book_of(book: &Value, places: &[Value], shuffle: Option<u64>) -> Result<Arc<B
     if let Some(e) = checked.first_fault() {
         return Err(e.clone());
     }
-    Ok(Arc::new(checked.book.expect("a book without a fault")))
+    let laws = checked.rows.iter().filter(|r| r.sort == "law");
+    let notes = laws.flat_map(|r| r.notes.iter().map(move |n| format!("{}: {n}", r.id)));
+    let pushes = notes.filter(|n| n.contains(": one push holds ")).collect();
+    let book = checked.book.expect("a book without a fault");
+    Ok((Arc::new(book), pushes))
 }
 
 /// Commit 4 (sending) deletes this function and its call. Until then nothing can be sent. A row that sends energy moves it to the

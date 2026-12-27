@@ -3,134 +3,18 @@
 //! In each function all that a place may lack is asked for before the first failure is given back, so that the list of
 //! lacking words becomes whole.
 use super::super::gauge::{Gauge, Warmth};
-use super::super::store::{SlotId, Stores};
+use super::super::store::SlotId;
 use super::super::T0;
 use super::build::Way;
+use super::draft::{Draft, Side, Task};
 use super::scope::{used_up, PlaceScope, Want};
-use super::{push, HeatPass, Load, LoadEnd, Part, Spin, What};
+use super::{push, HeatPass, Part, What};
 use crate::book::scope::has_tag;
 use crate::book::{Act, End, Grain, Kind};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{compile, Expr};
 use std::collections::BTreeSet;
-
-/// One side of a pair. Accounts are opened when it is sure that the law acts.
-#[derive(Clone)]
-pub(super) enum Side {
-    Store(SlotId),
-    Energy(String),
-    Kind(String, Grain),
-}
-
-impl Side {
-    pub(super) fn open(self, stores: &mut Stores) -> Result<SlotId> {
-        match self {
-            Side::Store(s) => Ok(s),
-            Side::Energy(name) => stores.energy_account(&name),
-            Side::Kind(name, grain) => stores.kind_account(&name, grain),
-        }
-    }
-}
-
-/// A [`What`] whose accounts are not open yet.
-pub(super) enum Task {
-    Pair {
-        from: Side,
-        to: Side,
-        grain: Grain,
-    },
-    /// The state, and the speed and who pays for each motion whose inertia it is.
-    State {
-        slot: SlotId,
-        spins: Vec<(SlotId, Side)>,
-    },
-    Push {
-        speed: SlotId,
-        other: Option<SlotId>,
-        by: Side,
-        to: Side,
-        from_heat: bool,
-    },
-    Work {
-        store: Side,
-        gives: bool,
-    },
-    Ready(What),
-}
-
-impl Task {
-    pub(super) fn open(self, stores: &mut Stores) -> Result<What> {
-        Ok(match self {
-            Task::Pair { from, to, grain } => What::Pair {
-                from: from.open(stores)?,
-                to: to.open(stores)?,
-                grain,
-            },
-            Task::State { slot, spins } => {
-                let mut open = Vec::new();
-                for (speed, pays) in spins {
-                    let pays = pays.open(stores)?;
-                    open.push(Spin { speed, pays });
-                }
-                What::State { slot, spins: open }
-            }
-            Task::Push {
-                speed,
-                other,
-                by,
-                to,
-                from_heat,
-            } => What::Push {
-                speed,
-                other,
-                by: by.open(stores)?,
-                to: to.open(stores)?,
-                from_heat,
-            },
-            Task::Work { store, gives } => What::Work {
-                store: store.open(stores)?,
-                gives,
-            },
-            Task::Ready(what) => what,
-        })
-    }
-}
-
-/// A [`Load`] whose accounts are not open yet. Of each end the speed, if it moves on this way, and the heat.
-pub(super) struct LoadTask {
-    pub flow: usize,
-    pub kg: f64,
-    pub from: (Option<SlotId>, Side),
-    pub to: (Option<SlotId>, Side),
-}
-
-impl LoadTask {
-    pub(super) fn open(self, stores: &mut Stores) -> Result<Load> {
-        let mut end = |(speed, heat): (Option<SlotId>, Side)| -> Result<LoadEnd> {
-            let heat = heat.open(stores)?;
-            Ok(LoadEnd { speed, heat })
-        };
-        Ok(Load {
-            flow: self.flow,
-            kg: self.kg,
-            from: end(self.from)?,
-            to: end(self.to)?,
-        })
-    }
-}
-
-/// What the actions looked at so far move.
-#[derive(Default)]
-pub(super) struct Draft {
-    /// Rate, fading (see [`super::Flow`]), and what is done.
-    pub flows: Vec<(Code, bool, Task)>,
-    pub heat: Vec<HeatPass>,
-    pub ways: Vec<Way>,
-    /// As [`super::Bound::lifts`].
-    pub lifts: Vec<Code>,
-    pub loads: Vec<LoadTask>,
-}
 
 /// What the reaction uses up and is no gas must have a store in `a`; else the law sleeps.
 pub(super) fn reactants(s: &mut PlaceScope<'_>) -> Result<()> {
@@ -298,7 +182,7 @@ fn energy(
 }
 
 /// The temperature of an end that is the heat of a node.
-pub(super) fn warmth(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
+fn warmth(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
     match e {
         End::Node(letter) => Ok(Some(Code::new(s.of_node(letter, "T")?)?)),
         _ => Ok(None),
@@ -337,7 +221,7 @@ fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str, course: Course) ->
 
 /// The amount `rate` with `on` done to it where it is not below 0, else with `back`. Both take the amount from the stack and leave
 /// one number. The branch that is not taken is not worked out.
-pub(super) fn by_course(rate: &[Op], on: Vec<Op>, back: Vec<Op>) -> Result<Vec<Op>> {
+fn by_course(rate: &[Op], on: Vec<Op>, back: Vec<Op>) -> Result<Vec<Op>> {
     let mut ops = rate.to_vec();
     if on == back {
         ops.extend(on);
@@ -556,9 +440,6 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
     let code = Code::new(rate.clone())?;
     let flow = d.flows.len();
     d.flows.push((code, true, Task::Ready(turned)));
-    if kg_over != 0.0 {
-        push::loads(s, d, flow, &rate, kg_over, (Some("a"), Some(gas)))?;
-    }
     if !kinds.is_empty() {
         let returns = match r.reverse {
             true => gases_bring(s, &kinds, gas, Course::Back)?,
@@ -571,6 +452,9 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
             grain: Grain::Fine,
         };
         d.flows.push((Code::new(ops)?, true, pair));
+    }
+    if kg_over != 0.0 {
+        push::loads(s, d, flow, &rate, kg_over, (Some("a"), Some(gas)))?;
     }
     Ok(())
 }
@@ -611,26 +495,33 @@ fn state(
     by: &Expr,
     pays: Option<&End>,
 ) -> Result<()> {
-    let slot = if letter == "l" {
-        s.link_state(word)?
-    } else {
-        let spot = s.spot(letter)?;
-        let Some(slot) = spot.state.get(word) else {
-            return Err(s.lacking(format!("{letter}.{word}")));
-        };
-        if spot.outside {
-            return Err(LawsError::why(format!(
-                "{}.{word} is outside; nothing changes it",
-                spot.name
-            )));
-        }
-        *slot
-    };
-    let rate = rate(s, by)?;
-    let code = Code::new(rate.clone())?;
-    let spins = push::spins(s, d, (letter, word), &rate, pays)?;
-    d.flows.push((code, false, Task::State { slot, spins }));
+    let slot = state_of(s, letter, word);
+    let rate = rate(s, by);
+    // Asked for in any case, so that a word that the payer lacks is told; without a rate the draft is thrown away.
+    let known = rate.as_deref().unwrap_or_default();
+    let spins = push::spins(s, d, (letter, word), known, pays);
+    let (slot, rate, spins) = (slot?, rate?, spins?);
+    d.flows
+        .push((Code::new(rate)?, false, Task::State { slot, spins }));
     Ok(())
+}
+
+/// The state that a law changes.
+fn state_of(s: &mut PlaceScope<'_>, letter: &str, word: &str) -> Result<SlotId> {
+    if letter == "l" {
+        return s.link_state(word);
+    }
+    let spot = s.spot(letter)?;
+    let Some(slot) = spot.state.get(word) else {
+        return Err(s.lacking(format!("{letter}.{word}")));
+    };
+    if spot.outside {
+        return Err(LawsError::why(format!(
+            "{}.{word} is outside; nothing changes it",
+            spot.name
+        )));
+    }
+    Ok(*slot)
 }
 
 #[cfg(test)]

@@ -282,7 +282,14 @@ fn a_broken_text_is_refused_and_never_a_panic() {
         refused(&book, &v.to_string(), says);
     };
 
-    broken("its format is 2", &|v| v["format"] = json!(2));
+    // The form before motions were in it, and one that nobody knows.
+    broken("its format is 1, this build reads 2", &|v| {
+        v["format"] = json!(1)
+    });
+    broken("its format is 3", &|v| v["format"] = json!(3));
+    broken("missing motions", &|v| {
+        v.as_object_mut().unwrap().remove("motions");
+    });
     broken("colour", &|v| v["colour"] = json!(1));
     broken("colour", &|v| v["nodes"]["x.bed"]["colour"] = json!(1));
     broken("missing gaps", &|v| {
@@ -339,4 +346,157 @@ fn a_broken_text_is_refused_and_never_a_panic() {
         let cut = text.len() * share / 40;
         refused(&book, text.get(..cut).unwrap_or(""), "");
     }
+}
+
+/// What moves along x and is slowed by rubbing, which warms it; sand that trickles out of it; a wheel that turns.
+fn moving_book() -> Value {
+    json!({
+        "world": {"T_air": "288.15 K"},
+        "motions": {
+            "x": {"speed": "vx", "inertia": "m"},
+            "turned": {"speed": "spin", "inertia": "I"}
+        },
+        "words": {
+            "x": ["m", "place along x"],
+            "vx": ["m s^-1", "speed along x"],
+            "turned": ["1", "angle"],
+            "spin": ["s^-1", "speed of turning"],
+            "I": ["kg m^2", "what resists a turn"],
+            "heft": ["kg", "another inertia"],
+            "rub": ["kg s^-1", "force of rubbing per speed"],
+            "loose": ["s^-1", "share that trickles in a second"]
+        },
+        "kinds": {
+            "ore": {"of": {"ore": 1}, "c_p": "1000 J kg^-1 K^-1"},
+            "sand": {"of": {"sand": 1}, "h": "-3e5 J kg^-1", "c_p": "800 J kg^-1 K^-1"}
+        },
+        "laws": [
+            {"id": "rubs", "on": ["a"], "do": [{"push": "-a.rub*a.vx", "along": "x", "to": "a"}]},
+            {"id": "trickles", "on": ["a", "b"],
+             "do": [{"move": "l.loose*a.kg.sand", "of": "sand", "from": "a", "to": "b"}]}
+        ]
+    })
+}
+
+fn moving_things() -> Value {
+    json!({
+        "nodes": {
+            "sled": {"stuff": {"ore": "10 kg", "sand": "4 kg"}, "T": "300 K",
+                     "state": {"vx": "5 m s^-1"}, "par": {"x": "2 m", "rub": "0.5 kg s^-1"}},
+            "tray": {"stuff": {"ore": "1 kg"}, "T": "300 K"},
+            "wheel": {"state": {"spin": "3 s^-1", "I": "2 kg m^2"}},
+            "frame": {"state": {"vx": "0 m s^-1"}}
+        },
+        "links": [{"a": "sled", "b": "tray", "par": {"loose": "0.01 s^-1"}}]
+    })
+}
+
+fn moving() -> World {
+    let (book, thing) = checked(&moving_book(), &moving_things());
+    let mut w = World::new(book, World::TOLERANCE).unwrap();
+    w.place("x", &thing).unwrap();
+    w
+}
+
+#[test]
+fn a_world_that_moves_comes_back_with_the_same_bits() {
+    let mut whole = moving();
+    let mut often = moving();
+    whole.run_to(100_000).unwrap();
+    for i in 1..=9 {
+        often.run_to(i * 10_007).unwrap();
+        often = reopened(&often);
+    }
+    often.run_to(100_000).unwrap();
+    let text = whole.save().unwrap();
+    assert_eq!(text, often.save().unwrap());
+    assert!(often.books().unwrap().is_zero());
+
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let motions = json!({
+        "turned": {"speed": "spin", "inertia": "I"},
+        "x": {"speed": "vx", "inertia": "m"}
+    });
+    assert_eq!(v["motions"], motions);
+    // The place was a number of the thing; since it moves it is a state.
+    let sled = &v["nodes"]["x.sled"];
+    assert_eq!(sled["state"], json!(["vx", "x"]));
+    assert!(sled["par"].get("x").is_none());
+    assert_eq!(v["stores"]["x.sled.x"]["sort"], json!("state"));
+}
+
+#[test]
+fn a_motion_that_the_book_lacks_for_the_save_is_not_in_it() {
+    let v: Value = serde_json::from_str(&lived().save().unwrap()).unwrap();
+    assert_eq!(v["motions"], json!({}));
+}
+
+#[test]
+fn a_book_that_moves_things_otherwise_is_refused() {
+    let mut w = moving();
+    w.run_to(20_003).unwrap();
+    let text = w.save().unwrap();
+    let small = json!({"nodes": {"n": {"stuff": {"ore": "1 kg"}}}});
+    let mut more = moving_book();
+    more["words"]["new"] = json!(["1", "a word that nobody uses"]);
+    let (book, _) = checked(&more, &small);
+    let grown = World::load(book, &text).unwrap();
+    assert!(grown.book_changed() && grown.books().unwrap().is_zero());
+
+    let mut heavy = moving_book();
+    heavy["motions"]["x"]["inertia"] = json!("heft");
+    let (heavy, _) = checked(&heavy, &small);
+    let says = "move along x with the speed vx and the inertia m, by the book with the speed vx and the inertia heft";
+    refused(&heavy, &text, says);
+
+    let mut still = moving_book();
+    still["motions"].as_object_mut().unwrap().remove("turned");
+    let (still, _) = checked(&still, &small);
+    let says = "move along turned with the speed spin and the inertia I, by the book not at all";
+    refused(&still, &text, says);
+
+    // What was only a state gets no energy of motion from a new book.
+    let wheel = json!({"nodes": {"n": {"state": {"spin": "3 s^-1", "I": "2 kg m^2"}}}});
+    let (_, wheel) = checked(&moving_book(), &wheel);
+    let mut w = World::new(still, World::TOLERANCE).unwrap();
+    w.place("x", &wheel).unwrap();
+    let (book, _) = checked(&moving_book(), &small);
+    let says = "move along turned not at all, by the book with the speed spin and the inertia I";
+    refused(&book, &w.save().unwrap(), says);
+}
+
+#[test]
+fn a_changed_motion_in_the_text_is_found() {
+    let mut w = moving();
+    w.run_to(20_003).unwrap();
+    let book = Arc::new(w.book().clone());
+    let good: Value = serde_json::from_str(&w.save().unwrap()).unwrap();
+    let broken = |says: &str, change: &dyn Fn(&mut Value)| {
+        let mut v = good.clone();
+        change(&mut v);
+        refused(&book, &v.to_string(), says);
+    };
+    // 4 instead of 3, and 4 kg m^2 instead of 2.
+    broken("its books do not close", &|v| {
+        v["stores"]["x.wheel.spin"]["value"] = json!("4010000000000000");
+    });
+    broken("its books do not close", &|v| {
+        v["stores"]["x.wheel.I"]["value"] = json!("4010000000000000");
+    });
+    broken("its inertia I is 0", &|v| {
+        v["stores"]["x.wheel.I"]["value"] = json!("0000000000000000");
+    });
+    broken("by the book with the speed vx", &|v| {
+        v["motions"].as_object_mut().unwrap().remove("x");
+    });
+    broken("missing inertia", &|v| {
+        v["motions"]["x"].as_object_mut().unwrap().remove("inertia");
+    });
+    broken("has the speed vx, but no place x", &|v| {
+        v["nodes"]["x.sled"]["state"] = json!(["vx"]);
+        v["stores"].as_object_mut().unwrap().remove("x.sled.x");
+    });
+    broken("nothing moves it", &|v| {
+        v["nodes"]["x.wheel"]["outside"] = json!(true);
+    });
 }

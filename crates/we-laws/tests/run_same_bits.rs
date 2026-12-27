@@ -160,6 +160,13 @@ same_bits! {
     a_tipping_bucket = "time.tipping_bucket", Some(DAY);
     sixty_rooms_and_a_bucket = "time.sixty_rooms_and_bucket", None;
     a_short_illness = "life.short_illness", None;
+    a_rocket = "a.rocket", None;
+    a_ship = "attack.ship", None;
+    two_bodies_meet = "attack.two_bodies_meet", None;
+    a_stone_from_the_sky = "five.stone", None;
+    a_runner_whose_food_ends = "life.runner_food_ends", None;
+    a_ball_bounces = "time.ball_bounces", None;
+    a_skater = "time.skater", None;
 }
 
 // ---- several things in one world ----
