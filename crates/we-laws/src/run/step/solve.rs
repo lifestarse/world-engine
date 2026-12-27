@@ -96,6 +96,11 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// The `last` step is taken even if its error is above 1. If something that moves grows fast in it (`FAST_PIVOT`), the gap `too fast` says
 /// that its amount is rough: such an error does not die out, as that of something stiff does, but grows along.
 ///
+/// The ramp of a strict condition is narrow, so a slow row that lifts itself over its own threshold looks there like something that grows
+/// fast. It is not: its rate ends at the top of the ramp. So a `last` step that has no answer, or a rough one because of growth, is worked out
+/// once more with no slope across the ramps (`Ramps::Held`). The rows then leave their ramps by themselves within a few steps, and
+/// what is off by that is no more than what they do in this step. Growth that is still there then is growth of a rate itself.
+///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
 pub fn solve(
@@ -105,6 +110,54 @@ pub fn solve(
     span: Span<'_>,
     calls: &mut u64,
 ) -> Option<Trial> {
+    let mut found = work_out(ctx, island, acting, span, Ramps::Followed, calls);
+    let calm = |found: &Option<(Trial, bool)>| matches!(found, Some((_, false)));
+    let law = |l: usize| ctx.binding.laws.get(l);
+    if span.last && !calm(&found) && acting.iter().any(|(l, _)| law(*l).is_some_and(has_ramp)) {
+        let held = work_out(ctx, island, acting, span, Ramps::Held, calls);
+        if found.is_none() || calm(&held) {
+            found = held;
+        }
+    }
+    let (mut trial, too_fast) = found?;
+    if too_fast {
+        trial.gaps.push(GapNote {
+            at: super::name(ctx.binding.islands.get(island)?),
+            sort: "too fast".to_string(),
+            text: "something grows too fast for the shortest step; its amount is rough".to_string(),
+        });
+    }
+    Some(trial)
+}
+
+/// What the slopes know of the ramps of strict conditions. The rates themselves always have them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Ramps {
+    Followed,
+    /// Each row keeps the part of itself that it does at the start of the step.
+    Held,
+}
+
+fn has_ramp(law: &Bound) -> bool {
+    law.leaves.iter().any(|l| l.ramp)
+}
+
+/// The same law, whole as soon as its condition holds.
+fn without_ramps(law: &Bound) -> Bound {
+    let mut law = law.clone();
+    law.leaves.iter_mut().for_each(|l| l.ramp = false);
+    law
+}
+
+/// The step of [`solve`], and whether growth makes it rough.
+fn work_out(
+    ctx: &Ctx<'_>,
+    island: usize,
+    acting: &[(usize, &Flags)],
+    span: Span<'_>,
+    ramps: Ramps,
+    calls: &mut u64,
+) -> Option<(Trial, bool)> {
     let isl = ctx.binding.islands.get(island)?;
     let n = isl.moving.len();
     let dt = seconds(span.length_ms);
@@ -124,9 +177,8 @@ pub fn solve(
         columns.get(seat.place).copied().flatten()
     };
     let mut stack = Vec::new();
-    let mut work = |values: &[f64], at_ms: Ms, k: usize| -> Result<Vec<f64>, Rest> {
+    let mut work = |values: &[f64], at_ms: Ms, law: &Bound, flags: &Flags| {
         *calls += 1;
-        let (law, flags) = laws[k];
         rates(&Point { ctx, values, at_ms }, law, flags, &mut stack)
     };
 
@@ -134,9 +186,9 @@ pub fn solve(
     let mut gaps = Vec::new();
     let (mut from, mut awake, mut rate0) = (Vec::new(), Vec::new(), Vec::new());
     let mut targets: Vec<Vec<(usize, f64)>> = Vec::new();
-    for (k, (law, _)) in laws.iter().enumerate() {
+    for (law, flags) in &laws {
         from.push(rate0.len());
-        let now = work(span.start, span.start_ms, k);
+        let now = work(span.start, span.start_ms, law, flags);
         awake.push(now.is_ok());
         match now {
             Ok(v) => rate0.extend(v),
@@ -152,6 +204,18 @@ pub fn solve(
             reach(&f.what, |s, x| to.extend(column(s).map(|c| (c, x))));
             targets.push(to);
         }
+    }
+
+    // The laws whose ramps are held, each whole and with its rates at the start.
+    let mut whole: Vec<Option<(Bound, Vec<f64>)>> = Vec::with_capacity(laws.len());
+    for ((law, flags), awake) in laws.iter().zip(&awake) {
+        whole.push(if ramps == Ramps::Held && *awake && has_ramp(law) {
+            let law = without_ramps(law);
+            let now = work(span.start, span.start_ms, &law, flags).ok()?;
+            Some((law, now))
+        } else {
+            None
+        });
     }
 
     // Their slopes.
@@ -183,11 +247,25 @@ pub fn solve(
         let apart = beside - x;
         near[*place] = beside;
         for k in &readers[c] {
-            let Ok(v) = work(&near, span.start_ms, *k) else {
+            let (law, flags) = laws[*k];
+            let Ok(v) = work(&near, span.start_ms, law, flags) else {
                 continue;
             };
-            for (i, r) in (from[*k]..).zip(v) {
-                let slope = (r - rate0[i]) / apart;
+            let now = &rate0[from[*k]..];
+            let mut by: Vec<f64> = v.iter().zip(now).map(|(r, r0)| (r - r0) / apart).collect();
+            if let Some((law, whole0)) = &whole[*k] {
+                let Ok(v) = work(&near, span.start_ms, law, flags) else {
+                    continue;
+                };
+                // A rate is a part of the whole one. Its slope is that part of the slope of the whole, and the slope of the part times the whole;
+                // the second is left out here. Where the whole is 0 there is no second.
+                for (i, slope) in by.iter_mut().enumerate() {
+                    if whole0[i] != 0.0 {
+                        *slope = (v[i] - whole0[i]) / apart * (now[i] / whole0[i]);
+                    }
+                }
+            }
+            for (i, slope) in (from[*k]..).zip(by) {
                 if slope != 0.0 {
                     slopes[i].insert(c, slope);
                 }
@@ -197,11 +275,11 @@ pub fn solve(
     }
     // By time: the change over the whole step.
     let mut drift = vec![0.0; rate0.len()];
-    for (k, (law, _)) in laws.iter().enumerate() {
+    for (k, (law, flags)) in laws.iter().enumerate() {
         if !(awake[k] && law.reads_time) {
             continue;
         }
-        if let Ok(v) = work(span.start, end_ms, k) {
+        if let Ok(v) = work(span.start, end_ms, law, flags) {
             for (i, r) in (from[k]..).zip(v) {
                 drift[i] = r - rate0[i];
             }
@@ -234,11 +312,6 @@ pub fn solve(
     factors.solve(&mut k1)?;
     let mut moving = factors.pivots.iter().zip(&k1);
     let grows = moving.any(|(pivot, k)| *pivot < FAST_PIVOT && *k != 0.0);
-    let too_fast = grows.then(|| GapNote {
-        at: super::name(isl),
-        sort: "too fast".to_string(),
-        text: "something grows too fast for the shortest step; its amount is rough".to_string(),
-    });
     for (i, f) in flow1.iter_mut().enumerate() {
         *f += along(i, &k1);
     }
@@ -251,7 +324,6 @@ pub fn solve(
         first[*place] = dt * k;
     }
     if span.rough {
-        gaps.extend(too_fast);
         for ((law, _), from) in laws.iter().zip(&from) {
             let own = *from..*from + law.flows.len();
             with_stuff(ctx, isl, law, &rate0[own.clone()], &mut flow1[own]);
@@ -259,19 +331,20 @@ pub fn solve(
         let amounts = by_law(&laws, flow1.iter().map(|f| dt * f));
         let mut all = first.iter().chain(amounts.iter().flatten());
         let sound = all.all(|x| x.is_finite());
-        return sound.then_some(Trial {
+        let trial = Trial {
             amounts,
             error: 1.0,
             first,
             gaps,
-        });
+        };
+        return sound.then_some((trial, grows));
     }
 
     let mut rate1 = Vec::with_capacity(rate0.len());
     let mut undone = vec![0.0; n];
-    for (k, (law, _)) in laws.iter().enumerate() {
+    for (k, (law, flags)) in laws.iter().enumerate() {
         let flows = from[k]..from[k] + law.flows.len();
-        match work(&then, end_ms, k) {
+        match work(&then, end_ms, law, flags) {
             Ok(v) if awake[k] => rate1.extend(v),
             Ok(v) => {
                 for (to, r) in targets[flows.clone()].iter().zip(v) {
@@ -393,21 +466,17 @@ pub fn solve(
         }
         error = error.max(missed);
     }
-    // A step that is not the last one is not taken with such an error.
-    if error > 1.0 {
-        gaps.extend(too_fast);
-    }
-
     let both = flow1.iter().zip(&flow2);
     let amounts = by_law(&laws, both.map(|(a, b)| dt * (1.5 * a + 0.5 * b)));
     let sound = |v: &Vec<f64>| v.iter().all(|x| x.is_finite());
     let all_sound = error.is_finite() && sound(&off) && sound(&first) && amounts.iter().all(sound);
-    all_sound.then_some(Trial {
+    let trial = Trial {
         amounts,
         error,
         first,
         gaps,
-    })
+    };
+    all_sound.then_some((trial, grows && error > 1.0))
 }
 
 /// The amounts of all flows in one row, cut into those of each law.
@@ -693,14 +762,22 @@ mod tests {
 
     /// The world after so many seconds, with the thing `t` of the one node `a` in it, and its gaps.
     fn after(seconds: Ms, law: Value) -> (World, Vec<String>) {
+        after_ms(seconds * 1000, json!([law]))
+    }
+
+    fn after_ms(until: Ms, laws: Value) -> (World, Vec<String>) {
         let book = json!({
             "world": {"T_air": "300 K"},
             "cycles": {"round": "1000 s"},
-            "words": {"x": ["1", "a number"], "up": ["s^-1", "how fast x rises"]},
+            "words": {
+                "x": ["1", "a number"], "y": ["1", "another number"], "up": ["s^-1", "how fast x rises"]
+            },
             "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
-            "laws": [law]
+            "laws": laws
         });
-        let node = json!({"stuff": {"k1": "10 kg"}, "state": {"x": "0"}, "par": {"up": "1 s^-1"}});
+        let node = json!({
+            "stuff": {"k1": "10 kg"}, "state": {"x": "0", "y": "0"}, "par": {"up": "1 s^-1"}
+        });
         let things = json!({"t": {"nodes": {"a": node}}});
         let mut s = Sources::default();
         s.add("book", &book.to_string()).unwrap();
@@ -709,7 +786,7 @@ mod tests {
         assert!(c.ok(), "{:?}", c.first_fault());
         let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
         w.place("t", &c.things["t"]).unwrap();
-        w.run_to(seconds * 1000).unwrap();
+        w.run_to(until).unwrap();
         assert!(w.books().unwrap().is_zero());
         let gaps = w.gaps().map(|g| &g.note);
         let gaps = gaps.map(|n| format!("{} {}: {}", n.at, n.sort, n.text));
@@ -883,6 +960,61 @@ mod tests {
         let (w, gaps) = grows("1 s^-1*(1+a.x)*(1-a.x/1000)");
         assert!(gaps.is_empty(), "{gaps:?}");
         near(&w, "x", 1000.0, 1.0);
+    }
+
+    /// A row that adds to `word` at an even rate while `when` holds.
+    fn adds(id: &str, when: &str, word: &str, by: &str) -> Value {
+        json!({"id": id, "on": ["a"], "when": when, "do": [{"state": word, "by": by}]})
+    }
+
+    /// The scale of a state is 1e-3 and the ramp 1e-7 wide, so even these slow rows look there like growth of e^50 and more in 1 ms.
+    #[test]
+    fn a_slow_row_that_lifts_itself_over_its_threshold_goes_on() {
+        let seeps =
+            json!({"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": "0.00001 s^-1"}]});
+        // A change of a condition may be passed over if it costs less than the 1e-4 by which a state near 0 may be off.
+        let off = 3e-4;
+        let mut steps = Vec::new();
+        for (when, by, until, want) in [
+            // kernel.py gives these numbers.
+            ("a.x>0", "0.01 s^-1", 100, 9.91e-4),
+            ("a.x>0", "0.01 s^-1", 1000, 0.0100),
+            ("a.x>0", "0.01 s^-1", 2000, 0.0200),
+            // The threshold is reached after 100 ms.
+            ("a.x>1e-6", "0.05 s^-1", 2000, 0.0950),
+        ] {
+            let laws = json!([seeps, adds("l2", when, "a.x", by)]);
+            let (w, gaps) = after_ms(until, laws);
+            assert!(gaps.is_empty(), "{when} {until} ms: {gaps:?}");
+            near(&w, "x", want, off);
+            steps.push(w.work().0);
+        }
+        // Two rows that lift each other.
+        let (w, gaps) = after_ms(
+            1000,
+            json!([
+                seeps,
+                adds("l2", "a.x>0", "a.y", "0.01 s^-1"),
+                adds("l3", "a.y>0", "a.x", "0.01 s^-1")
+            ]),
+        );
+        assert!(gaps.is_empty(), "{gaps:?}");
+        near(&w, "x", 0.01, off);
+        near(&w, "y", 0.01, off);
+        steps.push(w.work().0);
+        assert!(steps.iter().all(|n| *n < 200), "{steps:?}");
+    }
+
+    /// Low on the ramp the row does so small a part of itself that a step can be taken, roughly and told; above it there is none.
+    #[test]
+    fn a_ramp_hides_no_growth_of_the_rate_itself() {
+        let seeps =
+            json!({"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": "0.00001 s^-1"}]});
+        let bursts = adds("l2", "a.x>0", "a.x", "12000 s^-1*(1+a.x)");
+        let (w, gaps) = after_ms(20, json!([seeps, bursts]));
+        let stuck = "t.a stuck: cannot be stepped".to_string();
+        assert!(gaps.contains(&stuck), "{gaps:?}");
+        assert!(w.get("t.a", "x").unwrap().unwrap().value > 0.0);
     }
 
     #[test]

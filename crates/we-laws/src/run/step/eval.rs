@@ -15,8 +15,9 @@ use we_core::math;
 
 /// A running row rises over this share of the size of its threshold.
 const RAMP: f64 = 1e-3;
-/// But over no less than what this share of the scales of the stores makes of the margin. It must be much more than the 1e-6 of a scale
-/// over which the solver takes its slopes.
+/// But over no less than what this share of the scales of the stores makes of the margin. It is much more than the 1e-6 of a scale
+/// over which the solver takes its slopes. Beside a small threshold the ramp can be narrower ([`MOST_RAMP`]); a slope across it that lets the
+/// shortest step fail is left out there ([`super::solve::solve`]).
 const LEAST_RAMP: f64 = 1e-4;
 /// And that least width is no more than this share of a threshold that is a number other than 0: who writes one says what size matters.
 const MOST_RAMP: f64 = 0.1;
