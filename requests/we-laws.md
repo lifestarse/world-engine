@@ -19,25 +19,30 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 
 ## 2. State of the tests, and what is OPEN before the merge
 
-Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
+Tested at 610208f, on 2026-12-27. Later commits need the same runs again.
 
-* Clippy and build of we-laws and we-cli: no warning in either. Two old warnings stand in we-contracts and we-perception.
-* All tests of we-laws and we-cli: 933 passed, 0 failed, 0 ignored. The four failures of 12fec34 are gone (`a_balloon` and
-  `a_rocket` tight, `no_names`, `a_run_that_stops_says_when_and_why`). For `a_rocket` two expected values were changed,
-  with the reason in `accounts.json` and entry 76.
-* The tests of we-core and the crate plan (`workspace` in we-world) pass.
-* A check with faults put in on purpose, and with the program itself, found each part proved but two: a stiff rate that a
-  function cuts off, and mass lifted when only one node has its height.
+* Clippy (all targets) and build of we-laws and we-cli: no warning in either. Two old warnings stand in we-contracts and we-perception.
+* All tests of we-laws and we-cli: 950 passed, 0 failed, 0 ignored.
+* The tests of we-core passed at 9388c90 or later; the crate has not changed since 9388c90. The crate plan (`workspace` in we-world)
+  passed at 9388c90.
+* A check with faults put in on purpose, and with the program itself, found each part proved but two: a rate that is flat at the start
+  of a shortest step and cut off within it, and that `carriers` in `run/step/solve.rs` counts stuff.
 
-**Changed after 9388c90, neither built nor run yet:**
+**Changed after 610208f, neither built nor run yet:**
 
-* The rule `cut` in `run/step/solve.rs` answers the first (entry 76). Only a small model of one store has been run. If a
-  test fails, look first at `a.balloon` (tight), `a.rocket` and the cases with friction or impacts: a strongly bent, damped
-  rate can now get `too fast` where it had no gap. Find the cause before an expected value is changed.
-* `cut` takes the straight line of a speed or a heat with the stuff and the inertias of the end of the step, so a node that is filled from
-  next to nothing gets no false `too fast`. Heat of meeting that the solver finds below 0 no longer keeps an empty node empty
-  (`only_warms` in `run/step/post.rs`). Both in entry 76.
-* The second: the owner decided on 2026-12-27 to change the calculation (entry 74, "Binding", point 2). Mass goes between two nodes only
+* The first is answered by `stopped` in `run/step/solve.rs` (entry 76). Only a model of one store has been run. If a test fails, look first
+  at what takes steps of 1 ms with a large error (`a.balloon`, `a.rocket`, friction and impacts): it could now get `too fast`. Find the
+  cause before an expected value is changed.
+* The second: `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too. Whether it then fails if stuff is left
+  out of `carriers` has not been tried.
+
+**What changed between 9388c90 and 610208f** (all of it is in the runs at 610208f):
+
+* A stiff rate that a function cuts off is not thrown past its aim: the rule `cut` in `run/step/solve.rs` (entry 76). It takes the
+  straight line of a speed or a heat with the stuff and the inertias of the end of the step, so a node that is filled from next to
+  nothing gets no false `too fast`. Heat of meeting that the solver finds below 0 no longer keeps an empty node empty (`only_warms` in
+  `run/step/post.rs`).
+* The owner decided on 2026-12-27 to change the calculation (entry 74, "Binding", point 2). Mass goes between two nodes only
   if both have a height or neither has one; else the law does nothing there, `why` lists the word and `run` tells the gap
   `no word <node> <word>`. The key `unbooked` that was there for a moment is gone.
 * A lift whose payer `by` is the height of the node that gives counts as unpaid (gap `lift`), because it would pay itself (entry 74, same point;
@@ -45,14 +50,14 @@ Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
 * The shipped dam now has `z` = 39 m, so the fall of its soil is counted: 7.47e8 J in 24 hours. The river gets warmer by at most 0.0004 K;
   water, soil, sill and width stay as they were.
 * Nine recorded cases get the height that they lack (`given` in `accounts.json`). Numbers move in `five.dam`, `a.balloon` and `a.rocket`
-  only. The new ones are from a copy of kernel.py with only this rule changed. If one of these fails, look first at
-  `~out.E.height` of `a.balloon` (its band of 400 J is worked out from that of the oxygen, not measured).
+  only. The new ones are from a copy of kernel.py with only this rule changed. The band of 400 J of `~out.E.height` in
+  `a.balloon` is worked out from that of the oxygen, not measured.
 * Whoever wrote a thing with `z` at only one of two nodes between which mass goes must give it to the other one too, or to neither. That
   holds also for a node with `z` for the sake of signals, such as a fire beside an air without `z`.
 
 OPEN:
 
-1. Build, clippy and all tests of we-laws and we-cli for the changes above. Then replace the counts here and the speeds in
+1. Build, clippy and all tests of we-laws and we-cli for the changes after 610208f. Then replace the counts here and the speeds in
    section 5; the law calls can change.
 2. Run the tests of the whole workspace once, at the commit that is to be merged. This has not been done on this branch.
 3. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
@@ -89,8 +94,9 @@ Each is refused by name with "not in this build yet", except `pass`.
 
 **Can still be wrong without a gap** (against the rule of the kernel; mend it or let the owner accept it):
 
-1. A rate that is flat at the start of a shortest step and cut off within it, such as `-5000 s^-1*min(1, max(0, a.x-1))`, can
-   pass its aim by a part of what it does in that ms and stay there (entry 73).
+1. A rate that is flat on both sides of its aim, such as `-5000 s^-1*max(-1, min(1, a.x))`, can stand still far from the aim, because
+   the two stages of a shortest step cancel (seen in a model of one store, not yet in the kernel). A rate that is cut off within a
+   shortest step but keeps more than 1 % of itself, or whose cut hangs only on another store, can still pass its aim (entry 73).
 2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold, also
    that of a rate that a function cuts off. In a shortest step such a cut on a speed or a heat can be missed if the mass of the node
    changes much in the same ms (entry 76).
@@ -114,18 +120,18 @@ Each is refused by name with "not in this build yet", except `pass`.
 13. What is felt of a lasting signal can be a tenth and one step old. Sums and energy taken from it inherit that.
 14. The order of `members` in a group of the library changes the hash of the book.
 
-**Speed**, measured at 9388c90 with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether
-the machine was idle was not noted, a run shortly before under some load gave the same within 3 %):
+**Speed**, measured at 610208f with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether the
+machine was idle was not noted, a second start gave the same within 2 %). The calls of the prototype were counted before the dam got `z`:
 
 | Thing | Run | Steps | Law calls | Calls in the prototype | Per call | Per step |
 |---|---|---|---|---|---|---|
-| dam, 24 hours | 130.4 ms | 1549 | 60743 | 46636 (+30 %) | 2146 ns | 84.2 us |
-| stone, 60 seconds | 4.67 ms | 238 | 4558 | 4195 (+9 %) | 1024 ns | 19.6 us |
-| long river, 163 nodes, 2 hours | 113.5 ms | 757 | 24882 | 18765 (+33 %) | 4561 ns | 149.9 us |
+| dam, 24 hours | 139.7 ms | 1549 | 62003 | 46636 (+33 %) | 2253 ns | 90.2 us |
+| stone, 60 seconds | 4.66 ms | 238 | 4604 | 4195 (+10 %) | 1011 ns | 19.6 us |
+| long river, 163 nodes, 2 hours | 118.3 ms | 757 | 24882 | 18765 (+33 %) | 4755 ns | 156.3 us |
 
 The time per call holds everything: solving, posting and the search for conditions too. design.md, section 12, estimated about
-25 ms for the dam and 2 ms for the stone, so the kernel is about 5 and 2 times slower than that. What the second look at a
-shortest step (`instead`) and the copy at each arrival cost by themselves has not been measured.
+25 ms for the dam and 2 ms for the stone, so the kernel is about 6 and 2 times slower than that. What the second look at a
+shortest step (`instead`, `stopped`) and the copy at each arrival cost by themselves has not been measured.
 
 What the kernel leaves out by design stands in design.md, section 16, and in `laws/GUIDE.md`, section 13.
 

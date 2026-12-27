@@ -33,6 +33,12 @@ const THROW: f64 = 1.5;
 const STIFF_PIVOT: f64 = 1.5;
 /// The share of a step over which the slope along it is taken ([`straight`]).
 const NUDGE: f64 = 1e-6;
+/// A rate of which no more than this share is left counts as cut off to nearly 0 ([`stop`]).
+const SPENT: f64 = 0.01;
+/// Into so many parts the way of a store is cut to find where it stops, and the part in which it stops again, [`ZOOMS`] times in all.
+/// A power of two, so that the places are exact.
+const PARTS: u32 = 16;
+const ZOOMS: u32 = 5;
 
 /// A step before it is posted.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +130,9 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// a threshold lies there, the row sleeps from then on, or an event happens that was never due. So a `last` step that throws a store past its aim
 /// in one of these ways is worked out with one stage too, and told (`instead`). A reaction that cannot run backwards rests past its aim as well.
 ///
+/// All this goes by the slopes at the start. A rate that is flat there and cut off on the way has none, so neither method sees its aim. So the step that
+/// was chosen as a `last` one is looked at once more, and what goes past such an aim is made less and told ([`stopped`]).
+///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
 pub fn solve(
@@ -155,7 +164,13 @@ pub fn solve(
             .and_then(|(two, _)| instead(ctx, island, acting, span, two, calls));
         found = other.or(found);
     }
-    let (mut trial, too_fast) = found?;
+    let (mut trial, mut too_fast) = found?;
+    if span.last {
+        if let Some(less) = stopped(ctx, island, acting, span, &trial, calls) {
+            trial = less;
+            too_fast = true;
+        }
+    }
     if too_fast {
         trial.gaps.push(GapNote {
             at: super::name(ctx.binding.islands.get(island)?),
@@ -323,6 +338,174 @@ fn instead(
         }
     }
     thrown.then_some((one, true))
+}
+
+/// The step `trial` with less of what drives a store past the place where its own rate is cut off, such as the aim of
+/// `-min(1, max(0, x-1))` from above. None: there is no such store.
+///
+/// A store is looked at on its own way from the start to the end of the step, while all others stand where they end: so only
+/// a rate that hangs on the store itself can stop it, and what merely ends along with another store is no such case. As in [`cut`] the clock stands at the last ms,
+/// ramps are left out, and a row without a value at a place counts as it is at the end. Where the store stops is found by [`stop`].
+///
+/// Each law that drives the store on is then done in part, with all its flows, so that the store comes to that place and no further. A law that
+/// drives several such stores is done by the least part. An error of less than 1 needs none of this: then no more than what is
+/// allowed is done after the cut.
+fn stopped(
+    ctx: &Ctx<'_>,
+    island: usize,
+    acting: &[(usize, &Flags)],
+    span: Span<'_>,
+    trial: &Trial,
+    calls: &mut u64,
+) -> Option<Trial> {
+    if trial.error < 1.0 {
+        return None;
+    }
+    let isl = ctx.binding.islands.get(island)?;
+    let laws: Vec<(&Bound, &Flags)> = acting
+        .iter()
+        .map(|(l, flags)| Some((ctx.binding.laws.get(*l)?, *flags)))
+        .collect::<Option<_>>()?;
+    let dt = seconds(span.length_ms);
+    let places = span.start.len();
+    let at_ms = span.start_ms.saturating_add(span.length_ms);
+    let change = net(ctx, island, places, &laws, &trial.amounts);
+    let end = ended(ctx, isl, span.start, &change);
+    let mut stack = Vec::new();
+    // What a row brings in one more step if the stores hold `values`. None: it has no value there.
+    let mut brings = |values: &[f64], row: &Bound, flags: &Flags| -> Option<Vec<f64>> {
+        *calls += 1;
+        let point = Point { ctx, values, at_ms };
+        let found = rates(&point, row, flags, &mut stack).ok()?;
+        Some(found.iter().map(|r| dt * r).collect())
+    };
+    let whole: Vec<Bound> = laws.iter().map(|(law, _)| without_ramps(law)).collect();
+    let mut last = Vec::with_capacity(laws.len());
+    for (row, (_, flags)) in whole.iter().zip(&laws) {
+        let there = brings(&end, row, flags);
+        last.push(there.unwrap_or_else(|| vec![0.0; row.flows.len()]));
+    }
+    let back = net(ctx, island, places, &laws, &last);
+
+    // By law: the part of it that is done.
+    let mut parts = vec![1.0_f64; laws.len()];
+    for place in &isl.moving {
+        let slot = *isl.slots.get(*place)?;
+        let (from, to) = (*span.start.get(*place)?, *end.get(*place)?);
+        let way = to - from;
+        let most = allowed(ctx.stores.row(slot)?, from, ctx.tol);
+        if way.abs() <= most {
+            continue;
+        }
+        let readers: Vec<usize> = (0..laws.len())
+            .filter(|k| laws[*k].0.reads.contains(&slot))
+            .collect();
+        if readers.is_empty() {
+            continue;
+        }
+        let mut values = end.clone();
+        let rate = |share: f64| {
+            values[*place] = from + share * way;
+            let mut sum = back[*place];
+            for k in &readers {
+                let (law, flags) = laws[*k];
+                if let Some(now) = brings(&values, &whole[*k], flags) {
+                    sum += onto(ctx, island, *place, law, &now);
+                    sum -= onto(ctx, island, *place, law, &last[*k]);
+                }
+            }
+            sum / way
+        };
+        let Some(share) = stop(rate, back[*place] / way, most / way.abs()) else {
+            continue;
+        };
+        let own: Vec<f64> = laws
+            .iter()
+            .zip(&trial.amounts)
+            .map(|((law, _), amounts)| onto(ctx, island, *place, law, amounts))
+            .collect();
+        let (on, against): (Vec<f64>, Vec<f64>) =
+            own.iter().partition(|x| (**x > 0.0) == (way > 0.0));
+        let add = |all: &[f64]| all.iter().fold(0.0, |sum, x| sum + x);
+        // Something drives it this way, for it has moved.
+        let part = ((share * way - add(&against)) / add(&on)).clamp(0.0, 1.0);
+        for (p, x) in parts.iter_mut().zip(&own) {
+            if *x != 0.0 && (*x > 0.0) == (way > 0.0) {
+                *p = part.min(*p);
+            }
+        }
+    }
+    if parts.iter().all(|p| *p == 1.0) {
+        return None;
+    }
+    let mut less = trial.clone();
+    for (amounts, part) in less.amounts.iter_mut().zip(&parts) {
+        amounts.iter_mut().for_each(|a| *a *= part);
+    }
+    // A store that goes less far than the method thought does not start on the way by the rate of the method.
+    let now = net(ctx, island, places, &laws, &less.amounts);
+    for ((first, now), before) in less.first.iter_mut().zip(&now).zip(&change) {
+        if now != before {
+            *first = *now;
+        }
+    }
+    Some(less)
+}
+
+/// What these amounts of the flows of one law bring to one store.
+fn onto(ctx: &Ctx<'_>, island: usize, place: usize, law: &Bound, amounts: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    for (f, amount) in law.flows.iter().zip(amounts) {
+        into(ctx, island, &f.what, |p, x| {
+            if p == place {
+                sum += x * amount;
+            }
+        });
+    }
+    sum
+}
+
+/// The share of its way after which a store stops because its rate is cut off there. None: it is not cut off, or the store goes no further beyond that
+/// than `least`, a share of the way.
+///
+/// `rate` says how many such ways the store would go in the whole step, by the share of the way that lies behind it, and `at_end` is
+/// its value at the end. Three things make a cut:
+///
+/// * The rate drives the store on at the start, and at most [`SPENT`] of it is left at the end, to either side.
+/// * Somewhere between, the rate falls so that it would be 0 before the end if it went on straight from there, and would then bring the store back with more than twice
+///   what there is. A rate that falls evenly to its aim, however fast, never does this.
+/// * The time of the step does not suffice for the way. It is counted part by part with the lesser rate of both ends, so the store never
+///   stops beyond its aim.
+fn stop(mut rate: impl FnMut(f64) -> f64, at_end: f64, least: f64) -> Option<f64> {
+    let mut now = rate(0.0);
+    if !(now > 0.0 && at_end.abs() <= SPENT * now) {
+        return None;
+    }
+    let (mut at, mut part) = (0.0_f64, 1.0_f64);
+    let mut time_left = 1.0_f64;
+    let mut cut = false;
+    for _ in 0..ZOOMS {
+        part /= f64::from(PARTS);
+        for _ in 0..PARTS {
+            let to = at + part;
+            let then = if to < 1.0 { rate(to) } else { at_end };
+            if then < now {
+                let falls = (now - then) / part;
+                let beyond = 1.0 - (at + now / falls);
+                cut |= beyond > least && falls * beyond > 2.0 * at_end.abs();
+            }
+            let time = part / now.min(then);
+            if !(then > 0.0 && time <= time_left) {
+                break;
+            }
+            time_left -= time;
+            (at, now) = (to, then);
+        }
+        if at >= 1.0 {
+            return None;
+        }
+    }
+    (cut && 1.0 - at > least).then_some(at)
 }
 
 /// Where a step ends, and what the whole rows would do in one more step from there.
@@ -1699,7 +1882,18 @@ mod tests {
     }
 
     /// `b` pours 1 kg/s of k1 at 600 K into `a`, which holds `stuff` at `t`, and this law acts too.
-    fn poured(stuff: &str, t: &str, law: Value, until: Ms) -> (World, Vec<String>) {
+    /// `moves`: is the speed of a node a real one, so that its inertia is read?
+    fn poured(
+        (stuff, t): (&str, &str),
+        moves: bool,
+        law: Value,
+        until: Ms,
+    ) -> (World, Vec<String>) {
+        let motions = if moves {
+            json!({"p": {"speed": "u", "inertia": "m"}})
+        } else {
+            json!({})
+        };
         let book = json!({
             "world": {"T_air": "300 K"},
             "words": {
@@ -1707,7 +1901,7 @@ mod tests {
                 "rub": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is pumped"],
                 "lead": ["W K^-1", "heat that is lost for each degree"]
             },
-            "motions": {"p": {"speed": "u", "inertia": "m"}},
+            "motions": motions,
             "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
             "laws": [
                 {"id": "pours", "on": ["a", "b"], "do": [{"move": "l.pump", "of": "k1", "from": "b", "to": "a"}]},
@@ -1731,13 +1925,87 @@ mod tests {
             "id": "cools", "on": ["a"], "outside": "for the test", "makes_work": "for the test",
             "do": [{"energy": "a.lead*(a.T-300 K)", "from": "a", "to": "w"}]
         });
-        let (w, _) = poured("1e-6 kg", "301 K", cools, 1000);
-        let end = w.look(1000).unwrap();
-        let told: Vec<_> = end.gaps().collect();
-        assert!(told.is_empty(), "{told:?}");
-        near(&end, "kg.k1", 1.0, 1e-3);
-        // 1000 W/K come in with the stuff, and 10 W/K are lost.
-        near(&end, "T", 597.0, 0.5);
+        // Without motion nothing but the heat capacity says that the stuff grows.
+        for moves in [true, false] {
+            let (w, _) = poured(("1e-6 kg", "301 K"), moves, cools.clone(), 1000);
+            let end = w.look(1000).unwrap();
+            let told: Vec<_> = end.gaps().collect();
+            assert!(told.is_empty(), "{moves}: {told:?}");
+            near(&end, "kg.k1", 1.0, 1e-3);
+            // 1000 W/K come in with the stuff, and 10 W/K are lost.
+            near(&end, "T", 597.0, 0.5);
+        }
+    }
+
+    /// At the start of the ms the rate is flat, so its slope says nothing of the aim. Untold, the first one would rest at 0.
+    #[test]
+    fn a_flat_rate_that_is_cut_off_within_a_ms_stops_at_its_aim_and_is_told() {
+        for (x, by) in [
+            ("1000", "-5000 s^-1*min(1, max(0, a.x-1))"),
+            ("3", "-5000 s^-1*min(1, max(0, a.x-1))"),
+            ("3.3", "-5000 s^-1*min(1, max(0, a.x-1))"),
+            ("-1", "5000 s^-1*min(1, max(0, 1-a.x))"),
+            // The cut is much narrower than the way of one ms.
+            ("1.01", "-5000 s^-1*min(1, max(0, 1e6*(a.x-1)))"),
+            // What drives it is even, and what stops it comes up on the way.
+            ("-1.3", "5000 s^-1 - 5000 s^-1*min(1, max(0, a.x))"),
+        ] {
+            let row = json!([{"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": by}]}]);
+            let (w, gaps) = after_from(x, 1000, row);
+            assert_eq!(gaps, [TOO_FAST], "{x} {by}");
+            near(&w, "x", 1.0, 1e-3);
+        }
+        // The same in two laws.
+        let two = json!([
+            {"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": "5000 s^-1"}]},
+            {"id": "l2", "on": ["a"], "do": [{"state": "a.x", "by": "-5000 s^-1*min(1, max(0, a.x))"}]}
+        ]);
+        let (w, gaps) = after_from("-1.3", 1000, two);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "x", 1.0, 1e-3);
+    }
+
+    #[test]
+    fn a_flat_flow_that_is_cut_off_within_a_ms_stops_at_its_aim() {
+        // 0.2 kg in each ms, from 10 kg. It is thrown past those aims that do not lie at the end of a ms.
+        for aim in [9.95, 9.97, 9.85, 1.05] {
+            let rate = format!("200 kg s^-1*min(1, max(0, (a.kg.k1-{aim} kg)/(0.01 kg)))");
+            let (w, gaps) = turned_over(&[("l1", &rate, false)]);
+            assert_eq!(gaps, [TOO_FAST], "{aim}");
+            near(&w, "kg.k1", aim, 5e-3);
+            near(&w, "kg.k2", 11.0 - aim, 5e-3);
+        }
+        // 100 K in each ms, from 500 K.
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "l1", "on": ["a"], "outside": "for the test", "makes_work": "for the test", "do": [
+                {"energy": "1e9 W*min(1, max(0, (a.T-470 K)/(1 K)))", "from": "a", "to": "w"}
+            ]}]
+        });
+        let node = json!({"stuff": {"k1": "10 kg"}, "T": "500 K"});
+        let (w, gaps) = ran(book, node, 1000);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "T", 470.0, 0.3);
+    }
+
+    #[test]
+    fn only_a_rate_that_is_cut_off_stops_a_store() {
+        // The way is 2.5 long, from 3 to 0.5, and the rate would go 5 in the step.
+        let flat = |s: f64| 2.0 * (3.0 - 2.5 * s - 1.0).clamp(0.0, 1.0);
+        let share = stop(flat, 0.0, 1e-4).unwrap();
+        // It comes to 2 after 0.2 of the time, and then nearer to 1 by e^-5 in each whole step.
+        let want = (2.0 - math::exp(-4.0)) / 2.5;
+        assert!(share < 0.8 && (share - want).abs() < 0.01, "{share}");
+        // The same way, but nobody minds.
+        assert!(stop(flat, 0.0, 0.3).is_none());
+        // Straight to the aim at the very end, past it and back, and even all the way.
+        assert!(stop(|s| 2.4 * (1.0 - s), 0.0, 1e-4).is_none());
+        assert!(stop(|s| 5.0 * (0.9 - s), -0.5, 1e-4).is_none());
+        assert!(stop(|_| 1.0, 1.0, 1e-4).is_none());
+        // What rests at the start is not driven on, and a rate without a number says nothing.
+        assert!(stop(|_| 0.0, 0.0, 1e-4).is_none());
+        assert!(stop(|_| f64::NAN, 0.0, 1e-4).is_none());
     }
 
     /// What comes in meanwhile does not hide the cut.
@@ -1747,7 +2015,7 @@ mod tests {
             "id": "brakes", "on": ["a"],
             "do": [{"push": "-max(0 N, a.rub*(a.u-1 m s^-1))", "along": "p", "to": "a"}]
         });
-        let (w, gaps) = poured("10 kg", "300 K", brakes, 100);
+        let (w, gaps) = poured(("10 kg", "300 K"), true, brakes, 100);
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "u", 1.0, 0.02);
     }

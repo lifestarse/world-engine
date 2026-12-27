@@ -127,7 +127,8 @@ pub struct Ahead {
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`. So does what grows faster than the
 ///    shortest step can follow; what grows fast but can be followed roughly is taken with the gap `too fast`, and so is a step off by more
 ///    than is allowed in which a row leaves the ramp of its strict condition, and one that would throw something stiff past its aim
-///    and over a threshold, or far past its aim because a row falls asleep in it or because its rate is cut off there ([`solve::solve`]). A condition that loses its value inside the step that is taken is
+///    and over a threshold, or far past its aim because a row falls asleep in it or because its rate is cut off there ([`solve::solve`]). A step in which a flat rate is cut off on the way is taken only as far as
+///    the aim, with the same gap. A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]), and so is one that could not be proved over it and was only looked at in places ([`locate::Found::gaps`]).
 ///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), or if somebody who is heard or
 ///    hears goes too far in it (`sends::too_far`), but not below the floor of number 5.
