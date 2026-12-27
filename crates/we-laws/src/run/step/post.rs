@@ -91,7 +91,8 @@ pub(super) struct Deed<'a> {
 ///   and it is settled again: a payer that runs out stops the push. But a push that began by braking needs no payer until the two are at rest against
 ///   each other, so in a running row it always does as much as brings them there (`Settled::past_rest`), and from then on no more, also when
 ///   other laws are cut after it. Nor does it need one for rounding: the energies of motion are large numbers, and what they are off by may be more
-///   than a slight braking gives. What its store has not of that comes out of the heat of the node that moves (`rounding_to_heat`).
+///   than a slight braking gives. What its store has not of that comes out of the heat of the node that moves (`rounding_to_heat`), and
+///   what rounding leaves over goes into that heat and never into a store.
 ///   A push out of heat that would drive, and a law after which an inertia
 ///   would not stay above 0, are cut too (`Cut`); `ran_dry` then asks for a shorter step, and the shortest one takes it as it is.
 /// * **An event spends what its own motion brings.** So for an event motion is settled once before anything is judged (`brought`), as if all of it
@@ -333,8 +334,8 @@ fn cut_down(deeds: &mut [Deed<'_>], cut: Cut, instant: bool, stop: bool) -> Vec<
 }
 
 /// The rounding of the energies of motion is no reason to cut a push that brakes: with nothing in its store it would never do the last bit that
-/// brings two to rest. So what such a store lacks because of rounding comes out of the heat of the node that moves, to the grain. Only for deeds that
-/// take nothing else from the store; one that drives must pay.
+/// brings two to rest. So what such a store lacks because of rounding comes out of the heat of the node that moves, to the grain. (What rounding
+/// leaves over is in that heat already, see [`settle`].) Only for deeds that take nothing else from the store; one that drives must pay.
 fn rounding_to_heat(
     ctx: &Ctx<'_>,
     deeds: &[Deed<'_>],

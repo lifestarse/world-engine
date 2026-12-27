@@ -13,7 +13,7 @@ use super::post::{row, within, Deed, Manner};
 use super::Ctx;
 use crate::book::Grain;
 use crate::error::{LawsError, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Work below this share of push times speeds is the rounding of a push that does none, and a speed of one against another below this share of
 /// their speeds is rest.
@@ -29,8 +29,8 @@ pub(super) struct Paid {
     pub deed: Option<usize>,
     pub store: SlotId,
     pub grains: Grains,
-    /// Only for a rest that is no more than the rounding of the energies of motion, and that a push has to take: the heat of the node that moves.
-    /// It takes what the store of the push has not ([`super::post`]).
+    /// Only for a rest below 0 that is no more than the rounding of the energies of motion, and that a push has to pay: the heat of the node that
+    /// moves. It gives what the store of the push has not ([`super::post`]). (Such a rest above 0 goes into that heat at once.)
     pub rounding: Option<SlotId>,
 }
 
@@ -77,14 +77,15 @@ pub(super) enum Cut {
 /// * **New speed**: m1 v1 = m0 v0 + sum of P + what came - what went, which is v1 = v0 + A + D with moved mass, also for one that has run empty. An inertia that
 ///   changes by a state keeps m v in the same way. A mover without anything that changes its speed or inertia keeps the bits of its speed. A speed keeps within its
 ///   limits like any state.
-/// * **Rest is rest.** If a push brakes two against each other and at the end their speeds differ by rounding only, the one with the smaller inertia gets the
-///   speed of the other ([`Motion::level_out`]). The last bit of a speed may be too coarse for the push that is left, and the two would never meet.
+/// * **Rest is rest.** If a push brakes two against each other and at the end their speeds differ by rounding only, both get the common speed that keeps
+///   their momentum ([`Motion::level_out`]). The last bit of a speed may be too coarse for the push that is left, and the two would never meet.
 /// * **Mean speed** w: (v0 + v1)/2 without moved mass and changed inertia; then the work is exact. With moved mass that at which the pushes leave nothing to the
 ///   rest: (m0 b + m1 (b + D) + (m1 - m0) A/4) / (m0 + m1), in an event v0 + A/2. With a changed inertia v0 + (what the solver found for the speed)/2.
 /// * **Work** of a push: W = P (w - w of the node against). W > 0 comes out of `by`, else -W goes into `to`.
 /// * **Rest**: for each mover, energy before + work + 0.5 |x| v^2 of what came - that of what went - energy after. The packets of moved mass that reach a side that
 ///   stands still go into its heat. The rest goes, in grains, to the heat of the node if mass was moved; to `pays` if the inertia is a state that changed; else it is
 ///   rounding, or what a limit of the speed has stopped, and goes to the store of the push with the largest |W| on this mover (the first by key if equal).
+///   But what is left over by rounding goes to the heat of the node: in a store that pays for pushes, rounding would become work.
 /// * **Place**: + (v0 + v1)/2 x length, in a running step only. It is never cut: a place cut to a limit while the speed goes on would no longer fit
 ///   the work of the pushes. So a place that moves has no limits ([`super::super::motion::check`] refuses them); a push stops it.
 ///
@@ -601,9 +602,15 @@ impl<'a> Motion<'a> {
         }
     }
 
-    /// Two that a push brakes against each other and that end with the same speed but for rounding get the same speed: the one with the smaller
-    /// inertia takes that of the other. The energy of that goes into the rest like all rounding.
+    /// Movers that pushes brake against each other and that end with the same speed but for rounding get the same speed, to the bit, and keep their
+    /// momentum. Those that already have one speed and push on each other go along.
     fn level_out(&mut self) -> Result<()> {
+        // What another speed costs must have a value: 1 / answer is an inertia.
+        let bends = |m: &Moving<'_>| {
+            let answer = m.answer(self.event);
+            answer > 0.0 && answer.is_normal()
+        };
+        let mut near: Vec<(usize, usize)> = Vec::new();
         for s in &self.shoves {
             let Some(i) = s.against else {
                 continue;
@@ -612,16 +619,94 @@ impl<'a> Motion<'a> {
             let brakes = s.impulse.signum() * (of.v0 - other.v0) < 0.0;
             let size = of.v0.abs() + of.v1.abs() + other.v0.abs() + other.v1.abs();
             let apart = (of.v1 - other.v1).abs();
-            if !brakes || apart == 0.0 || apart > SLACK * size {
+            let meet = apart == 0.0 || (brakes && apart <= SLACK * size);
+            if meet && bends(of) && bends(other) {
+                near.push((s.of, i));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (first, _) in &near {
+            if !seen.insert(*first) {
                 continue;
             }
-            let (lighter, v) = if of.m1 <= other.m1 {
-                (s.of, other.v1)
-            } else {
-                (i, of.v1)
+            // All that hang together, each with the one by which it was found.
+            let mut group: Vec<(usize, Option<usize>)> = vec![(*first, None)];
+            let mut next = 0;
+            while let Some((at, _)) = group.get(next).copied() {
+                next += 1;
+                for (i, j) in &near {
+                    let other = if *i == at {
+                        *j
+                    } else if *j == at {
+                        *i
+                    } else {
+                        continue;
+                    };
+                    if seen.insert(other) {
+                        group.push((other, Some(at)));
+                    }
+                }
+            }
+            self.one_speed(&group)?;
+        }
+        Ok(())
+    }
+
+    /// Gives a group the common speed that keeps its momentum. For that they hand each other a little momentum, and with it the energy that it has
+    /// at their mean speed. So the energy of the common motion stays among them, and nobody pays for it or gets it.
+    ///
+    /// Each stands in `group` after the one by which it was found.
+    fn one_speed(&mut self, group: &[(usize, Option<usize>)]) -> Result<()> {
+        let event = self.event;
+        let answer = |i: usize| self.movers[i].answer(event);
+        let all = group.iter().map(|(i, _)| *i);
+        // Counted from the one that is the hardest to move, which then keeps its bits if the others are nothing against it.
+        let Some(base) = all
+            .clone()
+            .min_by(|i, j| answer(*i).total_cmp(&answer(*j)))
+            .map(|i| self.movers[i].v1)
+        else {
+            return Ok(());
+        };
+        let (mut inertia, mut pull) = (0.0, 0.0);
+        for i in all.clone() {
+            inertia += 1.0 / answer(i);
+            pull += (self.movers[i].v1 - base) / answer(i);
+        }
+        let mut v = base + pull / inertia;
+        for i in all.clone() {
+            v = within(row(self.ctx, self.movers[i].mover.speed)?, v)?;
+        }
+        for i in all.clone() {
+            let own = within(row(self.ctx, self.movers[i].mover.speed)?, v)?;
+            if own.to_bits() != v.to_bits() {
+                // Their limits allow no common speed.
+                return Ok(());
+            }
+        }
+        if all
+            .clone()
+            .all(|i| self.movers[i].v1.to_bits() == v.to_bits())
+        {
+            return Ok(());
+        }
+        // The momentum that each lacks, with that of those that were found by it.
+        let mut lacks: BTreeMap<usize, f64> = all
+            .map(|i| (i, (v - self.movers[i].v1) / answer(i)))
+            .collect();
+        for (i, _) in group {
+            self.movers[*i].v1 = v;
+        }
+        for (i, found_by) in group.iter().rev() {
+            let Some(j) = found_by else {
+                continue;
             };
-            let m = &mut self.movers[lighter];
-            m.v1 = within(row(self.ctx, m.mover.speed)?, v)?;
+            let lack = lacks.get(i).copied().unwrap_or_default();
+            *lacks.entry(*j).or_default() += lack;
+            let mean = self.movers[*i].mean(event) / 2.0 + self.movers[*j].mean(event) / 2.0;
+            let energy = self.grains(self.movers[*i].mover.heat, lack * mean)?;
+            self.movers[*i].add(energy)?;
+            self.movers[*j].add(energy.negated())?;
         }
         Ok(())
     }
@@ -765,11 +850,16 @@ impl<'a> Motion<'a> {
             };
             let by_push = !by_mass && !m.spun();
             let small = m.rest.amount(Grain::Fine).abs() <= ENERGY_SLACK * size;
+            let heat = (by_push && small).then_some(m.mover.heat);
+            let (store, rounding) = match heat {
+                Some(heat) if !m.rest.is_negative() => (heat, None),
+                _ => (store, heat),
+            };
             out.push(Paid {
                 deed,
                 store,
                 grains: m.rest,
-                rounding: (by_push && small).then_some(m.mover.heat),
+                rounding,
             });
         }
         out.retain(|p| !p.grains.is_zero());
@@ -1240,6 +1330,54 @@ mod tests {
         for off in [1e-9, -1e-9] {
             let (ua, ub) = ends(1.0 + off);
             assert!((ub - ua - 3.0 * off).abs() < 1e-12, "{ua} {ub}");
+        }
+    }
+
+    #[test]
+    fn one_speed_keeps_the_momentum_and_fills_no_store() {
+        let w = scene();
+        // The payer of the push takes the work of braking too.
+        let held = slot(&w, "t.a.E.held");
+        let pulls = What::Push {
+            speed: slot(&w, "t.a.u"),
+            other: Some(slot(&w, "t.b.u")),
+            by: held,
+            to: held,
+            from_heat: false,
+        };
+        let pulls = law(&w, vec![pulls], Vec::new());
+        for off in [0.0, 1e-15, -1e-15, 2e-13, -2e-13] {
+            let much = 2.25 * (1.0 + off);
+            let o = run(&w, &[(pulls.clone(), vec![-much])], &[], SECOND).unwrap();
+            let (ua, ub) = (o.of(&w, "t.a.u"), o.of(&w, "t.b.u"));
+            assert_eq!(ua, ub, "{off}");
+            let lost = 2.0 * ua + 6.0 * ub - 6.0;
+            assert!(lost.abs() < 1e-14, "{lost} N s with {off}");
+            // 2 kg x a over the mean of 3 m/s and 0.
+            let over = o.paid(&w, "t.a.E.held") - much * 2.0 * 1.5;
+            assert!(over < 1e-14 && over > -1e-11, "{over} J with {off}");
+        }
+    }
+
+    #[test]
+    fn three_in_a_row_that_come_to_rest_have_one_speed() {
+        let w = scene();
+        // For the settling a speed is a speed: 2 at 3, 6 at 0 and 4 at 5 end at 26/12.
+        let against = |speed: &str, other: &str| What::Push {
+            speed: slot(&w, speed),
+            other: Some(slot(&w, other)),
+            by: slot(&w, "t.a.E.held"),
+            to: slot(&w, "t.a.H"),
+            from_heat: false,
+        };
+        let whats = vec![against("t.a.u", "t.b.u"), against("t.b.u", "t.a.om")];
+        let both = law(&w, whats, Vec::new());
+        for off in [0.0, 1e-15, 2e-13, -2e-13] {
+            let amounts = vec![-5.0 / 6.0 * (1.0 + off), 34.0 / 18.0 * (1.0 - off)];
+            let o = run(&w, &[(both.clone(), amounts)], &[], SECOND).unwrap();
+            let v = o.of(&w, "t.b.u");
+            assert_eq!((o.of(&w, "t.a.u"), o.of(&w, "t.a.om")), (v, v), "{off}");
+            assert!((12.0 * v - 26.0).abs() < 5e-14, "{v} with {off}");
         }
     }
 
