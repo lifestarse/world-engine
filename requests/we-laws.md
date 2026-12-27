@@ -37,6 +37,8 @@ Tested at 9388c90, on 2026-12-27. Later commits need the same runs again.
 * The second: the owner decided on 2026-12-27 to change the calculation (entry 74, "Binding", point 2). Mass goes between two nodes only
   if both have a height or neither has one; else the law does nothing there, `why` lists the word and `run` tells the gap
   `no word <node> <word>`. The key `unbooked` that was there for a moment is gone.
+* A lift whose payer `by` is the height of the node that gives counts as unpaid (gap `lift`), because it would pay itself (entry 74, same point;
+  test `a_store_does_not_pay_for_a_lift_into_itself`).
 * The shipped dam now has `z` = 39 m, so the fall of its soil is counted: 7.47e8 J in 24 hours. The river gets warmer by at most 0.0004 K;
   water, soil, sill and width stay as they were.
 * Nine recorded cases get the height that they lack (`given` in `accounts.json`). Numbers move in `five.dam`, `a.balloon` and `a.rocket`

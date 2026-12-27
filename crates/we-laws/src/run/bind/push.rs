@@ -281,7 +281,8 @@ pub(super) fn counted<'a>(
 /// x = amount x kg and e the energy per kg:
 /// * the giver stands higher (e > 0): x e goes from the field of the giver into the heat of the taker;
 /// * the taker stands higher (e < 0): -x e goes from the payer `by` into the field of the giver. (A field is counted for the place where the mass was;
-///   the prototype does so, and the sum of all books closes.) Without `by` the code -x e goes into [`super::Bound::lifts`] instead.
+///   the prototype does so, and the sum of all books closes.) Without `by` the code -x e goes into [`super::Bound::lifts`] instead. So it does if
+///   `by` is that very field of the giver: what a store pays to itself changes no number, so nobody would have paid.
 ///
 /// When the amount is below 0 the mass goes back: the same with a and b changed about, as flows of their own whose amounts are cut to 0 while the mass
 /// goes on. (The prototype lets the first flows run backwards and takes heat for it; see DECISIONS.) Every flow is a `Task::Pair` of energy; the
@@ -345,17 +346,26 @@ fn height(
     let mut rises = going.to_vec();
     rises.extend_from_slice(energy);
     rises.extend([Op::Neg, Op::Const(0.0), Op::Max, Op::Mul]);
-    let Some((from, hot)) = pays else {
+    let payer = match pays {
+        Some((from, hot)) => Some((from?, hot?)),
+        None => None,
+    };
+    let Some((from, hot)) = payer.filter(|(from, _)| !same_store(from, &store)) else {
         d.lifts.push(Code::new(rises)?);
         return Ok(());
     };
     let task = Task::Pair {
-        from: from?,
+        from,
         to: store,
         grain: Grain::Fine,
     };
     let free = s.law.makes_work.is_some();
-    d.passes(rises, task, (hot?, None), free)
+    d.passes(rises, task, (hot, None), free)
+}
+
+/// Whether a payer is the store that it would pay into. The field of an outside node is an account that no payer has ([`field_of`], [`end`]).
+fn same_store(payer: &Side, store: &Side) -> bool {
+    matches!((payer, store), (Side::Store(a), Side::Store(b)) if a == b)
 }
 
 /// The store of a field in a node.
@@ -502,19 +512,24 @@ mod tests {
     use super::super::super::place::Places;
     use super::super::super::store::Stores;
     use super::super::{Binding, What};
-    use crate::{check, Sources};
+    use crate::run::World;
+    use crate::thing::Thing;
+    use crate::{check, Book, Sources};
     use serde_json::{json, Value};
+    use std::sync::Arc;
 
-    /// One law bound in a world with the thing `t`: `a` and `b` with one link.
-    fn bind(on: &[&str], act: &Value, a: &Value, b: &Value) -> Result<Binding, String> {
+    /// A book with one law, and the thing `t`: `a` and `b` with one link.
+    fn checked(on: &[&str], act: &Value, a: &Value, b: &Value) -> (Book, Thing) {
         let book = json!({
-            "world": {"T_air": "300 K"},
+            "world": {"T_air": "300 K", "g": "10 m s^-2"},
+            "fields": ["height"],
+            "with_mass": [{"store": "height", "energy": "w.g*(a.z-b.z)"}],
             "motions": {
                 "p": {"speed": "u", "inertia": "m"},
                 "ang": {"speed": "om", "inertia": "moi"}
             },
             "words": {
-                "p": ["m", "place"], "u": ["m s^-1", "speed"],
+                "z": ["m", "how high it is"], "p": ["m", "place"], "u": ["m s^-1", "speed"],
                 "ang": ["1", "how far it has turned"], "om": ["s^-1", "how fast it turns"],
                 "moi": ["kg m^2", "what resists turning"], "held": ["J", "what is stored"],
                 "rub": ["kg s^-1", "force for each m/s"], "pump": ["kg s^-1", "what is pumped"]
@@ -530,11 +545,14 @@ mod tests {
         s.add("things", &thing.to_string()).unwrap();
         let c = check(&s, false);
         assert!(c.ok(), "{:?}", c.first_fault());
-        let book = c.book.unwrap();
+        (c.book.unwrap(), c.things["t"].clone())
+    }
+
+    /// The law bound in a world with the thing `t`.
+    fn bind(on: &[&str], act: &Value, a: &Value, b: &Value) -> Result<Binding, String> {
+        let (book, thing) = checked(on, act, a, b);
         let (mut places, mut stores) = (Places::default(), Stores::default());
-        places
-            .add(&book, &mut stores, "t", &c.things["t"], 0)
-            .unwrap();
+        places.add(&book, &mut stores, "t", &thing, 0).unwrap();
         Binding::make(&book, &mut places, &mut stores).map_err(|e| e.to_string())
     }
 
@@ -544,6 +562,48 @@ mod tests {
             node[key] = x.clone();
         }
         node
+    }
+
+    #[test]
+    fn a_store_does_not_pay_for_a_lift_into_itself() {
+        // Mass goes from a to b, or back with an amount below 0; it goes 100 m up or down.
+        for (rate, giver, taker) in [("l.pump", "a", "b"), ("-l.pump", "b", "a")] {
+            for (up, payer) in [(true, giver), (true, taker), (false, giver), (false, taker)] {
+                let what = format!("{rate}, up: {up}, {payer} pays");
+                let by = format!("{payer}.height");
+                let act = json!({"move": rate, "of": "k1", "from": "a", "to": "b", "by": by});
+                let high = |n: &str| {
+                    let z = if (n == taker) == up { "100 m" } else { "0 m" };
+                    holds(&json!({"par": {"z": z}}))
+                };
+                let (book, thing) = checked(&["a", "b"], &act, &high("a"), &high("b"));
+                let mut w = World::new(Arc::new(book), World::TOLERANCE).unwrap();
+                w.place("t", &thing).unwrap();
+                w.run_to(1000).unwrap();
+                assert!(w.books().unwrap().is_zero(), "{what}");
+
+                let get = |node: &str, word: &str| {
+                    let got = w.get(&format!("t.{node}"), word).unwrap();
+                    got.unwrap().value
+                };
+                let sorts: Vec<&str> = w.gaps().map(|g| g.note.sort.as_str()).collect();
+                let moved = get(taker, "kg.k1") - 2.0;
+                if up && payer == giver {
+                    assert_eq!(sorts, ["lift"], "{what}");
+                    assert_eq!(moved, 0.0, "{what}");
+                    assert_eq!((get("a", "height"), get("b", "height")), (0.0, 0.0));
+                    continue;
+                }
+                assert!(sorts.is_empty(), "{what}: {sorts:?}");
+                assert!(moved > 0.005, "{what}: {moved}");
+                // 10 m/s^2 x 100 m for each kg. What falls is heat and has no payer.
+                let work = 1000.0 * moved;
+                let want = if up { (work, -work) } else { (-work, 0.0) };
+                let got = (get(giver, "height"), get(taker, "height"));
+                let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
+                assert!(near(got.0, want.0) && near(got.1, want.1), "{what}: {got:?}");
+            }
+        }
     }
 
     fn told(node: &str, word: &str, v: &str) -> String {

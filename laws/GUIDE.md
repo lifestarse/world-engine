@@ -607,6 +607,8 @@ So mass that falls warms the place where it lands. Mass that rises needs somebod
 * The shipped law `fall` pulls everything that has `z` and the state `vz`, while `z` is above 0. Do not write the weight along `z` a second time.
 * When a law moves mass between two nodes that both have `z`, the kernel books the height, once: a fall goes out of `height` of the node that gives, into heat of the node that takes; a lift is paid by `by`. Do not write
   the fall out of `a.height` in the law as well, for then it is paid twice.
+* **The height of the node that gives cannot pay for a lift.** What is lifted is booked into that very account, so it would pay itself and no number would change. With `"from": "a"` and `"by": "a.height"` mass that rises stands still
+  with the gap `lift`, as without `by`; the same holds for `b.height` when the amount is below 0 and the mass comes back from `b`. Name another store, such as a word in J.
 * **Give `z` to both nodes or to neither.** If only one of the two has it, nobody can know how deep the mass falls. Then the law does nothing there, not even its other actions: `why` lists the word that is lacking, and `run` tells the gap
   `no word <node> <word>`. This holds for every word of a row of `with_mass`, for the gas that a `turn` gives to another node, and for a node that has `z` for another reason, such as a signal: a fire with `z` needs an air with `z`.
   If neither has it, no height is known there, and the mass moves without one. What a move takes from the outside `w`, or gives to it, has no second node and no height.
@@ -869,7 +871,7 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `uphill` | heat would run from cold to hot without enough work | turn giver and taker about, or let a store pay |
 | `backwards` | the reaction would run back | `"reverse": true`, or a condition |
 | `motion` | a push that only heat pays would drive | name a store under `by` |
-| `lift` | mass goes up and nobody pays | `by` in the move |
+| `lift` | mass goes up and nobody pays, or `by` is the `height` of the node that gives, which would pay itself | `by` in the move, with another store |
 | `no word <node> <word>` of a law | the law would move mass between two nodes, and this one lacks a word that the other has, such as `z`. So nobody can know what the mass takes along, and it does not move | give the node the word, or take it from the other node too |
 | `inertia` | an inertia would not stay above 0, or something without mass is pushed | a condition |
 | `not done` | an event wanted more than there is, would bring a state above its `max` or below its `min`, or read what has no value | ask in `when` whether there is enough; for a limit write the difference to it |

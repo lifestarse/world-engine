@@ -262,7 +262,8 @@ pub struct Bound {
     pub ifs: Vec<Gate>,
     pub flows: Vec<Flow>,
     pub heat: Vec<HeatPass>,
-    /// What is lifted here and paid by nobody (`lift`): if one of these is above 0, the law does nothing and says so.
+    /// What is lifted here and paid by nobody, or only by the store that the lift goes into (`lift`): if one of these is above 0, the law does
+    /// nothing and says so.
     pub lifts: Vec<Code>,
     pub loads: Vec<Load>,
     /// In the order of `do`.
