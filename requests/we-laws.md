@@ -33,8 +33,8 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 ## 3. OPEN: for the owner
 
 1. Confirm DECISIONS.md 72 to 76.
-2. Confirm the wider `bands` in `accounts.json`: `a.balloon`, `a.skater`, `time.skater`, `life.runner_food_ends`,
-   `life.runner_stops_by_rule` (entry 74); `attack.warming`, `attack.walk_to_fire`, `people.relay_mirror`, `five.camp_fire`,
+2. DONE, accepted by the owner on 2026-12-27: the wider `bands` in `accounts.json`: `a.balloon`, `a.skater`,
+   `time.skater`, `life.runner_food_ends`, `life.runner_stops_by_rule` (entry 74); `attack.warming`, `attack.walk_to_fire`, `people.relay_mirror`, `five.camp_fire`,
    `regress.closed_pot` (entry 75; the last was not measured at neighbouring tolerances).
 3. Confirm the rule "Who goes by" (entry 75): steps are cut so that nobody passes a sender unheard. The prototype has none.
 4. The shipped law `boil` keeps its strict `>`, as in design.md, though the guide advises `>=` for such a rate. It also boils

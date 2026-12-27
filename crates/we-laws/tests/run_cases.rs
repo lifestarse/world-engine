@@ -8,6 +8,7 @@ use common::case::{data, dir, Case, Run};
 use common::Plan;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use we_core::math;
 use we_laws::run::Ms;
 
 /// Runs a case twice and compares both runs with those of the prototype.
@@ -493,4 +494,147 @@ fn the_gas_of_a_rocket_takes_its_motion_along() {
         "{:e} J is not {want:e} J",
         heat.amount
     );
+}
+
+/// What is left of a value, or of a distance, that shrinks after it was told, before it is told anew. A tenth of what was told is let pass, and
+/// that is looked at only at the end of a step; in one step it changes by a quarter at most. So he may be at 0.9 x 0.75 of the distance
+/// that he was told of. The fire has grown, so what he was told of it is at least the same part of what it sends now.
+const PART: f64 = 0.9 * 0.75;
+/// The flux goes with the power and with 1/r^2. With all of this at its worst at once he is told this part of the true flux, 0.31. That is the limit
+/// of the rules; design.md, section 16, names 40 % too little at 13 m for the prototype, so 0.6. The limit is that wide because the two may meet.
+/// So the test also looks at the distance and at the power alone, and asks that each new telling is right when it comes.
+const LEAST: f64 = PART * PART * PART;
+/// At this instant he has come to rest.
+const STANDS_MS: Ms = 720_000;
+/// Two ways to end a step give places that differ by the error of a step: the tolerance 0.1 x the scale 0.1 m of his place.
+const NEAR_M: f64 = 0.01;
+/// The same for the power and the flux, as a share. 0.01 m are 0.8 % of the 1.3 m at which he stands, so 1.6 % of the flux.
+const NEAR: f64 = 0.02;
+
+/// The rays of the fire in W, by hand from what is left of it: share of the heat that leaves as rays x heat of burning x share that glows x burning rate
+/// of a pile (NBS Technical Note 991: 5 kg at first, 500 kg/m3, sticks of 4 cm, gaps of 0.1). Its heat of burning is that of the reaction,
+/// from the `h` of dry wood, carbon dioxide and steam.
+fn rays_by_hand(lit: f64, wood_kg: f64) -> f64 {
+    let heat = 1.629 * 8.942e6 + 0.556 * 13.423e6 - 5.65e6;
+    let by_surface =
+        4.0 * 1.24e-3 / (500.0 * 0.04) * math::powf(0.04, -0.6) * math::sqrt(wood_kg * 5.0);
+    let by_air = 0.22 * 5.0 / (500.0 * 0.04) * 0.1;
+    0.32 * heat * lit * by_surface.min(by_air)
+}
+
+/// P / (4 pi r^2).
+fn flux_by_hand(power: f64, r_m: f64) -> f64 {
+    power / (4.0 * std::f64::consts::PI * r_m * r_m)
+}
+
+/// The band of this case for the flux while he walks is 100 %, because two runs tell him at other instants. So here what he is told is compared, once a
+/// second, with P / (4 pi r^2) from the state of the fire and his place at the same instant, without the carrier and without the prototype.
+#[test]
+fn who_walks_to_a_fire_is_told_anew_as_he_comes_nearer() {
+    let id = "attack.walk_to_fire";
+    let at: Vec<Ms> = (300..=1200).map(|s| s * 1000).collect();
+    let heard = [
+        ("x", "m"),
+        ("gets.radiant_heat.flux", "W m^-2"),
+        ("gets.radiant_heat.all", "W"),
+    ];
+    let man = watched(id, "x.man", &heard, &at);
+    let bed = watched(id, "x.bed", &[("lit", "1"), ("kg.dry_wood", "kg")], &at);
+    for plan in both() {
+        let (man, bed) = (man.run(&plan), bed.run(&plan));
+        assert_eq!(man.faults, Vec::<String>::new());
+        assert_eq!(bed.faults, Vec::<String>::new());
+        let of = |run: &Run, node: &str, word: &str| -> Vec<f64> {
+            let all: Vec<f64> = all(run, node, word)
+                .into_iter()
+                .map(Option::unwrap)
+                .collect();
+            assert_eq!(all.len(), at.len(), "{node} {word}");
+            all
+        };
+        let far = of(&man, "x.man", "x");
+        let flux = of(&man, "x.man", "gets.radiant_heat.flux");
+        // The power of which he was told last.
+        let all = of(&man, "x.man", "gets.radiant_heat.all");
+        let (lit, wood) = (of(&bed, "x.bed", "lit"), of(&bed, "x.bed", "kg.dry_wood"));
+        let power: Vec<f64> = lit
+            .iter()
+            .zip(&wood)
+            .map(|(l, m)| rays_by_hand(*l, *m))
+            .collect();
+
+        // How often he was told because he moved, and not the fire.
+        let mut by_way = 0;
+        // Where he was when the fire told him last, and the least part of the flux he would be told if only the fire told him anything.
+        let (mut way_of_fire, mut without) = (far[0], f64::MAX);
+        let mut told_at_rest = false;
+        for (i, t) in at.iter().enumerate().skip(1) {
+            let walks = *t < STANDS_MS;
+            let (r, p) = (far[i], power[i]);
+            let there = flux_by_hand(p, r);
+            let place = format!("tight {}, at {t} ms, {r} m from {p} W", plan.tight);
+            if flux[i] == 0.0 {
+                // Below 0.5 W/m2 nobody feels it (`least` of the carrier).
+                assert!(LEAST * there < 0.5, "{place}: nothing of {there}");
+                continue;
+            }
+
+            // While he walks the fire grows and he comes nearer, so he is never told too much. Later the fire goes down.
+            let most = if walks { 1.0 } else { 1.0 / PART };
+            let part = flux[i] / there;
+            assert!(
+                part > LEAST * (1.0 - NEAR) && part < most * (1.0 + NEAR),
+                "{place}: told {} W/m2, by hand {there}",
+                flux[i]
+            );
+            // The place he was told for.
+            let way = math::sqrt(flux_by_hand(all[i], 1.0) / flux[i]);
+            assert!(r > PART * way - NEAR_M, "{place}: told as at {way} m");
+            assert!(way > r - NEAR_M, "{place}: told as at {way} m");
+            let of_power = all[i] / p;
+            assert!(
+                of_power > PART * (1.0 - NEAR) && of_power < most * (1.0 + NEAR),
+                "{place}: told of {} W",
+                all[i]
+            );
+
+            // In this second he was told anew: for a place in it, and by the fire for its power in it.
+            let of_fire = all[i] != all[i - 1];
+            if of_fire || flux[i] != flux[i - 1] {
+                let (low, high) = (r.min(far[i - 1]), r.max(far[i - 1]));
+                assert!(
+                    way > low - NEAR_M && way < high + NEAR_M,
+                    "{place}: told anew as at {way} m, he went from {} m",
+                    far[i - 1]
+                );
+            }
+            if of_fire {
+                let (low, high) = (p.min(power[i - 1]), p.max(power[i - 1]));
+                assert!(
+                    all[i] > low * (1.0 - NEAR) && all[i] < high * (1.0 + NEAR),
+                    "{place}: told anew of {} W",
+                    all[i]
+                );
+                way_of_fire = way;
+                told_at_rest |= !walks;
+            } else if walks && flux[i] != flux[i - 1] {
+                by_way += 1;
+            }
+            if walks {
+                without = without.min(flux_by_hand(all[i], way_of_fire) / there);
+            } else {
+                let last = far[far.len() - 1];
+                assert!((r - last).abs() < NEAR_M, "{place}: he does not stand");
+                // Told while he stands, it is for the very place where he stands.
+                assert!(
+                    !told_at_rest || (way - r).abs() < NEAR_M,
+                    "{place}: told as at {way} m"
+                );
+            }
+        }
+        // This test would fail if nobody told him anew because he walks.
+        assert!(by_way > 3, "{by_way}");
+        assert!(without < LEAST * (1.0 - NEAR), "{without}");
+        assert!(told_at_rest);
+    }
 }
