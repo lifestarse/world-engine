@@ -156,16 +156,20 @@ fn some_node() -> impl Strategy<Value = Value> {
     let own = (200.0..900.0_f64, 1e-3..0.5_f64, 0.0..5e3_f64, 0.5..8.0_f64);
     (sand, ore, 200.0..900.0_f64, held, own).prop_map(|(sand, ore, t, held, own)| {
         let (limit, k, drain, many) = own;
-        json!({
+        let mut node = json!({
             "stuff": {"sand": format!("{sand} kg"), "ore": format!("{ore} kg")},
-            "T": format!("{t} K"),
             "energy": {"held": format!("{held} J")},
             "state": {"mark": "0"},
             "par": {
                 "limit": format!("{limit} K"), "k": format!("{k} s^-1"),
                 "drain": format!("{drain} W"), "many": format!("{many} kg")
             }
-        })
+        });
+        // Something empty has no temperature to give.
+        if sand > 0.0 || ore > 0.0 {
+            node["T"] = json!(format!("{t} K"));
+        }
+        node
     })
 }
 

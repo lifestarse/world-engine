@@ -20,6 +20,8 @@ const LINK_KEYS: [&str; 5] = ["a", "b", "c", "par", "state"];
 const STATE_KEYS: [&str; 5] = ["value", "scale", "min", "max", "about"];
 /// The temperature at which a kind has the energy content of its row, K.
 const T0: f64 = 298.15;
+/// A node whose stuff has a heat capacity of at most this, J/K, has no temperature.
+pub(crate) const LEAST_CAPACITY: f64 = 1e-24;
 
 /// A plain number that is not kept.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,7 +86,8 @@ impl Thing {
     /// * `x is a store, not a state` (a kind, or a word that the kernel works out);
     /// * a state in the unit of a kind that is not counted in kg, without `"about": true`: `x counts something that is kept; describe a kind and put it
     ///   under stuff, or say "about": true if it only speaks of them`;
-    /// * a state outside its own min and max, a scale not above 0; a negative T or age; no T where the world has no `T_air`;
+    /// * a state outside its own min and max, a scale not above 0; a negative T or age; a T on a node whose stuff has no heat capacity (it would
+    ///   be lost); no T on a node with heat capacity where the world has no `T_air`;
     /// * a node that has the speed of a motion both as state and as number, or whose place is outside while it moves;
     /// * `link to unknown node x` (an end with a dot is let through here: only a world can tell); a link without `b`; one node at both ends; a reference called
     ///   `says` or `from`.
@@ -156,10 +159,14 @@ fn read_node(book: &Book, at: &str, v: &Value) -> Result<NodeRow> {
     if let Some(x) = row.get("age") {
         out.age = not_negative(book, at, "age", x, &seconds)?;
     }
-    let warmth = out.temperature.map_or_else(|| air(book, at, &kelvin), Ok)?;
+    let mut capacity = 0.0;
+    for (kind, amount) in &out.stuff {
+        capacity += amount * book.kinds.get(kind).map_or(0.0, |k| k.c_p);
+    }
+    let t = warmth(book, at, out.temperature, capacity)?;
     let heat = out.stuff.iter().filter_map(|(kind, amount)| {
         let k = book.kinds.get(kind)?;
-        Some(amount * (k.h + k.c_p * (warmth - T0)))
+        Some(amount * (k.h + k.c_p * (t - T0)))
     });
     in_ledger(at, "heat", heat.sum(), Grain::Fine)?;
     for (name, x) in row.pairs("energy")? {
@@ -213,8 +220,24 @@ fn read_ref(at: &str, name: &str, v: &Value) -> Result<String> {
     }
 }
 
+/// The temperature at which the stuff of a node is placed, K: `given`, else the `T_air` of the world.
+///
+/// A node whose stuff has no heat capacity (`capacity`, J/K) has no temperature. A T given there would be lost, so it is
+/// refused; without one the energy content at `T0` is all there is, and no `T_air` is asked for.
+pub(crate) fn warmth(book: &Book, at: &str, given: Option<f64>, capacity: f64) -> Result<f64> {
+    match (given, capacity > LEAST_CAPACITY) {
+        (Some(t), true) => Ok(t),
+        (Some(_), false) => Err(LawsError::why(
+            "has a T, but holds nothing that can have a temperature; give it stuff with c_p",
+        )
+        .at(at)),
+        (None, true) => air(book, at, &book.units.parse("K")?),
+        (None, false) => Ok(T0),
+    }
+}
+
 /// The temperature of a node that gives none.
-pub(crate) fn air(book: &Book, at: &str, kelvin: &Dim) -> Result<f64> {
+fn air(book: &Book, at: &str, kelvin: &Dim) -> Result<f64> {
     match book.settings.world.get("T_air") {
         Some(q) => q.in_unit(&book.units, kelvin).map_err(|e| {
             LawsError::why(format!("the T_air of the world cannot be used: {e}")).at(at)

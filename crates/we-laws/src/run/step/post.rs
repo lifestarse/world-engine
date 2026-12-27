@@ -2,10 +2,12 @@
 use super::super::bind::{Bound, HeatPass, Island, Part, What};
 use super::super::gauge::Warmth;
 use super::super::grains::Grains;
-use super::super::store::{SlotId, StoreRow};
+use super::super::place::HEAT;
+use super::super::store::{Owner, SlotId, Sort, StoreRow};
+use super::super::T0;
 use super::eval::{capacity, is_energy, level, reach, seat, temperature};
 use super::Ctx;
-use crate::book::Grain;
+use crate::book::{Grain, Kind};
 use crate::error::{LawsError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::math;
@@ -20,6 +22,8 @@ const WHOLE: f64 = 1.0 - 1e-9;
 const CRUMBS: f64 = 1e-3;
 /// What is left of a store after so much of it went is only the rounding of f64, 2^-40.
 const ROUNDING: f64 = 1.0 / 1_099_511_627_776.0;
+/// Heat below 0 K by less than this share of the numbers it was worked out from is their rounding, as for a hand that takes heat.
+const HAIR: f64 = 1e-12;
 /// Heat is watched here only in steps up to this length, s (1 ms and its rounding).
 const SHORTEST_S: f64 = 1.5e-3;
 /// Grains of 2^-100 kg in one of 2^-64.
@@ -64,6 +68,8 @@ struct Deed<'a> {
 ///   and no named store ever holds less than 0 grains. Heat may only be taken down to 0 K; in a step above 1 ms that is left to the caller, who
 ///   takes a shorter one. (Heat that goes with a mass that moves is not taken in this sense: the temperature stays. Nor is heat that is sent
 ///   away with a carrier; there too the caller looks at what is left.)
+/// * **An event owes no heat.** The caller sees by the temperature whether too much heat went, and a node that holds nothing with a heat
+///   capacity has none. So an event that takes heat out of a node and leaves less there than at 0 K is not done (`owing`).
 /// * **Crumbs.** In a running row, if only takers are at a store and less than 1e-3 of its scale would be left, the row that takes gets it all, as
 ///   far as its other givers have enough. Not for energy.
 /// * **Grains.** A pair: one rounded number, minus and plus; if it takes all there is, then to the last grain. A turn whose numbers are all whole: one rounded turnover times each number. Any other
@@ -72,7 +78,8 @@ struct Deed<'a> {
 ///   factor, and if its masses do not balance even so, it is refused.
 /// * **The last heat.** If the last stuff that holds heat leaves a node, the heat that is still over or lacking goes the same way
 ///   (`last_heat`), so that something empty owes nothing.
-/// * Fixed stores take and give without end; their value stays.
+/// * Fixed stores take and give without end; their value stays. Whether the ledger can hold what is booked on them is found only when the
+///   step is taken: other islands book on the same accounts, so the length of a step must not depend on it.
 /// * A state changes by its amount and keeps within its limits.
 pub fn post(
     ctx: &Ctx<'_>,
@@ -125,6 +132,17 @@ pub fn post(
         }
         values = after(ctx, island, start, &moved)?;
     }
+    if instant {
+        let short = owing(ctx, isl, start, &values, &moved);
+        if !short.is_empty() {
+            return Ok(Posted {
+                values: start.to_vec(),
+                moved: Vec::new(),
+                short,
+                ran_dry: shrunk.early,
+            });
+        }
+    }
     let mut touched = BTreeSet::new();
     for d in &deeds {
         for (f, a) in d.law.flows.iter().zip(d.amounts) {
@@ -161,7 +179,8 @@ pub fn post(
     })
 }
 
-/// The values of the island when the grains have moved; states are as at the start.
+/// The values of the island when the grains have moved; states are as at the start. What is booked on fixed stores is not looked at:
+/// it changes with the steps of other islands.
 fn after(
     ctx: &Ctx<'_>,
     island: usize,
@@ -171,11 +190,12 @@ fn after(
     let mut values = start.to_vec();
     for (s, x) in moved {
         let row = row(ctx, *s)?;
-        let grain = grain(row)?;
-        let after = held(ctx, row, *s).add_to(&row.name, *x, grain)?;
-        if !row.fixed {
-            *place(ctx, island, &mut values, *s)? = after.amount(grain);
+        if row.fixed {
+            continue;
         }
+        let grain = grain(row)?;
+        let after = held(ctx, *s).add_to(&row.name, *x, grain)?;
+        *place(ctx, island, &mut values, *s)? = after.amount(grain);
     }
     Ok(values)
 }
@@ -190,14 +210,10 @@ fn grain(row: &StoreRow) -> Result<Grain> {
     grain.ok_or_else(|| LawsError::why("is a state and has no grains").at(&row.name))
 }
 
-/// The grains in a store; for a fixed one what was booked so far.
-fn held(ctx: &Ctx<'_>, row: &StoreRow, s: SlotId) -> Grains {
-    let levels = &ctx.stores.levels;
-    if row.fixed {
-        return levels.booked.get(&s).copied().unwrap_or_default();
-    }
+/// The grains in a store that is not fixed.
+fn held(ctx: &Ctx<'_>, s: SlotId) -> Grains {
     let place = usize::try_from(s.0).ok();
-    let grains = place.and_then(|i| levels.grains.get(i).copied());
+    let grains = place.and_then(|i| ctx.stores.levels.grains.get(i).copied());
     grains.unwrap_or_default()
 }
 
@@ -390,7 +406,7 @@ fn trimmed(
                 continue;
             };
             let grain = grain(row)?;
-            let after = held(ctx, row, *s).add_to(&row.name, *x, grain)?;
+            let after = held(ctx, *s).add_to(&row.name, *x, grain)?;
             let under =
                 Grains::of(&row.name, lo, grain)?.add_to(&row.name, after.negated(), grain)?;
             let too_little = !under.is_negative() && !under.is_zero();
@@ -447,7 +463,7 @@ fn sweep(ctx: &Ctx<'_>, deeds: &[Deed<'_>], sum: &mut BTreeMap<SlotId, Grains>) 
         let row = row(ctx, s)?;
         let grain = grain(row)?;
         let gone = sum.get(&s).copied().unwrap_or_default();
-        let left = held(ctx, row, s).add_to(name, gone, grain)?.add_to(
+        let left = held(ctx, s).add_to(name, gone, grain)?.add_to(
             name,
             Grains::of(name, lo, grain)?.negated(),
             grain,
@@ -504,7 +520,7 @@ fn last_heat(
         let formed = formed.fold(0.0, |sum, (s, h, _)| sum + level(ctx, values, *s) * h);
         let giver = row(ctx, w.heat)?;
         let gone = moved.get(&w.heat).copied().unwrap_or_default();
-        let rest = held(ctx, giver, w.heat)
+        let rest = held(ctx, w.heat)
             .add_to(&giver.name, gone, Grain::Fine)?
             .add_to(
                 &giver.name,
@@ -536,6 +552,62 @@ fn last_heat(
     }
     moved.retain(|_, x| !x.is_zero());
     Ok(went)
+}
+
+/// The heat of the nodes out of which heat went, though not so much was there, by name. `values` is what `moved` leaves.
+///
+/// What is there is counted from 0 K: H minus the sum of x h, plus T0 for each J/K. So it can be told of a node without a temperature too.
+fn owing(
+    ctx: &Ctx<'_>,
+    isl: &Island,
+    start: &[f64],
+    values: &[f64],
+    moved: &BTreeMap<SlotId, Grains>,
+) -> Vec<SlotId> {
+    let mut out = Vec::new();
+    // The stores of an island stand in the order of their names.
+    for heat in &isl.slots {
+        if !moved.get(heat).is_some_and(|x| x.is_negative()) {
+            continue;
+        }
+        let Some(row) = ctx.stores.row(*heat) else {
+            continue;
+        };
+        let Owner::Node(node) = &row.owner else {
+            continue;
+        };
+        let word = |of: &StoreRow| -> Option<String> {
+            let word = of.name.strip_prefix(node.as_str())?.strip_prefix('.')?;
+            Some(word.to_string())
+        };
+        if row.sort != Sort::Energy || word(row).as_deref() != Some(HEAT) {
+            continue;
+        }
+        let kind = |s: &SlotId| -> Option<(SlotId, &Kind)> {
+            let id = word(ctx.stores.row(*s)?)?;
+            Some((*s, ctx.book.kinds.get(id.strip_prefix("kg.")?)?))
+        };
+        let kinds: Vec<(SlotId, &Kind)> = isl.slots.iter().filter_map(kind).collect();
+        // What is there, and the size of the numbers it comes from.
+        let above_zero = |values: &[f64]| {
+            let all = level(ctx, values, *heat);
+            let (mut sum, mut size) = (all, all.abs());
+            for (s, k) in &kinds {
+                let x = level(ctx, values, *s);
+                let (formed, warm) = (x * k.h, x.max(0.0) * k.c_p * T0);
+                sum += warm - formed;
+                size += warm + formed.abs();
+            }
+            (sum, size)
+        };
+        let ((before, much), (after, left)) = (above_zero(start), above_zero(values));
+        let hair = HAIR * much.max(left).max(1.0);
+        // A node that owed heat before may still pass stuff on with the heat that belongs to it.
+        if after < -hair && after < before - hair {
+            out.push(*heat);
+        }
+    }
+    out
 }
 
 /// How much of what holds heat in a node a law takes away, J/K.
@@ -664,4 +736,168 @@ fn weight(p: &Part, x: Grains) -> Option<Grains> {
     // Below 2^63 the conversion is exact.
     let each = (each.abs() < 9e18).then_some(each as i64)?;
     x.times(each)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::place::Pace;
+    use super::super::advance;
+    use super::*;
+    use crate::{check, Quantity, Sources, World};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    /// A world with these things, under their own names.
+    fn world(laws: Value, things: &Value) -> World {
+        let book = json!({
+            "world": {"T_air": "300 K", "c": "299792458 m s^-1"},
+            "cycles": {"round": "40 s"},
+            "words": {
+                "held": ["J", "what is stored"],
+                "drain": ["W", "what is drawn in"],
+                "x": ["1", "a number"]
+            },
+            // Only the first one can have a temperature.
+            "kinds": {
+                "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
+                "k2": {"of": {"e": 1}, "h": "1e4 J kg^-1"}
+            },
+            "carriers": {"rays": {"sends": {"P": "W"}, "speed": "w.c", "carries": "energy"}},
+            "laws": laws
+        });
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        for (id, thing) in &c.things {
+            w.place(id, thing).unwrap();
+        }
+        w
+    }
+
+    fn get(w: &World, node: &str, word: &str) -> f64 {
+        w.get(node, word).unwrap().unwrap().value
+    }
+
+    fn gaps(w: &World) -> Vec<&str> {
+        w.gaps().map(|g| g.note.text.as_str()).collect()
+    }
+
+    /// 301 J leave the heat of `a` at once, after `given` was added to it.
+    fn grabbed(to: &str, stuff: Value, given: Option<&str>) -> World {
+        let laws = json!([{
+            "id": "grabs", "on": ["a"], "event": true, "makes_work": "for the test", "num": {"lot": "301 J"},
+            "do": [{"energy": "lot", "from": "a", "to": to}]
+        }]);
+        let node = json!({"stuff": stuff, "energy": {"held": "0 J"}});
+        let mut w = world(laws, &json!({"t": {"nodes": {"a": node}}}));
+        if let Some(given) = given {
+            let given = Quantity::parse(&w.book().units, given).unwrap();
+            w.give("t.a", "H", &given).unwrap();
+        }
+        w.run_to(10_000).unwrap();
+        assert!(w.books().unwrap().is_zero());
+        assert_eq!(w.events().len(), 1);
+        w
+    }
+
+    #[test]
+    fn an_event_takes_no_heat_that_a_node_without_a_temperature_does_not_have() {
+        // Nothing at all, stuff whose H is all its own energy content, and stuff that could hold heat but has run out.
+        for stuff in [json!({}), json!({"k2": "1 kg"}), json!({"k1": "0 kg"})] {
+            for to in ["a.held", "rays"] {
+                let w = grabbed(to, stuff.clone(), None);
+                assert!(!w.events()[0].done, "{stuff} {to}");
+                assert_eq!(gaps(&w), ["not done: too little of t.a.H"]);
+                assert_eq!(get(&w, "t.a", "heat"), 0.0);
+                assert_eq!(get(&w, "t.a", "held"), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_may_take_the_heat_that_was_left_in_such_a_node() {
+        for to in ["a.held", "rays"] {
+            for (given, left) in [("301 J", 0.0), ("500 J", 199.0)] {
+                let w = grabbed(to, json!({"k2": "1 kg"}), Some(given));
+                assert!(w.events()[0].done, "{given} {to}");
+                assert!(gaps(&w).is_empty());
+                assert!((get(&w, "t.a", "heat") - left).abs() < 1e-9);
+            }
+        }
+        assert!(!grabbed("rays", json!({"k2": "1 kg"}), Some("300 J")).events()[0].done);
+    }
+
+    #[test]
+    fn an_event_may_move_stuff_without_a_temperature() {
+        let laws = json!([{
+            "id": "tips", "on": ["a", "b"], "event": true, "num": {"lot": "1 kg"},
+            "do": [{"move": "lot", "of": "k2", "from": "a", "to": "b"}]
+        }]);
+        let thing = json!({"nodes": {"a": {"stuff": {"k2": "1 kg"}}, "b": {}}, "links": [{"a": "a", "b": "b"}]});
+        let mut w = world(laws, &json!({ "t": thing }));
+        w.run_to(1000).unwrap();
+        assert!(w.events()[0].done, "{:?}", gaps(&w));
+        assert_eq!(get(&w, "t.b", "kg.k2"), 1.0);
+        assert_eq!(get(&w, "t.a", "heat"), 0.0);
+        assert_eq!(get(&w, "t.b", "heat"), 0.0);
+    }
+
+    const ACCOUNT: &str = "~out.E.given/fills";
+
+    /// Two things that nothing joins, filled with 2e35 W each from one account. The clock that `v` reads keeps its steps at 20 s or
+    /// less; those of `u` grow.
+    fn two_on_one_account() -> World {
+        let laws = json!([
+            {"id": "fills", "on": ["a"], "outside": "for the test", "do": [{"energy": "a.drain", "from": "w", "to": "a.held"}]},
+            {"id": "never", "on": ["a"], "event": true, "when": "w.round>a.x", "do": [{"state": "a.x", "by": "1"}]}
+        ]);
+        let node = json!({"energy": {"held": "0 J"}, "par": {"drain": "2e35 W"}});
+        let mut slow = node.clone();
+        slow["state"] = json!({"x": "2"});
+        world(
+            laws,
+            &json!({"u": {"nodes": {"a": node}}, "v": {"nodes": {"a": slow}}}),
+        )
+    }
+
+    #[test]
+    fn what_others_booked_does_not_change_a_step() {
+        let mut w = two_on_one_account();
+        let pace = Pace {
+            step_ms: 100_000,
+            ..w.pace(0).unwrap()
+        };
+        let step = |w: &World| advance(&w.ctx(), 0, pace, &w.memory, None).unwrap();
+        let free = step(&w);
+        assert_eq!(free.pace.at_ms, 100_000);
+        // 2e37 J more do not fit.
+        let account = w.stores.find(ACCOUNT).unwrap();
+        let booked = Grains::from_amount(-1.7e38, Grain::Fine).unwrap();
+        w.stores.levels.booked.insert(account, booked);
+        assert_eq!(step(&w), free);
+    }
+
+    #[test]
+    fn a_full_account_stops_a_reopened_world_at_the_same_step() {
+        let end = |mut w: World| {
+            let e = w.run_to(2_000_000).unwrap_err();
+            assert!(
+                matches!(&e, LawsError::Ledger { store, .. } if store == ACCOUNT),
+                "{e}"
+            );
+            assert!(w.books().unwrap().is_zero());
+            (e, w.now_ms(), w.save().unwrap())
+        };
+        let through = end(two_on_one_account());
+        for at_ms in [100_000, 300_000, 400_000] {
+            let mut w = two_on_one_account();
+            w.run_to(at_ms).unwrap();
+            let again = World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap();
+            assert_eq!(end(again), through, "opened at {at_ms} ms");
+            assert_eq!(end(w), through, "sliced at {at_ms} ms");
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //!
 //! In each function all that a place may lack is asked for before the first failure is given back, so that the list of
 //! lacking words becomes whole.
+use super::super::gauge::{Gauge, Warmth};
 use super::super::store::{SlotId, Stores};
 use super::super::T0;
 use super::build::Way;
@@ -12,6 +13,7 @@ use crate::book::{Act, End, Grain, Kind};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{compile, Expr};
+use std::collections::BTreeSet;
 
 /// One side of a pair. Accounts are opened when it is sure that the law acts.
 pub(super) enum Side {
@@ -230,14 +232,63 @@ fn warmth(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
     }
 }
 
+/// Which way an amount flows. Above 0 it goes on, as the law says it; below 0 it goes back, and then the end that the law
+/// calls the taker is the one that gives.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Course {
+    On,
+    Back,
+}
+
 /// What one unit of a kind brings with it at the temperature of a letter, J: h + c_p (T - T0).
-fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str) -> Result<Vec<Op>> {
+///
+/// The law needs the temperature of the letter that gives when the amount goes on; without it the law sleeps. The letter that
+/// gives only when the amount goes back may be empty: the law rests at the instants at which something is asked of it.
+fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str, course: Course) -> Result<Vec<Op>> {
     let mut ops = vec![Op::Const(kind.h)];
     if kind.c_p != 0.0 {
         ops.push(Op::Const(kind.c_p));
-        ops.extend(s.of_node(letter, "T")?);
+        match course {
+            Course::On => ops.extend(s.of_node(letter, "T")?),
+            Course::Back => {
+                let (book, spot) = (s.book, s.spot(letter)?);
+                let make = || Gauge::Temperature(Warmth::of(book, spot));
+                let name = format!("{} T", spot.name);
+                ops.push(Op::Slot(s.gauges.number(&name, make)?));
+            }
+        }
         ops.extend([Op::Const(T0), Op::Sub, Op::Mul, Op::Add]);
     }
+    Ok(ops)
+}
+
+/// The amount `rate` with `on` done to it where it is not below 0, else with `back`. Both take the amount from the stack and leave
+/// one number. The branch that is not taken is not worked out.
+fn by_course(rate: &[Op], on: Vec<Op>, back: Vec<Op>) -> Result<Vec<Op>> {
+    let mut ops = rate.to_vec();
+    if on == back {
+        ops.extend(on);
+        return Ok(ops);
+    }
+    let jump = |n: usize| {
+        u16::try_from(n)
+            .map_err(|_| LawsError::why(format!("is too long: a jump over {n} operations")))
+    };
+    ops.extend_from_slice(rate);
+    // No `if` of the law: the way is that of each instant, not that of the start of the step.
+    ops.push(Op::SkipIfBelow(jump(on.len() + 1)?));
+    ops.extend(on);
+    ops.push(Op::Skip(jump(back.len())?));
+    ops.extend(back);
+    Ok(ops)
+}
+
+/// Makes of an amount of all kinds with a tag that of one kind: by its share of what is there at the letter.
+fn share(s: &mut PlaceScope<'_>, kind: &Kind, tag: &str, letter: &str) -> Result<Vec<Op>> {
+    let mut ops = s.of_node(letter, &format!("kg.{}", kind.id))?;
+    ops.push(Op::Mul);
+    ops.extend(s.of_node(letter, &format!("kg.{tag}"))?);
+    ops.extend([Op::Const(1e-30), Op::Add, Op::Div]);
     Ok(ops)
 }
 
@@ -267,7 +318,7 @@ fn moves(
 
     let mut kinds: Vec<&Kind> = Vec::new();
     if let Some(kind) = book.kinds.get(of) {
-        carry(s, d, kind, ends, rate, true)?;
+        carry(s, d, kind, ends, rate, None)?;
         kinds.push(kind);
     } else {
         let Some(giver) = ends.0 else {
@@ -275,25 +326,20 @@ fn moves(
                 "says only the tag {of} of what comes from the outside; name the kind"
             )));
         };
-        let there = s.spot(giver)?.stuff.keys();
-        let there = there.filter_map(|id| book.kinds.get(id));
-        kinds.extend(there.filter(|k| has_tag(k, of)));
-        if kinds.is_empty() {
+        let tagged = |id: &&String| book.kinds.get(*id).is_some_and(|k| has_tag(k, of));
+        let mut ids: BTreeSet<&String> = s.spot(giver)?.stuff.keys().filter(tagged).collect();
+        if ids.is_empty() {
             return Err(s.lacking(format!("{giver}.kg.{of}")));
         }
-        let all = s.of_node(giver, &format!("kg.{of}"))?;
+        // What only the taker has can come back.
+        if let Some(taker) = ends.1 {
+            ids.extend(s.spot(taker)?.stuff.keys().filter(tagged));
+        }
+        kinds.extend(ids.into_iter().filter_map(|id| book.kinds.get(id)));
         let mut fault = None;
         for kind in &kinds {
-            // Each kind by its share of what is there.
-            let part = s.of_node(giver, &format!("kg.{}", kind.id))?;
-            let share = rate.clone().map(|mut ops| {
-                ops.extend(part);
-                ops.push(Op::Mul);
-                ops.extend_from_slice(&all);
-                ops.extend([Op::Const(1e-30), Op::Add, Op::Div]);
-                ops
-            });
-            fault = carry(s, d, kind, ends, share, false).err().or(fault);
+            let made = carry(s, d, kind, ends, rate.clone(), Some(of));
+            fault = made.err().or(fault);
         }
         if let Some(e) = fault {
             return Err(e);
@@ -308,23 +354,39 @@ fn moves(
     Ok(())
 }
 
-/// One kind goes from a letter (None: the outside) to another and takes its heat along.
+/// One kind goes from a letter (None: the outside) to another and takes its heat along. With a tag `rate` is the amount of all kinds
+/// that have it, and this one goes by its share.
+///
+/// Temperature and share are those of the side that gives, which is the taker of the law while the amount is below 0. What comes
+/// from the outside is like what is at the letter to which it comes.
 fn carry(
     s: &mut PlaceScope<'_>,
     d: &mut Draft,
     kind: &Kind,
     (giver, taker): (Option<&str>, Option<&str>),
     rate: Result<Vec<Op>>,
-    fade: bool,
+    tag: Option<&str>,
 ) -> Result<()> {
     let account = Side::Kind(format!("~out.M.given/{}/{}", s.law.id, kind.id), kind.grain);
-    let (from, to) = match (giver, taker) {
+    // Who gives when the amount goes on, and who when it goes back.
+    let (from, to, first, last) = match (giver, taker) {
         (Some(a), Some(b)) => {
-            let (from, to) = (held(s, a, &kind.id), room_for(s, b, &kind.id));
-            (from.map(Side::Store), to.map(Side::Store))
+            // Of the kinds with a tag the giver need not have each.
+            let from = match tag {
+                Some(_) => room_for(s, a, &kind.id),
+                None => held(s, a, &kind.id),
+            };
+            let to = room_for(s, b, &kind.id);
+            (from.map(Side::Store), to.map(Side::Store), a, b)
         }
-        (Some(a), None) => (held(s, a, &kind.id).map(Side::Store), Ok(account)),
-        (None, Some(b)) => (Ok(account), room_for(s, b, &kind.id).map(Side::Store)),
+        (Some(a), None) => {
+            let from = held(s, a, &kind.id).map(Side::Store);
+            (from, Ok(account), a, a)
+        }
+        (None, Some(b)) => {
+            let to = room_for(s, b, &kind.id).map(Side::Store);
+            (Ok(account), to, b, b)
+        }
         (None, None) => {
             return Err(LawsError::why(format!(
                 "moves {} from the outside to the outside",
@@ -332,20 +394,33 @@ fn carry(
             )))
         }
     };
-    let brings = match giver.or(taker) {
-        Some(letter) if has_content(kind) => content(s, kind, letter).map(Some),
-        _ => Ok(None),
+    let brings = match has_content(kind) {
+        true => content(s, kind, first, Course::On).map(Some),
+        false => Ok(None),
     };
-    let (from, to, brings, mut ops) = (from?, to?, brings?, rate?);
+    let (from, to, brings, rate) = (from?, to?, brings?, rate?);
+    let (mut on, mut back) = (Vec::new(), Vec::new());
+    if let Some(tag) = tag {
+        on = share(s, kind, tag, first)?;
+        back = share(s, kind, tag, last)?;
+    }
     let pair = Task::Pair {
         from,
         to,
         grain: kind.grain,
     };
-    d.flows.push((Code::new(ops.clone())?, fade, pair));
+    let amount = by_course(&rate, on.clone(), back.clone())?;
+    d.flows.push((Code::new(amount)?, tag.is_none(), pair));
     if let Some(brings) = brings {
-        ops.extend(brings);
-        ops.push(Op::Mul);
+        let returns = match first == last {
+            true => brings.clone(),
+            false => content(s, kind, last, Course::Back)?,
+        };
+        for (way, heat) in [(&mut on, brings), (&mut back, returns)] {
+            way.extend(heat);
+            way.push(Op::Mul);
+        }
+        let ops = by_course(&rate, on, back)?;
         let pair = Task::Pair {
             from: heat_of(s, giver)?,
             to: heat_of(s, taker)?,
@@ -409,38 +484,26 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
     }
 
     // Gases that belong to another node take their heat out of `a`, or bring it.
-    let mut brings: Vec<Op> = Vec::new();
     let apart = s.spot("a")?.name != s.spot(gas)?.name;
-    for (kind, n) in kinds
-        .iter()
-        .filter(|(k, _)| apart && k.gas && has_content(k))
-    {
-        match content(s, kind, if *n > 0.0 { "a" } else { gas }) {
-            Ok(one) => {
-                let first = brings.is_empty();
-                brings.push(Op::Const(*n));
-                brings.extend(one);
-                brings.push(Op::Mul);
-                if !first {
-                    brings.push(Op::Add);
-                }
-            }
-            Err(e) => fault = Some(e),
-        }
-    }
-    let mut ops = rate(s, amount)?;
+    kinds.retain(|(k, _)| apart && k.gas && has_content(k));
+    let brings = gases_bring(s, &kinds, gas, Course::On);
+    let rate = rate(s, amount)?;
     if let Some(e) = fault {
         return Err(e);
     }
+    let brings = brings?;
     let turned = What::Turn {
         parts,
         reverse: r.reverse,
     };
-    let code = Code::new(ops.clone())?;
+    let code = Code::new(rate.clone())?;
     d.flows.push((code, true, Task::Ready(turned)));
-    if !brings.is_empty() {
-        ops.extend(brings);
-        ops.push(Op::Mul);
+    if !kinds.is_empty() {
+        let returns = match r.reverse {
+            true => gases_bring(s, &kinds, gas, Course::Back)?,
+            false => brings.clone(),
+        };
+        let ops = by_course(&rate, brings, returns)?;
         let pair = Task::Pair {
             from: heat_of(s, Some("a"))?,
             to: heat_of(s, Some(gas))?,
@@ -449,6 +512,35 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
         d.flows.push((Code::new(ops)?, true, pair));
     }
     Ok(())
+}
+
+/// Makes of a turnover the heat that goes from `a` to the node of the gases: the sum of n (h + c_p (T - T0)). What is made has the
+/// temperature of `a`, what is used up that of its own node; a turn that runs back makes what it else uses up.
+fn gases_bring(
+    s: &mut PlaceScope<'_>,
+    gases: &[(&Kind, f64)],
+    gas: &str,
+    course: Course,
+) -> Result<Vec<Op>> {
+    let mut ops: Vec<Op> = Vec::new();
+    let mut fault = None;
+    for (kind, n) in gases {
+        let made = (*n > 0.0) == (course == Course::On);
+        match content(s, kind, if made { "a" } else { gas }, course) {
+            Ok(one) => {
+                let first = ops.is_empty();
+                ops.push(Op::Const(*n));
+                ops.extend(one);
+                ops.push(Op::Mul);
+                if !first {
+                    ops.push(Op::Add);
+                }
+            }
+            Err(e) => fault = Some(e),
+        }
+    }
+    ops.push(Op::Mul);
+    fault.map_or(Ok(ops), Err)
 }
 
 fn state(s: &mut PlaceScope<'_>, d: &mut Draft, letter: &str, word: &str, by: &Expr) -> Result<()> {
@@ -471,4 +563,139 @@ fn state(s: &mut PlaceScope<'_>, d: &mut Draft, letter: &str, word: &str, by: &E
     d.flows
         .push((rate, false, Task::Ready(What::State { slot })));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{check, Sources, World};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    /// The world after so many seconds, with the thing `t` in it: `a` and `b` with one link.
+    fn after(seconds: i64, act: Value, a: Value, b: Value) -> World {
+        let turns = act.get("turn").is_some();
+        let on = if turns {
+            vec!["a", "b", "r"]
+        } else {
+            vec!["a", "b"]
+        };
+        let mut book = json!({
+            "world": {"T_air": "300 K"},
+            "cycles": {"round": "1000 s"},
+            "words": {"pump": ["kg s^-1", "what is pumped"]},
+            "kinds": {
+                "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "tags": ["loose"]},
+                "k2": {"of": {"e": 1}, "c_p": "500 J kg^-1 K^-1", "tags": ["loose"]},
+                "g1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1", "gas": true, "M": "0.05 kg mol^-1"}
+            },
+            "laws": [{"id": "l1", "on": on, "do": [act]}]
+        });
+        if turns {
+            book["reactions"] =
+                json!([{"id": "r1", "by": ["l1"], "turn": {"k1": -1, "g1": 1}, "reverse": true}]);
+        }
+        let link = json!({"a": "a", "b": "b", "par": {"pump": "0.01 kg s^-1"}});
+        let thing = json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &thing.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), 0.001).unwrap();
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(seconds * 1000).unwrap();
+        assert_eq!(w.gaps().count(), 0);
+        assert!(w.books().unwrap().is_zero());
+        w
+    }
+
+    fn near(w: &World, node: &str, word: &str, want: f64) {
+        let got = w.get(&format!("t.{node}"), word).unwrap().unwrap().value;
+        assert!(
+            (got - want).abs() < 0.05,
+            "{node}.{word}: {got} is not {want}"
+        );
+    }
+
+    fn moves(amount: &str, of: &str) -> Value {
+        json!({"move": amount, "of": of, "from": "a", "to": "b"})
+    }
+
+    fn holds(stuff: Value, t: &str) -> Value {
+        json!({"stuff": stuff, "T": t})
+    }
+
+    #[test]
+    fn what_flows_back_has_the_heat_of_the_side_that_gives() {
+        let (a, b) = (
+            holds(json!({"k1": "10 kg"}), "400 K"),
+            holds(json!({"k1": "10 kg"}), "300 K"),
+        );
+        let w = after(500, moves("-l.pump", "k1"), a, b);
+        near(&w, "a", "kg.k1", 15.0);
+        near(&w, "a", "T", (10.0 * 400.0 + 5.0 * 300.0) / 15.0);
+        near(&w, "b", "T", 300.0);
+    }
+
+    #[test]
+    fn a_flow_that_turns_round_changes_the_side_that_gives() {
+        // In the first quarter of the round some goes over; in the second it comes back, mixed with what was there.
+        // An `if` in the amount keeps its side for a step; the way of the flow does not.
+        for lot in ["5", "if(a.T>1 K, 5, 4)"] {
+            let (a, b) = (
+                holds(json!({"k1": "10 kg"}), "400 K"),
+                holds(json!({"k1": "10 kg"}), "300 K"),
+            );
+            let amount = format!("{lot}*l.pump*cos(2*pi*w.round)");
+            let w = after(500, moves(&amount, "k1"), a, b);
+            let over = 50.0 / std::f64::consts::TAU;
+            let mixed = (10.0 * 300.0 + over * 400.0) / (10.0 + over);
+            near(&w, "a", "kg.k1", 10.0);
+            near(&w, "b", "T", mixed);
+            near(&w, "a", "T", ((10.0 - over) * 400.0 + over * mixed) / 10.0);
+        }
+    }
+
+    #[test]
+    fn what_flows_back_by_a_tag_has_the_shares_of_the_side_that_gives() {
+        // Of k2 there is nothing in a.
+        let (a, b) = (
+            holds(json!({"k1": "10 kg"}), "400 K"),
+            holds(json!({"k1": "2 kg", "k2": "6 kg"}), "300 K"),
+        );
+        let w = after(100, moves("-l.pump", "loose"), a, b);
+        near(&w, "a", "kg.k1", 10.25);
+        near(&w, "a", "kg.k2", 0.75);
+        near(&w, "b", "kg.k1", 1.75);
+        near(&w, "b", "kg.k2", 5.25);
+        near(&w, "b", "T", 300.0);
+        let (old, new) = (10.0 * 1000.0, 0.25 * 1000.0 + 0.75 * 500.0);
+        near(&w, "a", "T", (old * 400.0 + new * 300.0) / (old + new));
+    }
+
+    #[test]
+    fn an_empty_taker_stops_only_what_would_come_out_of_it() {
+        for b in [json!({}), json!({"outside": true})] {
+            let a = holds(json!({"k1": "10 kg"}), "400 K");
+            let w = after(100, moves("l.pump", "k1"), a.clone(), b.clone());
+            near(&w, "a", "kg.k1", 9.0);
+            near(&w, "a", "T", 400.0);
+            let w = after(100, moves("-l.pump", "k1"), a, b);
+            near(&w, "a", "kg.k1", 10.0);
+            near(&w, "a", "T", 400.0);
+        }
+    }
+
+    #[test]
+    fn a_turn_that_runs_back_takes_the_gas_at_its_own_temperature() {
+        let (a, b) = (
+            holds(json!({"k1": "10 kg"}), "400 K"),
+            holds(json!({"g1": "2 kg"}), "300 K"),
+        );
+        let w = after(100, json!({"turn": "-l.pump", "gas": "b"}), a, b);
+        near(&w, "a", "kg.k1", 11.0);
+        near(&w, "a", "T", (10.0 * 400.0 + 300.0) / 11.0);
+        near(&w, "b", "kg.g1", 1.0);
+        near(&w, "b", "T", 300.0);
+    }
 }

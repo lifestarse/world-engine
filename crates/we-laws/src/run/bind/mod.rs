@@ -38,8 +38,8 @@ pub struct Leaf {
     pub ramp: bool,
 }
 
-/// A condition over the leaves of its law. A leaf that cannot be worked out is false, and a value outside a range is told
-/// as a gap; the other leaves count all the same.
+/// A condition over the leaves of its law. A leaf that cannot be worked out is false and is told as a gap if the
+/// law is not on (only the temperature of something empty is no gap); the other leaves count all the same.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gate {
     /// No condition, or one that is settled at this place (`same`, `known`).

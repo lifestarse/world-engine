@@ -147,6 +147,13 @@ impl Arith for f64 {
 /// Where [`super::code::Op::Slot`] reads: the stores and states of a world, at an instant or over a stretch.
 pub trait Env<V> {
     fn slot(&self, n: u32) -> Result<V, Stop>;
+    /// Which way an `if` of the code itself goes. Those inside a formula that it calls are not asked for here.
+    fn side(&self, condition: V) -> Result<bool, Stop>
+    where
+        V: Arith,
+    {
+        condition.truth()
+    }
 }
 
 /// No world: an expression of constants and inputs only.
@@ -287,7 +294,14 @@ fn steps<V: Arith, E: Env<V>>(
                 Arith::cmp(a, how, b)?
             }
             Op::SkipIfNot(n) => {
-                if !pop(stack, floor)?.truth()? {
+                if !env.side(pop(stack, floor)?)? {
+                    at += usize::from(n);
+                }
+                continue;
+            }
+            Op::SkipIfBelow(n) => {
+                let x = pop(stack, floor)?;
+                if !Arith::cmp(x, CmpOp::Ge, V::of(0.0))?.truth()? {
                     at += usize::from(n);
                 }
                 continue;

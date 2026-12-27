@@ -1,16 +1,26 @@
 //! ROS2, a method of second order for stiff equations, with an error estimate (`solve_step` of kernel.py).
-use super::super::bind::Bound;
+use super::super::bind::{Bound, Flow};
 use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
-use super::eval::{capacity, rates, reach, seat, seconds, temperature, Flags, Point, Rest};
+use super::eval::{
+    capacity, gauge, rates, reach, seat, seconds, temperature, Flags, OnSide, Point, Rest,
+};
+use super::stretch::Course;
 use super::Ctx;
+use crate::expr::code::{Code, Op};
+use crate::expr::line::Val;
+use crate::expr::run::{run, Arith, Env};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The constant of the method: with it a stiff part dies out in one step.
 const GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
 /// A smaller pivot cannot be divided by.
 const LEAST_PIVOT: f64 = 1e-9;
+/// Pieces into which a step is cut at most to find what a rate does between its ends.
+const PIECES: usize = 200;
+/// A smaller error does not hold the next step back.
+const SMALL_ERROR: f64 = 1e-2;
 
 /// A step before it is posted.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,7 +28,7 @@ pub struct Trial {
     /// For each law in `acting` one amount for each of its flows, over the whole step.
     pub amounts: Vec<Vec<f64>>,
     /// The largest error as a share of what is allowed; the step holds up to 1. Of a node with heat it is the error of the temperature
-    /// that counts, not that of its heat of formation.
+    /// that counts, not that of its heat of formation. A rate that reads a clock counts with all it does between the ends of the step.
     pub error: f64,
     /// As [`super::stretch::Course::first`], by slot of the island.
     pub first: Vec<f64>,
@@ -47,12 +57,18 @@ pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
 ///
 /// Slopes by difference quotients, one store after the other, only for the laws that read it. Time is one of the unknowns: its slope is the
 /// change of a rate from the first to the last ms of the step while all stores stand still. The equations are solved sparsely in the order of
-/// [`super::super::bind::Island::moving`].
+/// [`super::super::bind::Island::moving`]. The conditions and the side of every `if` are those of the start in both stages, the slopes
+/// and the drift.
 ///
 /// A law that cannot be worked out at the start rests for the step, with its gap. If it could act at the end of the step, what it leaves undone
 /// counts as an error, so that a long step does not sleep through the ms from which it can act. None: a pivot is too small, a number is not
 /// finite, or a law that acts at the start cannot be worked out at the second stage and the step is not the `last` one to be tried.
 /// `calls` counts the laws worked out.
+///
+/// The method sees a rate only at the first and at the last ms. What a rate that reads a clock does in between is bounded on lines
+/// (`between`), and what the way between both ends misses counts as an error too. If it cannot be bounded, the rate is looked at in
+/// many places, and a gap says so. This is left out in the `last` step to be tried: it is taken whatever its error is, and it is 1 ms long
+/// or has a gap of its own.
 pub fn solve(
     ctx: &Ctx<'_>,
     island: usize,
@@ -82,12 +98,7 @@ pub fn solve(
     let mut work = |values: &[f64], at_ms: Ms, k: usize| -> Result<Vec<f64>, Rest> {
         *calls += 1;
         let (law, flags) = laws[k];
-        rates(
-            &Point { ctx, values, at_ms },
-            law,
-            &flags.leaves,
-            &mut stack,
-        )
+        rates(&Point { ctx, values, at_ms }, law, flags, &mut stack)
     };
 
     // The rates at the start, all flows in one row.
@@ -237,28 +248,95 @@ pub fn solve(
         .zip(&undone)
         .map(|((a, b), u)| 0.5 * dt * (a + b) + u)
         .collect();
-    let of = |s: SlotId| column(s).map_or(0.0, |c| off[c]);
     let heats: BTreeSet<SlotId> = isl.warmth.iter().map(|w| w.heat).collect();
-    let mut error: f64 = 0.0;
-    for (place, e) in isl.moving.iter().zip(&off) {
-        let slot = *isl.slots.get(*place)?;
-        if !heats.contains(&slot) {
-            let most = allowed(ctx.stores.row(slot)?, span.start[*place], ctx.tol);
-            error = error.max(e.abs() / most);
+    // The largest share that these amounts, by column, are of what is allowed.
+    let measure = |off: &[f64]| -> Option<f64> {
+        let of = |s: SlotId| column(s).map_or(0.0, |c| off[c]);
+        let mut error: f64 = 0.0;
+        for (place, e) in isl.moving.iter().zip(off) {
+            let slot = *isl.slots.get(*place)?;
+            if !heats.contains(&slot) {
+                let most = allowed(ctx.stores.row(slot)?, span.start[*place], ctx.tol);
+                error = error.max(e.abs() / most);
+            }
         }
-    }
-    for w in &isl.warmth {
-        // A node that was empty is measured by what it holds afterwards.
-        let filled = capacity(ctx, span.start, w) > 0.0;
-        let values = if filled { span.start } else { then.as_slice() };
-        let Some(t) = temperature(ctx, values, w) else {
-            continue;
+        for w in &isl.warmth {
+            // A node that was empty is measured by what it holds afterwards.
+            let filled = capacity(ctx, span.start, w) > 0.0;
+            let values = if filled { span.start } else { then.as_slice() };
+            let Some(t) = temperature(ctx, values, w) else {
+                continue;
+            };
+            let kinds = w.kinds.iter();
+            let formed = kinds.fold(0.0, |sum, (s, h, c)| sum + of(*s) * (h + c * (t - T0)));
+            let holds = capacity(ctx, values, w) + 1e-2 * w.capacity0;
+            let most = ctx.tol * (0.3 + 3e-3 * t.abs());
+            error = error.max((of(w.heat) - formed).abs() / holds / most);
+        }
+        Some(error)
+    };
+    let mut error = measure(&off)?;
+
+    // What rates that read a clock do between both ends.
+    let timed: Vec<usize> = (0..laws.len())
+        .filter(|k| !span.last && awake[*k] && laws[*k].0.reads_time)
+        .filter(|k| laws[*k].0.flows.iter().any(|f| reads_clock(ctx, f)))
+        .collect();
+    if !timed.is_empty() {
+        let course = Course {
+            ctx,
+            island,
+            start_ms: span.start_ms,
+            length_ms: span.length_ms,
+            start: span.start,
+            end: &then,
+            first: &first,
         };
-        let kinds = w.kinds.iter();
-        let formed = kinds.fold(0.0, |sum, (s, h, c)| sum + of(*s) * (h + c * (t - T0)));
-        let holds = capacity(ctx, values, w) + 1e-2 * w.capacity0;
-        let most = ctx.tol * (0.3 + 3e-3 * t.abs());
-        error = error.max((of(w.heat) - formed).abs() / holds / most);
+        let flows: usize = timed.iter().map(|k| laws[*k].0.flows.len()).sum();
+        let goal = error.max(SMALL_ERROR) / flows as f64;
+        let mut missed = vec![0.0; n];
+        let mut loose = 0.0;
+        for k in timed {
+            let (law, flags) = laws[k];
+            let mut left = flags.sides.as_deref();
+            let mut sure = true;
+            for (f, to) in law.flows.iter().zip(&targets[from[k]..]) {
+                let sides = left;
+                left = sides_after(&course, &f.rate, sides)?;
+                if !reads_clock(ctx, f) {
+                    continue;
+                }
+                // What is left of one unit at the end of the step: the method damps it as it damps the rates.
+                let mut unit = vec![0.0; n];
+                for (c, x) in to {
+                    unit[*c] += x;
+                }
+                factors.solve(&mut unit);
+                let weight = measure(&unit)?;
+                if weight == 0.0 {
+                    continue;
+                }
+                let found = between(&course, &f.rate, sides, weight, goal, calls)?;
+                for (m, x) in missed.iter_mut().zip(&unit) {
+                    *m += found.missed * x;
+                }
+                loose += found.off * weight;
+                sure &= found.sure;
+            }
+            if !sure {
+                gaps.push(GapNote {
+                    at: law.key.clone(),
+                    sort: "unbounded".to_string(),
+                    text: "no bound was found for a rate that reads a clock; it was only looked at in places"
+                        .to_string(),
+                });
+            }
+        }
+        let missed = measure(&missed)? + loose;
+        if !missed.is_finite() {
+            return None;
+        }
+        error = error.max(missed);
     }
 
     let mut amounts: Vec<Vec<f64>> = Vec::with_capacity(laws.len());
@@ -275,6 +353,163 @@ pub fn solve(
         first,
         gaps,
     })
+}
+
+fn reads_clock(ctx: &Ctx<'_>, flow: &Flow) -> bool {
+    let clock = |op: &Op| matches!(op, Op::Slot(n) if gauge(ctx, *n).is_ok_and(|g| g.is_clock()));
+    flow.rate.ops().iter().any(clock)
+}
+
+/// The sides that are left for the next flow of a law when this rate has taken its own. None: it has no value at the start.
+fn sides_after<'a>(
+    course: &Course<'_>,
+    rate: &Code,
+    sides: Option<&'a [bool]>,
+) -> Option<Option<&'a [bool]>> {
+    if sides.is_none() {
+        return Some(None);
+    }
+    let point = Point {
+        ctx: course.ctx,
+        values: course.start,
+        at_ms: course.start_ms,
+    };
+    let env = OnSide::new(&point, sides);
+    let lib = &course.ctx.book.library;
+    run::<f64, _>(lib, rate, &env, &[], &mut Vec::new()).ok()?;
+    Some(env.left())
+}
+
+/// What one rate does between the first and the last ms of a step.
+struct Between {
+    /// Its amount over the step less that of the straight way between its values at both ends.
+    missed: f64,
+    /// So far may the true amount lie from that.
+    off: f64,
+    /// False: it has no bound, and `off` comes from the places that were looked at.
+    sure: bool,
+}
+
+/// The amount of a rate from one ms of a step to another.
+#[derive(Copy, Clone, Debug)]
+struct Piece {
+    from: Ms,
+    to: Ms,
+    amount: f64,
+    /// How far the true amount may lie from it; infinite if the lines cannot tell.
+    off: f64,
+}
+
+/// One rate in one step, at an instant and over a piece.
+struct Rate<'a> {
+    course: &'a Course<'a>,
+    code: &'a Code,
+    sides: Option<&'a [bool]>,
+}
+
+impl Rate<'_> {
+    fn at(&self, ms: Ms) -> Option<f64> {
+        let point = Point {
+            ctx: self.course.ctx,
+            values: &self.course.at(ms),
+            at_ms: self.course.start_ms.saturating_add(ms),
+        };
+        self.of(&point)
+    }
+
+    fn of<V: Arith, E: Env<V>>(&self, env: &E) -> Option<V> {
+        let env = OnSide::new(env, self.sides);
+        let lib = &self.course.ctx.book.library;
+        run(lib, self.code, &env, &[], &mut Vec::new()).ok()
+    }
+
+    /// The mean of both ends, and how far the values between them may lie from it if they stay between the ends.
+    fn by_ends(&self, from: Ms, to: Ms) -> Option<Piece> {
+        let (a, b) = (self.at(from)?, self.at(to)?);
+        let time = seconds(to - from);
+        Some(Piece {
+            from,
+            to,
+            amount: (a / 2.0 + b / 2.0) * time,
+            off: (b / 2.0 - a / 2.0).abs() * time,
+        })
+    }
+
+    /// None: the rate has no value at one of two ms that follow each other.
+    fn piece(&self, from: Ms, to: Ms) -> Option<Piece> {
+        if to - from <= 1 {
+            // Nothing is asked between two ms.
+            let ends = self.by_ends(from, to)?;
+            return Some(Piece { off: 0.0, ..ends });
+        }
+        let time = seconds(to - from);
+        let (middle, off) = match self.of::<Val, _>(&self.course.stretch(from, to)) {
+            Some(Val::Still(x)) => (x, 0.0),
+            // The slope adds as much on one side of the middle as it takes on the other.
+            Some(Val::Line(l)) => (l.c, l.e),
+            None => (0.0, f64::INFINITY),
+        };
+        Some(Piece {
+            from,
+            to,
+            amount: middle * time,
+            off: off * time,
+        })
+    }
+}
+
+/// Bounds the amount of a rate over the step, with the stores on the way that the first stage gives them. The step is cut in halves
+/// where the band is widest, until its error times `weight` is at most `goal`, or what is missed is surely more than a step may miss.
+///
+/// None: somewhere the rate has no value, so the step must be shorter.
+fn between(
+    course: &Course<'_>,
+    code: &Code,
+    sides: Option<&[bool]>,
+    weight: f64,
+    goal: f64,
+    calls: &mut u64,
+) -> Option<Between> {
+    let rate = Rate {
+        course,
+        code,
+        sides,
+    };
+    let length = course.length_ms;
+    let straight = rate.by_ends(0, length)?.amount;
+    let sum = |pieces: &[Piece], sure: bool| Between {
+        missed: pieces.iter().fold(0.0, |sum, p| sum + p.amount) - straight,
+        off: pieces.iter().fold(0.0, |sum, p| sum + p.off),
+        sure,
+    };
+    *calls += 1;
+    let mut pieces = vec![rate.piece(0, length)?];
+    while pieces.len() < PIECES {
+        let now = sum(&pieces, true);
+        let surely_too_much = (now.missed.abs() - now.off) * weight > 1.0;
+        if now.off * weight <= goal || surely_too_much {
+            return Some(now);
+        }
+        // The widest one, of equal ones the longest, of those the first. A piece of 1 ms has no error, so it is never the widest.
+        let mut widest = 0;
+        for (i, p) in pieces.iter().enumerate() {
+            let most = pieces[widest];
+            if (p.off, p.to - p.from) > (most.off, most.to - most.from) {
+                widest = i;
+            }
+        }
+        let Piece { from, to, .. } = pieces[widest];
+        let middle = from + (to - from) / 2;
+        *calls += 2;
+        pieces[widest] = rate.piece(from, middle)?;
+        pieces.push(rate.piece(middle, to)?);
+    }
+    let mut sure = true;
+    for p in pieces.iter_mut().filter(|p| p.off == f64::INFINITY) {
+        *p = rate.by_ends(p.from, p.to)?;
+        sure = false;
+    }
+    Some(sum(&pieces, sure))
 }
 
 /// A sparse matrix taken apart into two triangles, in the order in which its rows stand.
@@ -344,6 +579,87 @@ impl Factors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{check, Sources, World};
+    use serde_json::{json, Value};
+    use std::f64::consts::PI;
+    use std::sync::Arc;
+    use we_core::math;
+
+    /// The world after so many seconds, with the thing `t` of the one node `a` in it, and its gaps.
+    fn after(seconds: Ms, law: Value) -> (World, Vec<String>) {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "cycles": {"round": "1000 s"},
+            "words": {"x": ["1", "a number"], "up": ["s^-1", "how fast x rises"]},
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [law]
+        });
+        let node = json!({"stuff": {"k1": "10 kg"}, "state": {"x": "0"}, "par": {"up": "1 s^-1"}});
+        let things = json!({"t": {"nodes": {"a": node}}});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(seconds * 1000).unwrap();
+        assert!(w.books().unwrap().is_zero());
+        let gaps = w.gaps().map(|g| &g.note);
+        let gaps = gaps.map(|n| format!("{} {}: {}", n.at, n.sort, n.text));
+        let gaps = gaps.collect();
+        (w, gaps)
+    }
+
+    fn near(w: &World, word: &str, want: f64, off: f64) {
+        let got = w.get("t.a", word).unwrap().unwrap().value;
+        assert!((got - want).abs() <= off, "{word}: {got} is not {want}");
+    }
+
+    #[test]
+    fn a_pulse_of_an_hour_after_a_day_of_rest_is_not_stepped_over() {
+        let (w, gaps) = after(
+            864_000,
+            json!({
+                "id": "l1", "on": ["a"], "outside": "for the test",
+                "num": {"peak": "1000 W", "late": "86400 s", "wide": "3600 s"},
+                "do": [{"energy": "peak*exp(-((a.age-late)/wide)^2)", "from": "w", "to": "a"}]
+            }),
+        );
+        // 1000 W x 3600 s x sqrt(pi) into 10 kJ/K.
+        near(&w, "T", 300.0 + 360.0 * math::sqrt(PI), 1.0);
+        assert!(gaps.is_empty(), "{gaps:?}");
+        assert!(w.work().0 < 500, "{} steps", w.work().0);
+    }
+
+    #[test]
+    fn a_pulse_much_shorter_than_its_cycle_comes_in_every_round() {
+        let (w, gaps) = after(
+            10_000,
+            json!({
+                "id": "l1", "on": ["a"], "num": {"late": "0.53", "wide": "0.004"},
+                "do": [{"state": "a.x", "by": "a.up*exp(-((w.round-late)/wide)^2)"}]
+            }),
+        );
+        // 4 s x sqrt(pi) in each of ten rounds.
+        near(&w, "x", 40.0 * math::sqrt(PI), 1.0);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+
+    #[test]
+    fn a_rate_by_the_clock_that_has_no_bound_is_told() {
+        // The lines have no answer for a tangent.
+        let (w, gaps) = after(
+            50_000,
+            json!({
+                "id": "l1", "on": ["a"], "num": {"long": "1e5 s"},
+                "do": [{"state": "a.x", "by": "a.up*tan(a.age/long)"}]
+            }),
+        );
+        near(&w, "x", -1e5 * math::ln(math::cos(0.5)), 10.0);
+        let told = "l1@t.a unbounded: no bound was found for a rate that reads a clock; it was only looked at in places";
+        assert_eq!(gaps, [told]);
+    }
 
     #[test]
     fn a_sparse_system_is_solved() {

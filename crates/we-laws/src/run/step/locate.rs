@@ -3,12 +3,11 @@ use super::super::bind::{Bound, Gate, Leaf, Pulse};
 use super::super::gauge::Reader;
 use super::super::store::SlotId;
 use super::super::Ms;
-use super::eval::{capacity, flags, gauge, level, rates, reach, seat, seconds, Flags, Point};
+use super::eval::{capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
 use super::solve::allowed;
-use super::stretch::{Course, Stretch};
+use super::stretch::Course;
 use crate::expr::line::Val;
-use crate::expr::run::{run, Env, Stop};
-use std::cell::Cell;
+use crate::expr::run::{run, Stop};
 use std::collections::BTreeMap;
 
 /// Halvings before the rest is only looked at in places.
@@ -30,7 +29,8 @@ pub struct Found {
 /// Looks through all laws of the island. `before` holds the conditions at the start, by place in [`super::super::bind::Island::laws`].
 ///
 /// * It is **proved** on lines that nothing changes over a stretch ([`Course::stretch`]); if it cannot be, the stretch is halved, the earlier half
-///   first, down to 1 ms. After 160 halvings for an event and 120 for a running row the rest is looked at in 16 places instead.
+///   first, down to 1 ms. A condition that has no value anywhere in a stretch (outside the range of a formula, say) is false there. After 160
+///   halvings for an event and 120 for a running row the rest is looked at in 16 places instead.
 /// * An event whose condition holds at the start must first cease to hold (then it is armed), and is looked for from there on. An event
 ///   ends the step at the ms at which it becomes true. Dated rows are not looked for: the step ends at their dates anyway.
 /// * A running row ends the step only if to ignore the change would matter: the amount that would be wrong, over all its changes in the step, is more
@@ -185,39 +185,6 @@ fn ends(v: Val) -> (f64, f64) {
     }
 }
 
-/// A stretch that notes whether anything that was read moves.
-struct Watched<'a> {
-    stretch: Stretch<'a>,
-    moved: Cell<bool>,
-}
-
-impl Watched<'_> {
-    fn noted(&self, v: Result<Val, Stop>) -> Result<Val, Stop> {
-        if !matches!(v, Ok(Val::Still(_))) {
-            self.moved.set(true);
-        }
-        v
-    }
-}
-
-impl Reader<Val> for Watched<'_> {
-    fn level(&self, s: SlotId) -> Result<Val, Stop> {
-        self.noted(self.stretch.level(s))
-    }
-    fn since(&self, born_ms: Ms) -> Result<Val, Stop> {
-        self.noted(self.stretch.since(born_ms))
-    }
-    fn phase(&self, length_ms: Ms) -> Result<Val, Stop> {
-        self.noted(self.stretch.phase(length_ms))
-    }
-}
-
-impl Env<Val> for Watched<'_> {
-    fn slot(&self, n: u32) -> Result<Val, Stop> {
-        gauge(self.stretch.course.ctx, n)?.read::<Val, _>(self)
-    }
-}
-
 /// The search in one step.
 struct Look<'a> {
     course: &'a Course<'a>,
@@ -240,7 +207,7 @@ impl Look<'_> {
     }
 
     /// None: the law cannot be worked out there.
-    fn rates(&mut self, law: &Bound, leaves: &[bool], ms: Ms) -> Option<Vec<f64>> {
+    fn rates(&mut self, law: &Bound, start: &Flags, ms: Ms) -> Option<Vec<f64>> {
         let course = self.course;
         let values = self.places.entry(ms).or_insert_with(|| course.at(ms));
         let point = Point {
@@ -248,7 +215,7 @@ impl Look<'_> {
             values,
             at_ms: course.start_ms.saturating_add(ms),
         };
-        rates(&point, law, leaves, &mut self.numbers).ok()
+        rates(&point, law, start, &mut self.numbers).ok()
     }
 
     fn differs(&mut self, law: &Bound, base: &Told, ms: Ms) -> bool {
@@ -261,19 +228,16 @@ impl Look<'_> {
         let stretch = course.stretch(from, to);
         let mut leaves = Vec::with_capacity(law.leaves.len());
         for leaf in &law.leaves {
-            let env = Watched {
-                stretch,
-                moved: Cell::new(false),
-            };
             let lib = &course.ctx.book.library;
-            leaves.push(match run(lib, &leaf.margin, &env, &[], &mut self.lines) {
+            let margin = run(lib, &leaf.margin, &stretch, &[], &mut self.lines);
+            leaves.push(match margin {
                 Ok(v) => {
                     let (lo, hi) = ends(v);
                     sure_leaf(leaf, lo, hi)
                 }
-                // Where all stands still, what cannot be worked out now cannot be at any other ms.
-                Err(_) if !env.moved.get() => Sure::No,
-                Err(_) => Sure::Open,
+                Err(Stop::Unsure) => Sure::Open,
+                // It has no value at any ms of the stretch, and [`flags`] counts such a leaf as false.
+                Err(Stop::Range { .. } | Stop::Math(_)) => Sure::No,
             });
         }
         let mut on = sure_gate(&law.when, &leaves).told()?;
@@ -365,7 +329,7 @@ impl Look<'_> {
         for _ in 0..CHANGES {
             let next = self.first(law, &now, from, end);
             if from > 0 && now != base {
-                wrong += self.wrong(law, was, now.ifs != base.ifs, from, next.unwrap_or(end));
+                wrong += self.wrong(law, was, from, next.unwrap_or(end));
                 if wrong > 1.0 {
                     return from;
                 }
@@ -381,31 +345,21 @@ impl Look<'_> {
         from
     }
 
-    /// The largest amount that is wrong between two ms if the step takes no notice of a change, as a share of what is allowed. `turned`: an `if` has
-    /// changed sides, so the step took the way between its rates at both ends and not the rates of this side.
-    fn wrong(&mut self, law: &Bound, was: &Flags, turned: bool, from: Ms, to: Ms) -> f64 {
-        let length = self.course.length_ms;
+    /// The largest amount that is wrong between two ms if the step takes no notice of a change, as a share of what is allowed. The step
+    /// took the rates with the conditions and the sides of every `if` as they were at its start.
+    fn wrong(&mut self, law: &Bound, was: &Flags, from: Ms, to: Ms) -> f64 {
         // What the step took: nothing, if the law did not act at its start or could not be worked out there.
-        let start = match was.on {
-            true => self.rates(law, &was.leaves, 0),
-            false => None,
-        };
-        let last = self.rates(law, &was.leaves, length);
-        let last = last.or_else(|| start.clone());
+        let took = was.on && self.rates(law, was, 0).is_some();
         let mut worst: f64 = 0.0;
         for p in [from, from + (to - from) / 2, to] {
             let here = self.flags(law, p);
             let right = match here.on {
-                true => self.rates(law, &here.leaves, p),
+                true => self.rates(law, &here, p),
                 false => None,
             };
-            let taken = match (&start, &last) {
-                (Some(a), Some(b)) if turned => {
-                    let x = p as f64 / length as f64;
-                    Some(a.iter().zip(b).map(|(a, b)| a + (b - a) * x).collect())
-                }
-                (Some(_), _) => self.rates(law, &was.leaves, p),
-                (None, _) => None,
+            let taken = match took {
+                true => self.rates(law, was, p),
+                false => None,
             };
             let rate = |v: &Option<Vec<f64>>, i: usize| {
                 let r = v.as_ref().and_then(|v| v.get(i).copied());
@@ -440,7 +394,13 @@ impl Look<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::bind::Binding;
+    use super::super::super::place::Places;
+    use super::super::super::store::Stores;
+    use super::super::Ctx;
     use super::*;
+    use crate::{check, Sources};
+    use serde_json::json;
 
     #[test]
     fn a_gate_is_sure_as_soon_as_one_leaf_settles_it() {
@@ -452,5 +412,87 @@ mod tests {
         assert_eq!((and(&[0, 2]), or(&[1, 2])), (Sure::Open, Sure::Open));
         assert_eq!((and(&[0, 0]), or(&[1, 1])), (Sure::Yes, Sure::No));
         assert_eq!((and(&[]), or(&[])), (Sure::Yes, Sure::No));
+    }
+
+    /// x runs evenly from `from` to `to` in one step of 10 s. Where the step must end because of an event with the condition `when`, and
+    /// what a look at every ms says. `t.sq` is the square of a number from 0 to 1.
+    fn even_run(when: &str, from: f64, to: f64) -> (Ms, Option<Ms>) {
+        let formula = json!([{
+            "id": "t.sq", "science": "test", "title": "a square", "kind": "value", "status": "model", "expr": "a*a",
+            "in": {"a": {"unit": "1", "desc": "a number", "min": 0.0, "max": 1.0}},
+            "out": {"name": "y", "unit": "1"},
+            "valid": "in this test",
+            "source": [{"title": "made for this test", "year": 2026}],
+            "examples": [{"in": {"a": 1.0}, "out": 1.0}],
+            "used_for": "a test"
+        }]);
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {"x": ["1", "a number"], "y": ["1", "another number"]},
+            "laws": [{"id": "e", "on": ["a"], "event": true, "when": when, "do": [{"state": "a.y", "by": "1"}]}]
+        });
+        let state = json!({"x": from.to_string(), "y": "0"});
+        let things = json!({"t": {"nodes": {"a": {"state": state}}}});
+        let mut sources = Sources::default();
+        for (name, v) in [("formulas", formula), ("book", book), ("things", things)] {
+            sources.add(name, &v.to_string()).unwrap();
+        }
+        let c = check(&sources, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = c.book.unwrap();
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        places
+            .add(&book, &mut stores, "t", &c.things["t"], 0)
+            .unwrap();
+        let binding = Binding::make(&book, &mut places, &mut stores).unwrap();
+        let ctx = Ctx {
+            book: &book,
+            binding: &binding,
+            stores: &stores,
+            tol: 0.1,
+        };
+        let slots = &binding.islands[0].slots;
+        let start: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
+        let x = stores.find("t.a.x").unwrap();
+        let x = slots.iter().position(|s| *s == x).unwrap();
+        let (mut end, mut first) = (start.clone(), vec![0.0; start.len()]);
+        (end[x], first[x]) = (to, to - from);
+        let course = Course {
+            ctx: &ctx,
+            island: 0,
+            start_ms: 0,
+            length_ms: 10_000,
+            start: &start,
+            end: &end,
+            first: &first,
+        };
+        let at = |ms: Ms| {
+            let point = Point {
+                ctx: &ctx,
+                values: &course.at(ms),
+                at_ms: ms,
+            };
+            flags(&point, &binding.laws[0], &mut Vec::new())
+        };
+        let before = at(0);
+        assert!(!before.on);
+        let found = locate(&course, &[before]);
+        (found.end_ms, (1..=10_000).find(|ms| at(*ms).on))
+    }
+
+    #[test]
+    fn a_short_window_is_found_behind_a_stretch_without_a_value() {
+        // Each window is 50 ms long, and at the start of the step the condition has no value: outside the range of a formula, or the
+        // root of a number below 0.
+        let window = "t.sq(a=a.x)>0.36 and t.sq(a=a.x)<0.3844";
+        for (when, from, to, about) in [
+            (window, 3.0, -1.0, 5950),
+            (window, -3.0, 1.0, 9000),
+            ("sqrt(a.x)>0.6 and a.x<0.38", -3.0, 1.0, 8400),
+        ] {
+            let (got, want) = even_run(when, from, to);
+            assert_eq!(Some(got), want, "{when}");
+            assert!((about..=about + 2).contains(&got), "{when}: {got}");
+        }
     }
 }

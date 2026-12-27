@@ -5,7 +5,7 @@ use super::store::{Owner, SlotId, Sort, StoreRow, Stores};
 use super::{Ms, T0};
 use crate::book::{Book, Grain, Kind};
 use crate::error::{LawsError, Result};
-use crate::thing::{air, good_name, LinkRow, NodeRow, StateRow, Thing};
+use crate::thing::{good_name, warmth, LinkRow, NodeRow, StateRow, Thing, LEAST_CAPACITY};
 use std::collections::BTreeMap;
 
 /// The length that the first step of a new node or island tries, ms.
@@ -91,7 +91,7 @@ impl Places {
     ///
     /// Refused, and then nothing has changed: a name that is there already, or that could not be the name of a thing; a link or an end
     /// `other.node` to a node that is not there; a link with one node at both ends; a state called `H`, the name of the heat; a state
-    /// on a link whose ends are all outside; more than the ledger holds. A node with the speed of a motion as a state is `not_yet("motion (x.n.<speed>)")` in this part.
+    /// on a link whose ends are all outside; more than the ledger holds; a T that nothing in the node can have (`warmth`). A node with the speed of a motion as a state is `not_yet("motion (x.n.<speed>)")` in this part.
     pub fn add(
         &mut self,
         book: &Book,
@@ -201,7 +201,7 @@ impl Places {
             content += x * k.h;
         }
         let heat = stores.value(n.heat) - content;
-        (capacity > 1e-9 * n.capacity0 + 1e-24).then(|| T0 + heat / capacity)
+        (capacity > 1e-9 * n.capacity0 + LEAST_CAPACITY).then(|| T0 + heat / capacity)
     }
 
     /// The links at a node, sorted by name (`links_of`).
@@ -256,25 +256,26 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
     if row.state.contains_key(HEAT) {
         return Err(LawsError::why(format!("{HEAT} is a store, not a state")).at(name));
     }
-    let warmth = match row.temperature {
-        Some(t) => t,
-        None => air(book, name, &book.units.parse("K")?)?,
-    };
-
     let mut mass0 = 0.0;
     for (kind, amount) in &row.stuff {
         mass0 += amount * known(book, name, kind)?.kg;
     }
     let mut stuff = BTreeMap::new();
+    let mut held = Vec::new();
     // From what the ledger holds, not from what was written: so the two fit each other.
-    let (mut heat, mut capacity0) = (0.0, 0.0);
+    let mut capacity0 = 0.0;
     for (kind, amount) in &row.stuff {
         let k = known(book, name, kind)?;
         let s = stores.open(kind_row(name, row.outside, k, *amount, mass0), *amount)?;
         let x = stores.value(s);
-        heat += x * (k.h + k.c_p * (warmth - T0));
         capacity0 += x * k.c_p;
+        held.push((k, x));
         stuff.insert(kind.clone(), s);
+    }
+    let t = warmth(book, name, row.temperature, capacity0)?;
+    let mut heat = 0.0;
+    for (k, x) in held {
+        heat += x * (k.h + k.c_p * (t - T0));
     }
     let heat = stores.open(
         StoreRow {
@@ -398,5 +399,77 @@ fn energy_row(book: &Book, node: &str, outside: bool, word: &str, amount: f64) -
         lo: (!field).then_some(0.0),
         hi: None,
         fixed: outside,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{check, Sources};
+    use serde_json::json;
+
+    fn book(world: serde_json::Value) -> Book {
+        let text = json!({
+            "world": world,
+            "kinds": {
+                "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
+                "k2": {"of": {"e": 1}, "h": "-5 J kg^-1"}
+            }
+        });
+        let mut s = Sources::default();
+        s.add("book", &text.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.book.is_some(), "{:?}", c.first_fault());
+        c.book.unwrap()
+    }
+
+    /// The heat and the temperature of a node with this stuff, placed alone.
+    fn placed(book: &Book, stuff: &[(&str, f64)], t: Option<f64>) -> Result<(f64, Option<f64>)> {
+        let node = NodeRow {
+            stuff: stuff.iter().map(|(k, x)| (k.to_string(), *x)).collect(),
+            temperature: t,
+            outside: true,
+            ..NodeRow::default()
+        };
+        let thing = Thing {
+            id: "x".to_string(),
+            nodes: BTreeMap::from([("n".to_string(), node)]),
+            links: Vec::new(),
+        };
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        let done = places.add(book, &mut stores, "x", &thing, 0);
+        if done.is_err() {
+            assert_eq!((&places, stores.len()), (&Places::default(), 0));
+        }
+        done?;
+        let heat = stores.value(places.nodes["x.n"].heat);
+        Ok((heat, places.temperature(book, &stores, "x.n")))
+    }
+
+    #[test]
+    fn a_t_that_nothing_can_have_is_refused() {
+        let b = book(json!({"T_air": "300 K"}));
+        let nothing: [&[(&str, f64)]; 3] = [&[], &[("k2", 2.0)], &[("k1", 0.0)]];
+        for stuff in nothing {
+            let e = placed(&b, stuff, Some(290.0)).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "x.n: has a T, but holds nothing that can have a temperature; give it stuff with c_p"
+            );
+            assert_eq!(placed(&b, stuff, None).unwrap().1, None);
+        }
+        let (_, t) = placed(&b, &[("k1", 1.0), ("k2", 2.0)], Some(290.0)).unwrap();
+        assert!((t.unwrap() - 290.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_what_can_have_a_temperature_needs_the_air_of_the_world() {
+        let b = book(json!({}));
+        assert_eq!(placed(&b, &[], None), Ok((0.0, None)));
+        assert_eq!(placed(&b, &[("k2", 2.0)], None), Ok((-10.0, None)));
+        assert_eq!(
+            placed(&b, &[("k1", 1.0)], None).unwrap_err().to_string(),
+            "x.n: give it a T; the world has no T_air"
+        );
     }
 }

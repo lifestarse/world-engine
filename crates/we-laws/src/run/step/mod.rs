@@ -95,7 +95,7 @@ pub struct Ahead {
 ///    again, the step is 1 ms long.
 /// 2. The first try is `pace.step_ms`, not over `longest_ms` of the island, [`LONGEST_MS`], the next date and `limit` (an instant that must
 ///    not be passed: an input, or the end of a look). If `limit` is not after now and no event is due, the step has length 0 and changes nothing.
-/// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if the ledger cannot hold what comes in it, if a store ran dry inside, if a node that still holds
+/// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a node that still holds
 ///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms; what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`.
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
@@ -104,6 +104,8 @@ pub struct Ahead {
 ///    `limit` and to dates. What cannot be stepped in 1 s stays for that second.
 ///
 /// Errors: what the ledger cannot hold even in the shortest step or in an event, and a reaction whose masses do not balance to the grain ([`post::post`]).
+/// An account of the outside that is too full does not shorten a step, because other islands book on it too; it is an error when the step is
+/// taken (`World::take`).
 pub fn advance(
     ctx: &Ctx<'_>,
     island: usize,
@@ -401,7 +403,7 @@ fn fire(
     };
     out.calls += 1;
     let mut done = false;
-    match rates(point, law, &flags.leaves, &mut Vec::new()) {
+    match rates(point, law, flags, &mut Vec::new()) {
         Err(Rest::Gap(gap)) => out.gaps.push(gap),
         Err(Rest::Empty) => {
             let why = "it reads the temperature of something empty";

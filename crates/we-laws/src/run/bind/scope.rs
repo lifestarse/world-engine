@@ -62,7 +62,8 @@ pub(super) struct Neighbour {
 
 /// The names of one law at one place.
 ///
-/// * Everything kept in an outside node, every `par` and every constant is an `Op::Const`. The rest is `Op::Slot(n)`,
+/// * Everything kept in an outside node, every `par` and every constant is an `Op::Const` (but for the temperature of a side that
+///   gives only when a flow runs back, see `content` in acts.rs). The rest is `Op::Slot(n)`,
 ///   n a number of [`Gauges`].
 /// * A word that the place does not have is put into `lacks` with the letter it was asked with, and the name is an error;
 ///   the builder sees `lacks` and lets the law sleep. An error with empty `lacks` and `wants` is a real refusal.

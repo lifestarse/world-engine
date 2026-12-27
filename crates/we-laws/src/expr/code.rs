@@ -94,6 +94,9 @@ pub enum Op {
     Cmp(CmpOp),
     /// Takes a condition; jumps over the next n operations if it is false.
     SkipIfNot(u16),
+    /// Takes a number; jumps over the next n operations if it is below 0. No text has it: the kernel puts it where stuff may flow either way,
+    /// and unlike an `if` ([`super::run::Env::side`]) it always goes by the number as it is.
+    SkipIfBelow(u16),
     /// Jumps over the next n operations.
     Skip(u16),
     /// Takes the inputs of the formula, in its own order, and leaves its value.

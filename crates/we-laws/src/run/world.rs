@@ -10,6 +10,7 @@ use super::place::{Pace, Places, FIRST_STEP_MS, HEAT};
 use super::step::{advance, Ahead, Ctx, Memory, DAY_MS};
 use super::store::{Owner, SlotId, Sort, Stores};
 use super::{Ms, MAX_MS, T0};
+use crate::book::settings::PACE;
 use crate::book::{Book, Grain, Kind};
 use crate::error::{LawsError, Result};
 use crate::quantity::Quantity;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 pub struct GapNote {
     /// The key of the law at its place, or the name of an island (its first node).
     pub at: String,
-    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `not done`, `stuck`, `budget`. Without
+    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `not done`, `stuck`, `budget`, `unbounded`. Without
     /// numbers, so that a gap that comes again with another value is the same one.
     pub sort: String,
     pub text: String,
@@ -204,6 +205,7 @@ impl World {
     }
 
     /// Sets a state from outside, such as a hand on a switch; within its limits. `node` may also name a link (`thing#0`).
+    /// Another pace of time than 1 is `not_yet("time_rate other than 1")`.
     pub fn set(&mut self, node: &str, state: &str, value: &Quantity) -> Result<()> {
         let states = match (self.places.nodes.get(node), self.places.links.get(node)) {
             (Some(n), _) if n.outside => {
@@ -228,9 +230,11 @@ impl World {
     pub fn save(&self) -> Result<String> {
         super::save::save(self)
     }
-    /// Opens what [`World::save`] wrote.
+    /// Opens what [`World::save`] wrote. Another pace of time than 1 in it is refused as in [`World::set`].
     pub fn load(book: Arc<Book>, text: &str) -> Result<World> {
-        super::save::load(book, text)
+        let world = super::save::load(book, text)?;
+        world.all_even()?;
+        Ok(world)
     }
 
     /// What there is now minus what was placed: zero in every number, always.
@@ -622,6 +626,7 @@ impl World {
     fn set_slot(&mut self, slot: SlotId, state: &str, value: &Quantity) -> Result<()> {
         let dim = self.book.settings.word(state)?.dim.clone();
         let x = finite(value.in_unit(&self.book.units, &dim)?)?;
+        even_pace(state, x)?;
         let Some(row) = self.stores.row(slot).cloned() else {
             return Err(LawsError::why(format!(
                 "there is no store number {}",
@@ -646,6 +651,22 @@ impl World {
         self.stores.set_state(slot, x)
     }
 
+    /// No node and no link has another pace of time than 1, neither as a state nor as a fixed value.
+    fn all_even(&self) -> Result<()> {
+        let nodes = self.places.nodes.values();
+        let nodes = nodes.map(|n| (&n.name, &n.par, &n.state));
+        let links = self.places.links.values();
+        let links = links.map(|l| (&l.name, &l.par, &l.state));
+        for (name, par, state) in nodes.chain(links) {
+            let fixed = par.get(PACE).copied();
+            let kept = state.get(PACE).map(|slot| self.stores.value(*slot));
+            for x in fixed.into_iter().chain(kept) {
+                even_pace(PACE, x).map_err(|e| e.at(name))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Nothing has this name; says what there is.
     pub(super) fn no_place(&self, name: &str, links: bool) -> LawsError {
         let nodes = self.places.nodes.keys();
@@ -653,6 +674,14 @@ impl World {
         let there: Vec<&str> = nodes.chain(links).map(String::as_str).collect();
         LawsError::why(format!("no place \"{name}\"; {}", listed(&there)))
     }
+}
+
+/// Time runs everywhere alike in this build; no step reads its pace.
+fn even_pace(word: &str, x: f64) -> Result<()> {
+    if word == PACE && x != 1.0 {
+        return Err(LawsError::not_yet(format!("{PACE} other than 1")));
+    }
+    Ok(())
 }
 
 fn finite(x: f64) -> Result<f64> {
@@ -668,5 +697,75 @@ pub(super) fn listed(names: &[&str]) -> String {
     match names {
         [] => "there is nothing".to_string(),
         _ => format!("there is {}", names.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{check, Sources};
+    use serde_json::{json, Value};
+
+    /// Two nodes and two links that say how fast time runs, each once as a state and once as a fixed value.
+    fn paced() -> World {
+        let book = json!({"words": {PACE: ["1", "how fast time runs"]}});
+        let things = json!({"x": {
+            "nodes": {
+                "n": {"state": {PACE: {"value": "1", "min": "0", "max": "2"}}},
+                "o": {"par": {PACE: "1"}}
+            },
+            "links": [
+                {"a": "n", "b": "o", "state": {PACE: "1"}},
+                {"a": "n", "b": "o", "par": {PACE: "1"}}
+            ]
+        }});
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("x", &c.things["x"]).unwrap();
+        w
+    }
+
+    fn refusal(place: &str) -> String {
+        format!("{place}: time_rate other than 1 is not in this build yet")
+    }
+
+    #[test]
+    fn a_hand_cannot_change_the_pace_of_time() {
+        let mut w = paced();
+        let before = w.save().unwrap();
+        for place in ["x.n", "x#0"] {
+            // The last one is outside the range of the node too; the missing feature is told first.
+            for x in [0.01, 0.0, 2.0, 5.0] {
+                let e = w.set(place, PACE, &Quantity::plain(x)).unwrap_err();
+                assert_eq!(e.to_string(), refusal(place), "{x}");
+            }
+            assert_eq!(w.save().unwrap(), before);
+            w.set(place, PACE, &Quantity::plain(1.0)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_save_cannot_bring_another_pace_of_time() {
+        let w = paced();
+        let text = w.save().unwrap();
+        assert!(World::load(Arc::clone(&w.book), &text).is_ok());
+        for (place, path) in [
+            ("x.n", "/stores/x.n.time_rate/value"),
+            ("x.o", "/nodes/x.o/par/time_rate"),
+            ("x#0", "/stores/x#0.time_rate/value"),
+            ("x#1", "/links/x#1/par/time_rate"),
+        ] {
+            let mut saved: Value = serde_json::from_str(&text).unwrap();
+            let x = saved.pointer_mut(path).unwrap();
+            assert_eq!(*x, json!("3ff0000000000000"), "{path}");
+            // 0.5
+            *x = json!("3fe0000000000000");
+            let e = World::load(Arc::clone(&w.book), &saved.to_string()).unwrap_err();
+            assert_eq!(e.to_string(), refusal(place));
+        }
     }
 }

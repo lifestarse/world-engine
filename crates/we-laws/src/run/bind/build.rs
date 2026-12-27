@@ -87,12 +87,13 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
 /// **Flows**, in the order of `do`:
 /// * energy: one pair. Ends: a letter is the heat of the node; `a.store` an energy or a field of it (a field that is not there yet is
 ///   wanted); `w` the account `~out.E.given/<law>`; a carrier the account `~out.E.under way/<carrier>`. With a [`super::HeatPass`].
-/// * move: a pair for the kind, and at once a pair of heat with rate x (h + c_p (T - T0)), T of the giver, or of the taker if the giver is
-///   the outside; for every kind that has h or c_p. (The prototype forgets the heat of a kind with h and without c_p.) The taker's store of the kind
-///   is wanted if it is not there; the giver must have it, else it is lacking. A tag: every kind in the giver that has it, each with its
-///   share max(x, 0) / (sum + 1e-30).
+/// * move: a pair for the kind, and at once a pair of heat with rate x (h + c_p (T - T0)), T of the side that gives:
+///   `from` while the amount is not below 0, else `to`; of the one node there is if the other side is the outside; for every kind that has h or c_p. (The prototype forgets the heat of a kind with h and without c_p.) The taker's store of the kind
+///   is wanted if it is not there; the giver must have it, else it is lacking. A tag: every kind with it at either
+///   end (`from` must have at least one, else it is lacking), each with its share max(x, 0) / (sum + 1e-30) of what is at the side that gives.
 /// * turn: one turn; gases belong to the letter `gas`, all else to `a`; stores of products are wanted. If gases belong to another node, a pair of heat
-///   from `a` to it: rate x sum of n (h + c_p (T - T0)) over those gases, T of `a` for what is made and of the gas node for what is used up.
+///   from `a` to it: rate x sum of n (h + c_p (T - T0)) over those gases, T of `a` for what is made and of the gas node for what is used up;
+///   the other way round while a turn with `reverse` runs back.
 /// * state: of a node or of the link. A state of an outside node cannot be changed: refused with `x.n is outside; nothing changes it`.
 ///
 /// **Refused by name in this part**, but only where the law has all its words, so that a law that sleeps harms nobody: `push`; `send`; a move between two nodes for

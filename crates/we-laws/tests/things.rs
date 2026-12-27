@@ -287,9 +287,28 @@ fn temperature_and_age_are_not_negative() {
     refused(json!({"age": "-1 s"}), "x.n: age is below 0");
     let mut airless = book();
     airless["world"] = json!({});
-    let e = read_in(&airless, &json!({"nodes": {"n": {}}})).unwrap_err();
+    let mut node = json!({"stuff": {"rock": "1 kg"}});
+    let e = read_in(&airless, &json!({"nodes": {"n": node}})).unwrap_err();
     assert_eq!(e, "x.n: give it a T; the world has no T_air");
-    assert!(read_in(&airless, &json!({"nodes": {"n": {"T": "3 K"}}})).is_ok());
+    node["T"] = json!("3 K");
+    assert!(read_in(&airless, &json!({"nodes": {"n": node}})).is_ok());
+    // What holds nothing needs none.
+    assert!(read_in(&airless, &json!({"nodes": {"n": {}}})).is_ok());
+}
+
+#[test]
+fn a_t_that_would_be_lost_is_refused() {
+    for node in [
+        json!({"T": "290 K"}),
+        json!({"outside": true, "T": "290 K"}),
+        json!({"stuff": {"money": "3 coin"}, "T": "290 K"}),
+        json!({"stuff": {"rock": "0 kg"}, "T": "290 K"}),
+    ] {
+        refused(
+            node,
+            "x.n: has a T, but holds nothing that can have a temperature; give it stuff with c_p",
+        );
+    }
 }
 
 #[test]

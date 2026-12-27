@@ -4,12 +4,15 @@
 //!
 //! In the code of a bound law `Op::Slot(n)` is number n of [`super::bind::Binding::gauges`]. What cannot change (a
 //! number of a thing, everything kept in an outside node) is a constant in the code and has no gauge.
+//! One exception: the temperature of the side that gives only when a flow runs back is always a gauge, because an outside
+//! node may be empty, and the law must then rest only while something is asked of it.
 use super::place::Node;
 use super::store::SlotId;
 use super::{Ms, T0};
 use crate::book::Book;
 use crate::expr::code::CmpOp;
 use crate::expr::run::{Arith, Stop};
+use crate::thing::LEAST_CAPACITY;
 
 /// The cause in `Stop::Math` when a temperature is asked of a node that holds nothing with a heat capacity. It is no gap:
 /// a law that reads it rests.
@@ -60,7 +63,7 @@ impl Warmth {
     /// The same number as [`super::place::Places::temperature`].
     fn temperature<V: Arith, R: Reader<V>>(&self, at: &R) -> Result<V, Stop> {
         let capacity: V = self.capacity(at)?;
-        let least = V::of(1e-9 * self.capacity0 + 1e-24);
+        let least = V::of(1e-9 * self.capacity0 + LEAST_CAPACITY);
         if !capacity.cmp(CmpOp::Gt, least)?.truth()? {
             return Err(Stop::Math(EMPTY));
         }
