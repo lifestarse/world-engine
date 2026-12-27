@@ -147,7 +147,8 @@ fn a_wrong_signal_is_told_with_its_place() {
         s["sent"]["E"] = Value::from(2.0);
         s["tight"]["sent"]["E"] = Value::from(2.0);
     };
-    let changes: [(fn(&mut Value), &str); 4] = [
+    type Change = fn(&mut Value);
+    let changes: [(Change, &str); 4] = [
         (twice, "sent ring.E is 1e0; the prototype has 2e0"),
         (
             |s| s["delay_exact_ms"] = Value::from(60.0),

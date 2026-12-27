@@ -192,7 +192,8 @@ pub(super) fn too_far(course: &Course<'_>) -> bool {
     let from_to = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| [bx - ax, by - ay, bz - az];
     let start = course.start;
     let middle = course.at(course.length_ms / 2);
-    [middle.as_slice(), course.end].into_iter().any(|then| {
+    let mut ends = [middle.as_slice(), course.end].into_iter();
+    ends.any(|then| {
         let goes = ways.goers.iter().any(|g| {
             let gone = length(from_to(at(start, &g.spot), at(then, &g.spot)));
             let stride = ctx.signals.strides.get(&g.node);
