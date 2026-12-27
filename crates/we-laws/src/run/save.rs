@@ -26,8 +26,9 @@ use we_core::canon::to_canon_string;
 
 pub use super::open::load;
 
-/// The number of the form; another one is refused. 2: with `motions`. 3: with `signals`, `carriers` and what each node `gets`.
-pub const FORMAT: u32 = 3;
+/// The number of the form; another one is refused. 2: with `motions`. 3: with `signals`, `carriers` and what each node `gets`. 4: the signals also say
+/// what was told before this instant.
+pub const FORMAT: u32 = 4;
 
 pub(super) const KEYS: [&str; 18] = [
     "format", "book", "laws", "now_ms", "tol", "kinds", "words", "fields", "motions", "carriers",

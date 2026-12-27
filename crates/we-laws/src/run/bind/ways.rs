@@ -51,9 +51,11 @@ pub struct Ways {
     pub couples: Vec<Couple>,
     /// The words of its nodes that a carrier reads on a route and that can change, each with the least `step` of these carriers.
     pub words: BTreeMap<SlotId, f64>,
-    /// By route, where the carrier finds each word that it reads of the outside (`m.`), in the order of [`super::super::signal::Wave::reads`]. None:
-    /// nobody has it, and then nothing comes through. Only a new link can change this: the words of a node are there from the start.
-    pub outside: BTreeMap<Route, Vec<Option<Coord>>>,
+    /// By route, the outside node at which the carrier reads each word of the outside (`m.`), in the order of [`super::super::signal::Wave::reads`].
+    /// None: neither end is linked to one, and then nothing comes through. Only a new link can change this. Another node counts also if its word has
+    /// the same value: so it does not matter in which order the links of one instant come, for in each order the one that counts at the end is
+    /// a change.
+    pub outside: BTreeMap<Route, Vec<Option<String>>>,
     /// The places of its nodes at the ends of routes to elsewhere, if they are states. An event or a hand can change one at once.
     pub places: BTreeSet<SlotId>,
     /// The goers of other islands to or from which a route leads that begins or ends here.
@@ -183,8 +185,8 @@ impl Changing<'_> {
                 let node = node.and_then(|n| places.nodes.get(n));
                 let found = node.and_then(|n| given(n, word));
                 if is_outside(name) {
-                    // It never changes, but another node can take its place.
-                    outside.push(found);
+                    // Nothing changes there, but another node can take its place.
+                    outside.push(node.map(|n| n.name.clone()));
                 } else if let (Some(node), Some(Coord::State(slot))) = (node, found) {
                     if here(node) && self.has(slot) {
                         let step = ways.words.entry(slot).or_insert(wave.step);

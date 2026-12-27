@@ -6,6 +6,7 @@
 //! | [`wave`] | a carrier made ready to run: how long it takes, and what is felt | `feelfn`, `feel` |
 //! | [`path`] | from a sender to a hearer: distance, direction, the words that a carrier reads | `extra`, `dist` |
 //! | `tell` | who sends is asked, who hears is told, also when somebody moved or came | `resend`, `again`, `hush`, `shout`, `tell` |
+//! | [`instant`] | what is told at one instant counts once | |
 //! | `arrive` | the words of the hearer, and the events that a pulse sets off | `arrive`, `sets`, `settle`, `rearm` |
 //! | [`seen`] | what is felt at a distance, for who looks at the world from outside | `seen` |
 //!
@@ -24,15 +25,20 @@
 //! what it sent before that arrives in the next ms at the earliest, for time does not go back. At one ms the steps of all islands come first, then what arrives
 //! there in the order of [`Due`]. Energy that a signal carries stays in the account `~out.E.under way/<carrier>` until a law takes it out.
 //!
+//! **One instant.** What lasts is told by what it is at the end of an instant: if the same hearer is told more than once at one ms, the last telling takes
+//! the place of the others, as if they had never been ([`instant`]).
+//!
 //! **Without rooms** everything stands in one open space, so every sender reaches every hearer and what a link lets `pass` is not asked
 //! (the prototype gives the share 1 inside one room). Rooms, sends to one receiver, loads and messages come with branch 2: a share goes
 //! into [`Path`], a receiver and a load into [`Arrival`].
 mod arrive;
+pub mod instant;
 pub mod path;
 pub mod seen;
 mod tell;
 pub mod wave;
 
+pub use instant::{HearerBefore, SenderBefore};
 pub use path::Path;
 pub use seen::Seen;
 pub use wave::{Felt, Wave};
@@ -43,6 +49,7 @@ use super::store::SlotId;
 use super::Ms;
 use crate::book::Book;
 use crate::error::{LawsError, Result};
+use instant::Numbered;
 use std::collections::BTreeMap;
 
 /// All signals of a world. Everything in it is saved but [`Signals::lists`]. Read the maps as you like, but write `air` and `way` only through the
@@ -66,21 +73,29 @@ pub struct Signals {
     /// worked out when its island comes to stand. If somebody comes near by motion, so that it is more than twice what is right, its island is brought
     /// to that instant and it is worked out anew. The others may stand later when the same step is worked out again, after an opening; so it is saved.
     pub strides: Kept<String, f64>,
+    /// By emitter and carrier: what was told before an instant at which something else was told. Forgotten when time goes on.
+    pub senders_before: Kept<(String, String), SenderBefore>,
+    /// The same by emitter, hearer and carrier.
+    pub hearers_before: Kept<(String, String, String), HearerBefore>,
     pub(in crate::run) lists: Lists,
 }
 
-/// Three lists beside [`Signals::air`] and [`Signals::way`], so that nobody has to walk over all of them. They follow from the two, so they are not saved.
+/// Lists beside the maps of [`Signals`], so that nobody has to walk over all of them. They follow from the maps, so they are not saved.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::run) struct Lists {
     /// The node from which an emitter sends (None: it is outside), and the emitter.
-    senders: Kept<Sender, ()>,
+    senders: Kept<SentFrom, ()>,
     /// A carrier and an emitter that sends it as a lasting signal, also while it is silent.
     lasting: Kept<(String, String), ()>,
     /// Emitter, hearer, instant and number of each lasting signal on its way.
     news: Kept<News, ()>,
+    /// By number: every signal on its way, and what was overtaken and may come back.
+    numbers: Kept<u64, Numbered>,
+    /// The emitters in [`Signals::senders_before`] that sounded before and are silent or gone now.
+    ended: Kept<instant::Sender, ()>,
 }
 
-type Sender = (Option<String>, String);
+type SentFrom = (Option<String>, String);
 type News = (String, String, Ms, u64);
 
 impl Lists {
@@ -89,18 +104,39 @@ impl Lists {
         places: &Places,
         air: &BTreeMap<String, Air>,
         way: &BTreeMap<Due, Arrival>,
+        senders_before: &BTreeMap<instant::Sender, SenderBefore>,
+        hearers_before: &BTreeMap<instant::Told, HearerBefore>,
     ) -> Lists {
         let mut out = Lists::default();
         for (emitter, air) in air {
             out.put_air(places, emitter, air);
         }
-        for (due, arrival) in way.iter().filter(|(_, a)| !a.pulse) {
-            out.news.insert(news(due, arrival), ());
+        for (due, arrival) in way {
+            out.put_way(due, arrival);
         }
-        out.senders.settle();
-        out.lasting.settle();
-        out.news.settle();
+        for ((emitter, ..), before) in hearers_before {
+            for (due, _) in &before.overtaken {
+                let at = Numbered {
+                    due: due.clone(),
+                    overtaken: Some(emitter.clone()),
+                };
+                out.numbers.insert(due.number, at);
+            }
+        }
+        let ended = senders_before.iter().filter(|(s, b)| b.is_over(s, air));
+        for (sender, _) in ended {
+            out.ended.insert(sender.clone(), ());
+        }
+        out.settle();
         out
+    }
+
+    fn settle(&mut self) {
+        self.senders.settle();
+        self.lasting.settle();
+        self.news.settle();
+        self.numbers.settle();
+        self.ended.settle();
     }
 
     fn put_air(&mut self, places: &Places, emitter: &str, air: &Air) {
@@ -116,9 +152,27 @@ impl Lists {
         let row = (air.carrier.clone(), emitter.to_string());
         self.lasting.remove(&row);
     }
+
+    fn put_way(&mut self, due: &Due, arrival: &Arrival) {
+        if !arrival.pulse {
+            self.news.insert(news(due, arrival), ());
+        }
+        let at = Numbered {
+            due: due.clone(),
+            overtaken: None,
+        };
+        self.numbers.insert(due.number, at);
+    }
+
+    fn drop_way(&mut self, due: &Due, arrival: &Arrival) {
+        if !arrival.pulse {
+            self.news.remove(&news(due, arrival));
+        }
+        self.numbers.remove(&due.number);
+    }
 }
 
-fn sender(places: &Places, emitter: &str, air: &Air) -> Sender {
+fn sender(places: &Places, emitter: &str, air: &Air) -> SentFrom {
     let node = places.nodes.get(&air.from).filter(|n| !n.outside);
     (node.map(|n| n.name.clone()), emitter.to_string())
 }
@@ -129,32 +183,41 @@ fn news(due: &Due, arrival: &Arrival) -> News {
 }
 
 impl Undo for Signals {
-    /// The next number, and what is in the air, on its way, heard, felt, the strides, and the three lists.
-    type Mark = (u64, [usize; 8]);
-    fn mark(&self) -> (u64, [usize; 8]) {
+    /// The next number, and the maps and the lists.
+    type Mark = (u64, [usize; 12]);
+    fn mark(&self) -> (u64, [usize; 12]) {
         let notes = [
             self.air.mark(),
             self.way.mark(),
             self.heard.mark(),
             self.got.mark(),
             self.strides.mark(),
+            self.senders_before.mark(),
+            self.hearers_before.mark(),
             self.lists.senders.mark(),
             self.lists.lasting.mark(),
             self.lists.news.mark(),
+            self.lists.numbers.mark(),
+            self.lists.ended.mark(),
         ];
         (self.next, notes)
     }
-    fn back(&mut self, (next, notes): (u64, [usize; 8])) {
-        let [air, way, heard, got, strides, senders, lasting, news] = notes;
+    fn back(&mut self, (next, notes): (u64, [usize; 12])) {
+        let [air, way, heard, got, strides, senders_before, hearers_before, senders, lasting, news, numbers, ended] =
+            notes;
         self.next = next;
         self.air.back(air);
         self.way.back(way);
         self.heard.back(heard);
         self.got.back(got);
         self.strides.back(strides);
+        self.senders_before.back(senders_before);
+        self.hearers_before.back(hearers_before);
         self.lists.senders.back(senders);
         self.lists.lasting.back(lasting);
         self.lists.news.back(news);
+        self.lists.numbers.back(numbers);
+        self.lists.ended.back(ended);
     }
     fn settle(&mut self) {
         self.air.settle();
@@ -162,9 +225,9 @@ impl Undo for Signals {
         self.heard.settle();
         self.got.settle();
         self.strides.settle();
-        self.lists.senders.settle();
-        self.lists.lasting.settle();
-        self.lists.news.settle();
+        self.senders_before.settle();
+        self.hearers_before.settle();
+        self.lists.settle();
     }
     /// The next number has no note: it is part of the mark.
     fn is_settled(&self) -> bool {
@@ -173,9 +236,13 @@ impl Undo for Signals {
             && self.heard.is_settled()
             && self.got.is_settled()
             && self.strides.is_settled()
+            && self.senders_before.is_settled()
+            && self.hearers_before.is_settled()
             && self.lists.senders.is_settled()
             && self.lists.lasting.is_settled()
             && self.lists.news.is_settled()
+            && self.lists.numbers.is_settled()
+            && self.lists.ended.is_settled()
     }
 }
 
@@ -192,29 +259,32 @@ impl Signals {
             }
         }
         self.lists.put_air(places, &emitter, &air);
+        let sender = (emitter.clone(), air.carrier.clone());
         self.air.insert(emitter, air);
+        self.list_ended(&sender);
     }
 
     /// Forgets an emitter.
     fn drop_air(&mut self, places: &Places, emitter: &String) {
-        if let Some(air) = self.air.get(emitter) {
-            self.lists.drop_air(places, emitter, air);
-        }
+        let Some(air) = self.air.get(emitter) else {
+            return;
+        };
+        self.lists.drop_air(places, emitter, air);
+        let sender = (emitter.clone(), air.carrier.clone());
         self.air.remove(emitter);
+        self.list_ended(&sender);
     }
 
     /// Sends something on its way.
     fn put_way(&mut self, due: Due, arrival: Arrival) {
-        if !arrival.pulse {
-            self.lists.news.insert(news(&due, &arrival), ());
-        }
+        self.lists.put_way(&due, &arrival);
         self.way.insert(due, arrival);
     }
 
     /// Takes something off the way, if it is there.
     fn drop_way(&mut self, due: &Due) {
-        if let Some(arrival) = self.way.get(due).filter(|a| !a.pulse) {
-            self.lists.news.remove(&news(due, arrival));
+        if let Some(arrival) = self.way.get(due) {
+            self.lists.drop_way(due, arrival);
         }
         self.way.remove(due);
     }
@@ -243,13 +313,18 @@ impl Signals {
         its.map(|(pair, _)| pair)
     }
 
-    /// Instant and number of each lasting signal of an emitter that comes to a hearer at `from_ms` or later.
-    fn news(&self, emitter: &str, hearer: &str, from_ms: Ms) -> Vec<(Ms, u64)> {
-        let first = (emitter.to_string(), hearer.to_string(), from_ms, 0);
+    /// Where each lasting signal of an emitter stands that comes to a hearer at `from_ms` or later.
+    fn news(&self, (emitter, hearer, carrier): &instant::Told, from_ms: Ms) -> Vec<Due> {
+        let first = (emitter.clone(), hearer.clone(), from_ms, 0);
         let its = self.lists.news.range(first..);
         let its = its.take_while(|((of, to, _, _), ())| of == emitter && to == hearer);
-        its.map(|((_, _, at_ms, number), ())| (*at_ms, *number))
-            .collect()
+        let due = |((_, node, at_ms, number), ()): (&News, &())| Due {
+            at_ms: *at_ms,
+            node: node.clone(),
+            carrier: carrier.clone(),
+            number: *number,
+        };
+        its.map(due).collect()
     }
 }
 
@@ -313,6 +388,16 @@ impl Air {
     /// Nothing is sent.
     fn is_silent(&self) -> bool {
         silent(&self.sent)
+    }
+
+    /// The same without anything sent.
+    fn silenced(&self) -> Air {
+        let nothing = vec![0.0; self.sent.len()];
+        Air {
+            sent: nothing.clone(),
+            peak: nothing,
+            ..self.clone()
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use super::super::step::{advance, Pulsed};
 use super::super::store::{SlotId, Sort};
 use super::super::world::{GapNote, World};
 use super::super::Ms;
-use super::{silent, Air, Arrival, Due, Felt, Heard, Path, Wave};
+use super::{silent, Air, Felt, Heard, Path, Wave};
 use crate::book::scope::AXES;
 use crate::error::{LawsError, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +56,8 @@ impl World {
     /// * A row that acts only in part (near a strict threshold, an empty store or 0 K) still sends what the book says, with the gap `unpaid`.
     /// * v is told if nothing was told yet and one value is not 0, or if for one value |v - L| > step x max(|v|, |L|, 1e-9 x peak) with L what was
     ///   told last, or if v became 0 or stopped being 0. Then [`super::Air`] holds it, the peak grows to it, or is 0 again if all values are 0.
+    ///   If the row told something at this very instant already, L and the peak are those of before the instant, and what it told is taken back
+    ///   ([`super::instant`]).
     /// * `again`: for each lasting signal that is not silent and each hearer of it, if the sender or the hearer is a node of this island: the
     ///   [`super::Path`] is made anew, and if it [`super::Path::is_other_than`] the one in [`super::Heard`], this hearer is told.
     /// * At last [`super::Signals::strides`] of the nodes here are worked out for the next step, and whoever is in a step that has become too long,
@@ -66,13 +68,31 @@ impl World {
         let mut then = Then::at(at_ms);
         for now in self.sent_now(&binding, island, at_ms) {
             let step = wave(&binding, &now.carrier)?.step;
-            let last = self.signals.air.get(&now.emitter);
-            let mut peak = match last {
-                Some(last) if !is_news(last, &now.sent, step) => continue,
-                None if silent(&now.sent) => continue,
+            let sender = (now.emitter.clone(), now.carrier.clone());
+            let told = self.signals.air.get(&now.emitter);
+            if told.is_some_and(|air| air.sent == now.sent) {
+                continue;
+            }
+            let before = self.signals.sender_before(&sender, at_ms);
+            let again = before.is_some();
+            let last = before.map_or(told, |b| b.air.as_ref());
+            let news = match last {
+                Some(last) => is_news(last, &now.sent, step),
+                None => !silent(&now.sent),
+            };
+            if !news && !again {
+                continue;
+            }
+            let last = last.cloned();
+            if !news {
+                self.unsay(now, last, &mut then)?;
+                continue;
+            }
+            let mut peak = match &last {
                 Some(last) => last.peak.clone(),
                 None => vec![0.0; now.sent.len()],
             };
+            self.signals.note_sender(&sender, at_ms, last);
             for (most, x) in peak.iter_mut().zip(&now.sent) {
                 *most = if silent(&now.sent) {
                     0.0
@@ -88,16 +108,42 @@ impl World {
                 pulse_ms: None,
                 peak,
             };
-            self.signals.put_air(&self.places, now.emitter.clone(), air);
+            self.signals
+                .put_air(&self.places, now.emitter.clone(), air.clone());
             for hearer in hearers {
-                self.tell(&now.emitter, &hearer, &mut then)?;
+                self.tell(&now.emitter, &air, &hearer, &mut then)?;
             }
         }
-        for (emitter, hearer) in self.moved(&binding, island, &mut then)? {
-            self.tell(&emitter, &hearer, &mut then)?;
-        }
+        self.moved(&binding, island, &mut then)?;
         let outrun = self.measure(&binding, island, &mut then)?;
         self.recall(&outrun, at_ms)
+    }
+
+    /// At the instant of `then` a row told something, and then something else came at the same ms, by which it sends no other than `last`, what it
+    /// told before the instant: so it told nothing. Whoever was told is judged anew, for his path may be another one.
+    fn unsay(&mut self, now: Now, last: Option<Air>, then: &mut Then) -> Result<()> {
+        let sender = (now.emitter, now.carrier);
+        self.signals.forget_sender(&sender);
+        let hearers = self.signals.told_at(&sender, then.at_ms);
+        let (emitter, carrier) = sender;
+        let was_there = last.is_some();
+        // It sends nothing, or it would be news.
+        let air = last.unwrap_or_else(|| Air {
+            carrier,
+            from: now.from,
+            peak: vec![0.0; now.sent.len()],
+            sent: now.sent,
+            pulse_ms: None,
+        });
+        self.signals
+            .put_air(&self.places, emitter.clone(), air.clone());
+        for hearer in hearers {
+            self.judge(&emitter, &air, &hearer, then)?;
+        }
+        if !was_there {
+            self.signals.drop_air(&self.places, &emitter);
+        }
+        Ok(())
     }
 
     /// Ends the steps of the islands of these nodes at `at_ms` and works out their strides anew. An island that is being brought to now, and stands before it, calls
@@ -110,7 +156,7 @@ impl World {
             return Ok(());
         }
         // While a step is being taken, now is still the end of the one before.
-        self.now_ms = at_ms;
+        self.go_to(at_ms);
         for island in self.homes(nodes)? {
             self.bring(island)?;
             // It may have stood here already, with a stride from before the other one came.
@@ -182,9 +228,10 @@ impl World {
                 sent,
                 pulse_ms: Some(at_ms),
             };
-            self.signals.put_air(&self.places, emitter.clone(), air);
+            self.signals
+                .put_air(&self.places, emitter.clone(), air.clone());
             for hearer in self.hearers(&row.carrier, &law.site.a) {
-                self.tell(&emitter, &hearer, &mut then)?;
+                self.tell(&emitter, &air, &hearer, &mut then)?;
             }
         }
         Ok(())
@@ -210,15 +257,16 @@ impl World {
 
         let mut new = Vec::new();
         for (node, carrier) in &change.ears {
-            let sounds = |emitter: &&String| {
-                let air = self.signals.air.get(*emitter);
-                air.is_some_and(|a| !a.is_silent() && a.from != *node)
-            };
-            let there = self.signals.lasting(carrier).filter(sounds);
-            new.extend(there.map(|emitter| (emitter.clone(), node.clone())));
+            for emitter in self.signals.lasting(carrier) {
+                let air = self.signals.air.get(emitter);
+                let sounds = |a: &&Air| !a.is_silent() && a.from != *node;
+                if let Some(air) = air.filter(sounds) {
+                    new.push((emitter.clone(), air.clone(), node.clone()));
+                }
+            }
         }
-        for (emitter, node) in new {
-            self.tell(&emitter, &node, &mut then)?;
+        for (emitter, air, node) in new {
+            self.tell(&emitter, &air, &node, &mut then)?;
         }
 
         let mut asked = Vec::new();
@@ -258,12 +306,22 @@ impl World {
         let hearers = self.signals.told(emitter);
         let hearers: Vec<String> = hearers.map(|(_, node)| node.clone()).collect();
         let key = emitter.to_string();
-        let silenced = self.signals.air.change(&key, |air| air.sent.fill(0.0));
-        silenced.ok_or_else(|| LawsError::why("sends nothing that could end").at(emitter))?;
+        let air = self.signals.air.get(&key).cloned();
+        let air = air.ok_or_else(|| LawsError::why("sends nothing that could end").at(emitter))?;
+        let nothing = air.silenced();
+        let sender = (key.clone(), air.carrier.clone());
+        if air.pulse_ms.is_none() {
+            self.signals.note_sender(&sender, then.at_ms, Some(air));
+        }
         for hearer in hearers {
-            self.tell(emitter, &hearer, then)?;
+            self.tell(emitter, &nothing, &hearer, then)?;
         }
         self.signals.drop_air(&self.places, &key);
+        let before = self.signals.sender_before(&sender, then.at_ms);
+        if before.is_some_and(|b| b.air.is_none()) {
+            // It came and went at one instant.
+            self.signals.forget_sender(&sender);
+        }
         Ok(())
     }
 
@@ -444,41 +502,55 @@ impl World {
         out
     }
 
-    /// The emitters and hearers between which the path has changed because of what happened in this island.
-    fn moved(
-        &mut self,
-        binding: &Binding,
-        island: usize,
-        then: &mut Then,
-    ) -> Result<Vec<(String, String)>> {
-        let mut out = Vec::new();
+    /// Tells whoever hears or is heard in this island if the path between the two has changed because of what happened here. If one fell silent at this
+    /// very instant, his silence goes by the new path too.
+    fn moved(&mut self, binding: &Binding, island: usize, then: &mut Then) -> Result<()> {
         let Some(isl) = binding.islands.get(island) else {
-            return Ok(out);
+            return Ok(());
         };
-        // To work a path out steps islands to and fro in the world itself, so what is heard here is taken aside.
-        let mut all = Vec::new();
         for (emitter, hearer) in self.told_here(isl) {
-            let air = self.signals.air.get(&emitter);
-            let ends = air.map(|a| (a.carrier.clone(), a.from.clone()));
-            let pair = (emitter, hearer);
-            let old = self.signals.heard.get(&pair).map(|h| h.path.clone());
-            if let Some((ends, old)) = ends.zip(old) {
-                all.push((pair.0, pair.1, ends, old));
+            if let Some(air) = self.signals.air.get(&emitter).cloned() {
+                self.judge(&emitter, &air, &hearer, then)?;
             }
         }
-        for (emitter, hearer, (carrier, from), old) in all {
-            let wave = wave(binding, &carrier)?;
-            let path = self.path(then, wave, &from, &hearer)?;
-            let other = match (&path, &old) {
-                (Ok(path), Some(old)) => path.is_other_than(old, wave.step),
-                (Err(_), None) => false,
-                (Ok(_), None) | (Err(_), Some(_)) => true,
-            };
-            if other {
-                out.push((emitter, hearer));
+        for (sender, air) in self.signals.ended(then.at_ms) {
+            for hearer in self.signals.told_at(&sender, then.at_ms) {
+                if isl.nodes.contains(&hearer) || isl.nodes.contains(&air.from) {
+                    self.tell(&sender.0, &air, &hearer, then)?;
+                }
             }
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// Tells a hearer of a lasting signal if there is something new for him: the path is made anew, and it [`super::Path::is_other_than`] the one
+    /// that he was told by before the instant of `then`. If he was told at this instant already, it may also be that there is nothing new any more:
+    /// then all that he was told is taken back.
+    fn judge(&mut self, emitter: &str, air: &Air, hearer: &str, then: &mut Then) -> Result<()> {
+        let at_ms = then.at_ms;
+        let binding = Arc::clone(&self.binding);
+        let wave = wave(&binding, &air.carrier)?;
+        let path = self.path(then, wave, &air.from, hearer)?;
+        let same = |heard: &Heard| match (&path, &heard.path) {
+            (Ok(path), Some(old)) => !path.is_other_than(old, wave.step),
+            (Err(_), None) => true,
+            (Ok(_), None) | (Err(_), Some(_)) => false,
+        };
+        let sender = (emitter.to_string(), air.carrier.clone());
+        let sends_other = self.signals.sender_before(&sender, at_ms).is_some();
+        let told = (sender.0, hearer.to_string(), sender.1);
+        if let Some(before) = self.signals.hearer_before(&told, at_ms) {
+            if !sends_other && before.heard.as_ref().is_some_and(same) {
+                self.signals.take_back(&told, at_ms);
+                return Ok(());
+            }
+        } else {
+            let pair = (emitter.to_string(), hearer.to_string());
+            if self.signals.heard.get(&pair).is_some_and(same) {
+                return Ok(());
+            }
+        }
+        self.tell(emitter, air, hearer, then)
     }
 
     /// Tells one hearer what an emitter sends, from the instant of `then` on (`tell`).
@@ -492,23 +564,32 @@ impl World {
     ///   there is nothing that could be missing.
     /// * News of a lasting signal overtakes what is older: arrivals of the same emitter at the same hearer that would come at the same ms
     ///   or later are taken off the way. (In the prototype the older news comes last and stays.)
-    fn tell(&mut self, emitter: &str, hearer: &str, then: &mut Then) -> Result<()> {
+    /// * If the hearer was told of a lasting signal at this very instant already, that is taken back, and "told before" means before this instant
+    ///   ([`super::instant`]).
+    ///
+    /// `air`: what the emitter sends now.
+    fn tell(&mut self, emitter: &str, air: &Air, hearer: &str, then: &mut Then) -> Result<()> {
         let at_ms = then.at_ms;
         let binding = Arc::clone(&self.binding);
-        let Some(air) = self.signals.air.get(emitter).cloned() else {
-            return Err(LawsError::why("sends nothing that could be told").at(emitter));
-        };
         let wave = wave(&binding, &air.carrier)?;
-        let (carrier, pulse) = (air.carrier.clone(), air.pulse_ms.is_some());
+        let pulse = air.pulse_ms.is_some();
         let silent_now = air.is_silent();
-        let key = (emitter.to_string(), hearer.to_string());
-        let was = self.signals.heard.get(&key).filter(|_| !pulse);
+        let told = (emitter.to_string(), hearer.to_string(), air.carrier.clone());
+        let before = if pulse {
+            None
+        } else if let Some(before) = self.signals.hearer_before(&told, at_ms) {
+            before.heard.clone()
+        } else {
+            let pair = (told.0.clone(), told.1.clone());
+            self.signals.heard.get(&pair).cloned()
+        };
+        let was = before.as_ref();
         let (was_loud, was_delay) = was.map_or((false, 0), |h| (h.loud, h.delay_ms));
         if silent_now && !was_loud {
-            if !pulse {
-                self.signals.heard.remove(&key);
-            }
-            return Ok(());
+            return match pulse {
+                true => Ok(()),
+                false => self.signals.say(&told, at_ms, before, None, None),
+            };
         }
 
         let mut gaps = Vec::new();
@@ -541,58 +622,22 @@ impl World {
 
         let delay_ms = delay.unwrap_or(was_delay);
         let comes = felt.or_else(|| was_loud.then(|| vec![0.0; wave.felt.len()]));
-        if !pulse {
-            if silent_now {
-                self.signals.heard.remove(&key);
-            } else {
-                let loud = comes.as_deref().is_some_and(|xs| !silent(xs));
-                let heard = Heard {
-                    path,
-                    loud,
-                    delay_ms,
-                };
-                self.signals.heard.insert(key, heard);
-            }
-        }
-        let Some(felt) = comes else {
-            return Ok(());
-        };
         let first = self.now_ms.saturating_add(1);
         let due_ms = at_ms.saturating_add(delay_ms.max(1)).max(first);
-        if !pulse {
-            self.overtake(emitter, hearer, &carrier, due_ms);
+        if pulse {
+            return match comes {
+                Some(felt) => self.signals.send(&told, due_ms, true, felt),
+                None => Ok(()),
+            };
         }
-        let number = self.signals.next;
-        let Some(next) = number.checked_add(1) else {
-            return Err(LawsError::why("the world has had too many signals"));
-        };
-        self.signals.next = next;
-        let due = Due {
-            at_ms: due_ms,
-            node: hearer.to_string(),
-            carrier,
-            number,
-        };
-        let arrival = Arrival {
-            emitter: emitter.to_string(),
-            pulse,
-            felt,
-        };
-        self.signals.put_way(due, arrival);
-        Ok(())
-    }
-
-    /// Takes older news of a lasting signal off the way, if it would not come before `from_ms`.
-    fn overtake(&mut self, emitter: &str, hearer: &str, carrier: &str, from_ms: Ms) {
-        for (at_ms, number) in self.signals.news(emitter, hearer, from_ms) {
-            // What this name sent by another carrier, before the book was another one, is not found by this key and stays.
-            self.signals.drop_way(&Due {
-                at_ms,
-                node: hearer.to_string(),
-                carrier: carrier.to_string(),
-                number,
-            });
-        }
+        let loud = comes.as_deref().is_some_and(|xs| !silent(xs));
+        let heard = (!silent_now).then_some(Heard {
+            path,
+            loud,
+            delay_ms,
+        });
+        let news = comes.map(|felt| (due_ms, felt));
+        self.signals.say(&told, at_ms, before, heard, news)
     }
 }
 
@@ -899,7 +944,9 @@ mod tests {
     /// The lists beside the signals are those that would be made from nothing.
     fn check_lists(w: &World) {
         let s = &w.signals;
-        assert_eq!(s.lists, Lists::of(&w.places, &s.air, &s.way));
+        let (senders, hearers) = (&s.senders_before, &s.hearers_before);
+        let lists = Lists::of(&w.places, &s.air, &s.way, senders, hearers);
+        assert_eq!(s.lists, lists);
     }
 
     /// Exactly those who go by somebody have a stride.
@@ -961,6 +1008,33 @@ mod tests {
         assert_ne!(w.signals, before);
         w.signals.back(mark);
         assert_eq!(w.signals, before);
+    }
+
+    #[test]
+    fn what_is_taken_back_at_one_instant_leaves_no_trace_in_the_numbers_and_lists() {
+        let (mut w, _) = crowd(&["p", "q", "r", "s", "u", "o"]);
+        w.run_to(300_000).unwrap();
+        let set = |w: &mut World, louds: &[(&str, f64)]| {
+            for (node, loud) in louds {
+                w.set(node, "loud", &Quantity::plain(*loud)).unwrap();
+                check_lists(w);
+                check_strides(w);
+            }
+        };
+        let mut other = w.clone();
+        set(&mut w, &[("t.p", 1.0), ("t.u", 3.0)]);
+        // The numbers of what u sends come after those of p, until these are free again.
+        set(&mut other, &[("t.p", 5.0), ("t.u", 3.0)]);
+        assert_eq!(other.signals.next, w.signals.next + 2);
+        set(&mut other, &[("t.p", 0.0), ("t.p", 1.0)]);
+        assert_eq!(other.signals, w.signals);
+        for w in [&mut w, &mut other] {
+            assert!(!w.signals.senders_before.is_empty() && !w.signals.hearers_before.is_empty());
+            w.run_to(300_001).unwrap();
+            assert!(w.signals.senders_before.is_empty() && w.signals.hearers_before.is_empty());
+            check_lists(w);
+        }
+        assert_eq!(other.save().unwrap(), w.save().unwrap());
     }
 
     #[test]

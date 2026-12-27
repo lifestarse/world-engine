@@ -237,7 +237,7 @@ impl World {
                 // Who must be roused belongs to the step: if that fails, the next call must come to it again.
                 self.deed(|w| {
                     let jumped = w.do_step(step)?;
-                    w.now_ms = w.now_ms.max(end);
+                    w.go_to(end);
                     match jumped {
                         true => w.rouse(island),
                         false => Ok(()),
@@ -249,8 +249,10 @@ impl World {
             }
             self.look_ahead_everywhere()?;
         }
-        self.now_ms = until;
-        Ok(())
+        self.deed(|w| {
+            w.go_to(until);
+            Ok(())
+        })
     }
 
     /// A copy brought exactly to `at` (now or later). This world does not change, not even its look-ahead or its count of steps (`look`).
@@ -442,6 +444,14 @@ impl World {
             .and_then(|i| i.nodes.first())
             .map(String::as_str)
             .ok_or_else(|| LawsError::why(format!("there is no island number {island}")))
+    }
+
+    /// Now is `at_ms`, if that is later. What was told at an earlier instant has lasted then.
+    pub(super) fn go_to(&mut self, at_ms: Ms) {
+        if at_ms > self.now_ms {
+            self.now_ms = at_ms;
+            self.signals.forget_before(at_ms);
+        }
     }
 
     fn set_pace(&mut self, nodes: &[String], pace: Pace) -> Result<()> {

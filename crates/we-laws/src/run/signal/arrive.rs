@@ -43,7 +43,11 @@ impl World {
         }
         // What is sent meanwhile goes straight on its way. News overtakes only what would come at its own ms or later ([`World::tell`]), and it never
         // comes before the ms after now: so it cannot overtake this arrival, which stays on its way until all else is done.
+        let time_went_on = self.now_ms > before;
         self.deed(|w| {
+            if time_went_on {
+                w.signals.forget_before(w.now_ms);
+            }
             w.happen(island, &due, arrival)?;
             w.signals.drop_way(&due);
             Ok(())

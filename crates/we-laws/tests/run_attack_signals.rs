@@ -1112,6 +1112,162 @@ fn a_link_of_somebody_outside_changes_the_way_to_all_who_hear_him() {
     no_gaps(&w);
 }
 
+// ---- more than one thing at one ms ----
+
+/// How it sounds at `t.q`, 34 m from `t.p`, goes with the air of the first outside node that is linked to q. In t that goes at 5 m/s, and
+/// at 100000 ms the news that p is twice as loud is on its way for 3 s. Each of the other things brings an air that comes before: the later in the
+/// alphabet, the later by name.
+fn airs() -> (Checked, World) {
+    let carriers = json!({"hum": {
+        "sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "num": {"w1": "1 m s^-1"},
+        "speed": "m.wind", "feel": {"v": "v", "blown": "v*m.wind/w1"}
+    }});
+    let air = |wind: &str| json!({"outside": true, "par": {"wind": wind}});
+    let link = json!([{"a": "air", "b": "t.q"}]);
+    let turns = json!({"id": "turns", "on": ["a", "r"], "event": true, "when": "a.sway>5", "do": [{"turn": "left"}]});
+    let things = json!({
+        "t": {
+            "nodes": {"p": sounder(0.0, "1"), "q": hearer(34.0), "air": air("5 m s^-1")},
+            "links": link
+        },
+        "f": {"nodes": {"air": air("50 m s^-1")}, "links": link},
+        "e": {"nodes": {"air": air("20 m s^-1")}, "links": link},
+        "d": {"nodes": {"air": air("5 m s^-1")}, "links": link}
+    });
+    let c = sources(&carriers, &json!([sounds(), hears(0.5), turns]), &things);
+    assert!(c.ok(), "{:?}", c.first_fault());
+    let mut w = empty(&c);
+    w.place("t", &c.things["t"]).unwrap();
+    w.run_to(97_000).unwrap();
+    w.set("t.p", "loud", &Quantity::plain(2.0)).unwrap();
+    w.run_to(100_000).unwrap();
+    (c, w)
+}
+
+/// What is felt just before and at each of these instants.
+fn steps_of(w: &mut World, at: &[Ms]) -> Vec<[f64; 2]> {
+    let one = |t: &Ms| [t - 1, *t].map(|t| blown(w, t));
+    at.iter().map(one).collect()
+}
+
+#[test]
+fn a_wind_that_lasted_no_time_is_not_felt() {
+    let (c, w) = airs();
+    // The last by name first: each thing but d brings another wind for no time.
+    for (ids, at, want) in [
+        // Nothing has changed in the end, so the news of before comes at its ms, 97 s and 34 m at 5 m/s.
+        (
+            "fd",
+            vec![100_680, 103_800, 106_800],
+            [[5.0, 5.0], [5.0, 10.0], [10.0, 10.0]],
+        ),
+        (
+            "fed",
+            vec![100_680, 103_800, 106_800],
+            [[5.0, 5.0], [5.0, 10.0], [10.0, 10.0]],
+        ),
+        // 34 m at 20 m/s. It overtakes the news of before.
+        (
+            "fe",
+            vec![100_680, 101_700, 103_800],
+            [[5.0, 5.0], [5.0, 40.0], [40.0, 40.0]],
+        ),
+    ] {
+        let place = |order: &str, reopened: bool| {
+            let mut w = w.clone();
+            for id in order.chars().map(String::from) {
+                w.place(&id, &c.things[&id]).unwrap();
+                w.check_kept().unwrap();
+                if reopened {
+                    w = again(&w);
+                }
+            }
+            w
+        };
+        let back: String = ids.chars().rev().collect();
+        let mut all = [place(ids, false), place(ids, true), place(&back, false)];
+        for w in &mut all {
+            assert_eq!(steps_of(w, &at), want, "{ids}");
+        }
+        let [one, opened, other] = &all;
+        assert_eq!(one.save().unwrap(), opened.save().unwrap(), "{ids}");
+        assert_eq!(one.save().unwrap(), other.save().unwrap(), "{ids}");
+        // At the instant itself too.
+        let [one, other] = [ids, &back].map(|order| place(order, false).save().unwrap());
+        assert_eq!(one, other, "{ids}");
+        no_gaps(&all[0]);
+    }
+}
+
+#[test]
+fn what_a_hand_takes_back_at_the_same_ms_was_never_told() {
+    // The louder, the faster: 34 m at 2 m/s, at 34 m/s and at 1 m/s.
+    let carriers =
+        json!({"hum": {"sends": {"v": "1"}, "num": {"v0": "1 m s^-1"}, "speed": "v*v0"}});
+    let nodes = json!({"p": sounder(0.0, "2"), "q": hearer(34.0)});
+    let mut start = world(&carriers, &json!([sounds(), hears(0.5)]), &nodes);
+    start.run_to(10_000).unwrap();
+    let set = |louds: &[f64], reopened: bool| {
+        let mut w = start.clone();
+        for loud in louds {
+            w.set("t.p", "loud", &Quantity::plain(*loud)).unwrap();
+            if reopened {
+                w = again(&w);
+            }
+        }
+        w
+    };
+    let saved = |w: &World| w.save().unwrap();
+    // As loud as before: the news under way since the start, which the shout had overtaken, comes at its ms.
+    let once = set(&[2.0], false);
+    for reopened in [false, true] {
+        let mut w = set(&[34.0, 2.0], reopened);
+        assert_eq!(saved(&w), saved(&once));
+        let all = [10_999, 11_000, 16_999, 17_000].map(|t| felt(&mut w, t));
+        assert_eq!(all, [0.0, 0.0, 0.0, 2.0]);
+    }
+    // Softer, silent, and off by less than is told anew.
+    for last in [1.0, 0.0, 2.01] {
+        let mut want = set(&[last], false);
+        let mut all = [
+            set(&[34.0, last], false),
+            set(&[0.0, 34.0, last], true),
+            set(&[last, 0.0, last], false),
+        ];
+        for w in &all {
+            assert_eq!(saved(w), saved(&want), "{last}");
+        }
+        want.run_to(100_000).unwrap();
+        for w in &mut all {
+            w.run_to(100_000).unwrap();
+            assert_eq!(saved(w), saved(&want), "{last}");
+        }
+    }
+    // An instant later it has lasted, and was heard.
+    let mut w = set(&[34.0], false);
+    w.run_to(10_001).unwrap();
+    w.set("t.p", "loud", &Quantity::plain(2.0)).unwrap();
+    let all = [10_999, 11_000, 27_000, 27_001].map(|t| felt(&mut w, t));
+    assert_eq!(all, [0.0, 34.0, 34.0, 2.0]);
+}
+
+#[test]
+fn a_silence_goes_by_the_last_wind_of_its_ms() {
+    let (c, start) = airs();
+    let hush = |w: &mut World| w.set("t.p", "loud", &Quantity::plain(0.0)).unwrap();
+    let mut first = start.clone();
+    hush(&mut first);
+    first.place("f", &c.things["f"]).unwrap();
+    let mut last = start;
+    last.place("f", &c.things["f"]).unwrap();
+    hush(&mut last);
+    assert_eq!(first.save().unwrap(), last.save().unwrap());
+    for w in [&mut first, &mut last] {
+        assert_eq!(steps_of(w, &[100_680, 103_800]), [[5.0, 0.0], [0.0, 0.0]]);
+    }
+    assert_eq!(first.save().unwrap(), last.save().unwrap());
+}
+
 #[test]
 fn a_carrier_cannot_read_what_a_node_may_get_later() {
     // Only a field can come to a node that is there, and no carrier may read one. So what it reads at a node is there from the start.

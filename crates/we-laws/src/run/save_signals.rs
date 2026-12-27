@@ -9,7 +9,7 @@ use super::bind::{Binding, Bound, Pulse};
 use super::open::{bits, exact, instant, wrong};
 use super::place::Places;
 use super::save::hex;
-use super::signal::{Air, Arrival, Due, Heard, Lists, Path, Signals};
+use super::signal::{Air, Arrival, Due, Heard, HearerBefore, Lists, Path, SenderBefore, Signals};
 use super::world::World;
 use super::Ms;
 use crate::book::scope::AXES;
@@ -21,7 +21,16 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CARRIER_KEYS: [&str; 3] = ["sends", "feels", "reads"];
-const SIGNAL_KEYS: [&str; 6] = ["next", "air", "way", "heard", "got", "strides"];
+const SIGNAL_KEYS: [&str; 8] = [
+    "next",
+    "air",
+    "way",
+    "heard",
+    "got",
+    "strides",
+    "senders_before",
+    "hearers_before",
+];
 const AIR_KEYS: [&str; 6] = ["emitter", "carrier", "from", "sent", "pulse_ms", "peak"];
 const WAY_KEYS: [&str; 7] = [
     "at_ms", "node", "carrier", "number", "emitter", "pulse", "felt",
@@ -30,6 +39,19 @@ const HEARD_KEYS: [&str; 5] = ["emitter", "node", "path", "loud", "delay_ms"];
 const PATH_KEYS: [&str; 3] = ["r", "to", "words"];
 const GOT_KEYS: [&str; 3] = ["node", "carrier", "of"];
 const FELT_KEYS: [&str; 2] = ["emitter", "felt"];
+const SENDER_BEFORE_KEYS: [&str; 4] = ["emitter", "carrier", "at_ms", "air"];
+const AIR_BEFORE_KEYS: [&str; 3] = ["from", "sent", "peak"];
+const HEARER_BEFORE_KEYS: [&str; 7] = [
+    "emitter",
+    "node",
+    "carrier",
+    "at_ms",
+    "heard",
+    "due_ms",
+    "overtaken",
+];
+const HEARD_BEFORE_KEYS: [&str; 3] = ["path", "loud", "delay_ms"];
+const OVERTAKEN_KEYS: [&str; 3] = ["at_ms", "number", "felt"];
 
 /// The names of what is felt, in the order of the carrier.
 pub(super) fn felt(c: &Carrier) -> impl Iterator<Item = &String> + '_ {
@@ -43,7 +65,10 @@ pub(super) fn named(signals: &Signals) -> BTreeSet<&str> {
     let air = signals.air.values().map(|a| a.carrier.as_str());
     let way = signals.way.keys().map(|d| d.carrier.as_str());
     let got = signals.got.keys().map(|(_, id)| id.as_str());
-    air.chain(way).chain(got).collect()
+    let senders = signals.senders_before.keys().map(|(_, id)| id.as_str());
+    let hearers = signals.hearers_before.keys().map(|(_, _, id)| id.as_str());
+    let all = air.chain(way).chain(got);
+    all.chain(senders).chain(hearers).collect()
 }
 
 /// What these carriers send, make felt and read, each name with its unit.
@@ -115,7 +140,49 @@ pub(super) fn to_json(book: &Book, signals: &Signals) -> Result<Value> {
     let strides: BTreeMap<&String, String> = strides.map(|(n, m)| (n, hex(*m))).collect();
     Ok(json!({
         "next": signals.next, "air": air, "way": way, "heard": heard, "got": got, "strides": strides,
+        "senders_before": senders_before_json(book, signals)?,
+        "hearers_before": hearers_before_json(book, signals)?,
     }))
+}
+
+fn senders_before_json(book: &Book, signals: &Signals) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for ((emitter, id), before) in &signals.senders_before {
+        let c = known(book, id)?;
+        let air = match &before.air {
+            Some(a) => json!({
+                "from": a.from, "sent": values(c, c.sends.keys(), &a.sent)?,
+                "peak": values(c, c.sends.keys(), &a.peak)?,
+            }),
+            None => Value::Null,
+        };
+        out.push(json!({"emitter": emitter, "carrier": id, "at_ms": before.at_ms, "air": air}));
+    }
+    Ok(out)
+}
+
+fn hearers_before_json(book: &Book, signals: &Signals) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for ((emitter, node, id), before) in &signals.hearers_before {
+        let c = known(book, id)?;
+        let heard = match &before.heard {
+            Some(h) => {
+                let path = h.path.as_ref().map(|p| path_json(c, p)).transpose()?;
+                json!({"path": path, "loud": h.loud, "delay_ms": h.delay_ms})
+            }
+            None => Value::Null,
+        };
+        let mut overtaken = Vec::new();
+        for (due, xs) in &before.overtaken {
+            let felt = values(c, felt(c), xs)?;
+            overtaken.push(json!({"at_ms": due.at_ms, "number": due.number, "felt": felt}));
+        }
+        out.push(json!({
+            "emitter": emitter, "node": node, "carrier": id, "at_ms": before.at_ms, "heard": heard,
+            "due_ms": before.due_ms, "overtaken": overtaken,
+        }));
+    }
+    Ok(out)
 }
 
 fn path_json(c: &Carrier, p: &Path) -> Result<Value> {
@@ -206,9 +273,13 @@ pub(super) fn read(
     let air = r.air(&top)?;
     let next = whole(&top, "next")?;
     let way = r.way(&top, next)?;
+    let senders_before = r.senders_before(&top)?;
+    let hearers_before = r.hearers_before(&top, next, &way)?;
     let out = Signals {
         next,
-        lists: Lists::of(places, &air, &way),
+        lists: Lists::of(places, &air, &way, &senders_before, &hearers_before),
+        senders_before: senders_before.into(),
+        hearers_before: hearers_before.into(),
         way: way.into(),
         heard: r.heard(&top, &air)?.into(),
         got: r.got(&top)?.into(),
@@ -216,6 +287,7 @@ pub(super) fn read(
         air: air.into(),
     };
     check_ends(&out)?;
+    check_before(&out)?;
     Ok(out)
 }
 
@@ -328,6 +400,118 @@ impl Reader<'_> {
                 return wrong(format!("{} hears {} twice", key.1, key.0));
             }
             out.insert(key, h);
+        }
+        Ok(out)
+    }
+
+    /// What senders told before the instant at which they told something else.
+    fn senders_before(&self, top: &Row<'_>) -> Result<BTreeMap<(String, String), SenderBefore>> {
+        let mut out = BTreeMap::new();
+        for v in top.list("senders_before")? {
+            let row = exact("what was sent before", v, &SENDER_BEFORE_KEYS)?;
+            let emitter = emitter(&row)?;
+            let id = row.str("carrier")?;
+            let c = self.carrier(id)?;
+            let air = match row.need("air")? {
+                Value::Null => None,
+                v => {
+                    let air = exact("what was sent before", v, &AIR_BEFORE_KEYS)?;
+                    let from = air.str("from")?;
+                    if !self.places.nodes.contains_key(from) {
+                        return wrong(format!("{emitter} sent from {from}, which is no node"));
+                    }
+                    Some(Air {
+                        carrier: id.to_string(),
+                        from: from.to_string(),
+                        sent: numbers(&air, "sent", c.sends.keys())?,
+                        pulse_ms: None,
+                        peak: numbers(&air, "peak", c.sends.keys())?,
+                    })
+                }
+            };
+            let before = SenderBefore {
+                at_ms: instant(&row, "at_ms", self.now_ms)?,
+                air,
+            };
+            let key = (emitter, id.to_string());
+            if out.contains_key(&key) {
+                return wrong(format!("what {} sent before stands there twice", key.0));
+            }
+            out.insert(key, before);
+        }
+        Ok(out)
+    }
+
+    /// What hearers were told before the instant at which they were told anew.
+    fn hearers_before(
+        &self,
+        top: &Row<'_>,
+        next: u64,
+        way: &BTreeMap<Due, Arrival>,
+    ) -> Result<BTreeMap<(String, String, String), HearerBefore>> {
+        let mut out = BTreeMap::new();
+        let mut numbers_seen: BTreeSet<u64> = way.keys().map(|due| due.number).collect();
+        for v in top.list("hearers_before")? {
+            let row = exact("what was heard before", v, &HEARER_BEFORE_KEYS)?;
+            let emitter = emitter(&row)?;
+            let id = row.str("carrier")?;
+            let c = self.carrier(id)?;
+            let node = self.hearer(row.str("node")?, id)?;
+            let heard = match row.need("heard")? {
+                Value::Null => None,
+                v => {
+                    let heard = exact("what was heard before", v, &HEARD_BEFORE_KEYS)?;
+                    Some(Heard {
+                        path: match heard.need("path")? {
+                            Value::Null => None,
+                            v => Some(path(c, v)?),
+                        },
+                        loud: heard.flag("loud")?,
+                        delay_ms: instant(&heard, "delay_ms", Ms::MAX)?,
+                    })
+                }
+            };
+            let due_ms = match row.need("due_ms")? {
+                Value::Null => None,
+                _ => Some(instant(&row, "due_ms", Ms::MAX)?),
+            };
+            let mut overtaken = Vec::new();
+            for v in row.list("overtaken")? {
+                let old = exact("a signal that was overtaken", v, &OVERTAKEN_KEYS)?;
+                let at_ms = instant(&old, "at_ms", Ms::MAX)?;
+                if due_ms.is_none_or(|ms| at_ms < ms) {
+                    return wrong(format!(
+                        "nothing overtook what comes to {node} at {at_ms} ms"
+                    ));
+                }
+                let number = whole(&old, "number")?;
+                if number >= next || !numbers_seen.insert(number) {
+                    return wrong(format!(
+                        "a signal that was overtaken has the number {number}, which is not free"
+                    ));
+                }
+                let due = Due {
+                    at_ms,
+                    node: node.clone(),
+                    carrier: id.to_string(),
+                    number,
+                };
+                overtaken.push((due, numbers(&old, "felt", felt(c))?));
+            }
+            let before = HearerBefore {
+                at_ms: instant(&row, "at_ms", self.now_ms)?,
+                heard,
+                due_ms,
+                overtaken,
+            };
+            let key = (emitter, node, id.to_string());
+            if out.contains_key(&key) {
+                return wrong(format!(
+                    "what {} heard of {} before stands there twice",
+                    key.1, key.0
+                ));
+            }
+            out.insert(key, before);
         }
         Ok(out)
     }
@@ -481,6 +665,22 @@ fn check_ends(signals: &Signals) -> Result<()> {
         if !nothing && !lasts(emitter, carrier) {
             return wrong(format!(
                 "{carrier} of {emitter} comes to {node} and never ends; nobody sends it"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The news that is said to have gone out last is on its way.
+fn check_before(signals: &Signals) -> Result<()> {
+    let news = signals.way.iter().filter(|(_, a)| !a.pulse);
+    let news = news.map(|(due, a)| (&a.emitter, &due.node, &due.carrier, due.at_ms));
+    let news: BTreeSet<(&String, &String, &String, Ms)> = news.collect();
+    for ((emitter, node, carrier), before) in &signals.hearers_before {
+        let sent = before.due_ms.map(|ms| (emitter, node, carrier, ms));
+        if sent.is_some_and(|sent| !news.contains(&sent)) {
+            return wrong(format!(
+                "{node} was told of {emitter} last, but that is not on its way"
             ));
         }
     }
@@ -643,7 +843,9 @@ mod tests {
 
     /// After the signals were written past their methods.
     fn list_again(w: &mut World) {
-        w.signals.lists = Lists::of(&w.places, &w.signals.air, &w.signals.way);
+        let s = &w.signals;
+        let (senders, hearers) = (&s.senders_before, &s.hearers_before);
+        w.signals.lists = Lists::of(&w.places, &s.air, &s.way, senders, hearers);
     }
 
     /// Something in every part: what lasts, a pulse, one whose law is gone and whose end is on its way.
@@ -694,6 +896,42 @@ mod tests {
             )])
             .into(),
             strides: BTreeMap::from([("x.o".to_string(), 0.25)]).into(),
+            // The end was told at this very instant, and news that would come later went for it.
+            senders_before: BTreeMap::from([
+                (
+                    two(GONE, "puff"),
+                    SenderBefore {
+                        at_ms: 1000,
+                        air: Some(air("puff", 4.0, None, 6.0)),
+                    },
+                ),
+                (
+                    two(ONE, "puff"),
+                    SenderBefore {
+                        at_ms: 1000,
+                        air: None,
+                    },
+                ),
+            ])
+            .into(),
+            hearers_before: BTreeMap::from([(
+                (GONE.to_string(), "x.o".to_string(), "puff".to_string()),
+                HearerBefore {
+                    at_ms: 1000,
+                    heard: Some(heard(None, true)),
+                    due_ms: Some(1500),
+                    overtaken: vec![(
+                        Due {
+                            at_ms: 1600,
+                            node: "x.o".to_string(),
+                            carrier: "puff".to_string(),
+                            number: 2,
+                        },
+                        vec![0.25, 0.5],
+                    )],
+                },
+            )])
+            .into(),
             lists: Lists::default(),
         };
         list_again(&mut w);
@@ -846,6 +1084,35 @@ mod tests {
             v["strides"]["x.o"] = json!(hex(0.0));
         });
         broken("of nobody", &|v| v["got"][0]["of"] = json!([]));
+        broken("missing senders_before", &|v| remove(v, "senders_before"));
+        broken("missing hearers_before", &|v| remove(v, "hearers_before"));
+        for (part, says) in [
+            ("senders_before", "sent before stands there twice"),
+            ("hearers_before", "is not free"),
+        ] {
+            broken(says, &|v| {
+                let first = v[part][0].clone();
+                v[part].as_array_mut().unwrap().push(first);
+            });
+        }
+        broken("at_ms must be a whole number from 0 to 1000", &|v| {
+            v["senders_before"][0]["at_ms"] = json!(1001);
+        });
+        broken("at_ms must be a whole number from 0 to 1000", &|v| {
+            v["hearers_before"][0]["at_ms"] = json!(1001);
+        });
+        broken("sent from x.q, which is no node", &|v| {
+            v["senders_before"][1]["air"]["from"] = json!("x.q");
+        });
+        broken("but that is not on its way", &|v| {
+            v["hearers_before"][0]["due_ms"] = json!(1501);
+        });
+        broken("nothing overtook what comes to x.o at 1499 ms", &|v| {
+            v["hearers_before"][0]["overtaken"][0]["at_ms"] = json!(1499);
+        });
+        broken("has the number 3, which is not free", &|v| {
+            v["hearers_before"][0]["overtaken"][0]["number"] = json!(3);
+        });
         broken("sends nothing that lasts", &|v| {
             v["heard"][0]["emitter"] = json!(BELL);
         });

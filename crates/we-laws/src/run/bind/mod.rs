@@ -1795,7 +1795,8 @@ mod tests {
             "near": {"nodes": {"n": at("5 m", json!({"got": "0"}))}},
             "far": {"nodes": {"n": at("9 m", json!({"got": "0"})), "o": air}, "links": [{"a": "n", "b": "o"}]},
             "open": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]},
-            "more": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]}
+            "more": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]},
+            "next": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]}
         });
         let mut s = Scene::of(&book, &things);
         for id in ["sends", "near"] {
@@ -1811,8 +1812,11 @@ mod tests {
         assert!(change.laws.is_empty());
         assert_eq!((&change.old, &change.new), (&both, &both));
         assert_eq!(change.same_nodes, both);
-        // A link that comes before the other one leads to another node with the same wind.
+        // A link that comes before the other one leads to another node. It counts also with the same wind, whatever was linked in between.
         let change = s.add("more").unwrap();
+        assert_eq!((change.old, change.new), (both.clone(), both));
+        // One that comes after it changes nothing.
+        let change = s.add("next").unwrap();
         assert_eq!((change.old, change.new), (set(&[]), set(&[])));
     }
 }

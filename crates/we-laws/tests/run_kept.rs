@@ -14,6 +14,7 @@ const HOUR: Ms = 60 * MINUTE;
 /// * `walks`: a number that grows by 1 a second, unless the node has a lord: then `obeys` stands there instead, by as much as the lord says;
 /// * `serves`: a number of the lord that grows by the weights of all who name him;
 /// * `calls`, `hears`: a pulse at 5 s, and who counts it; `sounds`: what lasts;
+/// * `wails`, `heeds`: what lasts and goes with the wind of the first outside node that is linked to the hearer;
 /// * `dries`: a reaction, for nodes that hold what it uses up.
 fn book() -> Value {
     json!({
@@ -26,7 +27,9 @@ fn book() -> Value {
             "weight": ["s^-1", "what it counts for"], "served": ["1", "what was done for him"],
             "tone": ["1", "how loud a call is"], "loud": ["1", "how loud it is all the time"],
             "hits": ["1", "calls that were heard"], "told": ["1", "calls that were sent"],
-            "soak": ["s^-1", "share that dries in a second"]
+            "soak": ["s^-1", "share that dries in a second"],
+            "shrill": ["1", "how loud it is in the wind"], "heed": ["1", "how often that was heard"],
+            "wind": ["m s^-1", "how fast the air goes"]
         },
         "kinds": {
             "ore": {"of": {"ore": 1}, "c_p": "1000 J kg^-1 K^-1"},
@@ -35,7 +38,10 @@ fn book() -> Value {
         },
         "paths": ["touch"],
         "reactions": [{"id": "drying", "turn": {"mud": -1, "sand": 1}, "by": ["dries"]}],
-        "carriers": {"hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"}},
+        "carriers": {
+            "hum": {"sends": {"v": "1"}, "speed": "10 m s^-1"},
+            "wail": {"sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "speed": "m.wind"}
+        },
         "laws": [
             {"id": "warms", "on": ["a", "b"], "path": "touch",
              "do": [{"energy": "l.lead*(a.T-b.T)", "from": "a", "to": "b"}]},
@@ -50,6 +56,9 @@ fn book() -> Value {
             {"id": "sounds", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
             {"id": "hears", "on": ["a"], "event": true, "when": "a.gets.hum.v>0.5",
              "do": [{"state": "a.hits", "by": "1"}]},
+            {"id": "wails", "on": ["a"], "do": [{"send": "wail", "with": {"v": "a.shrill"}}]},
+            {"id": "heeds", "on": ["a"], "event": true, "when": "a.gets.wail.v>0.5",
+             "do": [{"state": "a.heed", "by": "1"}]},
             {"id": "dries", "on": ["a", "r"], "do": [{"turn": "a.soak*left"}]}
         ]
     })
@@ -314,8 +323,15 @@ fn arrivals(c: &Checked, mut between: impl FnMut(&mut World, Ms)) -> World {
     w
 }
 
-/// Everything that the tests with arrivals place.
+/// Everything that the tests with arrivals place. A breeze goes before a gale by name, and both before the air of the whistle, which goes as fast as
+/// the breeze.
 fn guests() -> Checked {
+    let air = |wind: &str| json!({"outside": true, "par": {"wind": wind}});
+    let blows = |wind: &str| json!({"nodes": {"air": air(wind)}, "links": [{"a": "air", "b": "whistle.ear"}]});
+    let mut whistle = at(0.0, json!({"state": {"shrill": "1"}}));
+    whistle["nodes"]["ear"] = at(34.0, json!({"state": {"heed": "0"}}))["nodes"]["n"].clone();
+    whistle["nodes"]["air"] = air("5 m s^-1");
+    whistle["links"] = json!([{"a": "air", "b": "ear"}]);
     let follower = |weight: &str| {
         json!({"nodes": {"n": {
             "ref": {"lord": "king.n"}, "par": {"weight": weight}, "state": {"steps": "0"}
@@ -330,6 +346,9 @@ fn guests() -> Checked {
             "nodes": {"n": {"stuff": {"ore": "1 kg"}, "T": "400 K", "par": {"soak": "0.001 s^-1"}}},
             "links": [{"a": "n", "b": "pair.cold", "par": {"wire": "1 W K^-1"}}]
         },
+        "whistle": whistle,
+        "gale": blows("50 m s^-1"),
+        "breeze": blows("5 m s^-1"),
         "horn": horn(),
         "bell": at(120.0, json!({"state": {"loud": "2"}})),
         "ear": at(50.0, json!({"state": {"hits": "0"}}))
@@ -380,10 +399,13 @@ fn two_things_that_come_at_one_instant_may_come_in_either_order() {
         ["bell", "ear"],
         ["lid", "horn"],
         ["horn", "ear"],
+        ["gale", "breeze"],
     ] {
         let [mut w, mut other] = [pair, [pair[1], pair[0]]].map(|ids| {
             let mut w = empty(&c);
-            w.place("pair", &c.things["pair"]).unwrap();
+            for id in ["pair", "whistle"] {
+                w.place(id, &c.things[id]).unwrap();
+            }
             w.run_to(333_333).unwrap();
             for id in ids {
                 w.place(id, &c.things[id]).unwrap();
