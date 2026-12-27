@@ -32,7 +32,8 @@ const SUGGESTIONS: usize = 5;
 ///
 /// Reads the shipped library, book and things and `file` ([`crate::laws`]); any fault in them is a refusal with the first fault. Places
 /// all things that `file` holds, in the order of their names, at instant 0; a file without things is refused. Runs with the
-/// ordinary tolerance to each instant of `at` (sorted, doubles once; one after the end of `span` is refused) and to the end.
+/// ordinary tolerance to each instant of `at` (sorted, doubles once; one after the end of `span` is refused) and to the end. Events, gaps,
+/// the outside and the books are those of the end, where the last state stands.
 ///
 /// The answer:
 /// `{"ok": true, "wakes": {<thing>: {"laws": [..], "at_once": [..]}}, "states": [{"at_ms": .., "nodes": {<node>: {<word>: {"value": .., "unit": ..}}},
@@ -47,7 +48,7 @@ pub fn run(
     laws_dir: Option<&Path>,
 ) -> Result<Outcome, CliError> {
     let end = time_ms(span)?;
-    let mut stops = BTreeSet::from([end]);
+    let mut stops = BTreeSet::new();
     for text in at {
         let ms = time_ms(text)?;
         if ms > end {
@@ -80,21 +81,22 @@ pub fn run(
         })
         .collect();
 
-    let mut states = Vec::with_capacity(stops.len());
+    // The end is told once, also if `at` names it.
+    stops.remove(&end);
+    let mut states = Vec::with_capacity(stops.len() + 1);
     for ms in stops {
-        world
-            .run_to(ms)
-            .map_err(|e| refuse(format!("the run stopped at {} ms: {e}", world.now_ms())))?;
-        // On a copy whose nodes all stand at this instant, so that no question steps again.
-        let now = world.look(ms).map_err(|e| refuse(e.to_string()))?;
-        states.push(state(&now)?);
+        states.push(state(&stand(&mut world, ms)?)?);
     }
-    let events: Vec<Value> = world
+    // All that follows is told from where the last state is told: in `world` a step that passes the end still waits, with its gaps
+    // and with what it moves.
+    let last = stand(&mut world, end)?;
+    states.push(state(&last)?);
+    let events: Vec<Value> = last
         .events()
         .iter()
         .map(|e| json!({"at_ms": e.at_ms, "law": e.law, "node": e.node, "done": e.done}))
         .collect();
-    let gaps: Vec<Value> = world
+    let gaps: Vec<Value> = last
         .gaps()
         .map(|g| {
             json!({
@@ -105,12 +107,12 @@ pub fn run(
             })
         })
         .collect();
-    let outside: Vec<Value> = world
+    let outside: Vec<Value> = last
         .account()
         .into_iter()
         .map(|a| json!({"name": a.name, "value": a.amount, "unit": a.unit}))
         .collect();
-    let off = world.books().map_err(|e| refuse(e.to_string()))?;
+    let off = last.books().map_err(|e| refuse(e.to_string()))?;
     let close = off.is_zero();
     Ok(Outcome {
         value: Some(json!({
@@ -254,6 +256,15 @@ fn place(world: &mut World, id: &str, thing: &Thing) -> Result<(), CliError> {
     world
         .place(id, thing)
         .map_err(|e| refuse(format!("{id} cannot be placed: {e}")))
+}
+
+/// Runs to `ms` and gives a copy whose nodes all stand at this instant, so that no question steps again. The world itself keeps its
+/// longer steps, so a stop changes nothing that comes after it.
+fn stand(world: &mut World, ms: i64) -> Result<World, CliError> {
+    world
+        .run_to(ms)
+        .map_err(|e| refuse(format!("the run stopped at {} ms: {e}", world.now_ms())))?;
+    world.look(ms).map_err(|e| refuse(e.to_string()))
 }
 
 /// Every word of every node and link, at the instant at which the world stands.
@@ -478,6 +489,59 @@ mod tests {
         ] {
             let want = json!({"word": word, "unit": unit, "meaning": meaning});
             assert_eq!(lack_json(&loaded.book, word), want);
+        }
+    }
+
+    /// The steps of a constant rate grow, each to 8 times the one before: from 599 s on one step passes the end of the run, and in it
+    /// the condition loses its value.
+    #[test]
+    fn a_gap_in_the_step_that_passes_the_end_is_told() {
+        let given = json!({
+            "book": {
+                "words": {"sunk": ["1", "a number that falls"], "mark": ["1", "1: it was set"]},
+                "laws": [
+                    {"id": "sinks", "on": ["a"], "status": "decided",
+                     "do": [{"state": "a.sunk", "by": "-0.001 s^-1"}]},
+                    {"id": "marks", "on": ["a"], "event": true, "status": "decided",
+                     "when": "sqrt(a.sunk)>2", "do": [{"state": "a.mark", "by": "1"}]}
+                ]
+            },
+            "things": {"lone": {"nodes": {"body": {
+                "stuff": {"iron": "1 kg"}, "T": "300 K", "state": {"sunk": "3", "mark": "0"}
+            }}}}
+        });
+        let file =
+            std::env::temp_dir().join(format!("we-laws-run-end-{}.json", std::process::id()));
+        std::fs::write(&file, given.to_string()).unwrap();
+        let told = |at: &[String]| run(&file, "1h", at, None).unwrap();
+        let plain = told(&[]);
+        let looked = told(&["1h".to_string(), "10m".to_string(), "1m".to_string()]);
+        std::fs::remove_file(&file).unwrap();
+
+        assert_eq!(plain.exit, EXIT_OK);
+        let (plain, looked) = (plain.value.unwrap(), looked.value.unwrap());
+        let sunk = &plain["states"][0]["nodes"]["lone.body"]["sunk"]["value"];
+        assert!((sunk.as_f64().unwrap() + 0.6).abs() < 1e-6, "{plain}");
+        // It falls below 0 after 3000 s. A gap has the instant at which its step began.
+        let gaps = plain["gaps"].as_array().unwrap();
+        assert_eq!(gaps.len(), 1, "{plain}");
+        assert_eq!(gaps[0]["at"], "marks@lone.body");
+        assert_eq!(gaps[0]["sort"], "math");
+        assert_eq!(gaps[0]["text"], "cannot be computed: sqrt");
+        let since = gaps[0]["at_ms"].as_i64().unwrap();
+        assert!((1..=3_000_000).contains(&since), "{since}");
+
+        // Stops, also one at the end, change nothing of what is told at the end.
+        let at: Vec<&Value> = looked["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| &s["at_ms"])
+            .collect();
+        assert_eq!(at, [60_000, 600_000, 3_600_000]);
+        assert_eq!(looked["states"][2], plain["states"][0]);
+        for part in ["events", "gaps", "outside", "books"] {
+            assert_eq!(looked[part], plain[part], "{part}");
         }
     }
 

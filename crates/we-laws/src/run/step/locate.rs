@@ -1,11 +1,12 @@
 //! The first ms inside a step at which a condition is not what it was (`prove`, `first`, `locate` of kernel.py).
 use super::super::bind::{Bound, Gate, Leaf, Pulse};
-use super::super::gauge::Reader;
+use super::super::gauge::{Reader, EMPTY};
 use super::super::store::SlotId;
+use super::super::world::GapNote;
 use super::super::Ms;
 use super::eval::{capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
 use super::solve::allowed;
-use super::stretch::Course;
+use super::stretch::{Course, Stretch};
 use crate::expr::line::Val;
 use crate::expr::run::{run, Stop};
 use std::collections::BTreeMap;
@@ -45,12 +46,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
     let Some(island) = binding.islands.get(course.island) else {
         return found;
     };
-    let mut look = Look {
-        course,
-        places: BTreeMap::new(),
-        numbers: Vec::new(),
-        lines: Vec::new(),
-    };
+    let mut look = Look::new(course);
     let laws: Vec<(usize, &Bound, &Flags)> = island
         .laws
         .iter()
@@ -87,6 +83,27 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
     ended.retain(|(_, m)| *m <= found.end_ms);
     found.armed = ended.into_iter().map(|(l, _)| l).collect();
     found
+}
+
+/// The gaps of conditions that lose their value inside the step, its end included. For a step that is taken, and over all of it.
+///
+/// * The rule is that of [`Flags::gap`] at each ms: the first leaf that cannot be worked out, told if the law is not on. The gaps at the
+///   start itself are in the flags with which the step began.
+/// * It is proved on lines that there is no such ms in a stretch, or that all of them have the same gap; else the stretch is halved as in
+///   [`locate`], with the same limits. So a value that is lost and comes back is told too. Each sort is told once for each law, in the
+///   order of time.
+/// * Dated rows are left out: their condition is asked only at their dates, and a step starts at each.
+pub fn lost(course: &Course<'_>) -> Vec<GapNote> {
+    let binding = course.ctx.binding;
+    let Some(island) = binding.islands.get(course.island) else {
+        return Vec::new();
+    };
+    let mut look = Look::new(course);
+    let laws = island.laws.iter().filter_map(|l| binding.laws.get(*l));
+    laws.filter(|law| !law.leaves.is_empty() && !matches!(law.pulse, Pulse::Dated { .. }))
+        .filter(|law| moves(course, law))
+        .flat_map(|law| look.lost(law))
+        .collect()
 }
 
 /// Does anything that the law reads change in the step?
@@ -178,6 +195,20 @@ fn sure_leaf(leaf: &Leaf, lo: f64, hi: f64) -> Sure {
     }
 }
 
+/// Halvings for a law.
+fn halvings(law: &Bound) -> u32 {
+    match law.pulse {
+        Pulse::Running => HALVINGS_ROW,
+        Pulse::Event | Pulse::Dated { .. } => HALVINGS_EVENT,
+    }
+}
+
+/// The places that are looked at if a stretch is too tangled to prove.
+fn places(from: Ms, to: Ms) -> impl Iterator<Item = Ms> {
+    let place = move |i: Ms| from + ((to - from) * i / PLACES).max(1);
+    (1..=PLACES).map(place).take_while(move |m| *m <= to)
+}
+
 fn ends(v: Val) -> (f64, f64) {
     match v {
         Val::Still(x) => (x, x),
@@ -192,6 +223,38 @@ struct Look<'a> {
     places: BTreeMap<Ms, Vec<f64>>,
     numbers: Vec<f64>,
     lines: Vec<Val>,
+}
+
+/// The leaves of a law over a stretch.
+struct Judged {
+    leaves: Vec<Sure>,
+    /// Is there a gap in them? Yes: the same one at every ms. No: at none.
+    gap: Sure,
+}
+
+/// Does a law act over the whole stretch: does `when` hold, and is there something of all it eats?
+fn acts(law: &Bound, stretch: &Stretch<'_>, leaves: &[Sure]) -> Sure {
+    let mut on = sure_gate(&law.when, leaves);
+    for s in &law.eats {
+        if on == Sure::Yes {
+            on = stretch.level(*s).map_or(Sure::Open, |v| {
+                let (lo, hi) = ends(v);
+                Sure::of(lo > 0.0, hi <= 0.0)
+            });
+        }
+    }
+    on
+}
+
+impl<'a> Look<'a> {
+    fn new(course: &'a Course<'a>) -> Look<'a> {
+        Look {
+            course,
+            places: BTreeMap::new(),
+            numbers: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
 }
 
 impl Look<'_> {
@@ -222,14 +285,22 @@ impl Look<'_> {
         Told::of(law, self.flags(law, ms)) != *base
     }
 
-    /// What the conditions are over the whole stretch. None: it is not proved.
-    fn prove(&mut self, law: &Bound, from: Ms, to: Ms) -> Option<Told> {
-        let course = self.course;
-        let stretch = course.stretch(from, to);
+    /// What the leaves are over the stretch.
+    fn judge(&mut self, law: &Bound, stretch: &Stretch<'_>) -> Judged {
+        let mut gap = Sure::No;
         let mut leaves = Vec::with_capacity(law.leaves.len());
         for leaf in &law.leaves {
-            let lib = &course.ctx.book.library;
-            let margin = run(lib, &leaf.margin, &stretch, &[], &mut self.lines);
+            let lib = &self.course.ctx.book.library;
+            let margin = run(lib, &leaf.margin, stretch, &[], &mut self.lines);
+            // The first leaf that has a gap, or may have one, decides.
+            if gap == Sure::No {
+                gap = match margin {
+                    Ok(_) => Sure::No,
+                    Err(Stop::Math(what)) if what == EMPTY => Sure::No,
+                    Err(Stop::Range { .. } | Stop::Math(_)) => Sure::Yes,
+                    Err(Stop::Unsure) => Sure::Open,
+                };
+            }
             leaves.push(match margin {
                 Ok(v) => {
                     let (lo, hi) = ends(v);
@@ -240,13 +311,15 @@ impl Look<'_> {
                 Err(Stop::Range { .. } | Stop::Math(_)) => Sure::No,
             });
         }
-        let mut on = sure_gate(&law.when, &leaves).told()?;
-        for s in &law.eats {
-            if on {
-                let (lo, hi) = ends(stretch.level(*s).ok()?);
-                on = Sure::of(lo > 0.0, hi <= 0.0).told()?;
-            }
-        }
+        Judged { leaves, gap }
+    }
+
+    /// What the conditions are over the whole stretch. None: it is not proved.
+    fn prove(&mut self, law: &Bound, from: Ms, to: Ms) -> Option<Told> {
+        let course = self.course;
+        let stretch = course.stretch(from, to);
+        let leaves = self.judge(law, &stretch).leaves;
+        let on = acts(law, &stretch, &leaves).told()?;
         if law.pulse != Pulse::Running {
             return Some(Told::event(on));
         }
@@ -259,10 +332,7 @@ impl Look<'_> {
 
     /// The first ms after `from`, up to `to`, at which the conditions are not `base`.
     fn first(&mut self, law: &Bound, base: &Told, from: Ms, to: Ms) -> Option<Ms> {
-        let most = match law.pulse {
-            Pulse::Running => HALVINGS_ROW,
-            Pulse::Event | Pulse::Dated { .. } => HALVINGS_EVENT,
-        };
+        let most = halvings(law);
         let mut todo = vec![(from, to)];
         let mut looked = 0;
         while let Some((a, b)) = todo.pop() {
@@ -298,11 +368,7 @@ impl Look<'_> {
     /// Too tangled to prove: looks at a few places of what is left, and then for the change before the first that differs.
     fn by_places(&mut self, law: &Bound, base: &Told, from: Ms, to: Ms) -> Option<Ms> {
         let mut same = from;
-        for i in 1..=PLACES {
-            let m = from + ((to - from) * i / PLACES).max(1);
-            if m > to {
-                break;
-            }
+        for m in places(from, to) {
             if !self.differs(law, base, m) {
                 same = m;
                 continue;
@@ -319,6 +385,65 @@ impl Look<'_> {
             return Some(other);
         }
         None
+    }
+
+    /// See [`lost`].
+    fn lost(&mut self, law: &Bound) -> Vec<GapNote> {
+        let most = halvings(law);
+        let mut notes = Vec::new();
+        let mut todo = vec![(0, self.course.length_ms)];
+        let mut looked = 0;
+        while let Some((a, b)) = todo.pop() {
+            looked += 1;
+            if looked > most {
+                let end = todo.first().map_or(b, |(_, end)| *end);
+                for m in places(a, end) {
+                    self.note(law, m, &mut notes);
+                }
+                break;
+            }
+            match self.gap(law, a, b) {
+                Sure::No => continue,
+                // One ms stands for all. If it has no gap, nothing was proved.
+                Sure::Yes if self.note(law, a.saturating_add(1).min(b), &mut notes) => continue,
+                Sure::Yes | Sure::Open => {}
+            }
+            if b - a <= 1 {
+                self.note(law, b, &mut notes);
+                continue;
+            }
+            let middle = a + (b - a) / 2;
+            todo.push((middle, b));
+            todo.push((a, middle));
+        }
+        notes
+    }
+
+    /// Is there a gap to tell over a stretch? Yes: the same one at every ms. No: at none.
+    fn gap(&mut self, law: &Bound, from: Ms, to: Ms) -> Sure {
+        let course = self.course;
+        let stretch = course.stretch(from, to);
+        let judged = self.judge(law, &stretch);
+        match (judged.gap, acts(law, &stretch, &judged.leaves)) {
+            (Sure::No, _) | (_, Sure::Yes) => Sure::No,
+            (Sure::Yes, Sure::No) => Sure::Yes,
+            _ => Sure::Open,
+        }
+    }
+
+    /// Notes the gap that a law has at this ms, once for each sort. False: it has none, or the law is on.
+    fn note(&mut self, law: &Bound, ms: Ms, notes: &mut Vec<GapNote>) -> bool {
+        let here = self.flags(law, ms);
+        let Some(gap) = here.gap else {
+            return false;
+        };
+        if here.on {
+            return false;
+        }
+        if notes.iter().all(|n| n.sort != gap.sort) {
+            notes.push(gap);
+        }
+        true
     }
 
     /// Where the step must end because of a running row, at most `end`.
@@ -399,8 +524,10 @@ mod tests {
     use super::super::super::store::Stores;
     use super::super::Ctx;
     use super::*;
-    use crate::{check, Sources};
-    use serde_json::json;
+    use crate::thing::Thing;
+    use crate::{check, Book, Sources, World};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
 
     #[test]
     fn a_gate_is_sure_as_soon_as_one_leaf_settles_it() {
@@ -414,9 +541,13 @@ mod tests {
         assert_eq!((and(&[]), or(&[])), (Sure::Yes, Sure::No));
     }
 
-    /// x runs evenly from `from` to `to` in one step of 10 s. Where the step must end because of an event with the condition `when`, and
-    /// what a look at every ms says. `t.sq` is the square of a number from 0 to 1.
-    fn even_run(when: &str, from: f64, to: f64) -> (Ms, Option<Ms>) {
+    /// The law `e`: an event that does next to nothing.
+    fn event(when: &str) -> Value {
+        json!({"id": "e", "on": ["a"], "event": true, "when": when, "do": [{"state": "a.y", "by": "1"}]})
+    }
+
+    /// A book with these laws, and the thing `t` with the one node `a`, which is empty. `t.sq` is the square of a number from 0 to 1.
+    fn checked(laws: Value, x: f64) -> (Book, Thing) {
         let formula = json!([{
             "id": "t.sq", "science": "test", "title": "a square", "kind": "value", "status": "model", "expr": "a*a",
             "in": {"a": {"unit": "1", "desc": "a number", "min": 0.0, "max": 1.0}},
@@ -429,21 +560,35 @@ mod tests {
         let book = json!({
             "world": {"T_air": "300 K"},
             "words": {"x": ["1", "a number"], "y": ["1", "another number"]},
-            "laws": [{"id": "e", "on": ["a"], "event": true, "when": when, "do": [{"state": "a.y", "by": "1"}]}]
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": laws
         });
-        let state = json!({"x": from.to_string(), "y": "0"});
-        let things = json!({"t": {"nodes": {"a": {"state": state}}}});
+        let state = json!({"x": x.to_string(), "y": "0"});
+        let things = json!({"t": {"nodes": {"a": {"stuff": {"k1": "0 kg"}, "state": state}}}});
         let mut sources = Sources::default();
         for (name, v) in [("formulas", formula), ("book", book), ("things", things)] {
             sources.add(name, &v.to_string()).unwrap();
         }
         let c = check(&sources, false);
         assert!(c.ok(), "{:?}", c.first_fault());
-        let book = c.book.unwrap();
+        (c.book.unwrap(), c.things["t"].clone())
+    }
+
+    /// What a search says, and what a look at every ms says.
+    struct Run {
+        /// Where the step must end.
+        end_ms: Ms,
+        first_on: Option<Ms>,
+        /// The sorts of the gaps.
+        lost: Vec<String>,
+        seen: Vec<String>,
+    }
+
+    /// x runs evenly from `from` to `to` in one step of 10 s, beside an event with the condition `when`.
+    fn even_run(when: &str, from: f64, to: f64) -> Run {
+        let (book, thing) = checked(json!([event(when)]), from);
         let (mut places, mut stores) = (Places::default(), Stores::default());
-        places
-            .add(&book, &mut stores, "t", &c.things["t"], 0)
-            .unwrap();
+        places.add(&book, &mut stores, "t", &thing, 0).unwrap();
         let binding = Binding::make(&book, &mut places, &mut stores).unwrap();
         let ctx = Ctx {
             book: &book,
@@ -474,10 +619,24 @@ mod tests {
             };
             flags(&point, &binding.laws[0], &mut Vec::new())
         };
-        let before = at(0);
-        assert!(!before.on);
-        let found = locate(&course, &[before]);
-        (found.end_ms, (1..=10_000).find(|ms| at(*ms).on))
+        let found = locate(&course, &[at(0)]);
+        let (mut first_on, mut seen) = (None, Vec::new());
+        for ms in 1..=10_000 {
+            let here = at(ms);
+            if here.on {
+                first_on = first_on.or(Some(ms));
+            } else if let Some(gap) = here.gap {
+                if !seen.contains(&gap.sort) {
+                    seen.push(gap.sort);
+                }
+            }
+        }
+        Run {
+            end_ms: found.end_ms,
+            first_on,
+            lost: lost(&course).into_iter().map(|n| n.sort).collect(),
+            seen,
+        }
     }
 
     #[test]
@@ -490,9 +649,59 @@ mod tests {
             (window, -3.0, 1.0, 9000),
             ("sqrt(a.x)>0.6 and a.x<0.38", -3.0, 1.0, 8400),
         ] {
-            let (got, want) = even_run(when, from, to);
-            assert_eq!(Some(got), want, "{when}");
+            let ran = even_run(when, from, to);
+            let got = ran.end_ms;
+            assert_eq!(Some(got), ran.first_on, "{when}");
             assert!((about..=about + 2).contains(&got), "{when}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_lost_inside_a_step_is_told_as_a_look_at_every_ms_would() {
+        let (math, range) = ("math", "range t.sq.a");
+        let cases: [(&str, &[&str]); 9] = [
+            // It is lost in the middle and comes back: for 5 s, and for 20 ms.
+            ("sqrt(abs(a.x)-0.5)>9", &[math]),
+            ("sqrt(abs(a.x)-0.002)>9", &[math]),
+            // It is lost and stays so.
+            ("sqrt(-a.x)>9", &[math]),
+            // Another part makes the condition false anyway: a gap all the same.
+            ("a.y>5 and sqrt(abs(a.x)-0.5)>9", &[math]),
+            // Another part makes it true: nothing is missing.
+            ("a.y<5 or sqrt(abs(a.x)-0.5)>9", &[]),
+            // Two parts, lost at different times.
+            ("sqrt(abs(a.x)-0.5)>9 and t.sq(a=a.x+0.9)>2", &[range, math]),
+            // The temperature of something empty is no gap, but hides none.
+            ("a.T>1 K and a.x>9", &[]),
+            ("a.T>1 K and sqrt(abs(a.x)-0.5)>9", &[math]),
+            ("sqrt(abs(a.x)+0.5)>9", &[]),
+        ];
+        for (when, want) in cases {
+            let ran = even_run(when, -1.0, 1.0);
+            assert_eq!(ran.seen, want, "{when}");
+            assert_eq!(ran.lost, want, "{when}");
+        }
+    }
+
+    #[test]
+    fn a_world_tells_a_value_that_was_lost_between_the_starts_of_two_steps() {
+        // x is 0.3 at first and -0.2 at the end. The first condition has no value after 300 s, the second none from 200 s to 400 s.
+        let falls =
+            json!({"id": "falls", "on": ["a"], "do": [{"state": "a.x", "by": "-0.001 s^-1"}]});
+        for when in ["sqrt(a.x)>2", "sqrt(abs(a.x)-0.1)>2"] {
+            let (book, thing) = checked(json!([falls, event(when)]), 0.3);
+            let mut w = World::new(Arc::new(book), World::TOLERANCE).unwrap();
+            w.place("t", &thing).unwrap();
+            let told = |until: Ms| -> Vec<String> {
+                let w = w.look(until).unwrap();
+                assert!(w.events().is_empty(), "{when}");
+                let all = w.gaps().map(|g| &g.note);
+                all.map(|n| format!("{} {}: {}", n.at, n.sort, n.text))
+                    .collect()
+            };
+            assert_eq!(told(199_000), Vec::<String>::new(), "{when}");
+            let gap = "e@t.a math: cannot be computed: sqrt";
+            assert_eq!(told(500_000), [gap], "{when}");
         }
     }
 }

@@ -201,6 +201,29 @@ fn a_cold_box_stays_between_its_two_marks() {
     assert!(warmth.iter().all(holds), "{warmth:?}");
 }
 
+/// Gas that a turn gives back has the warmth of the side that gives it. The prototype takes that of the other side, so the heat the
+/// outside got in these two cases is worked out without either kernel, from the equation of the law:
+/// dm/dt = (sol * 0.79 * p * flesh - m) / tau, solved exactly on each stretch where the depth changes evenly. Each kg that goes in
+/// takes 1040 * (288.15 - 298.15) J from the outside, each kg that comes out brings 1040 * (310 - 298.15) J. The flesh cools by
+/// less than 3e-4 K; that is left out. With 288.15 K both ways it would be 0.1987 J and 0.6600 J.
+#[test]
+fn gas_that_comes_back_brings_the_warmth_of_its_giver() {
+    let tight = Plan {
+        tight: true,
+        ..Plan::default()
+    };
+    for (id, want) in [("life.diver_fast", 6.5656), ("life.diver_slow", 7.9241)] {
+        let run = Case::load(id).unwrap().run(&tight);
+        let rows = run.last.account();
+        let heat = rows.iter().find(|row| row.name == "x.here.H").unwrap();
+        assert!(
+            (heat.amount - want).abs() < 1e-3,
+            "{id}: {:e} J is not {want} J",
+            heat.amount
+        );
+    }
+}
+
 /// What the case says under `same_as`: laws written with a hundredth of the pace give after 2000 minutes what the shipped
 /// ones give after 20.
 #[test]

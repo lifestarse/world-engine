@@ -1,5 +1,5 @@
 {
- "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). Sending is written as energy that moves to the carrier, as sends_as_moves in tests/common/case.rs does; a flow to a carrier is not watched for the end of the heat of its giver, as a send is not. J for energy, the unit of the kind for the others.",
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). Sending is written as energy that moves to the carrier, as sends_as_moves in tests/common/case.rs does; a flow to a carrier is not watched for the end of the heat of its giver, as a send is not. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J.",
  "attack.cold_box": {
   "normal": {
    "at_ms": 172800000,
@@ -320,14 +320,14 @@
   "normal": {
    "at_ms": 10800000,
    "amounts": {
-    "x.here.H": 0.19862038022428344,
+    "x.here.H": 6.5661792488861215,
     "x.here.kg.nitrogen": -1.9098113483103806e-05
    }
   },
   "tight": {
    "at_ms": 10800000,
    "amounts": {
-    "x.here.H": 0.19865815809333937,
+    "x.here.H": 6.565547981626578,
     "x.here.kg.nitrogen": -1.91017459705134e-05
    }
   }
@@ -336,14 +336,14 @@
   "normal": {
    "at_ms": 10800000,
    "amounts": {
-    "x.here.H": 0.6600230458912171,
+    "x.here.H": 7.925784089071693,
     "x.here.kg.nitrogen": -6.346375441261717e-05
    }
   },
   "tight": {
    "at_ms": 10800000,
    "amounts": {
-    "x.here.H": 0.6600379694534053,
+    "x.here.H": 7.924041445347792,
     "x.here.kg.nitrogen": -6.346518937051974e-05
    }
   }

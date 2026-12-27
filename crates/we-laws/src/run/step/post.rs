@@ -652,15 +652,22 @@ fn grains(ctx: &Ctx<'_>, d: &Deed<'_>) -> Result<Vec<(SlotId, Grains)>> {
     Ok(out)
 }
 
-/// `x` as a whole number that an i64 holds.
-fn whole(x: f64) -> Option<i64> {
-    let n = math::round_half_even(x);
-    ((x - n).abs() <= 1e-9 && n.abs() < 1e15).then_some(n as i64)
+/// `n` times `factor` as a whole number that an i64 holds. With the factor 1 it must be whole as it stands; else it may be off by
+/// the rounding of a decimal number and of the product. That is a share of the number itself, so a small one never becomes 0.
+fn whole(n: f64, factor: f64) -> Option<i64> {
+    let x = n * factor;
+    let near = math::round_half_even(x);
+    let slack = if factor == 1.0 {
+        0.0
+    } else {
+        4.0 * f64::EPSILON * x.abs()
+    };
+    ((x - near).abs() <= slack && near.abs() < 1e15).then_some(near as i64)
 }
 
 /// The numbers of a turn times `factor`, if they are all whole then.
 fn all_whole(parts: &[Part], factor: f64) -> Option<Vec<i64>> {
-    parts.iter().map(|p| whole(p.n * factor)).collect()
+    parts.iter().map(|p| whole(p.n, factor)).collect()
 }
 
 fn turn(
@@ -749,6 +756,10 @@ mod tests {
 
     /// A world with these things, under their own names.
     fn world(laws: Value, things: &Value) -> World {
+        reacting(laws, json!([]), things)
+    }
+
+    fn reacting(laws: Value, reactions: Value, things: &Value) -> World {
         let book = json!({
             "world": {"T_air": "300 K", "c": "299792458 m s^-1"},
             "cycles": {"round": "40 s"},
@@ -760,9 +771,12 @@ mod tests {
             // Only the first one can have a temperature.
             "kinds": {
                 "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
-                "k2": {"of": {"e": 1}, "h": "1e4 J kg^-1"}
+                "k2": {"of": {"e": 1}, "h": "1e4 J kg^-1"},
+                "k3": {"of": {"e": 1}},
+                "k4": {"of": {"e": 1}}
             },
             "carriers": {"rays": {"sends": {"P": "W"}, "speed": "w.c", "carries": "energy"}},
+            "reactions": reactions,
             "laws": laws
         });
         let mut s = Sources::default();
@@ -843,6 +857,59 @@ mod tests {
         assert_eq!(get(&w, "t.b", "kg.k2"), 1.0);
         assert_eq!(get(&w, "t.a", "heat"), 0.0);
         assert_eq!(get(&w, "t.b", "heat"), 0.0);
+    }
+
+    #[test]
+    fn only_what_is_whole_counts_as_whole() {
+        for x in [1e-10, -1e-10, 0.999_999_999_9, 1.0 + f64::EPSILON, 0.5] {
+            assert_eq!(whole(x, 1.0), None, "{x}");
+        }
+        assert_eq!(whole(-3.0, 1.0), Some(-3));
+        // 0.07*100 is 7.000000000000001 in f64.
+        assert_eq!(whole(0.07, 100.0), Some(7));
+        assert_eq!(whole(-0.29, 100.0), Some(-29));
+        for x in [1e-10, 1e-16, 0.070_000_000_01] {
+            for factor in FACTORS {
+                assert_eq!(whole(x, factor), None, "{x} {factor}");
+            }
+        }
+    }
+
+    /// 1000 kg turn at once in a node with 2000 kg of k1 and 1 kg of k4.
+    fn turned(turn: Value) -> World {
+        let laws = json!([{
+            "id": "turns", "on": ["a", "r"], "event": true, "num": {"lot": "1000 kg"}, "do": [{"turn": "lot"}]
+        }]);
+        let reactions = json!([{"id": "r1", "by": ["turns"], "turn": turn}]);
+        let node = json!({"stuff": {"k1": "2000 kg", "k3": "0 kg", "k4": "1 kg"}});
+        let mut w = reacting(laws, reactions, &json!({"t": {"nodes": {"a": node}}}));
+        w.run_to(1000).unwrap();
+        assert!(w.events()[0].done, "{:?}", gaps(&w));
+        assert!(w.books().unwrap().is_zero());
+        // The rest of the mass may have gone here.
+        assert!((get(&w, "t.a", "kg.k1") - 1000.0).abs() < 1e-11);
+        w
+    }
+
+    #[test]
+    fn a_trace_in_a_reaction_is_made_and_used_up() {
+        for (turn, k3, k4) in [
+            (
+                json!({"k1": -1, "k3": 0.999_999_999_9, "k4": 1e-10}),
+                999.999_999_9,
+                1e-7,
+            ),
+            (
+                json!({"k1": -1, "k3": 1.000_000_000_1, "k4": -1e-10}),
+                1000.000_000_1,
+                -1e-7,
+            ),
+        ] {
+            let w = turned(turn);
+            let (made, trace) = (get(&w, "t.a", "kg.k3"), get(&w, "t.a", "kg.k4") - 1.0);
+            assert!((made - k3).abs() < 1e-11, "{made} not {k3}");
+            assert!((trace - k4).abs() < 1e-14, "{trace} not {k4}");
+        }
     }
 
     const ACCOUNT: &str = "~out.E.given/fills";

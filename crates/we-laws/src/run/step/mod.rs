@@ -6,7 +6,7 @@
 //! | [`stretch`] | all stores over a part of a step, as lines | `Bend`, `bent`, `at` |
 //! | [`solve`] | ROS2 with an error estimate | `solve_step`, `denom` |
 //! | [`post`] | amounts become grains; nobody gives more than he has | `post` |
-//! | [`locate`] | the first ms at which a condition changes | `prove`, `first`, `locate` |
+//! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
@@ -97,7 +97,8 @@ pub struct Ahead {
 ///    not be passed: an input, or the end of a look). If `limit` is not after now and no event is due, the step has length 0 and changes nothing.
 /// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a node that still holds
 ///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms; what cannot be
-///    stepped even so stays for that ms, with the gap `cannot be stepped`.
+///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
+///    a gap ([`locate::lost`]).
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
 ///    left no room to grow. A step cut by `limit`, a date or a condition does not make the next one short.
 /// 5. More than [`BUDGET`] steps in one day: no step below 1 s, and the gap `needs more than 200000 steps in a day; held at 1 s`. That floor yields to
@@ -246,6 +247,7 @@ pub fn advance(
         out.armed.sort_unstable();
         out.armed.dedup();
         out.gaps.extend(done.gaps);
+        out.gaps.extend(locate::lost(&course));
         out.values = done.values;
         out.moved = done.moved;
         out.pace = Pace {
