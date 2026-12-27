@@ -151,7 +151,8 @@ pub(super) fn temperature(ctx: &Ctx<'_>, values: &[f64], w: &Warmth) -> Option<f
     Some(T0 + (level(ctx, values, w.heat) - bound) / c)
 }
 
-/// Calls `f` with every store that a flow reaches, and with what comes into it for one unit of the amount.
+/// Calls `f` with every store that a flow reaches, and with what comes into it for one unit of the amount. This is how the solver sees a
+/// flow; what is booked of a push is another matter ([`super::impulse`]).
 pub(super) fn reach(what: &What, mut f: impl FnMut(SlotId, f64)) {
     match what {
         What::Pair { from, to, .. } => {
@@ -159,7 +160,10 @@ pub(super) fn reach(what: &What, mut f: impl FnMut(SlotId, f64)) {
             f(*to, 1.0);
         }
         What::Turn { parts, .. } => parts.iter().for_each(|p| f(p.slot, p.n)),
-        What::State { slot } => f(*slot, 1.0),
+        What::State { slot, .. } => f(*slot, 1.0),
+        What::Push { speed, .. } | What::Follow { speed } => f(*speed, 1.0),
+        What::Work { store, gives } => f(*store, if *gives { -1.0 } else { 1.0 }),
+        What::Way { place, .. } => f(*place, 1.0),
     }
 }
 
@@ -170,7 +174,12 @@ pub(super) fn is_energy(ctx: &Ctx<'_>, what: &What) -> bool {
             .stores
             .row(*from)
             .is_some_and(|r| r.sort == Sort::Energy),
-        What::Turn { .. } | What::State { .. } => false,
+        What::Work { .. } => true,
+        What::Turn { .. }
+        | What::State { .. }
+        | What::Push { .. }
+        | What::Follow { .. }
+        | What::Way { .. } => false,
     }
 }
 

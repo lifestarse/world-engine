@@ -7,9 +7,11 @@ mod acts;
 pub mod build;
 mod conditions;
 pub mod islands;
+mod push;
 pub mod scope;
 
 use super::gauge::{Gauge, Warmth};
+use super::motion::Mover;
 use super::place::Places;
 use super::store::{SlotId, Stores};
 use super::Ms;
@@ -60,8 +62,21 @@ pub struct Part {
     pub kg: f64,
 }
 
-/// What a flow does with its amount. The parts to come add pushes (force, payer, taker, against whom), motion and, in
-/// branch 2, counted kinds.
+/// The work of changing the inertia of a node that moves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spin {
+    pub speed: SlotId,
+    /// Gives the work, or gets it.
+    pub pays: SlotId,
+}
+
+/// What a flow does with its amount. Branch 2 adds counted kinds.
+///
+/// **Motion.** A law that pushes has a [`What::Push`] and beside it flows that follow from it: [`What::Follow`] (another speed that
+/// changes with it) and [`What::Work`] (the power, out of who pays or into who takes the heat). These are there for the solver
+/// alone, so that slopes, errors, fading and the search for changes see all that a push does. When the amounts become grains
+/// ([`super::step::impulse`]) only the amount of the push counts; speeds and work are worked out from it so that the books close.
+/// The same holds for mass that takes its motion along ([`Bound::loads`]) and for an inertia that changes ([`Spin`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     /// The same number of grains leaves one store and enters the other (`two`). A negative amount flows back.
@@ -77,6 +92,35 @@ pub enum What {
     },
     State {
         slot: SlotId,
+        /// If it is the inertia of a motion of its node: one for each such motion.
+        spins: Vec<Spin>,
+    },
+    /// A force. The rate is force / inertia: the change of `speed`.
+    Push {
+        speed: SlotId,
+        /// The speed of the node it pushes against, if that one can move. It gets the same push the other way.
+        other: Option<SlotId>,
+        /// Pays while the push drives.
+        by: SlotId,
+        /// Takes the heat while the push brakes.
+        to: SlotId,
+        /// `by` is the heat of a node that is not outside, and the row does not say `makes_work`: such a push can only brake.
+        from_heat: bool,
+    },
+    /// The change of a speed that follows from another flow of the law. For the solver alone.
+    Follow {
+        speed: SlotId,
+    },
+    /// The power of a push, or what else becomes of the energy of motion. For the solver alone.
+    Work {
+        store: SlotId,
+        /// The amount leaves the store; else it enters it (and leaves it if it is below 0).
+        gives: bool,
+    },
+    /// What has a speed changes its place. The rate is the speed.
+    Way {
+        place: SlotId,
+        speed: SlotId,
     },
 }
 
@@ -86,7 +130,20 @@ impl What {
         match self {
             What::Pair { from, to, .. } => vec![*from, *to],
             What::Turn { parts, .. } => parts.iter().map(|p| p.slot).collect(),
-            What::State { slot } => vec![*slot],
+            What::State { slot, spins } => {
+                let spins = spins.iter().flat_map(|s| [s.speed, s.pays]);
+                std::iter::once(*slot).chain(spins).collect()
+            }
+            What::Push {
+                speed,
+                other,
+                by,
+                to,
+                ..
+            } => [*speed, *by, *to].into_iter().chain(*other).collect(),
+            What::Follow { speed } => vec![*speed],
+            What::Work { store, .. } => vec![*store],
+            What::Way { place, .. } => vec![*place],
         }
     }
 }
@@ -113,6 +170,26 @@ pub struct HeatPass {
     pub free: bool,
     /// The energy goes to a carrier. It may come from what the same row sets free, which is not counted as coming in.
     pub sent: bool,
+}
+
+/// One side of a [`Load`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadEnd {
+    /// None: it does not move on this way, or it is outside. Then it counts as standing still.
+    pub speed: Option<SlotId>,
+    /// The heat of the node, or the account of the energy that the outside gave.
+    pub heat: SlotId,
+}
+
+/// Mass that goes from one node to another takes its motion along, on one way on which the mass is the inertia of at least one of the two.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Load {
+    /// Place in [`Bound::flows`] of the pair or the turn that moves the mass.
+    pub flow: usize,
+    /// kg that go from `from` to `to` for one unit of its amount. Below 0 it goes back.
+    pub kg: f64,
+    pub from: LoadEnd,
+    pub to: LoadEnd,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -176,6 +253,9 @@ pub struct Bound {
     pub ifs: Vec<Gate>,
     pub flows: Vec<Flow>,
     pub heat: Vec<HeatPass>,
+    /// What is lifted here and paid by nobody (`lift`): if one of these is above 0, the law does nothing and says so.
+    pub lifts: Vec<Code>,
+    pub loads: Vec<Load>,
     /// What a turn that cannot run backwards uses up (not outside, running rows only): without it the row rests.
     pub eats: Vec<SlotId>,
     /// The givers and takers near whose end the row fades: kinds, and stores of energy that have a lower limit.
@@ -215,6 +295,8 @@ pub struct Island {
     pub moving: Vec<usize>,
     /// One for each node with something that holds heat.
     pub warmth: Vec<Warmth>,
+    /// Everything that moves here, by node and way.
+    pub movers: Vec<Mover>,
     /// The least [`Bound::longest_ms`].
     pub longest_ms: Option<Ms>,
 }
@@ -301,7 +383,7 @@ impl Round<'_> {
         book: &Book,
         places: &Places,
         stores: &Stores,
-        gauges: Gauges,
+        mut gauges: Gauges,
     ) -> Result<Binding> {
         let mut asleep = self.asleep;
         let mut replaced = Replaced::default();
@@ -334,6 +416,8 @@ impl Round<'_> {
                 None => awake.push((bound, ways)),
             }
         }
+        let ways = push::ways(book, places, &mut gauges)?;
+        awake.extend(ways.into_iter().map(|bound| (bound, Vec::new())));
         awake.sort_by(|(a, _), (b, _)| a.key.cmp(&b.key));
         asleep.sort_by(|a, b| (&a.law, &a.site).cmp(&(&b.law, &b.site)));
 
@@ -350,7 +434,7 @@ impl Round<'_> {
             }
             laws.push(bound);
         }
-        let (islands, seats) = islands::islands(book, places, stores, &laws);
+        let (islands, seats) = islands::islands(book, places, stores, &laws)?;
         Ok(Binding {
             gauges: gauges.list,
             laws,

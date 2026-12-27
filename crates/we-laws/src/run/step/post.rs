@@ -4,6 +4,7 @@ use super::super::gauge::Warmth;
 use super::super::grains::Grains;
 use super::super::place::HEAT;
 use super::super::store::{Owner, SlotId, Sort, StoreRow};
+use super::super::world::GapNote;
 use super::super::T0;
 use super::eval::{capacity, is_energy, level, reach, seat, temperature};
 use super::Ctx;
@@ -41,6 +42,8 @@ pub struct Posted {
     pub short: Vec<SlotId>,
     /// A store with something in it ran dry inside the step: a shorter one must be tried.
     pub ran_dry: bool,
+    /// Laws of which something could not be done, though nothing was short: an inertia that would not stay above 0.
+    pub gaps: Vec<GapNote>,
 }
 
 /// How amounts are done.
@@ -62,13 +65,13 @@ struct Need {
 }
 
 /// One law with its amounts.
-struct Deed<'a> {
-    law: &'a Bound,
-    amounts: &'a [f64],
+pub(super) struct Deed<'a> {
+    pub(super) law: &'a Bound,
+    pub(super) amounts: &'a [f64],
     /// What each flow takes from (negative) or brings to a store with a limit.
     pulls: Vec<(SlotId, f64)>,
     /// How much of all of it is done.
-    share: f64,
+    pub(super) share: f64,
 }
 
 /// Posts the amounts of the laws `acting`. `start` is what the stores of the island hold.
@@ -145,6 +148,7 @@ pub fn post(
             moved: Vec::new(),
             short,
             ran_dry: shrunk.early,
+            gaps: Vec::new(),
         });
     }
 
@@ -164,13 +168,14 @@ pub fn post(
                 moved: Vec::new(),
                 short,
                 ran_dry: shrunk.early,
+                gaps: Vec::new(),
             });
         }
     }
     let mut touched = BTreeSet::new();
     for d in &deeds {
         for (f, a) in d.law.flows.iter().zip(d.amounts) {
-            if let What::State { slot } = f.what {
+            if let What::State { slot, .. } = f.what {
                 // An event that comes here is done wholly.
                 let by = if instant { *a } else { a * d.share };
                 *place(ctx, island, &mut values, slot)? += by;
@@ -202,6 +207,7 @@ pub fn post(
         moved: moved.into_iter().collect(),
         short,
         ran_dry: shrunk.early,
+        gaps: Vec::new(),
     })
 }
 
@@ -729,7 +735,11 @@ fn grains(ctx: &Ctx<'_>, d: &Deed<'_>) -> Result<Vec<(SlotId, Grains)>> {
                 out.push((*to, x));
             }
             What::Turn { parts, .. } => turn(ctx, &d.law.key, parts, a, &mut out)?,
-            What::State { .. } => {}
+            What::State { .. }
+            | What::Push { .. }
+            | What::Follow { .. }
+            | What::Work { .. }
+            | What::Way { .. } => {}
         }
     }
     Ok(out)

@@ -3,7 +3,7 @@ use super::super::gauge::Gauge;
 use super::super::place::Places;
 use super::super::store::{Owner, Sort, Stores};
 use super::super::{Ms, MAX_MS};
-use super::acts::{act, reactants, Draft, Task};
+use super::acts::{act, reactants, Draft};
 use super::conditions::{gate, ifs};
 use super::scope::{Gauges, PlaceScope, Want};
 use super::{Asleep, Bound, Flow, Gate, Leaf, Pulse, Site, What};
@@ -95,9 +95,10 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
 ///   from `a` to it: rate x sum of n (h + c_p (T - T0)) over those gases, T of `a` for what is made and of the gas node for what is used up;
 ///   the other way round while a turn with `reverse` runs back.
 /// * state: of a node or of the link. A state of an outside node cannot be changed: refused with `x.n is outside; nothing changes it`.
+///   If it is the inertia of a motion of the node, `pays` gives or gets the work ([`super::Spin`]).
+/// * push: see [`super::What`] and push.rs. A move or a turn that brings mass to another node: what goes with it, height and motion.
 ///
-/// **Refused by name in this part**, but only where the law has all its words, so that a law that sleeps harms nobody: `push`; `send`; a move between two nodes for
-/// which the energy of a `with_mass` row can be worked out: `height (with_mass)`; `gets.`.
+/// **Refused by name in this part**, but only where the law has all its words, so that a law that sleeps harms nobody: `send`; `gets.`.
 ///
 /// **Dates**: `every` and `at` must come out as constants, else a save would change them: `every reads something that can change`. They are rounded to whole ms;
 /// `every` is at least 1 ms, `at` not before the start of the world.
@@ -254,18 +255,21 @@ fn finish(
     site: &Site,
     plan: Plan,
 ) -> Result<Built> {
-    let Draft { flows, heat, ways } = plan.draft;
+    let Draft {
+        flows,
+        heat,
+        ways,
+        lifts,
+        loads: planned,
+    } = plan.draft;
     let mut open = Vec::new();
     for (rate, fade, task) in flows {
-        let what = match task {
-            Task::Pair { from, to, grain } => What::Pair {
-                from: from.open(stores)?,
-                to: to.open(stores)?,
-                grain,
-            },
-            Task::Ready(what) => what,
-        };
+        let what = task.open(stores)?;
         open.push(Flow { rate, fade, what });
+    }
+    let mut loads = Vec::new();
+    for load in planned {
+        loads.push(load.open(stores)?);
     }
     let flows = open;
     let running = plan.pulse == Pulse::Running;
@@ -309,7 +313,7 @@ fn finish(
         .collect();
     let warm = heat.iter().flat_map(|h| [h.from.as_ref(), h.to.as_ref()]);
     let mut reads_time = false;
-    let codes = rates.iter().chain(&conditions).copied();
+    let codes = rates.iter().chain(&conditions).copied().chain(&lifts);
     for code in codes.chain(warm.flatten()) {
         for g in gauges.of(code) {
             reads.extend(g.stores());
@@ -352,6 +356,8 @@ fn finish(
         ifs: plan.ifs,
         flows,
         heat,
+        lifts,
+        loads,
         eats,
         stock,
         reads,

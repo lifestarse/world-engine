@@ -286,12 +286,7 @@ impl<'a> PlaceScope<'a> {
                 Gauge::Capacity(Warmth::of(book, spot))
             }
             "heat" => Gauge::Heat(Warmth::of(book, spot)),
-            "m" => Gauge::Mass(
-                kinds
-                    .filter(|(_, k)| k.kg != 0.0)
-                    .map(|(s, k)| (s, k.kg))
-                    .collect(),
-            ),
+            "m" => Gauge::mass(book, spot),
             "gaskg" => Gauge::Amount(kinds.filter(|(_, k)| k.gas).map(|(s, _)| s).collect()),
             "gas" => Gauge::Moles(
                 kinds
@@ -583,7 +578,7 @@ pub(super) fn used_up<'r>(book: &'r Book, r: &'r Reaction) -> impl Iterator<Item
 }
 
 /// The stores as they stand, for what never changes. Clocks are not read here.
-struct AsTheyAre<'a>(&'a Stores);
+pub(in crate::run) struct AsTheyAre<'a>(pub(in crate::run) &'a Stores);
 
 impl Reader<f64> for AsTheyAre<'_> {
     fn level(&self, s: SlotId) -> std::result::Result<f64, Stop> {

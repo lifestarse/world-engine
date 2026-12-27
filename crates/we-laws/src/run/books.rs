@@ -1,5 +1,6 @@
 //! What there is in all, in grains (`total`, `off_by` of kernel.py), and the account of the outside.
 use super::grains::Grains;
+use super::motion;
 use super::place::Places;
 use super::store::{Owner, SlotId, Sort, Stores};
 use crate::book::{Book, Grain, Kind};
@@ -12,7 +13,7 @@ const SHARE_STEPS: f64 = 4_294_967_296.0;
 const KG_STEPS: f64 = 68_719_476_736.0;
 
 /// Everything that is kept, with what the outside gave or took and with what is under way. It never changes by a grain
-/// but through [`super::World::place`]. (Part 3 adds the energy of motion to `joules`.)
+/// but through [`super::World::place`]. The energy of motion is in `joules` ([`super::motion`]).
 ///
 /// * The energy content of a kind is in the heat of its node already, so it is not counted a second time.
 /// * One unit of a kind that is not counted in kg weighs a whole number of steps of 2^-36 kg here; the kg of its row are
@@ -48,6 +49,7 @@ impl Totals {
                 out.add_joules(held(stores, *slot)?)?;
             }
         }
+        out.add_joules(motion::total(book, places, stores)?)?;
         for (slot, row) in stores.by_name() {
             if row.owner != Owner::Account {
                 continue;

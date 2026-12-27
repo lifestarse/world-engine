@@ -7,7 +7,7 @@ use super::super::store::{SlotId, Stores};
 use super::super::T0;
 use super::build::Way;
 use super::scope::{used_up, PlaceScope, Want};
-use super::{HeatPass, Part, What};
+use super::{push, HeatPass, Load, LoadEnd, Part, Spin, What};
 use crate::book::scope::has_tag;
 use crate::book::{Act, End, Grain, Kind};
 use crate::error::{LawsError, Result};
@@ -16,6 +16,7 @@ use crate::expr::{compile, Expr};
 use std::collections::BTreeSet;
 
 /// One side of a pair. Accounts are opened when it is sure that the law acts.
+#[derive(Clone)]
 pub(super) enum Side {
     Store(SlotId),
     Energy(String),
@@ -32,9 +33,91 @@ impl Side {
     }
 }
 
+/// A [`What`] whose accounts are not open yet.
 pub(super) enum Task {
-    Pair { from: Side, to: Side, grain: Grain },
+    Pair {
+        from: Side,
+        to: Side,
+        grain: Grain,
+    },
+    /// The state, and the speed and who pays for each motion whose inertia it is.
+    State {
+        slot: SlotId,
+        spins: Vec<(SlotId, Side)>,
+    },
+    Push {
+        speed: SlotId,
+        other: Option<SlotId>,
+        by: Side,
+        to: Side,
+        from_heat: bool,
+    },
+    Work {
+        store: Side,
+        gives: bool,
+    },
     Ready(What),
+}
+
+impl Task {
+    pub(super) fn open(self, stores: &mut Stores) -> Result<What> {
+        Ok(match self {
+            Task::Pair { from, to, grain } => What::Pair {
+                from: from.open(stores)?,
+                to: to.open(stores)?,
+                grain,
+            },
+            Task::State { slot, spins } => {
+                let mut open = Vec::new();
+                for (speed, pays) in spins {
+                    let pays = pays.open(stores)?;
+                    open.push(Spin { speed, pays });
+                }
+                What::State { slot, spins: open }
+            }
+            Task::Push {
+                speed,
+                other,
+                by,
+                to,
+                from_heat,
+            } => What::Push {
+                speed,
+                other,
+                by: by.open(stores)?,
+                to: to.open(stores)?,
+                from_heat,
+            },
+            Task::Work { store, gives } => What::Work {
+                store: store.open(stores)?,
+                gives,
+            },
+            Task::Ready(what) => what,
+        })
+    }
+}
+
+/// A [`Load`] whose accounts are not open yet. Of each end the speed, if it moves on this way, and the heat.
+pub(super) struct LoadTask {
+    pub flow: usize,
+    pub kg: f64,
+    pub from: (Option<SlotId>, Side),
+    pub to: (Option<SlotId>, Side),
+}
+
+impl LoadTask {
+    pub(super) fn open(self, stores: &mut Stores) -> Result<Load> {
+        let mut end = |(speed, heat): (Option<SlotId>, Side)| -> Result<LoadEnd> {
+            let heat = heat.open(stores)?;
+            Ok(LoadEnd { speed, heat })
+        };
+        Ok(Load {
+            flow: self.flow,
+            kg: self.kg,
+            from: end(self.from)?,
+            to: end(self.to)?,
+        })
+    }
 }
 
 /// What the actions looked at so far move.
@@ -44,6 +127,9 @@ pub(super) struct Draft {
     pub flows: Vec<(Code, bool, Task)>,
     pub heat: Vec<HeatPass>,
     pub ways: Vec<Way>,
+    /// As [`super::Bound::lifts`].
+    pub lifts: Vec<Code>,
+    pub loads: Vec<LoadTask>,
 }
 
 /// What the reaction uses up and is no gas must have a store in `a`; else the law sleeps.
@@ -61,22 +147,20 @@ pub(super) fn reactants(s: &mut PlaceScope<'_>) -> Result<()> {
 pub(super) fn act(s: &mut PlaceScope<'_>, a: &Act, d: &mut Draft) -> Result<()> {
     match a {
         Act::Energy { amount, from, to } => energy(s, d, amount, from, to),
-        // `by` pays when something is lifted; that is part of the height.
         Act::Move {
             amount,
             of,
             from,
             to,
-            by: _,
-        } => moves(s, d, amount, of, from, to),
+            by,
+        } => moves(s, d, amount, of, (from, to), by.as_ref()),
         Act::Turn { amount, gas } => turn(s, d, amount, gas),
         Act::State {
             letter,
             word,
             by,
-            // Who pays for a change of inertia matters only for what moves, and nothing moves in this part.
-            pays: _,
-        } => state(s, d, letter, word, by),
+            pays,
+        } => state(s, d, (letter, word), by, pays.as_ref()),
         Act::Push {
             force,
             along,
@@ -85,19 +169,8 @@ pub(super) fn act(s: &mut PlaceScope<'_>, a: &Act, d: &mut Draft) -> Result<()> 
             to,
             against,
         } => {
-            let Some(m) = s.book.settings.motions.get(along) else {
-                return Err(LawsError::why(format!("no motion \"{along}\" in the book")));
-            };
-            let pushed = s.spot(of).and_then(|n| match n.state.get(&m.speed) {
-                Some(_) => Ok(()),
-                None => Err(s.lacking(format!("{of}.{}", m.speed))),
-            });
-            let pays = by.as_ref().map_or(Ok(()), |e| end(s, e).map(drop));
-            let takes = to.as_ref().map_or(Ok(()), |e| end(s, e).map(drop));
-            let other = against.as_ref().map_or(Ok(()), |l| s.spot(l).map(drop));
-            let force = rate(s, force).map(drop);
-            pushed.and(pays).and(takes).and(other).and(force)?;
-            Err(LawsError::not_yet("push"))
+            let ends = (by.as_ref(), to.as_ref());
+            push::push(s, d, force, along, of, ends, against.as_deref())
         }
         Act::Send { with, energy, .. } => {
             let gives = energy.as_ref().map_or(Ok(()), |(e, from)| {
@@ -113,7 +186,7 @@ pub(super) fn act(s: &mut PlaceScope<'_>, a: &Act, d: &mut Draft) -> Result<()> 
     }
 }
 
-fn rate(s: &mut PlaceScope<'_>, e: &Expr) -> Result<Vec<Op>> {
+pub(super) fn rate(s: &mut PlaceScope<'_>, e: &Expr) -> Result<Vec<Op>> {
     Ok(compile(&e.node, s)?.0.ops().to_vec())
 }
 
@@ -138,7 +211,7 @@ fn room_for(s: &mut PlaceScope<'_>, letter: &str, kind: &str) -> Result<SlotId> 
 }
 
 /// A giver or a taker of energy.
-fn end(s: &mut PlaceScope<'_>, e: &End) -> Result<Side> {
+pub(super) fn end(s: &mut PlaceScope<'_>, e: &End) -> Result<Side> {
     match e {
         End::World => Ok(Side::Energy(format!("~out.E.given/{}", s.law.id))),
         End::Carrier(id) => Ok(Side::Energy(format!("~out.E.under way/{id}"))),
@@ -160,7 +233,7 @@ fn end(s: &mut PlaceScope<'_>, e: &End) -> Result<Side> {
 }
 
 /// The heat of a letter, or for None the account of what the outside gives.
-fn heat_of(s: &mut PlaceScope<'_>, letter: Option<&str>) -> Result<Side> {
+pub(super) fn heat_of(s: &mut PlaceScope<'_>, letter: Option<&str>) -> Result<Side> {
     match letter {
         Some(l) => Ok(Side::Store(s.spot(l)?.heat)),
         None => Ok(Side::Energy(format!("~out.E.given/{}", s.law.id))),
@@ -225,7 +298,7 @@ fn energy(
 }
 
 /// The temperature of an end that is the heat of a node.
-fn warmth(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
+pub(super) fn warmth(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
     match e {
         End::Node(letter) => Ok(Some(Code::new(s.of_node(letter, "T")?)?)),
         _ => Ok(None),
@@ -264,7 +337,7 @@ fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str, course: Course) ->
 
 /// The amount `rate` with `on` done to it where it is not below 0, else with `back`. Both take the amount from the stack and leave
 /// one number. The branch that is not taken is not worked out.
-fn by_course(rate: &[Op], on: Vec<Op>, back: Vec<Op>) -> Result<Vec<Op>> {
+pub(super) fn by_course(rate: &[Op], on: Vec<Op>, back: Vec<Op>) -> Result<Vec<Op>> {
     let mut ops = rate.to_vec();
     if on == back {
         ops.extend(on);
@@ -301,10 +374,12 @@ fn moves(
     d: &mut Draft,
     amount: &Expr,
     of: &str,
-    from: &End,
-    to: &End,
+    (from, to): (&End, &End),
+    by: Option<&End>,
 ) -> Result<()> {
     let book = s.book;
+    // Asked for in any case, so that a word that it lacks is told.
+    let pays = by.map_or(Ok(()), |e| end(s, e).map(drop));
     let side = |e: &End| match e {
         End::World => Ok(None),
         End::Node(letter) => Ok(Some(letter.clone())),
@@ -316,10 +391,9 @@ fn moves(
     let ends = (giver.as_deref(), taker.as_deref());
     let rate = rate(s, amount);
 
-    let mut kinds: Vec<&Kind> = Vec::new();
     if let Some(kind) = book.kinds.get(of) {
-        carry(s, d, kind, ends, rate, None)?;
-        kinds.push(kind);
+        let made = carry(s, d, kind, ends, rate, None, by);
+        pays.and(made)?;
     } else {
         let Some(giver) = ends.0 else {
             return Err(LawsError::why(format!(
@@ -335,27 +409,20 @@ fn moves(
         if let Some(taker) = ends.1 {
             ids.extend(s.spot(taker)?.stuff.keys().filter(tagged));
         }
-        kinds.extend(ids.into_iter().filter_map(|id| book.kinds.get(id)));
-        let mut fault = None;
-        for kind in &kinds {
-            let made = carry(s, d, kind, ends, rate.clone(), Some(of));
+        let mut fault = pays.err();
+        for kind in ids.into_iter().filter_map(|id| book.kinds.get(id)) {
+            let made = carry(s, d, kind, ends, rate.clone(), Some(of), by);
             fault = made.err().or(fault);
         }
         if let Some(e) = fault {
             return Err(e);
         }
     }
-    way(s, d, from, to, of)?;
-    if let (Some(a), Some(b)) = ends {
-        if kinds.iter().any(|k| k.kg != 0.0) && lifts(s, a, b)? {
-            return Err(LawsError::not_yet("height (with_mass)"));
-        }
-    }
-    Ok(())
+    way(s, d, from, to, of)
 }
 
 /// One kind goes from a letter (None: the outside) to another and takes its heat along. With a tag `rate` is the amount of all kinds
-/// that have it, and this one goes by its share.
+/// that have it, and this one goes by its share. Height and motion go along ([`push::heights`], [`push::loads`]).
 ///
 /// Temperature and share are those of the side that gives, which is the taker of the law while the amount is below 0. What comes
 /// from the outside is like what is at the letter to which it comes.
@@ -366,6 +433,7 @@ fn carry(
     (giver, taker): (Option<&str>, Option<&str>),
     rate: Result<Vec<Op>>,
     tag: Option<&str>,
+    by: Option<&End>,
 ) -> Result<()> {
     let account = Side::Kind(format!("~out.M.given/{}/{}", s.law.id, kind.id), kind.grain);
     // Who gives when the amount goes on, and who when it goes back.
@@ -410,7 +478,9 @@ fn carry(
         grain: kind.grain,
     };
     let amount = by_course(&rate, on.clone(), back.clone())?;
-    d.flows.push((Code::new(amount)?, tag.is_none(), pair));
+    let flow = d.flows.len();
+    d.flows
+        .push((Code::new(amount.clone())?, tag.is_none(), pair));
     if let Some(brings) = brings {
         let returns = match first == last {
             true => brings.clone(),
@@ -428,28 +498,13 @@ fn carry(
         };
         d.flows.push((Code::new(ops)?, true, pair));
     }
-    Ok(())
-}
-
-/// Can the energy that goes with a moved kg, such as that of its height, be worked out between these two nodes?
-fn lifts(s: &mut PlaceScope<'_>, giver: &str, taker: &str) -> Result<bool> {
-    let (a, b) = (s.spot(giver)?, s.spot(taker)?);
-    if a.name == b.name {
-        return Ok(false);
+    if kind.kg != 0.0 {
+        push::loads(s, d, flow, &amount, kind.kg, (giver, taker))?;
+        if let (Some(a), Some(b)) = (giver, taker) {
+            push::heights(s, d, &amount, kind.kg, (a, b), by)?;
+        }
     }
-    let known = |name: &str| {
-        let (spot, word) = match name.split_once('.') {
-            Some(("a", word)) => (a, word),
-            Some(("b", word)) => (b, word),
-            // Constants and cycles of the world.
-            _ => return true,
-        };
-        spot.state.contains_key(word)
-            || spot.energy.contains_key(word)
-            || spot.par.contains_key(word)
-    };
-    let mut rows = s.book.settings.with_mass.iter();
-    Ok(rows.any(|w| w.energy.node.names().into_iter().all(known)))
+    Ok(())
 }
 
 fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Result<()> {
@@ -485,6 +540,8 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
 
     // Gases that belong to another node take their heat out of `a`, or bring it.
     let apart = s.spot("a")?.name != s.spot(gas)?.name;
+    let gases = kinds.iter().filter(|(k, _)| apart && k.gas);
+    let kg_over: f64 = gases.map(|(k, n)| k.kg * n).sum();
     kinds.retain(|(k, _)| apart && k.gas && has_content(k));
     let brings = gases_bring(s, &kinds, gas, Course::On);
     let rate = rate(s, amount)?;
@@ -497,7 +554,11 @@ fn turn(s: &mut PlaceScope<'_>, d: &mut Draft, amount: &Expr, gas: &str) -> Resu
         reverse: r.reverse,
     };
     let code = Code::new(rate.clone())?;
+    let flow = d.flows.len();
     d.flows.push((code, true, Task::Ready(turned)));
+    if kg_over != 0.0 {
+        push::loads(s, d, flow, &rate, kg_over, (Some("a"), Some(gas)))?;
+    }
     if !kinds.is_empty() {
         let returns = match r.reverse {
             true => gases_bring(s, &kinds, gas, Course::Back)?,
@@ -543,7 +604,13 @@ fn gases_bring(
     fault.map_or(Ok(ops), Err)
 }
 
-fn state(s: &mut PlaceScope<'_>, d: &mut Draft, letter: &str, word: &str, by: &Expr) -> Result<()> {
+fn state(
+    s: &mut PlaceScope<'_>,
+    d: &mut Draft,
+    (letter, word): (&str, &str),
+    by: &Expr,
+    pays: Option<&End>,
+) -> Result<()> {
     let slot = if letter == "l" {
         s.link_state(word)?
     } else {
@@ -559,9 +626,10 @@ fn state(s: &mut PlaceScope<'_>, d: &mut Draft, letter: &str, word: &str, by: &E
         }
         *slot
     };
-    let rate = Code::new(rate(s, by)?)?;
-    d.flows
-        .push((rate, false, Task::Ready(What::State { slot })));
+    let rate = rate(s, by)?;
+    let code = Code::new(rate.clone())?;
+    let spins = push::spins(s, d, (letter, word), &rate, pays)?;
+    d.flows.push((code, false, Task::State { slot, spins }));
     Ok(())
 }
 

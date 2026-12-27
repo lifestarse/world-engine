@@ -1,10 +1,12 @@
 //! Which nodes are stepped together, and in which order their equations are solved (second half of `bind`, `order` of
 //! kernel.py).
 use super::super::gauge::Warmth;
+use super::super::motion::movers;
 use super::super::place::Places;
 use super::super::store::{Owner, SlotId, StoreRow, Stores};
 use super::{Bound, Island, Pulse, Seat};
 use crate::book::Book;
+use crate::error::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// From this many neighbours on a store does not make them neighbours of each other: they nearly are already, and it would only
@@ -17,7 +19,7 @@ pub fn islands(
     places: &Places,
     stores: &Stores,
     laws: &[Bound],
-) -> (Vec<Island>, Vec<Option<Seat>>) {
+) -> Result<(Vec<Island>, Vec<Option<Seat>>)> {
     let (mut islands, home) = groups(places, laws);
     let of_node = |n: &str| home.get(n).copied();
 
@@ -55,8 +57,11 @@ pub fn islands(
         let nodes = at.nodes.iter().filter_map(|n| places.nodes.get(n));
         let warmth = nodes.map(|n| Warmth::of(book, n));
         at.warmth = warmth.filter(Warmth::can_hold_heat).collect();
+        for n in at.nodes.iter().filter_map(|n| places.nodes.get(n)) {
+            at.movers.extend(movers(book, n)?);
+        }
     }
-    (islands, seats)
+    Ok((islands, seats))
 }
 
 /// The islands with their nodes alone, sorted by name, and the number of the island of each node.
@@ -99,6 +104,7 @@ fn groups<'a>(places: &'a Places, laws: &'a [Bound]) -> (Vec<Island>, BTreeMap<&
             slots: Vec::new(),
             moving: Vec::new(),
             warmth: Vec::new(),
+            movers: Vec::new(),
             longest_ms: None,
         });
     }

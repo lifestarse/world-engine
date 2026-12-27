@@ -5,11 +5,13 @@
 //! | [`eval`] | conditions and rates at an instant | `flags`, `rates` |
 //! | [`stretch`] | all stores over a part of a step, as lines | `Bend`, `bent`, `at` |
 //! | [`solve`] | ROS2 with an error estimate | `solve_step`, `denom` |
+//! | `impulse` | pushes, moved mass and changed inertia become speeds and work | `post` from line 1168 on, `meet` |
 //! | [`post`] | amounts become grains; nobody gives more than he has | `post` |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
+mod impulse;
 pub mod locate;
 pub mod post;
 pub mod solve;

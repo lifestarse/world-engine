@@ -5,6 +5,7 @@
 //! | [`grains`] | whole numbers of 192 bits, in which everything that is kept is counted |
 //! | [`store`] | the table of stores, states and accounts, and what is in them |
 //! | [`place`] | nodes, links and references; a described thing becomes part of the world |
+//! | [`motion`] | what moves, what resists a push, the energy of motion |
 //! | [`gauge`] | what an expression reads at a place, on plain numbers and on lines with a band |
 //! | [`bind`] | which law acts where, what the others lack, and which nodes are stepped together |
 //! | [`step`] | one step of one island: rates, solver, posting, search for changed conditions, events |
@@ -18,7 +19,7 @@
 //! as a finished look-ahead; everything is walked in the order of names; no gauge reads a sum of small time steps, only
 //! whole ms.
 //!
-//! **Later parts.** Pushes and signals add variants to [`bind::What`] and accounts to [`store`]; counted kinds, chance
+//! **Later parts.** Signals add variants to [`bind::What`] and accounts to [`store`]; counted kinds, chance
 //! and changes of what exists come with branch 2 and are refused by name until then.
 
 pub mod ask;
@@ -26,6 +27,7 @@ pub mod bind;
 pub mod books;
 pub mod gauge;
 pub mod grains;
+pub mod motion;
 pub mod place;
 pub mod save;
 pub mod step;

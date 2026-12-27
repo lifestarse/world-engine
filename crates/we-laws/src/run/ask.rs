@@ -122,7 +122,7 @@ impl World {
             "T" => return read(Gauge::Temperature(Warmth::of(book, n)), "K"),
             "C" => return read(Gauge::Capacity(Warmth::of(book, n)), "J K^-1"),
             "heat" => return read(Gauge::Heat(Warmth::of(book, n)), "J"),
-            "m" => return read(Gauge::Mass(each(&|k| (k.kg != 0.0).then_some(k.kg))), "kg"),
+            "m" => return read(Gauge::mass(book, n), "kg"),
             "gas" => {
                 let moles = each(&|k| if k.gas { k.molar } else { None });
                 return read(Gauge::Moles(moles), "mol");
@@ -218,6 +218,10 @@ impl World {
     pub fn wakes(&self, id: &str) -> Wakes {
         let mut out = Wakes::default();
         for (place, law) in self.binding.laws.iter().enumerate() {
+            // That what has a speed changes its place is no law of the book.
+            if !self.book.laws.contains_key(&law.law) {
+                continue;
+            }
             let site = &law.site;
             let ends = [Some(&site.a), site.b.as_ref(), site.c.as_ref()];
             let mut all = law.nodes.iter().chain(ends.into_iter().flatten());

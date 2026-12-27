@@ -1,5 +1,6 @@
 //! Nodes, links and references (`add`, `add_node`, `add_link`, `stuff`, `store`, `notice`, `state`, `temp` of
 //! kernel.py).
+use super::motion::movers;
 use super::step::DAY_MS;
 use super::store::{Owner, SlotId, Sort, StoreRow, Stores};
 use super::{Ms, T0};
@@ -91,7 +92,10 @@ impl Places {
     ///
     /// Refused, and then nothing has changed: a name that is there already, or that could not be the name of a thing; a link or an end
     /// `other.node` to a node that is not there; a link with one node at both ends; a state called `H`, the name of the heat; a state
-    /// on a link whose ends are all outside; more than the ledger holds; a T that nothing in the node can have (`warmth`). A node with the speed of a motion as a state is `not_yet("motion (x.n.<speed>)")` in this part.
+    /// on a link whose ends are all outside; more than the ledger holds; a T that nothing in the node can have (`warmth`).
+    ///
+    /// A node with the speed of a motion as a state can move: its place is a state too (`movable`, lines 369-373), taken from the numbers of
+    /// the node or else 0. Refused: such a node without its inertia, and an outside node with a speed other than 0.
     pub fn add(
         &mut self,
         book: &Book,
@@ -249,10 +253,6 @@ fn known<'a>(book: &'a Book, at: &str, kind: &str) -> Result<&'a Kind> {
 
 /// A node without its references.
 fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms) -> Result<Node> {
-    let mut motions = book.settings.motions.values();
-    if let Some(m) = motions.find(|m| row.state.contains_key(&m.speed)) {
-        return Err(LawsError::not_yet(format!("motion ({name}.{})", m.speed)));
-    }
     if row.state.contains_key(HEAT) {
         return Err(LawsError::why(format!("{HEAT} is a store, not a state")).at(name));
     }
@@ -298,7 +298,7 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
     for (word, x) in &row.state {
         state.insert(word.clone(), open_state(stores, name, name, word, x)?);
     }
-    Ok(Node {
+    let mut node = Node {
         name: name.to_string(),
         outside: row.outside,
         stuff,
@@ -317,7 +317,39 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
             day: now.div_euclid(DAY_MS),
             steps: 0,
         },
-    })
+    };
+    movable(book, stores, &mut node)?;
+    Ok(node)
+}
+
+/// What has a speed has a place that can change (`movable`). A change of a place in m counts from 1 m on, of any other from 0.01.
+fn movable(book: &Book, stores: &mut Stores, node: &mut Node) -> Result<()> {
+    let metre = book.units.parse("m")?;
+    for (place, m) in &book.settings.motions {
+        let Some(speed) = node.state.get(&m.speed) else {
+            continue;
+        };
+        if node.outside {
+            if stores.value(*speed) != 0.0 {
+                let why = format!("is outside and has the speed {}; nothing moves it", m.speed);
+                return Err(LawsError::why(why).at(&node.name));
+            }
+            continue;
+        }
+        if node.state.contains_key(place) {
+            continue;
+        }
+        let long = book.settings.word(place)?.dim == metre;
+        let row = StateRow {
+            value: node.par.remove(place).unwrap_or(0.0),
+            scale: if long { 1.0 } else { 0.01 },
+            min: None,
+            max: None,
+        };
+        let slot = open_state(stores, &node.name, &node.name, place, &row)?;
+        node.state.insert(place.clone(), slot);
+    }
+    movers(book, node).map(drop)
 }
 
 /// The ends of a link: the full name of each node, and whether it is outside.

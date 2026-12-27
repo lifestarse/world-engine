@@ -128,6 +128,15 @@ fn total<V: Arith>(parts: impl Iterator<Item = Result<V, Stop>>) -> Result<V, St
 }
 
 impl Gauge {
+    /// The mass of a node. There is one way to add it up, so that everybody finds the same bits.
+    pub fn mass(book: &Book, node: &Node) -> Gauge {
+        let kinds = node.stuff.iter().filter_map(|(id, s)| {
+            let kg = book.kinds.get(id)?.kg;
+            (kg != 0.0).then_some((*s, kg))
+        });
+        Gauge::Mass(kinds.collect())
+    }
+
     pub fn read<V: Arith, R: Reader<V>>(&self, at: &R) -> Result<V, Stop> {
         match self {
             Gauge::Level(s) => at.level(*s),
