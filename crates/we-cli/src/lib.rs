@@ -4,6 +4,7 @@
 //! * [`args`]: the clap command line.
 //! * [`commands`]: `new`, `run`, `inspect`, `verify`, `rollback`, `config`, `serve`,
 //!   `laws`.
+//! * [`laws`]: `we laws check` and `we laws calc` (files of laws, kinds and things).
 //! * [`observe`]: `we observe` (embodiment from the command line).
 //! * [`serve`]: the protocol envelope over `we_world::Engine` (no sockets, no async).
 //! * [`inspect`]: the god view selectors shared by `we inspect` and the `inspect` op.
@@ -21,6 +22,7 @@ pub mod commands;
 pub mod error;
 pub mod inspect;
 pub mod json;
+pub mod laws;
 pub mod observe;
 pub mod serve;
 pub mod store;

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 pub const MAX_NODES: usize = 200;
 
 const THING_KEYS: [&str; 2] = ["nodes", "links"];
-const NODE_KEYS: [&str; 7] = [
+const NODE_KEYS: [&str; 8] = [
     "stuff", "energy", "state", "par", "ref", "outside", "T", "age",
 ];
 const LINK_KEYS: [&str; 5] = ["a", "b", "c", "par", "state"];

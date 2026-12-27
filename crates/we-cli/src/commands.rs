@@ -753,7 +753,7 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 
 /// `we laws try`: what happens when the two things of the file meet, by the ordinary laws. A file that
 /// is not a valid `ContactTry`, names an unknown material or gives no finite answer is a usage error; a
-/// number that the laws lack is part of the answer.
+/// number that the laws lack is part of the answer. `we laws check` and `we laws calc` are in [`crate::laws`].
 pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
     match &a.what {
         LawsWhat::Try { file } => {
@@ -769,6 +769,16 @@ pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
                 json!({"ok": true, "laws": "ordinary", "result": val(&out)}),
             ))
         }
+        LawsWhat::Check {
+            files,
+            alone,
+            laws_dir,
+        } => crate::laws::check(files, *alone, laws_dir.as_deref()),
+        LawsWhat::Calc {
+            id,
+            given,
+            laws_dir,
+        } => crate::laws::calc(id, given, laws_dir.as_deref()),
     }
 }
 

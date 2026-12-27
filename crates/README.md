@@ -14,7 +14,7 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
 | 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
-| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal. The shipped data stand in `laws/` | DECISIONS.md 72 | core |
+| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal. The shipped data stand in [../laws/](../laws/README.md); the crate opens no file | DECISIONS.md 72 | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
 | 2 | `we-perception` | Senses and the sealed per-agent knowledge ledger | s08-knowledge-perception | core, contracts, checks |
@@ -87,5 +87,5 @@ checks. Run `cargo fmt --check` and `cargo clippy --workspace --features we-astr
 (ARCHITECTURE.md 11) by hand: the workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set
 to `warn`, so only clippy with `-D warnings` fails on them. Without the feature named, clippy skips
 `crates/we-astro/src/orbits/nbody.rs`: only test builds turn `nbody` on by themselves. The command does not lint
-test code. `cargo fmt --check` fails on the current tree in all 23 crates, whatever your
+test code. `cargo fmt --check` fails on the current tree in 23 of the 24 crates (all but `we-laws`), whatever your
 change is (open in `requests/we-world.md`).

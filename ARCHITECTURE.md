@@ -61,7 +61,7 @@ Contents
 | Topic | Decision |
 |---|---|
 | Language / edition | Rust 2024, MSRV 1.85, `#![forbid(unsafe_code)]` in every crate |
-| Workspace | 23 crates under `crates/`, prefix `we-`, eight build waves (0..7) |
+| Workspace | 24 crates under `crates/`, prefix `we-`, eight build waves (0..7) |
 | ECS | **No.** Sorted tables of plain structs (`we_core::store::Table`), systems are functions in a fixed pipeline |
 | World clock | `Instant { minute: i64, ms: u16 }`; minute 0 = start of the timeline; 1 standard year = 525 600 minutes |
 | Cosmic time | `f64` standard years for oracles; `CosmicTime` (double-double) inside the stars model |
@@ -121,7 +121,8 @@ world-engine/
     we-links/             wave 5   scene context and cross-subsystem scene systems
     we-world/             wave 6   scene loop, scheduler, controller API, persistence: the facade
     we-cli/               wave 7   `we` binary: CLI and headless JSON-lines server
-  laws/                   the shipped formulas, book of laws and things (JSON), read by `we-laws`
+  laws/                   the shipped formulas, book of laws and things (JSON), read at run time by `we laws`; not in
+                          the data stamp
   data/                   optional runtime data packs (large tables, name bank); small tables live in each crate
 ~~~
 
@@ -153,9 +154,9 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
-| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal | DECISIONS.md 72 | core | 5 900 |
+| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal | DECISIONS.md 72 | core | 8 400 |
 
-Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
+Total about 150 000 lines. The count is four above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
 work that can run in parallel.
 
@@ -1943,6 +1944,8 @@ we verify   <dir> [--replay]                                   # chain, anchor, 
 we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
 we laws try <file>                                             # what happens when two described things meet; no save
+we laws check <file>... [--alone] [--laws-dir <dir>]           # a verdict for each row of files with formulas, laws or things
+we laws calc <id> [name=value]... [--laws-dir <dir>]           # the value of one formula; values carry units: "T=300 K"
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
@@ -1955,6 +1958,15 @@ no prose output.
 `laws try` reads a `ContactTry` (`we_contracts::matter`; `we laws try --help` shows one) and prints the answer of the contact
 law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read, describes no valid
 meeting, names a material that is no row of the table or gives no finite answer is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
+
+`laws check` and `laws calc` read `library.json`, `book.json` and `things.json` at run time (DECISIONS.md 72), from `laws/` of
+the repository the binary was built from or from `--laws-dir`; a missing one is a usage error (code `laws`) that names the
+path and the flag. They open no save and no world. `check` puts the given files on top of the shipped ones (with `--alone`
+only on top of the library) and prints `files`, the `rows` of the given files with `ok`, `faults` and `notes`, the settings
+that a file `changed` and, if the book is accepted, its `hash`. A shipped row is listed only if it has a fault now. Exit 0: no
+fault; exit 1: a fault in a row, or a file that cannot be read. `calc` prints value, unit, status, valid range, sources, the
+kept formula behind an alias and the group with its preferred formula, exit 0. A value outside the range of the formula has
+no answer (code `gap`, exit 1); an unknown id, a missing input or a wrong unit is a usage error (code `laws`, exit 1).
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
@@ -2121,7 +2133,7 @@ can be implemented by an independent agent: no crate depends on another crate of
 | Wave | Crates (parallel) | Gate before the next wave |
 |---|---|---|
 | 0 | `we-core` | section 6 API complete, tests of section 6 green, RNG vectors frozen, `RNG_VERSION = 1` |
-| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet` | each crate's ported tests green; Earth-preset planet, Sun-Earth-Moon sky and Solar System vectors match |
+| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet`, `we-laws` | each crate's ported tests green; Earth-preset planet, Sun-Earth-Moon sky and Solar System vectors match; every worked example of `laws/library.json` holds |
 | 2 | `we-cosmos`, `we-body`, `we-perception`, `we-environ`, `we-fight`, `we-acts` | `PlanetModel` builds for seeds 0..29 with consistent star/orbit/planet/sky numbers; fight and acts pass with stub ports |
 | 3 | `we-society`, `we-mind`, `we-space`, `we-hazards` | political map passes `population_errors`; place graph connected; hazard day step deterministic |
 | 4 | `we-sim`, `we-acts-material`, `we-acts-social` | a world can be created and advanced by days without scenes; step-size independence holds; family catalogs load and validate |
@@ -2131,7 +2143,7 @@ can be implemented by an independent agent: no crate depends on another crate of
 
 Notes for the orchestrator:
 
-* Waves 1 and 2 hold 12 of the 23 crates and about half of the code; they are the widest.
+* Waves 1 and 2 hold 13 of the 24 crates and about half of the code; they are the widest.
 * Large crates can be split among sub-agents *by module* after one agent has written the crate's `lib.rs`
   with the public types: `we-astro` (stars | orbits), `we-sky` (system+sky+tides | weather), `we-body`
   (needs+reserves | acute state | injury+healing+illness | read-outs), `we-space`, `we-acts-material` and
@@ -2169,7 +2181,7 @@ Notes for the orchestrator:
    adopt the improved behaviour as the default from the start?
 10. **Large data packs.** The O*NET trade tables and the name bank must be copied from the original data
     files once; confirm that those files may be used and where the packs should live.
-11. **Crate count** is 23, above the 12..20 target (section 3). The cheapest merges, if wanted:
+11. **Crate count** is 24, above the 12..20 target (section 3). The cheapest merges, if wanted:
     `we-fight` into `we-acts`, `we-cli` into `we-world` as a binary target, `we-names` into `we-society`.
 12. **Parallel execution.** Single-threaded in version 1. Planet generation, weather tiles and perception
     passes are the first candidates for ordered `rayon` maps if speed becomes a problem.
