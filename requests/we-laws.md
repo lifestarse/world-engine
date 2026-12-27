@@ -19,13 +19,12 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 
 ## 2. OPEN: to do before the merge
 
-1. **The newest code has never been compiled.** Build and tests were last green at 03af33f (we-laws and we-cli, 867 tests).
-   The seven commits after it, 4fb8273 to 2de6898, were only read. They change the ramps, the last step
-   (`run/step/solve.rs`), refusals, gaps and the guide.
-2. Cases to watch in that run: `a.balloon`, `a.rocket` (tight), `people.relay_mirror`, `a.lamp_as_signal`, `derived.bell`,
-   `attack.walk_to_fire`, `five.camp_fire`, `five.dam`, `b.cable_net`, `attack.pump_that_never_stops`, the three rivers and
-   `regress.*`. New gaps `unpaid` or `too fast`, and moved numbers, are possible there. Find the cause before an expected
-   value is changed.
+1. **The repair of the four failures at 12fec34 has not been built or run.** 12fec34 builds, clippy has no warning in we-laws
+   and we-cli, and of their tests 927 passed and 4 failed: `a_balloon` and `a_rocket` (tight), `no_names`, and
+   `a_run_that_stops_says_when_and_why` in we-cli. The commit after it answers all four.
+2. Look first at `a.balloon` (tight): 52 shortest steps were replaced there with the gap `too fast`, and the new rule "stiff"
+   (entry 76) was worked out by hand for one of them only. Then `a.rocket` at 90 s and 100 s, and the unit tests of
+   `run/step/solve.rs`. Find the cause before an expected value is changed.
 3. The tests of the whole workspace have not been run on this branch, only those of we-laws, we-cli and the crate plan.
 4. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
    been repeated.
@@ -62,7 +61,8 @@ Each is refused by name with "not in this build yet", except `pass`.
    there (entry 73).
 2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold.
 3. A shortest step that is worked out again with held ramps and then found good is not looked at by `instead` in
-   `solve.rs`. This is not in DECISIONS.md yet.
+   `solve.rs`. This is not in DECISIONS.md yet. A small throw of a store that is not stiff (pivot up to 1.5) is not told
+   either (entry 76).
 4. A narrow pulse over a store that itself changes evenly can be stepped over.
 5. If the search for a change runs out of halvings but finds one, an earlier short change can be missed.
 6. A node that nearly empties in a shortest step can have a wrong temperature for that step. The books still close.

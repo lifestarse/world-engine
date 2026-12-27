@@ -611,7 +611,7 @@ mod tests {
         let given = json!({
             "book": {"laws": [
                 {"id": "floods", "on": ["a"], "outside": "for the test", "status": "decided",
-                 "do": [{"energy": "1e37 W", "from": "w", "to": "a.held"}]}
+                 "path": "work", "do": [{"energy": "1e37 W", "from": "w", "to": "a.held"}]}
             ]},
             "things": {"lone": {"nodes": {"body": {
                 "stuff": {"iron": "1 kg"}, "T": "300 K", "energy": {"held": "0 J"}

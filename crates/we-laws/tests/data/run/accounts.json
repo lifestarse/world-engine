@@ -186,7 +186,7 @@
    }
   },
   "instead": {
-   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K.",
+   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K. The propellant from 90 s on is from another copy of kernel.py, with only this changed: what a row brings to a store counts against what it takes from it as the row fades near the end of that store (DECISIONS.md, entry 76). Above 1250 m/s the gas brings energy back to fuel_E, so the row fades less. By hand 400 kg are left at 90 s; kernel.py as it is has 400.0423.",
    "values": [
     {
      "at_ms": 10000,
@@ -215,6 +215,20 @@
      "word": "T",
      "normal": 337.4813986251717,
      "tight": 292.96517559752004
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "kg.propellant",
+     "normal": 400.03591112598883,
+     "tight": 400.03589803888036
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "kg.propellant",
+     "normal": 0.09900066854567222,
+     "tight": 0.07910273339197155
     }
    ]
   },

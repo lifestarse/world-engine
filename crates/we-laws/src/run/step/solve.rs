@@ -27,6 +27,9 @@ const SMALL_ERROR: f64 = 1e-2;
 /// In a step of any length, two stages let a row that damps and stays whole do at most 1.43 times what one stage lets it do. More than
 /// this is a throw.
 const THROW: f64 = 1.5;
+/// With one stage, a store whose pivot is above this is damped by at least a third in the step. Only what is damped can have an aim that is
+/// passed, and a throw of a single store past its aim needs a pivot of about 2.8.
+const STIFF_PIVOT: f64 = 1.5;
 
 /// A step before it is posted.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +41,8 @@ pub struct Trial {
     pub error: f64,
     /// As [`super::stretch::Course::first`], by slot of the island.
     pub first: Vec<f64>,
+    /// Of a `rough` step: the places in the island of the stores that are stiff in it (`stiff`). Else empty.
+    pub stiff: BTreeSet<usize>,
     pub gaps: Vec<GapNote>,
 }
 
@@ -169,8 +174,10 @@ pub fn solve(
 ///   never due.
 /// * A row that had a value at the start has none there, but would have one after one stage: it was thrown to where it rests, as a reaction that
 ///   cannot run backwards does beyond its aim.
-/// * A row with a ramp reaches the store, and it changes by more than [`THROW`] times what one stage lets it change, all flows added: the
-///   second stage has read the row where it sleeps.
+/// * A row with a ramp reaches the store, the store is `stiff`, and it changes by more than [`THROW`] times what one stage lets it change, all
+///   flows added: the second stage has read the row where it sleeps, and its damping is missing. If nothing damps the store in so short a
+///   time, it has no aim that could be passed. Then a row that sleeps in the second stage has just ended on the way. Two stages take half of
+///   it, which is off by no more than half of the step, and one stage would take all of it.
 ///
 /// If a law has no value where the two stages end, nobody knows what it would do there. Then only an error above 1 counts as past the aim. If
 /// one stage has no answer, the two stay, and are rough if a condition has changed or their error is above 1.
@@ -278,7 +285,7 @@ fn instead(
     for (law, _) in laws.iter().filter(|(law, _)| has_ramp(law)) {
         for f in &law.flows {
             into(ctx, island, &f.what, |place, _| {
-                if let Some(most) = past.get(&place) {
+                if let Some(most) = past.get(&place).filter(|_| one.stiff.contains(&place)) {
                     thrown |= change[place].abs() - THROW * less[place].abs() > *most;
                 }
             });
@@ -363,6 +370,28 @@ fn turned(
         }
     }
     places
+}
+
+/// The columns that are damped fast (a pivot above [`STIFF_PIVOT`]), and those that follow one that is, also through others: a flow that reaches them
+/// has a slope by it. `targets` and `slopes` by flow, as in [`work_out`].
+fn stiff(
+    pivots: &[f64],
+    targets: &[Vec<(usize, f64)>],
+    slopes: &[BTreeMap<usize, f64>],
+) -> BTreeSet<usize> {
+    let fast = pivots.iter().enumerate().filter(|(_, p)| **p > STIFF_PIVOT);
+    let mut found: BTreeSet<usize> = fast.map(|(c, _)| c).collect();
+    loop {
+        let before = found.len();
+        for (to, slope) in targets.iter().zip(slopes) {
+            if slope.keys().any(|c| found.contains(c)) {
+                found.extend(to.iter().map(|(c, _)| *c));
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
 /// What the slopes know of the ramps of strict conditions. The rates themselves always have them.
@@ -567,10 +596,12 @@ fn work_out(
         let amounts = by_law(&laws, flow1.iter().map(|f| dt * f));
         let mut all = first.iter().chain(amounts.iter().flatten());
         let sound = all.all(|x| x.is_finite());
+        let stiff = stiff(&factors.pivots, &targets, &slopes);
         let trial = Trial {
             amounts,
             error: 1.0,
             first,
+            stiff: stiff.iter().map(|c| isl.moving[*c]).collect(),
             gaps,
         };
         return sound.then_some((trial, lasts));
@@ -710,6 +741,7 @@ fn work_out(
         amounts,
         error,
         first,
+        stiff: BTreeSet::new(),
         gaps,
     };
     all_sound.then_some((trial, lasts && error > 1.0))
@@ -1328,6 +1360,45 @@ mod tests {
         near(&w, "y", 1.0, 0.05);
     }
 
+    /// x hops: above 0 it is drawn down, below 0 it is driven up. In the ms in which it passes 0 the second stage reads the row that draws down where
+    /// it sleeps. That is right, for it has just ended, and nothing here is stiff.
+    #[test]
+    fn a_row_that_ends_at_its_threshold_on_the_way_is_no_gap() {
+        for x in ["0.5", "0.4", "0.3", "0.2"] {
+            let laws = json!([
+                adds("l1", "a.x>0", "a.y", "-9.8 s^-1"),
+                {"id": "l2", "on": ["a"], "do": [
+                    {"state": "a.y", "by": "8 s^-1"}, {"state": "a.x", "by": "1 s^-1*a.y"}
+                ]}
+            ]);
+            let (w, gaps) = after_from(x, 5000, laws);
+            assert!(gaps.is_empty(), "{x}: {gaps:?}");
+            // By hand: y^2/2 + 1.8 x above 0 and y^2/2 - 8 x below it stay what they were. A crossing is off by a ms at most.
+            let now = |word: &str| w.get("t.a", word).unwrap().unwrap().value;
+            let (at, speed) = (now("x"), now("y"));
+            let held = 0.5 * speed * speed + if at > 0.0 { 1.8 * at } else { -8.0 * at };
+            let want = 1.8 * x.parse::<f64>().unwrap();
+            assert!((held - want).abs() < 0.08, "{x}: {held} is not {want}");
+        }
+    }
+
+    #[test]
+    fn what_follows_something_stiff_is_stiff_too() {
+        // Flow i reaches store i. Store 1 follows store 0, 2 follows 1, and 3 follows nobody.
+        let targets: Vec<Vec<(usize, f64)>> = (0..4).map(|c| vec![(c, 1.0)]).collect();
+        let slopes = [
+            BTreeMap::from([(0, -30000.0)]),
+            BTreeMap::from([(0, 0.1)]),
+            BTreeMap::from([(1, 0.1)]),
+            BTreeMap::from([(3, -1.0)]),
+        ];
+        let found = stiff(&[31.0, 1.0, 1.0, 1.001], &targets, &slopes);
+        assert_eq!(found, BTreeSet::from([0, 1, 2]));
+        // The other way round nothing is passed on.
+        let found = stiff(&[1.0, 1.0, 31.0, 1.001], &targets, &slopes);
+        assert_eq!(found, BTreeSet::from([2]));
+    }
+
     /// Without a ramp the second stage reads the row whole, and two stages still pass the aim by up to a fifth of the way.
     #[test]
     fn a_stiff_row_without_a_ramp_is_not_thrown_past_its_threshold() {
@@ -1427,7 +1498,7 @@ mod tests {
         }
     }
 
-    /// The stiff one can turn back by itself, but the slow one must not fall asleep because of it.
+    /// The stiff one can turn back by itself, but the slow one must not go to sleep because of it.
     #[test]
     fn what_a_reaction_eats_is_not_thrown_to_its_end_by_another() {
         let (w, gaps) = turned_over(&[
