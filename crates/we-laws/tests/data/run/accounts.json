@@ -1539,6 +1539,12 @@
   }
  },
  "people.relay_mirror": {
+  "unpaid": {
+   "why": "The last crumbs of the wood burn only in part, near the end of the store, but the fire still says its whole power, and the near ring still feels that light. The rule worked out along the steps of kernel.py: from 1786.9 s on, with 0.89 of the power done, 326 W said and 90 kW the most before. The prototype says nothing.",
+   "laws": [
+    "burn"
+   ]
+  },
   "normal": {
    "at_ms": 2400000,
    "amounts": {

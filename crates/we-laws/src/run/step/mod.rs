@@ -124,7 +124,8 @@ pub struct Ahead {
 /// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store of the island cannot hold in the ledger what comes in it, if a store ran dry inside, if a law had to be cut because of motion ([`post::post`]), if a node that still holds
 ///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms: if something would not be above
 ///    0 K even then, the step is worked out once more, roughly but so that this cannot be ([`Span::rough`], [`Manner::Rough`]); what cannot be
-///    stepped even so stays for that ms, with the gap `cannot be stepped`. A condition that loses its value inside the step that is taken is
+///    stepped even so stays for that ms, with the gap `cannot be stepped`. So does what grows faster than the
+///    shortest step can follow; what grows fast but can be followed roughly is taken with the gap `too fast` ([`solve::solve`]). A condition that loses its value inside the step that is taken is
 ///    a gap ([`locate::lost`]), and so is one that could not be proved over it and was only looked at in places ([`locate::Found::gaps`]).
 ///    It is halved and tried again also if something that is sent changes too much in it (`sends::too_much`), or if somebody who is heard or
 ///    hears goes too far in it (`sends::too_far`), but not below the floor of number 5.

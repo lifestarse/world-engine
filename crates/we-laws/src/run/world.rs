@@ -28,7 +28,7 @@ const MOST_ON_THE_WAY: usize = 100_000;
 pub struct GapNote {
     /// The key of the law at its place, the name of an island (its first node), `carrier <id>`, or the name of an account.
     pub at: String,
-    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `budget`, `unbounded`. Of a
+    /// What sort of gap: `range <formula>.<input>`, `math`, `backwards`, `uphill`, `motion`, `lift`, `inertia` (`an inertia must stay above zero`), `not done`, `stuck`, `too fast`, `budget`, `unbounded`. Of a
     /// carrier also `no place <node>`, `no word <node> <word>`, `no word <from> <to> <word>`, `distance <from> <to>`, `range <what is sent> <from>`,
     /// and `math speed`, `math <what is felt>`, `range <formula>.<input>`, each with ` <from> <to>` after it. Of the account of what is under way `overdrawn`, of an island `endless` (one signal sets off too many events),
     /// of a law `unpaid` (it says more than it does, because it acts only in part). Without

@@ -18,6 +18,8 @@ const RAMP: f64 = 1e-3;
 /// But over no less than what this share of the scales of the stores makes of the margin. It must be much more than the 1e-6 of a scale
 /// over which the solver takes its slopes.
 const LEAST_RAMP: f64 = 1e-4;
+/// And that least width is no more than this share of a threshold that is a number other than 0: who writes one says what size matters.
+const MOST_RAMP: f64 = 0.1;
 /// A row fades when less than about this share of the scale of a store is left.
 const FADE: f64 = 0.01;
 /// A row that takes no more from a store than it brings, but for this share of what it takes, takes nothing: the rest is rounding.
@@ -450,7 +452,8 @@ pub fn rates(
 ///
 /// The ramp is [`RAMP`] of the size of the two sides wide. Beside 0 that size goes to 0 together with the margin, and the ramp alone would be a
 /// jump: 0 at 0, and 1 at the first grain. A slope taken across it says nothing, and a step built on that slope does nothing and shows no
-/// error. So the ramp is never narrower than [`least_width`].
+/// error. So the ramp is never narrower than [`least_width`]. A threshold beside 0 that is a number of its own ([`Leaf::threshold`]) bounds this:
+/// with [`MOST_RAMP`] of it to spare the row is whole, however large the scales of the stores are.
 fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
     let lib = &at.ctx.book.library;
     let margin = run(lib, &leaf.margin, at, &[], stack);
@@ -460,15 +463,24 @@ fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
     };
     let above = if leaf.below { -margin } else { margin };
     if above > 0.0 {
-        let wide = (RAMP * size).max(least_width(at, leaf, margin, stack));
-        (above / wide).min(1.0)
+        let mut least = least_width(at, leaf, margin, stack);
+        if let Some(code) = &leaf.threshold {
+            match run(lib, code, at, &[], stack) {
+                Ok(c) if c != 0.0 => least = least.min(MOST_RAMP * c.abs()),
+                Ok(_) => {}
+                Err(_) => return 0.0,
+            }
+        }
+        (above / least.max(RAMP * size)).min(1.0)
     } else {
         0.0
     }
 }
 
-/// How much the margin of a leaf changes if [`LEAST_RAMP`] of its scale comes into every store that it reads: gauge by gauge, all changes
-/// added, so that two that are compared do not cancel. A gauge beside which the margin has no value adds nothing.
+/// How much the margin of a leaf changes if [`LEAST_RAMP`] of its scale comes into every store that it reads and that moves ([`moves`]): gauge by
+/// gauge, all changes added, so that two that are compared do not cancel. A gauge beside which the margin has no value adds nothing.
+///
+/// What no running row changes, such as what a node hears, stands still in a step. No slope is taken across it, so it needs no width.
 ///
 /// A temperature is left out. It does not go to 0 with what is in the stores, and some more stuff at the same heat would be another
 /// temperature.
@@ -494,7 +506,15 @@ fn least_width(at: &Point<'_>, leaf: &Leaf, margin: f64, stack: &mut Vec<f64>) -
     sum
 }
 
-/// The same point, but one gauge finds [`LEAST_RAMP`] of its scale more in every store.
+/// Does a running row change this store? Only then the solver takes slopes across it.
+fn moves(ctx: &Ctx<'_>, s: SlotId) -> bool {
+    seat(ctx, s).is_some_and(|seat| {
+        let island = ctx.binding.islands.get(seat.island);
+        island.is_some_and(|i| i.moving.contains(&seat.place))
+    })
+}
+
+/// The same point, but one gauge finds [`LEAST_RAMP`] of its scale more in every store that moves.
 struct More<'a> {
     at: &'a Point<'a>,
     gauge: u32,
@@ -512,8 +532,9 @@ impl Env<f64> for More<'_> {
 
 impl Reader<f64> for More<'_> {
     fn level(&self, s: SlotId) -> Result<f64, Stop> {
-        let scale = self.at.ctx.stores.row(s).map_or(0.0, |r| r.scale);
-        Ok(self.at.level(s)? + LEAST_RAMP * scale)
+        let ctx = self.at.ctx;
+        let row = ctx.stores.row(s).filter(|_| moves(ctx, s));
+        Ok(self.at.level(s)? + LEAST_RAMP * row.map_or(0.0, |r| r.scale))
     }
     fn since(&self, born_ms: Ms) -> Result<f64, Stop> {
         self.at.since(born_ms)
@@ -1032,7 +1053,13 @@ mod tests {
                 "world": {"T_air": "300 K"},
                 "words": {"x": ["1", "a number"], "y": ["1", "another number"], "rose": ["1", "what is changed"]},
                 "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
-                "laws": [{"id": "adds", "on": ["a"], "when": when, "do": [{"state": "a.rose", "by": "1 s^-1"}]}]
+                "laws": [
+                    {"id": "adds", "on": ["a"], "when": when, "do": [{"state": "a.rose", "by": "1 s^-1"}]},
+                    // Only what a running row changes needs a width.
+                    {"id": "stirs", "on": ["a"], "do": [
+                        {"state": "a.x", "by": "1 s^-1"}, {"state": "a.y", "by": "1 s^-1"}
+                    ]}
+                ]
             });
             let node = json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0", "y": "0", "rose": "0"}});
             rates_of(&book, &node, "adds", &[("x", x), ("y", y)])[0]
@@ -1056,6 +1083,50 @@ mod tests {
                 (got - want).abs() < 1e-6,
                 "{when} at {x}, {y}: {got} not {want}"
             );
+        }
+    }
+
+    #[test]
+    fn a_small_threshold_does_not_hold_a_row_back() {
+        // The scale of the store is 1 J and that of what is heard 1, a million times these thresholds.
+        let part = |when: &str, word: &str, x: f64| {
+            let book = json!({
+                "world": {"T_air": "300 K"},
+                "words": {
+                    "held": ["J", "what is stored"], "deep": ["J", "what is stored elsewhere"],
+                    "rose": ["1", "what is changed"]
+                },
+                "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+                "carriers": {"hum": {"sends": {"v": "1"}, "speed": "10 m s^-1", "feel": {"near": "v"}}},
+                "laws": [
+                    {"id": "adds", "on": ["a"], "when": when, "do": [{"state": "a.rose", "by": "1 s^-1"}]},
+                    {"id": "drains", "on": ["a"], "do": [{"energy": "1 W", "from": "a.held", "to": "a.deep"}]}
+                ]
+            });
+            let node = json!({
+                "stuff": {"k1": "1 kg"}, "energy": {"held": "0 J", "deep": "0 J"}, "state": {"rose": "0"}
+            });
+            rates_of(&book, &node, "adds", &[(word, x)])[0]
+        };
+        let (heard, held) = ("gets.hum.near", "E.held");
+        for (when, word, x, want) in [
+            ("a.gets.hum.near>1e-6", heard, 5e-6, 1.0),
+            // It only jumps when something arrives, so beside 0 it needs no width either.
+            ("a.gets.hum.near>0", heard, 1e-9, 1.0),
+            ("a.gets.hum.near>1e-6", heard, 1.001e-6, 0.001 / 0.002001),
+            ("a.held>1e-6 J", held, 1e-5, 1.0),
+            ("1e-6 J<a.held", held, 1e-5, 1.0),
+            ("a.held<1e-6 J", held, 5e-7, 1.0),
+            // The band is a tenth of the threshold wide.
+            ("a.held>1e-6 J", held, 1.025e-6, 0.25),
+            ("a.held<1e-6 J", held, 0.975e-6, 0.25),
+            // It is the number that is compared with, whatever stands on the other side.
+            ("a.held/a.m>1e-6 J kg^-1", held, 1e-5, 1.0),
+            // Beside 0 it is 1e-4 of the scale of the store.
+            ("a.held>0 J", held, 2.5e-5, 0.25),
+        ] {
+            let got = part(when, word, x);
+            assert!((got - want).abs() < 1e-6, "{when} at {x}: {got} not {want}");
         }
     }
 

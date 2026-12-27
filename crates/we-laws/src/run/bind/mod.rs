@@ -34,9 +34,11 @@ const ROUNDS: usize = 60;
 pub struct Leaf {
     /// Left side minus right side.
     pub margin: Code,
-    /// |left| + |right|: the ramp of a running row is 1e-3 of it wide, but never narrower than what 1e-4 of the scales of the stores makes of
-    /// the margin (`step::eval`).
+    /// |left| + |right|: the ramp of a running row is 1e-3 of it wide, but never narrower than a least width that hangs on the scales of the stores
+    /// and on `threshold` (`step::eval`).
     pub size: Code,
+    /// The side that reads no gauge, if there is one: the number with which the other side is compared.
+    pub threshold: Option<Code>,
     /// `<` and `<=`: true where the margin is below 0.
     pub below: bool,
     /// `<` and `>`: on the threshold itself it is false, and a running row rises over a ramp. `<=` and `>=` switch.

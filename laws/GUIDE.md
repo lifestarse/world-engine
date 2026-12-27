@@ -305,7 +305,7 @@ sleeps unless it reads or changes something that can change at another node, one
 An event whose condition holds from the start happens at once. `every` is at least 0.001 s, and it and `at` may read nothing that changes.
 
 **Near a strict threshold a running row acts only in part.** With `<` or `>` over something that changes, it rises from nothing at the threshold to its whole rate over a thousandth of the size of both sides
-together. For `a.T>373.15 K` that is 0.75 K, for `a.T<273.15 K` 0.55 K, for `a.z<50 m` 0.1 m. So a law that holds something at its threshold, as boiling and freezing do, works inside this band all the
+together. For `a.T>373.15 K` that is 0.75 K, for `a.T<273.15 K` 0.55 K, for `a.z<50 m` 0.1 m. Beside 0 the band would shrink to nothing, so it has a least width: 1e-4 of the scale of each store that is read and that a running row changes (the scale of a state is its `scale`, 1e-3 if none is given; that of a store of energy is a thousandth of what it holds at first, at least 1 J). If one side is a fixed number other than 0, the least width is no more than a tenth of that number, so the row is whole at 1.1 times a small threshold. If both sides can change, nothing bounds it: give the states a fitting `scale`. Temperatures, clocks and what arrives (`gets`) add nothing to the least width. So a law that holds something at its threshold, as boiling and freezing do, works inside this band all the
 time, and there is no gap for it unless it sends something (`unpaid`). `<=` and `>=` switch at once, without a band. If the rate itself goes to 0 at the threshold, as `film*(a.T-r.T_b)` does, write `>=`, or
 leave the condition out and write `max(0 K, a.T-r.T_b)`. For the end of a way use an event.
 
@@ -851,7 +851,7 @@ Units are told in base units: `kg m^2 s^-2` is J, `kg s^-3` is W m^-2, `m^-2 cd`
 
 An event with `"done": false` was due and could not happen; a gap says why.
 
-A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first instant (`at_ms`). The law does nothing there while it lasts, but for `unpaid`, `budget`, `unbounded` and
+A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first instant (`at_ms`). The law does nothing there while it lasts, but for `unpaid`, `too fast`, `budget`, `unbounded` and
 `overdrawn`, where it goes on. A running row that is stopped, or of which a sent value has no number, sends nothing either: who hears it hears it end.
 
 | Sort | What it means | What to do |
@@ -864,7 +864,8 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 | `lift` | mass goes up and nobody pays | `by` in the move |
 | `inertia` | an inertia would not stay above 0, or something without mass is pushed | a condition |
 | `not done` | an event wanted more than there is, would bring a state above its `max` or below its `min`, or read what has no value | ask in `when` whether there is enough; for a limit write the difference to it |
-| `stuck` | even the shortest step gives no result | look for a rate that is far too large |
+| `stuck` | even the shortest step gives no result, for example because something grows more than about thirtyfold in 1 ms (a rate above about 3400 s^-1 times itself); everything that is stepped together with it stands still for that step | look for a rate that is far too large |
+| `too fast` | something grows by more than about 40 % in the shortest step (1 ms; 1 s after `budget`); the law goes on, but the amount is rough | look for a rate that is far too large, or write what limits the growth |
 | `budget` | too many steps in one day; what follows is rougher | look for a law that switches on and off, or a rate far too large |
 | `unbounded` | a rate by the clock cannot be bounded (`tan`, `gamma`); or a condition could not be proved over a whole step (`gamma`, `tan`, or a very fast to and fro), and the rest of the step was only looked at in 16 places, so a short change may have been missed. The law goes on working | write it otherwise, with fewer fast changes |
 | `no place <node>`, `no word <node> <word>` | sender or hearer lacks `x`, `y`, `z` or a word of `reads`. Each that is lacking is told by itself. `no word <from> <to> <word>`: neither has a link to something outside | give the node the word, or link it |

@@ -53,9 +53,12 @@ fn leaf(s: &mut PlaceScope<'_>, op: CmpOp, left: &Node, right: &Node) -> Result<
     size.push(size_of);
     size.extend_from_slice(right.ops());
     size.extend([size_of, Op::Add]);
+    let still = |side: &Code| !side.ops().iter().any(|op| matches!(op, Op::Slot(_)));
+    let threshold = [right, left].into_iter().find(still);
     Ok(Leaf {
         margin: Code::new(margin)?,
         size: Code::new(size)?,
+        threshold,
         below: matches!(op, CmpOp::Lt | CmpOp::Le),
         strict: matches!(op, CmpOp::Lt | CmpOp::Gt),
         ramp: false,

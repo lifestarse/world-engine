@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
 /// A smaller pivot cannot be divided by.
 const LEAST_PIVOT: f64 = 1e-9;
+/// Below this pivot something grows by more than 40 % in one step. Growth that is slower than that is followed to 0.2 %.
+const FAST_PIVOT: f64 = 0.9;
 /// Pieces into which a step is cut at most to find what a rate does between its ends.
 const PIECES: usize = 200;
 /// A smaller error does not hold the next step back.
@@ -82,14 +84,17 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// and the drift.
 ///
 /// A law that cannot be worked out at the start rests for the step, with its gap. If it could act at the end of the step, what it leaves undone
-/// counts as an error, so that a long step does not sleep through the ms from which it can act. None: a pivot is too small or (unless the step is
-/// the `last` one) below 0, a number is not finite, or a law that acts at the start cannot be worked out at the second stage and the step is not the `last` one to be tried.
+/// counts as an error, so that a long step does not sleep through the ms from which it can act. None: a pivot is too small, something
+/// that moves grows faster than the step can follow (`Factors::solve`), a number is not finite, or a law that acts at the start cannot be worked out at the second stage and the step is not the `last` one to be tried.
 /// `calls` counts the laws worked out.
 ///
 /// The method sees a rate only at the first and at the last ms. What a rate that reads a clock does in between is bounded on lines
 /// (`between`), and what the way between both ends misses counts as an error too. If it cannot be bounded, the rate is looked at in
 /// many places, and a gap says so. This is left out in the `last` step to be tried: it is taken whatever its error is, and it is 1 ms long
 /// or has a gap of its own.
+///
+/// The `last` step is taken even if its error is above 1. If something that moves grows fast in it (`FAST_PIVOT`), the gap `too fast` says
+/// that its amount is rough: such an error does not die out, as that of something stiff does, but grows along.
 ///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
@@ -212,7 +217,7 @@ pub fn solve(
             }
         }
     }
-    let factors = Factors::of(rows, span.last)?;
+    let factors = Factors::of(rows)?;
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
         let sum = slopes[i].iter().fold(0.0, |sum, (c, d)| sum + d * k[*c]);
@@ -226,7 +231,14 @@ pub fn solve(
         .map(|(r, d)| r + part * d)
         .collect();
     let mut k1 = fold(&flow1);
-    factors.solve(&mut k1);
+    factors.solve(&mut k1)?;
+    let mut moving = factors.pivots.iter().zip(&k1);
+    let grows = moving.any(|(pivot, k)| *pivot < FAST_PIVOT && *k != 0.0);
+    let too_fast = grows.then(|| GapNote {
+        at: super::name(isl),
+        sort: "too fast".to_string(),
+        text: "something grows too fast for the shortest step; its amount is rough".to_string(),
+    });
     for (i, f) in flow1.iter_mut().enumerate() {
         *f += along(i, &k1);
     }
@@ -239,6 +251,7 @@ pub fn solve(
         first[*place] = dt * k;
     }
     if span.rough {
+        gaps.extend(too_fast);
         for ((law, _), from) in laws.iter().zip(&from) {
             let own = *from..*from + law.flows.len();
             with_stuff(ctx, isl, law, &rate0[own.clone()], &mut flow1[own]);
@@ -279,7 +292,7 @@ pub fn solve(
         .map(|((r, f), d)| r - 2.0 * f - GAMMA * d)
         .collect();
     let mut k2 = fold(&flow2);
-    factors.solve(&mut k2);
+    factors.solve(&mut k2)?;
     for (i, f) in flow2.iter_mut().enumerate() {
         *f += along(i, &k2);
     }
@@ -353,7 +366,7 @@ pub fn solve(
                 for (c, x) in to {
                     unit[*c] += x;
                 }
-                factors.solve(&mut unit);
+                factors.solve(&mut unit)?;
                 let weight = measure(&unit)?;
                 if weight == 0.0 {
                     continue;
@@ -379,6 +392,10 @@ pub fn solve(
             return None;
         }
         error = error.max(missed);
+    }
+    // A step that is not the last one is not taken with such an error.
+    if error > 1.0 {
+        gaps.extend(too_fast);
     }
 
     let both = flow1.iter().zip(&flow2);
@@ -601,11 +618,8 @@ struct Factors {
 }
 
 impl Factors {
-    /// None: a pivot is too small, or it is below 0 and `grows_allowed` does not let that pass.
-    ///
-    /// For a step of no length every pivot is 1. One below 0 means that something grows faster than the step can follow, and the flow
-    /// would be divided by a negative number: it would go the wrong way.
-    fn of(mut rows: Vec<BTreeMap<usize, f64>>, grows_allowed: bool) -> Option<Factors> {
+    /// None: a pivot is too small.
+    fn of(mut rows: Vec<BTreeMap<usize, f64>>) -> Option<Factors> {
         let n = rows.len();
         let mut holders = vec![BTreeSet::new(); n];
         for (r, row) in rows.iter().enumerate() {
@@ -620,7 +634,7 @@ impl Factors {
         };
         for c in 0..n {
             let pivot = rows[c].get(&c).copied().unwrap_or(0.0);
-            if !(pivot.abs() >= LEAST_PIVOT) || (pivot < 0.0 && !grows_allowed) {
+            if !(pivot.abs() >= LEAST_PIVOT) {
                 return None;
             }
             let up: Vec<(usize, f64)> = rows[c].range(c + 1..).map(|(x, v)| (*x, *v)).collect();
@@ -644,7 +658,11 @@ impl Factors {
         Some(out)
     }
 
-    fn solve(&self, b: &mut [f64]) {
+    /// None: something moves that has a pivot below 0.
+    ///
+    /// For a step of no length every pivot is 1. One below 0 means that something grows faster than the step can follow, and what moves
+    /// would be divided by a negative number: it would go the wrong way. What rests at 0 does not grow, so it holds nothing up.
+    fn solve(&self, b: &mut [f64]) -> Option<()> {
         for (c, low) in self.low.iter().enumerate() {
             let x = b[c];
             for (r, m) in low {
@@ -653,8 +671,13 @@ impl Factors {
         }
         for (c, up) in self.up.iter().enumerate().rev() {
             let x = up.iter().fold(b[c], |x, (i, v)| x - v * b[*i]);
-            b[c] = x / self.pivots[c];
+            let pivot = self.pivots[c];
+            if pivot < 0.0 && x != 0.0 {
+                return None;
+            }
+            b[c] = x / pivot;
         }
+        Some(())
     }
 }
 
@@ -823,7 +846,7 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|(c, v)| v * x[*c]).sum())
             .collect();
-        Factors::of(rows, false).unwrap().solve(&mut b);
+        Factors::of(rows).unwrap().solve(&mut b).unwrap();
         for (got, want) in b.iter().zip(x) {
             assert!((got - want).abs() < 1e-14, "{got} {want}");
         }
@@ -831,10 +854,52 @@ mod tests {
             BTreeMap::from([(0, 1.0), (1, 1.0)]),
             BTreeMap::from([(0, 1.0), (1, 1.0)]),
         ];
-        assert!(Factors::of(flat, true).is_none());
-        // Something that grows faster than the step can follow.
-        let grows = || vec![BTreeMap::from([(0, -1.0)])];
-        assert!(Factors::of(grows(), false).is_none());
-        assert!(Factors::of(grows(), true).is_some());
+        assert!(Factors::of(flat).is_none());
+        // Something that grows faster than the step can follow, moving and at rest.
+        let grows = Factors::of(vec![BTreeMap::from([(0, -1.0)])]).unwrap();
+        assert!(grows.solve(&mut [1.0]).is_none());
+        assert!(grows.solve(&mut [0.0]).is_some());
+    }
+
+    #[test]
+    fn what_grows_faster_than_the_shortest_step_can_follow_is_told() {
+        let grows = |by: &str| {
+            let law = json!({"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": by}]});
+            after(20, law)
+        };
+        // e^12 and e^5 in 1 ms: no number is given, least of all one that falls.
+        for by in ["12000 s^-1*(1+a.x)", "5000 s^-1*(1+a.x)"] {
+            let (w, gaps) = grows(by);
+            assert_eq!(gaps, ["t.a stuck: cannot be stepped"], "{by}");
+            near(&w, "x", 0.0, 0.0);
+        }
+        // e in 1 ms: followed, but not exactly. It ends at 1000.
+        let (w, gaps) = grows("1000 s^-1*(1+a.x)*(1-a.x/1000)");
+        let told =
+            "t.a too fast: something grows too fast for the shortest step; its amount is rough";
+        assert_eq!(gaps, [told]);
+        near(&w, "x", 1000.0, 1.0);
+        // e in 1 s.
+        let (w, gaps) = grows("1 s^-1*(1+a.x)*(1-a.x/1000)");
+        assert!(gaps.is_empty(), "{gaps:?}");
+        near(&w, "x", 1000.0, 1.0);
+    }
+
+    #[test]
+    fn what_could_grow_fast_but_rests_at_0_holds_nothing_up() {
+        let (w, gaps) = after(
+            100,
+            json!({
+                "id": "l1", "on": ["a"], "outside": "for the test",
+                "do": [
+                    {"state": "a.x", "by": "12000 s^-1*a.x"},
+                    {"energy": "1000 W", "from": "w", "to": "a"}
+                ]
+            }),
+        );
+        assert!(gaps.is_empty(), "{gaps:?}");
+        near(&w, "x", 0.0, 0.0);
+        near(&w, "T", 310.0, 1e-3);
+        assert!(w.work().0 < 100, "{} steps", w.work().0);
     }
 }
