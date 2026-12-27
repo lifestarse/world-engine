@@ -90,6 +90,8 @@ pub(super) struct Deed<'a> {
 ///   are booked with the rest, and only then is it known what a push costs. If the payer has not so much, all laws that draw from it are cut by one factor
 ///   and it is settled again: a payer that runs out stops the push. A push out of heat that would drive, and a law after which an inertia
 ///   would not stay above 0, are cut too (`Cut`); `ran_dry` then asks for a shorter step, and the shortest one takes it as it is.
+/// * **An event spends what its own motion brings.** So for an event motion is settled once before anything is judged (`brought`), as if all of it
+///   were done, and what a store gains by that counts as coming in. What is booked is settled afterwards as always.
 /// * A state changes by its amount and keeps within its limits. An event changes it by the whole amount, also if its stuff was cut by the
 ///   rounding of f64.
 pub fn post(
@@ -126,6 +128,19 @@ pub fn post(
     if matches!(manner, Manner::Rough { .. }) {
         for_what_stays(ctx, isl, start, &mut deeds);
     }
+    let brought = match instant {
+        true => match brought(ctx, island, isl, start, &deeds) {
+            // So much cannot be booked. If the event does not lack something anyway, the loop below finds the same and says so.
+            Err(LawsError::Ledger { .. }) => BTreeMap::new(),
+            brought => brought?,
+        },
+        false => BTreeMap::new(),
+    };
+    for ((k, s), x) in &brought {
+        if let Some(d) = deeds.get_mut(*k) {
+            d.pulls.push((*s, x.amount(grain(row(ctx, *s)?)?)));
+        }
+    }
     let mut short = BTreeSet::new();
     let shrunk = shrink(ctx, isl, start, &mut deeds, watch_heat, &mut short);
     if let (Some(need), false) = (&shrunk.settled, instant) {
@@ -135,7 +150,7 @@ pub fn post(
     let mut gaps = Vec::new();
     let mut rounds = 0;
     let (mut moved, settled) = loop {
-        let plain = trimmed(ctx, &mut deeds, &mut short)?;
+        let plain = trimmed(ctx, &mut deeds, &brought, &mut short)?;
         if instant && !(short.is_empty() && gaps.is_empty()) {
             return Ok(undone(ctx, start, short, early, gaps));
         }
@@ -151,12 +166,10 @@ pub fn post(
         };
         let mut all = plain;
         for paid in &settled.moved {
-            let row = row(ctx, paid.store)?;
-            let sum = all.entry(paid.store).or_default();
-            *sum = sum.add_to(&row.name, paid.grains, grain(row)?)?;
+            add(ctx, &mut all, paid.store, paid.grains)?;
         }
         all.retain(|_, x| !x.is_zero());
-        let Some(unpaid) = unpaid(ctx, start, &deeds, &all, &settled)? else {
+        let Some(unpaid) = unpaid(ctx, start, &deeds, &all, &settled, instant)? else {
             break (all, settled);
         };
         rounds += 1;
@@ -199,6 +212,53 @@ pub fn post(
         ran_dry: early,
         gaps,
     })
+}
+
+/// What the motion of an event, done wholly, brings to stores that are not fixed: by deed and store, only what is above 0. A store that loses by it
+/// is looked at when motion is settled for good (`unpaid`). Nothing if motion cannot be settled; then the event is not done, and the caller
+/// finds out why.
+fn brought(
+    ctx: &Ctx<'_>,
+    island: usize,
+    isl: &Island,
+    start: &[f64],
+    deeds: &[Deed<'_>],
+) -> Result<BTreeMap<(usize, SlotId), Grains>> {
+    let mut out: BTreeMap<(usize, SlotId), Grains> = BTreeMap::new();
+    if isl.movers.is_empty() {
+        return Ok(out);
+    }
+    let mut plain = BTreeMap::new();
+    for d in deeds {
+        for (s, x) in grains(ctx, d)? {
+            add(ctx, &mut plain, s, x)?;
+        }
+    }
+    let mut values = stand(ctx, island, start, &plain, deeds, true)?;
+    // Nobody has looked yet whether so much stuff is there, and no inertia may come from less than nothing.
+    for (x, s) in values.iter_mut().zip(&isl.slots) {
+        *x = within(row(ctx, *s)?, *x)?;
+    }
+    let Ok(settled) = settle(ctx, isl, start, &values, deeds, Manner::Event)? else {
+        return Ok(out);
+    };
+    for paid in &settled.moved {
+        let row = row(ctx, paid.store)?;
+        if let (Some(deed), false) = (paid.deed, row.fixed) {
+            let sum = out.entry((deed, paid.store)).or_default();
+            *sum = sum.add_to(&row.name, paid.grains, grain(row)?)?;
+        }
+    }
+    out.retain(|_, x| !x.is_zero() && !x.is_negative());
+    Ok(out)
+}
+
+/// Adds grains to what moves at a store.
+fn add(ctx: &Ctx<'_>, all: &mut BTreeMap<SlotId, Grains>, store: SlotId, x: Grains) -> Result<()> {
+    let row = row(ctx, store)?;
+    let sum = all.entry(store).or_default();
+    *sum = sum.add_to(&row.name, x, grain(row)?)?;
+    Ok(())
 }
 
 /// An event of which nothing is done.
@@ -261,13 +321,16 @@ struct Unpaid {
 
 /// The first store by name, among those on which motion is booked, that would go below its lower limit. `all` is what moves in all.
 ///
-/// The work of a push grows faster than its share, so what is cut by the share that is there is paid for.
+/// The work of a push grows faster than its share, so what is cut by the share that is there is paid for. An event may spend all that its own
+/// motion brings, and then its net taking is next to nothing; so there the lack is a share of all that it takes, and a lack that is only
+/// rounding is cut as rounding.
 fn unpaid(
     ctx: &Ctx<'_>,
     start: &[f64],
     deeds: &[Deed<'_>],
     all: &BTreeMap<SlotId, Grains>,
     settled: &Settled,
+    instant: bool,
 ) -> Result<Option<Unpaid>> {
     let paid = |s: SlotId| settled.moved.iter().filter(move |p| p.store == s);
     let Some(lack) = lacking(ctx, all, |s| paid(s).next().is_some())? else {
@@ -284,12 +347,15 @@ fn unpaid(
     for (k, d) in deeds.iter().enumerate() {
         let own = grains(ctx, d)?.into_iter().filter(|(s, _)| *s == store);
         let work = paid(store).filter(|p| p.deed == Some(k));
-        let mut net = Grains::ZERO;
+        let (mut net, mut out) = (Grains::ZERO, Grains::ZERO);
         for x in own.map(|(_, x)| x).chain(work.map(|p| p.grains)) {
             net = net.add_to(&row.name, x, grain)?;
+            if x.is_negative() {
+                out = out.add_to(&row.name, x, grain)?;
+            }
         }
         if net.is_negative() {
-            taken = taken.add_to(&row.name, net, grain)?;
+            taken = taken.add_to(&row.name, if instant { out } else { net }, grain)?;
             takers.push(k);
         }
     }
@@ -449,10 +515,12 @@ fn lacking<'a>(
     Ok(lack)
 }
 
-/// All grains that move, by store and without zeros; no store with a lower limit goes below it.
+/// All grains that move, by store and without zeros; no store with a lower limit goes below it. What motion has `brought` counts as there, but
+/// is not among them.
 fn trimmed(
     ctx: &Ctx<'_>,
     deeds: &mut [Deed<'_>],
+    brought: &BTreeMap<(usize, SlotId), Grains>,
     short: &mut BTreeSet<SlotId>,
 ) -> Result<BTreeMap<SlotId, Grains>> {
     let mut lists = Vec::with_capacity(deeds.len());
@@ -464,13 +532,15 @@ fn trimmed(
     loop {
         let mut sum: BTreeMap<SlotId, Grains> = BTreeMap::new();
         for (s, x) in lists.iter().flatten() {
-            let row = row(ctx, *s)?;
-            let all = sum.entry(*s).or_default();
-            *all = all.add_to(&row.name, *x, grain(row)?)?;
+            add(ctx, &mut sum, *s, *x)?;
         }
         sum.retain(|_, x| !x.is_zero());
+        let mut with_motion = sum.clone();
+        for ((_, s), x) in brought {
+            add(ctx, &mut with_motion, *s, *x)?;
+        }
 
-        let Some(lack) = lacking(ctx, &sum, |_| true)? else {
+        let Some(lack) = lacking(ctx, &with_motion, |_| true)? else {
             sweep(ctx, deeds, &mut sum)?;
             return Ok(sum);
         };
@@ -701,8 +771,11 @@ mod tests {
                 "pump": ["kg s^-1", "what is pumped"],
                 "lead": ["W K^-1", "heat that passes for each degree"],
                 "mark": ["1", "for the tests"],
-                "x": ["1", "a number"]
+                "x": ["1", "a number"],
+                "p": ["m", "a place"],
+                "u": ["m s^-1", "its speed"]
             },
+            "motions": {"p": {"speed": "u", "inertia": "m"}},
             // Only the first one can have a temperature.
             "kinds": {
                 "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
@@ -764,6 +837,53 @@ mod tests {
                 assert_eq!(get(&w, "t.a", "held"), 0.0);
             }
         }
+    }
+
+    /// 2 kg are braked at once into `held`, and the same event sends `lot` from there into heat.
+    fn braked(speed: f64, held: &str, lot: &str) -> World {
+        let laws = json!([{
+            "id": "brakes", "on": ["a"], "event": true, "do": [
+                {"push": "-a.m*a.u", "along": "p", "to": "a.held"},
+                {"energy": lot, "from": "a.held", "to": "a"}
+            ]
+        }]);
+        let node = json!({
+            "stuff": {"k1": "2 kg"}, "energy": {"held": held}, "state": {"u": format!("{speed} m s^-1")}
+        });
+        let mut w = world(laws, &json!({"t": {"nodes": {"a": node}}}));
+        w.run_to(1000).unwrap();
+        assert!(w.books().unwrap().is_zero());
+        assert_eq!(w.events().len(), 1);
+        w
+    }
+
+    #[test]
+    fn an_event_spends_what_its_own_push_brings() {
+        // All of it, whatever the rounding, out of a store that was empty.
+        for speed in [3.0, 0.7, -1.1, 12.345, 333.3] {
+            let w = braked(speed, "0 J", "0.5*a.m*a.u^2");
+            assert!(w.events()[0].done, "{speed}: {:?}", gaps(&w));
+            assert!(gaps(&w).is_empty(), "{speed}: {:?}", gaps(&w));
+            assert!(get(&w, "t.a", "u").abs() < 1e-9 * speed.abs(), "{speed}");
+            let left = get(&w, "t.a", "held");
+            assert!(
+                (0.0..1e-9 * speed * speed).contains(&left),
+                "{speed}: {left}"
+            );
+        }
+        // 9 J come in; what was there before may go too.
+        let w = braked(3.0, "1 J", "0.5*a.m*a.u^2*(19/18)");
+        assert!(w.events()[0].done, "{:?}", gaps(&w));
+        assert!((get(&w, "t.a", "held") - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_event_spends_no_more_than_its_own_push_brings() {
+        let w = braked(3.0, "0 J", "0.5*a.m*a.u^2*(19/18)");
+        assert!(!w.events()[0].done);
+        assert_eq!(gaps(&w), ["not done: too little of t.a.E.held"]);
+        assert_eq!(get(&w, "t.a", "u"), 3.0);
+        assert_eq!(get(&w, "t.a", "held"), 0.0);
     }
 
     #[test]

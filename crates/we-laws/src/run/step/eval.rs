@@ -322,7 +322,8 @@ fn refusal(law: &Bound, sort: &str, text: &str) -> Rest {
 /// * For a running row all are multiplied by one factor: the least of the ramp (the leaves with a ramp count margin / (1e-3 size) cut to 0..1, the
 ///   others 0 or 1, and `and` / `or` take the least / the most; a leaf that cannot be worked out counts 0), of x / (x + 0.01 scale) for each store in
 ///   `stock` that gives in a flow that fades or carries energy, and of T - 0.001 for a giver of heat below 1.001 K.
-///   So a push fades near the end of its payer only while it drives: only then its [`What::Work`] gives. A fixed payer has no end.
+///   So a push fades near the end of its payer only while it drives: only then its [`What::Work`] gives. One that starts from rest drives too
+///   ([`drawn`]). A fixed payer has no end.
 /// * A turn without `reverse` below 0 (more than 1e-30): `would run its reaction backwards`.
 /// * A push whose payer is heat may only brake, whatever the book says of the second law: with r its rate and dv the speed against the other (against 0
 ///   without one), r dv above 1e-12 |r|, or any r at dv = 0, is `would make motion out of heat`.
@@ -452,6 +453,12 @@ fn pushes_nothing(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Result<bool, 
     Ok(false)
 }
 
+/// The speed that a push acts on, against the other one (against 0 without one).
+fn apart(at: &Point<'_>, speed: SlotId, other: Option<SlotId>) -> f64 {
+    let of = |s: SlotId| level(at.ctx, at.values, s);
+    of(speed) - other.map_or(0.0, of)
+}
+
 /// Would a push drive that is paid by heat?
 fn makes_motion_of_heat(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> bool {
     law.flows.iter().zip(amounts).any(|(f, r)| {
@@ -464,8 +471,7 @@ fn makes_motion_of_heat(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> bool {
         else {
             return false;
         };
-        let of = |s: SlotId| level(at.ctx, at.values, s);
-        let dv = of(*speed) - other.map_or(0.0, of);
+        let dv = apart(at, *speed, *other);
         *r != 0.0 && (dv == 0.0 || r * dv > 1e-12 * r.abs())
     })
 }
@@ -513,10 +519,39 @@ fn second_law(
     }
 }
 
+/// The amounts by which [`fading`] sees who gives. They are those of the law but for a push at the relative speed 0. Its work is 0
+/// there, but whichever way it pushes, it drives as soon as anything moves that way. So its payer counts as giving at rest too. Else the
+/// push would be whole at rest and faded right beside it, and the slope between the two would be a jump over nearly nothing.
+fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
+    let mut out = amounts.to_vec();
+    // The push whose flows come now, if it starts from rest. The work that its taker gets is the last of them.
+    let mut starts = 0.0;
+    for (f, r) in law.flows.iter().zip(&mut out) {
+        match &f.what {
+            What::Push { speed, other, .. } => {
+                starts = if apart(at, *speed, *other) == 0.0 {
+                    r.abs()
+                } else {
+                    0.0
+                };
+            }
+            What::Follow { .. } => {}
+            What::Work { gives: true, .. } if starts != 0.0 => *r = starts,
+            What::Work { .. }
+            | What::Pair { .. }
+            | What::Turn { .. }
+            | What::State { .. }
+            | What::Way { .. } => starts = 0.0,
+        }
+    }
+    out
+}
+
 /// How much of a running row is left near an empty store and near 0 K.
 fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) -> Result<f64, Rest> {
+    let amounts = drawn(at, law, amounts);
     let mut z: f64 = 1.0;
-    for (f, r) in law.flows.iter().zip(amounts) {
+    for (f, r) in law.flows.iter().zip(&amounts) {
         if !(f.fade || is_energy(at.ctx, &f.what)) {
             continue;
         }
@@ -662,6 +697,66 @@ mod tests {
         assert_eq!(start.sides, Some(vec![false, true]));
         let fresh = rates(&at(&ctx, &later), law, &start, &mut stack);
         assert_eq!(fresh, Ok(vec![-7.0, 5.5]));
+    }
+
+    /// The rate of a push of 5 N on 1 kg at this speed. `by` pays: a store that is nearly empty, or the heat of a node at 0.5 K.
+    fn pushed_at(force: &str, by: &str, speed: f64) -> f64 {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"x": {"speed": "vx", "inertia": "m"}},
+            "words": {
+                "x": ["m", "place"], "vx": ["m s^-1", "speed"], "held": ["J", "what is stored"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "pushes", "on": ["a"], "makes_work": "for the test", "do": [
+                {"push": force, "along": "x", "by": by, "to": "a"}
+            ]}]
+        });
+        let node = json!({
+            "T": "0.5 K", "stuff": {"k1": "1 kg"}, "energy": {"held": "1e-6 J"},
+            "state": {"x": "0 m", "vx": "0 m s^-1"}
+        });
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        let things = json!({"t": {"nodes": {"a": node}}});
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let (book, thing) = (c.book.unwrap(), c.things["t"].clone());
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        places.add(&book, &mut stores, "t", &thing, 0).unwrap();
+        let binding = Binding::make(&book, &mut places, &mut stores).unwrap();
+        let ctx = Ctx {
+            book: &book,
+            binding: &binding,
+            stores: &stores,
+            tol: World::TOLERANCE,
+        };
+        let law = binding.laws.iter().find(|l| l.law == "pushes").unwrap();
+        let slot = stores.find("t.a.vx").unwrap();
+        let place = seat(&ctx, slot).unwrap();
+        let slots = &binding.islands[place.island].slots;
+        let mut values: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
+        values[place.place] = speed;
+        let mut stack = Vec::new();
+        let start = flags(&at(&ctx, &values), law, &mut stack);
+        rates(&at(&ctx, &values), law, &start, &mut stack).unwrap()[0]
+    }
+
+    #[test]
+    fn a_push_from_rest_fades_as_one_that_drives() {
+        for by in ["a.held", "a"] {
+            for (force, sign) in [("5 N", 1.0), ("-5 N", -1.0)] {
+                let rest = pushed_at(force, by, 0.0);
+                assert!(
+                    rest * sign > 0.0 && rest.abs() < 4.0,
+                    "{by} {force}: {rest}"
+                );
+                assert_eq!(rest, pushed_at(force, by, sign * 1e-9), "{by} {force}");
+                // One that brakes takes nothing from its payer.
+                assert_eq!(pushed_at(force, by, -sign * 1e-9), sign * 5.0);
+            }
+        }
     }
 
     /// If the sides were asked for again beside the threshold, the slope there would be a jump over nearly nothing, and x would stand still.

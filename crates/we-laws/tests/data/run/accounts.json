@@ -234,7 +234,57 @@
    "at_ms": 5000,
    "amounts": {}
   },
+  "instead": {
+   "why": "I x spin = 24 and I falls by 1 a second, so by hand turned is 24 ln(4 / (4 - t)), and from 3 s, where I stops at 1, on it grows evenly. kernel.py adds the way of a step before the spin changes in it, so in every step in which I changes it turns with the speed of its start: 6 after the first second.",
+   "values": [
+    {
+     "at_ms": 1000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 6.904369738842741,
+     "tight": 6.904369738842741
+    },
+    {
+     "at_ms": 2000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 16.635532333438686,
+     "tight": 16.635532333438686
+    },
+    {
+     "at_ms": 5000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 81.27106466687738,
+     "tight": 81.27106466687738
+    }
+   ]
+  },
   "bands": [
+   {
+    "node": "x.s",
+    "word": "I",
+    "from_ms": 2000,
+    "to_ms": 2000,
+    "abs": 0.00003,
+    "why": "the row that draws the arms in fades by its payer as a push does: 1e4 J / (1e4 J + 0.1 J), so it is 1e-5 slower and I is 2.00002 after 2 s; kernel.py does not fade a payer of inertia"
+   },
+   {
+    "node": "x.s",
+    "word": "spin",
+    "from_ms": 2000,
+    "to_ms": 2000,
+    "abs": 0.00018,
+    "why": "the row that draws the arms in fades by its payer as a push does: 1e4 J / (1e4 J + 0.1 J), so it is 1e-5 slower and I is 2.00002 after 2 s; kernel.py does not fade a payer of inertia"
+   },
+   {
+    "node": "x.s",
+    "word": "turned",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.24,
+    "why": "the band of the spin, 0.12, over the 2 s after I stops"
+   },
    {
     "node": "x.s",
     "word": "spin",
@@ -818,6 +868,25 @@
    "at_ms": 120000,
    "amounts": {}
   },
+  "instead": {
+   "why": "The last joule fades out here. The laws of the case are v' = 10 z - v and food' = -40 z v with z = food / (food + 0.1); worked out with Runge-Kutta in steps of 1 ms and of 0.1 ms, which agree to 1e-5, this gives the numbers under tight. The tight run of kernel.py is 3.3e-3 m/s and 0.28 J off them. Under normal stands what kernel.py has, so its distance from the true number tells what a normal run may be off.",
+   "values": [
+    {
+     "at_ms": 26000,
+     "node": "x.hare",
+     "word": "vx",
+     "normal": 9.994815798193406,
+     "tight": 9.98703038
+    },
+    {
+     "at_ms": 26000,
+     "node": "x.hare",
+     "word": "food",
+     "normal": 0.9112351295178239,
+     "tight": 1.27860918
+    }
+   ]
+  },
   "bands": [
    {
     "node": "x.hare",
@@ -858,14 +927,6 @@
     "to_ms": 30000,
     "abs": 0.024,
     "why": "the same: 1.2 m are 0.12 s, in which the speed falls by an eighth"
-   },
-   {
-    "node": "x.hare",
-    "word": "vx",
-    "from_ms": 26000,
-    "to_ms": 26000,
-    "abs": 0.003,
-    "why": "the last joule of 10000 fades out here; kernel.py comes to 9.988 at the tolerance 0.00001"
    }
   ]
  },
@@ -1273,6 +1334,25 @@
   "tight": {
    "at_ms": 5000,
    "amounts": {}
+  },
+  "instead": {
+   "why": "I x spin = 24 and I falls by 1 a second, so by hand turned is 24 ln(4 / (4 - t)), and from 2 s, where I stops at 2, on it grows evenly. kernel.py adds the way of a step before the spin changes in it, so in every step in which I changes it turns with the speed of its start: 6 after the first second.",
+   "values": [
+    {
+     "at_ms": 1000,
+     "node": "x.sk",
+     "word": "turned",
+     "normal": 6.904369738842741,
+     "tight": 6.904369738842741
+    },
+    {
+     "at_ms": 5000,
+     "node": "x.sk",
+     "word": "turned",
+     "normal": 52.63553233343869,
+     "tight": 52.63553233343869
+    }
+   ]
   },
   "bands": [
    {

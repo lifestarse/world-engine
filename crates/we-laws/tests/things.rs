@@ -315,8 +315,11 @@ fn a_t_that_would_be_lost_is_refused() {
 fn what_is_outside_does_not_move() {
     refused(
         json!({"outside": true, "state": {"vx": "1 m s^-1"}}),
-        "x.n: is outside and has the speed vx as a state; nothing can push what nothing changes",
+        "x.n: is outside and has a speed vx other than 0; nothing can push what nothing changes",
     );
+    // Standing still may be said.
+    let still = read(&with(json!({"outside": true, "state": {"vx": "0 m s^-1"}}))).unwrap();
+    assert_eq!(still.nodes["n"].state["vx"].value, 0.0);
     assert!(read(&with(json!({"outside": true, "par": {"x": "1 m"}}))).is_ok());
 }
 

@@ -88,7 +88,8 @@ impl Thing {
     ///   under stuff, or say "about": true if it only speaks of them`;
     /// * a state outside its own min and max, a scale not above 0; a negative T or age; a T on a node whose stuff has no heat capacity (it would
     ///   be lost); no T on a node with heat capacity where the world has no `T_air`;
-    /// * a node that has the speed of a motion both as state and as number, or whose place is outside while it moves;
+    /// * a node that has the speed of a motion both as state and as number; an outside node with a speed other than 0. A world refuses that
+    ///   too, but a check of the rows alone places nothing, so it is told here;
     /// * `link to unknown node x` (an end with a dot is let through here: only a world can tell); a link without `b`; one node at both ends; a reference called
     ///   `says` or `from`.
     pub fn read(book: &Book, id: &str, v: &Value) -> Result<Thing> {
@@ -182,10 +183,11 @@ fn read_node(book: &Book, at: &str, v: &Value) -> Result<NodeRow> {
         out.refs.insert(name.to_string(), read_ref(at, name, x)?);
     }
     if out.outside {
-        let moves = |m: &&crate::book::Motion| out.state.contains_key(&m.speed);
+        let moves =
+            |m: &&crate::book::Motion| out.state.get(&m.speed).is_some_and(|s| s.value != 0.0);
         if let Some(m) = book.settings.motions.values().find(moves) {
             return Err(LawsError::why(format!(
-                "is outside and has the speed {} as a state; nothing can push what nothing changes",
+                "is outside and has a speed {} other than 0; nothing can push what nothing changes",
                 m.speed
             ))
             .at(at));

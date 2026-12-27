@@ -37,13 +37,13 @@ fn on_planet(g: &str, laws: Value, thing: &Value, tol: f64) -> World {
             "food": ["J", "what a runner can spend"], "held": ["J", "what is stored"],
             "pull": ["N", "a steady force"], "drag": ["kg s^-1", "force for each m/s"],
             "keel": ["kg m^-1", "force for each (m/s)^2"], "slim": ["kg m^2 s^-1", "how fast the arms come in"],
-            "flows": ["kg s^-1", "what goes in a second"], "jet": ["m s^-1", "speed of the gas"],
+            "flows": ["kg s^-1", "what goes in a second"], "jet": ["m s^-1", "speed of the fume"],
             "lot": ["kg", "what goes at once"], "loose": ["1", "1: it flies"], "tied": ["1", "1: joined"],
             "draw": ["W", "heat that is pumped"], "work": ["W", "work for that"]
         },
         "kinds": {
             "ore": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
-            "gas": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}
+            "fume": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}
         },
         "laws": laws
     });
@@ -636,13 +636,13 @@ fn a_kg_handed_over_takes_its_speed_there_and_back() {
 
 #[test]
 fn a_rocket_gets_as_fast_as_the_mass_that_it_loses_says() {
-    let laws = json!([{"id": "burns", "on": ["a", "b"], "when": "l.tied>0 and a.kg.gas>0*a.kg.gas", "do": [
-        {"move": "a.flows", "of": "gas", "from": "a", "to": "b"},
+    let laws = json!([{"id": "burns", "on": ["a", "b"], "when": "l.tied>0 and a.kg.fume>0*a.kg.fume", "do": [
+        {"move": "a.flows", "of": "fume", "from": "a", "to": "b"},
         {"push": "a.flows*a.jet", "along": "x", "by": "a.food"}
     ]}]);
     let thing = pair(
         json!({
-            "stuff": {"ore": "100 kg", "gas": "300 kg"}, "energy": {"food": "1e9 J"},
+            "stuff": {"ore": "100 kg", "fume": "300 kg"}, "energy": {"food": "1e9 J"},
             "par": {"flows": "5 kg s^-1", "jet": "1000 m s^-1"}, "state": {"vx": "0 m s^-1"}
         }),
         json!({"outside": true, "stuff": {"ore": "1e9 kg"}}),
@@ -659,11 +659,11 @@ fn a_rocket_gets_as_fast_as_the_mass_that_it_loses_says() {
             // The sum of force times speed.
             let paid = 1e6 * (400.0 - m) - 1000.0 * m * v;
             close(1e9 - get(&end, "p", "food"), paid, energy);
-            // The gas has what the ship has not, and takes its own warmth along, 300 K where heat is counted from 298.15 K.
-            let gas = paid - 0.5 * m * v * v + 1.85 * C * (400.0 - m);
+            // The fume has what the ship has not, and takes its own warmth along, 300 K where heat is counted from 298.15 K.
+            let fume = paid - 0.5 * m * v * v + 1.85 * C * (400.0 - m);
             let account = end.account();
             let sky = account.iter().find(|row| row.name == "t.q.H").unwrap();
-            close(sky.amount, gas, 3.0 * energy);
+            close(sky.amount, fume, 3.0 * energy);
             no_gaps(&end);
         }
     }

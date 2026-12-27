@@ -55,10 +55,27 @@ pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
     tol * (row.scale + share * x.abs())
 }
 
+/// Where the difference quotient of a store that holds `x` looks, if the store changes by `rate` per second at the start.
+///
+/// A state is looked at on the side to which it goes. A push at rest is one that drives; on the other side it brakes, and what
+/// it does there says nothing of the step. But no state is looked at below its lower limit, where a law may have no value. Stuff and energy
+/// are looked at with more in them, because there is nothing below 0.
+fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
+    let step = 1e-6 * x.abs().max(row.scale);
+    let less = x - step;
+    let falls = row.sort == Sort::State && rate < 0.0;
+    if falls && row.lo.is_none_or(|lo| less >= lo) {
+        less
+    } else {
+        x + step
+    }
+}
+
 /// Works out a step with the laws `acting` (places in the binding, with their conditions at the start; running rows whose condition
 /// holds).
 ///
-/// Slopes by difference quotients, one store after the other, only for the laws that read it. Time is one of the unknowns: its slope is the
+/// Slopes by difference quotients, one store after the other, only for the laws that read it, each to the side to which the store goes
+/// (`beside`). Time is one of the unknowns: its slope is the
 /// change of a rate from the first to the last ms of the step while all stores stand still. The equations are solved sparsely in the order of
 /// [`super::super::bind::Island::moving`], which hangs on names only. Every store that a flow reaches (`reach`) is an unknown: speeds and places too, and those who pay
 /// for work or take its heat. A store that is only read is none and costs nothing. The conditions and the side of every `if` are those of the start in both stages, the slopes
@@ -139,6 +156,16 @@ pub fn solve(
             readers[c].push(k);
         }
     }
+    let fold = |flows: &[f64]| {
+        let mut sum = vec![0.0; n];
+        for (to, r) in targets.iter().zip(flows) {
+            for (c, x) in to {
+                sum[*c] += x * r;
+            }
+        }
+        sum
+    };
+    let goes = fold(&rate0);
     let mut slopes: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); rate0.len()];
     let mut near = span.start.to_vec();
     for (c, place) in isl.moving.iter().enumerate() {
@@ -147,7 +174,7 @@ pub fn solve(
         }
         let row = ctx.stores.row(*isl.slots.get(*place)?)?;
         let x = *near.get(*place)?;
-        let beside = x + 1e-6 * x.abs().max(row.scale);
+        let beside = beside(row, x, goes[c]);
         let apart = beside - x;
         near[*place] = beside;
         for k in &readers[c] {
@@ -186,15 +213,6 @@ pub fn solve(
         }
     }
     let factors = Factors::of(rows)?;
-    let fold = |flows: &[f64]| {
-        let mut sum = vec![0.0; n];
-        for (to, r) in targets.iter().zip(flows) {
-            for (c, x) in to {
-                sum[*c] += x * r;
-            }
-        }
-        sum
-    };
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
         let sum = slopes[i].iter().fold(0.0, |sum, (c, d)| sum + d * k[*c]);
@@ -639,6 +657,7 @@ impl Factors {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::store::Owner;
     use super::*;
     use crate::{check, Sources, World};
     use serde_json::{json, Value};
@@ -720,6 +739,73 @@ mod tests {
         near(&w, "x", -1e5 * math::ln(math::cos(0.5)), 10.0);
         let told = "l1@t.a unbounded: no bound was found for a rate that reads a clock; it was only looked at in places";
         assert_eq!(gaps, [told]);
+    }
+
+    /// The speed of 1 kg after so many ms of this push from rest, and what its payer has left.
+    fn pushed(force: &str, held: &str, until: Ms) -> (f64, f64) {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "motions": {"x": {"speed": "vx", "inertia": "m"}},
+            "words": {
+                "x": ["m", "place"], "vx": ["m s^-1", "speed"], "held": ["J", "what is stored"]
+            },
+            "kinds": {"k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}},
+            "laws": [{"id": "pushes", "on": ["a"], "do": [
+                {"push": force, "along": "x", "by": "a.held"}
+            ]}]
+        });
+        let node = json!({
+            "stuff": {"k1": "1 kg"}, "energy": {"held": held},
+            "state": {"x": "0 m", "vx": "0 m s^-1"}
+        });
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        let things = json!({"t": {"nodes": {"a": node}}});
+        s.add("things", &things.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = World::new(Arc::new(c.book.unwrap()), World::TOLERANCE).unwrap();
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(until).unwrap();
+        assert!(w.books().unwrap().is_zero());
+        let get = |word: &str| w.get("t.a", word).unwrap().unwrap().value;
+        (get("vx"), get("held"))
+    }
+
+    #[test]
+    fn a_push_from_rest_does_the_same_both_ways() {
+        for held in ["1e-6 J", "1e4 J"] {
+            for until in [1, 10, 1000] {
+                let (there, left) = pushed("5 N", held, until);
+                assert!(there > 0.0, "{held} {until} ms: {there}");
+                assert_eq!(pushed("-5 N", held, until), (-there, left), "{held}");
+            }
+        }
+        // Who has plenty pushes nearly in full: 5 m/s after a second, for 12.5 J.
+        let (v, left) = pushed("5 N", "1e4 J", 1000);
+        assert!((v - 5.0).abs() < 5e-3, "{v}");
+        assert!((1e4 - left - 12.5).abs() < 0.025, "{left}");
+    }
+
+    #[test]
+    fn a_slope_is_taken_to_the_side_to_which_a_state_goes() {
+        let row = |sort: Sort, lo: Option<f64>| StoreRow {
+            name: "t.a.x".to_string(),
+            sort,
+            owner: Owner::Node("t.a".to_string()),
+            scale: 1.0,
+            lo,
+            hi: None,
+            fixed: false,
+        };
+        let state = row(Sort::State, None);
+        assert!(beside(&state, 0.0, 2.0) > 0.0);
+        assert!(beside(&state, 0.0, 0.0) > 0.0);
+        assert!(beside(&state, 0.0, -2.0) < 0.0);
+        // Never below a limit, and never less stuff or energy.
+        assert!(beside(&row(Sort::State, Some(0.0)), 0.0, -2.0) > 0.0);
+        assert!(beside(&row(Sort::State, Some(0.0)), 1.0, -2.0) < 1.0);
+        assert!(beside(&row(Sort::Energy, None), 1.0, -2.0) > 1.0);
     }
 
     #[test]

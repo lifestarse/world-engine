@@ -28,7 +28,8 @@ pub(super) fn ran_dry(share: f64, hold: f64, scale: f64) -> bool {
 /// that is not seen here. The caller refuses a step after which something is not above 0 K.
 ///
 /// The work of a push counts as the solver sees it ([`What::Work`]); what it really is, only the settling of motion finds
-/// ([`super::impulse`]), and there the payer is looked at again. In an event that amount says nothing, so it is left out.
+/// ([`super::impulse`]), and there the payer is looked at again. In an event that amount says nothing, so it is left out; there the caller
+/// settles motion first and adds what it brings.
 pub(super) fn pulls(
     ctx: &Ctx<'_>,
     isl: &Island,

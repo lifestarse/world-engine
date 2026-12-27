@@ -453,10 +453,6 @@ fn what_cannot_be_placed_leaves_no_trace() {
             json!({"state": {"spin": "1 s^-1", "I": "-2 kg m^2"}}),
             "t.n: its inertia I is -2; it must be above 0",
         ),
-        (
-            json!({"outside": true, "stuff": {"ore": "1 kg"}, "state": {"vx": "1 m s^-1"}}),
-            "t.n: is outside and has the speed vx; nothing moves it",
-        ),
     ] {
         let t = w.thing("t", &json!({"nodes": {"a": {}, "n": n}}));
         w.refused("t", &t, want);
@@ -468,6 +464,15 @@ fn what_cannot_be_placed_leaves_no_trace() {
     w.refused("t", &t, "t.n: H is a store, not a state");
 
     // Reading refuses these already; a thing made by a program meets the same border.
+    let still = json!({"outside": true, "stuff": {"ore": "1 kg"}, "state": {"vx": "0 m s^-1"}});
+    let mut t = w.thing("t", &json!({"nodes": {"a": {}, "n": still}}));
+    let n = t.nodes.get_mut("n").unwrap();
+    n.state.get_mut("vx").unwrap().value = 1.0;
+    w.refused(
+        "t",
+        &t,
+        "t.n: is outside and has the speed vx; nothing moves it",
+    );
     let mut t = plain.clone();
     let b = t.nodes.get_mut("b").unwrap();
     b.stuff.insert("ore".into(), 1e30);

@@ -97,7 +97,8 @@ fn the_shipped_stone_bursts_where_the_library_says() {
             .value;
         assert!((formula - 7162.4657).abs() < 0.001, "{formula} m");
 
-        // The formula keeps the speed on the way; the stone gets a little slower, so it bursts a little lower.
+        // The formula keeps the speed on the way. The stone keeps it only high up and loses most of it while it flattens, in the last
+        // seconds. So it bursts a little lower.
         let z = read(&seen, burst, "x.body", "z");
         let lower = (formula - z) / formula;
         assert!(
@@ -111,7 +112,10 @@ fn the_shipped_stone_bursts_where_the_library_says() {
             assert!(z[1] < z[0], "{z:?} m at {pair:?} ms");
             assert!(vx[1] < vx[0], "{vx:?} m/s at {pair:?} ms");
         }
-        assert!(read(&seen, burst - 1, "x.body", "vx") > 10_000.0);
+        // Of 12021 m/s at the start it has 12010 at 5 s, 10794 at 7 s, 4736 at 8 s (the prototype too) and 3680 one ms before the burst.
+        // So the air takes a part of the speed, and the burst takes a large rest at once.
+        assert!(read(&seen, 5000, "x.body", "vx") > 12_000.0);
+        assert!(read(&seen, burst - 1, "x.body", "vx") > 3_000.0);
         assert!(read(&seen, burst, "x.body", "vx").abs() < 1e-6);
     }
 }
