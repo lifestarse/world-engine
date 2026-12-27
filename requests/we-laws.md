@@ -227,3 +227,19 @@ Tests that are missing or too weak:
      (entry 77, "What is told at one instant counts once", point 5).
   4. The limit in `a_step_costs_the_same_beside_a_hundred_and_ten_thousand_idle_nodes` is a factor of 10; measured is 1.0.
   5. `prints.json` holds no case with an input by hand. `check_kept` runs in the tests only.
+
+### From part 2: a guard looks at every step before it is taken
+
+* DONE. The contract is DECISIONS.md 78. The rest of part 2 (the look back, the way of a store as a cubic) is not in it.
+* No bit moved: `run_prints`, `run_cases` and `run_same_bits` pass, and no recorded file was changed. In all recorded cases the guard found no fault.
+* Tests: we-laws and we-cli together 1023 passed, 0 failed, 0 ignored. Clippy (both, all targets): no warning.
+* Speed, example `speed`, before (8771f1e) and now in turn, 8 starts each, shortest times. Steps and calls are the same:
+
+| Thing | Run before | now |
+|---|---|---|
+| dam, 24 hours | 158.5 ms | 149.7 ms (-5.6 %) |
+| stone, 60 seconds | 5.03 ms | 5.09 ms (+1.3 %) |
+| long river, 163 nodes, 2 hours | 133.5 ms | 133.1 ms (-0.3 %) |
+
+  Four such series of the program before gave 156.9 to 159.7 ms, 5.01 to 5.04 ms and 132.9 to 134.0 ms. Why the dam is faster now was not looked for.
+* Weak: a condition that changes inside a step and is back at its end is seen by the search alone.

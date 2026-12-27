@@ -153,7 +153,7 @@ pub fn solve(
     if too_fast {
         trial.gaps.push(GapNote {
             at: super::name(ctx.binding.islands.get(island)?),
-            sort: "too fast".to_string(),
+            sort: super::TOO_FAST.to_string(),
             text: "something changes too fast for the shortest step; its amount is rough"
                 .to_string(),
         });

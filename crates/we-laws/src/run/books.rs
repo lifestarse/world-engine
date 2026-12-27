@@ -162,6 +162,92 @@ impl Totals {
     }
 }
 
+/// What these grains, and this change of the energy of motion, add to everything that is kept. A step whose books close adds nothing.
+///
+/// It is as exact as [`Totals::of`], but costs only what was moved. The shares are looked at only if the amount of a kind that has some changes.
+pub(super) fn added(
+    book: &Book,
+    stores: &Stores,
+    moved: &[(SlotId, Grains)],
+    motion: impl IntoIterator<Item = Grains>,
+) -> Result<Totals> {
+    let (mut joules, mut kg) = (Balance::default(), Balance::default());
+    let mut counted: BTreeMap<&str, (&Kind, Balance)> = BTreeMap::new();
+    motion.into_iter().for_each(|x| joules.add(x));
+    for (slot, x) in moved {
+        let row = stores.row(*slot);
+        let row = row.ok_or_else(|| LawsError::why(format!("no store number {}", slot.0)))?;
+        match row.sort {
+            Sort::Energy => joules.add(*x),
+            Sort::Kind(Grain::Mass) => kg.add(*x),
+            Sort::Kind(_) => {
+                let kind = kind_of(book, &row.name).ok_or_else(|| {
+                    LawsError::why("holds a kind that is not in the book").at(&row.name)
+                })?;
+                let sum = counted.entry(&kind.id);
+                sum.or_insert_with(|| (kind, Balance::default())).1.add(*x);
+            }
+            Sort::State => {
+                return Err(LawsError::why("is a state, and grains were moved").at(&row.name));
+            }
+        }
+    }
+    let mut out = Totals {
+        joules: joules.sum("the sum of all joules", Grain::Fine)?,
+        kg: kg.sum("the sum of all kg", Grain::Mass)?,
+        ..Totals::default()
+    };
+    let mut changed = Vec::new();
+    for (id, (kind, sum)) in counted {
+        let sum = sum.sum(id, Grain::Fine)?;
+        if !sum.is_zero() {
+            changed.push((kind, sum));
+        }
+    }
+    if !changed.is_empty() {
+        let kept = kept(book);
+        for (kind, sum) in changed {
+            out.add_kind(&kept, kind, sum)?;
+        }
+        out.parts.retain(|_, g| !g.is_zero());
+    }
+    Ok(out)
+}
+
+/// A sum of grains that does not fit only if its end does not fit: what would pass the most on the way waits for terms of the other sign.
+#[derive(Default)]
+struct Balance {
+    sum: Grains,
+    waits: Vec<Grains>,
+}
+
+impl Balance {
+    fn add(&mut self, x: Grains) {
+        match self.sum.plus(x) {
+            Some(sum) => self.sum = sum,
+            None => self.waits.push(x),
+        }
+    }
+    fn sum(mut self, name: &str, grain: Grain) -> Result<Grains> {
+        while !self.waits.is_empty() {
+            let waited = std::mem::take(&mut self.waits);
+            let before = waited.len();
+            waited.into_iter().for_each(|x| self.add(x));
+            if self.waits.len() == before {
+                return Err(LawsError::Ledger {
+                    store: name.to_string(),
+                    amount: self
+                        .waits
+                        .iter()
+                        .fold(self.sum.amount(grain), |sum, x| sum + x.amount(grain)),
+                    most: grain.most(),
+                });
+            }
+        }
+        Ok(self.sum)
+    }
+}
+
 /// What a store adds to the sums: its grains, or for a fixed one only what was booked.
 fn held(stores: &Stores, s: SlotId) -> Result<Grains> {
     let row = stores
@@ -310,6 +396,42 @@ mod tests {
         assert_eq!(id("~out.M.given/l1/k"), Some("k"));
         assert_eq!(id("x.n.H"), None);
         assert_eq!(id("x.k"), None);
+    }
+
+    #[test]
+    fn what_a_step_adds_is_found_to_the_grain() {
+        let b = book(json!([{"id": "r1", "by": ["l1"], "turn": {"whole_u": -1, "half_u": 2}}]));
+        let mut stores = Stores::default();
+        let mut slot = |name: &str| stores.kind_account(name, Grain::Fine).unwrap();
+        let (whole, half) = (slot("x.n.kg.whole_u"), slot("x.n.kg.half_u"));
+        let heat = stores.energy_account("x.n.H").unwrap();
+        let of = |x: f64| Grains::from_amount(x, Grain::Fine).unwrap();
+        let one: Grains = "1".parse().unwrap();
+        let more = |half_u: Grains, joules: Grains| {
+            let moved = [(whole, of(-1.0)), (half, half_u), (heat, joules)];
+            added(&b, &stores, &moved, [of(5.0)]).unwrap()
+        };
+        // One of 2 kg becomes two of 1 kg; 5 J of heat become motion.
+        assert!(more(of(2.0), of(-5.0)).is_zero());
+        assert_eq!(more(of(2.0), of(-5.0).plus(one).unwrap()).joules, one);
+        // A grain of 2^-64 too much weighs 2^36 grains of 2^-100 kg, and has 2^32 steps of one e.
+        let off = more(of(2.0).plus(one).unwrap(), of(-5.0));
+        assert_eq!(off.kg, "68719476736".parse().unwrap());
+        assert_eq!(off.parts["e"], "4294967296".parse().unwrap());
+    }
+
+    #[test]
+    fn a_sum_that_is_0_may_pass_the_most_on_its_way() {
+        let most = Grains::from_amount(1e38, Grain::Fine).unwrap();
+        let sum = |all: &[Grains]| {
+            let mut sum = Balance::default();
+            all.iter().for_each(|x| sum.add(*x));
+            sum.sum("x", Grain::Fine)
+        };
+        let back = most.negated();
+        assert_eq!(sum(&[most, most, back, back]).unwrap(), Grains::ZERO);
+        assert_eq!(sum(&[back, back, back, most, most]).unwrap(), back);
+        assert!(sum(&[most, most]).is_err());
     }
 
     #[test]
