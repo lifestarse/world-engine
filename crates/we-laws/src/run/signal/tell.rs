@@ -720,7 +720,7 @@ mod tests {
 
     #[test]
     fn who_comes_fast_and_stops_ahead_of_a_slow_sender_hears_him_pass() {
-        // p hums and walks east at 1 m/s. q comes towards him at 100 m/s and stops at 2000 m, when p is at 980 m in steps that had grown long.
+        // p hums and goes east at 1 m/s. q comes towards him at 100 m/s and stops at 2000 m, when p is at 980 m in steps that had grown long.
         let laws = json!([
             {"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
             {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
