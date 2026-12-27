@@ -119,7 +119,7 @@ impl Thing {
 }
 
 /// A name that can stand in a path: `thing.node`, `thing#0`.
-fn good_name(name: &str) -> Result<()> {
+pub(crate) fn good_name(name: &str) -> Result<()> {
     let bad = |c: char| c.is_whitespace() || c.is_control() || ".#~/>@".contains(c);
     if name.is_empty() || name.contains(bad) {
         return Err(LawsError::why(format!(
@@ -214,7 +214,7 @@ fn read_ref(at: &str, name: &str, v: &Value) -> Result<String> {
 }
 
 /// The temperature of a node that gives none.
-fn air(book: &Book, at: &str, kelvin: &Dim) -> Result<f64> {
+pub(crate) fn air(book: &Book, at: &str, kelvin: &Dim) -> Result<f64> {
     match book.settings.world.get("T_air") {
         Some(q) => q.in_unit(&book.units, kelvin).map_err(|e| {
             LawsError::why(format!("the T_air of the world cannot be used: {e}")).at(at)

@@ -64,7 +64,7 @@ impl Kind {
     /// Refused: `its composition adds up to 0.900` (kg kinds, off by more than 1e-3); a missing `of`; a heat content above
     /// c^2, if `light_speed` (the `c` of the world) is given: `holds 1e+18 J/kg, more than its mass is worth (8.99e+16 J/kg)`;
     /// `h` not in J kg^-1, `c_p` not in J kg^-1 K^-1 or negative, `M` not in kg mol^-1 or not above 0, `kg` not in kg or negative,
-    /// `notice` not in its unit or not above 0; a gas without `M`, or one not counted in kg; a name with a dot, or one
+    /// `notice` not in its unit or not above 0; a gas without `M`, or one not counted in kg; a name with a dot or a `/`, or one
     /// that is a word of `words` (a store and a state of one name: `is also a word`).
     /// `whole: true` is `not_yet("whole (counted kinds)")`.
     ///
@@ -103,6 +103,11 @@ impl Kind {
             .collect();
         let row = Row::new(at, v, &keys)?;
         dotless(id)?;
+        if id.contains('/') {
+            return Err(LawsError::why(
+                "the name of a kind must not have a /; it stands behind one in the names of accounts",
+            ));
+        }
         if id == "gas" {
             return Err(LawsError::why(
                 "\"gas\" means all gases; choose another name",

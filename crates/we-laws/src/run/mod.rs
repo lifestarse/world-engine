@@ -8,7 +8,8 @@
 //! | [`gauge`] | what an expression reads at a place, on plain numbers and on lines with a band |
 //! | [`bind`] | which law acts where, what the others lack, and which nodes are stepped together |
 //! | [`step`] | one step of one island: rates, solver, posting, search for changed conditions, events |
-//! | [`world`] | the front door: place, run, look, give, get |
+//! | [`world`] | the front door: place, run, look, give, set |
+//! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text and back |
 //! | [`books`] | what is there in all, and what the outside gave and took |
 //!
@@ -20,6 +21,7 @@
 //! **Later parts.** Pushes and signals add variants to [`bind::What`] and accounts to [`store`]; counted kinds, chance
 //! and changes of what exists come with branch 2 and are refused by name until then.
 
+pub mod ask;
 pub mod bind;
 pub mod books;
 pub mod gauge;

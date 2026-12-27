@@ -20,9 +20,9 @@ motions need them: `vy`, `turned`, `spin` and `I`.
 ## How they are used
 
 They are read when a command runs, not built into the binary. They are not in the data stamp of a save, so an edit
-here needs no build and makes no save unreadable. No world reads them yet.
+here needs no build and makes no save unreadable. The worlds of the game do not read them yet.
 
-`we laws check` and `we laws calc` look for them in this directory of the repository from which the binary was built.
+`we laws check`, `calc`, `run` and `why` look for them in this directory of the repository from which the binary was built.
 `--laws-dir DIR` names another place. A missing file is an error; nothing takes its place.
 
 ## How to check a changed file
@@ -34,6 +34,15 @@ From the root of the repository:
 Each row gets a verdict: ok, or what is wrong with it. The units, the balances and all worked examples are checked.
 An example of an alias that lies outside the range of the kept formula is told as a note: it was not run.
 Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the same check and more.
+
+## How to see things act
+
+`we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
+`we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
+`we laws run --help` and `we laws why --help` each show an example that works. None of the five things here can be
+placed yet: their laws send or push something, and that comes with a later part. They are refused by the name of the law.
+
+## Something new
 
 To try something new, leave these files alone and write a file of your own:
 

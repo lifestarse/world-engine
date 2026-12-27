@@ -1946,6 +1946,8 @@ we config   [--pending] [--defaults]                           # undecided keys;
 we laws try <file>                                             # what happens when two described things meet; no save
 we laws check <file>... [--alone] [--laws-dir <dir>]           # a verdict for each row of files with formulas, laws or things
 we laws calc <id> [name=value]... [--laws-dir <dir>]           # the value of one formula; values carry units: "T=300 K"
+we laws run <file> --for <time> [--at <time>]... [--laws-dir <dir>]  # the things of a file in a world of their own, by the laws of the book
+we laws why <thing> <law> [--file <file>] [--laws-dir <dir>]   # why a law does or does not act on a thing
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
@@ -1967,6 +1969,12 @@ that a file `changed` and, if the book is accepted, its `hash`. A shipped row is
 fault; exit 1: a fault in a row, or a file that cannot be read. `calc` prints value, unit, status, valid range, sources, the
 kept formula behind an alias and the group with its preferred formula, exit 0. A value outside the range of the formula has
 no answer (code `gap`, exit 1); an unknown id, a missing input or a wrong unit is a usage error (code `laws`, exit 1).
+
+`laws run` and `laws why` read the same files in the same way and open no save (DECISIONS.md 72). `run` places the things of the
+file at instant 0 and prints `wakes`, the `states` of nodes and links at each `--at` and at the end, `events`, `gaps`, what went to
+and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. `why` prints the `places` where the letters
+of the law fit, each with what it `lacks`. A file with any fault, a time that cannot be kept, or a thing that needs something not in
+this build is a usage error (code `laws`).
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code

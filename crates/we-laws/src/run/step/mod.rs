@@ -15,20 +15,29 @@ pub mod post;
 pub mod solve;
 pub mod stretch;
 
-use super::bind::Binding;
+use super::bind::{Binding, Bound, Island, Pulse};
+use super::gauge::Warmth;
 use super::grains::Grains;
 use super::place::Pace;
 use super::store::{SlotId, Stores};
 use super::world::GapNote;
 use super::Ms;
 use crate::book::Book;
-use crate::error::Result;
+use crate::error::{LawsError, Result};
+use eval::{flags, rates, seconds, temperature, Flags, Point, Rest};
+use solve::Span;
+use stretch::Course;
+use we_core::math;
 
 /// Steps in one day before the floor of 1 s comes.
 pub const BUDGET: u32 = 200_000;
 /// The longest step, ms.
 pub const LONGEST_MS: Ms = 1 << 44;
 pub const DAY_MS: Ms = 86_400_000;
+/// The shortest step after the budget is used up, ms.
+const FLOOR_MS: Ms = 1000;
+/// A step grows at most by this factor.
+const GROWTH: f64 = 8.0;
 
 /// What a step reads and never changes.
 #[derive(Copy, Clone, Debug)]
@@ -85,16 +94,16 @@ pub struct Ahead {
 ///    not `spent`; a dated one if now is one of its dates. No event happens twice in one ms: if one that has already happened now is due
 ///    again, the step is 1 ms long.
 /// 2. The first try is `pace.step_ms`, not over `longest_ms` of the island, [`LONGEST_MS`], the next date and `limit` (an instant that must
-///    not be passed: an input, or the end of a look).
+///    not be passed: an input, or the end of a look). If `limit` is not after now and no event is due, the step has length 0 and changes nothing.
 /// 3. The step is cut and tried again if the solver finds no answer, if its error is above 1, if a store ran dry inside, if a node that still holds
-///    something would not be above 0 K, or if a condition changes inside ([`locate`]). Never below 1 ms; what cannot be
+///    something would not be above 0 K, or if a condition changes inside ([`locate::locate`]). Never below 1 ms; what cannot be
 ///    stepped even so stays for that ms, with the gap `cannot be stepped`.
 /// 4. `pace.step_ms` afterwards: the longest length whose error was good, times at most 8 (`good*more`), and not over `step_ms` before if that error
 ///    left no room to grow. A step cut by `limit`, a date or a condition does not make the next one short.
 /// 5. More than [`BUDGET`] steps in one day: no step below 1 s, and the gap `needs more than 200000 steps in a day; held at 1 s`. That floor yields to
-///    `limit` and to dates.
+///    `limit` and to dates. What cannot be stepped in 1 s stays for that second.
 ///
-/// Errors: only what the ledger cannot hold.
+/// Errors: what the ledger cannot hold, and a reaction whose masses do not balance to the grain ([`post::post`]).
 pub fn advance(
     ctx: &Ctx<'_>,
     island: usize,
@@ -102,6 +111,347 @@ pub fn advance(
     memory: &[Memory],
     limit: Option<Ms>,
 ) -> Result<Ahead> {
-    let _ = (ctx, island, pace, memory, limit);
-    todo!("task step")
+    let binding = ctx.binding;
+    let isl = binding.islands.get(island);
+    let isl = isl.ok_or_else(|| LawsError::why(format!("no island number {island}")))?;
+    let now = pace.at_ms;
+    let start: Vec<f64> = isl.slots.iter().map(|s| ctx.stores.value(*s)).collect();
+    let point = Point {
+        ctx,
+        values: &start,
+        at_ms: now,
+    };
+    let mut stack = Vec::new();
+    let mut before = Vec::with_capacity(isl.laws.len());
+    let mut laws = Vec::with_capacity(isl.laws.len());
+    for l in &isl.laws {
+        let law = binding.laws.get(*l);
+        let law = law.ok_or_else(|| LawsError::why(format!("no law number {l}")))?;
+        before.push(flags(&point, law, &mut stack));
+        laws.push((*l, law, memory.get(*l).copied().unwrap_or_default()));
+    }
+    let mut out = Ahead {
+        island,
+        pace,
+        values: start.clone(),
+        moved: Vec::new(),
+        fired: None,
+        armed: Vec::new(),
+        gaps: Vec::new(),
+        steps: 0,
+        calls: 0,
+    };
+    for (f, (l, law, memory)) in before.iter().zip(&laws) {
+        if f.on {
+            continue;
+        }
+        out.gaps.extend(f.gap.clone());
+        if law.pulse == Pulse::Event && memory.spent {
+            out.armed.push(*l);
+        }
+    }
+
+    let mut again = false;
+    for (f, (l, law, memory)) in before.iter().zip(&laws).filter(|(f, _)| f.on) {
+        let happened = memory.fired_ms == Some(now);
+        let due = match law.pulse {
+            Pulse::Running => false,
+            Pulse::Event => !memory.spent,
+            Pulse::Dated { every_ms, first_ms } => {
+                let since = now.saturating_sub(first_ms);
+                since >= 0 && since.checked_rem(every_ms) == Some(0) && !happened
+            }
+        };
+        if due && happened {
+            again = true;
+        } else if due {
+            return fire(ctx, isl, &point, (*l, *law), f, out);
+        }
+    }
+
+    // How long the first try is.
+    let day = math::div_floor(now, DAY_MS);
+    let mut count = if pace.day == day { pace.steps } else { 0 };
+    let mut floor = 1;
+    if count > BUDGET {
+        floor = FLOOR_MS;
+        out.gaps.push(GapNote {
+            at: name(isl),
+            sort: "budget".to_string(),
+            text: format!("needs more than {BUDGET} steps in a day; held at 1 s"),
+        });
+    }
+    let mut length = pace.step_ms.max(floor).min(LONGEST_MS);
+    length = length.min(isl.longest_ms.unwrap_or(LONGEST_MS)).max(1);
+    for (_, law, _) in &laws {
+        if let Pulse::Dated { every_ms, first_ms } = law.pulse {
+            length = length.min(next_date(now, every_ms, first_ms).unwrap_or(LONGEST_MS));
+        }
+    }
+    if let Some(limit) = limit {
+        length = length.min(limit.saturating_sub(now));
+    }
+    if length <= 0 {
+        return Ok(out);
+    }
+    if again {
+        length = 1;
+    }
+
+    let acting: Vec<(usize, &Flags)> = before
+        .iter()
+        .zip(&laws)
+        .filter(|(f, (_, law, _))| f.on && law.pulse == Pulse::Running && !law.flows.is_empty())
+        .map(|(f, (l, _, _))| (*l, f))
+        .collect();
+    let mut good = Good::default();
+    loop {
+        out.steps += 1;
+        count = count.saturating_add(1);
+        let span = Span {
+            start: &start,
+            start_ms: now,
+            length_ms: length,
+            last: length <= floor,
+        };
+        let done = match attempt(ctx, island, isl, &acting, span, &mut out.calls)? {
+            Tried::Done(done) => done,
+            Tried::Shorter(shorter) => {
+                good = Good {
+                    refused: true,
+                    ..Good::default()
+                };
+                length = shorter.min(length - 1).max(floor);
+                continue;
+            }
+        };
+        good.note(length, done.error);
+        let course = Course {
+            ctx,
+            island,
+            start_ms: now,
+            length_ms: length,
+            start: &start,
+            end: &done.values,
+            first: &done.first,
+        };
+        let found = locate::locate(&course, &before);
+        if found.end_ms < length && length > floor {
+            length = found.end_ms.max(floor);
+            continue;
+        }
+        out.armed.extend(found.armed);
+        out.armed.sort_unstable();
+        out.armed.dedup();
+        out.gaps.extend(done.gaps);
+        out.values = done.values;
+        out.moved = done.moved;
+        out.pace = Pace {
+            at_ms: now.saturating_add(length),
+            step_ms: good.next(pace.step_ms),
+            day,
+            steps: count,
+        };
+        return Ok(out);
+    }
+}
+
+fn name(isl: &Island) -> String {
+    isl.nodes.first().cloned().unwrap_or_default()
+}
+
+/// ms from `now` to the next date after it.
+fn next_date(now: Ms, every_ms: Ms, first_ms: Ms) -> Option<Ms> {
+    let since = now.saturating_sub(first_ms);
+    if since < 0 {
+        return Some(since.saturating_neg());
+    }
+    Some(every_ms - since.checked_rem(every_ms)?)
+}
+
+/// The longest length in this step whose error was good, and what it says about the next step.
+#[derive(Copy, Clone, Debug, Default)]
+struct Good {
+    length: Ms,
+    /// How much longer a step might be.
+    more: f64,
+    /// A longer one was tried and was not good.
+    refused: bool,
+}
+
+impl Good {
+    fn note(&mut self, length: Ms, error: f64) {
+        if length > self.length {
+            self.length = length;
+            self.more = (0.8 / math::sqrt(error.max(1e-9))).min(GROWTH);
+        }
+    }
+    fn next(self, before: Ms) -> Ms {
+        let grown = (self.length as f64 * self.more) as Ms;
+        // Cut by a date, an input or a condition: that says nothing against the length before.
+        let next = if self.more >= 1.0 && !self.refused {
+            grown.max(before)
+        } else {
+            grown
+        };
+        next.clamp(1, LONGEST_MS)
+    }
+}
+
+/// A step that may be taken if no condition changes in it.
+struct Done {
+    values: Vec<f64>,
+    moved: Vec<(SlotId, Grains)>,
+    first: Vec<f64>,
+    gaps: Vec<GapNote>,
+    error: f64,
+}
+
+enum Tried {
+    Done(Done),
+    /// Try this length, ms.
+    Shorter(Ms),
+}
+
+fn attempt(
+    ctx: &Ctx<'_>,
+    island: usize,
+    isl: &Island,
+    acting: &[(usize, &Flags)],
+    span: Span<'_>,
+    calls: &mut u64,
+) -> Result<Tried> {
+    let resting = |gaps, error| {
+        Tried::Done(Done {
+            values: span.start.to_vec(),
+            moved: Vec::new(),
+            first: vec![0.0; span.start.len()],
+            gaps,
+            error,
+        })
+    };
+    if acting.is_empty() {
+        return Ok(resting(Vec::new(), 0.0));
+    }
+    // An error of 1 lets the next step not grow.
+    let stuck = || {
+        let gap = GapNote {
+            at: name(isl),
+            sort: "stuck".to_string(),
+            text: "cannot be stepped".to_string(),
+        };
+        resting(vec![gap], 1.0)
+    };
+    let length = span.length_ms;
+    let Some(trial) = solve::solve(ctx, island, acting, span, calls) else {
+        return Ok(match span.last {
+            true => stuck(),
+            false => Tried::Shorter(length / 8),
+        });
+    };
+    if trial.error > 1.0 && !span.last {
+        let share = (0.8 / math::sqrt(trial.error)).max(0.1);
+        return Ok(Tried::Shorter((length as f64 * share) as Ms));
+    }
+    let laws: Vec<usize> = acting.iter().map(|(l, _)| *l).collect();
+    let dt = seconds(length);
+    let posted = post::post(ctx, island, &laws, &trial.amounts, span.start, false, dt)?;
+    if posted.ran_dry && !span.last {
+        return Ok(Tried::Shorter(length / 4));
+    }
+    if !frozen(ctx, isl, &posted.values).is_empty() {
+        return Ok(match span.last {
+            true => stuck(),
+            false => Tried::Shorter(length / 2),
+        });
+    }
+    Ok(Tried::Done(Done {
+        values: posted.values,
+        moved: posted.moved,
+        first: trial.first,
+        gaps: trial.gaps,
+        error: trial.error,
+    }))
+}
+
+/// The heat of the nodes that hold something and are not above 0 K.
+fn frozen(ctx: &Ctx<'_>, isl: &Island, values: &[f64]) -> Vec<SlotId> {
+    let cold = |w: &&Warmth| temperature(ctx, values, w).is_some_and(|t| !(t > 0.0));
+    let nodes = isl.warmth.iter().filter(cold);
+    nodes.map(|w| w.heat).collect()
+}
+
+/// An event happens (`fire`): wholly, or not at all with a gap that says why.
+fn fire(
+    ctx: &Ctx<'_>,
+    isl: &Island,
+    point: &Point<'_>,
+    (l, law): (usize, &Bound),
+    flags: &Flags,
+    mut out: Ahead,
+) -> Result<Ahead> {
+    let not_done = |why: String| GapNote {
+        at: law.key.clone(),
+        sort: "not done".to_string(),
+        text: format!("not done: {why}"),
+    };
+    out.calls += 1;
+    let mut done = false;
+    match rates(point, law, &flags.leaves, &mut Vec::new()) {
+        Err(Rest::Gap(gap)) => out.gaps.push(gap),
+        Err(Rest::Empty) => {
+            let why = "it reads the temperature of something empty";
+            out.gaps.push(not_done(why.to_string()));
+        }
+        Ok(amounts) => {
+            let posted = post::post(ctx, out.island, &[l], &[amounts], point.values, true, 0.0)?;
+            let mut short = posted.short;
+            if short.is_empty() {
+                short = frozen(ctx, isl, &posted.values);
+            }
+            if short.is_empty() {
+                done = true;
+                out.values = posted.values;
+                out.moved = posted.moved;
+            } else {
+                let names = short.iter().filter_map(|s| ctx.stores.row(*s));
+                let names: Vec<&str> = names.map(|r| r.name.as_str()).collect();
+                out.gaps
+                    .push(not_done(format!("too little of {}", names.join(", "))));
+            }
+        }
+    }
+    out.fired = Some(Fired { law: l, done });
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_lie_at_whole_multiples_after_the_first() {
+        assert_eq!(next_date(0, 10, 25), Some(25));
+        assert_eq!(next_date(25, 10, 25), Some(10));
+        assert_eq!(next_date(31, 10, 25), Some(4));
+        assert_eq!(next_date(31, 0, 25), None);
+    }
+
+    #[test]
+    fn only_an_error_makes_the_next_step_short() {
+        let mut cut = Good::default();
+        cut.note(5, 1e-3);
+        assert_eq!(cut.next(100_000), 100_000);
+        cut.note(50_000, 1e-3);
+        assert_eq!(cut.next(100_000), 400_000);
+        let mut close = Good::default();
+        close.note(1000, 1.0);
+        assert_eq!(close.next(1000), 800);
+        let mut refused = Good {
+            refused: true,
+            ..Good::default()
+        };
+        refused.note(10, 1e-3);
+        assert_eq!(refused.next(100_000), 80);
+    }
 }

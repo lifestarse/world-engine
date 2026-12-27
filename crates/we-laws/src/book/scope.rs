@@ -1,6 +1,6 @@
 //! What the names in a law mean before it is bound to a place: their units only (`World.read` of kernel.py).
 use super::law::readable_reference;
-use super::{Book, Law, Reaction};
+use super::{Book, Kind, Law, Reaction};
 use crate::error::{LawsError, Result};
 use crate::expr::code::Op;
 use crate::expr::{compile, Named, Node, Scope, Ty};
@@ -30,7 +30,8 @@ use std::collections::BTreeSet;
 /// nobody explained ([`super::Settings::word`]).
 ///
 /// Calls: `sum(x)`, `most(x)`, `least(x)` (`most` and `least` with a second input for the case of no neighbour) work out `x` with `b` as the
-/// neighbour and `l` as the link, over all links; `sum` with a second input goes over rooms or references and is not in this build.
+/// neighbour and `l` as the link, over all links. With the second input `b.<reference>` they go over everybody who names `a` under that
+/// reference; there is no link then, only `l.far`. Rooms (`b.room`) and any other second input of `sum` are not in this build.
 /// `same(a.x, b)` and `known(a.x)` compare references: truths. Their inputs are letters or `<letter>.<name>`.
 pub struct LawScope<'a> {
     book: &'a Book,
@@ -39,7 +40,54 @@ pub struct LawScope<'a> {
     /// Lets already worked out, in order.
     lets: Vec<(String, Named)>,
     /// Inside `sum`, `most` or `least`: `b` and `l` are there also in a row on `a` alone.
-    neighbour: bool,
+    met: Option<Met>,
+}
+
+/// How the neighbour `b` of a `sum` hangs together with `a`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Met {
+    Link,
+    /// It names `a` under a reference.
+    Reference,
+}
+
+/// Whom `sum`, `most` and `least` go over.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Over<'n> {
+    /// The other end of each link. The input is for the case of no neighbour.
+    Links(Option<&'n Node>),
+    /// Everybody who names `a` under this reference.
+    Naming(&'n str),
+}
+
+impl Over<'_> {
+    pub(crate) fn met(self) -> Met {
+        match self {
+            Over::Links(_) => Met::Link,
+            Over::Naming(_) => Met::Reference,
+        }
+    }
+}
+
+/// The inputs of `sum`, `most` or `least`: what is worked out for each neighbour, and who they are.
+pub(crate) fn over<'n>(name: &str, plain: &'n [Node]) -> Result<(&'n Node, Over<'n>)> {
+    let (x, second) = match plain {
+        [x] => return Ok((x, Over::Links(None))),
+        [x, second] => (x, second),
+        _ => return Err(LawsError::why(format!("{name}(x) expected"))),
+    };
+    let reference = match second {
+        Node::Name(n) => n.strip_prefix("b.").filter(|r| !r.contains('.')),
+        _ => None,
+    };
+    match reference {
+        None | Some("room") if name == "sum" => Err(LawsError::not_yet("sum with a second input")),
+        None => Ok((x, Over::Links(Some(second)))),
+        Some(r) => {
+            readable_reference(r)?;
+            Ok((x, Over::Naming(r)))
+        }
+    }
 }
 
 impl<'a> LawScope<'a> {
@@ -54,7 +102,7 @@ impl<'a> LawScope<'a> {
             law,
             reaction,
             lets: Vec::new(),
-            neighbour: false,
+            met: None,
         };
         for (name, e) in &law.lets {
             let (code, ty) = compile(&e.node, &mut scope)?;
@@ -64,6 +112,11 @@ impl<'a> LawScope<'a> {
         Ok(scope)
     }
 
+    /// Goes to a neighbour, or back to the row; gives where it was before.
+    pub(crate) fn meet(&mut self, met: Option<Met>) -> Option<Met> {
+        std::mem::replace(&mut self.met, met)
+    }
+
     fn in_unit(&self, unit: &str) -> Result<Named> {
         Ok(slot(self.book.units.parse(unit)?))
     }
@@ -71,7 +124,7 @@ impl<'a> LawScope<'a> {
     /// Does this letter stand for a node here?
     fn is_node(&self, letter: &str) -> bool {
         let of_row = letter != "r" && self.law.on.contains_key(letter);
-        of_row || (self.neighbour && letter == "b")
+        of_row || (self.met.is_some() && letter == "b")
     }
 
     fn of_world(&self, what: &str) -> Result<Named> {
@@ -88,16 +141,35 @@ impl<'a> LawScope<'a> {
     }
 
     fn of_link(&self, what: &str) -> Result<Named> {
-        if !self.neighbour && !self.law.on.contains_key("b") {
+        if self.met.is_none() && !self.law.on.contains_key("b") {
             return Err(LawsError::why(format!(
                 "l.{what} needs a link: a row with b in \"on\", or sum()"
             )));
         }
         match what {
-            "far" => self.in_unit("m"),
+            "far" => self.far(),
+            _ if self.met == Some(Met::Reference) => Err(LawsError::why(format!(
+                "l.{what}: who names a has no link to it; only l.far can be read"
+            ))),
             "age" => self.in_unit("s"),
             _ => Ok(slot(self.book.settings.word(what)?.dim.clone())),
         }
+    }
+
+    /// The distance is worked out from the words x, y and z, so they must be lengths.
+    fn far(&self) -> Result<Named> {
+        let units = &self.book.units;
+        let metre = units.parse("m")?;
+        for axis in AXES {
+            let word = self.book.settings.words.get(axis);
+            if let Some(w) = word.filter(|w| w.dim != metre) {
+                return Err(LawsError::why(format!(
+                    "l.far is worked out from {axis}, which has unit {}, needs m",
+                    units.show(&w.dim)
+                )));
+            }
+        }
+        Ok(slot(metre))
     }
 
     fn of_reaction(&self, what: &str) -> Result<Named> {
@@ -169,10 +241,10 @@ impl<'a> LawScope<'a> {
     }
 
     /// `x` for one neighbour.
-    fn of_neighbour(&mut self, x: &Node) -> Result<Named> {
-        let before = std::mem::replace(&mut self.neighbour, true);
+    fn of_neighbour(&mut self, x: &Node, met: Met) -> Result<Named> {
+        let before = self.meet(Some(met));
         let made = compile(x, self);
-        self.neighbour = before;
+        self.meet(before);
         let (code, ty) = made?;
         Ok(Named {
             ops: code.ops().to_vec(),
@@ -181,21 +253,14 @@ impl<'a> LawScope<'a> {
     }
 
     fn over_neighbours(&mut self, name: &str, plain: &[Node]) -> Result<Named> {
-        let (x, other) = match plain {
-            [x] => (x, None),
-            [_, _] if name == "sum" => {
-                return Err(LawsError::not_yet("sum with a second input"));
-            }
-            [x, other] => (x, Some(other)),
-            _ => return Err(LawsError::why(format!("{name}(x) expected"))),
-        };
-        let mut out = self.of_neighbour(x)?;
+        let (x, over) = over(name, plain)?;
+        let mut out = self.of_neighbour(x, over.met())?;
         if out.ty == Ty::Truth {
             return Err(LawsError::why(format!(
                 "{name} of a condition; write if(..., 1, 0)"
             )));
         }
-        if let Some(other) = other {
+        if let Over::Links(Some(other)) = over {
             let (code, ty) = compile(other, self)?;
             if ty != out.ty {
                 return Err(LawsError::why(format!("{name} of different units")));
@@ -240,6 +305,9 @@ impl<'a> LawScope<'a> {
     }
 }
 
+/// The words that say where something is, m.
+pub(crate) const AXES: [&str; 3] = ["x", "y", "z"];
+
 /// A number that only a world knows.
 fn slot(dim: Dim) -> Named {
     Named {
@@ -260,6 +328,11 @@ pub(super) fn no_node(letter: &str) -> LawsError {
     LawsError::why(format!("{letter} is not on the row"))
 }
 
+/// Is this one of the kinds that `name` means, a tag or `gas`?
+pub(crate) fn has_tag(kind: &Kind, name: &str) -> bool {
+    kind.tags.contains(name) || (name == "gas" && kind.gas)
+}
+
 /// The unit of a kind, or the one unit of all kinds with a tag (`gas` is one).
 pub(super) fn counted_in<'b>(book: &'b Book, name: &str) -> Result<&'b Dim> {
     if let Some(k) = book.kinds.get(name) {
@@ -268,7 +341,7 @@ pub(super) fn counted_in<'b>(book: &'b Book, name: &str) -> Result<&'b Dim> {
     let dims: BTreeSet<&Dim> = book
         .kinds
         .values()
-        .filter(|k| k.tags.contains(name) || (name == "gas" && k.gas))
+        .filter(|k| has_tag(k, name))
         .map(|k| &k.dim)
         .collect();
     let mut all = dims.iter();

@@ -1,5 +1,6 @@
 //! `we laws check` and `we laws calc`: the library of formulas, the book and described things as files
-//! (DECISIONS.md 72). `we_laws` opens no file; the texts are read here.
+//! (DECISIONS.md 72). `we_laws` opens no file; the texts are read here, and for the shipped files of
+//! `we laws run` and `we laws why` ([`crate::laws_run`]) too.
 use crate::commands::Outcome;
 use crate::error::{CliError, EXIT_OK, EXIT_USAGE};
 use serde_json::{json, Value};
@@ -13,12 +14,12 @@ use we_laws::{LawsError, Quantity, RowReport, Sources, Units};
 const PLACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../laws");
 
 /// A shipped file: its name and what it must be.
-type Shipped = (&'static str, FileKind);
-const LIBRARY: Shipped = ("library.json", FileKind::Library);
-const BOOK: Shipped = ("book.json", FileKind::Book);
-const THINGS: Shipped = ("things.json", FileKind::Things);
+pub(crate) type Shipped = (&'static str, FileKind);
+pub(crate) const LIBRARY: Shipped = ("library.json", FileKind::Library);
+pub(crate) const BOOK: Shipped = ("book.json", FileKind::Book);
+pub(crate) const THINGS: Shipped = ("things.json", FileKind::Things);
 
-fn refuse(why: impl Into<String>) -> CliError {
+pub(crate) fn refuse(why: impl Into<String>) -> CliError {
     CliError::usage("laws", why)
 }
 
@@ -33,7 +34,7 @@ fn kind_name(kind: FileKind) -> &'static str {
 }
 
 /// Reads shipped files. One that is missing or wrong is an error; no other place is tried.
-fn shipped(dir: Option<&Path>, files: &[Shipped]) -> Result<Sources, CliError> {
+pub(crate) fn shipped(dir: Option<&Path>, files: &[Shipped]) -> Result<Sources, CliError> {
     let dir = dir.unwrap_or(Path::new(PLACE));
     let hint = "--laws-dir DIR names the directory of the shipped files";
     if !dir.is_dir() {

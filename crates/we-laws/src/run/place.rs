@@ -1,11 +1,17 @@
 //! Nodes, links and references (`add`, `add_node`, `add_link`, `stuff`, `store`, `notice`, `state`, `temp` of
 //! kernel.py).
-use super::store::{SlotId, Stores};
-use super::Ms;
-use crate::book::Book;
-use crate::error::Result;
-use crate::thing::Thing;
+use super::step::DAY_MS;
+use super::store::{Owner, SlotId, Sort, StoreRow, Stores};
+use super::{Ms, T0};
+use crate::book::{Book, Grain, Kind};
+use crate::error::{LawsError, Result};
+use crate::thing::{air, good_name, LinkRow, NodeRow, StateRow, Thing};
 use std::collections::BTreeMap;
+
+/// The length that the first step of a new node or island tries, ms.
+pub(super) const FIRST_STEP_MS: Ms = 1024;
+/// The end of the name of the store that holds the heat of a node; under it heat is given too. No state may have it.
+pub(super) const HEAT: &str = "H";
 
 /// Where the stepping of a node stands. All nodes of an island have the same.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -81,9 +87,11 @@ impl Places {
     /// (sum of amount x (h + c_p x (T - T0)), summed by name of the kind, scale 1), each energy (scale max(1, |x|/1000), lower
     /// limit 0; none for a field), each state (scale, min, max of its row).
     ///
+    /// Where a reference or an end names a node of the thing itself, also as `thing.id` and a node, the node placed now is meant.
+    ///
     /// Refused, and then nothing has changed: a name that is there already, or that could not be the name of a thing; a link or an end
-    /// `other.node` to a node that is not there; a state on a link whose ends are all outside; more than the ledger holds. A node
-    /// with the speed of a motion as a state is `not_yet("motion (x.n.<speed>)")` in this part.
+    /// `other.node` to a node that is not there; a link with one node at both ends; a state called `H`, the name of the heat; a state
+    /// on a link whose ends are all outside; more than the ledger holds. A node with the speed of a motion as a state is `not_yet("motion (x.n.<speed>)")` in this part.
     pub fn add(
         &mut self,
         book: &Book,
@@ -92,8 +100,49 @@ impl Places {
         thing: &Thing,
         now: Ms,
     ) -> Result<()> {
-        let _ = (book, stores, id, thing, now);
-        todo!("task places")
+        let at = format!("thing {id}");
+        good_name(id).map_err(|e| e.at(&at))?;
+        let prefix = format!("{id}.");
+        let next = self.nodes.range(prefix.clone()..).next();
+        if next.is_some_and(|(name, _)| name.starts_with(&prefix)) {
+            return Err(LawsError::why("is there already; choose another name").at(&at));
+        }
+
+        // Everything is made aside, so an error leaves no trace.
+        let mut opened = stores.clone();
+        let mut nodes = BTreeMap::new();
+        for (name, row) in &thing.nodes {
+            let full = format!("{prefix}{name}");
+            let mut node = new_node(book, &mut opened, &full, row, now)?;
+            for (word, whom) in &row.refs {
+                let whom = own(id, thing, whom).unwrap_or_else(|| whom.clone());
+                node.refs.insert(word.clone(), whom);
+            }
+            nodes.insert(full, node);
+        }
+        let mut links = BTreeMap::new();
+        for (i, row) in thing.links.iter().enumerate() {
+            let name = format!("{id}#{i}");
+            let end = |x: &str| {
+                let full = own(id, thing, x).unwrap_or_else(|| x.to_string());
+                match nodes.get(&full).or_else(|| self.nodes.get(&full)) {
+                    Some(node) => Ok((full, node.outside)),
+                    None => Err(LawsError::why(format!("link to unknown node {x}")).at(&name)),
+                }
+            };
+            let ends = Ends {
+                a: end(&row.a)?,
+                b: end(&row.b)?,
+                c: row.c.as_deref().map(end).transpose()?,
+            };
+            let link = new_link(&mut opened, &name, row, ends, now)?;
+            links.insert(name, link);
+        }
+
+        *stores = opened;
+        self.nodes.append(&mut nodes);
+        self.links.append(&mut links);
+        Ok(())
     }
 
     /// The store of a kind in a node, made with nothing in it if it is not there (`stuff`).
@@ -104,8 +153,14 @@ impl Places {
         node: &str,
         kind: &str,
     ) -> Result<SlotId> {
-        let _ = (book, stores, node, kind);
-        todo!("task places")
+        let n = self.node_mut(node)?;
+        if let Some(s) = n.stuff.get(kind) {
+            return Ok(*s);
+        }
+        let row = kind_row(node, n.outside, known(book, node, kind)?, 0.0, n.mass0);
+        let s = stores.open(row, 0.0)?;
+        n.stuff.insert(kind.to_string(), s);
+        Ok(s)
     }
 
     /// The store of a field (such as height) in a node, made with nothing in it if it is not there (`store`).
@@ -116,15 +171,37 @@ impl Places {
         node: &str,
         field: &str,
     ) -> Result<SlotId> {
-        let _ = (book, stores, node, field);
-        todo!("task places")
+        let n = self.node_mut(node)?;
+        if let Some(s) = n.energy.get(field) {
+            return Ok(*s);
+        }
+        if !book.settings.fields.contains(field) {
+            let why = format!("\"{field}\" is not among the \"fields\" of the book");
+            return Err(LawsError::why(why).at(node));
+        }
+        let s = stores.open(energy_row(book, node, n.outside, field, 0.0), 0.0)?;
+        n.energy.insert(field.to_string(), s);
+        Ok(s)
+    }
+
+    fn node_mut(&mut self, node: &str) -> Result<&mut Node> {
+        self.nodes
+            .get_mut(node)
+            .ok_or_else(|| LawsError::why(format!("there is no node {node}")))
     }
 
     /// The temperature of a node, K. None: it holds nothing that has a heat capacity (at most 1e-9 of what it had, `temp`).
     /// The same formula as [`super::gauge::Gauge::Temperature`].
     pub fn temperature(&self, book: &Book, stores: &Stores, node: &str) -> Option<f64> {
-        let _ = (book, stores, node);
-        todo!("task places")
+        let n = self.nodes.get(node)?;
+        let (mut capacity, mut content) = (0.0, 0.0);
+        for (kind, s) in &n.stuff {
+            let (k, x) = (book.kinds.get(kind)?, stores.value(*s));
+            capacity += x.max(0.0) * k.c_p;
+            content += x * k.h;
+        }
+        let heat = stores.value(n.heat) - content;
+        (capacity > 1e-9 * n.capacity0 + 1e-24).then(|| T0 + heat / capacity)
     }
 
     /// The links at a node, sorted by name (`links_of`).
@@ -138,7 +215,188 @@ impl Places {
 /// What counts as little of a kind (`notice`): what the kind says; else for kg kinds 1e-4 of the mass of the node, for
 /// others 1e-3 of the amount or of 1; and if there is something, at most 1e-3 of it, so that a trace among tons is no
 /// crumb.
-pub fn notice(kind: &crate::book::Kind, amount: f64, mass0: f64) -> f64 {
-    let _ = (kind, amount, mass0);
-    todo!("task places")
+pub fn notice(kind: &Kind, amount: f64, mass0: f64) -> f64 {
+    if let Some(x) = kind.notice {
+        return x;
+    }
+    let little = match kind.grain {
+        Grain::Mass => 1e-4 * mass0.max(1e-9),
+        Grain::Fine => 1e-3 * amount.max(1.0),
+    };
+    if amount > 0.0 {
+        little.min(1e-3 * amount)
+    } else {
+        little
+    }
+}
+
+/// The full name of a node of the thing that is being placed as `id`. None: the name means no node of it.
+fn own(id: &str, thing: &Thing, name: &str) -> Option<String> {
+    let node = match name.split_once('.') {
+        None => name,
+        Some((of, node)) if of == thing.id => node,
+        Some(_) => return None,
+    };
+    let known = thing.nodes.contains_key(node);
+    known.then(|| format!("{id}.{node}"))
+}
+
+fn known<'a>(book: &'a Book, at: &str, kind: &str) -> Result<&'a Kind> {
+    book.kinds
+        .get(kind)
+        .ok_or_else(|| LawsError::why(format!("unknown kind {kind}; describe it first")).at(at))
+}
+
+/// A node without its references.
+fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms) -> Result<Node> {
+    let mut motions = book.settings.motions.values();
+    if let Some(m) = motions.find(|m| row.state.contains_key(&m.speed)) {
+        return Err(LawsError::not_yet(format!("motion ({name}.{})", m.speed)));
+    }
+    if row.state.contains_key(HEAT) {
+        return Err(LawsError::why(format!("{HEAT} is a store, not a state")).at(name));
+    }
+    let warmth = match row.temperature {
+        Some(t) => t,
+        None => air(book, name, &book.units.parse("K")?)?,
+    };
+
+    let mut mass0 = 0.0;
+    for (kind, amount) in &row.stuff {
+        mass0 += amount * known(book, name, kind)?.kg;
+    }
+    let mut stuff = BTreeMap::new();
+    // From what the ledger holds, not from what was written: so the two fit each other.
+    let (mut heat, mut capacity0) = (0.0, 0.0);
+    for (kind, amount) in &row.stuff {
+        let k = known(book, name, kind)?;
+        let s = stores.open(kind_row(name, row.outside, k, *amount, mass0), *amount)?;
+        let x = stores.value(s);
+        heat += x * (k.h + k.c_p * (warmth - T0));
+        capacity0 += x * k.c_p;
+        stuff.insert(kind.clone(), s);
+    }
+    let heat = stores.open(
+        StoreRow {
+            name: format!("{name}.{HEAT}"),
+            sort: Sort::Energy,
+            owner: Owner::Node(name.to_string()),
+            scale: 1.0,
+            lo: None,
+            hi: None,
+            fixed: row.outside,
+        },
+        heat,
+    )?;
+    let mut energy = BTreeMap::new();
+    for (word, x) in &row.energy {
+        let s = stores.open(energy_row(book, name, row.outside, word, *x), *x)?;
+        energy.insert(word.clone(), s);
+    }
+    let mut state = BTreeMap::new();
+    for (word, x) in &row.state {
+        state.insert(word.clone(), open_state(stores, name, name, word, x)?);
+    }
+    Ok(Node {
+        name: name.to_string(),
+        outside: row.outside,
+        stuff,
+        heat,
+        energy,
+        state,
+        par: row.par.clone(),
+        refs: BTreeMap::new(),
+        born_ms: now,
+        age_s: row.age,
+        mass0,
+        capacity0,
+        pace: Pace {
+            at_ms: now,
+            step_ms: FIRST_STEP_MS,
+            day: now.div_euclid(DAY_MS),
+            steps: 0,
+        },
+    })
+}
+
+/// The ends of a link: the full name of each node, and whether it is outside.
+struct Ends {
+    a: (String, bool),
+    b: (String, bool),
+    c: Option<(String, bool)>,
+}
+
+fn new_link(stores: &mut Stores, name: &str, row: &LinkRow, ends: Ends, now: Ms) -> Result<Link> {
+    let Ends { a, b, c } = ends;
+    if a.0 == b.0 {
+        return Err(LawsError::why(format!("has {} at both ends", a.0)).at(name));
+    }
+    let inside = [Some(&a), Some(&b), c.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|end| !end.1);
+    let mut state = BTreeMap::new();
+    for (word, x) in &row.state {
+        let Some((owner, _)) = inside else {
+            let why = format!(
+                "has the state {word}, but all its ends are outside, where nothing changes"
+            );
+            return Err(LawsError::why(why).at(name));
+        };
+        state.insert(word.clone(), open_state(stores, name, owner, word, x)?);
+    }
+    Ok(Link {
+        name: name.to_string(),
+        a: a.0,
+        b: b.0,
+        c: c.map(|end| end.0),
+        par: row.par.clone(),
+        state,
+        born_ms: now,
+    })
+}
+
+/// The state `word` of the node or link `of`, stepped with the node `owner`.
+fn open_state(
+    stores: &mut Stores,
+    of: &str,
+    owner: &str,
+    word: &str,
+    x: &StateRow,
+) -> Result<SlotId> {
+    let row = StoreRow {
+        name: format!("{of}.{word}"),
+        sort: Sort::State,
+        owner: Owner::Node(owner.to_string()),
+        scale: x.scale,
+        lo: x.min,
+        hi: x.max,
+        fixed: false,
+    };
+    stores.open(row, x.value)
+}
+
+fn kind_row(node: &str, outside: bool, kind: &Kind, amount: f64, mass0: f64) -> StoreRow {
+    StoreRow {
+        name: format!("{node}.kg.{}", kind.id),
+        sort: Sort::Kind(kind.grain),
+        owner: Owner::Node(node.to_string()),
+        scale: notice(kind, amount, mass0),
+        lo: Some(0.0),
+        hi: None,
+        fixed: outside,
+    }
+}
+
+fn energy_row(book: &Book, node: &str, outside: bool, word: &str, amount: f64) -> StoreRow {
+    let field = book.settings.fields.contains(word);
+    StoreRow {
+        name: format!("{node}.E.{word}"),
+        sort: Sort::Energy,
+        owner: Owner::Node(node.to_string()),
+        scale: (amount.abs() * 1e-3).max(1.0),
+        lo: (!field).then_some(0.0),
+        hi: None,
+        fixed: outside,
+    }
 }

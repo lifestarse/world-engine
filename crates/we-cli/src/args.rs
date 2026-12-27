@@ -289,16 +289,16 @@ pub enum LawsWhat {
     /// Put the things of a file into an empty world and let time pass by the laws of the book.
     ///
     /// The answer first tells for each thing which laws it wakes and which events would happen at once, then the state of every
-    /// node at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
+    /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
     /// books close to the last grain. A gap is something that the laws cannot tell; it is never replaced by a
-    /// guess.
+    /// guess.    #[command(after_long_help = RUN_HELP)]
     Run {
         /// JSON file with things, or with a book and things (as `we laws check` takes it).
         file: PathBuf,
-        /// How long: a number and ms, s, m (or min), h, d or y (365 days), such as 90s or 1.5h.
+        /// How long: a number and ms, s, m (or min), h, d or y (365 days), such as 90s or 1.5h; m is minutes.
         #[arg(long = "for", value_name = "TIME")]
         span: String,
-        /// Tell the state at this time after the start too; may be given several times.
+        /// Tell the state at this time after the start too, not later than --for; may be given several times.
         #[arg(long, value_name = "TIME")]
         at: Vec<String>,
         /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
@@ -306,6 +306,11 @@ pub enum LawsWhat {
         laws_dir: Option<PathBuf>,
     },
     /// Why a law does or does not act on a thing: every word that it lacks there.
+    ///
+    /// The thing is placed alone. "places" lists each node or link where the letters of the law fit. A place
+    /// where it does not act names every lacking word with its unit and meaning, and another reason, if there is
+    /// one, under "because". If the letters fit nowhere, "hint" says what the law needs.
+    #[command(after_long_help = WHY_HELP)]
     Why {
         /// The name of a thing of the shipped files or of `--file`.
         thing: String,
@@ -380,6 +385,71 @@ const CALC_HELP: &str = r#"Examples: the pressure of steam over boiling water, a
 A value is a number, a blank and a unit; put quotes around it. A number without a
 unit is taken only where the unit is 1. Call a formula without inputs to see
 which ones it needs."#;
+
+/// The long help of `we laws run`; its example is a file that the command accepts.
+const RUN_HELP: &str = r#"Example: a hot pan that cools through its handle, by a law of its own, and an event.
+Save it as pan.json and run:
+
+  we laws run pan.json --for 10m --at 1m --at 3m
+
+{
+  "book": {
+    "kinds": {
+      "copper": {"of": {"Cu": 1}, "h": "0 J kg^-1", "c_p": "385 J kg^-1 K^-1"}
+    },
+    "words": {
+      "handle": ["W K^-1", "heat that a handle carries off per degree"],
+      "safe": ["K", "temperature below which a hand may touch it"],
+      "ready": ["1", "1: it may be touched"]
+    },
+    "laws": [
+      {"id": "handle.carries", "on": ["a", "b"],
+       "do": [{"energy": "l.handle*(a.T-b.T)", "from": "a", "to": "b"}],
+       "path": "touch", "status": "estimate"},
+      {"id": "safe.to.touch", "on": ["a"], "event": true,
+       "when": "a.T<a.safe and a.ready<0.5",
+       "do": [{"state": "a.ready", "by": "1"}], "status": "decided"}
+    ]
+  },
+  "things": {
+    "hot_pan": {
+      "nodes": {
+        "pan": {"stuff": {"copper": "1 kg"}, "T": "450 K",
+                "par": {"safe": "320 K"}, "state": {"ready": "0"}},
+        "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+      },
+      "links": [{"a": "pan", "b": "kitchen", "par": {"handle": "2 W K^-1"}}]
+    }
+  }
+}
+
+The pan has 450 K at the start, about 407 K after 1 minute, and may be touched after
+about 5 minutes. A time is a number and a unit: ms, s, m (or min), h, d (86400 s)
+or y (365 days). m is always minutes. All things of the file are placed at time 0,
+in the order of their names; a link to a node of another thing ("other.node")
+needs that thing to come first. A law that would push or send something is
+refused by its name: it is not in this build yet."#;
+
+/// The long help of `we laws why`; its example is a file that the command accepts.
+const WHY_HELP: &str = r#"Example: why does this pan send no heat rays? Save it as pan.json and run:
+
+  we laws why hot_pan radiate --file pan.json
+  we laws why hot_pan carried.by.air --file pan.json
+
+{
+  "hot_pan": {
+    "nodes": {
+      "pan": {"stuff": {"iron": "1 kg"}, "T": "450 K", "par": {"lid": "0.1 m^2"}},
+      "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+    },
+    "links": [{"a": "pan", "b": "kitchen", "par": {"draught": "2 W K^-1"}}]
+  }
+}
+
+The first answer names the word "l.view", which the link lacks, with its unit and
+meaning. The second law acts. In a law, a, b and c are the ends of a link and
+l is the link itself. "acts": the law has every word it needs here; "now": its
+condition "when" holds at the start too."#;
 
 #[cfg(test)]
 mod tests {
@@ -482,6 +552,51 @@ mod tests {
         assert!(Cli::try_parse_from(["we", "laws", "calc", "x.y"]).is_ok());
         assert!(Cli::try_parse_from(["we", "laws", "calc"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "calc", "x.y", "--alone"]).is_err());
+    }
+
+    #[test]
+    fn laws_run_takes_one_span_and_several_instants() {
+        let argv = [
+            "we", "laws", "run", "a.json", "--for", "2h", "--at", "30m", "--at", "1.5 h", "--laws-dir", "d",
+        ];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Run { file, span, at, laws_dir },
+            }) => {
+                assert_eq!((file, span.as_str()), (PathBuf::from("a.json"), "2h"));
+                assert_eq!(at, ["30m", "1.5 h"]);
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        match Cli::try_parse_from(["we", "laws", "run", "a.json", "--for", "2h"]).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Run { at, laws_dir, .. },
+            }) => assert_eq!((at.len(), laws_dir), (0, None)),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a.json"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "--for", "2h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "b", "--for", "2h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--for", "3h"]).is_err());
+    }
+
+    #[test]
+    fn laws_why_takes_a_thing_and_a_law() {
+        let argv = ["we", "laws", "why", "x", "y.z", "--file", "a.json", "--laws-dir", "d"];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Why { thing, law, file, laws_dir },
+            }) => {
+                assert_eq!((thing.as_str(), law.as_str()), ("x", "y.z"));
+                assert_eq!(file, Some(PathBuf::from("a.json")));
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x", "y"]).is_ok());
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x", "y", "z"]).is_err());
     }
 
     #[test]

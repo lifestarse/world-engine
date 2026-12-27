@@ -5,6 +5,7 @@
 //! * [`commands`]: `new`, `run`, `inspect`, `verify`, `rollback`, `config`, `serve`,
 //!   `laws`.
 //! * [`laws`]: `we laws check` and `we laws calc` (files of laws, kinds and things).
+//! * [`laws_run`]: `we laws run` and `we laws why` (things in a world of their own, with the laws of the book).
 //! * [`observe`]: `we observe` (embodiment from the command line).
 //! * [`serve`]: the protocol envelope over `we_world::Engine` (no sockets, no async).
 //! * [`inspect`]: the god view selectors shared by `we inspect` and the `inspect` op.

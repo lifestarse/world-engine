@@ -1,0 +1,715 @@
+{
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). Sending is written as energy that moves to the carrier, as sends_as_moves in tests/common/case.rs does; a flow to a carrier is not watched for the end of the heat of its giver, as a send is not. J for energy, the unit of the kind for the others.",
+ "attack.cold_box": {
+  "normal": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.mains.E.net": -730011.68
+   }
+  },
+  "tight": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.mains.E.net": -736437.2000000001
+   }
+  }
+ },
+ "attack.crowd": {
+  "normal": {
+   "at_ms": 1000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1000,
+   "amounts": {}
+  }
+ },
+ "attack.crowd_stops": {
+  "normal": {
+   "at_ms": 1000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1000,
+   "amounts": {}
+  }
+ },
+ "attack.day_and_night": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {
+    "x.sky.H": 83181067.02831756,
+    "x.sun.H": -82334509.39001332
+   }
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {
+    "x.sky.H": 83346634.43773614,
+    "x.sun.H": -82501879.06217459
+   }
+  }
+ },
+ "attack.gates": {
+  "normal": {
+   "at_ms": 4100,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 4100,
+   "amounts": {}
+  }
+ },
+ "attack.half_life": {
+  "normal": {
+   "at_ms": 50500000000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 50500000000000,
+   "amounts": {}
+  }
+ },
+ "attack.hearth_every_day": {
+  "normal": {
+   "at_ms": 2592000000,
+   "amounts": {
+    "x.forest.H": 878075000.0,
+    "x.here.H": -1635986794.5069342,
+    "~out.E.under way/radiant_heat": 786231129.5059205,
+    "x.forest.kg.dry_wood": -155.0,
+    "x.here.kg.carbon_dioxide": 244.351629,
+    "x.here.kg.oxygen": -177.75118500000002,
+    "x.here.kg.steam": 83.40055600000001
+   }
+  },
+  "tight": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.forest.H": 84975000.0,
+    "x.here.H": -109075965.70701228,
+    "~out.E.under way/radiant_heat": 52420300.70592,
+    "x.forest.kg.dry_wood": -15.0,
+    "x.here.kg.carbon_dioxide": 16.291629,
+    "x.here.kg.oxygen": -11.851185000000001,
+    "x.here.kg.steam": 5.560556000000001
+   }
+  }
+ },
+ "attack.own_unit": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "attack.pump_that_never_stops": {
+  "normal": {
+   "at_ms": 21600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 21600000,
+   "amounts": {}
+  }
+ },
+ "b.cable_net": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {
+    "~out.M.given/lamps/charge": 1377.1880338716815,
+    "~out.M.given/plant/charge": -1376.8542961117855
+   }
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {
+    "~out.M.given/lamps/charge": 1377.1880338716815,
+    "~out.M.given/plant/charge": -1376.8542961117853
+   }
+  }
+ },
+ "b.pile": {
+  "normal": {
+   "at_ms": 7500000,
+   "amounts": {
+    "x.river.H": 792007926559.2286
+   }
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.river.H": 36601436389.39721
+   }
+  }
+ },
+ "derived.jump_in_a_rate": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "derived.limits_of_a_state": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "derived.tithe": {
+  "normal": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  }
+ },
+ "derived.words": {
+  "normal": {
+   "at_ms": 15000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 15000,
+   "amounts": {}
+  }
+ },
+ "five.breaker_1e30": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "five.breaker_6e32": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "five.camp_fire": {
+  "normal": {
+   "at_ms": 9600000,
+   "amounts": {
+    "x.here.H": -66463390.066502325,
+    "~out.E.under way/radiant_heat": 26207529.599999994,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "tight": {
+   "at_ms": 9600000,
+   "amounts": {
+    "x.here.H": -66463393.0073085,
+    "~out.E.under way/radiant_heat": 26207529.6,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  }
+ },
+ "five.charge": {
+  "normal": {
+   "at_ms": 4000,
+   "amounts": {
+    "~out.E.given/hand": -31485000.0,
+    "~out.E.under way/air_blast": 30000000.0,
+    "~out.E.under way/flash": 3000000.0,
+    "x.ground.H": 60000.0
+   }
+  },
+  "tight": {
+   "at_ms": 4000,
+   "amounts": {
+    "~out.E.given/hand": -31485000.0,
+    "~out.E.under way/air_blast": 30000000.0,
+    "~out.E.under way/flash": 3000000.0,
+    "x.ground.H": 60000.0
+   }
+  }
+ },
+ "g2.pile_with_floor": {
+  "normal": {
+   "at_ms": 43200000,
+   "amounts": {
+    "x.river.H": 1550719479426.3464
+   }
+  }
+ },
+ "life.blossom_1": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_2": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_3": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_4": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_5": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_by_dates": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.diver_fast": {
+  "normal": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 0.19862038022428344,
+    "x.here.kg.nitrogen": -1.9098113483103806e-05
+   }
+  },
+  "tight": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 0.19865815809333937,
+    "x.here.kg.nitrogen": -1.91017459705134e-05
+   }
+  }
+ },
+ "life.diver_slow": {
+  "normal": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 0.6600230458912171,
+    "x.here.kg.nitrogen": -6.346375441261717e-05
+   }
+  },
+  "tight": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 0.6600379694534053,
+    "x.here.kg.nitrogen": -6.346518937051974e-05
+   }
+  }
+ },
+ "life.ham_no_salt": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_no_salt_notice": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_salt": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_salt_notice": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.scent_unread": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {}
+  }
+ },
+ "life.short_illness": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "new.instead_of_acts": {
+  "normal": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 161493.23459388127
+   }
+  },
+  "tight": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 161469.11445457913
+   }
+  }
+ },
+ "new.instead_of_lacks_a_word": {
+  "normal": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 89682.40146786568
+   }
+  },
+  "tight": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 89668.3312842744
+   }
+  }
+ },
+ "new.row_in_play": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -2009985.7037024295,
+    "~out.E.under way/radiant_heat": 954083.0700515386,
+    "x.here.kg.carbon_dioxide": 0.2965180894260972,
+    "x.here.kg.oxygen": -0.21569916265802652,
+    "x.here.kg.steam": 0.10120568306992637
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -2144197.4901342937,
+    "~out.E.under way/radiant_heat": 993798.1402091521,
+    "x.here.kg.carbon_dioxide": 0.30886107830642473,
+    "x.here.kg.oxygen": -0.22467794830762022,
+    "x.here.kg.steam": 0.10857535273872722
+   }
+  }
+ },
+ "new.slow_hill": {
+  "normal": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53525767.356181316,
+    "~out.E.under way/radiant_heat": 19392518.72100628,
+    "x.here.kg.carbon_dioxide": 6.026972682789452,
+    "x.here.kg.oxygen": -4.384261896320136,
+    "x.here.kg.steam": 2.8070882821552705
+   }
+  },
+  "tight": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53523647.16191323,
+    "~out.E.under way/radiant_heat": 19391400.41890605,
+    "x.here.kg.carbon_dioxide": 6.026625127306534,
+    "x.here.kg.oxygen": -4.384009070508437,
+    "x.here.kg.steam": 2.8069696567111317
+   }
+  }
+ },
+ "people.hill_by_hand": {
+  "normal": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53525767.356180154,
+    "~out.E.under way/radiant_heat": 19392518.72100582,
+    "x.here.kg.carbon_dioxide": 6.026972682789311,
+    "x.here.kg.oxygen": -4.384261896320034,
+    "x.here.kg.steam": 2.8070882821552225
+   }
+  },
+  "tight": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53523647.16191323,
+    "~out.E.under way/radiant_heat": 19391400.41890605,
+    "x.here.kg.carbon_dioxide": 6.026625127306534,
+    "x.here.kg.oxygen": -4.384009070508437,
+    "x.here.kg.steam": 2.8069696567111317
+   }
+  }
+ },
+ "people.rate_word": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -29914.071412535388,
+    "~out.E.under way/radiant_heat": 7215.674885258492,
+    "x.here.kg.carbon_dioxide": 0.0022425491008671644,
+    "x.here.kg.oxygen": -0.0016313202483287843,
+    "x.here.kg.steam": 0.0007654127072327461
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -29912.65204569487,
+    "~out.E.under way/radiant_heat": 7215.284372522774,
+    "x.here.kg.carbon_dioxide": 0.0022424277339821437,
+    "x.here.kg.oxygen": -0.0016312319611840641,
+    "x.here.kg.steam": 0.0007653712830534512
+   }
+  }
+ },
+ "regress.closed_pot": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.here.H": -213600140.49401674,
+    "~out.E.under way/radiant_heat": 62898071.04000004,
+    "~out.E.under way/air_blast": 1421.0174120443862,
+    "x.here.kg.carbon_dioxide": 19.548,
+    "x.here.kg.oxygen": -14.22,
+    "x.here.kg.steam": 11.872,
+    "x.here.kg.nitrogen": 0.003
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.here.H": -213600149.41442043,
+    "~out.E.under way/radiant_heat": 62898071.04,
+    "~out.E.under way/air_blast": 1420.9960171690304,
+    "x.here.kg.carbon_dioxide": 19.548,
+    "x.here.kg.oxygen": -14.22,
+    "x.here.kg.steam": 11.872,
+    "x.here.kg.nitrogen": 0.003
+   }
+  }
+ },
+ "regress.leaky_room": {
+  "normal": {
+   "at_ms": 4800000,
+   "amounts": {
+    "x.outside.H": 15379547.672966551,
+    "~out.E.under way/radiant_heat": 8245699.683858175,
+    "x.outside.kg.nitrogen": -5.544000000000001,
+    "x.outside.kg.oxygen": -1.6559999999999997
+   }
+  },
+  "tight": {
+   "at_ms": 4800000,
+   "amounts": {
+    "x.outside.H": 15379442.392602883,
+    "~out.E.under way/radiant_heat": 8245646.1876341095,
+    "x.outside.kg.nitrogen": -5.544000000000001,
+    "x.outside.kg.oxygen": -1.6559999999999997
+   }
+  }
+ },
+ "regress.shut_room": {
+  "normal": {
+   "at_ms": 4800000,
+   "amounts": {
+    "~out.E.under way/radiant_heat": 7272988.197139308,
+    "x.outside.H": 13610878.580454374
+   }
+  },
+  "tight": {
+   "at_ms": 4800000,
+   "amounts": {
+    "~out.E.under way/radiant_heat": 7273191.130729756,
+    "x.outside.H": 13611309.485887079
+   }
+  }
+ },
+ "time.field_for_a_year": {
+  "normal": {
+   "at_ms": 31536000000,
+   "amounts": {
+    "x.sky.H": 3006681094.3859377,
+    "x.sun.H": -3005833278.355124
+   }
+  },
+  "tight": {
+   "at_ms": 2592000000,
+   "amounts": {
+    "x.sky.H": 248349831.69624335,
+    "x.sun.H": -247505041.13045412
+   }
+  }
+ },
+ "time.moon_feast": {
+  "normal": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  }
+ },
+ "time.old_bone": {
+  "normal": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  }
+ },
+ "time.old_bone_notice": {
+  "normal": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  }
+ },
+ "time.own_unit_book_grows": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "time.own_unit_two_ways": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "time.sixty_rooms": {
+  "normal": {
+   "at_ms": 86400000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {}
+  }
+ },
+ "time.sixty_rooms_and_bucket": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.spring.H": 572681160.0000001,
+    "x.pool.H": -556786369.923872,
+    "x.spring.kg.water": -35.99999999999999,
+    "x.pool.kg.water": 35.00035
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.spring.H": 572681160.0000001,
+    "x.pool.H": -556786367.3246592,
+    "x.spring.kg.water": -35.99999999999999,
+    "x.pool.kg.water": 35.00035
+   }
+  }
+ },
+ "time.skater_as_store": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  }
+ },
+ "time.tipping_bucket": {
+  "normal": {
+   "at_ms": 432000000,
+   "amounts": {
+    "x.spring.H": 68721739200.00002,
+    "x.pool.H": -68706518448.31392,
+    "x.spring.kg.water": -4319.999999999999,
+    "x.pool.kg.water": 4319.043189999999
+   }
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.spring.H": 13744347840.000004,
+    "x.pool.H": -13728577314.400305,
+    "x.spring.kg.water": -863.9999999999999,
+    "x.pool.kg.water": 863.0086299999998
+   }
+  }
+ }
+}

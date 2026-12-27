@@ -303,6 +303,10 @@ fn a_kind_with_a_fault_is_refused_with_the_reason() {
     }
     has(&kind("x.y", json!({"of": {"C": 1}})).unwrap_err(), "a dot");
     has(
+        &kind("x/y", json!({"of": {"C": 1}})).unwrap_err(),
+        "kind x/y: the name of a kind must not have a /",
+    );
+    has(
         &kind("gas", json!({"of": {"C": 1}})).unwrap_err(),
         "means all gases",
     );

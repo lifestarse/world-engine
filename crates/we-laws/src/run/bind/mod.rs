@@ -3,7 +3,9 @@
 //! A binding is built whole, from the rows and the places alone, and does not change while the world runs. Only putting a
 //! new thing in makes a new one. (To build only what a change touched comes with branch 2.)
 
+mod acts;
 pub mod build;
+mod conditions;
 pub mod islands;
 pub mod scope;
 
@@ -11,10 +13,15 @@ use super::gauge::{Gauge, Warmth};
 use super::place::Places;
 use super::store::{SlotId, Stores};
 use super::Ms;
-use crate::book::{Book, Grain};
-use crate::error::Result;
+use crate::book::{Book, Grain, Law};
+use crate::error::{LawsError, Result};
 use crate::expr::code::Code;
-use std::collections::BTreeSet;
+use build::{Built, Way};
+use scope::{Gauges, Want};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Most rounds in which the laws may ask for stores that are not there yet.
+const ROUNDS: usize = 60;
 
 /// One comparison of a condition.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +80,17 @@ pub enum What {
     },
 }
 
+impl What {
+    /// The stores it changes.
+    pub fn slots(&self) -> Vec<SlotId> {
+        match self {
+            What::Pair { from, to, .. } => vec![*from, *to],
+            What::Turn { parts, .. } => parts.iter().map(|p| p.slot).collect(),
+            What::State { slot } => vec![*slot],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flow {
     /// Per second in a running row, else the whole amount.
@@ -93,6 +111,8 @@ pub struct HeatPass {
     pub to: Option<Code>,
     /// Not held to the second law: the row says `makes_work`, or the energy goes to a carrier.
     pub free: bool,
+    /// The energy goes to a carrier. It may come from what the same row sets free, which is not counted as coming in.
+    pub sent: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -119,9 +139,26 @@ pub struct Site {
 
 impl Site {
     /// `<law>@a>b>c/link:reaction`, with only the ends that are in `on` of the law: the key of the prototype.
-    pub fn key(&self, law: &crate::book::Law) -> String {
-        let _ = law;
-        todo!("task bind")
+    pub fn key(&self, law: &Law) -> String {
+        let reaction = self.reaction.as_ref().map(|r| format!(":{r}"));
+        let place = self.place(law);
+        format!("{}{place}{}", law.id, reaction.unwrap_or_default())
+    }
+
+    /// The middle of the key: `@a>b>c/link`.
+    fn place(&self, law: &Law) -> String {
+        let ends = [
+            ("a", Some(&self.a)),
+            ("b", self.b.as_ref()),
+            ("c", self.c.as_ref()),
+        ];
+        let ends: Vec<&str> = ends
+            .into_iter()
+            .filter(|(letter, _)| law.on.contains_key(*letter))
+            .filter_map(|(_, node)| node.map(String::as_str))
+            .collect();
+        let link = self.link.as_ref().map(|l| format!("/{l}"));
+        format!("@{}{}", ends.join(">"), link.unwrap_or_default())
     }
 }
 
@@ -209,12 +246,159 @@ impl Binding {
     /// wanted; the stores are made with nothing in them and all is built again, until a round wants nothing (more
     /// than 60 rounds is an error). At last `instead_of`, doubled ways, islands.
     ///
+    /// `instead_of` takes the other law away where this one has every word it needs, at the same nodes and link. (The prototype asks for
+    /// the same reaction too; here a law without a reaction takes the place of the other for all its reactions.)
+    ///
     /// Refused:
     /// * two laws that move the same thing between the same two nodes by the same `path`:
     ///   `<law> and <law> both move heat between x.n and x.o by the path "p"; one of them must go` (what: `heat` or the kind or tag);
-    /// * everything that [`build::law`] refuses.
+    /// * everything that [`build::law`] refuses, unless another law takes the place of the refused one.
     pub fn make(book: &Book, places: &mut Places, stores: &mut Stores) -> Result<Binding> {
-        let _ = (book, places, stores);
-        todo!("task bind")
+        for _ in 0..ROUNDS {
+            let mut gauges = Gauges::default();
+            let mut round = Round::default();
+            for law in book.laws.values() {
+                for site in build::sites(book, places, law) {
+                    let id = site.reaction.as_ref();
+                    let reaction = id.and_then(|r| book.reactions.get(r));
+                    match build::law(book, places, stores, &mut gauges, law, reaction, &site) {
+                        Ok(Built::Awake { bound, ways }) => round.awake.push((*bound, ways)),
+                        Ok(Built::Asleep(a)) => round.asleep.push(a),
+                        Ok(Built::Wants(w)) => round.wants.extend(w),
+                        Err(e) => round.refused.push((law, site, e)),
+                    }
+                }
+            }
+            if round.wants.is_empty() {
+                return round.finish(book, places, stores, gauges);
+            }
+            for want in round.wants {
+                match want {
+                    Want::Kind { node, kind } => places.stuff(book, stores, &node, &kind)?,
+                    Want::Field { node, field } => places.field(book, stores, &node, &field)?,
+                };
+            }
+        }
+        Err(LawsError::why(format!(
+            "after {ROUNDS} rounds the laws still ask for new stores"
+        )))
+    }
+}
+
+/// What came of all laws at all places.
+#[derive(Default)]
+struct Round<'a> {
+    awake: Vec<(Bound, Vec<Way>)>,
+    asleep: Vec<Asleep>,
+    wants: BTreeSet<Want>,
+    /// Laws that have every word here, but do what cannot be done.
+    refused: Vec<(&'a Law, Site, LawsError)>,
+}
+
+impl Round<'_> {
+    fn finish(
+        self,
+        book: &Book,
+        places: &Places,
+        stores: &Stores,
+        gauges: Gauges,
+    ) -> Result<Binding> {
+        let mut asleep = self.asleep;
+        let mut replaced = Replaced::default();
+        for (bound, _) in &self.awake {
+            if let Some(law) = book.laws.get(&bound.law) {
+                replaced.note(law, &bound.site);
+            }
+        }
+        for (law, site, _) in &self.refused {
+            replaced.note(law, site);
+        }
+
+        let mut faults = BTreeMap::new();
+        for (law, site, e) in self.refused {
+            match replaced.by(law, &site) {
+                Some(because) => asleep.push(replaced_at(law, site, because)),
+                None => {
+                    faults.insert(site.key(law), e);
+                }
+            }
+        }
+        if let Some((_, e)) = faults.pop_first() {
+            return Err(e);
+        }
+        let mut awake = Vec::new();
+        for (bound, ways) in self.awake {
+            let law = book.laws.get(&bound.law);
+            match law.and_then(|law| Some((law, replaced.by(law, &bound.site)?))) {
+                Some((law, because)) => asleep.push(replaced_at(law, bound.site, because)),
+                None => awake.push((bound, ways)),
+            }
+        }
+        awake.sort_by(|(a, _), (b, _)| a.key.cmp(&b.key));
+        asleep.sort_by(|a, b| (&a.law, &a.site).cmp(&(&b.law, &b.site)));
+
+        let mut laws: Vec<Bound> = Vec::new();
+        let mut taken: BTreeMap<Way, String> = BTreeMap::new();
+        for (bound, ways) in awake {
+            for way in ways {
+                match taken.get(&way) {
+                    Some(first) if *first != bound.law => {
+                        return Err(twice(first, &bound.law, &way))
+                    }
+                    _ => taken.insert(way, bound.law.clone()),
+                };
+            }
+            laws.push(bound);
+        }
+        let (islands, seats) = islands::islands(book, places, stores, &laws);
+        Ok(Binding {
+            gauges: gauges.list,
+            laws,
+            asleep,
+            islands,
+            seats,
+        })
+    }
+}
+
+fn twice(first: &str, second: &str, way: &Way) -> LawsError {
+    let Way {
+        one,
+        other,
+        what,
+        path,
+    } = way;
+    LawsError::why(format!(
+        "{first} and {second} both move {what} between {one} and {other} by the path \"{path}\"; one of them must go"
+    ))
+}
+
+fn replaced_at(law: &Law, site: Site, because: String) -> Asleep {
+    Asleep {
+        law: law.id.clone(),
+        site,
+        lacks: Vec::new(),
+        because: Some(because),
+    }
+}
+
+/// Which laws give way at which places: by law and place, who takes it, and for which reaction (None: for all).
+#[derive(Default)]
+struct Replaced(BTreeMap<(String, String), Vec<(Option<String>, String)>>);
+
+impl Replaced {
+    fn note(&mut self, law: &Law, site: &Site) {
+        for other in &law.instead_of {
+            let by = (site.reaction.clone(), law.id.clone());
+            let place = (other.clone(), site.place(law));
+            self.0.entry(place).or_default().push(by);
+        }
+    }
+
+    fn by(&self, law: &Law, site: &Site) -> Option<String> {
+        let takers = self.0.get(&(law.id.clone(), site.place(law)))?;
+        let same = |r: &Option<String>| r.is_none() || *r == site.reaction;
+        let (_, taker) = takers.iter().find(|(r, _)| same(r))?;
+        Some(format!("{taker} takes its place"))
     }
 }

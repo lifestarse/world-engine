@@ -1,0 +1,790 @@
+//! A case of the prototype: its file, what is changed so that this build can read it, one run, and the comparison.
+//!
+//! The files in `data/run` are copies of what the prototype kernel.py wrote; nobody edits them. Three things in them do not fit
+//! this build and are changed here, for every case alike: words without a unit ([`words_of_the_case`]), limits without a unit
+//! ([`limits_with_units`]) and sending ([`sends_as_moves`]).
+use super::Plan;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use we_laws::run::{save, Event, Ms, Why};
+use we_laws::thing::Thing;
+use we_laws::{check, Book, LawsError, Quantity, Sources, World};
+
+/// The tolerance of the runs that the prototype calls tight.
+const TIGHT: f64 = 0.001;
+
+/// Words that a law reads and no thing gives, so that no value tells the unit: the law sleeps, or the word stands on some links only.
+const WORDS_WITHOUT_A_VALUE: [(&str, &str); 2] = [("damp", "1"), ("tap", "kg s^-1")];
+
+/// The directory of the cases.
+pub fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/run")
+}
+
+/// A file of [`dir`], without its ending.
+pub fn data(name: &str) -> Value {
+    let path = dir().join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+pub struct Case {
+    pub id: String,
+    pub row: Value,
+    book: Arc<Book>,
+    things: Vec<(String, Thing)>,
+    /// For each row of `reopen` the book it opens with, if that is another one.
+    later: Vec<Option<Arc<Book>>>,
+}
+
+/// What came out of a run.
+pub struct Run {
+    /// The last instant that was read.
+    pub end_ms: Ms,
+    /// By instant, node and word; None: no value, such as the temperature of something empty.
+    pub values: BTreeMap<(Ms, String, String), Option<f64>>,
+    /// All events, also those before the world was saved and opened.
+    pub events: Vec<Event>,
+    /// The world as it is at `end_ms`, with all its nodes at that instant.
+    pub last: World,
+    /// The world as text: every store with its bits.
+    pub bits: String,
+    /// What is wrong whatever the prototype says: books that are not 0, units that are not those of the case.
+    pub faults: Vec<String>,
+}
+
+/// What a run does at an instant, in the order in which it is done (run.py of the prototype: read, give or set, open).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Act {
+    Slice,
+    Look,
+    Read,
+    /// The place in `inputs`.
+    Input(usize),
+    /// Save and open again. The place in `reopen`; None: only the plan wants it.
+    Open(Option<usize>),
+}
+
+impl Case {
+    /// Reads a case. An error is the refusal of this build, not a fault of the file.
+    pub fn load(id: &str) -> Result<Case, LawsError> {
+        Case::of(data(id), None)
+    }
+
+    /// The same from its JSON. With a number the rows and keys of the books are given in another order ([`super::shuffled`]).
+    pub fn of(row: Value, shuffle: Option<u64>) -> Result<Case, LawsError> {
+        let mut places = list(&row, "place").to_vec();
+        for p in &mut places {
+            limits_with_units(&mut p["thing"]);
+        }
+        let book = book_of(&row["book"], &places, shuffle)?;
+        let mut things = Vec::new();
+        for p in &places {
+            let id = text(&p["as"]);
+            things.push((id.to_string(), Thing::read(&book, id, &p["thing"])?));
+        }
+        let mut later = Vec::new();
+        for r in list(&row, "reopen") {
+            later.push(match r.get("book") {
+                None | Some(Value::Null) => None,
+                Some(b) => Some(book_of(b, &places, shuffle)?),
+            });
+        }
+        Ok(Case {
+            id: text(&row["id"]).to_string(),
+            row,
+            book,
+            things,
+            later,
+        })
+    }
+
+    /// Whether the prototype made a tight run of it.
+    pub fn has_tight(&self) -> bool {
+        self.row["read"].get("no_tight").is_none()
+    }
+
+    /// The last instant of a run. The tight runs of some cases were cut, because they are long.
+    fn until(&self, tight: bool) -> Ms {
+        match self.row["read"].get("tight_until_ms") {
+            Some(t) if tight => ms(t),
+            _ => Ms::MAX,
+        }
+    }
+
+    pub fn run(&self, plan: &Plan) -> Run {
+        self.try_run(plan)
+            .unwrap_or_else(|e| panic!("{} ({}): {e}", self.id, side(plan.tight)))
+    }
+
+    fn try_run(&self, plan: &Plan) -> Result<Run, String> {
+        let until = self.until(plan.tight);
+        let (inputs, opened) = (list(&self.row, "inputs"), list(&self.row, "reopen"));
+        let mut acts: Vec<(Ms, Act)> = Vec::new();
+        let reads = list(&self.row["read"], "at_ms").iter().map(ms);
+        acts.extend(reads.map(|t| (t, Act::Read)));
+        let given = inputs.iter().enumerate();
+        acts.extend(given.map(|(i, x)| (ms(&x["at_ms"]), Act::Input(i))));
+        let opened = opened.iter().enumerate();
+        acts.extend(opened.map(|(i, x)| (ms(&x["at_ms"]), Act::Open(Some(i)))));
+        acts.retain(|(t, _)| *t <= until);
+        let end_ms = acts.iter().map(|(t, _)| *t).max().unwrap_or(0);
+        acts.extend(plan.slices.iter().map(|t| (*t, Act::Slice)));
+        acts.extend(plan.looks.iter().map(|t| (*t, Act::Look)));
+        acts.extend(plan.opens.iter().map(|t| (*t, Act::Open(None))));
+        acts.retain(|(t, _)| *t <= end_ms);
+        acts.sort();
+
+        let mut words: BTreeMap<Ms, Vec<&Value>> = BTreeMap::new();
+        for v in list(&self.row["expected"], "values") {
+            words.entry(ms(&v["at_ms"])).or_default().push(v);
+        }
+        let told = |t: Ms| move |e: LawsError| format!("at {t} ms: {e}");
+        let tol = if plan.tight { TIGHT } else { World::TOLERANCE };
+        let mut world = World::new(Arc::clone(&self.book), tol).map_err(told(0))?;
+        for (id, thing) in &self.things {
+            world.place(id, thing).map_err(told(0))?;
+        }
+        let mut values = BTreeMap::new();
+        let mut events: Vec<Event> = Vec::new();
+        let mut faults = Vec::new();
+        for (t, act) in acts {
+            world.run_to(t).map_err(told(t))?;
+            match act {
+                Act::Slice => {}
+                Act::Look => {
+                    world.look(end_ms).map_err(told(t))?;
+                }
+                Act::Read => {
+                    let seen = world.look(t).map_err(told(t))?;
+                    for w in [&world, &seen] {
+                        let books = w.books().map_err(told(t))?;
+                        if !books.is_zero() {
+                            faults.push(format!("at {t} ms the books are off by {books:?}"));
+                        }
+                    }
+                    for v in words.get(&t).into_iter().flatten() {
+                        let (node, word) = (text(&v["node"]), text(&v["word"]));
+                        let got = seen.get(node, word).map_err(told(t))?;
+                        let unit = seen.book().units.parse(text(&v["unit"]));
+                        let unit = unit.map_err(told(t))?;
+                        if let Some(q) = got.as_ref().filter(|q| q.dim != unit) {
+                            let units = &seen.book().units;
+                            let (is, want) = (units.show(&q.dim), units.show(&unit));
+                            faults.push(format!("{node} {word} is in {is}, not in {want}"));
+                        }
+                        let key = (t, node.to_string(), word.to_string());
+                        values.insert(key, got.map(|q| q.value));
+                    }
+                }
+                Act::Input(i) => {
+                    let x = &inputs[i];
+                    let unit = x["unit"].as_str().unwrap_or("1");
+                    let dim = world.book().units.parse(unit).map_err(told(t))?;
+                    let (node, store) = (text(&x["node"]), text(&x["store"]));
+                    let amount = |v: &Value| Quantity {
+                        value: number(v),
+                        dim: dim.clone(),
+                    };
+                    match x.get("set") {
+                        Some(v) => world.set(node, store, &amount(v)),
+                        None => world.give(node, store, &amount(&x["add"])),
+                    }
+                    .map_err(told(t))?;
+                }
+                Act::Open(row) => {
+                    events.extend_from_slice(world.events());
+                    let book = row.and_then(|i| self.later[i].clone());
+                    let book = book.unwrap_or_else(|| Arc::new(world.book().clone()));
+                    let saved = save::save(&world).map_err(told(t))?;
+                    world = save::load(book, &saved).map_err(told(t))?;
+                }
+            }
+        }
+        events.extend_from_slice(world.events());
+        Ok(Run {
+            end_ms,
+            values,
+            events,
+            last: world.look(end_ms).map_err(told(end_ms))?,
+            bits: save::save(&world).map_err(told(end_ms))?,
+            faults,
+        })
+    }
+
+    /// What is not as it should be, one text for each; empty: all is right. In this order: what is worked out by hand, then what
+    /// the prototype got.
+    pub fn compare(&self, run: &Run, tight: bool) -> Vec<String> {
+        let mut out = run.faults.clone();
+        let by_hand = list(&self.row, "by_hand");
+        for h in by_hand {
+            out.extend(self.off_by_hand(h, run, tight));
+        }
+        // Where the prototype is wrong its numbers say nothing.
+        let wrong = |v: &Value| v.get("prototype_is_wrong").is_some();
+        if !wrong(&self.row) && !by_hand.iter().any(wrong) {
+            self.compare_values(run, tight, &mut out);
+            self.compare_events(run, tight, &mut out);
+            self.compare_laws(run, &mut out);
+            self.compare_rest(run, tight, &mut out);
+        }
+        out.iter()
+            .map(|e| format!("{} ({}): {e}", self.id, side(tight)))
+            .collect()
+    }
+
+    /// One line of `by_hand`. What a signal brings (`carrier`) is compared from commit 4 on, which sends signals.
+    fn off_by_hand(&self, h: &Value, run: &Run, tight: bool) -> Option<String> {
+        if h.get("carrier").is_some() {
+            return None;
+        }
+        let want = number(&h["value"]);
+        if h.get("events").is_some() {
+            // The count is that of the whole time.
+            let whole = self.until(tight) >= self.until_read();
+            let n = done(run).count();
+            return (whole && n as f64 != want)
+                .then(|| format!("{n} events; by hand there are {want}"));
+        }
+        if let Some(law) = h.get("event").map(text) {
+            let nth = h.get("nth").map_or(0, ms);
+            let allowed = number(&h["abs_tol_ms"]);
+            let at = done(run)
+                .filter(|e| e.law == law)
+                .nth(usize::try_from(nth).unwrap());
+            return match at {
+                Some(e) if (e.at_ms as f64 - want).abs() <= allowed => None,
+                Some(e) => Some(format!(
+                    "event {nth} of {law} is at {} ms; by hand it is at {want} ms, allowed is {allowed} ms",
+                    e.at_ms
+                )),
+                None if want > run.end_ms as f64 => None,
+                None => Some(format!("there is no event {nth} of {law}; by hand it is at {want} ms")),
+            };
+        }
+        let (at, node, word) = (ms(&h["at_ms"]), text(&h["node"]), text(&h["word"]));
+        if at > self.until(tight) {
+            return None;
+        }
+        // As run.py: beside 0 the distance is not relative.
+        let size = if want == 0.0 { 1.0 } else { want.abs() };
+        let allowed = number(&h["rel_tol"]) * size;
+        let place = format!("at {at} ms {node} {word}");
+        match run.values.get(&(at, node.to_string(), word.to_string())) {
+            None => Some(format!("{place} is worked out by hand, but never read")),
+            Some(None) => Some(format!("{place} has no value; by hand it is {want:e}")),
+            Some(Some(x)) if (x - want).abs() <= allowed => None,
+            Some(Some(x)) => Some(format!(
+                "{place} is {x:e}; by hand it is {want:e}, allowed is {allowed:e}"
+            )),
+        }
+    }
+
+    /// The last instant that the case reads.
+    fn until_read(&self) -> Ms {
+        let at = list(&self.row["read"], "at_ms").iter().map(ms);
+        at.max().unwrap_or(0)
+    }
+
+    fn compare_values(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+        let rows = list(&self.row["expected"], "values");
+        // The largest amount of each word at its node, over the whole case.
+        let mut most: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+        // How far the normal run was from the tight one, as a share: the worst of all nodes that have the word at that instant.
+        let mut share: BTreeMap<(Ms, &str), f64> = BTreeMap::new();
+        for v in rows {
+            let (node, word) = (text(&v["node"]), text(&v["word"]));
+            let told = Told::of(&v["normal"], &v["tight"]);
+            let m = most.entry((node, word)).or_default();
+            *m = [told.normal, told.tight]
+                .iter()
+                .flatten()
+                .fold(*m, |m, x| m.max(x.abs()));
+            let s = share.entry((ms(&v["at_ms"]), word)).or_default();
+            *s = s.max(told.share());
+        }
+        for v in rows {
+            let (at, node, word) = (ms(&v["at_ms"]), text(&v["node"]), text(&v["word"]));
+            if at > self.until(tight) || self.may_be_switched(at) {
+                continue;
+            }
+            let told = Told::of(&v["normal"], &v["tight"]);
+            let place = format!("at {at} ms {node} {word}");
+            let got = run.values.get(&(at, node.to_string(), word.to_string()));
+            let (Some(got), want) = (got, told.of_side(tight)) else {
+                out.push(format!("{place} was not read"));
+                continue;
+            };
+            let x = match (got, want) {
+                (Some(x), Some(_)) => *x,
+                (None, None) => continue,
+                (got, want) => {
+                    out.push(format!("{place} is {got:?}; the prototype has {want:?}"));
+                    continue;
+                }
+            };
+            let most = most.get(&(node, word)).copied().unwrap_or(0.0);
+            let share = share.get(&(at, word)).copied().unwrap_or(0.0);
+            let (aim, allowed) = told.allowed(tight, share, most, text(&v["unit"]));
+            if beyond(x, aim, allowed) {
+                out.push(format!(
+                    "{place} is {x:e}; the prototype has {aim:e}, allowed is {allowed:e}"
+                ));
+            }
+        }
+    }
+
+    /// In an `unsteady` case the instants of switching drift. A reading that is so near to a switching that it may fall on the
+    /// other side of it says nothing.
+    fn may_be_switched(&self, at: Ms) -> bool {
+        let sides = ["normal", "tight"];
+        let events = sides.map(|s| list(&self.row["expected"]["events"][s], "first"));
+        self.row.get("unsteady").is_some()
+            && events
+                .iter()
+                .copied()
+                .flatten()
+                .any(|e| (ms(&e["at_ms"]) - at).abs() <= drift(at))
+    }
+
+    fn compare_events(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+        let told = |tight: bool| &self.row["expected"]["events"][side(tight)];
+        let count = ms(&told(tight)["count"]);
+        let got = done(run).count();
+        if i64::try_from(got).unwrap() != count {
+            out.push(format!("{got} events; the prototype has {count}"));
+        }
+        let rows = |tight: bool| {
+            let rows = list(told(tight), "first").iter();
+            by_place(rows.map(|e| (text(&e["law"]), text(&e["node"]), ms(&e["at_ms"]))))
+        };
+        let (want, other) = (rows(tight), rows(!tight));
+        // The prototype tells only the first ones of a long list.
+        let first = list(told(tight), "first").len();
+        let got = done(run).take(first);
+        let got = by_place(got.map(|e| (e.law.as_str(), e.node.as_str(), e.at_ms)));
+        for place in want.keys().chain(got.keys()).collect::<BTreeSet<_>>() {
+            let (law, node) = place;
+            let none = Vec::new();
+            let (w, g) = (
+                want.get(place).unwrap_or(&none),
+                got.get(place).unwrap_or(&none),
+            );
+            if w.len() != g.len() {
+                out.push(format!(
+                    "{law} at {node} is {} of the first {first} events; in the prototype {}",
+                    g.len(),
+                    w.len()
+                ));
+            }
+            for (n, (w, g)) in w.iter().zip(g).enumerate() {
+                let other = other.get(place).and_then(|l| l.get(n));
+                let aim = if tight { w } else { other.unwrap_or(w) };
+                let off = match other {
+                    Some(o) => (times(tight) * (o - w).abs() as f64).ceil() as Ms,
+                    None => aim / 1000,
+                };
+                let unsteady = self.row.get("unsteady").is_some();
+                let allowed = EVENT_MS + off + if unsteady { drift(*aim) } else { 0 };
+                if (g - aim).abs() > allowed {
+                    out.push(format!(
+                        "event {n} of {law} at {node} is at {g} ms; in the prototype at {aim} ms, allowed is {allowed} ms"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Which laws act, and what the others lack. Both do not hang on the tolerance.
+    fn compare_laws(&self, run: &Run, out: &mut Vec<String>) {
+        let expected = &self.row["expected"];
+        let mut acts: BTreeSet<String> = BTreeSet::new();
+        for (id, _) in &self.things {
+            acts.extend(run.last.wakes(id).laws);
+        }
+        let want: BTreeSet<String> = list(expected, "laws_that_act")
+            .iter()
+            .map(|l| text(l).to_string())
+            .collect();
+        if acts != want {
+            out.push(format!(
+                "the laws that act are {acts:?}; in the prototype {want:?}"
+            ));
+        }
+        let nodes = &run.last.places().nodes;
+        let outside = |n: &&str| nodes.get(*n).is_some_and(|n| n.outside);
+        let sleeping = expected["laws_that_sleep_and_the_words_they_lack"].as_object();
+        for (law, places) in sleeping.into_iter().flatten() {
+            let mut lacks: Vec<(String, Vec<String>)> = Vec::new();
+            for (id, _) in &self.things {
+                match run.last.why(id, law) {
+                    Ok(all) => {
+                        for w in all {
+                            let Why::Sleeps { key, lacks: l, .. } = w else {
+                                continue;
+                            };
+                            // The prototype tells nothing of a place where nothing can change.
+                            let at = nodes_of(law, &key);
+                            if !l.is_empty() && !at.iter().all(outside) {
+                                lacks.push((at[0].to_string(), l));
+                            }
+                        }
+                    }
+                    Err(e) => out.push(format!("why {law}: {e}")),
+                }
+            }
+            let places = list(places, "");
+            // The prototype tells at most six places, and at each mostly only the first word that it missed.
+            if places.len() < 6 && places.len() != lacks.len() {
+                out.push(format!(
+                    "{law} sleeps at {} places ({lacks:?}); in the prototype at {}",
+                    lacks.len(),
+                    places.len()
+                ));
+            }
+            for p in places {
+                let (node, words) = (text(&p[0]), list(&p[1], ""));
+                let same = |(n, l): &(String, Vec<String>)| {
+                    n == node && words.iter().all(|w| l.iter().any(|l| says(l, text(w))))
+                };
+                if !lacks.iter().any(same) {
+                    out.push(format!(
+                        "{law} at {node} lacks {words:?} in the prototype; here {lacks:?}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Gaps, states of links and the account of the outside.
+    fn compare_rest(&self, run: &Run, tight: bool, out: &mut Vec<String>) {
+        let expected = &self.row["expected"];
+        let gaps: BTreeMap<&str, &str> = run
+            .last
+            .gaps()
+            .map(|g| (g.note.at.as_str(), g.note.text.as_str()))
+            .collect();
+        let want = expected["gaps"][side(tight)].as_object();
+        let want: BTreeMap<&str, &str> = want
+            .into_iter()
+            .flatten()
+            .map(|(at, t)| (at.as_str(), text(t)))
+            .collect();
+        if gaps != want {
+            out.push(format!("the gaps are {gaps:?}; in the prototype {want:?}"));
+        }
+
+        let links = expected["link_states_at_end"][side(tight)].as_object();
+        for (name, want) in links.into_iter().flatten() {
+            let (link, state) = name.rsplit_once('.').unwrap();
+            let got = run.last.get(link, state).map(|q| q.map(|q| q.value));
+            if got != Ok(Some(number(want))) {
+                out.push(format!(
+                    "at the end {link} {state} is {got:?}; in the prototype {want}"
+                ));
+            }
+        }
+
+        // accounts.json is not from the files of the prototype; it says itself how it was made.
+        let (accounts, nothing) = (data("accounts"), Value::Null);
+        let accounts = &accounts[&self.id];
+        let (own, other) = (&accounts[side(tight)], &accounts[side(!tight)]);
+        assert_eq!(ms(&own["at_ms"]), run.end_ms, "accounts of {}", self.id);
+        // A tight run that was cut ends at another instant; then the two say nothing of each other.
+        let same_end = own["at_ms"] == other["at_ms"];
+        let rows = run.last.account();
+        let got: BTreeMap<&str, f64> = rows.iter().map(|r| (r.name.as_str(), r.amount)).collect();
+        let want = own["amounts"].as_object().unwrap();
+        if !got.keys().copied().eq(want.keys().map(String::as_str)) {
+            let names: Vec<&String> = want.keys().collect();
+            out.push(format!(
+                "the outside accounts are {got:?}; in the prototype {names:?}"
+            ));
+            return;
+        }
+        let told = |name: &str| {
+            let own = &want[name];
+            let beside = if same_end {
+                &other["amounts"][name]
+            } else {
+                &nothing
+            };
+            if tight {
+                Told::of(beside, own)
+            } else {
+                Told::of(own, beside)
+            }
+        };
+        let share = rows.iter().map(|r| told(&r.name).share());
+        let share = share.fold(0.0, f64::max);
+        for r in &rows {
+            // An account is the sum of all that went by, over every step; so ten floors: 3e-3 + 36 * 1e-3 is about ten times 4e-3.
+            let most = 36.0 * number(&want[&r.name]).abs();
+            let (aim, allowed) = told(&r.name).allowed(tight, share, most, &r.unit);
+            if beyond(r.amount, aim, allowed) {
+                out.push(format!(
+                    "at the end the outside account {} is {:e} {}; the prototype has {aim:e}, allowed is {allowed:e}",
+                    r.name, r.amount, r.unit
+                ));
+            }
+        }
+    }
+}
+
+/// What the two runs of the prototype say of one number.
+struct Told {
+    normal: Option<f64>,
+    tight: Option<f64>,
+}
+
+/// An event may be so many ms from that of the prototype, whatever else: the search for its instant ends at one ms, and it may begin at another one.
+const EVENT_MS: Ms = 2;
+
+/// How many times the distance between the two runs of the prototype a run may be off the tight one: a normal run may
+/// be somewhat worse than that of the prototype, a tight one must be nearer to it than that by far.
+fn times(tight: bool) -> f64 {
+    if tight {
+        0.5
+    } else {
+        3.0
+    }
+}
+
+/// How far the switching of an `unsteady` case may drift until this instant: a thousandth of the time.
+fn drift(at: Ms) -> Ms {
+    at / 1000
+}
+
+/// The smallest distance that is told apart, by the unit: what is less is rounding, whatever the tolerance. Some cases weigh 1e-15 kg.
+fn least(unit: &str) -> f64 {
+    match unit {
+        "K" => 1e-6,
+        "kg" => 1e-16,
+        "J" | "kg m^2 s^-2" => 1e-3,
+        _ => 1e-9,
+    }
+}
+
+impl Told {
+    fn of(normal: &Value, tight: &Value) -> Told {
+        Told {
+            normal: normal.as_f64(),
+            tight: tight.as_f64(),
+        }
+    }
+
+    fn of_side(&self, tight: bool) -> Option<f64> {
+        if tight {
+            self.tight
+        } else {
+            self.normal
+        }
+    }
+
+    /// What to compare with (the tight run if there is one) and the distance that is allowed. One rule for all cases:
+    ///
+    /// * [`times`] the distance between the two runs of the prototype. It is taken as the larger of its own one and `share`, the worst
+    ///   share among the nodes with the same word at the same instant: the two runs may meet at one node by chance;
+    /// * and a floor: the tolerance of the run (0.1 or 0.001) times three thousandths of the number and one thousandth of `most`, the
+    ///   largest that this word was; the steps are chosen by such a sum. And [`least`];
+    /// * where there is no second run, nothing tells how far off the first one is: 20 floors.
+    ///
+    /// Measured with the prototype itself at the tolerances 0.07, 0.13, 0.0007 and 0.0013: all cases are within half of what is allowed.
+    /// One run could not be measured: regress.closed_pot at 0.07 hangs in steps of 1 ms, in the prototype as it is.
+    fn allowed(&self, tight: bool, share: f64, most: f64, unit: &str) -> (f64, f64) {
+        let aim = self.tight.or(self.normal).unwrap();
+        let tol = if tight { TIGHT } else { World::TOLERANCE };
+        let floor = tol * (3e-3 * aim.abs() + 1e-3 * most);
+        let off = match (self.normal, self.tight) {
+            (Some(n), Some(t)) => times(tight) * (n - t).abs().max(share * t.abs()),
+            _ => 19.0 * floor,
+        };
+        (aim, off + floor + least(unit))
+    }
+
+    /// How far the normal run was from the tight one, as a share.
+    fn share(&self) -> f64 {
+        match (self.normal, self.tight) {
+            (Some(n), Some(t)) if t != 0.0 => ((n - t) / t).abs(),
+            _ => 0.0,
+        }
+    }
+}
+
+fn beyond(x: f64, aim: f64, allowed: f64) -> bool {
+    let off = (x - aim).abs();
+    off > allowed || off.is_nan()
+}
+
+/// The name of a run in the files.
+fn side(tight: bool) -> &'static str {
+    if tight {
+        "tight"
+    } else {
+        "normal"
+    }
+}
+
+/// The events that happened; one that was due and could not be done is told by a gap.
+fn done(run: &Run) -> impl Iterator<Item = &Event> + '_ {
+    run.events.iter().filter(|e| e.done)
+}
+
+/// The instants of events by law and node. Events of one instant may stand in another order in the prototype.
+fn by_place<'a>(
+    events: impl Iterator<Item = (&'a str, &'a str, Ms)>,
+) -> BTreeMap<(&'a str, &'a str), Vec<Ms>> {
+    let mut out: BTreeMap<(&str, &str), Vec<Ms>> = BTreeMap::new();
+    for (law, node, at) in events {
+        out.entry((law, node)).or_default().push(at);
+    }
+    out
+}
+
+/// The nodes in a key, that of the letter `a` first: `law@a>b>c/link:reaction`.
+fn nodes_of<'a>(law: &str, key: &'a str) -> Vec<&'a str> {
+    let places = key.strip_prefix(law).and_then(|k| k.strip_prefix('@'));
+    let places = places.unwrap_or(key);
+    let end = places.find(['/', ':']).unwrap_or(places.len());
+    places[..end].split('>').collect()
+}
+
+/// Does `lack` name the word that the prototype missed? For `most` and `least` over nobody the prototype missed each `b.` in it;
+/// here it is said in words: `most: no neighbour has b.x`.
+fn says(lack: &str, word: &str) -> bool {
+    lack == word || (word.starts_with("b.") && lack.contains(": no neighbour"))
+}
+
+/// The shipped library with the book of a case.
+fn book_of(book: &Value, places: &[Value], shuffle: Option<u64>) -> Result<Arc<Book>, LawsError> {
+    let mut book = book.clone();
+    sends_as_moves(&mut book);
+    words_of_the_case(&mut book, places);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../laws/library.json");
+    let library =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let rows = match shuffle {
+        Some(seed) => super::shuffled(&book, seed),
+        None => book.to_string(),
+    };
+    let mut sources = Sources::default();
+    sources.add("library.json", &library)?;
+    sources.add("book", &rows)?;
+    let checked = check(&sources, false);
+    if let Some(e) = checked.first_fault() {
+        return Err(e.clone());
+    }
+    Ok(Arc::new(checked.book.expect("a book without a fault")))
+}
+
+/// Commit 4 (sending) deletes this function and its call. Until then nothing can be sent. A row that sends energy moves it to the
+/// carrier instead: the same joules leave the same store at the same place in the row and go under way. A row that sends
+/// without energy is left out.
+///
+/// One thing is not the same by itself. In steps of 1 ms the kernel cuts a row that takes more heat from a node than is in it. A send is not
+/// held to that, because the heat that the row itself sets free is not counted there; a move to a carrier must not be either. If it is, a
+/// fire that burns out (attack.hearth_every_day, regress.closed_pot) hangs in steps of 1 ms at the normal tolerance.
+fn sends_as_moves(book: &mut Value) {
+    for law in book["laws"].as_array_mut().into_iter().flatten() {
+        let Some(acts) = law.get_mut("do").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let moved = std::mem::take(acts).into_iter().filter_map(|act| {
+            let Some(carrier) = act.get("send") else {
+                return Some(act);
+            };
+            let energy = act.get("energy")?;
+            let from = act.get("from").cloned().unwrap_or_else(|| json!("a"));
+            Some(json!({"energy": energy, "from": from, "to": carrier}))
+        });
+        *acts = moved.collect();
+    }
+}
+
+/// The prototype read a word that the book does not describe as a plain number; this build refuses it. The case gives each
+/// of them a value in the thing, and that has the unit. Then the motions are left out whose place, speed or inertia
+/// still has no word: no thing of the case has it, so nothing can move that way.
+fn words_of_the_case(book: &mut Value, places: &[Value]) {
+    let fields: BTreeSet<String> = list(book, "fields")
+        .iter()
+        .map(|f| text(f).to_string())
+        .collect();
+    let mut words = book["words"].as_object().cloned().unwrap_or_default();
+    let mut add = |word: &str, unit: &str| {
+        let row = || json!([unit, "a word of the case"]);
+        words.entry(word).or_insert_with(row);
+    };
+    for part in places.iter().flat_map(|p| parts(&p["thing"])) {
+        for group in ["par", "state", "energy"] {
+            for (word, v) in part[group].as_object().into_iter().flatten() {
+                if group != "energy" || !fields.contains(word) {
+                    add(word, unit_of(v));
+                }
+            }
+        }
+    }
+    for (word, unit) in WORDS_WITHOUT_A_VALUE {
+        add(word, unit);
+    }
+    let known = |w: &str| w == "m" || words.contains_key(w);
+    if let Some(motions) = book["motions"].as_object_mut() {
+        motions.retain(|place, m| {
+            known(place) && known(text(&m["speed"])) && known(text(&m["inertia"]))
+        });
+    }
+    book["words"] = Value::Object(words);
+}
+
+/// A limit of a state written as a bare number has the unit of the state; this build wants it said.
+fn limits_with_units(thing: &mut Value) {
+    let nodes = thing.get_mut("nodes").and_then(Value::as_object_mut);
+    let nodes = nodes.into_iter().flat_map(|n| n.values_mut());
+    let states = nodes.filter_map(|n| n.get_mut("state").and_then(Value::as_object_mut));
+    for state in states.flat_map(|s| s.values_mut()) {
+        let unit = unit_of(state).to_string();
+        for key in ["min", "max"] {
+            if let Some(x) = state.get_mut(key).filter(|x| x.is_number()) {
+                *x = json!(format!("{x} {unit}"));
+            }
+        }
+    }
+}
+
+/// The nodes and links of a thing.
+fn parts(thing: &Value) -> Vec<&Value> {
+    let nodes = thing["nodes"].as_object();
+    let nodes = nodes.into_iter().flat_map(|n| n.values());
+    nodes.chain(list(thing, "links")).collect()
+}
+
+/// The unit behind the number: `"3 m"`, `{"value": "3 m", ...}`; "1" without one.
+fn unit_of(v: &Value) -> &str {
+    let v = v.get("value").unwrap_or(v);
+    let unit = v.as_str().and_then(|t| t.trim().split_once(' '));
+    unit.map_or("1", |(_, unit)| unit.trim())
+}
+
+/// The list under a key, or the value itself under an empty one; empty if there is none.
+fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    let v = if key.is_empty() { v } else { &v[key] };
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_else(|| panic!("no text: {v}"))
+}
+
+fn number(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("no number: {v}"))
+}
+
+/// A whole number; Python wrote some of them as 1800000.0.
+fn ms(v: &Value) -> Ms {
+    v.as_i64().unwrap_or_else(|| {
+        let x = number(v);
+        assert_eq!(x.fract(), 0.0, "no whole number: {v}");
+        x as Ms
+    })
+}

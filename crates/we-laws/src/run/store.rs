@@ -1,7 +1,7 @@
 //! Stores: everything that has an amount or a number which can change (`slot`, `shift`, `book_out` of kernel.py).
 use super::grains::Grains;
 use crate::book::Grain;
-use crate::error::Result;
+use crate::error::{LawsError, Result};
 use std::collections::BTreeMap;
 
 /// The place of a store in [`Stores`]. Never saved: a save names stores.
@@ -76,16 +76,54 @@ pub struct Stores {
 
 impl Stores {
     /// Adds a store with `x` in it, or gives the one that has this name already, unchanged (`slot`). An amount that the
-    /// ledger cannot hold is an error with the name.
+    /// ledger cannot hold is an error with the name. So is a name that already means a store of another sort or owner: two
+    /// things in one place would be mixed.
     pub fn open(&mut self, row: StoreRow, x: f64) -> Result<SlotId> {
-        let _ = (row, x);
-        todo!("task places")
+        if let Some(s) = self.find(&row.name) {
+            let same = |r: &StoreRow| r.sort == row.sort && r.owner == row.owner;
+            return if self.row(s).is_some_and(same) {
+                Ok(s)
+            } else {
+                Err(LawsError::why("this name already means another store").at(&row.name))
+            };
+        }
+        match row.sort.grain() {
+            Some(grain) => {
+                let grains = Grains::of(&row.name, x, grain)?;
+                self.push(row, grains, grains.amount(grain))
+            }
+            None => {
+                finite(&row.name, x)?;
+                self.push(row, Grains::ZERO, x)
+            }
+        }
     }
     /// Adds a store with exact grains, for a save. A state takes `value`, all others `grains`. A name that is there
     /// already is [`crate::LawsError::Save`].
     pub fn restore(&mut self, row: StoreRow, grains: Grains, value: f64) -> Result<SlotId> {
-        let _ = (row, grains, value);
-        todo!("task places")
+        let fault = |why: &str| Err(LawsError::Save(format!("{}: {why}", row.name)));
+        if self.index.contains_key(&row.name) {
+            return fault("is there twice");
+        }
+        match row.sort.grain() {
+            Some(grain) => self.push(row, grains, grains.amount(grain)),
+            None if !grains.is_zero() => fault("a state has no grains"),
+            None if !value.is_finite() => fault("is no finite number"),
+            None => self.push(row, Grains::ZERO, value),
+        }
+    }
+
+    /// Adds a store whose name is new.
+    fn push(&mut self, row: StoreRow, grains: Grains, value: f64) -> Result<SlotId> {
+        let Ok(n) = u32::try_from(self.rows.len()) else {
+            return Err(LawsError::why("the world has too many stores").at(&row.name));
+        };
+        let s = SlotId(n);
+        self.index.insert(row.name.clone(), s);
+        self.rows.push(row);
+        self.levels.value.push(value);
+        self.levels.grains.push(grains);
+        Ok(s)
     }
     pub fn find(&self, name: &str) -> Option<SlotId> {
         self.index.get(name).copied()
@@ -116,22 +154,72 @@ impl Stores {
     /// Adds grains to a store and works out its value anew; for a fixed store they are booked instead (`shift`,
     /// `book_out`). On an error nothing has changed.
     pub fn shift(&mut self, s: SlotId, x: Grains) -> Result<()> {
-        let _ = (s, x);
-        todo!("task places")
+        let row = place(&self.rows, s)?;
+        let Some(grain) = row.sort.grain() else {
+            return Err(LawsError::why("is a state; it is set, not moved").at(&row.name));
+        };
+        if row.fixed {
+            let before = self.levels.booked.get(&s).copied().unwrap_or_default();
+            let after = before.add_to(&row.name, x, grain)?;
+            self.levels.booked.insert(s, after);
+            return Ok(());
+        }
+        let grains = place_mut(&mut self.levels.grains, s)?;
+        let after = grains.add_to(&row.name, x, grain)?;
+        *place_mut(&mut self.levels.value, s)? = after.amount(grain);
+        *grains = after;
+        Ok(())
     }
-    /// Sets a state. For any other store an error: what is kept is only moved.
+    /// Sets a state to a finite number; its limits are the caller's. For any other store an error: what is kept is only moved.
     pub fn set_state(&mut self, s: SlotId, x: f64) -> Result<()> {
-        let _ = (s, x);
-        todo!("task places")
+        let row = place(&self.rows, s)?;
+        if row.sort != Sort::State {
+            return Err(LawsError::why("is a store; it is moved, not set").at(&row.name));
+        }
+        finite(&row.name, x)?;
+        *place_mut(&mut self.levels.value, s)? = x;
+        Ok(())
     }
     /// The account of energy with this name (`acct`): fixed, 0 in it.
     pub fn energy_account(&mut self, name: &str) -> Result<SlotId> {
-        let _ = name;
-        todo!("task places")
+        self.account(name, Sort::Energy)
     }
     /// The account of a kind with this name.
     pub fn kind_account(&mut self, name: &str, grain: Grain) -> Result<SlotId> {
-        let _ = (name, grain);
-        todo!("task places")
+        self.account(name, Sort::Kind(grain))
     }
+
+    fn account(&mut self, name: &str, sort: Sort) -> Result<SlotId> {
+        let row = StoreRow {
+            name: name.to_string(),
+            sort,
+            owner: Owner::Account,
+            scale: 1.0,
+            lo: None,
+            hi: None,
+            fixed: true,
+        };
+        self.open(row, 0.0)
+    }
+}
+
+fn no_store() -> LawsError {
+    LawsError::why("this is a place in another table of stores")
+}
+
+fn place<T>(list: &[T], s: SlotId) -> Result<&T> {
+    let i = usize::try_from(s.0).ok();
+    i.and_then(|i| list.get(i)).ok_or_else(no_store)
+}
+
+fn place_mut<T>(list: &mut [T], s: SlotId) -> Result<&mut T> {
+    let i = usize::try_from(s.0).ok();
+    i.and_then(|i| list.get_mut(i)).ok_or_else(no_store)
+}
+
+fn finite(name: &str, x: f64) -> Result<()> {
+    if x.is_finite() {
+        return Ok(());
+    }
+    Err(LawsError::why(format!("{x} is no finite number")).at(name))
 }

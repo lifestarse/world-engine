@@ -1,41 +1,211 @@
 //! What there is in all, in grains (`total`, `off_by` of kernel.py), and the account of the outside.
 use super::grains::Grains;
 use super::place::Places;
-use super::store::Stores;
-use crate::book::Book;
-use crate::error::Result;
-use std::collections::BTreeMap;
+use super::store::{Owner, SlotId, Sort, Stores};
+use crate::book::{Book, Grain, Kind};
+use crate::error::{LawsError, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Steps of a share in one: 2^32.
+const SHARE_STEPS: f64 = 4_294_967_296.0;
+/// Grains of 2^-100 kg in one grain of 2^-64 of a unit that weighs 1 kg: 2^36.
+const KG_STEPS: f64 = 68_719_476_736.0;
 
 /// Everything that is kept, with what the outside gave or took and with what is under way. It never changes by a grain
 /// but through [`super::World::place`]. (Part 3 adds the energy of motion to `joules`.)
+///
+/// * The energy content of a kind is in the heat of its node already, so it is not counted a second time.
+/// * One unit of a kind that is not counted in kg weighs a whole number of steps of 2^-36 kg here; the kg of its row are
+///   rounded to that, always in the same way.
+/// * A share in `parts` is rounded to the nearest step of 2^-32. For a share that is no multiple of it the sum is that of the
+///   rounded shares: it still stands still while kinds are only moved, but it is not the exact product.
+/// * `parts` holds only what this book keeps to the grain. A share is left out if some reaction with a kind that is not
+///   counted in kg changes the sum of its rounded shares, or has numbers that are not whole: such a reaction (one that says
+///   what it `keeps`, or that is balanced only nearly) changes it by its own rule, and no difference could tell a fault.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub joules: Grains,
     /// The mass of all kinds, in 2^-100 kg.
     pub kg: Grains,
     /// For kinds not counted in kg, by what one unit consists of: grains times the share, the share in steps of 2^-32.
+    /// What is 0 is left out.
     pub parts: BTreeMap<String, Grains>,
 }
 
 impl Totals {
     /// Adds up all nodes and accounts. What does not fit the ledger is an error with the name of the sum.
     pub fn of(book: &Book, places: &Places, stores: &Stores) -> Result<Totals> {
-        let _ = (book, places, stores);
-        todo!("task world")
+        let kept = kept(book);
+        let mut out = Totals::default();
+        for node in places.nodes.values() {
+            for (id, slot) in &node.stuff {
+                let kind = book.kinds.get(id).ok_or_else(|| {
+                    LawsError::why(format!("holds {id}, which is not in the book")).at(&node.name)
+                })?;
+                out.add_kind(&kept, kind, held(stores, *slot)?)?;
+            }
+            for slot in std::iter::once(&node.heat).chain(node.energy.values()) {
+                out.add_joules(held(stores, *slot)?)?;
+            }
+        }
+        for (slot, row) in stores.by_name() {
+            if row.owner != Owner::Account {
+                continue;
+            }
+            match row.sort {
+                Sort::Energy => out.add_joules(held(stores, slot)?)?,
+                Sort::Kind(_) => {
+                    let kind = kind_of(book, &row.name).ok_or_else(|| {
+                        LawsError::why("is an account of a kind that is not in the book")
+                            .at(&row.name)
+                    })?;
+                    out.add_kind(&kept, kind, held(stores, slot)?)?;
+                }
+                Sort::State => {
+                    return Err(LawsError::why("is an account and a state").at(&row.name));
+                }
+            }
+        }
+        out.parts.retain(|_, g| !g.is_zero());
+        Ok(out)
     }
+
+    fn add_joules(&mut self, x: Grains) -> Result<()> {
+        self.joules = self
+            .joules
+            .add_to("the sum of all joules", x, Grain::Fine)?;
+        Ok(())
+    }
+
+    fn add_kind(&mut self, kept: &BTreeSet<&str>, kind: &Kind, x: Grains) -> Result<()> {
+        const KG: &str = "the sum of all kg";
+        if kind.grain == Grain::Mass {
+            self.kg = self.kg.add_to(KG, x, Grain::Mass)?;
+            return Ok(());
+        }
+        let kg = times(KG, x, steps(kind.kg, KG_STEPS), kind.kg)?;
+        self.kg = self.kg.add_to(KG, kg, Grain::Mass)?;
+        for (part, share) in &kind.of {
+            if !kept.contains(part.as_str()) {
+                continue;
+            }
+            let name = format!("the sum of all {part}");
+            let more = times(&name, x, steps(*share, SHARE_STEPS), *share)?;
+            let sum = self.parts.entry(part.clone()).or_default();
+            *sum = sum
+                .plus(more)
+                .ok_or_else(|| too_much(&name, x.amount(Grain::Fine) * share))?;
+        }
+        Ok(())
+    }
+
     /// `self - o`; a part that one of them lacks counts as 0.
     pub fn minus(&self, o: &Totals) -> Result<Totals> {
-        let _ = o;
-        todo!("task world")
+        let parts = o.parts.iter().map(|(k, g)| (k.clone(), g.negated()));
+        self.plus(&Totals {
+            joules: o.joules.negated(),
+            kg: o.kg.negated(),
+            parts: parts.collect(),
+        })
     }
     pub fn plus(&self, o: &Totals) -> Result<Totals> {
-        let _ = o;
-        todo!("task world")
+        let mut parts = self.parts.clone();
+        for (part, g) in &o.parts {
+            let sum = parts.entry(part.clone()).or_default();
+            *sum = sum.plus(*g).ok_or_else(|| {
+                let amount = (sum.amount(Grain::Fine) + g.amount(Grain::Fine)) / SHARE_STEPS;
+                too_much(&format!("the sum of all {part}"), amount)
+            })?;
+        }
+        parts.retain(|_, g| !g.is_zero());
+        Ok(Totals {
+            joules: self
+                .joules
+                .add_to("the sum of all joules", o.joules, Grain::Fine)?,
+            kg: self.kg.add_to("the sum of all kg", o.kg, Grain::Mass)?,
+            parts,
+        })
     }
     /// Is every number 0?
     pub fn is_zero(&self) -> bool {
         self.joules.is_zero() && self.kg.is_zero() && self.parts.values().all(|g| g.is_zero())
     }
+}
+
+/// What a store adds to the sums: its grains, or for a fixed one only what was booked.
+fn held(stores: &Stores, s: SlotId) -> Result<Grains> {
+    let row = stores
+        .row(s)
+        .ok_or_else(|| LawsError::why(format!("no store number {}", s.0)))?;
+    if row.fixed {
+        return Ok(stores.levels.booked.get(&s).copied().unwrap_or_default());
+    }
+    usize::try_from(s.0)
+        .ok()
+        .and_then(|i| stores.levels.grains.get(i).copied())
+        .ok_or_else(|| LawsError::why("has no grains").at(&row.name))
+}
+
+/// `x` in whole steps, `per_one` of them in one; None: more than an i64 holds.
+fn steps(x: f64, per_one: f64) -> Option<i64> {
+    let whole = (x * per_one).round_ties_even();
+    // Below 2^63 the conversion is exact.
+    (whole.abs() < 9e18).then_some(whole as i64)
+}
+
+fn times(name: &str, x: Grains, n: Option<i64>, each: f64) -> Result<Grains> {
+    n.and_then(|n| x.times(n))
+        .ok_or_else(|| too_much(name, x.amount(Grain::Fine) * each))
+}
+
+fn too_much(name: &str, amount: f64) -> LawsError {
+    LawsError::Ledger {
+        store: name.to_string(),
+        amount,
+        most: Grain::Fine.most() / SHARE_STEPS,
+    }
+}
+
+/// The shares of kinds not counted in kg that no reaction can change by a grain; see [`Totals`].
+pub(super) fn kept(book: &Book) -> BTreeSet<&str> {
+    let counted = |id: &str| book.kinds.get(id).filter(|k| k.grain == Grain::Fine);
+    let mut out: BTreeSet<&str> = book
+        .kinds
+        .values()
+        .filter(|k| k.grain == Grain::Fine)
+        .flat_map(|k| k.of.keys().map(String::as_str))
+        .collect();
+    for r in book.reactions.values() {
+        let whole = r.turn.values().all(|n| n.fract() == 0.0 && n.abs() < 1e9);
+        out.retain(|part| {
+            let mut touched = false;
+            let mut net = 0_i128;
+            for (id, n) in &r.turn {
+                let Some(share) = counted(id).and_then(|k| k.of.get(*part)) else {
+                    continue;
+                };
+                let Some(share) = steps(*share, SHARE_STEPS) else {
+                    return false;
+                };
+                touched = true;
+                net += i128::from(*n as i64) * i128::from(share);
+            }
+            !touched || (whole && net == 0)
+        });
+    }
+    out
+}
+
+/// The kind that a store holds, from the end of its name: `x.n.kg.<kind>`, `~out.M.given/<law>/<kind>`.
+pub(super) fn kind_of<'a>(book: &'a Book, store: &str) -> Option<&'a Kind> {
+    book.kinds
+        .values()
+        .filter(|k| {
+            store
+                .strip_suffix(k.id.as_str())
+                .is_some_and(|before| before.ends_with(".kg.") || before.ends_with('/'))
+        })
+        .max_by_key(|k| k.id.len())
 }
 
 /// One line of the account: what came into an outside store or went under way (positive), or came from it.
@@ -49,6 +219,86 @@ pub struct AccountRow {
 
 /// All lines that are not 0, sorted by name.
 pub fn account(book: &Book, stores: &Stores) -> Vec<AccountRow> {
-    let _ = (book, stores);
-    todo!("task world")
+    let mut out = Vec::new();
+    for (slot, row) in stores.by_name() {
+        let booked = stores.levels.booked.get(&slot).filter(|g| !g.is_zero());
+        let (Some(booked), Some(grain)) = (booked, row.sort.grain()) else {
+            continue;
+        };
+        let unit = match kind_of(book, &row.name) {
+            Some(k) if row.sort != Sort::Energy => book.units.show(&k.dim),
+            _ => "J".to_string(),
+        };
+        out.push(AccountRow {
+            name: row.name.clone(),
+            amount: booked.amount(grain),
+            unit,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{check, Sources};
+    use serde_json::json;
+
+    fn book(reactions: serde_json::Value) -> Book {
+        let text = json!({
+            "world": {"T_air": "300 K"},
+            "kinds": {
+                "k": {"of": {"k": 1}},
+                "whole_u": {"unit": "coin", "kg": "2 kg", "of": {"e": 2}},
+                "half_u": {"unit": "coin", "kg": "1 kg", "of": {"e": 1}},
+                "third_u": {"unit": "coin", "of": {"f": 0.3}}
+            },
+            "words": {"rate": ["s^-1", "how fast"]},
+            "laws": [{"id": "l1", "on": ["a", "r"], "do": [{"turn": "a.rate*left"}]}],
+            "reactions": reactions
+        });
+        let mut s = Sources::default();
+        s.add("book", &text.to_string()).unwrap();
+        let c = check(&s, false);
+        assert!(c.book.is_some(), "{:?}", c.first_fault());
+        c.book.unwrap()
+    }
+
+    #[test]
+    fn a_share_that_a_reaction_changes_is_not_counted() {
+        let even = json!([{"id": "r1", "by": ["l1"], "turn": {"whole_u": -1, "half_u": 2}}]);
+        assert_eq!(kept(&book(even)), BTreeSet::from(["e", "f"]));
+        let parts = json!([{"id": "r1", "by": ["l1"], "turn": {"whole_u": -0.5, "half_u": 1}}]);
+        assert_eq!(kept(&book(parts)), BTreeSet::from(["f"]));
+    }
+
+    #[test]
+    fn the_kind_of_a_store_is_told_from_its_name() {
+        let b = book(json!([{"id": "r1", "by": ["l1"], "turn": {"whole_u": -1, "half_u": 2}}]));
+        let id = |name: &str| kind_of(&b, name).map(|k| k.id.as_str());
+        assert_eq!(id("x.n.kg.half_u"), Some("half_u"));
+        assert_eq!(id("~out.M.given/l1/k"), Some("k"));
+        assert_eq!(id("x.n.H"), None);
+        assert_eq!(id("x.k"), None);
+    }
+
+    #[test]
+    fn sums_are_exact_and_a_missing_part_is_0() {
+        let one = |x: f64| Grains::from_amount(x, Grain::Fine).unwrap();
+        let a = Totals {
+            joules: one(5.0),
+            kg: Grains::ZERO,
+            parts: BTreeMap::from([("e".to_string(), one(1.0))]),
+        };
+        let b = Totals {
+            joules: one(5.0),
+            ..Totals::default()
+        };
+        assert!(a.minus(&a).unwrap().is_zero());
+        assert_eq!(a.minus(&b).unwrap().parts["e"], one(1.0));
+        assert_eq!(b.minus(&a).unwrap().parts["e"], one(-1.0));
+        assert_eq!(b.plus(&a).unwrap().joules, one(10.0));
+        assert_eq!(steps(0.25, SHARE_STEPS), Some(1 << 30));
+        assert_eq!(steps(1e300, SHARE_STEPS), None);
+    }
 }
