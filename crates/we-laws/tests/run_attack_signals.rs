@@ -1002,6 +1002,142 @@ fn a_word_that_a_carrier_reads_and_nobody_has_is_a_gap() {
     }
 }
 
+// ---- a path that becomes another one while the world runs ----
+
+/// The save, opened again.
+fn again(w: &World) -> World {
+    World::load(Arc::new(w.book().clone()), &w.save().unwrap()).unwrap()
+}
+
+/// How much wind is felt with the hum at `t.q` at an instant.
+fn blown(w: &mut World, t: Ms) -> f64 {
+    w.run_to(t).unwrap();
+    get(w, "t.q", "gets.hum.blown")
+}
+
+#[test]
+fn who_is_linked_to_something_outside_later_is_heard_from_then_on() {
+    let carriers =
+        json!({"hum": {"sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "speed": "m.wind"}});
+    let open = json!({"open": {"outside": true, "par": {"wind": "5 m s^-1"}}});
+    let turns = json!({"id": "turns", "on": ["a", "r"], "event": true, "when": "a.sway>5", "do": [{"turn": "left"}]});
+    for end in ["t.p", "t.q"] {
+        let things = json!({
+            "t": {"nodes": {"p": sounder(0.0, "1"), "q": hearer(34.0)}},
+            "u": {"nodes": open, "links": [{"a": "open", "b": end}]}
+        });
+        let c = sources(&carriers, &json!([sounds(), hears(0.5), turns]), &things);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let mut w = empty(&c);
+        w.place("t", &c.things["t"]).unwrap();
+        // Both are in the middle of long steps then.
+        w.run_to(100_000).unwrap();
+        let mut two = [again(&w), w];
+        for w in &mut two {
+            assert_eq!(gaps(w).len(), 1);
+            w.place("u", &c.things["u"]).unwrap();
+            w.check_kept().unwrap();
+            // 34 m at 5 m/s.
+            assert_eq!([106_799, 106_800].map(|t| felt(w, t)), [0.0, 1.0]);
+            assert_eq!(dates(w, "hears"), [106_800]);
+        }
+        assert_eq!(two[0].save().unwrap(), two[1].save().unwrap());
+        closes(&two[0]);
+    }
+}
+
+#[test]
+fn a_link_that_leads_to_another_wind_is_felt_at_once() {
+    let carriers = json!({"hum": {
+        "sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "num": {"w1": "1 m s^-1"},
+        "speed": "m.wind", "feel": {"v": "v", "blown": "v*m.wind/w1"}
+    }});
+    let air = |wind: &str| json!({"outside": true, "par": {"wind": wind}});
+    let turns = json!({"id": "turns", "on": ["a", "r"], "event": true, "when": "a.sway>5", "do": [{"turn": "left"}]});
+    let link = json!([{"a": "air", "b": "t.q"}]);
+    let things = json!({
+        "t": {
+            "nodes": {"p": sounder(0.0, "1"), "q": hearer(34.0), "air": air("5 m s^-1")},
+            "links": link
+        },
+        "s": {"nodes": {"air": air("50 m s^-1")}, "links": link},
+        "u": {"nodes": {"air": air("0.5 m s^-1")}, "links": link}
+    });
+    let c = sources(&carriers, &json!([sounds(), hears(0.5), turns]), &things);
+    assert!(c.ok(), "{:?}", c.first_fault());
+    let mut w = empty(&c);
+    w.place("t", &c.things["t"]).unwrap();
+    assert_eq!([6_799, 6_800].map(|t| blown(&mut w, t)), [0.0, 5.0]);
+    w.run_to(100_000).unwrap();
+    // Of the links of a node the first by name counts: this one comes last and changes nothing.
+    w.place("u", &c.things["u"]).unwrap();
+    assert_eq!(blown(&mut w, 200_000), 5.0);
+    // And this one first.
+    w.place("s", &c.things["s"]).unwrap();
+    w.check_kept().unwrap();
+    assert_eq!([200_679, 200_680].map(|t| blown(&mut w, t)), [5.0, 50.0]);
+    no_gaps(&w);
+}
+
+#[test]
+fn a_link_of_somebody_outside_changes_the_way_to_all_who_hear_him() {
+    let carriers = json!({"hum": {
+        "sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "num": {"w1": "1 m s^-1"},
+        "speed": "m.wind", "feel": {"v": "v", "blown": "v*m.wind/w1"}
+    }});
+    // p is outside and sends because of r. q has no link, so what counts is the outside of p: himself, until a link that comes before leads elsewhere.
+    let sounds = json!({"id": "sounds", "on": ["a", "b"], "when": "b.sway>0.5", "do": [{"send": "hum", "with": {"v": "a.loud"}}]});
+    let turns = json!({"id": "turns", "on": ["a", "r"], "event": true, "when": "a.sway>5", "do": [{"turn": "left"}]});
+    let p = json!({"outside": true, "par": {"loud": "1", "wind": "5 m s^-1"}});
+    let r = json!({"state": {"sway": "1"}});
+    let things = json!({
+        "t": {
+            "nodes": {"p": at(0.0, p), "q": hearer(34.0), "r": at(9.0, r)},
+            "links": [{"a": "p", "b": "r"}]
+        },
+        "s": {
+            "nodes": {"air": {"outside": true, "par": {"wind": "50 m s^-1"}}},
+            "links": [{"a": "air", "b": "t.p"}]
+        }
+    });
+    let c = sources(&carriers, &json!([sounds, hears(0.5), turns]), &things);
+    assert!(c.ok(), "{:?}", c.first_fault());
+    let mut w = empty(&c);
+    w.place("t", &c.things["t"]).unwrap();
+    assert_eq!([6_799, 6_800].map(|t| blown(&mut w, t)), [0.0, 5.0]);
+    w.run_to(100_000).unwrap();
+    w.place("s", &c.things["s"]).unwrap();
+    w.check_kept().unwrap();
+    assert_eq!([100_679, 100_680].map(|t| blown(&mut w, t)), [5.0, 50.0]);
+    no_gaps(&w);
+}
+
+#[test]
+fn a_carrier_cannot_read_what_a_node_may_get_later() {
+    // Only a field can come to a node that is there, and no carrier may read one. So what it reads at a node is there from the start.
+    for word in ["a.depth", "b.depth", "m.depth"] {
+        let mut hum = json!({"sends": {"v": "1"}, "speed": "10 m s^-1", "feel": {"v": "v"}});
+        hum["reads"][word] = json!("J");
+        let mut s = Sources::default();
+        let book = json!({"fields": ["depth"], "carriers": {"hum": hum}});
+        s.add("book", &book.to_string()).unwrap();
+        let c = check(&s, false);
+        let fault = format!("{:?}", c.first_fault());
+        assert!(!c.ok() && fault.contains("carrier hum"), "{fault}");
+        assert!(
+            fault.contains("no word \\\"depth\\\" in the book"),
+            "{fault}"
+        );
+    }
+    let mut w = world(
+        &hum(),
+        &json!([]),
+        &json!({"p": {"par": {"wind": "1 m s^-1"}}}),
+    );
+    let some = Quantity::parse(&w.book().units, "3 J").unwrap();
+    assert!(w.give("t.p", "held", &some).is_err());
+}
+
 // ---- in one ms ----
 
 #[test]

@@ -670,7 +670,7 @@ impl Binding {
 
         let region = self.regroup(book, places, stores, &nodes, &put.laws)?;
         let mut before = region.before;
-        for (name, island) in self.refill(places, &region.nodes, put.carriers) {
+        for (name, island) in self.refill(places, &region.nodes, &nodes, put.carriers) {
             // What an island in the region was before is known already, and a new one was nothing.
             if !region.nodes.contains(&name) {
                 before.insert(name, island);
@@ -1072,6 +1072,13 @@ impl Binding {
         its.map(|((_, node, _), ())| node)
     }
 
+    /// Does a running law send this carrier from this node?
+    fn sends_from(&self, carrier: &str, node: &str) -> bool {
+        let first = (carrier.to_string(), node.to_string(), String::new());
+        let next = self.lists.sends.range(first..).next();
+        next.is_some_and(|((of, from, _), ())| of == carrier && from == node)
+    }
+
     /// Tells which islands are new, are gone or read something else now. `before` holds those that may have changed, `nodes` are those that were put
     /// together anew, and `put` are the numbers of the laws that came or do something else.
     fn compare(
@@ -1193,12 +1200,17 @@ impl Binding {
     }
 }
 
-/// Would a step of both read the same, but for what their laws are? Who goes beside, and which places are told elsewhere, a step does not ask.
+/// Would a step of both read the same, but for what their laws are, and does what it tells go by the same paths? Who goes beside, which places are told
+/// elsewhere, and routes that came or went, a step does not ask.
 fn same_step(one: &Island, other: &Island) -> bool {
+    if other.ways.reads_elsewhere(&one.ways) {
+        return false;
+    }
     let read = |island: &Island| -> Island {
         let mut out = island.clone();
         out.ways.beside.clear();
         out.ways.places.clear();
+        out.ways.outside.clear();
         out
     };
     read(one) == read(other)
@@ -1758,5 +1770,49 @@ mod tests {
             panic!("{:?}", ways("runs.n"));
         };
         assert_eq!((goer.node.as_str(), goer.routes.len()), ("runs.n", 1));
+    }
+
+    #[test]
+    fn who_reads_something_else_of_the_outside_is_changed_and_nobody_beside() {
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "wind": ["m s^-1", "how fast the air goes"],
+                "tone": ["1", "what is sent"], "got": ["1", "how often"]
+            },
+            "carriers": {"hum": {"sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "speed": "m.wind"}},
+            "laws": [
+                {"id": "w1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.tone"}}]},
+                {"id": "w2", "on": ["a"], "event": true, "when": "a.gets.hum.v>0.5",
+                 "do": [{"state": "a.got", "by": "1"}]}
+            ]
+        });
+        let at = |x: &str, state: Value| json!({"par": {"x": x, "y": "0 m", "z": "0 m"}, "state": state});
+        let air = json!({"outside": true, "par": {"wind": "5 m s^-1"}});
+        let things = json!({
+            "sends": {"nodes": {"n": at("0 m", json!({"tone": "1"}))}},
+            "near": {"nodes": {"n": at("5 m", json!({"got": "0"}))}},
+            "far": {"nodes": {"n": at("9 m", json!({"got": "0"})), "o": air}, "links": [{"a": "n", "b": "o"}]},
+            "open": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]},
+            "more": {"nodes": {"o": air}, "links": [{"a": "o", "b": "near.n"}]}
+        });
+        let mut s = Scene::of(&book, &things);
+        for id in ["sends", "near"] {
+            s.add(id).unwrap();
+        }
+        // One more who hears, by an outside of his own, makes no way of the others another one.
+        let change = s.add("far").unwrap();
+        assert_eq!((change.old, change.new), (set(&[]), set(&["far.n"])));
+
+        // No law acts on the link, and yet something can come through to the one who is linked now.
+        let both = set(&["near.n", "sends.n"]);
+        let change = s.add("open").unwrap();
+        assert!(change.laws.is_empty());
+        assert_eq!((&change.old, &change.new), (&both, &both));
+        assert_eq!(change.same_nodes, both);
+        // A link that comes before the other one leads to another node with the same wind.
+        let change = s.add("more").unwrap();
+        assert_eq!((change.old, change.new), (set(&[]), set(&[])));
     }
 }

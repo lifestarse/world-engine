@@ -80,15 +80,9 @@ impl Path {
             lacking.push(gap(format!("distance {from} {to}"), text));
         }
 
-        let outside = outside(places, to).or_else(|| outside(places, from));
         let mut words = Vec::new();
         for name in &wave.reads {
-            let (letter, word) = name.split_once('.').unwrap_or(("", name.as_str()));
-            let node = match letter {
-                "a" => Some(from),
-                "b" => Some(to),
-                _ => outside,
-            };
+            let (node, word) = read_at(places, name, from, to);
             let Some(node) = node else {
                 let text = format!(
                     "reads {name}, but neither {from} nor {to} has a link to something outside"
@@ -133,6 +127,23 @@ impl Path {
 /// Worked out as `l.far`, so that a law and a carrier find the same bits.
 pub(in crate::run) fn length([x, y, z]: [f64; 3]) -> f64 {
     math::sqrt(x * x + y * y + z * z)
+}
+
+/// The node at which a carrier reads this word of [`Wave::reads`] between two nodes, and the word without its letter. None: neither end has a link to
+/// something outside. [`super::super::bind::ways::Ways::outside`] asks here too, so that whoever goes by it knows when a path becomes another one.
+pub(in crate::run) fn read_at<'a>(
+    places: &'a Places,
+    name: &'a str,
+    from: &'a str,
+    to: &'a str,
+) -> (Option<&'a str>, &'a str) {
+    let (letter, word) = name.split_once('.').unwrap_or(("", name));
+    let node = match letter {
+        "a" => Some(from),
+        "b" => Some(to),
+        _ => outside(places, to).or_else(|| outside(places, from)),
+    };
+    (node, word)
 }
 
 /// The first outside node that a link joins to this one.

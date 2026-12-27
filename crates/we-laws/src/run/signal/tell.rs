@@ -1015,6 +1015,45 @@ mod tests {
     }
 
     #[test]
+    fn who_moves_gets_a_stride_when_something_can_come_through() {
+        // As long as nobody has a link to something outside nothing comes to q, and he may go as far as he likes in one step.
+        let book = json!({
+            "words": {
+                "x": ["m", "east"], "y": ["m", "to the side"], "z": ["m", "up"],
+                "vx": ["m s^-1", "how fast it goes east"], "wind": ["m s^-1", "how fast the air goes"],
+                "loud": ["1", "how loud it is"], "hits": ["1", "how often it was heard"]
+            },
+            "carriers": {"hum": {"sends": {"v": "1"}, "reads": {"m.wind": "m s^-1"}, "speed": "m.wind"}},
+            "laws": [
+                {"id": "m1", "on": ["a"], "do": [{"send": "hum", "with": {"v": "a.loud"}}]},
+                {"id": "m2", "on": ["a"], "do": [{"state": "a.x", "by": "a.vx"}]},
+                {"id": "m4", "on": ["a"], "event": true, "when": "a.gets.hum.v>1000", "do": [{"state": "a.hits", "by": "1"}]}
+            ]
+        });
+        let things = json!({
+            "t": {"nodes": {
+                "p": at(0.0, json!({"state": {"loud": "1"}})),
+                "q": goes(1_000.0, json!({"state": {"hits": "0"}}))
+            }},
+            "u": {
+                "nodes": {"o": {"outside": true, "par": {"wind": "10 m s^-1"}}},
+                "links": [{"a": "o", "b": "t.p"}]
+            }
+        });
+        let (mut w, c) = empty(&book, &things);
+        w.place("t", &c.things["t"]).unwrap();
+        w.run_to(500_000).unwrap();
+        assert_eq!(w.signals.strides["t.q"], f64::MAX);
+        // The link is that of p, who stands still.
+        w.place("u", &c.things["u"]).unwrap();
+        w.check_kept().unwrap();
+        check_strides(&w);
+        // A quarter of the 1500 m.
+        let most = w.signals.strides["t.q"];
+        assert!((most - 375.0).abs() < 1e-6, "{most}");
+    }
+
+    #[test]
     fn strides_after_a_change_are_those_of_an_opened_world() {
         let (mut w, c) = crowd(&["s", "u", "o"]);
         let check_opened = |w: &mut World, goers: &[&str]| {

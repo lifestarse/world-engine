@@ -1,12 +1,13 @@
 //! Between which nodes lasting signals go while somebody moves. A step must be so short that nobody passes a sender without being told
 //! ([`super::super::step`], `sends::too_far`). (The prototype has nothing like it.)
 use super::super::place::{Node, Places};
+use super::super::signal::path::read_at;
 use super::super::store::SlotId;
 use super::{Binding, Island};
 use crate::book::scope::AXES;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One of x, y and z of a node.
+/// One of x, y and z of a node, or a word of it that a carrier reads.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Coord {
     /// A number of the node: it never changes.
@@ -50,22 +51,44 @@ pub struct Ways {
     pub couples: Vec<Couple>,
     /// The words of its nodes that a carrier reads on a route and that can change, each with the least `step` of these carriers.
     pub words: BTreeMap<SlotId, f64>,
+    /// By route, where the carrier finds each word that it reads of the outside (`m.`), in the order of [`super::super::signal::Wave::reads`]. None:
+    /// nobody has it, and then nothing comes through. Only a new link can change this: the words of a node are there from the start.
+    pub outside: BTreeMap<Route, Vec<Option<Coord>>>,
     /// The places of its nodes at the ends of routes to elsewhere, if they are states. An event or a hand can change one at once.
     pub places: BTreeSet<SlotId>,
     /// The goers of other islands to or from which a route leads that begins or ends here.
     pub beside: BTreeSet<String>,
 }
 
+impl Ways {
+    /// Does a route that was there before read something else of the outside now? One that came or went does not count: who hears a carrier only since
+    /// now is told for himself, and so is everybody when a law begins to send.
+    pub(super) fn reads_elsewhere(&self, before: &Ways) -> bool {
+        let mut both = before.outside.iter();
+        both.any(|(route, was)| self.outside.get(route).is_some_and(|is| is != was))
+    }
+}
+
 impl Binding {
     /// Fills [`Island::ways`] anew where a route may have come, gone or changed: in the islands of these nodes, and in those at the other end of a route from
-    /// or to one of them. `carriers`: what laws send, or sent, that came, went or changed. Gives those islands, by first node, that have
-    /// other ways now, as they were before.
+    /// or to one of them. `carriers`: what laws send, or sent, that came, went or changed. `touched`: every node that is new or has a new link or a new
+    /// sort of store, also those outside. Gives those islands, by first node, that have other ways now, as they were before.
     pub(super) fn refill(
         &mut self,
         places: &Places,
         nodes: &BTreeSet<String>,
+        touched: &BTreeSet<String>,
         mut carriers: BTreeSet<String>,
     ) -> BTreeMap<String, Island> {
+        // Who sends from outside is in no island. By a new link of his a carrier may read something else of the outside, wherever it is heard.
+        let out = touched.iter().filter_map(|n| places.nodes.get(n));
+        for from in out.filter(|n| n.outside) {
+            let sent = self.waves.values().filter(|w| {
+                w.reads.iter().any(|name| is_outside(name))
+                    && self.sends_from(&w.carrier, &from.name)
+            });
+            carriers.extend(sent.map(|w| w.carrier.clone()));
+        }
         let mut near: BTreeSet<usize> = nodes.iter().filter_map(|n| self.home(n)).collect();
         let laws = near.iter().filter_map(|i| self.islands.get(*i));
         let laws = laws.flat_map(|i| &i.laws).filter_map(|l| self.law(*l));
@@ -154,18 +177,23 @@ impl Changing<'_> {
                 continue;
             };
 
-            for word in &wave.reads {
-                let (node, word) = match word.split_once('.') {
-                    Some(("a", word)) => (from, word),
-                    Some(("b", word)) => (to, word),
-                    // What is outside never changes.
-                    _ => continue,
-                };
-                let slot = node.state.get(word).or_else(|| node.energy.get(word));
-                if let Some(slot) = slot.filter(|s| here(node) && self.has(**s)) {
-                    let step = ways.words.entry(*slot).or_insert(wave.step);
-                    *step = step.min(wave.step);
+            let mut outside = Vec::new();
+            for name in &wave.reads {
+                let (node, word) = read_at(places, name, &route.from, &route.to);
+                let node = node.and_then(|n| places.nodes.get(n));
+                let found = node.and_then(|n| given(n, word));
+                if is_outside(name) {
+                    // It never changes, but another node can take its place.
+                    outside.push(found);
+                } else if let (Some(node), Some(Coord::State(slot))) = (node, found) {
+                    if here(node) && self.has(slot) {
+                        let step = ways.words.entry(slot).or_insert(wave.step);
+                        *step = step.min(wave.step);
+                    }
                 }
+            }
+            if !outside.is_empty() {
+                ways.outside.insert(route.clone(), outside);
             }
 
             if here(from) && here(to) {
@@ -239,6 +267,18 @@ fn routes(binding: &Binding, places: &Places, island: usize) -> BTreeSet<Route> 
         }
     }
     out
+}
+
+/// Is this one of [`super::super::signal::Wave::reads`] a word of the outside?
+fn is_outside(name: &str) -> bool {
+    name.starts_with("m.")
+}
+
+/// Where a node has a word that a carrier reads: a state, a store or a number, as [`super::super::signal::Path::between`] takes it.
+fn given(node: &Node, word: &str) -> Option<Coord> {
+    let slot = node.state.get(word).or_else(|| node.energy.get(word));
+    slot.map(|slot| Coord::State(*slot))
+        .or_else(|| node.par.get(word).copied().map(Coord::Number))
 }
 
 fn spot(node: &Node) -> Option<Spot> {
