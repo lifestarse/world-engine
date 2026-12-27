@@ -1632,7 +1632,8 @@ fn architecture_lists_every_column() {
     const ARCH: &str = include_str!("../../../ARCHITECTURE.md");
     let start = ARCH.find("### 3.1 `we-planet` cell columns").expect("ARCHITECTURE.md section 3.1 exists");
     let rest = &ARCH[start..];
-    let section = &rest[..rest.find("\n## ").expect("a section follows 3.1")];
+    // 3.1 ends at the next heading of any level, so the names in 3.2 are not read as columns
+    let section = &rest[..rest.find("\n##").expect("a heading follows 3.1")];
     let list = section.split("Full field list:").nth(1).expect("section 3.1 has a full field list");
     let listed: Vec<&str> = list.split('`').skip(1).step_by(2).filter(|w| *w != "Resource").collect();
     let value = serde_json::to_value(&earth_planet().data().columns).unwrap();

@@ -19,16 +19,20 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 
 ## 2. State of the tests, and what is OPEN before the merge
 
-Tested at e722293: all tests of we-laws and we-cli, 954 passed, 0 failed, 0 ignored. Later commits need the same runs again.
+Built and tested at 91b8282: all tests of we-laws and we-cli, 962 passed, 0 failed, 0 ignored.
 
-* Clippy (all targets) and build of we-laws and we-cli were noted at 610208f: no warning in either. Two old warnings stand in we-contracts
+The whole workspace was tested once at 91b8282: 5058 passed, 1 failed, 3 ignored. The one that failed was `architecture_lists_every_column` in
+we-planet: it read the names in the new section 3.2 of ARCHITECTURE.md as planet columns. It now stops at the next heading of any
+level. That mend has not been built yet; the whole workspace must be tested once more (OPEN, point 1).
+
+* Clippy (all targets) and build of we-laws and we-cli at 91b8282: no warning in either. Two old warnings stand in we-contracts
   and we-perception.
 * The tests of we-core passed at 9388c90 or later; the crate has not changed since 9388c90. The crate plan (`workspace` in we-world)
   passed at 9388c90.
 * A check with faults put in on purpose, and with the program itself, was made at 610208f. It found each part proved but two: a rate
   that is flat at the start of a shortest step and cut off within it (now `stopped`, entry 76), and that `carriers` in
-  `run/step/solve.rs` counts stuff. For that `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too; whether
-  it fails if stuff is left out has not been tried.
+  `run/step/solve.rs` counts stuff. For that `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too; at 91b8282
+  one test was seen to fail if stuff is left out.
 
 **Built and run at 7df1b73** (we-laws and we-cli, all targets): no new warning in clippy or build; 955 tests passed, 3 failed. All three get a
 `too fast` that is not due, from `turned_back` in `run/step/solve.rs`:
@@ -40,7 +44,7 @@ Tested at e722293: all tests of we-laws and we-cli, 954 passed, 0 failed, 0 igno
 * `life_runner_stops_by_rule` (`tests/run_cases.rs`, tight): the push fades on its ramp near the threshold of `food`. The look back
   leaves the ramp out, so the push is whole again and seems to turn the speed round.
 
-Mended after that build, but not built yet (entry 76). For the first two the look back tries one stage once more with all other stores as they
+Mended in 91b8282, where all three pass (entry 76). For the first two the look back tries one stage once more with all other stores as they
 are at the end (`one_stage`); for the third it asks with the ramps of the other stores too (`on_ramps`). Four new tests in
 `run/step/solve.rs`. Known limit: a drag that grows with the square of the speed can still be told as `too fast` when a node is filled
 from nothing.
@@ -75,9 +79,8 @@ from nothing.
 
 OPEN:
 
-1. Build, clippy and all tests of we-laws and we-cli for the change after e722293. Run the thing `guide_stays` of the guide by hand with a
-   `guide_creep` of 0.001 and 0.0001 too. Then replace the counts here and the speeds in section 5; the law calls can change.
-2. Run the tests of the whole workspace once, at the commit that is to be merged. This has not been done on this branch.
+1. Run the tests of the whole workspace once more, at the commit that is to be merged.
+2. No test fails when `on_ramps` alone is switched off; only with `one_stage` off too does `life_runner_stops_by_rule` fail.
 3. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
    been repeated.
 
@@ -113,7 +116,7 @@ Each is refused by name with "not in this build yet", except `pass`.
 **Can still be wrong without a gap** (against the rule of the kernel; mend it or let the owner accept it):
 
 1. A rate that is cut off within a shortest step but keeps more than 1 % of itself in the same direction, or whose cut hangs only on
-   another store, can still pass its aim (entry 73). A rate that turns round no longer does (`turned_back`, entry 76; not built yet).
+   another store, can still pass its aim (entry 73). A rate that turns round no longer does (`turned_back`, entry 76).
 2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold, also
    that of a rate that a function cuts off. In a shortest step such a cut on a speed or a heat can be missed if the mass of the node
    changes much in the same ms (entry 76).
@@ -130,6 +133,9 @@ Found at 7df1b73, OPEN for parts 2 to 6 of plan-laws-all.md: `guide_stays` of th
 to 2.9e-4 m/s from 10 ms to 1024 ms, not at 6.7e-5, and nothing is told until 1024 ms. Then comes `too fast`, and the speed is right from
 1025 ms on. The guide says that the speed is right all the same; that is not so in this first second. With 0.01 and 0.001 it is right at 1 s.
 
+Found at 91b8282, OPEN: the fit of `blast.peak_overpressure` holds only from a scaled distance of about 0.05 on. The library says so in words,
+not as a range, so nothing is told below it. The stone seen from 30 m (`--seen-from 30m`) lies there, by an estimate at about 0.03.
+
 **Told too late or too roughly:**
 
 9. That a law does nothing because only one of two nodes has a height is told by `run` and `why`; `check` places nothing and does not
@@ -141,14 +147,14 @@ to 2.9e-4 m/s from 10 ms to 1024 ms, not at 6.7e-5, and nothing is told until 10
 13. What is felt of a lasting signal can be a tenth and one step old. Sums and energy taken from it inherit that.
 14. The order of `members` in a group of the library changes the hash of the book.
 
-**Speed**, measured at 610208f (out of date: at e722293 the stone needs 4610 law calls; measure anew after the change above) with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether the
-machine was idle was not noted, a second start gave the same within 2 %). The calls of the prototype were counted before the dam got `z`:
+**Speed**, measured at 91b8282 with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether the
+machine was idle was not noted, a second start gave the same within 3 %). The calls of the prototype were counted before the dam got `z`:
 
 | Thing | Run | Steps | Law calls | Calls in the prototype | Per call | Per step |
 |---|---|---|---|---|---|---|
-| dam, 24 hours | 139.7 ms | 1549 | 62003 | 46636 (+33 %) | 2253 ns | 90.2 us |
-| stone, 60 seconds | 4.66 ms | 238 | 4604 | 4195 (+10 %) | 1011 ns | 19.6 us |
-| long river, 163 nodes, 2 hours | 118.3 ms | 757 | 24882 | 18765 (+33 %) | 4755 ns | 156.3 us |
+| dam, 24 hours | 139.7 ms | 1549 | 62003 | 46636 (+33 %) | 2254 ns | 90.2 us |
+| stone, 60 seconds | 4.59 ms | 238 | 4634 | 4195 (+10 %) | 989 ns | 19.3 us |
+| long river, 163 nodes, 2 hours | 117.9 ms | 757 | 24882 | 18765 (+33 %) | 4737 ns | 155.7 us |
 
 The time per call holds everything: solving, posting and the search for conditions too. design.md, section 12, estimated about
 25 ms for the dam and 2 ms for the stone, so the kernel is about 6 and 2 times slower than that. What the second look at a
