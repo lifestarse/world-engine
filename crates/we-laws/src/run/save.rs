@@ -592,6 +592,7 @@ impl Reader {
                 energy: slots(&row, "energy", &format!("{name}.E."))?,
                 state: slots(&row, "state", &format!("{name}."))?,
                 par: floats(&row, "par")?,
+                gets: BTreeMap::new(),
                 refs: refs(&row)?,
                 born_ms: instant(&row, "born_ms", self.now_ms)?,
                 age_s: bits(&row, "age_s")?,

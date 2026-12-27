@@ -58,6 +58,7 @@ pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<
                 heat: Vec::new(),
                 lifts: Vec::new(),
                 loads: Vec::new(),
+                sends: Vec::new(),
                 eats: Vec::new(),
                 stock: BTreeSet::new(),
                 reads: BTreeSet::from([m.speed]),

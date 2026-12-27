@@ -1,0 +1,94 @@
+//! What travels between nodes: `send` and `gets` (lines 1354-1363, 1436-1466 and 1671-1816 of kernel.py).
+//!
+//! | File | Job | Prototype |
+//! |---|---|---|
+//! | this one | what is in the air, on its way and heard | `now`, `last`, `peak`, `way`, `heard`, `got` |
+//! | [`wave`] | a carrier made ready to run: how long it takes, and what is felt | `feelfn`, `feel` |
+//! | [`path`] | from a sender to a hearer: distance, direction, the words that a carrier reads | `extra`, `dist` |
+//! | `tell` | who sends is asked, who hears is told, also when somebody moved or came | `resend`, `again`, `hush`, `shout`, `tell` |
+//! | `arrive` | the words of the hearer, and the events that a pulse sets off | `arrive`, `sets`, `settle`, `rearm` |
+//! | [`seen`] | what is felt at a distance, for who looks at the world from outside | `seen` |
+//!
+//! **Two sorts.** A running row sends a **lasting** signal. It is told again only when a value has changed by more than `step` of the
+//! carrier (counted against the larger of the old and the new value, and at least against a tenth of the most it has been). The
+//! row of an event or a date sends a **pulse**. It is felt for the one instant at which it arrives, by events alone.
+//!
+//! **Silence.** A signal all of whose values are 0 is none. A pulse of it is not sent; a lasting one stops what was heard before.
+//!
+//! **Arrival.** Never in the ms in which it is sent, always at a whole ms. At one ms the steps of all islands come first, then what arrives
+//! there in the order of [`Due`]. Energy that a signal carries stays in the account `~out.E.under way/<carrier>` until a law takes it out.
+//!
+//! **Without rooms** everything stands in one open space, so every sender reaches every hearer and what a link lets `pass` is not asked
+//! (the prototype gives the share 1 inside one room). Rooms, sends to one receiver, loads and messages come with branch 2: a share goes
+//! into [`Path`], a receiver and a load into [`Arrival`].
+mod arrive;
+pub mod path;
+pub mod seen;
+mod tell;
+pub mod wave;
+
+pub use path::Path;
+pub use seen::Seen;
+pub use wave::{Felt, Wave};
+
+use super::Ms;
+use std::collections::BTreeMap;
+
+/// All signals of a world. Everything in it is saved.
+///
+/// The name of an **emitter** is `<key of the law>!<place among its sends>`: one for each send of a law at a place. Values that are sent stand in
+/// the order of [`Wave::sends`], values that are felt in the order of [`Wave::felt`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Signals {
+    /// The number that the next arrival gets.
+    pub next: u64,
+    /// By emitter.
+    pub air: BTreeMap<String, Air>,
+    /// What has been sent and has not arrived yet.
+    pub way: BTreeMap<Due, Arrival>,
+    /// By emitter of a lasting signal and node that hears its carrier.
+    pub heard: BTreeMap<(String, String), Heard>,
+    /// By node and carrier, then by emitter: what is felt there now of each lasting signal. One that is felt as nothing has no entry.
+    pub got: BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>,
+}
+
+/// What an emitter told last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Air {
+    pub carrier: String,
+    /// The node of the letter `a`.
+    pub from: String,
+    pub sent: Vec<f64>,
+    /// The instant of a pulse, which is kept only to be looked at ([`super::World::seen`]). None: a lasting signal.
+    pub pulse_ms: Option<Ms>,
+    /// The largest size that each value has had since the emitter was silent; zeros for a pulse.
+    pub peak: Vec<f64>,
+}
+
+/// When and where something arrives. The order of the fields is the order of arrival.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Due {
+    pub at_ms: Ms,
+    pub node: String,
+    pub carrier: String,
+    /// [`Signals::next`] when it was sent.
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrival {
+    pub emitter: String,
+    pub pulse: bool,
+    pub felt: Vec<f64>,
+}
+
+/// What a hearer was told last of a lasting signal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    /// None: there was no way to tell where the two stand; a gap says so.
+    pub path: Option<Path>,
+    /// It is felt, or on its way to be felt, as more than nothing. Only then must its end be told.
+    pub loud: bool,
+    /// How long it took. The end of a signal that no longer comes through takes as long.
+    pub delay_ms: Ms,
+}

@@ -39,6 +39,9 @@ pub struct Node {
     pub state: BTreeMap<String, SlotId>,
     /// Values in the unit of the word.
     pub par: BTreeMap<String, f64>,
+    /// What it hears: by carrier, then by name of what is felt, a state `<node>.gets.<carrier>.<felt>`. Made when a law reads one of
+    /// them here; only an arrival changes them ([`super::signal`]).
+    pub gets: BTreeMap<String, BTreeMap<String, SlotId>>,
     /// Full names (`thing.node`) where the reference names a node of the same thing.
     pub refs: BTreeMap<String, String>,
     pub born_ms: Ms,
@@ -190,6 +193,43 @@ impl Places {
         Ok(s)
     }
 
+    /// Makes a node hear a carrier: one state for each value that is felt, 0 at first (line 495 of kernel.py). A node that hears it already stays as
+    /// it is. An outside node hears nothing, because nothing changes it.
+    pub fn ear(
+        &mut self,
+        book: &Book,
+        stores: &mut Stores,
+        node: &str,
+        carrier: &str,
+    ) -> Result<()> {
+        let Some(c) = book.carriers.get(carrier) else {
+            return Err(LawsError::why(format!("unknown carrier {carrier}")).at(node));
+        };
+        let n = self.node_mut(node)?;
+        if n.outside {
+            let why = format!("is outside; nothing changes it, so it cannot hear {carrier}");
+            return Err(LawsError::why(why).at(node));
+        }
+        if n.gets.contains_key(carrier) {
+            return Ok(());
+        }
+        let mut words = BTreeMap::new();
+        for (felt, _, _) in &c.feel {
+            let row = StoreRow {
+                name: format!("{node}.gets.{carrier}.{felt}"),
+                sort: Sort::State,
+                owner: Owner::Node(node.to_string()),
+                scale: 1.0,
+                lo: None,
+                hi: None,
+                fixed: false,
+            };
+            words.insert(felt.clone(), stores.open(row, 0.0)?);
+        }
+        n.gets.insert(carrier.to_string(), words);
+        Ok(())
+    }
+
     fn node_mut(&mut self, node: &str) -> Result<&mut Node> {
         self.nodes
             .get_mut(node)
@@ -308,6 +348,7 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
         energy,
         state,
         par: row.par.clone(),
+        gets: BTreeMap::new(),
         refs: BTreeMap::new(),
         born_ms: now,
         age_s: row.age,

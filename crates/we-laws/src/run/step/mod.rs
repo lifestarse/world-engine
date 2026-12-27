@@ -10,6 +10,7 @@
 //! | [`post`] | amounts become grains; one number on both sides | `post` |
 //! | `heat` | the last heat of a node that runs empty; heat that is not there | `post`, and new |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
+//! | `sends` | what a law sends, and whether a step is too long for it | `louder` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
@@ -17,6 +18,7 @@ mod heat;
 mod impulse;
 pub mod locate;
 pub mod post;
+pub(in crate::run) mod sends;
 mod shares;
 pub mod solve;
 pub mod stretch;
@@ -25,6 +27,7 @@ use super::bind::{Binding, Bound, Island, Pulse};
 use super::gauge::Warmth;
 use super::grains::Grains;
 use super::place::Pace;
+use super::signal::Signals;
 use super::store::{SlotId, Stores};
 use super::world::GapNote;
 use super::Ms;
@@ -52,6 +55,8 @@ pub struct Ctx<'a> {
     pub book: &'a Book,
     pub binding: &'a Binding,
     pub stores: &'a Stores,
+    /// What was told last, against which the length of a step is measured.
+    pub signals: &'a Signals,
     /// 0.1 is normal; smaller is more exact.
     pub tol: f64,
 }
@@ -74,6 +79,15 @@ pub struct Fired {
     pub done: bool,
 }
 
+/// A signal that an event sends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pulsed {
+    /// Place in [`Bound::sends`].
+    pub send: usize,
+    /// In the order of [`super::bind::Send::with`], worked out from the stores before the event.
+    pub sent: Vec<f64>,
+}
+
 /// A finished step that has not been taken yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ahead {
@@ -86,6 +100,8 @@ pub struct Ahead {
     /// Grains to add, sorted by store; fixed stores are among them.
     pub moved: Vec<(SlotId, Grains)>,
     pub fired: Option<Fired>,
+    /// What the event sends. Empty if it was not done.
+    pub pulses: Vec<Pulsed>,
     /// Events whose condition ended in this step, so that they can happen again (`arm`).
     pub armed: Vec<usize>,
     pub gaps: Vec<GapNote>,
@@ -147,6 +163,7 @@ pub fn advance(
         values: start.clone(),
         moved: Vec::new(),
         fired: None,
+        pulses: Vec::new(),
         armed: Vec::new(),
         gaps: Vec::new(),
         steps: 0,

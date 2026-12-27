@@ -521,6 +521,7 @@ impl Look<'_> {
 mod tests {
     use super::super::super::bind::Binding;
     use super::super::super::place::Places;
+    use super::super::super::signal::Signals;
     use super::super::super::store::Stores;
     use super::super::Ctx;
     use super::*;
@@ -594,6 +595,7 @@ mod tests {
             book: &book,
             binding: &binding,
             stores: &stores,
+            signals: &Signals::default(),
             tol: 0.1,
         };
         let slots = &binding.islands[0].slots;

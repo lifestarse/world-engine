@@ -262,6 +262,7 @@ fn finish(
         ways,
         lifts,
         loads: planned,
+        sends,
         masses: _,
     } = plan.draft;
     let mut open = Vec::new();
@@ -360,6 +361,7 @@ fn finish(
         heat,
         lifts,
         loads,
+        sends,
         eats,
         stock,
         reads,

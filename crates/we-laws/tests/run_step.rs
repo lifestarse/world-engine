@@ -13,6 +13,7 @@ use we_laws::expr::line::Val;
 use we_laws::run::bind::Binding;
 use we_laws::run::gauge::Reader;
 use we_laws::run::place::{Pace, Places};
+use we_laws::run::signal::Signals;
 use we_laws::run::step::eval::{flags, Flags, Point};
 use we_laws::run::step::locate::locate;
 use we_laws::run::step::solve::{solve, Span};
@@ -118,6 +119,7 @@ fn closes(w: &World) {
 struct Scene {
     book: Book,
     stores: Stores,
+    signals: Signals,
     binding: Binding,
 }
 
@@ -134,6 +136,7 @@ impl Scene {
         Scene {
             book,
             stores,
+            signals: Signals::default(),
             binding,
         }
     }
@@ -142,6 +145,7 @@ impl Scene {
             book: &self.book,
             binding: &self.binding,
             stores: &self.stores,
+            signals: &self.signals,
             tol: World::TOLERANCE,
         }
     }

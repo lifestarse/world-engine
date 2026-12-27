@@ -8,6 +8,7 @@
 //! | [`motion`] | what moves, what resists a push, the energy of motion (it has no store; the sums and every input count it) |
 //! | [`gauge`] | what an expression reads at a place, on plain numbers and on lines with a band |
 //! | [`bind`] | which law acts where, what the others lack, pushes and what mass takes along, and which nodes are stepped together |
+//! | [`signal`] | what is sent, how it travels, what is felt where it arrives |
 //! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
 //! | [`world`] | the front door: place, run, look, give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
@@ -30,11 +31,13 @@ pub mod grains;
 pub mod motion;
 pub mod place;
 pub mod save;
+pub mod signal;
 pub mod step;
 pub mod store;
 pub mod world;
 
 pub use books::{AccountRow, Totals};
+pub use signal::Seen;
 pub use world::{Event, GapNote, GapRow, Wakes, Why, World};
 
 /// Whole milliseconds since the start of the world.

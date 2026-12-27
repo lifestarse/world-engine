@@ -14,6 +14,7 @@ pub mod scope;
 use super::gauge::{Gauge, Warmth};
 use super::motion::Mover;
 use super::place::Places;
+use super::signal::Wave;
 use super::store::{SlotId, Stores};
 use super::Ms;
 use crate::book::{Book, Grain, Law};
@@ -198,6 +199,14 @@ pub enum Pulse {
     },
 }
 
+/// A signal to all around, sent from the node of the letter `a`. Energy that goes with it is a [`What::Pair`] beside it. Branch 2 adds one receiver.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Send {
+    pub carrier: String,
+    /// In the order of [`Wave::sends`].
+    pub with: Vec<Code>,
+}
+
 /// Where a law acts. Names of nodes and of the link.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Site {
@@ -250,11 +259,13 @@ pub struct Bound {
     /// What is lifted here and paid by nobody (`lift`): if one of these is above 0, the law does nothing and says so.
     pub lifts: Vec<Code>,
     pub loads: Vec<Load>,
+    /// In the order of `do`.
+    pub sends: Vec<Send>,
     /// What a turn that cannot run backwards uses up (not outside, running rows only): without it the row rests.
     pub eats: Vec<SlotId>,
     /// The givers and takers near whose end the row fades: kinds, and stores of energy that have a lower limit.
     pub stock: BTreeSet<SlotId>,
-    /// All stores that rates, conditions, ifs, temperatures, `eats` and (running rows) energies in `stock` read.
+    /// All stores that rates, conditions, ifs, temperatures, what is sent, `eats` and (running rows) energies in `stock` read.
     pub reads: BTreeSet<SlotId>,
     /// Does anything in it read a clock?
     pub reads_time: bool,
@@ -262,6 +273,13 @@ pub struct Bound {
     pub longest_ms: Option<Ms>,
     /// Nodes that must be stepped together with it (none of them outside).
     pub nodes: BTreeSet<String>,
+}
+
+impl Bound {
+    /// The name under which [`super::signal::Signals`] keeps what the send at this place in `sends` told.
+    pub fn emitter(&self, send: usize) -> String {
+        format!("{}!{send}", self.key)
+    }
 }
 
 /// A law that does not act at a place where its letters fit.
@@ -313,6 +331,8 @@ pub struct Binding {
     pub islands: Vec<Island>,
     /// By [`SlotId`]; None for fixed stores.
     pub seats: Vec<Option<Seat>>,
+    /// Every carrier of the book that has a speed, by name.
+    pub waves: BTreeMap<String, Wave>,
 }
 
 impl Binding {
@@ -435,6 +455,7 @@ impl Round<'_> {
             asleep,
             islands,
             seats,
+            waves: BTreeMap::new(),
         })
     }
 }

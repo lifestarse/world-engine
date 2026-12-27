@@ -586,6 +586,7 @@ fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) ->
 mod tests {
     use super::super::super::bind::Binding;
     use super::super::super::place::Places;
+    use super::super::super::signal::Signals;
     use super::super::super::store::Stores;
     use super::*;
     use crate::thing::Thing;
@@ -676,6 +677,7 @@ mod tests {
             book: &book,
             binding: &binding,
             stores: &stores,
+            signals: &Signals::default(),
             tol: World::TOLERANCE,
         };
         let law = binding.laws.iter().find(|l| l.law == "picks").unwrap();
@@ -732,6 +734,7 @@ mod tests {
             book: &book,
             binding: &binding,
             stores: &stores,
+            signals: &Signals::default(),
             tol: World::TOLERANCE,
         };
         let law = binding.laws.iter().find(|l| l.law == "pushes").unwrap();

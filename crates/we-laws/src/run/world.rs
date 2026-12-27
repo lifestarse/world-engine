@@ -8,6 +8,7 @@ use super::books::{AccountRow, Totals};
 use super::grains::Grains;
 use super::motion;
 use super::place::{Node, Pace, Places, FIRST_STEP_MS, HEAT};
+use super::signal::Signals;
 use super::step::{advance, Ahead, Ctx, Memory, DAY_MS};
 use super::store::{Owner, SlotId, Sort, Stores};
 use super::{Ms, MAX_MS, T0};
@@ -85,6 +86,7 @@ pub struct World {
     pub(super) now_ms: Ms,
     pub(super) places: Places,
     pub(super) stores: Stores,
+    pub(super) signals: Signals,
     pub(super) binding: Arc<Binding>,
     /// By place in [`Binding::laws`].
     pub(super) memory: Vec<Memory>,
@@ -118,6 +120,7 @@ impl World {
             now_ms: 0,
             places: Places::default(),
             stores: Stores::default(),
+            signals: Signals::default(),
             binding: Arc::new(Binding::default()),
             memory: Vec::new(),
             placed: Totals::default(),
@@ -290,6 +293,7 @@ impl World {
             book: &self.book,
             binding: &self.binding,
             stores: &self.stores,
+            signals: &self.signals,
             tol: self.tol,
         }
     }

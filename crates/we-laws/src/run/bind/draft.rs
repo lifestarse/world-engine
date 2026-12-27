@@ -1,7 +1,7 @@
 //! What a law moves at a place while it is being bound: its accounts are named, but not open yet.
 use super::super::store::{SlotId, Stores};
 use super::build::Way;
-use super::{HeatPass, Load, LoadEnd, Spin, What};
+use super::{HeatPass, Load, LoadEnd, Send, Spin, What};
 use crate::book::Grain;
 use crate::error::Result;
 use crate::expr::code::{Code, Op};
@@ -122,6 +122,8 @@ pub(super) struct Draft {
     /// As [`super::Bound::lifts`].
     pub lifts: Vec<Code>,
     pub loads: Vec<LoadTask>,
+    /// As [`super::Bound::sends`].
+    pub sends: Vec<Send>,
     /// The energies of `with_mass` that a move reads: place in the list of the book, who gives and who takes. An `if` in one is looked for
     /// like one of the law ([`super::conditions::ifs`]).
     pub masses: BTreeSet<(usize, String, String)>,
