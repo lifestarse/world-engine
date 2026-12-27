@@ -401,6 +401,52 @@ impl Binding {
             "after {ROUNDS} rounds the laws still ask for new stores"
         )))
     }
+
+    /// The first thing that is bound here in another way than in `other`; None: the same laws act at the same places, the same others sleep for the
+    /// same reasons, and the same nodes are stepped together ([`super::World::check_kept`]).
+    pub fn differs(&self, other: &Binding) -> Option<String> {
+        let laws = |b: &Binding| -> BTreeMap<String, Bound> {
+            b.laws.iter().map(|l| (l.key.clone(), l.clone())).collect()
+        };
+        let asleep = |b: &Binding| -> BTreeMap<String, Asleep> {
+            let name = |a: &Asleep| format!("{} at {:?}", a.law, a.site);
+            b.asleep.iter().map(|a| (name(a), a.clone())).collect()
+        };
+        let islands = |b: &Binding| -> BTreeMap<String, Island> {
+            let named = b.islands.iter();
+            named
+                .filter_map(|i| Some((i.nodes.first()?.clone(), i.clone())))
+                .collect()
+        };
+        let rest = [
+            (self.gauges != other.gauges, "the gauges"),
+            (self.seats != other.seats, "the seats of the stores"),
+            (self.waves != other.waves, "the carriers"),
+        ];
+        first_other(&laws(self), &laws(other))
+            .map(|key| format!("the law {key}"))
+            .or_else(|| {
+                let law = first_other(&asleep(self), &asleep(other))?;
+                Some(format!("the sleep of {law}"))
+            })
+            .or_else(|| {
+                let island = first_other(&islands(self), &islands(other))?;
+                Some(format!("the island {island}"))
+            })
+            .or_else(|| {
+                let (_, what) = rest.into_iter().find(|(differ, _)| *differ)?;
+                Some(what.to_string())
+            })
+    }
+}
+
+/// The first key under which two maps do not hold the same.
+fn first_other<V: PartialEq>(
+    one: &BTreeMap<String, V>,
+    other: &BTreeMap<String, V>,
+) -> Option<String> {
+    let mut keys = one.keys().chain(other.keys());
+    keys.find(|key| one.get(*key) != other.get(*key)).cloned()
 }
 
 /// What came of all laws at all places.

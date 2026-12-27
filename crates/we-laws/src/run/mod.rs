@@ -6,6 +6,8 @@
 //! | [`store`] | the table of stores, states and accounts, and what is in them |
 //! | [`place`] | nodes, links and references; a described thing becomes part of the world; what has a speed gets a place |
 //! | [`motion`] | what moves, what resists a push, the energy of motion (it has no store; the sums and every input count it) |
+//! | [`kept`] | maps and lists that remember what they replaced: a change that fails is taken back, and no world is copied |
+//! | [`table`] | rows with a name and a number that stays: laws and islands |
 //! | [`gauge`] | what an expression reads at a place, on plain numbers and on lines with a band |
 //! | [`bind`] | which law acts where, what the others lack, pushes and what mass takes along, and which nodes are stepped together |
 //! | [`signal`] | what is sent, how it travels, what is felt where it arrives |
@@ -35,6 +37,7 @@ pub mod books;
 pub mod gauge;
 pub mod grains;
 mod hand;
+pub mod kept;
 pub mod motion;
 pub mod open;
 pub mod place;
@@ -43,6 +46,7 @@ mod save_signals;
 pub mod signal;
 pub mod step;
 pub mod store;
+pub mod table;
 pub mod world;
 
 pub use books::{AccountRow, Totals};

@@ -235,6 +235,22 @@ impl World {
     pub fn books(&self) -> Result<Totals> {
         self.totals()?.minus(&self.placed)
     }
+    /// Is what is bound the same as if all laws were bound from nothing now? An error says what is not. It costs as much as binding everything, so it is
+    /// for tests alone. Numbers of laws, islands and gauges may differ: they hang on what came and went before ([`super::table`]).
+    pub fn check_kept(&self) -> Result<()> {
+        let (mut places, mut stores) = (self.places.clone(), self.stores.clone());
+        let made = Binding::make(&self.book, &mut places, &mut stores)?;
+        let other = match self.binding.differs(&made) {
+            None if stores != self.stores || places != self.places => {
+                Some("the stores that laws need".to_string())
+            }
+            other => other,
+        };
+        match other {
+            None => Ok(()),
+            Some(what) => Err(LawsError::why(format!("{what}: not as if bound anew"))),
+        }
+    }
     /// What the outside gave and took.
     pub fn account(&self) -> Vec<AccountRow> {
         super::books::account(&self.book, &self.stores)
