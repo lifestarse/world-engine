@@ -406,20 +406,30 @@ fn a_runner_whose_food_runs_out_slows_down_and_never_goes_backwards() {
     }
 }
 
-/// The same, but what holds against it goes with the speed itself, so the speed falls to nothing and slips past it by a hair.
+/// A cart that is pulled by this row, and a drag that goes with its speed.
+fn pulled_and_rubbed(pull: Value) -> Value {
+    json!([
+        {"id": "pulls", "on": ["a"], "do": [pull]},
+        {"id": "rubs", "on": ["a", "b"], "do": [{"push": "-l.drag*a.vx", "along": "x", "to": "b"}]}
+    ])
+}
+
+/// The cart for these laws: 100 kg and a pull of 100 N, with this food and speed.
+fn cart(food: &str, v: &str) -> Value {
+    let p = json!({
+        "stuff": {"ore": "100 kg"}, "energy": {"food": food}, "par": {"pull": "100 N"}, "state": {"vx": v}
+    });
+    let q = json!({"stuff": {"ore": "10 kg"}});
+    pair(p, q, json!({"drag": "50 kg s^-1"}))
+}
+
+/// Like the runner above, but what holds against it goes with the speed itself, so the speed falls to nothing and slips past it by a hair.
 #[test]
 fn a_cart_whose_food_runs_out_comes_to_rest_and_time_goes_on() {
-    let laws = json!([
-        {"id": "pulls", "on": ["a"], "do": [{"push": "a.pull", "along": "x", "by": "a.food"}]},
-        {"id": "rubs", "on": ["a", "b"], "do": [{"push": "-l.drag*a.vx", "along": "x", "to": "b"}]}
-    ]);
-    let cart = |food: &str, v: &str| {
-        let p = json!({
-            "stuff": {"ore": "100 kg"}, "energy": {"food": food}, "par": {"pull": "100 N"}, "state": {"vx": v}
-        });
-        let q = json!({"stuff": {"ore": "10 kg"}});
-        pair(p, q, json!({"drag": "50 kg s^-1"}))
-    };
+    // The heat of braking warms the cart; it does not go back into the food.
+    let laws = pulled_and_rubbed(json!(
+        {"push": "a.pull", "along": "x", "by": "a.food", "to": "a"}
+    ));
     for (tol, most) in [(World::TOLERANCE, 2000), (TIGHT, 10_000)] {
         let mut w = world(laws.clone(), &cart("1e5 J", "0 m s^-1"), tol);
         let end = go(&mut w, 1_200_000, 12);
@@ -442,6 +452,22 @@ fn a_cart_whose_food_runs_out_comes_to_rest_and_time_goes_on() {
         near(warmth(&end, "q") + warmth(&end, "p"), 4.5, 1e-6);
         no_gaps(&end);
         assert!(w.work().0 < most, "{} steps at {tol}", w.work().0);
+    }
+}
+
+/// A push that names only its payer gives the work of braking back to it: `to` is who takes it, and without `to` that is `by`.
+#[test]
+fn a_push_that_brakes_and_names_only_its_payer_fills_the_payer() {
+    let laws = pulled_and_rubbed(json!({"push": "a.pull", "along": "x", "by": "a.food"}));
+    for tol in BOTH {
+        let mut w = world(laws.clone(), &cart("0 J", "-0.3 m s^-1"), tol);
+        // It stands still after 2 s x ln(1.15) = 0.2795 s.
+        let end = go(&mut w, 280, 1);
+        near(get(&end, "p", "vx"), 0.0, 5e-3);
+        // 100 N over the way of the test above.
+        near(get(&end, "p", "food"), 60.0 - 400.0 * math::ln(1.15), 0.01);
+        near(warmth(&end, "p"), 0.0, 1e-6);
+        no_gaps(&end);
     }
 }
 

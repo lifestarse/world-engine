@@ -15,8 +15,12 @@ use crate::book::Grain;
 use crate::error::{LawsError, Result};
 use std::collections::BTreeMap;
 
-/// Work below this share of push times speeds is the rounding of a push that does none.
+/// Work below this share of push times speeds is the rounding of a push that does none, and a speed of one against another below this share of
+/// their speeds is rest.
 const SLACK: f64 = 1e-12;
+/// A rest of energy up to this share of the largest energy of motion is rounding. Two whose speeds were made equal within [`SLACK`] may have changed
+/// theirs by nearly so much.
+const ENERGY_SLACK: f64 = 1e-11;
 
 /// Grains on a store because of motion.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +29,9 @@ pub(super) struct Paid {
     pub deed: Option<usize>,
     pub store: SlotId,
     pub grains: Grains,
+    /// Only for a rest that is no more than the rounding of the energies of motion, and that a push has to take: the heat of the node that moves.
+    /// It takes what the store of the push has not ([`super::post`]).
+    pub rounding: Option<SlotId>,
 }
 
 /// What the motion of a step comes to.
@@ -70,6 +77,8 @@ pub(super) enum Cut {
 /// * **New speed**: m1 v1 = m0 v0 + sum of P + what came - what went, which is v1 = v0 + A + D with moved mass, also for one that has run empty. An inertia that
 ///   changes by a state keeps m v in the same way. A mover without anything that changes its speed or inertia keeps the bits of its speed. A speed keeps within its
 ///   limits like any state.
+/// * **Rest is rest.** If a push brakes two against each other and at the end their speeds differ by rounding only, the one with the smaller inertia gets the
+///   speed of the other ([`Motion::level_out`]). The last bit of a speed may be too coarse for the push that is left, and the two would never meet.
 /// * **Mean speed** w: (v0 + v1)/2 without moved mass and changed inertia; then the work is exact. With moved mass that at which the pushes leave nothing to the
 ///   rest: (m0 b + m1 (b + D) + (m1 - m0) A/4) / (m0 + m1), in an event v0 + A/2. With a changed inertia v0 + (what the solver found for the speed)/2.
 /// * **Work** of a push: W = P (w - w of the node against). W > 0 comes out of `by`, else -W goes into `to`.
@@ -101,19 +110,21 @@ pub(super) fn settle(
         let v = m.new_speed(all.event);
         m.v1 = within(row(ctx, m.mover.speed)?, v)?;
     }
+    all.level_out()?;
     if let Some(cut) = all.drives() {
         return Ok(Err(cut));
     }
     let past_rest = all.past_rest();
-    let moved = all.book()?;
+    let size = all
+        .movers
+        .iter()
+        .fold(0.0, |most: f64, m| most.max(m.size()));
+    let moved = all.book(size)?;
     Ok(Ok(Settled {
         past_rest,
         states: all.states(deeds, manner)?,
         moved,
-        size: all
-            .movers
-            .iter()
-            .fold(0.0, |most: f64, m| most.max(m.size())),
+        size,
     }))
 }
 
@@ -590,6 +601,31 @@ impl<'a> Motion<'a> {
         }
     }
 
+    /// Two that a push brakes against each other and that end with the same speed but for rounding get the same speed: the one with the smaller
+    /// inertia takes that of the other. The energy of that goes into the rest like all rounding.
+    fn level_out(&mut self) -> Result<()> {
+        for s in &self.shoves {
+            let Some(i) = s.against else {
+                continue;
+            };
+            let (of, other) = (&self.movers[s.of], &self.movers[i]);
+            let brakes = s.impulse.signum() * (of.v0 - other.v0) < 0.0;
+            let size = of.v0.abs() + of.v1.abs() + other.v0.abs() + other.v1.abs();
+            let apart = (of.v1 - other.v1).abs();
+            if !brakes || apart == 0.0 || apart > SLACK * size {
+                continue;
+            }
+            let (lighter, v) = if of.m1 <= other.m1 {
+                (s.of, other.v1)
+            } else {
+                (i, of.v1)
+            };
+            let m = &mut self.movers[lighter];
+            m.v1 = within(row(self.ctx, m.mover.speed)?, v)?;
+        }
+        Ok(())
+    }
+
     /// See [`Settled::past_rest`].
     fn past_rest(&self) -> Vec<(usize, f64)> {
         if self.event {
@@ -665,8 +701,8 @@ impl<'a> Motion<'a> {
         Grains::of(&row(self.ctx, store)?.name, joules, Grain::Fine)
     }
 
-    /// Work, packets and rests, when the new speeds are known.
-    fn book(&mut self) -> Result<Vec<Paid>> {
+    /// Work, packets and rests, when the new speeds are known. `size` is [`Settled::size`].
+    fn book(&mut self, size: f64) -> Result<Vec<Paid>> {
         let mut out = Vec::new();
         for s in std::mem::take(&mut self.shoves) {
             let speed = self.movers[s.of].mean(self.event);
@@ -678,6 +714,7 @@ impl<'a> Motion<'a> {
                 deed: Some(s.deed),
                 store,
                 grains: all.negated(),
+                rounding: None,
             });
             let mut own = all;
             if let Some((i, w)) = other {
@@ -703,6 +740,7 @@ impl<'a> Motion<'a> {
                     deed: Some(p.deed),
                     store: p.heat,
                     grains: energy,
+                    rounding: None,
                 }),
             }
         }
@@ -725,10 +763,13 @@ impl<'a> Motion<'a> {
                 let why = "its energy of motion has changed, and nobody pays for it";
                 return Err(LawsError::why(why).at(&m.mover.node));
             };
+            let by_push = !by_mass && !m.spun();
+            let small = m.rest.amount(Grain::Fine).abs() <= ENERGY_SLACK * size;
             out.push(Paid {
                 deed,
                 store,
                 grains: m.rest,
+                rounding: (by_push && small).then_some(m.mover.heat),
             });
         }
         out.retain(|p| !p.grains.is_zero());
@@ -1178,6 +1219,27 @@ mod tests {
             for (a, manner) in [(0.5 * much, SECOND), (-much, SECOND), (much, Manner::Event)] {
                 assert!(past(&[(pulls.clone(), vec![a])], manner).is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn two_that_a_push_brings_to_rest_within_the_rounding_have_one_speed() {
+        let w = scene();
+        let pulls = law(&w, vec![push(&w, "t.a.E.held", true)], Vec::new());
+        // 3 m/s; the speed between the two changes by a (1 + 2/6).
+        let ends = |much: f64| {
+            let o = run(&w, &[(pulls.clone(), vec![-2.25 * much])], &[], SECOND).unwrap();
+            (o.of(&w, "t.a.u"), o.of(&w, "t.b.u"))
+        };
+        for off in [0.0, 1e-15, -1e-15, 2e-13, -2e-13] {
+            let (ua, ub) = ends(1.0 + off);
+            assert_eq!(ua, ub, "{off}");
+            near(ua, 0.75);
+        }
+        // More than rounding stays as it is.
+        for off in [1e-9, -1e-9] {
+            let (ua, ub) = ends(1.0 + off);
+            assert!((ub - ua - 3.0 * off).abs() < 1e-12, "{ua} {ub}");
         }
     }
 

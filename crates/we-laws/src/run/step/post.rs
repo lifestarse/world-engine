@@ -6,7 +6,7 @@ use super::super::store::{SlotId, StoreRow};
 use super::super::world::GapNote;
 use super::eval::{level, refused, seat, MOTION_OUT_OF_HEAT, NO_INERTIA};
 use super::heat::{last_heat, owing};
-use super::impulse::{settle, Cut, Settled};
+use super::impulse::{settle, Cut, Paid, Settled};
 use super::shares::{crumbs, for_what_stays, pulls, ran_dry, rough_pulls, shrink};
 use super::Ctx;
 use crate::book::Grain;
@@ -90,7 +90,9 @@ pub(super) struct Deed<'a> {
 ///   are booked with the rest, and only then is it known what a push costs. If the payer has not so much, all laws that draw from it are cut by one factor
 ///   and it is settled again: a payer that runs out stops the push. But a push that began by braking needs no payer until the two are at rest against
 ///   each other, so in a running row it always does as much as brings them there (`Settled::past_rest`), and from then on no more, also when
-///   other laws are cut after it. A push out of heat that would drive, and a law after which an inertia
+///   other laws are cut after it. Nor does it need one for rounding: the energies of motion are large numbers, and what they are off by may be more
+///   than a slight braking gives. What its store has not of that comes out of the heat of the node that moves (`rounding_to_heat`).
+///   A push out of heat that would drive, and a law after which an inertia
 ///   would not stay above 0, are cut too (`Cut`); `ran_dry` then asks for a shorter step, and the shortest one takes it as it is.
 /// * **An event spends what its own motion brings.** So for an event motion is settled once before anything is judged (`brought`), as if all of it
 ///   were done, and what a store gains by that counts as coming in. What is booked is settled afterwards as always.
@@ -159,7 +161,7 @@ pub fn post(
             return Ok(undone(ctx, start, short, early, gaps));
         }
         let values = stand(ctx, island, start, &plain, &deeds, instant)?;
-        let settled = match settle(ctx, isl, start, &values, &deeds, manner)? {
+        let mut settled = match settle(ctx, isl, start, &values, &deeds, manner)? {
             Ok(settled) => settled,
             Err(cut) => {
                 early = true;
@@ -182,6 +184,7 @@ pub fn post(
         for paid in &settled.moved {
             add(ctx, &mut all, paid.store, paid.grains)?;
         }
+        rounding_to_heat(ctx, &deeds, &mut all, &mut settled)?;
         all.retain(|_, x| !x.is_zero());
         let Some(unpaid) = unpaid(ctx, start, &deeds, &all, &settled, instant)? else {
             break (all, settled);
@@ -327,6 +330,63 @@ fn cut_down(deeds: &mut [Deed<'_>], cut: Cut, instant: bool, stop: bool) -> Vec<
         }
     }
     gaps
+}
+
+/// The rounding of the energies of motion is no reason to cut a push that brakes: with nothing in its store it would never do the last bit that
+/// brings two to rest. So what such a store lacks because of rounding comes out of the heat of the node that moves, to the grain. Only for deeds that
+/// take nothing else from the store; one that drives must pay.
+fn rounding_to_heat(
+    ctx: &Ctx<'_>,
+    deeds: &[Deed<'_>],
+    all: &mut BTreeMap<SlotId, Grains>,
+    settled: &mut Settled,
+) -> Result<()> {
+    let rounded = settled.moved.iter();
+    let rounded = rounded.filter(|p| p.rounding.is_some() && p.grains.is_negative());
+    let stores: BTreeSet<SlotId> = rounded.map(|p| p.store).collect();
+    for store in stores {
+        let Some(lack) = lacking(ctx, all, |s| s == store)? else {
+            continue;
+        };
+        let (name, grain) = (&lack.row.name, lack.grain);
+        let mut under = lack.under;
+        // What each deed does to the store without the rounding.
+        let mut own = vec![Grains::ZERO; deeds.len()];
+        for (sum, d) in own.iter_mut().zip(deeds) {
+            for (_, x) in grains(ctx, d)?.into_iter().filter(|(s, _)| *s == store) {
+                *sum = sum.add_to(name, x, grain)?;
+            }
+        }
+        let paid = settled.moved.iter();
+        for p in paid.filter(|p| p.store == store && p.rounding.is_none()) {
+            if let Some(sum) = p.deed.and_then(|k| own.get_mut(k)) {
+                *sum = sum.add_to(name, p.grains, grain)?;
+            }
+        }
+        let mut from_heat = Vec::new();
+        for p in settled.moved.iter_mut().filter(|p| p.store == store) {
+            let Some(heat) = p.rounding.filter(|_| p.grains.is_negative()) else {
+                continue;
+            };
+            let sum = p.deed.and_then(|k| own.get(k));
+            if under.is_zero() || sum.is_none_or(|sum| sum.is_negative()) {
+                continue;
+            }
+            let part = under.min(p.grains.negated());
+            under = under.add_to(name, part.negated(), grain)?;
+            p.grains = p.grains.add_to(name, part, grain)?;
+            add(ctx, all, store, part)?;
+            add(ctx, all, heat, part.negated())?;
+            from_heat.push(Paid {
+                deed: p.deed,
+                store: heat,
+                grains: part.negated(),
+                rounding: None,
+            });
+        }
+        settled.moved.extend(from_heat);
+    }
+    Ok(())
 }
 
 /// A payer of motion that has not so much.
@@ -956,6 +1016,60 @@ mod tests {
         assert_eq!(get(&w, "t.a", "kg.k3"), 0.0);
         assert_eq!(get(&w, "t.a", "mark"), 1.0);
         assert!(w.books().unwrap().is_zero());
+    }
+
+    #[test]
+    fn a_push_with_an_empty_store_brings_to_rest_whatever_the_rounding() {
+        let laws = json!([{"id": "pulls", "on": ["a", "b"], "num": {"force": "100 N"}, "do": [
+            {"push": "force", "along": "p", "by": "a.held", "against": "b"}
+        ]}]);
+        let mut out_of_heat = 0;
+        for i in 0..100 {
+            let v = 3.0 + 0.0371 * f64::from(i);
+            let a = json!({
+                "stuff": {"k1": "100 kg"}, "energy": {"held": "0 J"}, "state": {"u": format!("{v} m s^-1")}
+            });
+            let b =
+                json!({"stuff": {"k1": "300 kg"}, "state": {"u": format!("{} m s^-1", v + 2e-8)}});
+            let thing = json!({"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b"}]});
+            let w = world(laws.clone(), &json!({ "t": thing }));
+            let ctx = w.ctx();
+            let isl = &w.binding.islands[0];
+            let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
+            // 1 ms of the push; it brakes for a tiny part of that and would then drive.
+            let amount = |what: &What| match what {
+                What::Push { .. } => 1e-3,
+                What::Follow { .. } => -1e-3 / 3.0,
+                _ => 0.0,
+            };
+            let flows = isl.laws.iter().map(|l| &w.binding.laws[*l].flows);
+            let amounts: Vec<Vec<f64>> = flows
+                .map(|flows| flows.iter().map(|f| amount(&f.what)).collect())
+                .collect();
+            let running = Manner::Running { length_s: 0.001 };
+            let p = post(&ctx, 0, &isl.laws, &amounts, &start, running).unwrap();
+
+            let at = |name: &str| level(&ctx, &p.values, w.stores.find(name).unwrap());
+            assert_eq!(at("t.a.u"), at("t.b.u"), "{v}");
+            assert!((at("t.a.u") - v).abs() < 2e-8, "{v}");
+            // No more than the rounding of some 1e3 J.
+            assert!((0.0..1e-10).contains(&at("t.a.E.held")), "{v}");
+            // What the stores get is what motion has lost, to the grain.
+            let mut sum = Grains::ZERO;
+            for m in &isl.movers {
+                let kg = if m.node == "t.a" { 100.0 } else { 300.0 };
+                let energy = |values: &[f64]| m.energy(kg, level(&ctx, values, m.speed)).unwrap();
+                sum = sum.plus(energy(&p.values)).unwrap();
+                sum = sum.minus(energy(&start)).unwrap();
+            }
+            for (s, x) in &p.moved {
+                sum = sum.plus(*x).unwrap();
+                let is_heat = isl.movers.iter().any(|m| m.heat == *s);
+                out_of_heat += u32::from(is_heat && x.is_negative());
+            }
+            assert!(sum.is_zero(), "{v}: {sum} grains too many");
+        }
+        assert!(out_of_heat > 0);
     }
 
     /// A tank `a` that is pumped into `b`, and heat passes between them.
