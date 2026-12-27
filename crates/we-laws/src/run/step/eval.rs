@@ -281,8 +281,7 @@ pub fn flags(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Flags {
             }
         });
     }
-    let fed = |s: &SlotId| level(at.ctx, at.values, *s) > 0.0;
-    let on = gate(&law.when, &leaves) && law.eats.iter().all(fed);
+    let on = acts(at, law, &leaves);
     let chooses = on && law.pulse == Pulse::Running && !law.ifs.is_empty();
     Flags {
         on,
@@ -291,6 +290,28 @@ pub fn flags(at: &Point<'_>, law: &Bound, stack: &mut Vec<f64>) -> Flags {
         leaves,
         gap,
     }
+}
+
+/// Does `when` hold, and is there something of all it eats?
+fn acts(at: &Point<'_>, law: &Bound, leaves: &[bool]) -> bool {
+    let fed = |s: &SlotId| level(at.ctx, at.values, *s) > 0.0;
+    gate(&law.when, leaves) && law.eats.iter().all(fed)
+}
+
+/// The same instant for the last look at a step ([`super::guard`]), which every law passes in every step: only `on` of [`flags`], and the leaves,
+/// from which the rest follows.
+pub(super) fn stands(
+    at: &Point<'_>,
+    law: &Bound,
+    leaves: &mut Vec<bool>,
+    stack: &mut Vec<f64>,
+) -> bool {
+    leaves.clear();
+    for leaf in &law.leaves {
+        let margin = run(&at.ctx.book.library, &leaf.margin, at, &[], stack);
+        leaves.push(margin.is_ok_and(|m| holds(leaf, m)));
+    }
+    acts(at, law, leaves)
 }
 
 /// See [`Flags::sides`]. None: a rate cannot be worked out.

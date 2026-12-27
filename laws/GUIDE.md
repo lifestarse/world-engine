@@ -890,6 +890,9 @@ A gap has a place (`at`), a `sort` and a `text`. It is told once, with the first
 If more than 100000 signals are on their way, the run ends with an error. Look for three or more nodes that answer each other's pulses: the pulses double at every hop. Let an answer need something that
 is used up, or count the answers in a state.
 
+If the run ends with `... is not taken, by a fault of the kernel and not of the laws`, a step came out as none may: a number that is not finite, a store beyond its limits, books that do not close, or a condition
+that changed unseen. The world stands as before that step. The kernel must be mended, not your description; send the files with the text of the error.
+
 ## 11. What is refused, and what to do
 
 The first cell is a file in short. `file` is a whole file. Before the others stands what the row is, and what is left out is filled in so: `law` is an event on `a` that adds 1 to `a.lit`; `do` is the one action of
