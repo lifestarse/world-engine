@@ -98,8 +98,13 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 ///
 /// The ramp of a strict condition is narrow, so a slow row that lifts itself over its own threshold looks there like something that grows
 /// fast. It is not: its rate ends at the top of the ramp. So a `last` step that has no answer, or a rough one because of growth, is worked out
-/// once more with no slope across the ramps (`Ramps::Held`). The rows then leave their ramps by themselves within a few steps, and
-/// what is off by that is no more than what they do in this step. Growth that is still there then is growth of a rate itself.
+/// once more with no slope across the ramps (`Ramps::Held`). The rows then leave their ramps by themselves within a few steps.
+/// Growth that is still there then is growth of a rate itself.
+///
+/// But the second stage reads a row where it may be whole already, and the slopes know only the part of it that acts at the start. If the
+/// whole row is stiff, the second stage throws the store far past its aim, even to where the row sleeps, and there it would stay. The error
+/// shows that. So with held ramps an error above 1 is never passed over. If there is no other answer, the step is then `rough`: with one stage
+/// a row that damps cannot pass its aim. The two stages are taken only if that has no answer either. Each way the gap `too fast` is told.
 ///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
@@ -114,9 +119,16 @@ pub fn solve(
     let calm = |found: &Option<(Trial, bool)>| matches!(found, Some((_, false)));
     let law = |l: usize| ctx.binding.laws.get(l);
     if span.last && !calm(&found) && acting.iter().any(|(l, _)| law(*l).is_some_and(has_ramp)) {
-        let held = work_out(ctx, island, acting, span, Ramps::Held, calls);
-        if found.is_none() || calm(&held) {
-            found = held;
+        let mut held = |span: Span<'_>| work_out(ctx, island, acting, span, Ramps::Held, calls);
+        let fine = held(span);
+        if calm(&fine) {
+            found = fine;
+        } else if found.is_none() {
+            let rough = Span {
+                rough: true,
+                ..span
+            };
+            found = held(rough).or(fine);
         }
     }
     let (mut trial, too_fast) = found?;
@@ -124,7 +136,8 @@ pub fn solve(
         trial.gaps.push(GapNote {
             at: super::name(ctx.binding.islands.get(island)?),
             sort: "too fast".to_string(),
-            text: "something grows too fast for the shortest step; its amount is rough".to_string(),
+            text: "something changes too fast for the shortest step; its amount is rough"
+                .to_string(),
         });
     }
     Some(trial)
@@ -149,7 +162,7 @@ fn without_ramps(law: &Bound) -> Bound {
     law
 }
 
-/// The step of [`solve`], and whether growth makes it rough.
+/// The step of [`solve`], and whether its amounts are off by something that does not die out: by growth, or because ramps are held.
 fn work_out(
     ctx: &Ctx<'_>,
     island: usize,
@@ -312,6 +325,7 @@ fn work_out(
     factors.solve(&mut k1)?;
     let mut moving = factors.pivots.iter().zip(&k1);
     let grows = moving.any(|(pivot, k)| *pivot < FAST_PIVOT && *k != 0.0);
+    let lasts = grows || ramps == Ramps::Held;
     for (i, f) in flow1.iter_mut().enumerate() {
         *f += along(i, &k1);
     }
@@ -337,7 +351,7 @@ fn work_out(
             first,
             gaps,
         };
-        return sound.then_some((trial, grows));
+        return sound.then_some((trial, lasts));
     }
 
     let mut rate1 = Vec::with_capacity(rate0.len());
@@ -476,7 +490,7 @@ fn work_out(
         first,
         gaps,
     };
-    all_sound.then_some((trial, grows && error > 1.0))
+    all_sound.then_some((trial, lasts && error > 1.0))
 }
 
 /// The amounts of all flows in one row, cut into those of each law.
@@ -938,6 +952,9 @@ mod tests {
         assert!(grows.solve(&mut [0.0]).is_some());
     }
 
+    const TOO_FAST: &str =
+        "t.a too fast: something changes too fast for the shortest step; its amount is rough";
+
     #[test]
     fn what_grows_faster_than_the_shortest_step_can_follow_is_told() {
         let grows = |by: &str| {
@@ -952,9 +969,7 @@ mod tests {
         }
         // e in 1 ms: followed, but not exactly. It ends at 1000.
         let (w, gaps) = grows("1000 s^-1*(1+a.x)*(1-a.x/1000)");
-        let told =
-            "t.a too fast: something grows too fast for the shortest step; its amount is rough";
-        assert_eq!(gaps, [told]);
+        assert_eq!(gaps, [TOO_FAST]);
         near(&w, "x", 1000.0, 1.0);
         // e in 1 s.
         let (w, gaps) = grows("1 s^-1*(1+a.x)*(1-a.x/1000)");
@@ -1003,6 +1018,26 @@ mod tests {
         near(&w, "y", 0.01, off);
         steps.push(w.work().0);
         assert!(steps.iter().all(|n| *n < 200), "{steps:?}");
+    }
+
+    /// After 1 ms the row does a tenth of itself, but the second stage of the next step sees it whole. It must not throw x below 0, where the
+    /// row would sleep for ever.
+    #[test]
+    fn a_stiff_row_that_starts_on_its_ramp_reaches_its_aim_and_is_told() {
+        let seeps =
+            json!({"id": "l1", "on": ["a"], "do": [{"state": "a.x", "by": "0.00001 s^-1"}]});
+        for (by, want, off) in [
+            ("3000 s^-1*(1-a.x)", 1.0, 1e-3),
+            ("30000 s^-1*(1-a.x)", 1.0, 1e-3),
+            ("1e5 s^-1*(1-a.x)", 1.0, 1e-3),
+            ("1e6 s^-1*(1-a.x)", 1.0, 1e-3),
+            // Not stiff, but the step in which it leaves the ramp is off by more than is allowed.
+            ("1 s^-1", 1.0, 3e-3),
+        ] {
+            let (w, gaps) = after_ms(1000, json!([seeps, adds("l2", "a.x>0", "a.x", by)]));
+            assert_eq!(gaps, [TOO_FAST], "{by}");
+            near(&w, "x", want, off);
+        }
     }
 
     /// Low on the ramp the row does so small a part of itself that a step can be taken, roughly and told; above it there is none.
