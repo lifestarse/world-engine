@@ -19,26 +19,25 @@ Status: OPEN. This is branch 1, "laws-run", of the plan in design.md, section 15
 
 ## 2. State of the tests, and what is OPEN before the merge
 
-Tested at 610208f, on 2026-12-27. Later commits need the same runs again.
+Tested at e722293: all tests of we-laws and we-cli, 954 passed, 0 failed, 0 ignored. Later commits need the same runs again.
 
-* Clippy (all targets) and build of we-laws and we-cli: no warning in either. Two old warnings stand in we-contracts and we-perception.
-* All tests of we-laws and we-cli: 950 passed, 0 failed, 0 ignored.
+* Clippy (all targets) and build of we-laws and we-cli were noted at 610208f: no warning in either. Two old warnings stand in we-contracts
+  and we-perception.
 * The tests of we-core passed at 9388c90 or later; the crate has not changed since 9388c90. The crate plan (`workspace` in we-world)
   passed at 9388c90.
-* A check with faults put in on purpose, and with the program itself, found each part proved but two: a rate that is flat at the start
-  of a shortest step and cut off within it, and that `carriers` in `run/step/solve.rs` counts stuff.
+* A check with faults put in on purpose, and with the program itself, was made at 610208f. It found each part proved but two: a rate
+  that is flat at the start of a shortest step and cut off within it (now `stopped`, entry 76), and that `carriers` in
+  `run/step/solve.rs` counts stuff. For that `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too; whether
+  it fails if stuff is left out has not been tried.
 
-**Changed after 610208f, neither built nor run yet:**
+**Changed after e722293, neither built nor run yet:**
 
-* The first is answered by `stopped` in `run/step/solve.rs` (entry 76). Only a model of one store has been run. If a test fails, look first
-  at what takes steps of 1 ms with a large error (`a.balloon`, `a.rocket`, friction and impacts): it could now get `too fast`. Find the
-  cause before an expected value is changed.
-* The second: `a_crumb_that_is_filled_with_hot_stuff_is_no_gap` now runs without motion too. Whether it then fails if stuff is left
-  out of `carriers` has not been tried.
-* The first change told a false `too fast` in `a_cart_whose_food_runs_out_comes_to_rest_and_time_goes_on`: a push had braked to rest and had
-  nothing to drive with. `stopped` now tells no gap if only the end of a payer or another store cuts a rate off (entry 76). The part of
-  that test with the tight tolerance comes after the place where it failed and has not been seen to pass since. A giver of heat below
-  about 1 K still counts as a cut that is told: a gap too many at most.
+* A rate that is flat on both sides of its aim stood still far from it without a gap. Running the program showed it, also for a sledge that dry
+  friction should hold. `turned_back` in `run/step/solve.rs` answers it (entry 76), with four new tests. Only a model of one store has
+  been run. If a test fails, look first at what takes steps of 1 ms with a large error (friction, impacts, `a.balloon`,
+  `a.rocket`): it could now get `too fast`. Find the cause before an expected value is changed.
+
+**What `stopped` still tells too often:** a giver of heat below about 1 K counts as a cut that is told: a gap too many at most.
 
 **What changed between 9388c90 and 610208f** (all of it is in the runs at 610208f):
 
@@ -61,8 +60,8 @@ Tested at 610208f, on 2026-12-27. Later commits need the same runs again.
 
 OPEN:
 
-1. Build, clippy and all tests of we-laws and we-cli for the changes after 610208f. Then replace the counts here and the speeds in
-   section 5; the law calls can change.
+1. Build, clippy and all tests of we-laws and we-cli for the change after e722293. Run the thing `guide_stays` of the guide by hand with a
+   `guide_creep` of 0.001 and 0.0001 too. Then replace the counts here and the speeds in section 5; the law calls can change.
 2. Run the tests of the whole workspace once, at the commit that is to be merged. This has not been done on this branch.
 3. The ten blind descriptions were made before 4fb8273. That commit answers their 4 blocking findings. The trial has not
    been repeated.
@@ -98,9 +97,8 @@ Each is refused by name with "not in this build yet", except `pass`.
 
 **Can still be wrong without a gap** (against the rule of the kernel; mend it or let the owner accept it):
 
-1. A rate that is flat on both sides of its aim, such as `-5000 s^-1*max(-1, min(1, a.x))`, can stand still far from the aim, because
-   the two stages of a shortest step cancel (seen in a model of one store, not yet in the kernel). A rate that is cut off within a
-   shortest step but keeps more than 1 % of itself, or whose cut hangs only on another store, can still pass its aim (entry 73).
+1. A rate that is cut off within a shortest step but keeps more than 1 % of itself in the same direction, or whose cut hangs only on
+   another store, can still pass its aim (entry 73). A rate that turns round no longer does (`turned_back`, entry 76; not built yet).
 2. In a longer step the error estimate vanishes if rate times step is almost exactly 3.414, so a throw can pass untold, also
    that of a rate that a function cuts off. In a shortest step such a cut on a speed or a heat can be missed if the mass of the node
    changes much in the same ms (entry 76).
@@ -124,7 +122,7 @@ Each is refused by name with "not in this build yet", except `pass`.
 13. What is felt of a lasting signal can be a tenth and one step old. Sums and energy taken from it inherit that.
 14. The order of `members` in a group of the library changes the hash of the book.
 
-**Speed**, measured at 610208f with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether the
+**Speed**, measured at 610208f (out of date: at e722293 the stone needs 4610 law calls; measure anew after the change above) with `cargo run --release -p we-laws --example speed` (shortest of 5 runs; whether the
 machine was idle was not noted, a second start gave the same within 2 %). The calls of the prototype were counted before the dam got `z`:
 
 | Thing | Run | Steps | Law calls | Calls in the prototype | Per call | Per step |
@@ -135,7 +133,7 @@ machine was idle was not noted, a second start gave the same within 2 %). The ca
 
 The time per call holds everything: solving, posting and the search for conditions too. design.md, section 12, estimated about
 25 ms for the dam and 2 ms for the stone, so the kernel is about 6 and 2 times slower than that. What the second look at a
-shortest step (`instead`, `stopped`) and the copy at each arrival cost by themselves has not been measured.
+shortest step (`instead`, `turned_back`, `stopped`) and the copy at each arrival cost by themselves has not been measured.
 
 What the kernel leaves out by design stands in design.md, section 16, and in `laws/GUIDE.md`, section 13.
 
