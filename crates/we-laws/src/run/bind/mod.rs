@@ -382,9 +382,12 @@ fn replaced_at(law: &Law, site: Site, because: String) -> Asleep {
     }
 }
 
-/// Which laws give way at which places: by law and place, who takes it, and for which reaction (None: for all).
+/// Who takes a place: for which reaction (None: for all), and the law.
+type Taker = (Option<String>, String);
+
+/// Which laws give way at which places: by law and place, who takes it.
 #[derive(Default)]
-struct Replaced(BTreeMap<(String, String), Vec<(Option<String>, String)>>);
+struct Replaced(BTreeMap<(String, String), Vec<Taker>>);
 
 impl Replaced {
     fn note(&mut self, law: &Law, site: &Site) {
