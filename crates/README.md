@@ -14,6 +14,7 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 1 | `we-checks` | Dice, reference body tables, capacities, checks, contests, combat kernel, saves, persuasion, approximate quantities | p6-checks, s05-names (3.12 approximate quantities) | core |
 | 1 | `we-names` | Procedural languages and names, name registry | s05-names (all but the approximate quantities of 3.12) | core |
 | 1 | `we-planet` | Planet generation and surface queries | s03-planet-life | core |
+| 1 | `we-laws` | Laws, kinds and things as data: formula language with units, library of formulas, books and described things with every refusal, and the kernel that steps placed things in whole grains, with pushes, height and motion, lets signals travel and be heard, finds events to the ms, saves and reopens. The shipped data stand in [../laws/](../laws/README.md), and [../laws/GUIDE.md](../laws/GUIDE.md) tells how to write new ones; the crate opens no file. `cargo run --release -p we-laws --example speed` measures its steps and law calls | DECISIONS.md 72 to 75 | core |
 | 2 | `we-cosmos` | Address tree, planet service, life and species, assembly of one consistent PlanetModel | s02-core-laws-cosmos, s03-planet-life | core, contracts, astro, sky, planet |
 | 2 | `we-body` | Physiology of one organism | s06-body | core, contracts, checks |
 | 2 | `we-perception` | Senses and the sealed per-agent knowledge ledger | s08-knowledge-perception | core, contracts, checks |
@@ -29,14 +30,14 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 4 | `we-acts-social` | Action families B: violence, motion, knowledge, exchange, talk, play/art/faith | s13-acts-families-b | core, contracts, checks, names, body, perception, fight, acts, society, mind, space |
 | 5 | `we-links` | Scene context and ordered cross-subsystem scene systems | w2-world-links | core, contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim |
 | 6 | `we-world` | Engine facade: scheduler and LOD, scene loop, controller API, persistence | w3-world-stage-scene, w1-world-core-life, w2-world-links | core, contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links |
-| 7 | `we-cli` | Binary `we`: CLI and headless JSON-lines server | ARCHITECTURE.md 10 | core, contracts, world |
+| 7 | `we-cli` | Binary `we`: CLI and headless JSON-lines server | ARCHITECTURE.md 10 | core, contracts, laws, world |
 
 ## Waves
 
 | Wave | Crates |
 |---|---|
 | 0 | `we-core` |
-| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet` |
+| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet`, `we-laws` |
 | 2 | `we-cosmos`, `we-body`, `we-perception`, `we-environ`, `we-fight`, `we-acts` |
 | 3 | `we-society`, `we-mind`, `we-space`, `we-hazards` |
 | 4 | `we-sim`, `we-acts-material`, `we-acts-social` |
@@ -86,5 +87,5 @@ checks. Run `cargo fmt --check` and `cargo clippy --workspace --features we-astr
 (ARCHITECTURE.md 11) by hand: the workspace clippy lints, such as the ban on `HashMap` and `f64::mul_add`, are set
 to `warn`, so only clippy with `-D warnings` fails on them. Without the feature named, clippy skips
 `crates/we-astro/src/orbits/nbody.rs`: only test builds turn `nbody` on by themselves. The command does not lint
-test code. `cargo fmt --check` fails on the current tree in all 23 crates, whatever your
+test code. `cargo fmt --check` fails on the current tree in 23 of the 24 crates (all but `we-laws`), whatever your
 change is (open in `requests/we-world.md`).

@@ -1,0 +1,4561 @@
+{
+ "from": "attack.py river",
+ "about": "a dam breach into a river of 160 reaches: sparse solving",
+ "seed": 1,
+ "strict": false,
+ "book": {
+  "world": {
+   "T_air": "288.15 K",
+   "p_air": "101325 Pa",
+   "g": "9.80665 m s^-2",
+   "rho_air": "1.225 kg m^-3",
+   "H_air": "8000 m",
+   "rho_w": "1000 kg m^-3",
+   "c": "299792458 m s^-1",
+   "G": "6.6743e-11 m^3 kg^-1 s^-2"
+  },
+  "cycles": {
+   "day": "86400 s",
+   "year": "31556952 s"
+  },
+  "fields": [
+   "height"
+  ],
+  "motions": {
+   "x": {
+    "speed": "vx",
+    "inertia": "m"
+   },
+   "y": {
+    "speed": "vy",
+    "inertia": "m"
+   },
+   "z": {
+    "speed": "vz",
+    "inertia": "m"
+   },
+   "turned": {
+    "speed": "spin",
+    "inertia": "I"
+   }
+  },
+  "with_mass": [
+   {
+    "store": "height",
+    "energy": "w.g*(a.z-b.z)"
+   }
+  ],
+  "paths": [
+   "air",
+   "rays",
+   "touch",
+   "flow",
+   "push",
+   "work",
+   "hand",
+   "mouth"
+  ],
+  "words": {
+   "lit": [
+    "1",
+    "share of the pile that glows"
+   ],
+   "kg0": [
+    "kg",
+    "fuel or water at the start"
+   ],
+   "dense": [
+    "kg m^-3",
+    "density of the solid"
+   ],
+   "stick": [
+    "m",
+    "thickness of a stick"
+   ],
+   "gap": [
+    "1",
+    "share of empty space in the pile"
+   ],
+   "face": [
+    "m^2",
+    "surface that boils, freezes or is heated"
+   ],
+   "lid": [
+    "m^2",
+    "surface that sends heat rays"
+   ],
+   "spread": [
+    "s",
+    "time in which a glow grows e-fold"
+   ],
+   "shines": [
+    "1",
+    "share of the fire heat that leaves as rays"
+   ],
+   "lumens": [
+    "lm W^-1",
+    "light per watt of fire"
+   ],
+   "cg1": [
+    "J kg^-1 K^-1",
+    "unit of heat capacity"
+   ],
+   "draught": [
+    "W K^-1",
+    "heat carried by air or touch per degree"
+   ],
+   "opening": [
+    "m^2",
+    "open area to the air"
+   ],
+   "view": [
+    "1",
+    "share of the view"
+   ],
+   "sets_off": [
+    "K",
+    "temperature that opens the store"
+   ],
+   "to_air": [
+    "1",
+    "share of a sudden release that goes into blast"
+   ],
+   "to_light": [
+    "1",
+    "share that goes into light"
+   ],
+   "to_ground": [
+    "1",
+    "share that shakes the ground"
+   ],
+   "open": [
+    "1",
+    "1: the store called held is open"
+   ],
+   "held": [
+    "J",
+    "energy that is set free at once when open is 1"
+   ],
+   "touch": [
+    "1",
+    "1: joined to air and ground"
+   ],
+   "area": [
+    "m^2",
+    "water surface"
+   ],
+   "z": [
+    "m",
+    "height above the zero of the place"
+   ],
+   "rough": [
+    "s m^-1/3",
+    "Manning roughness"
+   ],
+   "crest": [
+    "1",
+    "1: the water can go over or through this wall"
+   ],
+   "width": [
+    "m",
+    "width of an opening or a bed"
+   ],
+   "sill": [
+    "m",
+    "height of the lowest edge"
+   ],
+   "tc": [
+    "Pa",
+    "shear stress at which soil starts to move"
+   ],
+   "face_slope": [
+    "1",
+    "slope of the outer face"
+   ],
+   "thick": [
+    "m",
+    "thickness"
+   ],
+   "top": [
+    "m",
+    "height of the wall"
+   ],
+   "length": [
+    "m",
+    "length along the way"
+   ],
+   "size": [
+    "m",
+    "diameter"
+   ],
+   "strong": [
+    "Pa",
+    "stress at which it gives"
+   ],
+   "v0": [
+    "m s^-1",
+    "speed that counts as standing still"
+   ],
+   "facing": [
+    "1",
+    "front area per size squared"
+   ],
+   "flat": [
+    "m",
+    "how much wider it has become"
+   ],
+   "vx": [
+    "m s^-1",
+    "speed along x"
+   ],
+   "vz": [
+    "m s^-1",
+    "speed upward"
+   ],
+   "x": [
+    "m",
+    "place along x"
+   ],
+   "y": [
+    "m",
+    "place along y"
+   ],
+   "radius": [
+    "m",
+    "radius of a planet"
+   ],
+   "core": [
+    "1",
+    "share of the mass in the core"
+   ],
+   "core_r": [
+    "1",
+    "core radius as a share of the radius"
+   ],
+   "to_motion": [
+    "1",
+    "share of heat that can become motion"
+   ],
+   "flying": [
+    "J",
+    "motion of parts flying apart"
+   ],
+   "apart": [
+    "m s^-1",
+    "speed at which the parts leave each other"
+   ],
+   "room": [
+    "m^3",
+    "space for gas"
+   ],
+   "su": [
+    "Pa",
+    "tensile strength of the wall"
+   ],
+   "Do": [
+    "m",
+    "outer diameter"
+   ],
+   "Di": [
+    "m",
+    "inner diameter"
+   ],
+   "wall": [
+    "m^2",
+    "hole that opens when the wall gives"
+   ],
+   "catch": [
+    "m^2",
+    "surface that takes up heat rays"
+   ],
+   "whole": [
+    "1",
+    "1: still in one piece"
+   ]
+  },
+  "kinds": {
+   "dry_wood": {
+    "of": {
+     "C": 0.4445,
+     "H": 0.0622,
+     "O": 0.4933
+    },
+    "h": "-5.65e6 J kg^-1",
+    "c_p": "1500 J kg^-1 K^-1",
+    "src": "h from fuel.heating_value and the heats of CO2 and water"
+   },
+   "water": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-15.866e6 J kg^-1",
+    "c_p": "4181 J kg^-1 K^-1"
+   },
+   "steam": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-13.423e6 J kg^-1",
+    "c_p": "2000 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.018015 kg mol^-1"
+   },
+   "oxygen": {
+    "of": {
+     "O": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "918 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.031998 kg mol^-1"
+   },
+   "nitrogen": {
+    "of": {
+     "N": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "1040 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.028014 kg mol^-1"
+   },
+   "carbon_dioxide": {
+    "of": {
+     "C": 0.2729,
+     "O": 0.7271
+    },
+    "h": "-8.942e6 J kg^-1",
+    "c_p": "1100 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.04401 kg mol^-1"
+   },
+   "rock": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "1000 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "soil": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "800 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "iron": {
+    "of": {
+     "Fe": 1
+    },
+    "c_p": "450 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   }
+  },
+  "checks": [
+   {
+    "id": "heat of burning fits the elements",
+    "on": "kind",
+    "shares": [
+     "C",
+     "H",
+     "O",
+     "N",
+     "S"
+    ],
+    "num": {
+     "cC": "32.76e6 J kg^-1",
+     "cH": "141.8e6 J kg^-1"
+    },
+    "let": {
+     "told": "k.h+cC*k.C+cH*k.H",
+     "fits": "fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"
+    },
+    "when": "k.C>0.05 and fits>0*fits",
+    "needs": "abs(told-fits)<0.15*fits",
+    "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
+   }
+  ],
+  "reactions": [
+   {
+    "id": "wood in air",
+    "turn": {
+     "dry_wood": -1,
+     "oxygen": -1.185,
+     "carbon_dioxide": 1.629,
+     "steam": 0.556
+    },
+    "num": {
+     "feed": 0.3,
+     "T_on": "573 K",
+     "T_flame": "1700 K"
+    },
+    "by": [
+     "burn",
+     "glow.spreads",
+     "glow.dies"
+    ]
+   },
+   {
+    "id": "boiling water",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "boil"
+    ]
+   },
+   {
+    "id": "water and its steam",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "steam.fills"
+    ],
+    "reverse": 1
+   }
+  ],
+  "laws": [
+   {
+    "id": "burn",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "let": {
+     "rate": "a.lit*fire.wood_pile_burning(M0=a.kg0,M=left,rw=a.dense,D=a.stick,s=a.gap)"
+    },
+    "when": "a.lit>0.001 and left>0*left and l.opening>0*l.opening and b.kg.oxygen>b.gaskg*fire.oxygen_limit(Tc=r.T_flame,T=b.T,cg=1370*a.cg1)",
+    "do": [
+     {
+      "turn": "rate",
+      "gas": "b"
+     },
+     {
+      "send": "radiant_heat",
+      "with": {
+       "P": "a.shines*rate*q"
+      },
+      "energy": "a.shines*rate*q",
+      "from": "a"
+     },
+     {
+      "send": "light",
+      "with": {
+       "P": "rate*q",
+       "eta": "a.lumens"
+      }
+     }
+    ],
+    "status": "fit",
+    "path": "rays"
+   },
+   {
+    "id": "glow.spreads",
+    "on": [
+     "a",
+     "r"
+    ],
+    "let": {
+     "need": "1500*j1/k1*max(r.T_on-a.T,0*a.T)+a.kg.water/max(left,1e-6*a.kg0)*2.6e6*j1"
+    },
+    "num": {
+     "k1": "1 K",
+     "j1": "1 J kg^-1"
+    },
+    "when": "a.lit>0.0005 and left>1e-4*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "a.lit*(1.02-a.lit)/a.spread*max(-3,min(1,(r.feed*q-need)/(r.feed*q)))"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "glow.dies",
+    "on": [
+     "a",
+     "r"
+    ],
+    "when": "a.lit>0.0005 and left<1e-3*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "-a.lit/a.spread"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "boil",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "when": "a.T>r.T_b and l.opening>0*l.opening",
+    "do": [
+     {
+      "turn": "r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)",
+      "gas": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "steam.fills",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1",
+     "Mw": "0.018015 kg mol^-1",
+     "k": "2e-6 s m^-1"
+    },
+    "let": {
+     "p": "a.kg.steam/Mw*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening",
+    "do": [
+     {
+      "turn": "k*a.face*(water.saturation_pressure(T=a.T)-p)*left/(left+0.01*a.kg0)"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "radiate",
+    "on": [
+     "a",
+     "b"
+    ],
+    "when": "l.view>0",
+    "do": [
+     {
+      "energy": "heat.radiation_exchange(T1=a.T,T2=b.T,A1=a.lid,A2=1e9*a.lid,e1=0.9,e2=0.9,F12=l.view)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "law",
+    "path": "rays"
+   },
+   {
+    "id": "carried.by.air",
+    "on": [
+     "a",
+     "b"
+    ],
+    "do": [
+     {
+      "energy": "l.draught*(a.T-b.T)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "air"
+   },
+   {
+    "id": "rays.warm",
+    "on": [
+     "a"
+    ],
+    "when": "a.catch>0*a.catch",
+    "do": [
+     {
+      "energy": "a.catch*a.gets.radiant_heat.flux",
+      "from": "radiant_heat",
+      "to": "a"
+     }
+    ],
+    "path": "rays",
+    "status": "law"
+   },
+   {
+    "id": "wall.gives",
+    "on": [
+     "a",
+     "b"
+    ],
+    "event": true,
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1"
+    },
+    "let": {
+     "p": "a.gas*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening and p-w.p_air>strength.vessel_burst(su=a.su,n=0.1,Do=a.Do,Di=a.Di)",
+    "makes_work": "steam and air that expand",
+    "path": "flow",
+    "do": [
+     {
+      "energy": "p*a.room/0.25*(1-(w.p_air/p)^(0.25/1.25))",
+      "from": "a",
+      "to": "a.held"
+     },
+     {
+      "move": "a.gaskg",
+      "of": "gas",
+      "from": "a",
+      "to": "b"
+     },
+     {
+      "state": "l.opening",
+      "by": "l.wall"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "heat.opens",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.T>a.sets_off and a.held>0*a.held and a.open<0.5",
+    "do": [
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "release",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "event": true,
+    "path": "push",
+    "when": "a.open>0.5 and a.held>0*a.held and l.touch>0",
+    "do": [
+     {
+      "send": "air_blast",
+      "with": {
+       "E": "a.to_air*a.held"
+      },
+      "energy": "a.to_air*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "flash",
+      "with": {
+       "E": "a.held",
+       "eta": "a.to_light"
+      },
+      "energy": "a.to_light*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "ground_wave",
+      "with": {
+       "E": "a.to_ground*a.held"
+      }
+     },
+     {
+      "energy": "a.to_ground*a.held",
+      "from": "a.held",
+      "to": "c"
+     },
+     {
+      "energy": "(1-a.to_air-a.to_light-a.to_ground)*a.held",
+      "from": "a.held",
+      "to": "a"
+     },
+     {
+      "state": "a.open",
+      "by": "-a.open"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "breach.flow",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "move": "w.rho_w*fluids.weir_flow(C=0.864,b=c.width,h1=h,h2=0*h,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "breach.wear",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)",
+     "e": "erosion.cohesive_detachment(rho=w.rho_w,g=w.g,h=2/3*h,S=c.face_slope,tc=c.tc)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "state": "c.width",
+      "by": "2*e"
+     },
+     {
+      "state": "c.sill",
+      "by": "-e*c.sill/(c.sill+0.02*c.top)"
+     },
+     {
+      "move": "1.7*w.rho_w*e*(c.width+2*h)*c.thick",
+      "of": "soil",
+      "from": "c",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "river",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "d": "a.kg.water/(w.rho_w*a.area)",
+     "S": "max((a.z+d-b.z-b.kg.water/(w.rho_w*b.area))/l.length,0)"
+    },
+    "when": "d>0.001*l.width",
+    "do": [
+     {
+      "move": "w.rho_w*river.manning_discharge(A=l.width*d,Pw=l.width+2*d,S=S,n=a.rough,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "fit",
+    "path": "flow"
+   },
+   {
+    "id": "fall",
+    "on": [
+     "a"
+    ],
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-a.m*w.g",
+      "along": "z",
+      "by": "a.height"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "air.drag",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "L": "sqrt(a.size^2+a.flat^2)",
+     "v": "sqrt(a.vx^2+a.vz^2+(1e-3*a.v0)^2)",
+     "D": "mechanics.drag_force(rho=rho,Cd=2,A=l.facing*L^2,v=v)/v"
+    },
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-D*a.vx",
+      "along": "x",
+      "to": "b"
+     },
+     {
+      "push": "-D*a.vz",
+      "along": "z",
+      "to": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "flattens",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "v": "sqrt(a.vx^2+a.vz^2)"
+    },
+    "when": "rho*v^2>a.strong and a.z>0*a.z",
+    "do": [
+     {
+      "state": "a.flat",
+      "by": "v*sqrt(2*rho/a.dense)"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "comes.apart",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.whole>0.5 and a.flat>6.93*a.size and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     },
+     {
+      "state": "a.whole",
+      "by": "-1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "strikes.ground",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.z<=0*a.z and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "weight.fails",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "U": "gravity.binding_layered(M=a.m,R=a.radius,f=a.core,x=a.core_r)",
+     "v": "disruption.dispersal_speed(E=a.to_motion*a.heat,U=U,M=a.m)"
+    },
+    "when": "a.apart<=0*a.apart and a.to_motion*a.heat>U",
+    "do": [
+     {
+      "energy": "a.to_motion*a.heat",
+      "from": "a",
+      "to": "a.flying"
+     },
+     {
+      "state": "a.apart",
+      "by": "v"
+     },
+     {
+      "send": "ground_leaves",
+      "with": {
+       "v": "v"
+      }
+     }
+    ],
+    "status": "model",
+    "event": true,
+    "makes_work": "rock turned to vapour that expands"
+   }
+  ],
+  "carriers": {
+   "radiant_heat": {
+    "sends": {
+     "P": "W"
+    },
+    "num": {},
+    "speed": "w.c",
+    "feel": {
+     "flux": "P/(4*pi*r^2)",
+     "all": "P"
+    },
+    "carries": "energy",
+    "adds": [
+     "P"
+    ],
+    "least": {
+     "flux": 0.5
+    },
+    "pass": "l.view"
+   },
+   "light": {
+    "sends": {
+     "P": "W",
+     "eta": "lm W^-1"
+    },
+    "num": {
+     "haze": "0.00015 m^-1"
+    },
+    "speed": "w.c",
+    "feel": {
+     "lux": "light.point_illuminance(eta=eta,P=P,Om=4*pi,th=0,sigma=haze,r=r)"
+    },
+    "adds": [
+     "P"
+    ],
+    "pass": "l.view"
+   },
+   "flash": {
+    "sends": {
+     "E": "J",
+     "eta": "1"
+    },
+    "num": {
+     "Rp": "6.371e6 m"
+    },
+    "within": {
+     "E": [
+      1,
+      1e+25
+     ]
+    },
+    "speed": "w.c",
+    "feel": {
+     "exposure": "fireball.exposure(E=max(E,Rp/Rp*E),eta=eta,r=r,Rp=Rp)"
+    },
+    "carries": "energy"
+   },
+   "air_blast": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "P0": "101325 Pa",
+     "c0": "340.3 m s^-1",
+     "kr": "1.8"
+    },
+    "within": {
+     "E": [
+      1,
+      42000000000000000000
+     ]
+    },
+    "speed": "blast.shock_speed(c0=c0,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0),P0=P0)",
+    "feel": {
+     "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0)",
+     "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=P0,c0=c0)",
+     "wind": "blast.wind(c0=c0,p=over,P0=P0)"
+    },
+    "carries": "energy",
+    "joins": "max"
+   },
+   "ground_wave": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "c": "6000 m s^-1",
+     "f": "1 s^-1",
+     "rho": "2700 kg m^-3",
+     "T": "10 s"
+    },
+    "within": {
+     "E": [
+      1,
+      1600000000000000000
+     ]
+    },
+    "speed": "c",
+    "feel": {
+     "shake": "seismic.body_wave_velocity(Es=E,r=r,f=f,Q=600,c=c,rho=rho,T=T)",
+     "strength": "seismic.intensity_from_velocity(v=shake)"
+    },
+    "joins": "max"
+   },
+   "ground_leaves": {
+    "sends": {
+     "v": "m s^-1"
+    },
+    "num": {
+     "c": "8000 m s^-1"
+    },
+    "speed": "c",
+    "feel": {
+     "speed": "v"
+    }
+   }
+  }
+ },
+ "place": [
+  {
+   "as": "x",
+   "thing": {
+    "nodes": {
+     "lake": {
+      "stuff": {
+       "water": "1e9 kg"
+      },
+      "par": {
+       "area": "1e5 m^2",
+       "z": "30 m"
+      }
+     },
+     "dam": {
+      "stuff": {
+       "soil": "5e7 kg"
+      },
+      "par": {
+       "tc": "10 Pa",
+       "face_slope": "0.3",
+       "thick": "20 m",
+       "top": "10 m"
+      },
+      "state": {
+       "width": "1 m",
+       "sill": "8 m"
+      }
+     },
+     "sea": {
+      "outside": true,
+      "stuff": {
+       "water": "1e15 kg"
+      },
+      "par": {
+       "area": "1e14 m^2",
+       "z": "-5 m"
+      }
+     },
+     "r1": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "18 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r2": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.9497 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r3": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.8994 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r4": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.8491 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r5": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.7987 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r6": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.7484 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r7": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.6981 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r8": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.6478 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r9": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.5975 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r10": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.5472 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r11": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.4969 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r12": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.4465 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r13": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.3962 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r14": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.3459 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r15": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.2956 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r16": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.2453 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r17": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.195 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r18": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.1447 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r19": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.0943 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r20": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "17.044 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r21": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.9937 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r22": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.9434 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r23": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.8931 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r24": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.8428 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r25": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.7925 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r26": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.7421 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r27": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.6918 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r28": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.6415 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r29": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.5912 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r30": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.5409 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r31": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.4906 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r32": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.4403 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r33": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.3899 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r34": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.3396 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r35": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.2893 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r36": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.239 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r37": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.1887 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r38": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.1384 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r39": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.0881 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r40": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16.0377 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r41": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.9874 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r42": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.9371 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r43": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.8868 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r44": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.8365 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r45": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.7862 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r46": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.7358 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r47": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.6855 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r48": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.6352 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r49": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.5849 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r50": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.5346 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r51": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.4843 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r52": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.434 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r53": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.3836 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r54": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.3333 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r55": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.283 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r56": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.2327 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r57": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.1824 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r58": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.1321 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r59": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.0818 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r60": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "15.0314 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r61": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.9811 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r62": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.9308 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r63": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.8805 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r64": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.8302 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r65": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.7799 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r66": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.7296 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r67": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.6792 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r68": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.6289 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r69": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.5786 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r70": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.5283 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r71": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.478 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r72": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.4277 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r73": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.3774 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r74": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.327 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r75": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.2767 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r76": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.2264 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r77": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.1761 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r78": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.1258 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r79": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.0755 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r80": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14.0252 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r81": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.9748 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r82": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.9245 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r83": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.8742 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r84": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.8239 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r85": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.7736 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r86": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.7233 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r87": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.673 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r88": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.6226 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r89": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.5723 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r90": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.522 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r91": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.4717 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r92": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.4214 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r93": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.3711 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r94": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.3208 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r95": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.2704 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r96": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.2201 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r97": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.1698 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r98": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.1195 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r99": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.0692 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r100": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "13.0189 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r101": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.9686 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r102": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.9182 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r103": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.8679 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r104": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.8176 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r105": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.7673 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r106": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.717 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r107": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.6667 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r108": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.6164 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r109": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.566 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r110": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.5157 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r111": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.4654 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r112": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.4151 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r113": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.3648 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r114": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.3145 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r115": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.2642 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r116": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.2138 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r117": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.1635 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r118": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.1132 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r119": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.0629 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r120": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12.0126 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r121": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.9623 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r122": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.9119 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r123": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.8616 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r124": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.8113 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r125": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.761 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r126": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.7107 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r127": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.6604 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r128": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.6101 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r129": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.5597 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r130": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.5094 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r131": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.4591 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r132": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.4088 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r133": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.3585 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r134": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.3082 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r135": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.2579 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r136": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.2075 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r137": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.1572 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r138": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.1069 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r139": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.0566 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r140": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "11.0063 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r141": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.956 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r142": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.9057 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r143": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.8553 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r144": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.805 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r145": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.7547 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r146": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.7044 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r147": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.6541 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r148": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.6038 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r149": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.5535 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r150": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.5031 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r151": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.4528 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r152": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.4025 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r153": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.3522 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r154": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.3019 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r155": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.2516 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r156": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.2013 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r157": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.1509 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r158": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.1006 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r159": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10.0503 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r160": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     }
+    },
+    "links": [
+     {
+      "a": "lake",
+      "b": "r1",
+      "c": "dam",
+      "par": {
+       "crest": "1"
+      }
+     },
+     {
+      "a": "r1",
+      "b": "r2",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r2",
+      "b": "r3",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r3",
+      "b": "r4",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r4",
+      "b": "r5",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r5",
+      "b": "r6",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r6",
+      "b": "r7",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r7",
+      "b": "r8",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r8",
+      "b": "r9",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r9",
+      "b": "r10",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r10",
+      "b": "r11",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r11",
+      "b": "r12",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r12",
+      "b": "r13",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r13",
+      "b": "r14",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r14",
+      "b": "r15",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r15",
+      "b": "r16",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r16",
+      "b": "r17",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r17",
+      "b": "r18",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r18",
+      "b": "r19",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r19",
+      "b": "r20",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r20",
+      "b": "r21",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r21",
+      "b": "r22",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r22",
+      "b": "r23",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r23",
+      "b": "r24",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r24",
+      "b": "r25",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r25",
+      "b": "r26",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r26",
+      "b": "r27",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r27",
+      "b": "r28",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r28",
+      "b": "r29",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r29",
+      "b": "r30",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r30",
+      "b": "r31",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r31",
+      "b": "r32",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r32",
+      "b": "r33",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r33",
+      "b": "r34",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r34",
+      "b": "r35",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r35",
+      "b": "r36",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r36",
+      "b": "r37",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r37",
+      "b": "r38",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r38",
+      "b": "r39",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r39",
+      "b": "r40",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r40",
+      "b": "r41",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r41",
+      "b": "r42",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r42",
+      "b": "r43",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r43",
+      "b": "r44",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r44",
+      "b": "r45",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r45",
+      "b": "r46",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r46",
+      "b": "r47",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r47",
+      "b": "r48",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r48",
+      "b": "r49",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r49",
+      "b": "r50",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r50",
+      "b": "r51",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r51",
+      "b": "r52",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r52",
+      "b": "r53",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r53",
+      "b": "r54",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r54",
+      "b": "r55",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r55",
+      "b": "r56",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r56",
+      "b": "r57",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r57",
+      "b": "r58",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r58",
+      "b": "r59",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r59",
+      "b": "r60",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r60",
+      "b": "r61",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r61",
+      "b": "r62",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r62",
+      "b": "r63",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r63",
+      "b": "r64",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r64",
+      "b": "r65",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r65",
+      "b": "r66",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r66",
+      "b": "r67",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r67",
+      "b": "r68",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r68",
+      "b": "r69",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r69",
+      "b": "r70",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r70",
+      "b": "r71",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r71",
+      "b": "r72",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r72",
+      "b": "r73",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r73",
+      "b": "r74",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r74",
+      "b": "r75",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r75",
+      "b": "r76",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r76",
+      "b": "r77",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r77",
+      "b": "r78",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r78",
+      "b": "r79",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r79",
+      "b": "r80",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r80",
+      "b": "r81",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r81",
+      "b": "r82",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r82",
+      "b": "r83",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r83",
+      "b": "r84",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r84",
+      "b": "r85",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r85",
+      "b": "r86",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r86",
+      "b": "r87",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r87",
+      "b": "r88",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r88",
+      "b": "r89",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r89",
+      "b": "r90",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r90",
+      "b": "r91",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r91",
+      "b": "r92",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r92",
+      "b": "r93",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r93",
+      "b": "r94",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r94",
+      "b": "r95",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r95",
+      "b": "r96",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r96",
+      "b": "r97",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r97",
+      "b": "r98",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r98",
+      "b": "r99",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r99",
+      "b": "r100",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r100",
+      "b": "r101",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r101",
+      "b": "r102",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r102",
+      "b": "r103",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r103",
+      "b": "r104",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r104",
+      "b": "r105",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r105",
+      "b": "r106",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r106",
+      "b": "r107",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r107",
+      "b": "r108",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r108",
+      "b": "r109",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r109",
+      "b": "r110",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r110",
+      "b": "r111",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r111",
+      "b": "r112",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r112",
+      "b": "r113",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r113",
+      "b": "r114",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r114",
+      "b": "r115",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r115",
+      "b": "r116",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r116",
+      "b": "r117",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r117",
+      "b": "r118",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r118",
+      "b": "r119",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r119",
+      "b": "r120",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r120",
+      "b": "r121",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r121",
+      "b": "r122",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r122",
+      "b": "r123",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r123",
+      "b": "r124",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r124",
+      "b": "r125",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r125",
+      "b": "r126",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r126",
+      "b": "r127",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r127",
+      "b": "r128",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r128",
+      "b": "r129",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r129",
+      "b": "r130",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r130",
+      "b": "r131",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r131",
+      "b": "r132",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r132",
+      "b": "r133",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r133",
+      "b": "r134",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r134",
+      "b": "r135",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r135",
+      "b": "r136",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r136",
+      "b": "r137",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r137",
+      "b": "r138",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r138",
+      "b": "r139",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r139",
+      "b": "r140",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r140",
+      "b": "r141",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r141",
+      "b": "r142",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r142",
+      "b": "r143",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r143",
+      "b": "r144",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r144",
+      "b": "r145",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r145",
+      "b": "r146",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r146",
+      "b": "r147",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r147",
+      "b": "r148",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r148",
+      "b": "r149",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r149",
+      "b": "r150",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r150",
+      "b": "r151",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r151",
+      "b": "r152",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r152",
+      "b": "r153",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r153",
+      "b": "r154",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r154",
+      "b": "r155",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r155",
+      "b": "r156",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r156",
+      "b": "r157",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r157",
+      "b": "r158",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r158",
+      "b": "r159",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r159",
+      "b": "r160",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r160",
+      "b": "sea",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "read": {
+  "at_ms": [
+   3600000,
+   7200000
+  ],
+  "words": {
+   "x.lake": [
+    "kg.water",
+    "T",
+    "height"
+   ],
+   "x.dam": [
+    "width",
+    "sill",
+    "kg.soil"
+   ],
+   "x.r1": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r2": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r3": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r5": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r10": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r20": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r80": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ],
+   "x.r160": [
+    "kg.water",
+    "kg.soil",
+    "height"
+   ]
+  }
+ },
+ "by_hand": [],
+ "expected": {
+  "values": [
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 3.080036521524029,
+    "tight": 3.080036917737389
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 6.987058132075668,
+    "tight": 6.987057935234497
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 49761788.805563055,
+    "tight": 49761788.81292713
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 960906675.4290197,
+    "tight": 960906708.993511
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15000000004113,
+    "tight": 288.15000000000015
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -4600494616.848048,
+    "tight": -4600490666.985423
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 29912415.914293393,
+    "tight": 29912440.029331457
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 238211.19443694712,
+    "tight": 238211.18707287507
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -4627362.980268368,
+    "tight": -4627334.528427637
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r10",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r10",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r10",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r160",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r160",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r160",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 9184871.687603975,
+    "tight": 9184835.553277116
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -195354.93592571633,
+    "tight": -195344.30822682113
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r20",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r20",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r20",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 596036.9690829369,
+    "tight": 596015.4238804119
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r80",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r80",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r80",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 5.528424819705225,
+    "tight": 5.528426060809538
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 5.800100846508032,
+    "tight": 5.800100238060046
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 49353933.93782317,
+    "tight": 49353933.71845967
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 856892614.0901225,
+    "tight": 856892592.5360427
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15000000013566,
+    "tight": 288.15000000000106
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -16840848552.3972,
+    "tight": -16840851088.876997
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 64413228.20731444,
+    "tight": 64413258.43696186
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 646066.0621768289,
+    "tight": 646066.2815403233
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -38916475.799182154,
+    "tight": -38916471.5197459
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r10",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r10",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r10",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r160",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r160",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r160",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 47273735.64008207,
+    "tight": 47273770.5381053
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -15696202.623557165,
+    "tight": -15696181.129816126
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r20",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r20",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r20",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 26311217.368403967,
+    "tight": 26311253.754827213
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -2816205.0623224666,
+    "tight": -2816165.6200868757
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 309325.99634902837,
+    "tight": 309317.22264381807
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r80",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r80",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r80",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   }
+  ],
+  "events": {
+   "normal": {
+    "count": 0,
+    "first": []
+   },
+   "tight": {
+    "count": 0,
+    "first": []
+   }
+  },
+  "gaps": {
+   "normal": {},
+   "tight": {}
+  },
+  "signals": [],
+  "link_states_at_end": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_J": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_of_kinds": {
+   "normal": {},
+   "tight": {}
+  },
+  "books_off_grains": {
+   "normal": "J +0 kg +0",
+   "tight": "J +0 kg +0"
+  },
+  "laws_that_act": [
+   "breach.flow",
+   "breach.wear",
+   "river"
+  ],
+  "laws_that_sleep_and_the_words_they_lack": {},
+  "warnings": [],
+  "steps": {
+   "normal": 758,
+   "tight": 7025
+  },
+  "law_calls": {
+   "normal": 18765,
+   "tight": 174520
+  }
+ },
+ "needs_commit": {
+  "values": 3,
+  "signals": null
+ },
+ "id": "attack.river_160"
+}

@@ -1,0 +1,2355 @@
+{
+ "from": "five.py dam",
+ "about": "a lake breaks through an earth wall and runs down five reaches of a river",
+ "seed": 1,
+ "strict": true,
+ "book": {
+  "world": {
+   "T_air": "288.15 K",
+   "p_air": "101325 Pa",
+   "g": "9.80665 m s^-2",
+   "rho_air": "1.225 kg m^-3",
+   "H_air": "8000 m",
+   "rho_w": "1000 kg m^-3",
+   "c": "299792458 m s^-1",
+   "G": "6.6743e-11 m^3 kg^-1 s^-2"
+  },
+  "cycles": {
+   "day": "86400 s",
+   "year": "31556952 s"
+  },
+  "fields": [
+   "height"
+  ],
+  "motions": {
+   "x": {
+    "speed": "vx",
+    "inertia": "m"
+   },
+   "y": {
+    "speed": "vy",
+    "inertia": "m"
+   },
+   "z": {
+    "speed": "vz",
+    "inertia": "m"
+   },
+   "turned": {
+    "speed": "spin",
+    "inertia": "I"
+   }
+  },
+  "with_mass": [
+   {
+    "store": "height",
+    "energy": "w.g*(a.z-b.z)"
+   }
+  ],
+  "paths": [
+   "air",
+   "rays",
+   "touch",
+   "flow",
+   "push",
+   "work",
+   "hand",
+   "mouth"
+  ],
+  "words": {
+   "lit": [
+    "1",
+    "share of the pile that glows"
+   ],
+   "kg0": [
+    "kg",
+    "fuel or water at the start"
+   ],
+   "dense": [
+    "kg m^-3",
+    "density of the solid"
+   ],
+   "stick": [
+    "m",
+    "thickness of a stick"
+   ],
+   "gap": [
+    "1",
+    "share of empty space in the pile"
+   ],
+   "face": [
+    "m^2",
+    "surface that boils, freezes or is heated"
+   ],
+   "lid": [
+    "m^2",
+    "surface that sends heat rays"
+   ],
+   "spread": [
+    "s",
+    "time in which a glow grows e-fold"
+   ],
+   "shines": [
+    "1",
+    "share of the fire heat that leaves as rays"
+   ],
+   "lumens": [
+    "lm W^-1",
+    "light per watt of fire"
+   ],
+   "cg1": [
+    "J kg^-1 K^-1",
+    "unit of heat capacity"
+   ],
+   "draught": [
+    "W K^-1",
+    "heat carried by air or touch per degree"
+   ],
+   "opening": [
+    "m^2",
+    "open area to the air"
+   ],
+   "view": [
+    "1",
+    "share of the view"
+   ],
+   "sets_off": [
+    "K",
+    "temperature that opens the store"
+   ],
+   "to_air": [
+    "1",
+    "share of a sudden release that goes into blast"
+   ],
+   "to_light": [
+    "1",
+    "share that goes into light"
+   ],
+   "to_ground": [
+    "1",
+    "share that shakes the ground"
+   ],
+   "open": [
+    "1",
+    "1: the store called held is open"
+   ],
+   "held": [
+    "J",
+    "energy that is set free at once when open is 1"
+   ],
+   "touch": [
+    "1",
+    "1: joined to air and ground"
+   ],
+   "area": [
+    "m^2",
+    "water surface"
+   ],
+   "z": [
+    "m",
+    "height above the zero of the place"
+   ],
+   "rough": [
+    "s m^-1/3",
+    "Manning roughness"
+   ],
+   "crest": [
+    "1",
+    "1: the water can go over or through this wall"
+   ],
+   "width": [
+    "m",
+    "width of an opening or a bed"
+   ],
+   "sill": [
+    "m",
+    "height of the lowest edge"
+   ],
+   "tc": [
+    "Pa",
+    "shear stress at which soil starts to move"
+   ],
+   "face_slope": [
+    "1",
+    "slope of the outer face"
+   ],
+   "thick": [
+    "m",
+    "thickness"
+   ],
+   "top": [
+    "m",
+    "height of the wall"
+   ],
+   "length": [
+    "m",
+    "length along the way"
+   ],
+   "size": [
+    "m",
+    "diameter"
+   ],
+   "strong": [
+    "Pa",
+    "stress at which it gives"
+   ],
+   "v0": [
+    "m s^-1",
+    "speed that counts as standing still"
+   ],
+   "facing": [
+    "1",
+    "front area per size squared"
+   ],
+   "flat": [
+    "m",
+    "how much wider it has become"
+   ],
+   "vx": [
+    "m s^-1",
+    "speed along x"
+   ],
+   "vz": [
+    "m s^-1",
+    "speed upward"
+   ],
+   "x": [
+    "m",
+    "place along x"
+   ],
+   "y": [
+    "m",
+    "place along y"
+   ],
+   "radius": [
+    "m",
+    "radius of a planet"
+   ],
+   "core": [
+    "1",
+    "share of the mass in the core"
+   ],
+   "core_r": [
+    "1",
+    "core radius as a share of the radius"
+   ],
+   "to_motion": [
+    "1",
+    "share of heat that can become motion"
+   ],
+   "flying": [
+    "J",
+    "motion of parts flying apart"
+   ],
+   "apart": [
+    "m s^-1",
+    "speed at which the parts leave each other"
+   ],
+   "room": [
+    "m^3",
+    "space for gas"
+   ],
+   "su": [
+    "Pa",
+    "tensile strength of the wall"
+   ],
+   "Do": [
+    "m",
+    "outer diameter"
+   ],
+   "Di": [
+    "m",
+    "inner diameter"
+   ],
+   "wall": [
+    "m^2",
+    "hole that opens when the wall gives"
+   ],
+   "catch": [
+    "m^2",
+    "surface that takes up heat rays"
+   ],
+   "whole": [
+    "1",
+    "1: still in one piece"
+   ]
+  },
+  "kinds": {
+   "dry_wood": {
+    "of": {
+     "C": 0.4445,
+     "H": 0.0622,
+     "O": 0.4933
+    },
+    "h": "-5.65e6 J kg^-1",
+    "c_p": "1500 J kg^-1 K^-1",
+    "src": "h from fuel.heating_value and the heats of CO2 and water"
+   },
+   "water": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-15.866e6 J kg^-1",
+    "c_p": "4181 J kg^-1 K^-1"
+   },
+   "steam": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-13.423e6 J kg^-1",
+    "c_p": "2000 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.018015 kg mol^-1"
+   },
+   "oxygen": {
+    "of": {
+     "O": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "918 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.031998 kg mol^-1"
+   },
+   "nitrogen": {
+    "of": {
+     "N": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "1040 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.028014 kg mol^-1"
+   },
+   "carbon_dioxide": {
+    "of": {
+     "C": 0.2729,
+     "O": 0.7271
+    },
+    "h": "-8.942e6 J kg^-1",
+    "c_p": "1100 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.04401 kg mol^-1"
+   },
+   "rock": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "1000 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "soil": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "800 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "iron": {
+    "of": {
+     "Fe": 1
+    },
+    "c_p": "450 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   }
+  },
+  "checks": [
+   {
+    "id": "heat of burning fits the elements",
+    "on": "kind",
+    "shares": [
+     "C",
+     "H",
+     "O",
+     "N",
+     "S"
+    ],
+    "num": {
+     "cC": "32.76e6 J kg^-1",
+     "cH": "141.8e6 J kg^-1"
+    },
+    "let": {
+     "told": "k.h+cC*k.C+cH*k.H",
+     "fits": "fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"
+    },
+    "when": "k.C>0.05 and fits>0*fits",
+    "needs": "abs(told-fits)<0.15*fits",
+    "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
+   }
+  ],
+  "reactions": [
+   {
+    "id": "wood in air",
+    "turn": {
+     "dry_wood": -1,
+     "oxygen": -1.185,
+     "carbon_dioxide": 1.629,
+     "steam": 0.556
+    },
+    "num": {
+     "feed": 0.3,
+     "T_on": "573 K",
+     "T_flame": "1700 K"
+    },
+    "by": [
+     "burn",
+     "glow.spreads",
+     "glow.dies"
+    ]
+   },
+   {
+    "id": "boiling water",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "boil"
+    ]
+   },
+   {
+    "id": "water and its steam",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "steam.fills"
+    ],
+    "reverse": 1
+   }
+  ],
+  "laws": [
+   {
+    "id": "burn",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "let": {
+     "rate": "a.lit*fire.wood_pile_burning(M0=a.kg0,M=left,rw=a.dense,D=a.stick,s=a.gap)"
+    },
+    "when": "a.lit>0.001 and left>0*left and l.opening>0*l.opening and b.kg.oxygen>b.gaskg*fire.oxygen_limit(Tc=r.T_flame,T=b.T,cg=1370*a.cg1)",
+    "do": [
+     {
+      "turn": "rate",
+      "gas": "b"
+     },
+     {
+      "send": "radiant_heat",
+      "with": {
+       "P": "a.shines*rate*q"
+      },
+      "energy": "a.shines*rate*q",
+      "from": "a"
+     },
+     {
+      "send": "light",
+      "with": {
+       "P": "rate*q",
+       "eta": "a.lumens"
+      }
+     }
+    ],
+    "status": "fit",
+    "path": "rays"
+   },
+   {
+    "id": "glow.spreads",
+    "on": [
+     "a",
+     "r"
+    ],
+    "let": {
+     "need": "1500*j1/k1*max(r.T_on-a.T,0*a.T)+a.kg.water/max(left,1e-6*a.kg0)*2.6e6*j1"
+    },
+    "num": {
+     "k1": "1 K",
+     "j1": "1 J kg^-1"
+    },
+    "when": "a.lit>0.0005 and left>1e-4*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "a.lit*(1.02-a.lit)/a.spread*max(-3,min(1,(r.feed*q-need)/(r.feed*q)))"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "glow.dies",
+    "on": [
+     "a",
+     "r"
+    ],
+    "when": "a.lit>0.0005 and left<1e-3*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "-a.lit/a.spread"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "boil",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "when": "a.T>r.T_b and l.opening>0*l.opening",
+    "do": [
+     {
+      "turn": "r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)",
+      "gas": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "steam.fills",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1",
+     "Mw": "0.018015 kg mol^-1",
+     "k": "2e-6 s m^-1"
+    },
+    "let": {
+     "p": "a.kg.steam/Mw*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening",
+    "do": [
+     {
+      "turn": "k*a.face*(water.saturation_pressure(T=a.T)-p)*left/(left+0.01*a.kg0)"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "radiate",
+    "on": [
+     "a",
+     "b"
+    ],
+    "when": "l.view>0",
+    "do": [
+     {
+      "energy": "heat.radiation_exchange(T1=a.T,T2=b.T,A1=a.lid,A2=1e9*a.lid,e1=0.9,e2=0.9,F12=l.view)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "law",
+    "path": "rays"
+   },
+   {
+    "id": "carried.by.air",
+    "on": [
+     "a",
+     "b"
+    ],
+    "do": [
+     {
+      "energy": "l.draught*(a.T-b.T)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "air"
+   },
+   {
+    "id": "rays.warm",
+    "on": [
+     "a"
+    ],
+    "when": "a.catch>0*a.catch",
+    "do": [
+     {
+      "energy": "a.catch*a.gets.radiant_heat.flux",
+      "from": "radiant_heat",
+      "to": "a"
+     }
+    ],
+    "path": "rays",
+    "status": "law"
+   },
+   {
+    "id": "wall.gives",
+    "on": [
+     "a",
+     "b"
+    ],
+    "event": true,
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1"
+    },
+    "let": {
+     "p": "a.gas*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening and p-w.p_air>strength.vessel_burst(su=a.su,n=0.1,Do=a.Do,Di=a.Di)",
+    "makes_work": "steam and air that expand",
+    "path": "flow",
+    "do": [
+     {
+      "energy": "p*a.room/0.25*(1-(w.p_air/p)^(0.25/1.25))",
+      "from": "a",
+      "to": "a.held"
+     },
+     {
+      "move": "a.gaskg",
+      "of": "gas",
+      "from": "a",
+      "to": "b"
+     },
+     {
+      "state": "l.opening",
+      "by": "l.wall"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "heat.opens",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.T>a.sets_off and a.held>0*a.held and a.open<0.5",
+    "do": [
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "release",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "event": true,
+    "path": "push",
+    "when": "a.open>0.5 and a.held>0*a.held and l.touch>0",
+    "do": [
+     {
+      "send": "air_blast",
+      "with": {
+       "E": "a.to_air*a.held"
+      },
+      "energy": "a.to_air*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "flash",
+      "with": {
+       "E": "a.held",
+       "eta": "a.to_light"
+      },
+      "energy": "a.to_light*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "ground_wave",
+      "with": {
+       "E": "a.to_ground*a.held"
+      }
+     },
+     {
+      "energy": "a.to_ground*a.held",
+      "from": "a.held",
+      "to": "c"
+     },
+     {
+      "energy": "(1-a.to_air-a.to_light-a.to_ground)*a.held",
+      "from": "a.held",
+      "to": "a"
+     },
+     {
+      "state": "a.open",
+      "by": "-a.open"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "breach.flow",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "move": "w.rho_w*fluids.weir_flow(C=0.864,b=c.width,h1=h,h2=0*h,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "breach.wear",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)",
+     "e": "erosion.cohesive_detachment(rho=w.rho_w,g=w.g,h=2/3*h,S=c.face_slope,tc=c.tc)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "state": "c.width",
+      "by": "2*e"
+     },
+     {
+      "state": "c.sill",
+      "by": "-e*c.sill/(c.sill+0.02*c.top)"
+     },
+     {
+      "move": "1.7*w.rho_w*e*(c.width+2*h)*c.thick",
+      "of": "soil",
+      "from": "c",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "river",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "d": "a.kg.water/(w.rho_w*a.area)",
+     "S": "max((a.z+d-b.z-b.kg.water/(w.rho_w*b.area))/l.length,0)"
+    },
+    "when": "d>0.001*l.width",
+    "do": [
+     {
+      "move": "w.rho_w*river.manning_discharge(A=l.width*d,Pw=l.width+2*d,S=S,n=a.rough,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "fit",
+    "path": "flow"
+   },
+   {
+    "id": "fall",
+    "on": [
+     "a"
+    ],
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-a.m*w.g",
+      "along": "z",
+      "by": "a.height"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "air.drag",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "L": "sqrt(a.size^2+a.flat^2)",
+     "v": "sqrt(a.vx^2+a.vz^2+(1e-3*a.v0)^2)",
+     "D": "mechanics.drag_force(rho=rho,Cd=2,A=l.facing*L^2,v=v)/v"
+    },
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-D*a.vx",
+      "along": "x",
+      "to": "b"
+     },
+     {
+      "push": "-D*a.vz",
+      "along": "z",
+      "to": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "flattens",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "v": "sqrt(a.vx^2+a.vz^2)"
+    },
+    "when": "rho*v^2>a.strong and a.z>0*a.z",
+    "do": [
+     {
+      "state": "a.flat",
+      "by": "v*sqrt(2*rho/a.dense)"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "comes.apart",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.whole>0.5 and a.flat>6.93*a.size and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     },
+     {
+      "state": "a.whole",
+      "by": "-1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "strikes.ground",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.z<=0*a.z and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "weight.fails",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "U": "gravity.binding_layered(M=a.m,R=a.radius,f=a.core,x=a.core_r)",
+     "v": "disruption.dispersal_speed(E=a.to_motion*a.heat,U=U,M=a.m)"
+    },
+    "when": "a.apart<=0*a.apart and a.to_motion*a.heat>U",
+    "do": [
+     {
+      "energy": "a.to_motion*a.heat",
+      "from": "a",
+      "to": "a.flying"
+     },
+     {
+      "state": "a.apart",
+      "by": "v"
+     },
+     {
+      "send": "ground_leaves",
+      "with": {
+       "v": "v"
+      }
+     }
+    ],
+    "status": "model",
+    "event": true,
+    "makes_work": "rock turned to vapour that expands"
+   }
+  ],
+  "carriers": {
+   "radiant_heat": {
+    "sends": {
+     "P": "W"
+    },
+    "num": {},
+    "speed": "w.c",
+    "feel": {
+     "flux": "P/(4*pi*r^2)",
+     "all": "P"
+    },
+    "carries": "energy",
+    "adds": [
+     "P"
+    ],
+    "least": {
+     "flux": 0.5
+    },
+    "pass": "l.view"
+   },
+   "light": {
+    "sends": {
+     "P": "W",
+     "eta": "lm W^-1"
+    },
+    "num": {
+     "haze": "0.00015 m^-1"
+    },
+    "speed": "w.c",
+    "feel": {
+     "lux": "light.point_illuminance(eta=eta,P=P,Om=4*pi,th=0,sigma=haze,r=r)"
+    },
+    "adds": [
+     "P"
+    ],
+    "pass": "l.view"
+   },
+   "flash": {
+    "sends": {
+     "E": "J",
+     "eta": "1"
+    },
+    "num": {
+     "Rp": "6.371e6 m"
+    },
+    "within": {
+     "E": [
+      1,
+      1e+25
+     ]
+    },
+    "speed": "w.c",
+    "feel": {
+     "exposure": "fireball.exposure(E=max(E,Rp/Rp*E),eta=eta,r=r,Rp=Rp)"
+    },
+    "carries": "energy"
+   },
+   "air_blast": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "P0": "101325 Pa",
+     "c0": "340.3 m s^-1",
+     "kr": "1.8"
+    },
+    "within": {
+     "E": [
+      1,
+      42000000000000000000
+     ]
+    },
+    "speed": "blast.shock_speed(c0=c0,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0),P0=P0)",
+    "feel": {
+     "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0)",
+     "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=P0,c0=c0)",
+     "wind": "blast.wind(c0=c0,p=over,P0=P0)"
+    },
+    "carries": "energy",
+    "joins": "max"
+   },
+   "ground_wave": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "c": "6000 m s^-1",
+     "f": "1 s^-1",
+     "rho": "2700 kg m^-3",
+     "T": "10 s"
+    },
+    "within": {
+     "E": [
+      1,
+      1600000000000000000
+     ]
+    },
+    "speed": "c",
+    "feel": {
+     "shake": "seismic.body_wave_velocity(Es=E,r=r,f=f,Q=600,c=c,rho=rho,T=T)",
+     "strength": "seismic.intensity_from_velocity(v=shake)"
+    },
+    "joins": "max"
+   },
+   "ground_leaves": {
+    "sends": {
+     "v": "m s^-1"
+    },
+    "num": {
+     "c": "8000 m s^-1"
+    },
+    "speed": "c",
+    "feel": {
+     "speed": "v"
+    }
+   }
+  }
+ },
+ "place": [
+  {
+   "as": "x",
+   "thing": {
+    "nodes": {
+     "lake": {
+      "stuff": {
+       "water": "1e9 kg"
+      },
+      "par": {
+       "area": "1e5 m^2",
+       "z": "30 m"
+      }
+     },
+     "dam": {
+      "stuff": {
+       "soil": "5e7 kg"
+      },
+      "par": {
+       "tc": "10 Pa",
+       "face_slope": "0.3",
+       "thick": "20 m",
+       "top": "10 m"
+      },
+      "state": {
+       "width": "1 m",
+       "sill": "8 m"
+      }
+     },
+     "sea": {
+      "outside": true,
+      "stuff": {
+       "water": "1e15 kg"
+      },
+      "par": {
+       "area": "1e14 m^2",
+       "z": "-5 m"
+      }
+     },
+     "r1": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "18 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r2": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "16 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r3": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "14 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r4": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "12 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     },
+     "r5": {
+      "stuff": {
+       "water": "2e5 kg"
+      },
+      "par": {
+       "area": "5e4 m^2",
+       "z": "10 m",
+       "rough": "0.05 s m^-1/3"
+      }
+     }
+    },
+    "links": [
+     {
+      "a": "lake",
+      "b": "r1",
+      "c": "dam",
+      "par": {
+       "crest": "1"
+      }
+     },
+     {
+      "a": "r1",
+      "b": "r2",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r2",
+      "b": "r3",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r3",
+      "b": "r4",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r4",
+      "b": "r5",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     },
+     {
+      "a": "r5",
+      "b": "sea",
+      "par": {
+       "width": "50 m",
+       "length": "1000 m"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "read": {
+  "at_ms": [
+   1800000,
+   3600000,
+   7200000,
+   10800000,
+   21600000,
+   86400000
+  ]
+ },
+ "by_hand": [],
+ "expected": {
+  "values": [
+   {
+    "at_ms": 1800000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 49903661.15293613,
+    "tight": 49903661.190865815
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 7.527469858153033,
+    "tight": 7.52746980110996
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 1.9694133141782921,
+    "tight": 1.9694134266792622
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15000000001527,
+    "tight": 288.15000000000003
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 987302271.5736202,
+    "tight": 987302297.4896955
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -1494266141.670693,
+    "tight": -1494263091.872119
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1777206927668,
+    "tight": 288.1777206937556
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 96338.8470638698,
+    "tight": 96338.8091341868
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 10742005.600438789,
+    "tight": 10742021.722757107
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -42280838.50202938,
+    "tight": -42280013.990401216
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.17938384972746,
+    "tight": 288.17938379290445
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 2355722.8259410397,
+    "tight": 2355680.7875472875
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 1800000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 49761788.80518405,
+    "tight": 49761788.81292309
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 6.9870581464335855,
+    "tight": 6.9870579353974165
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 3.080036492765259,
+    "tight": 3.080036917410917
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1500000000458,
+    "tight": 288.1500000000008
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 960906672.7903409,
+    "tight": 960906708.9639627
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -4600494927.367238,
+    "tight": -4600490670.46267
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1780353075614,
+    "tight": 288.1780353043536
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 238211.1948159461,
+    "tight": 238211.18707690763
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 23025099.14318513,
+    "tight": 23025116.688764803
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -319073637.5361733,
+    "tight": -319072583.92536104
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.18226456267087,
+    "tight": 288.1822645740389
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 13010399.799924763,
+    "tight": 13010416.944537433
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -67819423.14030902,
+    "tight": -67818033.26706502
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1845432895946,
+    "tight": 288.1845432266533
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 3545018.591069842,
+    "tight": 3544958.8209280274
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -2212570.00807884,
+    "tight": -2212352.4245573413
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1639821611312,
+    "tight": 288.1639812449861
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 312809.675479335,
+    "tight": 312798.5818071075
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 200000.0,
+    "tight": 200000.0
+   },
+   {
+    "at_ms": 3600000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 49353933.93993481,
+    "tight": 49353933.718486
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 5.800100851754951,
+    "tight": 5.8001002381330125
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 5.528424808733247,
+    "tight": 5.528426060657739
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15000000013276,
+    "tight": 288.15000000000157
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 856892615.1641631,
+    "tight": 856892592.546799
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -16840848426.00431,
+    "tight": -16840851087.611214
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1781222549457,
+    "tight": 288.17812224728635
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 646066.060065188,
+    "tight": 646066.2815139961
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 42241229.16898876,
+    "tight": 42241246.69546468
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -1982240830.9405913,
+    "tight": -1982240930.7897115
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.18278146393124,
+    "tight": 288.1827814665803
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 38031040.29229787,
+    "tight": 38031063.208597586
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -1240249288.3756657,
+    "tight": -1240248938.7605245
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1873470159367,
+    "tight": 288.18734702109765
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 31702023.161640577,
+    "tight": 31702060.061410543
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -622390657.4994603,
+    "tight": -622389584.1580611
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1916540586396,
+    "tight": 288.19165406809515
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 21778589.08526284,
+    "tight": 21778643.358553987
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -199163316.19347477,
+    "tight": -199161178.3737343
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1952428489161,
+    "tight": 288.19524284883073
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 7680898.213573772,
+    "tight": 7680902.841764799
+   },
+   {
+    "at_ms": 7200000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -393286614.45891255,
+    "tight": -393269900.0051157
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 48881928.11787649,
+    "tight": 48881926.78778084
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 4.678974442052216,
+    "tight": 4.67897320147639
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 7.856596150418648,
+    "tight": 7.85659873986504
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.14999999820617,
+    "tight": 288.1499999999791
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 707324806.9593666,
+    "tight": 707323963.3955102
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -34441958181.98314,
+    "tight": -34442057452.409035
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.178129858421,
+    "tight": 288.17812953562196
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 1118071.882123507,
+    "tight": 1118073.212219156
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 49239966.01911878,
+    "tight": 49239991.75262295
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -4778490798.141074,
+    "tight": -4778506838.493119
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.18281784445793,
+    "tight": 288.18281794880727
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 48482217.44454849,
+    "tight": 48482207.959903985
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -3831517182.7359095,
+    "tight": -3831533409.113135
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1874981964787,
+    "tight": 288.1874982488504
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 46944640.659271,
+    "tight": 46944615.13270084
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -2914700522.0934315,
+    "tight": -2914717249.1309333
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.19215298816613,
+    "tight": 288.19215300803063
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 43232570.1171588,
+    "tight": 43232525.41647374
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -2070689814.6145608,
+    "tight": -2070707418.3800092
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.19680300471884,
+    "tight": 288.19680303289323
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 23792736.15795838,
+    "tight": 23792691.53125742
+   },
+   {
+    "at_ms": 10800000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -12059688018.957573,
+    "tight": -12059826611.774986
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1500000000001,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 47865392.338562906,
+    "tight": 47865419.99198549
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 2.591201419902297,
+    "tight": 2.591271448282849
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 12.268517856238757,
+    "tight": 12.268374181750032
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1499996271385,
+    "tight": 288.14999999618414
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 365408509.9573869,
+    "tight": 365414546.1252366
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -74678599629.91672,
+    "tight": -74677889294.89139
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.17813274274516,
+    "tight": 288.17812944378596
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 2134607.6614370965,
+    "tight": 2134580.0080145104
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 32676103.92061736,
+    "tight": 32675875.691109795
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -11809469702.62654,
+    "tight": -11809355789.789454
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1828216377017,
+    "tight": 288.1828208833323
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 34198718.76925533,
+    "tight": 34198272.115662254
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -11142642631.789505,
+    "tight": -11142537479.303335
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.18751283599715,
+    "tight": 288.1875122321818
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 35531400.55987244,
+    "tight": 35530762.07581136
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -10449677273.188557,
+    "tight": -10449584643.481823
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.19220402547006,
+    "tight": 288.19220344035165
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 35363186.44609442,
+    "tight": 35362434.19872002
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -9760011148.465359,
+    "tight": -9759933272.812069
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1968951961769,
+    "tight": 288.19689453662875
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 20308388.58464741,
+    "tight": 20307877.836532306
+   },
+   {
+    "at_ms": 21600000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -70242144679.78583,
+    "tight": -70241635743.30608
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.dam",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15000000000026,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.dam",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 46371923.70443791,
+    "tight": 46371908.672000684
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.dam",
+    "word": "sill",
+    "unit": "m",
+    "normal": 0.2861175608587406,
+    "tight": 0.2861383951408073
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.dam",
+    "word": "width",
+    "unit": "m",
+    "normal": 17.760036836915997,
+    "tight": 17.760011240105708
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.lake",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1499965402105,
+    "tight": 288.1499999647965
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.lake",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 41150690.98326353,
+    "tight": 41153813.230952464
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.lake",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -112837194915.22775,
+    "tight": -112836827489.74416
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r1",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1781096441997,
+    "tight": 288.1781061699163
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r1",
+    "word": "kg.soil",
+    "unit": "kg",
+    "normal": 3628076.2955620857,
+    "tight": 3628091.3279993185
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r1",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 5919908.591504246,
+    "tight": 5920363.660597815
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r1",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -18694012869.360203,
+    "tight": -18693942706.372955
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r2",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.18279849387216,
+    "tight": 288.18279883741513
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r2",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 6224196.440327736,
+    "tight": 6224665.990708901
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r2",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -18575858497.317127,
+    "tight": -18575779124.897385
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r3",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.1874908351921,
+    "tight": 288.18749137507046
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r3",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 6521072.635919408,
+    "tight": 6521561.680595358
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r3",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -18451881403.387047,
+    "tight": -18451792439.187363
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r4",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.19218328994805,
+    "tight": 288.1921837614308
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r4",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 6745378.046544172,
+    "tight": 6745881.220166627
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r4",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -18323504940.146748,
+    "tight": -18323406107.05187
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r5",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.19687510043275,
+    "tight": 288.1968754929523
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r5",
+    "word": "kg.water",
+    "unit": "kg",
+    "normal": 3794833.18602022,
+    "tight": 3795117.697128921
+   },
+   {
+    "at_ms": 86400000,
+    "node": "x.r5",
+    "word": "height",
+    "unit": "kg m^2 s^-2",
+    "normal": -136897487988.1455,
+    "tight": -136896704888.42079
+   }
+  ],
+  "events": {
+   "normal": {
+    "count": 0,
+    "first": []
+   },
+   "tight": {
+    "count": 0,
+    "first": []
+   }
+  },
+  "gaps": {
+   "normal": {},
+   "tight": {}
+  },
+  "signals": [],
+  "link_states_at_end": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_J": {
+   "normal": {
+    "x.sea.H": -1.4779893153108166e+16
+   },
+   "tight": {
+    "x.sea.H": -1.48037369206908e+16
+   }
+  },
+  "outside_account_of_kinds": {
+   "normal": {
+    "x.sea.kg.water": 929116693.1992222
+   },
+   "tight": {
+    "x.sea.kg.water": 930615597.2782489
+   }
+  },
+  "books_off_grains": {
+   "normal": "J +0 kg +0",
+   "tight": "J +0 kg +0"
+  },
+  "laws_that_act": [
+   "breach.flow",
+   "breach.wear",
+   "river"
+  ],
+  "laws_that_sleep_and_the_words_they_lack": {},
+  "warnings": [],
+  "steps": {
+   "normal": 1550,
+   "tight": 14204
+  },
+  "law_calls": {
+   "normal": 46636,
+   "tight": 422595
+  }
+ },
+ "needs_commit": {
+  "values": 3,
+  "signals": null
+ },
+ "id": "five.dam"
+}

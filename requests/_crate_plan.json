@@ -371,12 +371,23 @@
   "brief": "Engine facade (ARCHITECTURE.md 7, 9, 10.2): genesis from GenesisSpec, master advance/step loop with fixed boundaries and LOD assignment, automatic scene opening/closing, w3 scene moment loop (observe all -> decide all -> normalize -> step), Observation and menu builder, intent validation, family dispatcher and registry (w2 3.14), controller sessions (attach/observe/submit/detach, watch), NpcPolicy utility chooser, GodView, EngineConfig, save points, rollback, load/replay (w1 3.2, 3.3, 3.32, 4.1). Hosts workspace tests: determinism goldens, step-size independence, replay, no-leak, domain uniqueness, layering."
  },
  {
+  "name": "we-laws",
+  "path": "crates/we-laws",
+  "specs": [],
+  "depends_on": [
+   "we-core"
+  ],
+  "wave": 1,
+  "brief": "General kernel for laws, kinds and things that are data: formula language with units, library of formulas, books and described things with every refusal; later the stores, the stepper and the signals. No name of the shipped book in the source, no file I/O. The shipped data stand in laws/ at the root of the repository. No spec file: the contract is DECISIONS.md 72."
+ },
+ {
   "name": "we-cli",
   "path": "crates/we-cli",
   "specs": [],
   "depends_on": [
    "we-core",
    "we-contracts",
+   "we-laws",
    "we-world"
   ],
   "wave": 7,

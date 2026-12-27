@@ -5,7 +5,8 @@ mod common;
 use common::{repo_root, rs_files};
 use std::collections::BTreeMap;
 
-/// Every crate's `DOMAINS` and `KIND_AUDIENCES`, in layer order (the CLI defines none).
+/// Every crate's `DOMAINS` and `KIND_AUDIENCES`, in layer order. The CLI defines none, and `we-laws` has none yet: in
+/// this build it draws nothing and logs nothing.
 fn domains() -> Vec<&'static [we_core::rng::Domain]> {
     vec![
         we_core::DOMAINS,
@@ -63,14 +64,14 @@ fn kinds() -> Vec<&'static [(&'static str, we_core::event::Audience)]> {
 #[test]
 fn rng_domains_are_unique_across_crates() {
     let all = domains();
-    assert_eq!(all.len(), 22, "one list per crate (we-cli has none)");
+    assert_eq!(all.len(), 22, "one list per crate (we-cli and we-laws have none)");
     we_core::rng::assert_unique_domains(&all).expect("rng domains are unique across the workspace");
 }
 
 #[test]
 fn event_kinds_are_unique_across_crates() {
     let lists = kinds();
-    assert_eq!(lists.len(), 22, "one list per crate (we-cli has none)");
+    assert_eq!(lists.len(), 22, "one list per crate (we-cli and we-laws have none)");
     we_core::event::check_kinds(&lists).expect("event kinds are unique");
 }
 

@@ -1,0 +1,4276 @@
+{
+ "from": "attacks/time/r2.py feast",
+ "about": "the first full moon after spring, from cycles alone, 100 years",
+ "seed": 1,
+ "strict": false,
+ "book": {
+  "world": {
+   "T_air": "288.15 K",
+   "p_air": "101325 Pa",
+   "g": "9.80665 m s^-2",
+   "rho_air": "1.225 kg m^-3",
+   "H_air": "8000 m",
+   "rho_w": "1000 kg m^-3",
+   "c": "299792458 m s^-1",
+   "G": "6.6743e-11 m^3 kg^-1 s^-2"
+  },
+  "cycles": {
+   "day": "86400 s",
+   "year": "31556952 s",
+   "moon": "2551442.876 s"
+  },
+  "fields": [
+   "height"
+  ],
+  "motions": {
+   "x": {
+    "speed": "vx",
+    "inertia": "m"
+   },
+   "y": {
+    "speed": "vy",
+    "inertia": "m"
+   },
+   "z": {
+    "speed": "vz",
+    "inertia": "m"
+   },
+   "turned": {
+    "speed": "spin",
+    "inertia": "I"
+   }
+  },
+  "with_mass": [
+   {
+    "store": "height",
+    "energy": "w.g*(a.z-b.z)"
+   }
+  ],
+  "paths": [
+   "air",
+   "rays",
+   "touch",
+   "flow",
+   "push",
+   "work",
+   "hand",
+   "mouth"
+  ],
+  "words": {
+   "lit": [
+    "1",
+    "share of the pile that glows"
+   ],
+   "kg0": [
+    "kg",
+    "fuel or water at the start"
+   ],
+   "dense": [
+    "kg m^-3",
+    "density of the solid"
+   ],
+   "stick": [
+    "m",
+    "thickness of a stick"
+   ],
+   "gap": [
+    "1",
+    "share of empty space in the pile"
+   ],
+   "face": [
+    "m^2",
+    "surface that boils, freezes or is heated"
+   ],
+   "lid": [
+    "m^2",
+    "surface that sends heat rays"
+   ],
+   "spread": [
+    "s",
+    "time in which a glow grows e-fold"
+   ],
+   "shines": [
+    "1",
+    "share of the fire heat that leaves as rays"
+   ],
+   "lumens": [
+    "lm W^-1",
+    "light per watt of fire"
+   ],
+   "cg1": [
+    "J kg^-1 K^-1",
+    "unit of heat capacity"
+   ],
+   "draught": [
+    "W K^-1",
+    "heat carried by air or touch per degree"
+   ],
+   "opening": [
+    "m^2",
+    "open area to the air"
+   ],
+   "view": [
+    "1",
+    "share of the view"
+   ],
+   "sets_off": [
+    "K",
+    "temperature that opens the store"
+   ],
+   "to_air": [
+    "1",
+    "share of a sudden release that goes into blast"
+   ],
+   "to_light": [
+    "1",
+    "share that goes into light"
+   ],
+   "to_ground": [
+    "1",
+    "share that shakes the ground"
+   ],
+   "open": [
+    "1",
+    "1: the store called held is open"
+   ],
+   "held": [
+    "J",
+    "energy that is set free at once when open is 1"
+   ],
+   "touch": [
+    "1",
+    "1: joined to air and ground"
+   ],
+   "area": [
+    "m^2",
+    "water surface"
+   ],
+   "z": [
+    "m",
+    "height above the zero of the place"
+   ],
+   "rough": [
+    "s m^-1/3",
+    "Manning roughness"
+   ],
+   "crest": [
+    "1",
+    "1: the water can go over or through this wall"
+   ],
+   "width": [
+    "m",
+    "width of an opening or a bed"
+   ],
+   "sill": [
+    "m",
+    "height of the lowest edge"
+   ],
+   "tc": [
+    "Pa",
+    "shear stress at which soil starts to move"
+   ],
+   "face_slope": [
+    "1",
+    "slope of the outer face"
+   ],
+   "thick": [
+    "m",
+    "thickness"
+   ],
+   "top": [
+    "m",
+    "height of the wall"
+   ],
+   "length": [
+    "m",
+    "length along the way"
+   ],
+   "size": [
+    "m",
+    "diameter"
+   ],
+   "strong": [
+    "Pa",
+    "stress at which it gives"
+   ],
+   "v0": [
+    "m s^-1",
+    "speed that counts as standing still"
+   ],
+   "facing": [
+    "1",
+    "front area per size squared"
+   ],
+   "flat": [
+    "m",
+    "how much wider it has become"
+   ],
+   "vx": [
+    "m s^-1",
+    "speed along x"
+   ],
+   "vz": [
+    "m s^-1",
+    "speed upward"
+   ],
+   "x": [
+    "m",
+    "place along x"
+   ],
+   "y": [
+    "m",
+    "place along y"
+   ],
+   "radius": [
+    "m",
+    "radius of a planet"
+   ],
+   "core": [
+    "1",
+    "share of the mass in the core"
+   ],
+   "core_r": [
+    "1",
+    "core radius as a share of the radius"
+   ],
+   "to_motion": [
+    "1",
+    "share of heat that can become motion"
+   ],
+   "flying": [
+    "J",
+    "motion of parts flying apart"
+   ],
+   "apart": [
+    "m s^-1",
+    "speed at which the parts leave each other"
+   ],
+   "room": [
+    "m^3",
+    "space for gas"
+   ],
+   "su": [
+    "Pa",
+    "tensile strength of the wall"
+   ],
+   "Do": [
+    "m",
+    "outer diameter"
+   ],
+   "Di": [
+    "m",
+    "inner diameter"
+   ],
+   "wall": [
+    "m^2",
+    "hole that opens when the wall gives"
+   ],
+   "catch": [
+    "m^2",
+    "surface that takes up heat rays"
+   ],
+   "whole": [
+    "1",
+    "1: still in one piece"
+   ]
+  },
+  "kinds": {
+   "dry_wood": {
+    "of": {
+     "C": 0.4445,
+     "H": 0.0622,
+     "O": 0.4933
+    },
+    "h": "-5.65e6 J kg^-1",
+    "c_p": "1500 J kg^-1 K^-1",
+    "src": "h from fuel.heating_value and the heats of CO2 and water"
+   },
+   "water": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-15.866e6 J kg^-1",
+    "c_p": "4181 J kg^-1 K^-1"
+   },
+   "steam": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-13.423e6 J kg^-1",
+    "c_p": "2000 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.018015 kg mol^-1"
+   },
+   "oxygen": {
+    "of": {
+     "O": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "918 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.031998 kg mol^-1"
+   },
+   "nitrogen": {
+    "of": {
+     "N": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "1040 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.028014 kg mol^-1"
+   },
+   "carbon_dioxide": {
+    "of": {
+     "C": 0.2729,
+     "O": 0.7271
+    },
+    "h": "-8.942e6 J kg^-1",
+    "c_p": "1100 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.04401 kg mol^-1"
+   },
+   "rock": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "1000 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "soil": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "800 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "iron": {
+    "of": {
+     "Fe": 1
+    },
+    "c_p": "450 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "brick": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "800 J kg^-1 K^-1"
+   }
+  },
+  "checks": [
+   {
+    "id": "heat of burning fits the elements",
+    "on": "kind",
+    "shares": [
+     "C",
+     "H",
+     "O",
+     "N",
+     "S"
+    ],
+    "num": {
+     "cC": "32.76e6 J kg^-1",
+     "cH": "141.8e6 J kg^-1"
+    },
+    "let": {
+     "told": "k.h+cC*k.C+cH*k.H",
+     "fits": "fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"
+    },
+    "when": "k.C>0.05 and fits>0*fits",
+    "needs": "abs(told-fits)<0.15*fits",
+    "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
+   }
+  ],
+  "reactions": [
+   {
+    "id": "wood in air",
+    "turn": {
+     "dry_wood": -1,
+     "oxygen": -1.185,
+     "carbon_dioxide": 1.629,
+     "steam": 0.556
+    },
+    "num": {
+     "feed": 0.3,
+     "T_on": "573 K",
+     "T_flame": "1700 K"
+    },
+    "by": [
+     "burn",
+     "glow.spreads",
+     "glow.dies"
+    ]
+   },
+   {
+    "id": "boiling water",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "boil"
+    ]
+   },
+   {
+    "id": "water and its steam",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "steam.fills"
+    ],
+    "reverse": 1
+   }
+  ],
+  "laws": [
+   {
+    "id": "burn",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "let": {
+     "rate": "a.lit*fire.wood_pile_burning(M0=a.kg0,M=left,rw=a.dense,D=a.stick,s=a.gap)"
+    },
+    "when": "a.lit>0.001 and left>0*left and l.opening>0*l.opening and b.kg.oxygen>b.gaskg*fire.oxygen_limit(Tc=r.T_flame,T=b.T,cg=1370*a.cg1)",
+    "do": [
+     {
+      "turn": "rate",
+      "gas": "b"
+     },
+     {
+      "send": "radiant_heat",
+      "with": {
+       "P": "a.shines*rate*q"
+      },
+      "energy": "a.shines*rate*q",
+      "from": "a"
+     },
+     {
+      "send": "light",
+      "with": {
+       "P": "rate*q",
+       "eta": "a.lumens"
+      }
+     }
+    ],
+    "status": "fit",
+    "path": "rays"
+   },
+   {
+    "id": "glow.spreads",
+    "on": [
+     "a",
+     "r"
+    ],
+    "let": {
+     "need": "1500*j1/k1*max(r.T_on-a.T,0*a.T)+a.kg.water/max(left,1e-6*a.kg0)*2.6e6*j1"
+    },
+    "num": {
+     "k1": "1 K",
+     "j1": "1 J kg^-1"
+    },
+    "when": "a.lit>0.0005 and left>1e-4*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "a.lit*(1.02-a.lit)/a.spread*max(-3,min(1,(r.feed*q-need)/(r.feed*q)))"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "glow.dies",
+    "on": [
+     "a",
+     "r"
+    ],
+    "when": "a.lit>0.0005 and left<1e-3*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "-a.lit/a.spread"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "boil",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "when": "a.T>r.T_b and l.opening>0*l.opening",
+    "do": [
+     {
+      "turn": "r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)",
+      "gas": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "steam.fills",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1",
+     "Mw": "0.018015 kg mol^-1",
+     "k": "2e-6 s m^-1"
+    },
+    "let": {
+     "p": "a.kg.steam/Mw*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening",
+    "do": [
+     {
+      "turn": "k*a.face*(water.saturation_pressure(T=a.T)-p)*left/(left+0.01*a.kg0)"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "radiate",
+    "on": [
+     "a",
+     "b"
+    ],
+    "when": "l.view>0",
+    "do": [
+     {
+      "energy": "heat.radiation_exchange(T1=a.T,T2=b.T,A1=a.lid,A2=1e9*a.lid,e1=0.9,e2=0.9,F12=l.view)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "law",
+    "path": "rays"
+   },
+   {
+    "id": "carried.by.air",
+    "on": [
+     "a",
+     "b"
+    ],
+    "do": [
+     {
+      "energy": "l.draught*(a.T-b.T)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "air"
+   },
+   {
+    "id": "rays.warm",
+    "on": [
+     "a"
+    ],
+    "when": "a.catch>0*a.catch",
+    "do": [
+     {
+      "energy": "a.catch*a.gets.radiant_heat.flux",
+      "from": "radiant_heat",
+      "to": "a"
+     }
+    ],
+    "path": "rays",
+    "status": "law"
+   },
+   {
+    "id": "wall.gives",
+    "on": [
+     "a",
+     "b"
+    ],
+    "event": true,
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1"
+    },
+    "let": {
+     "p": "a.gas*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening and p-w.p_air>strength.vessel_burst(su=a.su,n=0.1,Do=a.Do,Di=a.Di)",
+    "makes_work": "steam and air that expand",
+    "path": "flow",
+    "do": [
+     {
+      "energy": "p*a.room/0.25*(1-(w.p_air/p)^(0.25/1.25))",
+      "from": "a",
+      "to": "a.held"
+     },
+     {
+      "move": "a.gaskg",
+      "of": "gas",
+      "from": "a",
+      "to": "b"
+     },
+     {
+      "state": "l.opening",
+      "by": "l.wall"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "heat.opens",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.T>a.sets_off and a.held>0*a.held and a.open<0.5",
+    "do": [
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "release",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "event": true,
+    "path": "push",
+    "when": "a.open>0.5 and a.held>0*a.held and l.touch>0",
+    "do": [
+     {
+      "send": "air_blast",
+      "with": {
+       "E": "a.to_air*a.held"
+      },
+      "energy": "a.to_air*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "flash",
+      "with": {
+       "E": "a.held",
+       "eta": "a.to_light"
+      },
+      "energy": "a.to_light*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "ground_wave",
+      "with": {
+       "E": "a.to_ground*a.held"
+      }
+     },
+     {
+      "energy": "a.to_ground*a.held",
+      "from": "a.held",
+      "to": "c"
+     },
+     {
+      "energy": "(1-a.to_air-a.to_light-a.to_ground)*a.held",
+      "from": "a.held",
+      "to": "a"
+     },
+     {
+      "state": "a.open",
+      "by": "-a.open"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "breach.flow",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "move": "w.rho_w*fluids.weir_flow(C=0.864,b=c.width,h1=h,h2=0*h,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "breach.wear",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)",
+     "e": "erosion.cohesive_detachment(rho=w.rho_w,g=w.g,h=2/3*h,S=c.face_slope,tc=c.tc)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "state": "c.width",
+      "by": "2*e"
+     },
+     {
+      "state": "c.sill",
+      "by": "-e*c.sill/(c.sill+0.02*c.top)"
+     },
+     {
+      "move": "1.7*w.rho_w*e*(c.width+2*h)*c.thick",
+      "of": "soil",
+      "from": "c",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "river",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "d": "a.kg.water/(w.rho_w*a.area)",
+     "S": "max((a.z+d-b.z-b.kg.water/(w.rho_w*b.area))/l.length,0)"
+    },
+    "when": "d>0.001*l.width",
+    "do": [
+     {
+      "move": "w.rho_w*river.manning_discharge(A=l.width*d,Pw=l.width+2*d,S=S,n=a.rough,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "fit",
+    "path": "flow"
+   },
+   {
+    "id": "fall",
+    "on": [
+     "a"
+    ],
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-a.m*w.g",
+      "along": "z",
+      "by": "a.height"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "air.drag",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "L": "sqrt(a.size^2+a.flat^2)",
+     "v": "sqrt(a.vx^2+a.vz^2+(1e-3*a.v0)^2)",
+     "D": "mechanics.drag_force(rho=rho,Cd=2,A=l.facing*L^2,v=v)/v"
+    },
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-D*a.vx",
+      "along": "x",
+      "to": "b"
+     },
+     {
+      "push": "-D*a.vz",
+      "along": "z",
+      "to": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "flattens",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "v": "sqrt(a.vx^2+a.vz^2)"
+    },
+    "when": "rho*v^2>a.strong and a.z>0*a.z",
+    "do": [
+     {
+      "state": "a.flat",
+      "by": "v*sqrt(2*rho/a.dense)"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "comes.apart",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.whole>0.5 and a.flat>6.93*a.size and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     },
+     {
+      "state": "a.whole",
+      "by": "-1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "strikes.ground",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.z<=0*a.z and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "weight.fails",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "U": "gravity.binding_layered(M=a.m,R=a.radius,f=a.core,x=a.core_r)",
+     "v": "disruption.dispersal_speed(E=a.to_motion*a.heat,U=U,M=a.m)"
+    },
+    "when": "a.apart<=0*a.apart and a.to_motion*a.heat>U",
+    "do": [
+     {
+      "energy": "a.to_motion*a.heat",
+      "from": "a",
+      "to": "a.flying"
+     },
+     {
+      "state": "a.apart",
+      "by": "v"
+     },
+     {
+      "send": "ground_leaves",
+      "with": {
+       "v": "v"
+      }
+     }
+    ],
+    "status": "model",
+    "event": true,
+    "makes_work": "rock turned to vapour that expands"
+   },
+   {
+    "id": "spring",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "w.year>0.22 and a.holy>=0",
+    "do": [
+     {
+      "state": "a.wait",
+      "by": "1-a.wait"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "moon.is.young",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.wait>0.5 and a.wait<1.5 and w.moon<0.5",
+    "do": [
+     {
+      "state": "a.wait",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "feast",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.wait>1.5 and w.moon>=0.5",
+    "do": [
+     {
+      "state": "a.wait",
+      "by": "-a.wait"
+     },
+     {
+      "state": "a.feasts",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   }
+  ],
+  "carriers": {
+   "radiant_heat": {
+    "sends": {
+     "P": "W"
+    },
+    "num": {},
+    "speed": "w.c",
+    "feel": {
+     "flux": "P/(4*pi*r^2)",
+     "all": "P"
+    },
+    "carries": "energy",
+    "adds": [
+     "P"
+    ],
+    "least": {
+     "flux": 0.5
+    },
+    "pass": "l.view"
+   },
+   "light": {
+    "sends": {
+     "P": "W",
+     "eta": "lm W^-1"
+    },
+    "num": {
+     "haze": "0.00015 m^-1"
+    },
+    "speed": "w.c",
+    "feel": {
+     "lux": "light.point_illuminance(eta=eta,P=P,Om=4*pi,th=0,sigma=haze,r=r)"
+    },
+    "adds": [
+     "P"
+    ],
+    "pass": "l.view"
+   },
+   "flash": {
+    "sends": {
+     "E": "J",
+     "eta": "1"
+    },
+    "num": {
+     "Rp": "6.371e6 m"
+    },
+    "within": {
+     "E": [
+      1,
+      1e+25
+     ]
+    },
+    "speed": "w.c",
+    "feel": {
+     "exposure": "fireball.exposure(E=max(E,Rp/Rp*E),eta=eta,r=r,Rp=Rp)"
+    },
+    "carries": "energy"
+   },
+   "air_blast": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "P0": "101325 Pa",
+     "c0": "340.3 m s^-1",
+     "kr": "1.8"
+    },
+    "within": {
+     "E": [
+      1,
+      42000000000000000000
+     ]
+    },
+    "speed": "blast.shock_speed(c0=c0,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0),P0=P0)",
+    "feel": {
+     "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0)",
+     "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=P0,c0=c0)",
+     "wind": "blast.wind(c0=c0,p=over,P0=P0)"
+    },
+    "carries": "energy",
+    "joins": "max"
+   },
+   "ground_wave": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "c": "6000 m s^-1",
+     "f": "1 s^-1",
+     "rho": "2700 kg m^-3",
+     "T": "10 s"
+    },
+    "within": {
+     "E": [
+      1,
+      1600000000000000000
+     ]
+    },
+    "speed": "c",
+    "feel": {
+     "shake": "seismic.body_wave_velocity(Es=E,r=r,f=f,Q=600,c=c,rho=rho,T=T)",
+     "strength": "seismic.intensity_from_velocity(v=shake)"
+    },
+    "joins": "max"
+   },
+   "ground_leaves": {
+    "sends": {
+     "v": "m s^-1"
+    },
+    "num": {
+     "c": "8000 m s^-1"
+    },
+    "speed": "c",
+    "feel": {
+     "speed": "v"
+    }
+   }
+  }
+ },
+ "place": [
+  {
+   "as": "x",
+   "thing": {
+    "nodes": {
+     "church": {
+      "stuff": {
+       "brick": "1 kg"
+      },
+      "par": {
+       "holy": "1"
+      },
+      "state": {
+       "wait": "0",
+       "feasts": "0"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "read": {
+  "at_ms": [
+   31556952000,
+   3155695200000
+  ]
+ },
+ "by_hand": [
+  {
+   "at_ms": 3155695200000,
+   "node": "x.church",
+   "word": "feasts",
+   "value": 100,
+   "rel_tol": 1e-12,
+   "how": "one a year"
+  },
+  {
+   "event": "feast",
+   "nth": 0,
+   "value": 8930050066.0,
+   "abs_tol_ms": 2,
+   "how": "the first half moon-cycle after 0.22 of the year"
+  },
+  {
+   "event": "feast",
+   "nth": 1,
+   "value": 39547364578.0,
+   "abs_tol_ms": 2,
+   "how": "the first half moon-cycle after 0.22 of the year"
+  },
+  {
+   "event": "feast",
+   "nth": 50,
+   "value": 1585721747434.0,
+   "abs_tol_ms": 2,
+   "how": "the first half moon-cycle after 0.22 of the year"
+  },
+  {
+   "event": "feast",
+   "nth": 99,
+   "value": 3131896130290.0,
+   "abs_tol_ms": 2,
+   "how": "the first half moon-cycle after 0.22 of the year"
+  }
+ ],
+ "expected": {
+  "values": [
+   {
+    "at_ms": 31556952000,
+    "node": "x.church",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.church",
+    "word": "kg.brick",
+    "unit": "kg",
+    "normal": 1.0,
+    "tight": 1.0
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.church",
+    "word": "feasts",
+    "unit": "1",
+    "normal": 1.0,
+    "tight": 1.0
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.church",
+    "word": "wait",
+    "unit": "1",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 3155695200000,
+    "node": "x.church",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 3155695200000,
+    "node": "x.church",
+    "word": "kg.brick",
+    "unit": "kg",
+    "normal": 1.0,
+    "tight": 1.0
+   },
+   {
+    "at_ms": 3155695200000,
+    "node": "x.church",
+    "word": "feasts",
+    "unit": "1",
+    "normal": 100.0,
+    "tight": 100.0
+   },
+   {
+    "at_ms": 3155695200000,
+    "node": "x.church",
+    "word": "wait",
+    "unit": "1",
+    "normal": 0.0,
+    "tight": 0.0
+   }
+  ],
+  "events": {
+   "normal": {
+    "count": 300,
+    "first": [
+     {
+      "at_ms": 6942529441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 7654328628,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 8930050067,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 38499481441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 38499481441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 39547364579,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70056433441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70056433441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70164679091,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 101613385441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 102057715041,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 103333436479,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133170337441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133170337441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133950750991,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 164727289441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 165843786941,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 167119508379,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 196284241441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 196461101453,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 197736822891,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 227841193441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 227841193441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 228354137403,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 259398145441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 260247173353,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 261522894791,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 290955097441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 290955097441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 292140209303,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322512049441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322512049441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322757523815,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 354069001441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 354650559765,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 355926281203,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 385625953441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 385625953441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 386543595715,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 417182905441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 418436631664,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 419712353103,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 448739857441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 449053946177,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 450329667615,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480296809441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480296809441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480946982127,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 511853761441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 512840018077,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 514115739515,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 543410713441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 543457332589,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 544733054027,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 574967665440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 574967665440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 575350368539,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 606524617441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 607243404489,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 608519125927,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 638081569440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 638081569440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 639136440439,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669638521441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669638521441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669753754951,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 701195473440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 701646790901,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 702922512339,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 732752425441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 732752425441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 733539826851,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 764309377440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 765432862800,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 766708584239,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 795866329441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 796050177313,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 797325898751,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827423281440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827423281440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827943213263,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 858980233441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 859836249213,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 861111970651,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 890537185440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 890537185440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 891729285162,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922094137440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922094137440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922346599675,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 953651089440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 954239635624,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 955515357063,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 985208041441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 985208041441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 986132671575,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1016764993440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1018025707525,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1019301428963,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1048321945441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1048643022037,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1049918743475,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1079878897440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1079878897440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1080536057987,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1111435849440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1112429093936,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1113704815374,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1142992801440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1143046408449,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1144322129887,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174549753440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174549753440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174939444399,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1206106705440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1206832480349,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1208108201787,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1237663657440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1237663657440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1238725516299,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269220609440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269220609440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269342830811,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1300777561440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1301235866761,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1302511588199,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1332334513440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1332334513440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1333128902711,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1363891465440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1365021938661,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1366297660099,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1395448417440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1395639253173,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1396914974611,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427005369440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427005369440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427532289123,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1458562321440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1459425325073,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1460701046511,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1490119273440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1490119273440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1491318361023,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521676225440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521676225440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521935675535,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1553233177440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1553828711485,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1555104432923,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1584790129440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1584790129440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1585721747435,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1616347081440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1617614783385,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1618890504823,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1647904033440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1648232097896,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1649507819334,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1679460985440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1679460985440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1680125133847,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1711017937440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1712018169797,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1713293891235,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1742574889440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1742635484309,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1743911205747,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774131841440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774131841440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774528520259,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1805688793440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1806421556209,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1807697277647,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1837245745440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1837245745440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1838314592159,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868802697440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868802697440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868931906671,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1900359649440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1900824942620,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1902100664059,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1931916601440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1931916601440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1932717978571,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1963473553440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1964611014521,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1965886735959,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1995030505440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1995228329033,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1996504050471,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2026587457440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2026587457440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2027121364983,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2058144409440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2059014400932,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2060290122371,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2089701361440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2089701361440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2090907436883,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121258313440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121258313440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121524751395,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2152815265440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2153417787345,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2154693508783,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2184372217441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2184372217441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2185310823294,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2215929169440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2217203859245,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2218479580683,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2247486121440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2247821173757,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2249096895195,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279043073440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279043073440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279714209707,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2310600025441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2311607245657,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2312882967095,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2342156977440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2342224560168,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2343500281607,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2373713929440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2373713929440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2374117596119,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2405270881440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2406010632069,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2407286353507,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2436827833441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2436827833441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2437903668019,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468384785440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468384785440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468520982531,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2499941737440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2500414018481,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2501689739919,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2531498689440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2531498689440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2532307054431,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2563055641441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2564200090381,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2565475811819,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2594612593440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2594817404892,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2596093126331,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626169545440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626169545440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626710440843,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2657726497440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2658603476792,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2659879198231,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2689283449441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2689283449441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2690496512743,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2720840401440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2720840401440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2721113827255,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2752397353440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2753006863205,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2754282584643,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2783954305440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2783954305440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2784899899155,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815511257440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815511257440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815517213667,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2847068209440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2847410249617,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2848685971055,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2878625161440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2878625161440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2879303285567,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2910182113440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2911196321516,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2912472042955,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2941739065440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2941813636029,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2943089357467,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973296017440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973296017440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973706671979,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3004852969440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3005599707929,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3006875429367,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3036409921441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3036409921441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3037492743879,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3067966873440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3067966873440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3068110058391,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3099523825441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3100003094341,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3101278815779,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131080777440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131080777440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131896130291,
+      "law": "feast",
+      "node": "x.church"
+     }
+    ]
+   },
+   "tight": {
+    "count": 300,
+    "first": [
+     {
+      "at_ms": 6942529441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 7654328628,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 8930050067,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 38499481441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 38499481441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 39547364579,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70056433441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70056433441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 70164679091,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 101613385441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 102057715041,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 103333436479,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133170337441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133170337441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 133950750991,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 164727289441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 165843786941,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 167119508379,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 196284241441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 196461101453,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 197736822891,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 227841193441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 227841193441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 228354137403,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 259398145441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 260247173353,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 261522894791,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 290955097441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 290955097441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 292140209303,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322512049441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322512049441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 322757523815,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 354069001441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 354650559765,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 355926281203,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 385625953441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 385625953441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 386543595715,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 417182905441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 418436631664,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 419712353103,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 448739857441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 449053946177,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 450329667615,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480296809441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480296809441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 480946982127,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 511853761441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 512840018077,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 514115739515,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 543410713441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 543457332589,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 544733054027,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 574967665440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 574967665440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 575350368539,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 606524617441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 607243404489,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 608519125927,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 638081569440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 638081569440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 639136440439,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669638521441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669638521441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 669753754951,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 701195473440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 701646790901,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 702922512339,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 732752425441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 732752425441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 733539826851,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 764309377440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 765432862800,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 766708584239,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 795866329441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 796050177313,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 797325898751,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827423281440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827423281440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 827943213263,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 858980233441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 859836249213,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 861111970651,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 890537185440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 890537185440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 891729285162,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922094137440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922094137440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 922346599675,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 953651089440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 954239635624,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 955515357063,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 985208041441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 985208041441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 986132671575,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1016764993440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1018025707525,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1019301428963,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1048321945441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1048643022037,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1049918743475,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1079878897440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1079878897440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1080536057987,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1111435849440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1112429093936,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1113704815374,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1142992801440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1143046408449,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1144322129887,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174549753440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174549753440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1174939444399,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1206106705440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1206832480349,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1208108201787,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1237663657440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1237663657440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1238725516299,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269220609440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269220609440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1269342830811,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1300777561440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1301235866761,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1302511588199,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1332334513440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1332334513440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1333128902711,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1363891465440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1365021938661,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1366297660099,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1395448417440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1395639253173,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1396914974611,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427005369440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427005369440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1427532289123,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1458562321440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1459425325073,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1460701046511,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1490119273440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1490119273440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1491318361023,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521676225440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521676225440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1521935675535,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1553233177440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1553828711485,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1555104432923,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1584790129440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1584790129440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1585721747435,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1616347081440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1617614783385,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1618890504823,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1647904033440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1648232097896,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1649507819334,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1679460985440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1679460985440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1680125133847,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1711017937440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1712018169797,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1713293891235,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1742574889440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1742635484309,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1743911205747,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774131841440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774131841440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1774528520259,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1805688793440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1806421556209,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1807697277647,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1837245745440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1837245745440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1838314592159,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868802697440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868802697440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1868931906671,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1900359649440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1900824942620,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1902100664059,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1931916601440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1931916601440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1932717978571,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1963473553440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1964611014521,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1965886735959,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1995030505440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1995228329033,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 1996504050471,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2026587457440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2026587457440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2027121364983,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2058144409440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2059014400932,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2060290122371,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2089701361440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2089701361440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2090907436883,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121258313440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121258313440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2121524751395,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2152815265440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2153417787345,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2154693508783,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2184372217441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2184372217441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2185310823294,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2215929169440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2217203859245,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2218479580683,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2247486121440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2247821173757,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2249096895195,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279043073440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279043073440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2279714209707,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2310600025441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2311607245657,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2312882967095,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2342156977440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2342224560168,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2343500281607,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2373713929440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2373713929440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2374117596119,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2405270881440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2406010632069,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2407286353507,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2436827833441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2436827833441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2437903668019,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468384785440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468384785440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2468520982531,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2499941737440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2500414018481,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2501689739919,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2531498689440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2531498689440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2532307054431,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2563055641441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2564200090381,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2565475811819,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2594612593440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2594817404892,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2596093126331,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626169545440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626169545440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2626710440843,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2657726497440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2658603476792,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2659879198231,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2689283449441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2689283449441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2690496512743,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2720840401440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2720840401440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2721113827255,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2752397353440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2753006863205,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2754282584643,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2783954305440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2783954305440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2784899899155,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815511257440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815511257440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2815517213667,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2847068209440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2847410249617,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2848685971055,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2878625161440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2878625161440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2879303285567,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2910182113440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2911196321516,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2912472042955,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2941739065440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2941813636029,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2943089357467,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973296017440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973296017440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 2973706671979,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3004852969440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3005599707929,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3006875429367,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3036409921441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3036409921441,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3037492743879,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3067966873440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3067966873440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3068110058391,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3099523825441,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3100003094341,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3101278815779,
+      "law": "feast",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131080777440,
+      "law": "spring",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131080777440,
+      "law": "moon.is.young",
+      "node": "x.church"
+     },
+     {
+      "at_ms": 3131896130291,
+      "law": "feast",
+      "node": "x.church"
+     }
+    ]
+   }
+  },
+  "gaps": {
+   "normal": {},
+   "tight": {}
+  },
+  "signals": [],
+  "link_states_at_end": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_J": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_of_kinds": {
+   "normal": {},
+   "tight": {}
+  },
+  "books_off_grains": {
+   "normal": "J +0 kg +0",
+   "tight": "J +0 kg +0"
+  },
+  "laws_that_act": [
+   "feast",
+   "moon.is.young",
+   "spring"
+  ],
+  "laws_that_sleep_and_the_words_they_lack": {},
+  "warnings": [],
+  "steps": {
+   "normal": 2887,
+   "tight": 2887
+  },
+  "law_calls": {
+   "normal": 300,
+   "tight": 300
+  }
+ },
+ "needs_commit": {
+  "values": 2,
+  "signals": null
+ },
+ "id": "time.moon_feast"
+}

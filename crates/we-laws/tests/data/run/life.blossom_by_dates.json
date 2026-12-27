@@ -1,0 +1,1438 @@
+{
+ "from": "attacks/life/a.py bloom2",
+ "about": "the same window as two dated events and a flag",
+ "seed": 1,
+ "strict": false,
+ "book": {
+  "world": {
+   "T_air": "288.15 K",
+   "p_air": "101325 Pa",
+   "g": "9.80665 m s^-2",
+   "rho_air": "1.225 kg m^-3",
+   "H_air": "8000 m",
+   "rho_w": "1000 kg m^-3",
+   "c": "299792458 m s^-1",
+   "G": "6.6743e-11 m^3 kg^-1 s^-2"
+  },
+  "cycles": {
+   "day": "86400 s",
+   "year": "31556952 s"
+  },
+  "fields": [
+   "height"
+  ],
+  "motions": {
+   "x": {
+    "speed": "vx",
+    "inertia": "m"
+   },
+   "y": {
+    "speed": "vy",
+    "inertia": "m"
+   },
+   "z": {
+    "speed": "vz",
+    "inertia": "m"
+   },
+   "turned": {
+    "speed": "spin",
+    "inertia": "I"
+   }
+  },
+  "with_mass": [
+   {
+    "store": "height",
+    "energy": "w.g*(a.z-b.z)"
+   }
+  ],
+  "paths": [
+   "air",
+   "rays",
+   "touch",
+   "flow",
+   "push",
+   "work",
+   "hand",
+   "mouth"
+  ],
+  "words": {
+   "lit": [
+    "1",
+    "share of the pile that glows"
+   ],
+   "kg0": [
+    "kg",
+    "fuel or water at the start"
+   ],
+   "dense": [
+    "kg m^-3",
+    "density of the solid"
+   ],
+   "stick": [
+    "m",
+    "thickness of a stick"
+   ],
+   "gap": [
+    "1",
+    "share of empty space in the pile"
+   ],
+   "face": [
+    "m^2",
+    "surface that boils, freezes or is heated"
+   ],
+   "lid": [
+    "m^2",
+    "surface that sends heat rays"
+   ],
+   "spread": [
+    "s",
+    "time in which a glow grows e-fold"
+   ],
+   "shines": [
+    "1",
+    "share of the fire heat that leaves as rays"
+   ],
+   "lumens": [
+    "lm W^-1",
+    "light per watt of fire"
+   ],
+   "cg1": [
+    "J kg^-1 K^-1",
+    "unit of heat capacity"
+   ],
+   "draught": [
+    "W K^-1",
+    "heat carried by air or touch per degree"
+   ],
+   "opening": [
+    "m^2",
+    "open area to the air"
+   ],
+   "view": [
+    "1",
+    "share of the view"
+   ],
+   "sets_off": [
+    "K",
+    "temperature that opens the store"
+   ],
+   "to_air": [
+    "1",
+    "share of a sudden release that goes into blast"
+   ],
+   "to_light": [
+    "1",
+    "share that goes into light"
+   ],
+   "to_ground": [
+    "1",
+    "share that shakes the ground"
+   ],
+   "open": [
+    "1",
+    "1: the store called held is open"
+   ],
+   "held": [
+    "J",
+    "energy that is set free at once when open is 1"
+   ],
+   "touch": [
+    "1",
+    "1: joined to air and ground"
+   ],
+   "area": [
+    "m^2",
+    "water surface"
+   ],
+   "z": [
+    "m",
+    "height above the zero of the place"
+   ],
+   "rough": [
+    "s m^-1/3",
+    "Manning roughness"
+   ],
+   "crest": [
+    "1",
+    "1: the water can go over or through this wall"
+   ],
+   "width": [
+    "m",
+    "width of an opening or a bed"
+   ],
+   "sill": [
+    "m",
+    "height of the lowest edge"
+   ],
+   "tc": [
+    "Pa",
+    "shear stress at which soil starts to move"
+   ],
+   "face_slope": [
+    "1",
+    "slope of the outer face"
+   ],
+   "thick": [
+    "m",
+    "thickness"
+   ],
+   "top": [
+    "m",
+    "height of the wall"
+   ],
+   "length": [
+    "m",
+    "length along the way"
+   ],
+   "size": [
+    "m",
+    "diameter"
+   ],
+   "strong": [
+    "Pa",
+    "stress at which it gives"
+   ],
+   "v0": [
+    "m s^-1",
+    "speed that counts as standing still"
+   ],
+   "facing": [
+    "1",
+    "front area per size squared"
+   ],
+   "flat": [
+    "m",
+    "how much wider it has become"
+   ],
+   "vx": [
+    "m s^-1",
+    "speed along x"
+   ],
+   "vz": [
+    "m s^-1",
+    "speed upward"
+   ],
+   "x": [
+    "m",
+    "place along x"
+   ],
+   "y": [
+    "m",
+    "place along y"
+   ],
+   "radius": [
+    "m",
+    "radius of a planet"
+   ],
+   "core": [
+    "1",
+    "share of the mass in the core"
+   ],
+   "core_r": [
+    "1",
+    "core radius as a share of the radius"
+   ],
+   "to_motion": [
+    "1",
+    "share of heat that can become motion"
+   ],
+   "flying": [
+    "J",
+    "motion of parts flying apart"
+   ],
+   "apart": [
+    "m s^-1",
+    "speed at which the parts leave each other"
+   ],
+   "room": [
+    "m^3",
+    "space for gas"
+   ],
+   "su": [
+    "Pa",
+    "tensile strength of the wall"
+   ],
+   "Do": [
+    "m",
+    "outer diameter"
+   ],
+   "Di": [
+    "m",
+    "inner diameter"
+   ],
+   "wall": [
+    "m^2",
+    "hole that opens when the wall gives"
+   ],
+   "catch": [
+    "m^2",
+    "surface that takes up heat rays"
+   ],
+   "whole": [
+    "1",
+    "1: still in one piece"
+   ]
+  },
+  "kinds": {
+   "dry_wood": {
+    "of": {
+     "C": 0.4445,
+     "H": 0.0622,
+     "O": 0.4933
+    },
+    "h": "-5.65e6 J kg^-1",
+    "c_p": "1500 J kg^-1 K^-1",
+    "src": "h from fuel.heating_value and the heats of CO2 and water"
+   },
+   "water": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-15.866e6 J kg^-1",
+    "c_p": "4181 J kg^-1 K^-1"
+   },
+   "steam": {
+    "of": {
+     "H": 0.1119,
+     "O": 0.8881
+    },
+    "h": "-13.423e6 J kg^-1",
+    "c_p": "2000 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.018015 kg mol^-1"
+   },
+   "oxygen": {
+    "of": {
+     "O": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "918 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.031998 kg mol^-1"
+   },
+   "nitrogen": {
+    "of": {
+     "N": 1
+    },
+    "h": "0 J kg^-1",
+    "c_p": "1040 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.028014 kg mol^-1"
+   },
+   "carbon_dioxide": {
+    "of": {
+     "C": 0.2729,
+     "O": 0.7271
+    },
+    "h": "-8.942e6 J kg^-1",
+    "c_p": "1100 J kg^-1 K^-1",
+    "gas": 1,
+    "M": "0.04401 kg mol^-1"
+   },
+   "rock": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "1000 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "soil": {
+    "of": {
+     "rock": 1
+    },
+    "c_p": "800 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   },
+   "iron": {
+    "of": {
+     "Fe": 1
+    },
+    "c_p": "450 J kg^-1 K^-1",
+    "h": "0 J kg^-1"
+   }
+  },
+  "checks": [
+   {
+    "id": "heat of burning fits the elements",
+    "on": "kind",
+    "shares": [
+     "C",
+     "H",
+     "O",
+     "N",
+     "S"
+    ],
+    "num": {
+     "cC": "32.76e6 J kg^-1",
+     "cH": "141.8e6 J kg^-1"
+    },
+    "let": {
+     "told": "k.h+cC*k.C+cH*k.H",
+     "fits": "fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"
+    },
+    "when": "k.C>0.05 and fits>0*fits",
+    "needs": "abs(told-fits)<0.15*fits",
+    "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
+   }
+  ],
+  "reactions": [
+   {
+    "id": "wood in air",
+    "turn": {
+     "dry_wood": -1,
+     "oxygen": -1.185,
+     "carbon_dioxide": 1.629,
+     "steam": 0.556
+    },
+    "num": {
+     "feed": 0.3,
+     "T_on": "573 K",
+     "T_flame": "1700 K"
+    },
+    "by": [
+     "burn",
+     "glow.spreads",
+     "glow.dies"
+    ]
+   },
+   {
+    "id": "boiling water",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "boil"
+    ]
+   },
+   {
+    "id": "water and its steam",
+    "turn": {
+     "water": -1,
+     "steam": 1
+    },
+    "num": {
+     "T_b": "373.15 K",
+     "film": "500 W m^-2 K^-1"
+    },
+    "by": [
+     "steam.fills"
+    ],
+    "reverse": 1
+   }
+  ],
+  "laws": [
+   {
+    "id": "burn",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "let": {
+     "rate": "a.lit*fire.wood_pile_burning(M0=a.kg0,M=left,rw=a.dense,D=a.stick,s=a.gap)"
+    },
+    "when": "a.lit>0.001 and left>0*left and l.opening>0*l.opening and b.kg.oxygen>b.gaskg*fire.oxygen_limit(Tc=r.T_flame,T=b.T,cg=1370*a.cg1)",
+    "do": [
+     {
+      "turn": "rate",
+      "gas": "b"
+     },
+     {
+      "send": "radiant_heat",
+      "with": {
+       "P": "a.shines*rate*q"
+      },
+      "energy": "a.shines*rate*q",
+      "from": "a"
+     },
+     {
+      "send": "light",
+      "with": {
+       "P": "rate*q",
+       "eta": "a.lumens"
+      }
+     }
+    ],
+    "status": "fit",
+    "path": "rays"
+   },
+   {
+    "id": "glow.spreads",
+    "on": [
+     "a",
+     "r"
+    ],
+    "let": {
+     "need": "1500*j1/k1*max(r.T_on-a.T,0*a.T)+a.kg.water/max(left,1e-6*a.kg0)*2.6e6*j1"
+    },
+    "num": {
+     "k1": "1 K",
+     "j1": "1 J kg^-1"
+    },
+    "when": "a.lit>0.0005 and left>1e-4*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "a.lit*(1.02-a.lit)/a.spread*max(-3,min(1,(r.feed*q-need)/(r.feed*q)))"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "glow.dies",
+    "on": [
+     "a",
+     "r"
+    ],
+    "when": "a.lit>0.0005 and left<1e-3*a.kg0",
+    "do": [
+     {
+      "state": "a.lit",
+      "by": "-a.lit/a.spread"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "boil",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "when": "a.T>r.T_b and l.opening>0*l.opening",
+    "do": [
+     {
+      "turn": "r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)",
+      "gas": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "steam.fills",
+    "on": [
+     "a",
+     "b",
+     "r"
+    ],
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1",
+     "Mw": "0.018015 kg mol^-1",
+     "k": "2e-6 s m^-1"
+    },
+    "let": {
+     "p": "a.kg.steam/Mw*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening",
+    "do": [
+     {
+      "turn": "k*a.face*(water.saturation_pressure(T=a.T)-p)*left/(left+0.01*a.kg0)"
+     }
+    ],
+    "status": "estimate"
+   },
+   {
+    "id": "radiate",
+    "on": [
+     "a",
+     "b"
+    ],
+    "when": "l.view>0",
+    "do": [
+     {
+      "energy": "heat.radiation_exchange(T1=a.T,T2=b.T,A1=a.lid,A2=1e9*a.lid,e1=0.9,e2=0.9,F12=l.view)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "law",
+    "path": "rays"
+   },
+   {
+    "id": "carried.by.air",
+    "on": [
+     "a",
+     "b"
+    ],
+    "do": [
+     {
+      "energy": "l.draught*(a.T-b.T)",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "air"
+   },
+   {
+    "id": "rays.warm",
+    "on": [
+     "a"
+    ],
+    "when": "a.catch>0*a.catch",
+    "do": [
+     {
+      "energy": "a.catch*a.gets.radiant_heat.flux",
+      "from": "radiant_heat",
+      "to": "a"
+     }
+    ],
+    "path": "rays",
+    "status": "law"
+   },
+   {
+    "id": "wall.gives",
+    "on": [
+     "a",
+     "b"
+    ],
+    "event": true,
+    "num": {
+     "R": "8.314462618 J mol^-1 K^-1"
+    },
+    "let": {
+     "p": "a.gas*R*a.T/a.room"
+    },
+    "when": "l.opening<=0*l.opening and p-w.p_air>strength.vessel_burst(su=a.su,n=0.1,Do=a.Do,Di=a.Di)",
+    "makes_work": "steam and air that expand",
+    "path": "flow",
+    "do": [
+     {
+      "energy": "p*a.room/0.25*(1-(w.p_air/p)^(0.25/1.25))",
+      "from": "a",
+      "to": "a.held"
+     },
+     {
+      "move": "a.gaskg",
+      "of": "gas",
+      "from": "a",
+      "to": "b"
+     },
+     {
+      "state": "l.opening",
+      "by": "l.wall"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "heat.opens",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.T>a.sets_off and a.held>0*a.held and a.open<0.5",
+    "do": [
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "decided"
+   },
+   {
+    "id": "release",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "event": true,
+    "path": "push",
+    "when": "a.open>0.5 and a.held>0*a.held and l.touch>0",
+    "do": [
+     {
+      "send": "air_blast",
+      "with": {
+       "E": "a.to_air*a.held"
+      },
+      "energy": "a.to_air*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "flash",
+      "with": {
+       "E": "a.held",
+       "eta": "a.to_light"
+      },
+      "energy": "a.to_light*a.held",
+      "from": "a.held"
+     },
+     {
+      "send": "ground_wave",
+      "with": {
+       "E": "a.to_ground*a.held"
+      }
+     },
+     {
+      "energy": "a.to_ground*a.held",
+      "from": "a.held",
+      "to": "c"
+     },
+     {
+      "energy": "(1-a.to_air-a.to_light-a.to_ground)*a.held",
+      "from": "a.held",
+      "to": "a"
+     },
+     {
+      "state": "a.open",
+      "by": "-a.open"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "breach.flow",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "move": "w.rho_w*fluids.weir_flow(C=0.864,b=c.width,h1=h,h2=0*h,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "breach.wear",
+    "on": [
+     "a",
+     "b",
+     "c"
+    ],
+    "let": {
+     "h": "max(a.kg.water/(w.rho_w*a.area)-c.sill,0*c.sill)",
+     "e": "erosion.cohesive_detachment(rho=w.rho_w,g=w.g,h=2/3*h,S=c.face_slope,tc=c.tc)"
+    },
+    "when": "l.crest>0 and h>0.001*c.top",
+    "do": [
+     {
+      "state": "c.width",
+      "by": "2*e"
+     },
+     {
+      "state": "c.sill",
+      "by": "-e*c.sill/(c.sill+0.02*c.top)"
+     },
+     {
+      "move": "1.7*w.rho_w*e*(c.width+2*h)*c.thick",
+      "of": "soil",
+      "from": "c",
+      "to": "b"
+     }
+    ],
+    "status": "model",
+    "path": "flow"
+   },
+   {
+    "id": "river",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "d": "a.kg.water/(w.rho_w*a.area)",
+     "S": "max((a.z+d-b.z-b.kg.water/(w.rho_w*b.area))/l.length,0)"
+    },
+    "when": "d>0.001*l.width",
+    "do": [
+     {
+      "move": "w.rho_w*river.manning_discharge(A=l.width*d,Pw=l.width+2*d,S=S,n=a.rough,g=w.g)",
+      "of": "water",
+      "from": "a",
+      "to": "b"
+     }
+    ],
+    "status": "fit",
+    "path": "flow"
+   },
+   {
+    "id": "fall",
+    "on": [
+     "a"
+    ],
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-a.m*w.g",
+      "along": "z",
+      "by": "a.height"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "air.drag",
+    "on": [
+     "a",
+     "b"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "L": "sqrt(a.size^2+a.flat^2)",
+     "v": "sqrt(a.vx^2+a.vz^2+(1e-3*a.v0)^2)",
+     "D": "mechanics.drag_force(rho=rho,Cd=2,A=l.facing*L^2,v=v)/v"
+    },
+    "when": "a.z>0*a.z",
+    "do": [
+     {
+      "push": "-D*a.vx",
+      "along": "x",
+      "to": "b"
+     },
+     {
+      "push": "-D*a.vz",
+      "along": "z",
+      "to": "b"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "flattens",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "rho": "w.rho_air*exp(-max(a.z,0*a.z)/w.H_air)",
+     "v": "sqrt(a.vx^2+a.vz^2)"
+    },
+    "when": "rho*v^2>a.strong and a.z>0*a.z",
+    "do": [
+     {
+      "state": "a.flat",
+      "by": "v*sqrt(2*rho/a.dense)"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "comes.apart",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.whole>0.5 and a.flat>6.93*a.size and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     },
+     {
+      "state": "a.whole",
+      "by": "-1"
+     }
+    ],
+    "status": "model"
+   },
+   {
+    "id": "strikes.ground",
+    "on": [
+     "a"
+    ],
+    "event": true,
+    "when": "a.z<=0*a.z and a.vx^2+a.vz^2>a.v0^2",
+    "do": [
+     {
+      "push": "-a.m*a.vx",
+      "along": "x",
+      "to": "a.held"
+     },
+     {
+      "push": "-a.m*a.vz",
+      "along": "z",
+      "to": "a.held"
+     },
+     {
+      "state": "a.open",
+      "by": "1"
+     }
+    ],
+    "status": "law"
+   },
+   {
+    "id": "weight.fails",
+    "on": [
+     "a"
+    ],
+    "let": {
+     "U": "gravity.binding_layered(M=a.m,R=a.radius,f=a.core,x=a.core_r)",
+     "v": "disruption.dispersal_speed(E=a.to_motion*a.heat,U=U,M=a.m)"
+    },
+    "when": "a.apart<=0*a.apart and a.to_motion*a.heat>U",
+    "do": [
+     {
+      "energy": "a.to_motion*a.heat",
+      "from": "a",
+      "to": "a.flying"
+     },
+     {
+      "state": "a.apart",
+      "by": "v"
+     },
+     {
+      "send": "ground_leaves",
+      "with": {
+       "v": "v"
+      }
+     }
+    ],
+    "status": "model",
+    "event": true,
+    "makes_work": "rock turned to vapour that expands"
+   },
+   {
+    "id": "opens",
+    "on": [
+     "a"
+    ],
+    "every": "31556952 s",
+    "at": "9467086 s",
+    "do": [
+     {
+      "state": "a.open_",
+      "by": "1-a.open_"
+     }
+    ]
+   },
+   {
+    "id": "closes",
+    "on": [
+     "a"
+    ],
+    "every": "31556952 s",
+    "at": "9899086 s",
+    "do": [
+     {
+      "state": "a.open_",
+      "by": "-a.open_"
+     }
+    ]
+   },
+   {
+    "id": "sets.fruit",
+    "on": [
+     "a"
+    ],
+    "when": "a.open_>0.5",
+    "do": [
+     {
+      "state": "a.fruit",
+      "by": "a.per"
+     }
+    ]
+   }
+  ],
+  "carriers": {
+   "radiant_heat": {
+    "sends": {
+     "P": "W"
+    },
+    "num": {},
+    "speed": "w.c",
+    "feel": {
+     "flux": "P/(4*pi*r^2)",
+     "all": "P"
+    },
+    "carries": "energy",
+    "adds": [
+     "P"
+    ],
+    "least": {
+     "flux": 0.5
+    },
+    "pass": "l.view"
+   },
+   "light": {
+    "sends": {
+     "P": "W",
+     "eta": "lm W^-1"
+    },
+    "num": {
+     "haze": "0.00015 m^-1"
+    },
+    "speed": "w.c",
+    "feel": {
+     "lux": "light.point_illuminance(eta=eta,P=P,Om=4*pi,th=0,sigma=haze,r=r)"
+    },
+    "adds": [
+     "P"
+    ],
+    "pass": "l.view"
+   },
+   "flash": {
+    "sends": {
+     "E": "J",
+     "eta": "1"
+    },
+    "num": {
+     "Rp": "6.371e6 m"
+    },
+    "within": {
+     "E": [
+      1,
+      1e+25
+     ]
+    },
+    "speed": "w.c",
+    "feel": {
+     "exposure": "fireball.exposure(E=max(E,Rp/Rp*E),eta=eta,r=r,Rp=Rp)"
+    },
+    "carries": "energy"
+   },
+   "air_blast": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "P0": "101325 Pa",
+     "c0": "340.3 m s^-1",
+     "kr": "1.8"
+    },
+    "within": {
+     "E": [
+      1,
+      42000000000000000000
+     ]
+    },
+    "speed": "blast.shock_speed(c0=c0,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0),P0=P0)",
+    "feel": {
+     "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0)",
+     "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=P0,c0=c0)",
+     "wind": "blast.wind(c0=c0,p=over,P0=P0)"
+    },
+    "carries": "energy",
+    "joins": "max"
+   },
+   "ground_wave": {
+    "sends": {
+     "E": "J"
+    },
+    "num": {
+     "c": "6000 m s^-1",
+     "f": "1 s^-1",
+     "rho": "2700 kg m^-3",
+     "T": "10 s"
+    },
+    "within": {
+     "E": [
+      1,
+      1600000000000000000
+     ]
+    },
+    "speed": "c",
+    "feel": {
+     "shake": "seismic.body_wave_velocity(Es=E,r=r,f=f,Q=600,c=c,rho=rho,T=T)",
+     "strength": "seismic.intensity_from_velocity(v=shake)"
+    },
+    "joins": "max"
+   },
+   "ground_leaves": {
+    "sends": {
+     "v": "m s^-1"
+    },
+    "num": {
+     "c": "8000 m s^-1"
+    },
+    "speed": "c",
+    "feel": {
+     "speed": "v"
+    }
+   }
+  }
+ },
+ "place": [
+  {
+   "as": "x",
+   "thing": {
+    "nodes": {
+     "tree": {
+      "stuff": {
+       "dry_wood": "100 kg"
+      },
+      "par": {
+       "per": "1e-3 s^-1"
+      },
+      "state": {
+       "fruit": "0",
+       "open_": "0"
+      }
+     }
+    }
+   }
+  }
+ ],
+ "read": {
+  "at_ms": [
+   31556952000,
+   315569520000
+  ]
+ },
+ "by_hand": [
+  {
+   "at_ms": 315569520000,
+   "node": "x.tree",
+   "word": "fruit",
+   "value": 4320,
+   "rel_tol": 0.001,
+   "how": "432000 s x 1e-3 x 10"
+  },
+  {
+   "events": "count",
+   "value": 20,
+   "how": "opens and closes ten times"
+  }
+ ],
+ "expected": {
+  "values": [
+   {
+    "at_ms": 31556952000,
+    "node": "x.tree",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.tree",
+    "word": "kg.dry_wood",
+    "unit": "kg",
+    "normal": 100.0,
+    "tight": 100.0
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.tree",
+    "word": "fruit",
+    "unit": "1",
+    "normal": 432.0,
+    "tight": 432.0
+   },
+   {
+    "at_ms": 31556952000,
+    "node": "x.tree",
+    "word": "open_",
+    "unit": "1",
+    "normal": 0.0,
+    "tight": 0.0
+   },
+   {
+    "at_ms": 315569520000,
+    "node": "x.tree",
+    "word": "T",
+    "unit": "K",
+    "normal": 288.15,
+    "tight": 288.15
+   },
+   {
+    "at_ms": 315569520000,
+    "node": "x.tree",
+    "word": "kg.dry_wood",
+    "unit": "kg",
+    "normal": 100.0,
+    "tight": 100.0
+   },
+   {
+    "at_ms": 315569520000,
+    "node": "x.tree",
+    "word": "fruit",
+    "unit": "1",
+    "normal": 4320.0,
+    "tight": 4320.0
+   },
+   {
+    "at_ms": 315569520000,
+    "node": "x.tree",
+    "word": "open_",
+    "unit": "1",
+    "normal": 0.0,
+    "tight": 0.0
+   }
+  ],
+  "events": {
+   "normal": {
+    "count": 20,
+    "first": [
+     {
+      "at_ms": 9467086000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 9899086000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 41024038000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 41456038000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 72580990000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 73012990000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 104137942000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 104569942000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 135694894000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 136126894000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 167251846000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 167683846000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 198808798000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 199240798000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 230365750000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 230797750000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 261922702000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 262354702000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 293479654000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 293911654000,
+      "law": "closes",
+      "node": "x.tree"
+     }
+    ]
+   },
+   "tight": {
+    "count": 20,
+    "first": [
+     {
+      "at_ms": 9467086000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 9899086000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 41024038000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 41456038000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 72580990000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 73012990000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 104137942000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 104569942000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 135694894000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 136126894000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 167251846000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 167683846000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 198808798000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 199240798000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 230365750000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 230797750000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 261922702000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 262354702000,
+      "law": "closes",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 293479654000,
+      "law": "opens",
+      "node": "x.tree"
+     },
+     {
+      "at_ms": 293911654000,
+      "law": "closes",
+      "node": "x.tree"
+     }
+    ]
+   }
+  },
+  "gaps": {
+   "normal": {},
+   "tight": {}
+  },
+  "signals": [],
+  "link_states_at_end": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_J": {
+   "normal": {},
+   "tight": {}
+  },
+  "outside_account_of_kinds": {
+   "normal": {},
+   "tight": {}
+  },
+  "books_off_grains": {
+   "normal": "J +0 kg +0",
+   "tight": "J +0 kg +0"
+  },
+  "laws_that_act": [
+   "closes",
+   "opens",
+   "sets.fruit"
+  ],
+  "laws_that_sleep_and_the_words_they_lack": {},
+  "warnings": [],
+  "steps": {
+   "normal": 54,
+   "tight": 54
+  },
+  "law_calls": {
+   "normal": 65,
+   "tight": 65
+  }
+ },
+ "needs_commit": {
+  "values": 2,
+  "signals": null
+ },
+ "id": "life.blossom_by_dates"
+}

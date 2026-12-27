@@ -757,6 +757,7 @@ dependencies = [
  "thiserror",
  "we-contracts",
  "we-core",
+ "we-laws",
  "we-links",
  "we-world",
 ]
@@ -846,6 +847,17 @@ dependencies = [
  "we-environ",
  "we-planet",
  "we-sky",
+]
+
+[[package]]
+name = "we-laws"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "we-core",
 ]
 
 [[package]]

@@ -1,0 +1,109 @@
+# Laws, kinds and things as data
+
+**To write something new, read [GUIDE.md](GUIDE.md).** It tells every key, what a law can read and do, and what each refusal means.
+
+These files are read by the crate `we-laws` (DECISIONS.md 72 to 75). The code is only a general kernel: what burns, falls or
+flows stands here, not in Rust.
+
+| File | What it holds |
+|---|---|
+| `library.json` | 587 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
+| `book.json` | the constants of the world, cycles, words, kinds, reactions, 20 laws, carriers and tests on kinds |
+| `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet |
+
+A charge is only an amount of energy in joules.
+
+## Where they come from
+
+`library.json` is the finished library of 27 December 2026, put together from 26 checked files. `book.json` and
+`things.json` come from the third prototype of the kernel. The book has four words more than the prototype, because its
+motions need them: `vy`, `turned`, `spin` and `I`.
+
+## How they are used
+
+They are read when a command runs, not built into the binary. They are not in the data stamp of a save, so an edit
+here needs no build and makes no save unreadable. The worlds of the game do not read them yet.
+
+`we laws check`, `calc`, `run` and `why` look for them in this directory of the repository from which the binary was built.
+`--laws-dir DIR` names another place. A missing file is an error; nothing takes its place.
+
+## How to check a changed file
+
+From the root of the repository:
+
+    we laws check laws/library.json laws/book.json laws/things.json --laws-dir laws
+
+Each row gets a verdict: ok, or what is wrong with it. The units, the balances and all worked examples are checked.
+An example of an alias that lies outside the range of the kept formula is told as a note: it was not run.
+Exit code 0 means no fault, 1 means a fault. `cargo test -p we-laws` runs the same check and more.
+
+## How to see things act
+
+`we laws run FILE --for TIME` places the things of a file in a small world of their own and tells what happens to them.
+`we laws why THING LAW` tells why a law does or does not act on a thing, with every word that is lacking.
+
+The five things here are examples, and all of them can be placed: `we laws why dam river` tells where the water of the dam flows.
+The other four also send something, such as light or heat rays. A small thing to begin with is one that only holds and passes on
+heat. Save this as `pan.json`:
+
+    {
+      "hot_pan": {
+        "nodes": {
+          "pan": {"stuff": {"iron": "1 kg"}, "T": "450 K", "par": {"lid": "0.1 m^2"}},
+          "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+        },
+        "links": [{"a": "pan", "b": "kitchen", "par": {"draught": "2 W K^-1"}}]
+      }
+    }
+
+Then ask what happens, and why the pan sends no heat rays:
+
+    we laws run pan.json --for 10m --at 1m
+    we laws why hot_pan radiate --file pan.json
+
+The first answer says that the pan wakes the law `carried.by.air`, and that it has about 412 K after 1 minute and 299 K
+after 10. `books` must say `"close": true`: not a grain was lost or made. `gaps` lists what the laws could not tell.
+The second answer lists `l.view`, the share of the view, as the only word that is lacking. Put `"view": "1"` into the
+`par` of the link, and the law acts.
+
+A time is a number and `ms`, `s`, `m` or `min` (minutes), `h`, `d` or `y` (365 days). `--at` may be given several times.
+`we laws run --help` shows an example with a law of its own and an event.
+
+What is sent can be watched from any distance, without a node that hears it. Put the shipped camp fire into a file of its own and ask:
+
+    we laws run fire.json --for 20m --seen-from 3m --seen-from 1km
+
+`seen` lists what of the light and the heat rays is felt 3 m and 1 km away, after how many ms it gets there, and whether it is too
+faint to be felt. A distance is a number and `mm`, `cm`, `m` or `km`.
+
+## What travels
+
+A carrier is something that is sent and arrives later: rays, a sound, a smell. Its row under `carriers` has
+
+* `sends`: the names of what is sent, with units; `within` gives the range in which the row is true;
+* `speed` in m/s, and `feel`: what is felt at the hearer. Both may use what is sent, the distance `r`, the way `dx`, `dy`, `dz` from
+  sender to hearer, constants of the row (`num`) and of the world;
+* `reads`: other words that both may use, with units. `a.` is the sender, `b.` the hearer, `m.` the first outside node that a link joins
+  to the hearer, else to the sender, such as the air around them with its wind;
+* `least`: what is weaker is not felt. `joins: "max"`: of several signals the strongest counts, not the sum.
+
+A law sends with `{"send": "<carrier>", "with": {...}}` and hears with `a.gets.<carrier>.<felt>`. Sender and hearer need a place: `x`, `y`
+and `z`, each as a state or a number. What cannot be told stands in the answer under `gaps`:
+
+| Text | What to do |
+|---|---|
+| `reads w.day, which runs with time; send it as a value` (a fault of the row) | put the word into `sends` and let the law send it |
+| a note that `pass` acts only between rooms | nothing; rooms are not in this build yet, and until then nothing is held back |
+| `... has no x, z, so nothing can come from ... to ...` | give the node a place |
+| `reads b.ux, which ... has not` | give the node that word |
+| `...: E = 1e+30 is outside 1..1.6e+18` | the carrier is not true for so much; choose another one |
+
+## Something new
+
+To try something new, leave these files alone and write a file of your own:
+
+    we laws check my_thing.json
+
+`we laws check --help` shows one that works, and [GUIDE.md](GUIDE.md) tells the rest. A row may repeat a shipped one word for word. A different row with the
+same id is refused, so choose another id. Only `world`, `cycles` and `law_of_heat` may be changed by a later file, and
+the answer says so.

@@ -1,0 +1,2322 @@
+{
+ "about": "What the outside gave (negative) and took (positive) in each case, by the prototype kernel.py. The files of the cases tell it as it was at the end of the last step, which is another instant in each run; here it is read at the last instant of the run (World.look). They were made with energy that is sent written as a move to the carrier, not watched for the end of the heat of its giver; kernel.py with the sends as they stand gives the same amounts, checked to 1e-9 of each for every case that runs here and in which something is sent. J for energy, the unit of the kind for the others. Two rows differ from kernel.py: x.here.H of life.diver_fast and life.diver_slow. There a reaction runs back and gives gas to the outside; kernel.py takes the heat of that gas at the temperature of the outside, this build at that of the node that gives it (DECISIONS.md, What flows back belongs to the side that gives). The numbers are from a copy of kernel.py with only this rule changed; solving the equation of the law by hand gives 6.5656 J and 7.9241 J. From commit 3 on, a.balloon, a.rocket and attack.ship are from a copy of kernel.py in which the energy of motion of mass that goes to a side that cannot move becomes heat of that side; kernel.py leaves it in the side that gives (0.5 x v^2, v the mean speed of the giver in the step). For x.sky.H of a.rocket the balance by hand is 6.8260e9 J: the fuel burned, less motion and height of the ship, less the 6e7 J by which the gas is below 298.15 K. The nine cases of commit 4 are from kernel.py as it is, with its sends; it is short in the time on the way, but no account changes by that. Five more keys stand beside the accounts of some cases, read by tests/common/case.rs. given: a word of a node (nodes), or who pays for what a move lifts (by), that the file of the case does not have and without which mass does not move here, because only one of the two nodes has a height; why tells where the value comes from. unpaid: the laws of which this build says that they say more than they send, one gap each; why tells it. instead: numbers (values) and lines (by_hand) that take the place of those in the file of the case, because kernel.py is wrong there, or the instants that are read (read_at_ms), because the same thing happens at another one here; why tells it. by_hand: as in the files of the cases. bands: abs, or rel as a share of the number, is the least distance that is allowed from from_ms to to_ms, for a number that a small change of the step moves further in kernel.py itself than its two runs are apart; found by running it at 8 more tolerances around each of the two and at 0.00001, and taken from what the case says or from what follows from it by hand (why). A band with carrier in place of node is for what is sent and felt of it, with r_m only at that distance. The accounts of five.dam, a.balloon and a.rocket are from a copy of kernel.py with that rule and with what is given.",
+ "a.balloon": {
+  "given": {
+   "why": "Gas goes from the bag to the sky and back, and only the bag had a height. What the sky takes and gives is counted at the ground from which the bag rises: 0 m. Air that is drunk must rise to the bag, and so must the little that is spilled while the bag dips below 0 m at a hop. It is carried by the air around, like the bag itself (floats): by is b.height.",
+   "nodes": [
+    {
+     "node": "x.sky",
+     "word": "z",
+     "value": "0 m"
+    }
+   ],
+   "by": [
+    {
+     "law": "drinks.air",
+     "by": "b.height"
+    },
+    {
+     "law": "spills",
+     "by": "b.height"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.sky.H": 487326200.03926915,
+    "x.sky.E.height": -8093290.845206252,
+    "x.sky.kg.nitrogen": 703.6383622869906,
+    "x.sky.kg.oxygen": -0.48763034352993284,
+    "~out.E.height": 6547.448385092098
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.sky.H": 487325676.5547544,
+    "x.sky.E.height": -8085014.833905217,
+    "x.sky.kg.nitrogen": 703.6214619748769,
+    "x.sky.kg.oxygen": -0.48992117311061384,
+    "~out.E.height": 6577.907830791963
+   }
+  },
+  "instead": {
+   "why": "From a copy of kernel.py with only this rule changed: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The gas that is spilled falls to the ground, so its height leaves the bag. By hand: from 600 s on what is left in the bag and its iron, 2591.9 kg, hangs 312.2 m high, 7.935e6 J; less 3295 kg x 9.80665 m s^-2 x 0.5 m = 1.6e4 J that it had at the start, and less the 7e3 J of the air that was drunk, which stand in the account of the side that gave it: 7.912e6 J. Before, the height of what had left stayed in the bag.",
+   "values": [
+    {
+     "at_ms": 180000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 2041753.713411228,
+     "tight": 2108366.688962481
+    },
+    {
+     "at_ms": 300000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 6050191.110822592,
+     "tight": 6085633.529488281
+    },
+    {
+     "at_ms": 600000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7938806.65410479,
+     "tight": 7932357.614316357
+    },
+    {
+     "at_ms": 1200000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7915654.625742079,
+     "tight": 7910020.477070159
+    },
+    {
+     "at_ms": 1800000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7914982.412550445,
+     "tight": 7913140.47907007
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.bag",
+     "word": "height",
+     "normal": 7919362.973038242,
+     "tight": 7911432.937380542
+    }
+   ]
+  },
+  "bands": [
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 1,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 2,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 60000,
+    "to_ms": 60000,
+    "abs": 30000,
+    "why": "unsteady: the bag hops on the ground, less than 1 m high and with less than 1 m/s up or down"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 13,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 0.046,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 340000,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 180000,
+    "to_ms": 180000,
+    "abs": 3.3,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 7.6,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 0.046,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 200000,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 300000,
+    "to_ms": 300000,
+    "abs": 2,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "vz",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.011,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.nitrogen",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.1,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "kg.oxygen",
+    "from_ms": 600000,
+    "to_ms": 600000,
+    "abs": 0.03,
+    "why": "unsteady: before it rises the bag hops on the ground, and the hop in which it stays up is a matter of the step. It leaves up to 8 s earlier or later; this is what the word changes in 8 s"
+   },
+   {
+    "node": "x.bag",
+    "word": "z",
+    "from_ms": 600000,
+    "to_ms": 3600000,
+    "abs": 2,
+    "why": "unsteady: a tenth of a kelvin, about 20 m per K; the height is weighed with 2590 kg"
+   },
+   {
+    "node": "x.bag",
+    "word": "height",
+    "from_ms": 600000,
+    "to_ms": 3600000,
+    "abs": 51000,
+    "why": "unsteady: a tenth of a kelvin, about 20 m per K; the height is weighed with 2590 kg"
+   },
+   {
+    "node": "x.sky",
+    "word": "kg.oxygen",
+    "from_ms": 3600000,
+    "to_ms": 3600000,
+    "abs": 0.03,
+    "why": "what the bag has drunk by then, as in the bag at 600 s"
+   },
+   {
+    "node": "~out.E",
+    "word": "height",
+    "from_ms": 3600000,
+    "to_ms": 3600000,
+    "abs": 400,
+    "why": "what the bag has drunk, lifted from the ground to the bag. It is as unsteady as the oxygen of the sky, for which 0.03 kg is allowed: with 0.23 of the air that is 0.13 kg, and 0.13 kg x 9.80665 m s^-2 x 312 m is 400 J"
+   }
+  ]
+ },
+ "a.lamp_as_signal": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "After a step that was cut because of what is sent, the next one is at most twice as long here, not eight times, so this lamp needs fewer tries than kernel.py. Worked out by that rule alone: about 73000 in 120 s, not 213148, and the 200000 tries of a day are used up at about 330 s. So the gap is looked for at 400 s.",
+   "read_at_ms": [
+    400000
+   ]
+  }
+ },
+ "a.rocket": {
+  "given": {
+   "why": "The gas goes from the ship to the sky, and only the ship had a height. What the sky takes is counted at the ground from which the ship rises: 0 m.",
+   "nodes": [
+    {
+     "node": "x.sky",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {
+    "x.sky.H": 6854983318.715564,
+    "x.sky.kg.propellant": 3999.8902564139144
+   }
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {
+    "x.sky.H": 6828838272.727422,
+    "x.sky.kg.propellant": 3999.914865855676
+   }
+  },
+  "instead": {
+   "why": "The gas that leaves takes its motion along to the outside. kernel.py leaves the energy of that motion, 0.5 v^2 for each kg, in the ship as heat, and so it glows at 3500 K. By hand nothing heats the ship. The numbers are from a copy of kernel.py with only this changed: that energy goes into the heat of the side that takes the gas. What is left above 288.15 K is the error of the steps; at the tolerance 0.00001 it is 0.5 K. The propellant from 90 s on is from another copy of kernel.py, with only this changed: what a row brings to a store counts against what it takes from it as the row fades near the end of that store (DECISIONS.md, entry 76). Above 1250 m/s the gas brings energy back to fuel_E, so the row fades less. By hand 400 kg are left at 90 s; kernel.py as it is has 400.0423. The height and the temperature are from the first of these two copies with one rule more: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The gas falls to the ground, so its height leaves the ship. By hand the ship alone has 1000 kg x 9.80665 m s^-2 x 100378 m at 100 s, less 5000 kg x 9.80665 m s^-2 x 1 m at the start: 9.843e8 J.",
+   "values": [
+    {
+     "at_ms": 10000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 288.1537105613443,
+     "tight": 288.15036442207133
+    },
+    {
+     "at_ms": 50000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 288.74040639979825,
+     "tight": 288.20912268181945
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 305.2824732308442,
+     "tight": 289.8618694628607
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "T",
+     "normal": 336.1608810619423,
+     "tight": 292.96517541074263
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "kg.propellant",
+     "normal": 400.03591112598883,
+     "tight": 400.03589803888036
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "kg.propellant",
+     "normal": 0.09900066854567222,
+     "tight": 0.07910273339197155
+    },
+    {
+     "at_ms": 10000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 24259971.73879243,
+     "tight": 24242426.139716927
+    },
+    {
+     "at_ms": 50000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 500231480.8680799,
+     "tight": 499114948.22919947
+    },
+    {
+     "at_ms": 90000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 1022225457.6540892,
+     "tight": 1015313654.8880885
+    },
+    {
+     "at_ms": 100000,
+     "node": "x.ship",
+     "word": "height",
+     "normal": 994880829.2174464,
+     "tight": 985425966.6712883
+    }
+   ]
+  },
+  "by_hand": [
+   {
+    "at_ms": 10000,
+    "node": "x.ship",
+    "word": "T",
+    "value": 288.15,
+    "rel_tol": 0.0001,
+    "how": "nothing heats the ship"
+   },
+   {
+    "at_ms": 50000,
+    "node": "x.ship",
+    "word": "T",
+    "value": 288.15,
+    "rel_tol": 0.003,
+    "how": "nothing heats the ship"
+   }
+  ]
+ },
+ "a.skater": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "I x spin = 24 and I falls by 1 a second, so by hand turned is 24 ln(4 / (4 - t)), and from 3 s, where I stops at 1, on it grows evenly. kernel.py adds the way of a step before the spin changes in it, so in every step in which I changes it turns with the speed of its start: 6 after the first second.",
+   "values": [
+    {
+     "at_ms": 1000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 6.904369738842741,
+     "tight": 6.904369738842741
+    },
+    {
+     "at_ms": 2000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 16.635532333438686,
+     "tight": 16.635532333438686
+    },
+    {
+     "at_ms": 5000,
+     "node": "x.s",
+     "word": "turned",
+     "normal": 81.27106466687738,
+     "tight": 81.27106466687738
+    }
+   ]
+  },
+  "bands": [
+   {
+    "node": "x.s",
+    "word": "I",
+    "from_ms": 2000,
+    "to_ms": 2000,
+    "abs": 0.00003,
+    "why": "the row that draws the arms in fades by its payer as a push does: 1e4 J / (1e4 J + 0.1 J), so it is 1e-5 slower and I is 2.00002 after 2 s; kernel.py does not fade a payer of inertia"
+   },
+   {
+    "node": "x.s",
+    "word": "spin",
+    "from_ms": 2000,
+    "to_ms": 2000,
+    "abs": 0.00018,
+    "why": "the row that draws the arms in fades by its payer as a push does: 1e4 J / (1e4 J + 0.1 J), so it is 1e-5 slower and I is 2.00002 after 2 s; kernel.py does not fade a payer of inertia"
+   },
+   {
+    "node": "x.s",
+    "word": "turned",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.24,
+    "why": "the band of the spin, 0.12, over the 2 s after I stops"
+   },
+   {
+    "node": "x.s",
+    "word": "spin",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.12,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   },
+   {
+    "node": "x.s",
+    "word": "I",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.005,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   },
+   {
+    "node": "x.s",
+    "word": "food",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 1.44,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24"
+   }
+  ]
+ },
+ "attack.cart": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
+ "attack.clock": {
+  "normal": {
+   "at_ms": 86402000,
+   "amounts": {
+    "~out.E.under way/ring": 25.0
+   }
+  },
+  "tight": {
+   "at_ms": 86402000,
+   "amounts": {
+    "~out.E.under way/ring": 25.0
+   }
+  }
+ },
+ "attack.cold_box": {
+  "normal": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.mains.E.net": -730011.68
+   }
+  },
+  "tight": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.mains.E.net": -736437.2000000001
+   }
+  }
+ },
+ "attack.cold_box_unpaid": {
+  "normal": {
+   "at_ms": 43200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 43200000,
+   "amounts": {}
+  }
+ },
+ "attack.cold_warms_hot": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
+ "attack.crowd": {
+  "normal": {
+   "at_ms": 1000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1000,
+   "amounts": {}
+  }
+ },
+ "attack.crowd_stops": {
+  "normal": {
+   "at_ms": 1000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1000,
+   "amounts": {}
+  }
+ },
+ "attack.day_and_night": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {
+    "x.sky.H": 83181067.02831756,
+    "x.sun.H": -82334509.39001332
+   }
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {
+    "x.sky.H": 83346634.43773614,
+    "x.sun.H": -82501879.06217459
+   }
+  }
+ },
+ "attack.gates": {
+  "normal": {
+   "at_ms": 4100,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 4100,
+   "amounts": {}
+  }
+ },
+ "attack.half_life": {
+  "normal": {
+   "at_ms": 50500000000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 50500000000000,
+   "amounts": {}
+  }
+ },
+ "attack.hearth_every_day": {
+  "normal": {
+   "at_ms": 2592000000,
+   "amounts": {
+    "x.forest.H": 878075000.0,
+    "x.here.H": -1635986794.5069342,
+    "~out.E.under way/radiant_heat": 786231129.5059205,
+    "x.forest.kg.dry_wood": -155.0,
+    "x.here.kg.carbon_dioxide": 244.351629,
+    "x.here.kg.oxygen": -177.75118500000002,
+    "x.here.kg.steam": 83.40055600000001
+   }
+  },
+  "tight": {
+   "at_ms": 172800000,
+   "amounts": {
+    "x.forest.H": 84975000.0,
+    "x.here.H": -109075965.70701228,
+    "~out.E.under way/radiant_heat": 52420300.70592,
+    "x.forest.kg.dry_wood": -15.0,
+    "x.here.kg.carbon_dioxide": 16.291629,
+    "x.here.kg.oxygen": -11.851185000000001,
+    "x.here.kg.steam": 5.560556000000001
+   }
+  }
+ },
+ "attack.lift_paid": {
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {}
+  }
+ },
+ "attack.lift_unpaid": {
+  "normal": {
+   "at_ms": 100000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 100000,
+   "amounts": {}
+  }
+ },
+ "attack.other_heat_law": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
+ "attack.own_unit": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "attack.pump_that_never_stops": {
+  "normal": {
+   "at_ms": 21600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 21600000,
+   "amounts": {}
+  }
+ },
+ "attack.quake_jar": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.rock.H": 100000000000000.0
+   }
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.rock.H": 100000000000000.0
+   }
+  }
+ },
+ "attack.river_160": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.river_20": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.river_80": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 7200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 7200000,
+   "amounts": {}
+  }
+ },
+ "attack.ship": {
+  "normal": {
+   "at_ms": 129600000,
+   "amounts": {
+    "x.sea.H": 545546789.0831753,
+    "x.wind.E.blowing": -545728681.1677059
+   }
+  },
+  "tight": {
+   "at_ms": 129600000,
+   "amounts": {
+    "x.sea.H": 545546613.3860973,
+    "x.wind.E.blowing": -545728505.4706261
+   }
+  }
+ },
+ "attack.two_bodies_meet": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "attack.walk_to_fire": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -43161137.698934644,
+    "~out.E.under way/radiant_heat": 19837733.342665285,
+    "x.here.kg.carbon_dioxide": 6.29040078775895,
+    "x.here.kg.oxygen": -4.575890075809918,
+    "x.here.kg.steam": 2.1469999005487885
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -43160812.687917925,
+    "~out.E.under way/radiant_heat": 19846203.76691793,
+    "x.here.kg.carbon_dioxide": 6.290353990772843,
+    "x.here.kg.oxygen": -4.57585603380345,
+    "x.here.kg.steam": 2.1469839280968084
+   }
+  },
+  "bands": [
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 720000,
+    "rel": 1,
+    "why": "unsteady: what a moving man feels is told in steps of 10 %, at the ends of time steps; gets.* counts only at 13 and 20 min, when he stands"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.2,
+    "why": "he has just come to rest, and where he stands was told within a tenth of the distance, the fire within a tenth of its rays; kernel.py at eight more tolerances around each of the two: up to 0.12"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.045"
+   },
+   {
+    "node": "x.man",
+    "word": "T",
+    "from_ms": 720000,
+    "to_ms": 780000,
+    "abs": 0.03,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.021 K"
+   },
+   {
+    "node": "x.man",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.08,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.060 K of the 1.6 K by which he has become warmer"
+   },
+   {
+    "node": "~out",
+    "word": "E.under way/radiant_heat",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 20000,
+    "why": "what the bodies take of the rays goes out of it; the same share of that heat"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 780000,
+    "to_ms": 780000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.07"
+   }
+  ]
+ },
+ "attack.warming": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -53525695.58005844,
+    "~out.E.under way/radiant_heat": 18895236.410653003,
+    "x.here.kg.carbon_dioxide": 6.026960474083042,
+    "x.here.kg.oxygen": -4.384253015216946,
+    "x.here.kg.steam": 2.807084115156643
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -53523646.78339295,
+    "~out.E.under way/radiant_heat": 18891810.626531683,
+    "x.here.kg.carbon_dioxide": 6.026625062933003,
+    "x.here.kg.oxygen": -4.384009023680545,
+    "x.here.kg.steam": 2.806969634739564
+   }
+  },
+  "bands": [
+   {
+    "node": "x.man0",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.099"
+   },
+   {
+    "node": "x.man1",
+    "word": "gets.radiant_heat.flux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.099"
+   },
+   {
+    "node": "x.man0",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.45,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.40 K of the 23 K by which he has become warmer"
+   },
+   {
+    "node": "x.man1",
+    "word": "T",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 0.12,
+    "why": "he takes up what he is told of the rays, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.10 K of the 5.7 K by which he has become warmer"
+   },
+   {
+    "node": "~out",
+    "word": "E.under way/radiant_heat",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "abs": 10000,
+    "why": "what the bodies take of the rays goes out of it; the same share of that heat"
+   }
+  ]
+ },
+ "b.cable_net": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {
+    "~out.M.given/lamps/charge": 1377.1880338716815,
+    "~out.M.given/plant/charge": -1376.8542961117855
+   }
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {
+    "~out.M.given/lamps/charge": 1377.1880338716815,
+    "~out.M.given/plant/charge": -1376.8542961117853
+   }
+  }
+ },
+ "b.pile": {
+  "normal": {
+   "at_ms": 7500000,
+   "amounts": {
+    "x.river.H": 792007926559.2286
+   }
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {
+    "x.river.H": 36601436389.39721
+   }
+  }
+ },
+ "derived.bell": {
+  "normal": {
+   "at_ms": 20000,
+   "amounts": {
+    "~out.E.under way/ring": 1.0
+   }
+  },
+  "tight": {
+   "at_ms": 20000,
+   "amounts": {
+    "~out.E.under way/ring": 1.0
+   }
+  }
+ },
+ "derived.jump_in_a_rate": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "derived.limits_of_a_state": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "derived.tithe": {
+  "normal": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  }
+ },
+ "derived.wind": {
+  "normal": {
+   "at_ms": 500000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 500000,
+   "amounts": {}
+  }
+ },
+ "derived.words": {
+  "normal": {
+   "at_ms": 15000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 15000,
+   "amounts": {}
+  }
+ },
+ "five.breaker_1e30": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "five.breaker_6e32": {
+  "normal": {
+   "at_ms": 10000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 10000,
+   "amounts": {}
+  }
+ },
+ "five.camp_fire": {
+  "normal": {
+   "at_ms": 9600000,
+   "amounts": {
+    "x.here.H": -66463390.066502325,
+    "~out.E.under way/radiant_heat": 26207529.599999994,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "tight": {
+   "at_ms": 9600000,
+   "amounts": {
+    "x.here.H": -66463393.0073085,
+    "~out.E.under way/radiant_heat": 26207529.6,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "bands": [
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 600000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.098"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 300,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 300,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 940,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "eta",
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.16,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been; or it is told, and then with its lumens"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 1,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 24.0,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 1,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 12.0,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 3,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 2.7,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 3,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 1.3,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "r_m": 10,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.24,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "r_m": 10,
+    "from_ms": 1800000,
+    "to_ms": 1800000,
+    "abs": 0.12,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   }
+  ]
+ },
+ "five.charge": {
+  "normal": {
+   "at_ms": 4000,
+   "amounts": {
+    "~out.E.given/hand": -31485000.0,
+    "~out.E.under way/air_blast": 30000000.0,
+    "~out.E.under way/flash": 3000000.0,
+    "x.ground.H": 60000.0
+   }
+  },
+  "tight": {
+   "at_ms": 4000,
+   "amounts": {
+    "~out.E.given/hand": -31485000.0,
+    "~out.E.under way/air_blast": 30000000.0,
+    "~out.E.under way/flash": 3000000.0,
+    "x.ground.H": 60000.0
+   }
+  }
+ },
+ "five.dam": {
+  "given": {
+   "why": "The soil falls from the dam to r1, and the dam had no height, so that fall was in no book. The sill (8 m) and the top (10 m) are counted from the bed of the lake, which lies at 30 m; the wall that is worn stands between them, and its middle is 9 m above the bed: 39 m.",
+   "nodes": [
+    {
+     "node": "x.dam",
+     "word": "z",
+     "value": "39 m"
+    }
+   ]
+  },
+  "normal": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.sea.H": -1.4804186760483298e+16,
+    "x.sea.kg.water": 930643920.1164207
+   }
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.sea.H": -1.4804102076082618e+16,
+    "x.sea.kg.water": 930638596.5198499
+   }
+  },
+  "instead": {
+   "why": "From a copy of kernel.py with only this rule changed: mass goes between two nodes only if both have a height or neither has one (DECISIONS.md, entry 74, point 2), and with the height that is given above. The soil that is worn away falls 21 m, from 39 m to r1 at 18 m, and that is heat in r1, which goes on down the river with the water. By hand 3628076.3 kg x 9.80665 m s^-2 x 21 m = 7.4716e8 J in 24 h; the height of the dam falls by that. The river gets warmer by less than 0.0004 K. No amount of water or soil moves.",
+   "values": [
+    {
+     "at_ms": 1800000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17808434561744,
+     "tight": 288.17808434686316
+    },
+    {
+     "at_ms": 1800000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1797371209489,
+     "tight": 288.17973706597394
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.1783166702471,
+     "tight": 288.17831666700806
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.18257945706307,
+     "tight": 288.182579469002
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.18485640373484,
+     "tight": 288.18485634208844
+    },
+    {
+     "at_ms": 3600000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1640947629343,
+     "tight": 288.16409384024433
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17830923019216,
+     "tight": 288.17830922247083
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.18299256811736,
+     "tight": 288.1829925706746
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1875844103388,
+     "tight": 288.18758441549403
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.19191172203745,
+     "tight": 288.1919117318036
+    },
+    {
+     "at_ms": 7200000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1955067414807,
+     "tight": 288.1955067421199
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.1782821041728,
+     "tight": 288.17828178098966
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1829790218706,
+     "tight": 288.18297912586297
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.18767205520896,
+     "tight": 288.1876721067919
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1923427129482,
+     "tight": 288.1923427311015
+    },
+    {
+     "at_ms": 10800000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1970033574643,
+     "tight": 288.19700338299435
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.17828749489854,
+     "tight": 288.1782841964538
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1829725940237,
+     "tight": 288.1829718411514
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1876610391254,
+     "tight": 288.18766043783023
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.1923505401195,
+     "tight": 288.19234995867095
+    },
+    {
+     "at_ms": 21600000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.1970410672752,
+     "tight": 288.1970404121994
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r1",
+     "word": "T",
+     "normal": 288.178477313204,
+     "tight": 288.17847382641816
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r2",
+     "word": "T",
+     "normal": 288.1831509835797,
+     "tight": 288.18315131520956
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r3",
+     "word": "T",
+     "normal": 288.1878297686134,
+     "tight": 288.1878302968023
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r4",
+     "word": "T",
+     "normal": 288.19251005477236,
+     "tight": 288.1925105138548
+    },
+    {
+     "at_ms": 86400000,
+     "node": "x.r5",
+     "word": "T",
+     "normal": 288.19719568366475,
+     "tight": 288.1971960640907
+    }
+   ]
+  }
+ },
+ "five.stone": {
+  "normal": {
+   "at_ms": 60000,
+   "amounts": {
+    "x.here.H": 2.8477911490654824e+16,
+    "~out.E.under way/air_blast": 2646582698514393.0,
+    "~out.E.under way/flash": 294064744279377.0
+   }
+  },
+  "tight": {
+   "at_ms": 60000,
+   "amounts": {
+    "x.here.H": 2.847985474408829e+16,
+    "~out.E.under way/air_blast": 2644836744158928.0,
+    "~out.E.under way/flash": 293870749350992.0
+   }
+  }
+ },
+ "g2.pile_with_floor": {
+  "normal": {
+   "at_ms": 43200000,
+   "amounts": {
+    "x.river.H": 1550719479426.3464
+   }
+  }
+ },
+ "life.blossom_1": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_2": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_3": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_4": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_5": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.blossom_by_dates": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.diver_fast": {
+  "normal": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 6.5661792488861215,
+    "x.here.kg.nitrogen": -1.9098113483103806e-05
+   }
+  },
+  "tight": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 6.565547981626578,
+    "x.here.kg.nitrogen": -1.91017459705134e-05
+   }
+  }
+ },
+ "life.diver_slow": {
+  "normal": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 7.925784089071693,
+    "x.here.kg.nitrogen": -6.346375441261717e-05
+   }
+  },
+  "tight": {
+   "at_ms": 10800000,
+   "amounts": {
+    "x.here.H": 7.924041445347792,
+    "x.here.kg.nitrogen": -6.346518937051974e-05
+   }
+  }
+ },
+ "life.ham_no_salt": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_no_salt_notice": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_salt": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.ham_salt_notice": {
+  "normal": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5184000000,
+   "amounts": {}
+  }
+ },
+ "life.moth": {
+  "normal": {
+   "at_ms": 1728000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1728000000,
+   "amounts": {}
+  }
+ },
+ "life.runner_food_ends": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "The last joule fades out here. The laws of the case are v' = 10 z - v and food' = -40 z v with z = food / (food + 0.1); worked out with Runge-Kutta in steps of 1 ms and of 0.1 ms, which agree to 1e-5, this gives the numbers under tight. The tight run of kernel.py is 3.3e-3 m/s and 0.28 J off them. Under normal stands what kernel.py has, so its distance from the true number tells what a normal run may be off.",
+   "values": [
+    {
+     "at_ms": 26000,
+     "node": "x.hare",
+     "word": "vx",
+     "normal": 9.994815798193406,
+     "tight": 9.98703038
+    },
+    {
+     "at_ms": 26000,
+     "node": "x.hare",
+     "word": "food",
+     "normal": 0.9112351295178239,
+     "tight": 1.27860918
+    }
+   ]
+  },
+  "bands": [
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 20000,
+    "to_ms": 20000,
+    "abs": 0.0004,
+    "why": "by hand it is 10; kernel.py comes to 9.99964 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 24000,
+    "to_ms": 24000,
+    "abs": 0.001,
+    "why": "by hand it is 10; kernel.py comes to 9.9991 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "food",
+    "from_ms": 26000,
+    "to_ms": 26000,
+    "abs": 0.5,
+    "why": "the last joule of 10000; kernel.py has 0.8 to 1.2 J at other tolerances"
+   },
+   {
+    "node": "x.hare",
+    "word": "x",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 1.2,
+    "why": "by_hand gives the food 0.02 of its value at 20 s: 48 J, 1.2 m of way"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 30000,
+    "to_ms": 30000,
+    "abs": 0.024,
+    "why": "the same: 1.2 m are 0.12 s, in which the speed falls by an eighth"
+   }
+  ]
+ },
+ "life.runner_net_push": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {}
+  }
+ },
+ "life.runner_stops_by_rule": {
+  "normal": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 120000,
+   "amounts": {}
+  },
+  "bands": [
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 20000,
+    "to_ms": 20000,
+    "abs": 0.0004,
+    "why": "by hand it is 10; kernel.py comes to 9.99964 at the tolerance 0.00001"
+   },
+   {
+    "node": "x.hare",
+    "word": "food",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 99.84,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "x",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 2.5,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "T",
+    "from_ms": 30000,
+    "to_ms": 120000,
+    "abs": 0.0072,
+    "why": "holds: which value of food below 100 J is left is a matter of the step; 100 J are 2.5 m of way and 0.0072 K"
+   },
+   {
+    "node": "x.hare",
+    "word": "vx",
+    "from_ms": 30000,
+    "to_ms": 30000,
+    "abs": 0.05,
+    "why": "the same: 2.5 m are a quarter of a second, in which the speed falls by a quarter"
+   }
+  ]
+ },
+ "life.scent_still": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "A lasting signal starts at the instant at which its sender is placed. The line in the file of the case counts the 1024 ms of the first step of the sender, after which kernel.py tells it for the first time.",
+   "by_hand": [
+    {
+     "event": "smells",
+     "value": 33333.333333333336,
+     "abs_tol_ms": 1,
+     "how": "100 m at 3 m/s from 0 ms on",
+     "prototype_is_wrong": true
+    }
+   ]
+  }
+ },
+ "life.scent_unread": {
+  "normal": {
+   "at_ms": 600000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 600000,
+   "amounts": {}
+  }
+ },
+ "life.short_illness": {
+  "normal": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 315569520000,
+   "amounts": {}
+  }
+ },
+ "life.walker_one_row": {
+  "normal": {
+   "at_ms": 360000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 360000000,
+   "amounts": {}
+  }
+ },
+ "life.walker_two_rows": {
+  "normal": {
+   "at_ms": 360000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 360000000,
+   "amounts": {}
+  }
+ },
+ "new.instead_of_acts": {
+  "normal": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 161493.23459388127
+   }
+  },
+  "tight": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 161469.11445457913
+   }
+  }
+ },
+ "new.instead_of_lacks_a_word": {
+  "normal": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 89682.40146786568
+   }
+  },
+  "tight": {
+   "at_ms": 1000000,
+   "amounts": {
+    "x.q.H": 89668.3312842744
+   }
+  }
+ },
+ "new.row_in_play": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -2009985.7037024295,
+    "~out.E.under way/radiant_heat": 954083.0700515386,
+    "x.here.kg.carbon_dioxide": 0.2965180894260972,
+    "x.here.kg.oxygen": -0.21569916265802652,
+    "x.here.kg.steam": 0.10120568306992637
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -2144197.4901342937,
+    "~out.E.under way/radiant_heat": 993798.1402091521,
+    "x.here.kg.carbon_dioxide": 0.30886107830642473,
+    "x.here.kg.oxygen": -0.22467794830762022,
+    "x.here.kg.steam": 0.10857535273872722
+   }
+  }
+ },
+ "new.slow_hill": {
+  "normal": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53525767.356181316,
+    "~out.E.under way/radiant_heat": 19392518.72100628,
+    "x.here.kg.carbon_dioxide": 6.026972682789452,
+    "x.here.kg.oxygen": -4.384261896320136,
+    "x.here.kg.steam": 2.8070882821552705
+   }
+  },
+  "tight": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53523647.16191323,
+    "~out.E.under way/radiant_heat": 19391400.41890605,
+    "x.here.kg.carbon_dioxide": 6.026625127306534,
+    "x.here.kg.oxygen": -4.384009070508437,
+    "x.here.kg.steam": 2.8069696567111317
+   }
+  }
+ },
+ "people.hill_by_hand": {
+  "normal": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53525767.356180154,
+    "~out.E.under way/radiant_heat": 19392518.72100582,
+    "x.here.kg.carbon_dioxide": 6.026972682789311,
+    "x.here.kg.oxygen": -4.384261896320034,
+    "x.here.kg.steam": 2.8070882821552225
+   }
+  },
+  "tight": {
+   "at_ms": 120000000,
+   "amounts": {
+    "x.here.H": -53523647.16191323,
+    "~out.E.under way/radiant_heat": 19391400.41890605,
+    "x.here.kg.carbon_dioxide": 6.026625127306534,
+    "x.here.kg.oxygen": -4.384009070508437,
+    "x.here.kg.steam": 2.8069696567111317
+   }
+  }
+ },
+ "people.rate_word": {
+  "normal": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -29914.071412535388,
+    "~out.E.under way/radiant_heat": 7215.674885258492,
+    "x.here.kg.carbon_dioxide": 0.0022425491008671644,
+    "x.here.kg.oxygen": -0.0016313202483287843,
+    "x.here.kg.steam": 0.0007654127072327461
+   }
+  },
+  "tight": {
+   "at_ms": 1200000,
+   "amounts": {
+    "x.here.H": -29912.65204569487,
+    "~out.E.under way/radiant_heat": 7215.284372522774,
+    "x.here.kg.carbon_dioxide": 0.0022424277339821437,
+    "x.here.kg.oxygen": -0.0016312319611840641,
+    "x.here.kg.steam": 0.0007653712830534512
+   }
+  }
+ },
+ "people.relay_mirror": {
+  "given": {
+   "why": "The gas of the fire and the steam go from the bed into the air around it, and only the bed had a height. This air is that around the bed, so it stands as high as the bed: 0 m. Nothing falls and nothing rises, and no number changes.",
+   "nodes": [
+    {
+     "node": "x.here",
+     "word": "z",
+     "value": "0 m"
+    }
+   ]
+  },
+  "unpaid": {
+   "why": "The last crumbs of the wood burn only in part, near the end of the store, but the fire still says its whole power, and the near ring still feels that light. The rule worked out along the steps of kernel.py: from 1786.9 s on, with 0.89 of the power done, 326 W said and 90 kW the most before. The prototype says nothing.",
+   "laws": [
+    "burn"
+   ]
+  },
+  "normal": {
+   "at_ms": 2400000,
+   "amounts": {
+    "x.here.H": -66463390.066502325,
+    "~out.E.under way/radiant_heat": 26207529.599999994,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "tight": {
+   "at_ms": 2400000,
+   "amounts": {
+    "x.here.H": -66463393.0073085,
+    "~out.E.under way/radiant_heat": 26207529.6,
+    "x.here.kg.carbon_dioxide": 8.145,
+    "x.here.kg.oxygen": -5.925,
+    "x.here.kg.steam": 3.5300000000000002
+   }
+  },
+  "bands": [
+   {
+    "node": "x.ring1",
+    "word": "gets.light.lux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.103"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.light.lux",
+    "from_ms": 300000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart; kernel.py at eight more tolerances around each of the two: up to 0.103"
+   },
+   {
+    "node": "x.ring1",
+    "word": "gets.light.lux",
+    "from_ms": 1800000,
+    "to_ms": 2400000,
+    "abs": 2.9,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "node": "x.man",
+    "word": "gets.light.lux",
+    "from_ms": 1800000,
+    "to_ms": 2400000,
+    "abs": 0.24,
+    "why": "the fire is out and what is left was never told: less than a tenth of a tenth of the most that it has been"
+   },
+   {
+    "node": "x.man",
+    "word": "seen",
+    "from_ms": 300000,
+    "to_ms": 2400000,
+    "rel": 0.02,
+    "why": "he adds up what he is told of the light, which stands up to a tenth behind; kernel.py at eight more tolerances around each of the two: up to 0.017"
+   }
+  ]
+ },
+ "regress.closed_pot": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.here.H": -213600140.49401674,
+    "~out.E.under way/radiant_heat": 62898071.04000004,
+    "~out.E.under way/air_blast": 1421.0174120443862,
+    "x.here.kg.carbon_dioxide": 19.548,
+    "x.here.kg.oxygen": -14.22,
+    "x.here.kg.steam": 11.872,
+    "x.here.kg.nitrogen": 0.003
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.here.H": -213600149.41442043,
+    "~out.E.under way/radiant_heat": 62898071.04,
+    "~out.E.under way/air_blast": 1420.9960171690304,
+    "x.here.kg.carbon_dioxide": 19.548,
+    "x.here.kg.oxygen": -14.22,
+    "x.here.kg.steam": 11.872,
+    "x.here.kg.nitrogen": 0.003
+   }
+  },
+  "bands": [
+   {
+    "carrier": "radiant_heat",
+    "word": "P",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "all",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "radiant_heat",
+    "word": "flux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "light",
+    "word": "P",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   },
+   {
+    "carrier": "light",
+    "word": "lux",
+    "from_ms": 1200000,
+    "to_ms": 1200000,
+    "rel": 0.12,
+    "why": "what lasts is told anew only when it is off by more than a tenth, and at the end of a step, so two runs may stand a tenth of the value apart, as the two runs of kernel.py do here (0.09). Not measured at more tolerances: too many of those runs of kernel.py hang in steps of 1 ms"
+   }
+  ]
+ },
+ "regress.leaky_room": {
+  "unpaid": {
+   "why": "With fresh air the fire hovers at the limit of its air: near a strict condition it burns only in part, but it still says its whole power. The prototype says nothing.",
+   "laws": [
+    "burn"
+   ]
+  },
+  "normal": {
+   "at_ms": 4800000,
+   "amounts": {
+    "x.outside.H": 15379547.672966551,
+    "~out.E.under way/radiant_heat": 8245699.683858175,
+    "x.outside.kg.nitrogen": -5.544000000000001,
+    "x.outside.kg.oxygen": -1.6559999999999997
+   }
+  },
+  "tight": {
+   "at_ms": 4800000,
+   "amounts": {
+    "x.outside.H": 15379442.392602883,
+    "~out.E.under way/radiant_heat": 8245646.1876341095,
+    "x.outside.kg.nitrogen": -5.544000000000001,
+    "x.outside.kg.oxygen": -1.6559999999999997
+   }
+  }
+ },
+ "regress.shut_room": {
+  "unpaid": {
+   "why": "The air of the room falls to the limit of the fire, and it dies there: near a strict condition it burns only in part, but it still says its whole power. The prototype says nothing.",
+   "laws": [
+    "burn"
+   ]
+  },
+  "normal": {
+   "at_ms": 4800000,
+   "amounts": {
+    "~out.E.under way/radiant_heat": 7272988.197139308,
+    "x.outside.H": 13610878.580454374
+   }
+  },
+  "tight": {
+   "at_ms": 4800000,
+   "amounts": {
+    "~out.E.under way/radiant_heat": 7273191.130729756,
+    "x.outside.H": 13611309.485887079
+   }
+  }
+ },
+ "time.ball_bounces": {
+  "normal": {
+   "at_ms": 2000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 2000,
+   "amounts": {}
+  }
+ },
+ "time.ball_comes_to_rest": {
+  "normal": {
+   "at_ms": 31536000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 31536000000,
+   "amounts": {}
+  }
+ },
+ "time.field_for_a_year": {
+  "normal": {
+   "at_ms": 31536000000,
+   "amounts": {
+    "x.sky.H": 3006681094.3859377,
+    "x.sun.H": -3005833278.355124
+   }
+  },
+  "tight": {
+   "at_ms": 2592000000,
+   "amounts": {
+    "x.sky.H": 248349831.69624335,
+    "x.sun.H": -247505041.13045412
+   }
+  }
+ },
+ "time.moon_feast": {
+  "normal": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 3155695200000,
+   "amounts": {}
+  }
+ },
+ "time.old_bone": {
+  "normal": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  }
+ },
+ "time.old_bone_notice": {
+  "normal": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 1577847600000000,
+   "amounts": {}
+  }
+ },
+ "time.own_unit_book_grows": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "time.own_unit_two_ways": {
+  "normal": {
+   "at_ms": 864000000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 864000000,
+   "amounts": {}
+  }
+ },
+ "time.sixty_rooms": {
+  "normal": {
+   "at_ms": 86400000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {}
+  }
+ },
+ "time.sixty_rooms_and_bucket": {
+  "normal": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.spring.H": 572681160.0000001,
+    "x.pool.H": -556786369.923872,
+    "x.spring.kg.water": -35.99999999999999,
+    "x.pool.kg.water": 35.00035
+   }
+  },
+  "tight": {
+   "at_ms": 3600000,
+   "amounts": {
+    "x.spring.H": 572681160.0000001,
+    "x.pool.H": -556786367.3246592,
+    "x.spring.kg.water": -35.99999999999999,
+    "x.pool.kg.water": 35.00035
+   }
+  }
+ },
+ "time.skater": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "instead": {
+   "why": "I x spin = 24 and I falls by 1 a second, so by hand turned is 24 ln(4 / (4 - t)), and from 2 s, where I stops at 2, on it grows evenly. kernel.py adds the way of a step before the spin changes in it, so in every step in which I changes it turns with the speed of its start: 6 after the first second.",
+   "values": [
+    {
+     "at_ms": 1000,
+     "node": "x.sk",
+     "word": "turned",
+     "normal": 6.904369738842741,
+     "tight": 6.904369738842741
+    },
+    {
+     "at_ms": 5000,
+     "node": "x.sk",
+     "word": "turned",
+     "normal": 52.63553233343869,
+     "tight": 52.63553233343869
+    }
+   ]
+  },
+  "bands": [
+   {
+    "node": "x.sk",
+    "word": "spin",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.06,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "I",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.01,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "food",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.72,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   },
+   {
+    "node": "x.sk",
+    "word": "turned",
+    "from_ms": 5000,
+    "to_ms": 5000,
+    "abs": 0.24,
+    "why": "by_hand gives the spin at the end 0.005 of its value, because the row stops somewhere near its limit; the others follow from I x spin = 24, turned over 4 s"
+   }
+  ]
+ },
+ "time.skater_as_store": {
+  "normal": {
+   "at_ms": 5000,
+   "amounts": {}
+  },
+  "tight": {
+   "at_ms": 5000,
+   "amounts": {}
+  }
+ },
+ "time.tipping_bucket": {
+  "normal": {
+   "at_ms": 432000000,
+   "amounts": {
+    "x.spring.H": 68721739200.00002,
+    "x.pool.H": -68706518448.31392,
+    "x.spring.kg.water": -4319.999999999999,
+    "x.pool.kg.water": 4319.043189999999
+   }
+  },
+  "tight": {
+   "at_ms": 86400000,
+   "amounts": {
+    "x.spring.H": 13744347840.000004,
+    "x.pool.H": -13728577314.400305,
+    "x.spring.kg.water": -863.9999999999999,
+    "x.pool.kg.water": 863.0086299999998
+   }
+  }
+ }
+}

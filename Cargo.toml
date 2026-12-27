@@ -8,6 +8,7 @@ members = [
     "crates/we-checks",
     "crates/we-names",
     "crates/we-planet",
+    "crates/we-laws",
     "crates/we-cosmos",
     "crates/we-body",
     "crates/we-perception",
@@ -52,6 +53,7 @@ we-sky = { path = "crates/we-sky" }
 we-checks = { path = "crates/we-checks" }
 we-names = { path = "crates/we-names" }
 we-planet = { path = "crates/we-planet" }
+we-laws = { path = "crates/we-laws" }
 we-cosmos = { path = "crates/we-cosmos" }
 we-body = { path = "crates/we-body" }
 we-perception = { path = "crates/we-perception" }

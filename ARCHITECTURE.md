@@ -61,7 +61,7 @@ Contents
 | Topic | Decision |
 |---|---|
 | Language / edition | Rust 2024, MSRV 1.85, `#![forbid(unsafe_code)]` in every crate |
-| Workspace | 23 crates under `crates/`, prefix `we-`, eight build waves (0..7) |
+| Workspace | 24 crates under `crates/`, prefix `we-`, eight build waves (0..7) |
 | ECS | **No.** Sorted tables of plain structs (`we_core::store::Table`), systems are functions in a fixed pipeline |
 | World clock | `Instant { minute: i64, ms: u16 }`; minute 0 = start of the timeline; 1 standard year = 525 600 minutes |
 | Cosmic time | `f64` standard years for oracles; `CosmicTime` (double-double) inside the stars model |
@@ -104,6 +104,7 @@ world-engine/
     we-checks/            wave 1   dice, capacities, checks, contests, combat kernel, saves, persuasion
     we-names/             wave 1   languages and names
     we-planet/            wave 1   planet generation and surface queries
+    we-laws/              wave 1   laws, kinds and things as data: the general kernel
     we-cosmos/            wave 2   address tree, planet service, life and species, system assembly
     we-body/              wave 2   physiology
     we-perception/        wave 2   senses and the knowledge ledger
@@ -120,6 +121,8 @@ world-engine/
     we-links/             wave 5   scene context and cross-subsystem scene systems
     we-world/             wave 6   scene loop, scheduler, controller API, persistence: the facade
     we-cli/               wave 7   `we` binary: CLI and headless JSON-lines server
+  laws/                   the shipped formulas, book of laws and things (JSON), read at run time by `we laws`; not in
+                          the data stamp
   data/                   optional runtime data packs (large tables, name bank); small tables live in each crate
 ~~~
 
@@ -150,9 +153,10 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
-| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, world | 1 500 |
+| 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
+| 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
 
-Total about 150 000 lines. The count is three above the 12..20 target on purpose: four crates are already near
+Total about 150 000 lines. The count is four above the 12..20 target on purpose: four crates are already near
 10 000 lines, and every further merge would either exceed what one implementation agent can hold or serialize
 work that can run in parallel.
 
@@ -174,6 +178,29 @@ Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land
 `t_south_summer_c`, `t_month_c`, `precip_share`, `precip_mm`, `pet_mm`, `runoff_mm`, `wind_u`, `wind_v`, `biome`,
 `res` (nine columns indexed by `Resource`), `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`.
 
+### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
+
+`World` holds placed things under one book (DECISIONS.md 72 to 75; how to write a book: `laws/GUIDE.md`). It is no part of `WorldState`: no system and no save of the
+engine uses it yet. Time is whole ms since its start (`Ms`).
+
+| Module of `run/` | Job |
+|---|---|
+| `grains` | whole numbers of 192 bits, 2^-64 J and 2^-100 kg; what does not fit is an error with the name of the store |
+| `store` | the table of stores, states and accounts, and what is in them |
+| `place` | nodes, links and references; a described thing becomes part of the world; what has a speed gets a place |
+| `motion` | what moves, what resists a push, and the energy of motion, which has no store and is counted in the sums |
+| `gauge` | what an expression reads at a place, on plain numbers and on lines with an error band |
+| `bind` | which law acts where: `build` one law at one place, `scope` its names, `acts` its actions, `push` its pushes and what mass takes along (height, motion), `draft` all of it before its accounts are opened, `conditions` its comparisons, `islands` what is stepped together and in which order it is solved, `ways` between which nodes lasting signals go while somebody moves |
+| `step` | one step of one island: `eval` conditions and rates, `solve` ROS2 with an error estimate, `shares` how much of each law is done if a store runs out, `impulse` pushes and moved mass into speeds and work, `heat` the last heat of an empty node, `post` amounts into grains, `stretch` and `locate` the first ms at which a condition changes; `sends` what a row sends, whether it changes too much in the step to be told at its end, and whether somebody who is heard or hears goes too far in the step; its `mod.rs` length, dates, events and the budget of steps |
+| `signal` | what is sent and arrives later: `wave` a carrier made ready (time on the way, what is felt), `path` from sender to hearer, `tell` who hears of it, `arrive` what it does there, `seen` what is felt at a distance; its `mod.rs` what is in the air, on its way and heard |
+| `world` | the front door: place, run, look; it takes steps and arrivals in the order of time |
+| `hand` | what comes from outside: give, set |
+| `ask` | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
+| `save` | the world as text (format 3); everything but the look-ahead and the list of events |
+| `open` | a world from its text, or why it cannot be one |
+| `save_signals` | the signals in that text, and whether they fit the book and the laws |
+| `books` | what is there in all, and what the outside gave and took |
+
 
 ---
 
@@ -187,7 +214,7 @@ layer 4  integration       we-sim            we-acts-material     we-acts-social
 layer 3  society / people  we-society   we-mind   we-space   we-hazards
 layer 2  planet / life /   we-cosmos   we-body   we-perception   we-environ   we-fight   we-acts
          body / actions
-layer 1  physics / vocab   we-contracts   we-astro   we-sky   we-checks   we-names   we-planet
+layer 1  physics / vocab   we-contracts   we-astro   we-sky   we-checks   we-names   we-planet   we-laws
 layer 0  foundation        we-core
 ~~~
 
@@ -200,6 +227,7 @@ we-sky           ->
 we-checks        ->
 we-names         ->
 we-planet        ->
+we-laws          ->
 we-cosmos        -> contracts, astro, sky, planet
 we-body          -> contracts, checks
 we-perception    -> contracts, checks
@@ -218,7 +246,7 @@ we-links         -> contracts, checks, sky, planet, cosmos, body, perception, en
                     society, mind, space, hazards, sim
 we-world         -> contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts,
                     society, mind, space, hazards, sim, acts-material, acts-social, links
-we-cli           -> contracts, world
+we-cli           -> contracts, laws, world
 ~~~
 
 Rules:
@@ -233,8 +261,8 @@ Rules:
    contracts, used by `we-fight`, implemented in `we-links`), `ActFamily` (declared in `we-acts`,
    implemented in the family crates, registered in `we-world`), `ActExecutor` (declared in `we-sim`,
    used by scenes for daily verbs).
-4. **Layer 1 physics crates take plain numbers.** `we-astro`, `we-sky`, `we-checks`, `we-names` and
-   `we-planet` do not know `we-contracts`; adapters live in `we-cosmos` and above.
+4. **Layer 1 physics crates take plain numbers.** `we-astro`, `we-sky`, `we-checks`, `we-names`,
+   `we-planet` and `we-laws` do not know `we-contracts`; adapters live in `we-cosmos` and above.
 5. **Mechanics live in the lowest crate that has the data.** A formula used by two crates of the same layer
    is duplicated only if both are in wave 1 (for example the saturation vapour pressure in planet and
    weather); from layer 2 up, reuse the lower crate. Example: the approximate-quantity bands of s05 3.12
@@ -1939,6 +1967,10 @@ we verify   <dir> [--replay]                                   # chain, anchor, 
 we rollback <dir> --to <seq>
 we config   [--pending] [--defaults]                           # undecided keys; dump default config
 we laws try <file>                                             # what happens when two described things meet; no save
+we laws check <file>... [--alone] [--laws-dir <dir>]           # a verdict for each row of files with formulas, laws or things
+we laws calc <id> [name=value]... [--laws-dir <dir>]           # the value of one formula; values carry units: "T=300 K"
+we laws run <file> --for <time> [--at <time>]... [--seen-from <distance>]... [--laws-dir <dir>]  # the things of a file in a world of their own, by the laws of the book
+we laws why <thing> <law> [--file <file>] [--laws-dir <dir>]   # why a law does or does not act on a thing
 ~~~
 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
@@ -1951,6 +1983,27 @@ no prose output.
 `laws try` reads a `ContactTry` (`we_contracts::matter`; `we laws try --help` shows one) and prints the answer of the contact
 law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read, describes no valid
 meeting, names a material that is no row of the table or gives no finite answer is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
+
+`laws check` and `laws calc` read `library.json`, `book.json` and `things.json` at run time (DECISIONS.md 72), from `laws/` of
+the repository the binary was built from or from `--laws-dir`; a missing one is a usage error (code `laws`) that names the
+path and the flag. They open no save and no world. `check` puts the given files on top of the shipped ones (with `--alone`
+only on top of the library) and prints `files`, the `rows` of the given files with `ok`, `faults` and `notes`, the settings
+that a file `changed` and, if the book is accepted, its `hash`. A shipped row is listed only if it has a fault now. Exit 0: no
+fault; exit 1: a fault in a row, or a file that cannot be read. `calc` prints value, unit, status, valid range, sources, the
+kept formula behind an alias and the group with its preferred formula, exit 0. A value outside the range of the formula has
+no answer (code `gap`, exit 1); an unknown id, a missing input or a wrong unit is a usage error (code `laws`, exit 1).
+
+`laws run` and `laws why` read the same files in the same way and open no save (DECISIONS.md 72). `run` places the things of the
+file at instant 0 and prints `wakes`, the `states` of nodes and links at each `--at` and at the end, `events`, `gaps`, what went to
+and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. A time is a number and a unit: `ms`, `s`, `m` or `min` (both
+minutes), `h`, `d` (86 400 s) or `y` (365 days), such as `90s` or `1.5h`, rounded to whole ms. `--at` may be given several times;
+the instants are sorted, one given twice is told once, and one after `--for` is refused. An `--at` changes no bit of what comes
+after it. `--seen-from` (a number and `mm`, `cm`, `m` or `km`, several times if wished) adds `seen`: for each instant of `states` and each
+distance everything that is sent, its `delay_ms` and what is `felt` of it there, or under `gaps` why that cannot be told.
+`why` places the thing alone, one of the shipped files or of `--file`, and prints the `places` where the letters of the
+law fit: whether it `acts` there, whether its condition holds `now`, and else each word that it `lacks` with unit and meaning, or
+another reason under `because`. If the letters fit nowhere, `hint` says what the law needs. A file with any fault, a time that
+cannot be kept, or a thing that needs something not in this build is a usage error (code `laws`).
 
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
@@ -2117,7 +2170,7 @@ can be implemented by an independent agent: no crate depends on another crate of
 | Wave | Crates (parallel) | Gate before the next wave |
 |---|---|---|
 | 0 | `we-core` | section 6 API complete, tests of section 6 green, RNG vectors frozen, `RNG_VERSION = 1` |
-| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet` | each crate's ported tests green; Earth-preset planet, Sun-Earth-Moon sky and Solar System vectors match |
+| 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet`, `we-laws` | each crate's ported tests green; Earth-preset planet, Sun-Earth-Moon sky and Solar System vectors match; every worked example of `laws/library.json` holds |
 | 2 | `we-cosmos`, `we-body`, `we-perception`, `we-environ`, `we-fight`, `we-acts` | `PlanetModel` builds for seeds 0..29 with consistent star/orbit/planet/sky numbers; fight and acts pass with stub ports |
 | 3 | `we-society`, `we-mind`, `we-space`, `we-hazards` | political map passes `population_errors`; place graph connected; hazard day step deterministic |
 | 4 | `we-sim`, `we-acts-material`, `we-acts-social` | a world can be created and advanced by days without scenes; step-size independence holds; family catalogs load and validate |
@@ -2127,7 +2180,7 @@ can be implemented by an independent agent: no crate depends on another crate of
 
 Notes for the orchestrator:
 
-* Waves 1 and 2 hold 12 of the 23 crates and about half of the code; they are the widest.
+* Waves 1 and 2 hold 13 of the 24 crates and about half of the code; they are the widest.
 * Large crates can be split among sub-agents *by module* after one agent has written the crate's `lib.rs`
   with the public types: `we-astro` (stars | orbits), `we-sky` (system+sky+tides | weather), `we-body`
   (needs+reserves | acute state | injury+healing+illness | read-outs), `we-space`, `we-acts-material` and
@@ -2165,7 +2218,7 @@ Notes for the orchestrator:
    adopt the improved behaviour as the default from the start?
 10. **Large data packs.** The O*NET trade tables and the name bank must be copied from the original data
     files once; confirm that those files may be used and where the packs should live.
-11. **Crate count** is 23, above the 12..20 target (section 3). The cheapest merges, if wanted:
+11. **Crate count** is 24, above the 12..20 target (section 3). The cheapest merges, if wanted:
     `we-fight` into `we-acts`, `we-cli` into `we-world` as a binary target, `we-names` into `we-society`.
 12. **Parallel execution.** Single-threaded in version 1. Planet generation, weather tiles and perception
     passes are the first candidates for ordered `rayon` maps if speed becomes a problem.

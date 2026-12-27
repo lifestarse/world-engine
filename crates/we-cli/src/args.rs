@@ -36,7 +36,8 @@ pub enum Cmd {
     Rollback(RollbackArgs),
     /// Undecided configuration keys and the default configuration.
     Config(ConfigArgs),
-    /// \[NEW\] The ordinary physical laws, tried without a world.
+    /// \[NEW\] Physical laws without a world: try a contact, check files, work out a formula, run described things.
+    #[command(after_help = LAWS_HELP)]
     Laws(LawsArgs),
 }
 
@@ -250,7 +251,95 @@ pub enum LawsWhat {
         /// JSON file: the things `a` and `b` and how they are brought together (`drive`).
         file: PathBuf,
     },
+    /// Check files with formulas, kinds, laws or things, row by row.
+    ///
+    /// The rows are checked against the shipped library, book and things. The answer lists each row of
+    /// the given files with its faults and notes; a shipped row is listed only if it has a fault now.
+    /// "changed" names the settings of the shipped book that a file changes. A world constant that
+    /// replaces constants of formulas says so in the notes of its row. "hash" is there only if the
+    /// book is accepted. Nothing is placed: two laws that move the same thing by the same path between the
+    /// same two nodes are refused only by `we laws run` and `why`. Exit code 0: no fault; 1: a fault.
+    #[command(after_long_help = CHECK_HELP)]
+    Check {
+        /// JSON files, read in this order.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Leave out the shipped book and things, keep the library; the files must then hold the whole book.
+        #[arg(long)]
+        alone: bool,
+        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
+    /// Work out one formula of the shipped library.
+    ///
+    /// The answer gives the value with its unit, how sure the formula is (status), where it holds, the
+    /// range of each input and the sources. If several formulas give the same quantity, "group" names
+    /// the preferred one. "world" names constants that the shipped book replaces. A value outside a
+    /// range has no answer: the error code is then "gap".
+    #[command(after_long_help = CALC_HELP)]
+    Calc {
+        /// The id of the formula; for an unknown one, similar ids are named.
+        id: String,
+        /// One input each, with its unit.
+        #[arg(value_name = "NAME=VALUE")]
+        given: Vec<String>,
+        /// Directory with library.json and book.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
+    /// Put the things of a file into an empty world and let time pass by the laws of the book.
+    ///
+    /// The answer first tells for each thing which laws it wakes and which events would happen at once, and under "nearly" which
+    /// laws lack a single word there, perhaps a forgotten one; then the state of every
+    /// node and link at each `--at` and at the end, the events, the gaps, what the outside gave and took, and whether the
+    /// books close to the last grain. Places, speeds and heights are told like all other states, and so is what a node hears
+    /// (`gets.<carrier>.<felt>`). A gap is something that the laws cannot tell; it is never replaced by a guess. With
+    /// `--seen-from` the answer also tells what of all that is sent is felt at that distance, and when it gets there.
+    #[command(after_long_help = RUN_HELP)]
+    Run {
+        /// JSON file with things, or with a book and things (as `we laws check` takes it).
+        file: PathBuf,
+        /// How long: a number and ms, s, m (or min), h, d or y (365 days), such as 90s or 1.5h; m is minutes.
+        #[arg(long = "for", value_name = "TIME")]
+        span: String,
+        /// Tell the state at this time after the start too, not later than --for; may be given several times.
+        #[arg(long, value_name = "TIME")]
+        at: Vec<String>,
+        /// Tell under "seen" what arrives at this distance from each sender: a number and mm, cm, m or km, such as 30m or
+        /// 12.7km; m is metres here. May be given several times.
+        #[arg(long = "seen-from", value_name = "DISTANCE")]
+        seen_from: Vec<String>,
+        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
+    /// Why a law does or does not act on a thing: every word that it lacks there.
+    ///
+    /// The thing is placed alone. "places" lists each node or link where the letters of the law fit. A place
+    /// where it does not act names every lacking word with its unit and meaning, and another reason, if there is
+    /// one, under "because". Where it acts, "because" tells why its condition cannot be worked out now, or why it
+    /// does nothing or only a part of what it says, if that is so. A law that moves mass between two nodes also
+    /// needs the height of both, if one has it. The place that lacks least comes first. If the letters fit nowhere,
+    /// "hint" says what the law needs.
+    #[command(after_long_help = WHY_HELP)]
+    Why {
+        /// The name of a thing of the shipped files or of `--file`.
+        thing: String,
+        /// The id of a law; for an unknown one, similar ids are named.
+        law: String,
+        /// JSON file with things, or with a book and things.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        #[arg(long = "laws-dir", value_name = "DIR")]
+        laws_dir: Option<PathBuf>,
+    },
 }
+
+/// Stands at the end of the help of `we laws`.
+const LAWS_HELP: &str =
+    "How to describe things, kinds, laws and carriers in a file: laws/GUIDE.md.";
 
 /// The long help of `we laws try`; its example is a file that the command accepts.
 const TRY_HELP: &str = r#"Example: a flint hammerstone strikes a flint core 6 mm behind its rim.
@@ -269,6 +358,132 @@ A thing may have "water_kg_per_kg", and its matter an "edge" with "tip_m",
 "angle_deg" and "len_m".
 Other drives: "press" with "force_n"; "bend" (of b) with "force_n", "span_m"
 and "one_end". "with_edge": true in a blow or a press: the edge of a goes first."#;
+
+/// The long help of `we laws check`; its example is a file that the command accepts.
+const CHECK_HELP: &str = r#"Example: a new kind, a new word, a law that uses the word, and a thing.
+Save it as pan.json and run: we laws check pan.json
+
+{
+  "book": {
+    "kinds": {
+      "copper": {"of": {"Cu": 1}, "h": "0 J kg^-1", "c_p": "385 J kg^-1 K^-1"}
+    },
+    "words": {
+      "handle": ["W K^-1", "heat that a handle carries off per degree"]
+    },
+    "laws": [
+      {"id": "handle.carries", "on": ["a", "b"],
+       "do": [{"energy": "l.handle*(a.T-b.T)", "from": "a", "to": "b"}],
+       "path": "touch", "status": "estimate"}
+    ]
+  },
+  "things": {
+    "hot_pan": {
+      "nodes": {
+        "pan": {"stuff": {"copper": "1 kg"}, "T": "450 K"},
+        "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+      },
+      "links": [{"a": "pan", "b": "kitchen", "par": {"handle": "2 W K^-1"}}]
+    }
+  }
+}
+
+"nitrogen" and the path "touch" come from the shipped book. A file may also hold
+only a book, only things by name, or a list of formulas. A row may repeat a
+shipped one word for word; another row with the same id is refused."#;
+
+/// The long help of `we laws calc`; its examples work.
+const CALC_HELP: &str = r#"Examples: the pressure of steam over boiling water, and how far a radio mast reaches.
+
+  we laws calc water.saturation_pressure "T=373.15 K"
+  we laws calc radio.horizon ke=1.333 "Rp=6.371e6 m" "h1=100 m" "h2=0 m"
+
+A value is a number, a blank and a unit; put quotes around it. A number without a
+unit is taken only where the unit is 1. Call a formula without inputs to see
+which ones it needs."#;
+
+/// The long help of `we laws run`; its example is a file that the command accepts.
+const RUN_HELP: &str = r#"Example: a hot pan that cools through its handle, by a law of its own, and an event
+in which it calls. Save it as pan.json and run:
+
+  we laws run pan.json --for 10m --at 1m --at 3m
+  we laws run pan.json --for 10m --seen-from 34m --seen-from 1km
+
+{
+  "book": {
+    "kinds": {
+      "copper": {"of": {"Cu": 1}, "h": "0 J kg^-1", "c_p": "385 J kg^-1 K^-1"}
+    },
+    "words": {
+      "handle": ["W K^-1", "heat that a handle carries off per degree"],
+      "safe": ["K", "temperature below which a hand may touch it"],
+      "ready": ["1", "1: it may be touched"]
+    },
+    "carriers": {
+      "call": {"sends": {"P": "W"}, "speed": "340 m s^-1", "feel": {"loud": "P/(4*pi*r^2)"}}
+    },
+    "laws": [
+      {"id": "handle.carries", "on": ["a", "b"],
+       "do": [{"energy": "l.handle*(a.T-b.T)", "from": "a", "to": "b"}],
+       "path": "touch", "status": "estimate"},
+      {"id": "safe.to.touch", "on": ["a"], "event": true,
+       "when": "a.T<a.safe and a.ready<0.5",
+       "do": [{"state": "a.ready", "by": "1"}, {"send": "call", "with": {"P": "0.01 W"}}],
+       "status": "decided"}
+    ]
+  },
+  "things": {
+    "hot_pan": {
+      "nodes": {
+        "pan": {"stuff": {"copper": "1 kg"}, "T": "450 K",
+                "par": {"safe": "320 K"}, "state": {"ready": "0"}},
+        "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+      },
+      "links": [{"a": "pan", "b": "kitchen", "par": {"handle": "2 W K^-1"}}]
+    }
+  }
+}
+
+The pan has 450 K at the start, about 407 K after 1 minute, and may be touched after
+about 5 minutes. A time is a number and a unit: ms, s, m (or min), h, d (86400 s)
+or y (365 days). m is always minutes. All things of the file are placed at time 0,
+in the order of their names; a link to a node of another thing ("other.node")
+needs that thing to come first. What a law sends (heat rays, light, a sound) is told
+to every node that hears it, after the time it needs for the way.
+
+--seen-from needs no such node. "seen" lists, for each instant of "states" and each
+distance, everything that is sent and what is felt of it there. The call of the pan
+needs 100 ms for 34 m. "sent_at_ms" and "arrives_at_ms" are null for what lasts, such
+as light. Of each law at each place only the last pulse is told, and it may still be on
+its way: compare "arrives_at_ms" with "at_ms". "faint": too weak for anybody to feel it.
+A carrier that reads a direction or a word of the hearer, such as the wind there, needs
+a node that hears it; without one "gaps" says so. "gaps" also names what was sent
+outside the range in which its carrier is true, and which law stands still because it
+would move mass between two nodes and only one of them has a height. Units are told in
+kg, m, s, K, cd and so on: W/m^2 is "kg s^-3", lux is "m^-2 cd".
+
+How to write such files, and what this build does not do yet: laws/GUIDE.md."#;
+
+/// The long help of `we laws why`; its example is a file that the command accepts.
+const WHY_HELP: &str = r#"Example: why does this pan send no heat rays? Save it as pan.json and run:
+
+  we laws why hot_pan radiate --file pan.json
+  we laws why hot_pan carried.by.air --file pan.json
+
+{
+  "hot_pan": {
+    "nodes": {
+      "pan": {"stuff": {"iron": "1 kg"}, "T": "450 K", "par": {"lid": "0.1 m^2"}},
+      "kitchen": {"outside": true, "stuff": {"nitrogen": "1e6 kg"}}
+    },
+    "links": [{"a": "pan", "b": "kitchen", "par": {"draught": "2 W K^-1"}}]
+  }
+}
+
+The first answer names the word "l.view", which the link lacks, with its unit and
+meaning. The second law acts. In a law, a, b and c are the ends of a link and
+l is the link itself. "acts": the law has every word it needs here; "now": its
+condition "when" holds at the start too."#;
 
 #[cfg(test)]
 mod tests {
@@ -329,6 +544,96 @@ mod tests {
         assert!(Cli::try_parse_from(["we", "laws"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "try"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "try", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn laws_check_takes_files_and_two_flags() {
+        let argv = ["we", "laws", "check", "a.json", "b.json", "--alone", "--laws-dir", "d"];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Check { files, alone, laws_dir },
+            }) => {
+                assert_eq!(files, [PathBuf::from("a.json"), PathBuf::from("b.json")]);
+                assert!(alone);
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        match Cli::try_parse_from(["we", "laws", "check", "a.json"]).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Check { alone, laws_dir, .. },
+            }) => assert_eq!((alone, laws_dir), (false, None)),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws", "check"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "check", "a.json", "--laws-dir"]).is_err());
+    }
+
+    #[test]
+    fn laws_calc_takes_an_id_and_inputs() {
+        let argv = ["we", "laws", "calc", "x.y", "M=70 kg", "T=-5 K", "--laws-dir", "d"];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Calc { id, given, laws_dir },
+            }) => {
+                assert_eq!(id, "x.y");
+                assert_eq!(given, ["M=70 kg", "T=-5 K"]);
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Without inputs the command itself says what is needed.
+        assert!(Cli::try_parse_from(["we", "laws", "calc", "x.y"]).is_ok());
+        assert!(Cli::try_parse_from(["we", "laws", "calc"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "calc", "x.y", "--alone"]).is_err());
+    }
+
+    #[test]
+    fn laws_run_takes_one_span_several_instants_and_several_distances() {
+        let argv = [
+            "we", "laws", "run", "a.json", "--for", "2h", "--at", "30m", "--at", "1.5 h", "--seen-from", "30m",
+            "--seen-from", "12.7 km", "--laws-dir", "d",
+        ];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Run { file, span, at, seen_from, laws_dir },
+            }) => {
+                assert_eq!((file, span.as_str()), (PathBuf::from("a.json"), "2h"));
+                assert_eq!(at, ["30m", "1.5 h"]);
+                assert_eq!(seen_from, ["30m", "12.7 km"]);
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        match Cli::try_parse_from(["we", "laws", "run", "a.json", "--for", "2h"]).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Run { at, seen_from, laws_dir, .. },
+            }) => assert_eq!((at.len(), seen_from.len(), laws_dir), (0, 0, None)),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a.json"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "--for", "2h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "b", "--for", "2h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--for", "3h"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--seen-from"]).is_err());
+    }
+
+    #[test]
+    fn laws_why_takes_a_thing_and_a_law() {
+        let argv = ["we", "laws", "why", "x", "y.z", "--file", "a.json", "--laws-dir", "d"];
+        match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Why { thing, law, file, laws_dir },
+            }) => {
+                assert_eq!((thing.as_str(), law.as_str()), ("x", "y.z"));
+                assert_eq!(file, Some(PathBuf::from("a.json")));
+                assert_eq!(laws_dir, Some(PathBuf::from("d")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x", "y"]).is_ok());
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x"]).is_err());
+        assert!(Cli::try_parse_from(["we", "laws", "why", "x", "y", "z"]).is_err());
     }
 
     #[test]
