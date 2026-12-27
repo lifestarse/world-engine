@@ -1,7 +1,11 @@
 //! What the names in a law stand for at one place (`World.read`, `World.refer`, the calls in `World.tr` of kernel.py).
 //! The table of names is [`LawScope`] itself: it is asked first, says what is no name at all and gives the unit; here
 //! the number is found that belongs to it.
+//!
+//! It also keeps which nodes were looked at beyond the ends of the place ([`PlaceScope::seen`]): if one of them changes, or comes, the law is bound
+//! anew here.
 use super::super::gauge::{Gauge, Reader, Warmth, EMPTY};
+use super::super::kept::{Kept, List, Undo};
 use super::super::place::{Node as Spot, Places};
 use super::super::store::{SlotId, Stores};
 use super::super::world::GapNote;
@@ -34,34 +38,148 @@ pub enum Want {
     },
 }
 
-/// The gauges of a binding. The same word of the same node is the same gauge.
-#[derive(Clone, Debug, Default)]
+/// The gauges of a binding, shared by its laws. The same word of the same node is the same gauge as long as it reads the same: a node with one store more
+/// has another temperature, under another number, and who still holds the old one reads the old one. A gauge that no law holds any more is
+/// given up, and its number is used again.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gauges {
-    pub list: Vec<Gauge>,
-    /// By `<node or link> <word>`.
-    named: BTreeMap<String, u32>,
+    /// By number: name (`<node or link> <word>`) and gauge; None: free.
+    rows: List<Option<(String, Gauge)>>,
+    /// Name and number of each. In the middle of a change one name may stand here twice.
+    named: Kept<(String, u32), ()>,
+    /// How many laws hold a number; none is not written.
+    held: Kept<u32, usize>,
+    free: Kept<u32, ()>,
+    /// Numbers that perhaps nobody holds. Empty between two changes, so it needs no notes.
+    loose: BTreeSet<u32>,
+}
+
+impl Undo for Gauges {
+    /// Rows, names, holders, free numbers.
+    type Mark = [usize; 4];
+    fn mark(&self) -> [usize; 4] {
+        [
+            self.rows.mark(),
+            self.named.mark(),
+            self.held.mark(),
+            self.free.mark(),
+        ]
+    }
+    fn back(&mut self, [rows, named, held, free]: [usize; 4]) {
+        self.rows.back(rows);
+        self.named.back(named);
+        self.held.back(held);
+        self.free.back(free);
+        self.loose.clear();
+    }
+    fn settle(&mut self) {
+        self.rows.settle();
+        self.named.settle();
+        self.held.settle();
+        self.free.settle();
+    }
+    fn is_settled(&self) -> bool {
+        self.rows.is_settled()
+            && self.named.is_settled()
+            && self.held.is_settled()
+            && self.free.is_settled()
+    }
 }
 
 impl Gauges {
-    /// The number of the gauge called `name`; it is made if it is not there.
+    /// The number of the gauge with this name that reads what `make` gives. It is made if there is none; then somebody must hold it
+    /// ([`Gauges::hold`]) before the next [`Gauges::sweep`].
     pub fn number(&mut self, name: &str, make: impl FnOnce() -> Gauge) -> Result<u32> {
-        if let Some(n) = self.named.get(name) {
-            return Ok(*n);
+        let gauge = make();
+        let its = self.named.range((name.to_string(), 0)..);
+        let mut its = its.map_while(|((of, n), ())| (of == name).then_some(*n));
+        if let Some(n) = its.find(|n| self.get(*n) == Some(&gauge)) {
+            return Ok(n);
         }
-        let n = u32::try_from(self.list.len())
-            .map_err(|_| LawsError::why("the laws read too many different words"))?;
-        self.list.push(make());
-        self.named.insert(name.to_string(), n);
+        let row = Some((name.to_string(), gauge));
+        let free = self.free.keys().next().copied();
+        let n = match free {
+            Some(n) => {
+                self.free.remove(&n);
+                self.rows.set(place(n)?, row);
+                n
+            }
+            None => {
+                let n = u32::try_from(self.rows.len()).map_err(|_| too_many())?;
+                self.rows.push(row);
+                n
+            }
+        };
+        self.named.insert((name.to_string(), n), ());
+        self.loose.insert(n);
         Ok(n)
+    }
+
+    /// None: nothing has this number now.
+    pub fn get(&self, n: u32) -> Option<&Gauge> {
+        let row = self.rows.get(usize::try_from(n).ok()?)?;
+        row.as_ref().map(|(_, gauge)| gauge)
+    }
+
+    /// All gauges, by number.
+    pub fn iter(&self) -> impl Iterator<Item = &Gauge> + '_ {
+        self.rows.iter().flatten().map(|(_, gauge)| gauge)
+    }
+
+    /// One more law reads these.
+    pub(super) fn hold(&mut self, numbers: &[u32]) {
+        for n in numbers {
+            let held = self.held.get(n).copied().unwrap_or(0);
+            self.held.insert(*n, held + 1);
+        }
+    }
+
+    /// One law less reads these. They stay until [`Gauges::sweep`], so within one change no number gets another meaning.
+    pub(super) fn let_go(&mut self, numbers: &[u32]) {
+        for n in numbers {
+            match self.held.get(n).copied() {
+                Some(held) if held > 1 => self.held.insert(*n, held - 1),
+                _ => {
+                    self.held.remove(n);
+                    self.loose.insert(*n);
+                }
+            }
+        }
+    }
+
+    /// Gives up every gauge that no law holds.
+    pub(super) fn sweep(&mut self) -> Result<()> {
+        for n in std::mem::take(&mut self.loose) {
+            let at = place(n)?;
+            if self.held.contains_key(&n) {
+                continue;
+            }
+            let Some((name, _)) = self.rows.get(at).and_then(Option::as_ref) else {
+                continue;
+            };
+            let name = name.clone();
+            self.rows.set(at, None);
+            self.named.remove(&(name, n));
+            self.free.insert(n, ());
+        }
+        Ok(())
     }
 
     /// The gauges that a code reads.
     pub(super) fn of<'g>(&'g self, code: &'g Code) -> impl Iterator<Item = &'g Gauge> + 'g {
         code.ops().iter().filter_map(move |op| match op {
-            Op::Slot(n) => self.list.get(usize::try_from(*n).ok()?),
+            Op::Slot(n) => self.get(*n),
             _ => None,
         })
     }
+}
+
+fn too_many() -> LawsError {
+    LawsError::why("the laws read too many different words")
+}
+
+fn place(n: u32) -> Result<usize> {
+    usize::try_from(n).map_err(|_| too_many())
 }
 
 /// Somebody that `sum`, `most` or `least` goes over.
@@ -103,6 +221,9 @@ pub struct PlaceScope<'a> {
     pub lets: Vec<(String, Named)>,
     pub lacks: Vec<String>,
     pub wants: Vec<Want>,
+    /// The nodes that were looked at: named by a reference (also if no such node is there), or a neighbour of a `sum`. The ends of the place may be
+    /// missing in it.
+    pub(super) seen: BTreeSet<String>,
     /// The names of the law without a place.
     table: LawScope<'a>,
     /// Who `b` and `l` are inside a `sum`.
@@ -147,6 +268,7 @@ impl<'a> PlaceScope<'a> {
             lets: Vec::new(),
             lacks: Vec::new(),
             wants: Vec::new(),
+            seen: BTreeSet::new(),
             table: LawScope::new(book, law, reaction)?,
             neighbour: None,
             uncounted: BTreeMap::new(),
@@ -200,9 +322,11 @@ impl<'a> PlaceScope<'a> {
     }
 
     /// The node here that a node names under a reference.
-    fn referred(&self, node: &str, name: &str) -> Option<String> {
-        let whom = self.places.nodes.get(node)?.refs.get(name)?;
-        self.places.nodes.contains_key(whom).then(|| whom.clone())
+    fn referred(&mut self, node: &str, name: &str) -> Option<String> {
+        let places = self.places;
+        let whom = places.nodes.get(node)?.refs.get(name)?;
+        self.seen.insert(whom.clone());
+        places.nodes.contains_key(whom).then(|| whom.clone())
     }
 
     /// Notes a word that the place does not have.
@@ -574,12 +698,13 @@ impl<'a> PlaceScope<'a> {
             }
             Over::Naming(reference) => {
                 let names_me = |n: &&Spot| n.refs.get(reference) == Some(me);
-                all.extend(places.nodes.values().filter(names_me).map(|n| Neighbour {
+                all.extend(places.naming(me).filter(names_me).map(|n| Neighbour {
                     node: n.name.clone(),
                     link: None,
                 }));
             }
         }
+        self.seen.extend(all.iter().map(|n| n.node.clone()));
         let mut out = Vec::new();
         let mut fault = None;
         for n in all {

@@ -125,7 +125,7 @@ impl Site {
         found.unwrap_or_else(|| panic!("{key} is not among {:?}", self.keys()))
     }
     fn asleep(&self, law: &str, a: &str) -> &Asleep {
-        let mut all = self.binding.asleep.iter();
+        let mut all = self.binding.asleep.values();
         all.find(|s| s.law == law && s.site.a == a)
             .unwrap_or_else(|| panic!("{law} at {a}: {:?}", self.binding.asleep))
     }
@@ -197,13 +197,13 @@ impl Site {
     /// The names of the nodes of each island.
     fn islands(&self) -> Vec<Vec<&str>> {
         let names = |i: usize| {
-            let nodes = self.binding.islands[i].nodes.iter();
+            let nodes = self.binding.islands.get(i).unwrap().nodes.iter();
             nodes.map(String::as_str).collect()
         };
         (0..self.binding.islands.len()).map(names).collect()
     }
     fn moving(&self, island: usize) -> Vec<&str> {
-        let i = &self.binding.islands[island];
+        let i = self.binding.islands.get(island).unwrap();
         i.moving.iter().map(|p| self.name(i.slots[*p])).collect()
     }
 }
@@ -222,7 +222,7 @@ impl Reader<f64> for Site {
 
 impl Env<f64> for Site {
     fn slot(&self, n: u32) -> Result<f64, Stop> {
-        self.binding.gauges[n as usize].read(self)
+        self.binding.gauges.get(n).unwrap().read(self)
     }
 }
 
@@ -542,10 +542,11 @@ fn laws_join_islands_and_an_outside_node_does_not() {
             "{row:?}"
         );
         if let Some(seat) = seat {
-            assert_eq!(s.binding.islands[seat.island].slots[seat.place], slot);
+            let island = s.binding.islands.get(seat.island).unwrap();
+            assert_eq!(island.slots[seat.place], slot);
         }
     }
-    let first = &s.binding.islands[0];
+    let first = s.binding.islands.get(0).unwrap();
     let slots: Vec<&str> = first.slots.iter().map(|x| s.name(*x)).collect();
     let want = [
         "x.n.H",
@@ -1267,7 +1268,7 @@ fn what_has_a_speed_changes_its_place_in_its_own_island() {
         BTreeSet::from(["x.o.vx"])
     );
     assert_eq!(s.islands(), [["x.n"], ["x.o"]]);
-    let islands = &s.binding.islands;
+    let islands: Vec<_> = s.binding.islands.iter().collect();
     assert_eq!(
         (&islands[0].laws[..], &islands[1].laws[..]),
         (&[0, 1][..], &[2][..])
@@ -1470,7 +1471,10 @@ fn a_condition_is_taken_apart_and_finds_its_ramps_and_cycles() {
     near(s.value(&l.leaves[0].size), 698.15);
     assert!(l.reads_time);
     assert_eq!(l.longest_ms, Some(43_200_000));
-    assert_eq!(s.binding.islands[0].longest_ms, Some(43_200_000));
+    assert_eq!(
+        s.binding.islands.get(0).unwrap().longest_ms,
+        Some(43_200_000)
+    );
 
     // A rate that follows the cycle needs shorter steps.
     let law = marks(

@@ -1,9 +1,8 @@
 //! Between which nodes lasting signals go while somebody moves. A step must be so short that nobody passes a sender without being told
 //! ([`super::super::step`], `sends::too_far`). (The prototype has nothing like it.)
 use super::super::place::{Node, Places};
-use super::super::signal::Wave;
 use super::super::store::SlotId;
-use super::{Bound, Island, Pulse};
+use super::{Binding, Island};
 use crate::book::scope::AXES;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,116 +52,191 @@ pub struct Ways {
     pub words: BTreeMap<SlotId, f64>,
     /// The places of its nodes at the ends of routes to elsewhere, if they are states. An event or a hand can change one at once.
     pub places: BTreeSet<SlotId>,
-    /// The islands of the goers to or from which a route leads that begins or ends here.
-    pub beside: BTreeSet<usize>,
+    /// The goers of other islands to or from which a route leads that begins or ends here.
+    pub beside: BTreeSet<String>,
 }
 
-/// Fills [`Island::ways`]. A route with an end that has no place, or of a carrier without a speed, is none.
-pub fn fill(
-    places: &Places,
-    laws: &[Bound],
-    waves: &BTreeMap<String, Wave>,
-    islands: &mut [Island],
-) {
-    let mut home: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, island) in islands.iter().enumerate() {
-        home.extend(island.nodes.iter().map(|n| (n.clone(), i)));
-    }
-    let of_laws = laws.iter().flat_map(|l| &l.flows);
-    let of_laws = of_laws.flat_map(|f| f.what.slots());
-    let movers = islands.iter().flat_map(|i| &i.movers);
-    let of_movers = movers.flat_map(|m| [m.place, m.speed]);
-    let changing: BTreeSet<SlotId> = of_laws.chain(of_movers).collect();
-    let moves = |spot: &Spot| {
-        let mut all = spot.iter();
-        all.any(|c| matches!(c, Coord::State(s) if changing.contains(s)))
-    };
-
-    let mut goers: BTreeMap<String, Goer> = BTreeMap::new();
-    for route in routes(places, laws) {
-        let ends = [&route.from, &route.to].map(|n| places.nodes.get(n));
-        let ([Some(from), Some(to)], Some(wave)) = (ends, waves.get(&route.carrier)) else {
-            continue;
-        };
-        let (Some(from_spot), Some(to_spot)) = (spot(from), spot(to)) else {
-            continue;
-        };
-        let at = |n: &Node| home.get(&n.name).copied();
-
-        for word in &wave.reads {
-            let (node, word) = match word.split_once('.') {
-                Some(("a", word)) => (from, word),
-                Some(("b", word)) => (to, word),
-                // What is outside never changes.
-                _ => continue,
-            };
-            let slot = node.state.get(word).or_else(|| node.energy.get(word));
-            let slot = slot.filter(|s| changing.contains(s));
-            let ways = at(node).and_then(|i| islands.get_mut(i));
-            if let (Some(slot), Some(island)) = (slot, ways) {
-                let step = island.ways.words.entry(*slot).or_insert(wave.step);
-                *step = step.min(wave.step);
-            }
+impl Binding {
+    /// Fills [`Island::ways`] anew where a route may have come, gone or changed: in the islands of these nodes, and in those at the other end of a route from
+    /// or to one of them. `carriers`: what laws send, or sent, that came, went or changed. Gives those islands, by first node, that have
+    /// other ways now, as they were before.
+    pub(super) fn refill(
+        &mut self,
+        places: &Places,
+        nodes: &BTreeSet<String>,
+        mut carriers: BTreeSet<String>,
+    ) -> BTreeMap<String, Island> {
+        let mut near: BTreeSet<usize> = nodes.iter().filter_map(|n| self.home(n)).collect();
+        let laws = near.iter().filter_map(|i| self.islands.get(*i));
+        let laws = laws.flat_map(|i| &i.laws).filter_map(|l| self.law(*l));
+        carriers.extend(laws.flat_map(|l| l.sounds()).cloned());
+        for carrier in &carriers {
+            near.extend(places.hearers(carrier).filter_map(|n| self.home(&n.name)));
+        }
+        let here = nodes.iter().filter_map(|n| places.nodes.get(n));
+        let heard: BTreeSet<&String> = here.flat_map(|n| n.gets.keys()).collect();
+        for carrier in heard {
+            near.extend(self.senders(carrier).filter_map(|n| self.home(n)));
         }
 
-        if at(from).is_some() && at(from) == at(to) {
-            let couple = Couple {
-                from: from_spot,
-                to: to_spot,
-                step: wave.step,
-            };
-            let island = at(from).and_then(|i| islands.get_mut(i));
-            if let Some(island) = island.filter(|_| moves(&from_spot) || moves(&to_spot)) {
-                island.ways.couples.push(couple);
-            }
-            continue;
+        let mut changing = Changing {
+            binding: self,
+            known: BTreeMap::new(),
+        };
+        let mut made = Vec::new();
+        for number in near {
+            let ways = changing.ways(places, number);
+            let island = self.islands.get(number).filter(|i| i.ways != ways);
+            made.extend(island.map(|i| (i.clone(), ways)));
         }
-        for (me, spot, other) in [(from, from_spot, to), (to, to_spot, from)] {
-            let Some(here) = at(me) else {
+        let mut before = BTreeMap::new();
+        for (island, ways) in made {
+            let Some(name) = island.nodes.first().cloned() else {
                 continue;
             };
-            if let Some(island) = islands.get_mut(here) {
-                let states = spot.iter().filter_map(|c| match c {
+            let new = Island {
+                ways,
+                ..island.clone()
+            };
+            self.islands.put(&name, new);
+            before.insert(name, island);
+        }
+        before
+    }
+}
+
+/// Which stores a law or a motion can change.
+struct Changing<'b> {
+    binding: &'b Binding,
+    /// Those of each island that was asked about.
+    known: BTreeMap<usize, BTreeSet<SlotId>>,
+}
+
+impl Changing<'_> {
+    /// What is outside has no seat and never changes.
+    fn has(&mut self, slot: SlotId) -> bool {
+        let binding = self.binding;
+        let Some(seat) = binding.seat(slot) else {
+            return false;
+        };
+        let known = self.known.entry(seat.island).or_insert_with(|| {
+            let island = binding.islands.get(seat.island);
+            let laws = island.into_iter().flat_map(|i| &i.laws);
+            let flows = laws.filter_map(|l| binding.law(*l)).flat_map(|l| &l.flows);
+            let movers = island.into_iter().flat_map(|i| &i.movers);
+            let of_movers = movers.flat_map(|m| [m.place, m.speed]);
+            flows
+                .flat_map(|f| f.what.slots())
+                .chain(of_movers)
+                .collect()
+        });
+        known.contains(&slot)
+    }
+
+    fn moves(&mut self, spot: &Spot) -> bool {
+        let mut all = spot.iter();
+        all.any(|c| matches!(c, Coord::State(s) if self.has(*s)))
+    }
+
+    /// The ways of one island. A route with an end that has no place, or of a carrier without a speed, is none.
+    fn ways(&mut self, places: &Places, island: usize) -> Ways {
+        let binding = self.binding;
+        let here = |n: &Node| binding.home(&n.name) == Some(island);
+        let mut ways = Ways::default();
+        let mut goers: BTreeMap<String, Goer> = BTreeMap::new();
+        for route in routes(binding, places, island) {
+            let ends = [&route.from, &route.to].map(|n| places.nodes.get(n));
+            let ([Some(from), Some(to)], Some(wave)) = (ends, binding.waves.get(&route.carrier))
+            else {
+                continue;
+            };
+            let (Some(from_spot), Some(to_spot)) = (spot(from), spot(to)) else {
+                continue;
+            };
+
+            for word in &wave.reads {
+                let (node, word) = match word.split_once('.') {
+                    Some(("a", word)) => (from, word),
+                    Some(("b", word)) => (to, word),
+                    // What is outside never changes.
+                    _ => continue,
+                };
+                let slot = node.state.get(word).or_else(|| node.energy.get(word));
+                if let Some(slot) = slot.filter(|s| here(node) && self.has(**s)) {
+                    let step = ways.words.entry(*slot).or_insert(wave.step);
+                    *step = step.min(wave.step);
+                }
+            }
+
+            if here(from) && here(to) {
+                if self.moves(&from_spot) || self.moves(&to_spot) {
+                    ways.couples.push(Couple {
+                        from: from_spot,
+                        to: to_spot,
+                        step: wave.step,
+                    });
+                }
+                continue;
+            }
+            for (me, spot) in [(from, from_spot), (to, to_spot)] {
+                let moves = self.moves(&spot);
+                if !here(me) {
+                    if moves {
+                        ways.beside.insert(me.name.clone());
+                    }
+                    continue;
+                }
+                ways.places.extend(spot.iter().filter_map(|c| match c {
                     Coord::State(s) => Some(*s),
                     Coord::Number(_) => None,
-                });
-                island.ways.places.extend(states);
+                }));
+                if moves {
+                    let goer = goers.entry(me.name.clone()).or_insert_with(|| Goer {
+                        node: me.name.clone(),
+                        spot,
+                        routes: Vec::new(),
+                    });
+                    goer.routes.push(route.clone());
+                }
             }
-            if !moves(&spot) {
-                continue;
-            }
-            if let Some(island) = at(other).and_then(|i| islands.get_mut(i)) {
-                island.ways.beside.insert(here);
-            }
-            let goer = goers.entry(me.name.clone()).or_insert_with(|| Goer {
-                node: me.name.clone(),
-                spot,
-                routes: Vec::new(),
-            });
-            goer.routes.push(route.clone());
         }
-    }
-    for (node, goer) in goers {
-        if let Some(island) = home.get(&node).and_then(|i| islands.get_mut(*i)) {
-            island.ways.goers.push(goer);
-        }
+        ways.goers = goers.into_values().collect();
+        ways
     }
 }
 
-/// From every node that a running row sends from to every other node that hears the carrier.
-fn routes(places: &Places, laws: &[Bound]) -> BTreeSet<Route> {
-    let running = laws.iter().filter(|l| l.pulse == Pulse::Running);
-    let sent = running.flat_map(|l| l.sends.iter().map(|s| (&l.site.a, &s.carrier)));
-    let sent: BTreeSet<(&String, &String)> = sent.collect();
+/// From every node that a running row sends from to every other node that hears the carrier: those that begin or end in this island.
+fn routes(binding: &Binding, places: &Places, island: usize) -> BTreeSet<Route> {
     let mut out = BTreeSet::new();
+    let Some(row) = binding.islands.get(island) else {
+        return out;
+    };
+    let mut add = |from: &String, to: &String, carrier: &String| {
+        if from != to {
+            out.insert(Route {
+                from: from.clone(),
+                to: to.clone(),
+                carrier: carrier.clone(),
+            });
+        }
+    };
+    let laws = row.laws.iter().filter_map(|l| binding.law(*l));
+    let sent: BTreeSet<(&String, &String)> = laws
+        .filter(|l| binding.home(&l.site.a) == Some(island))
+        .flat_map(|l| l.sounds().map(move |carrier| (&l.site.a, carrier)))
+        .collect();
     for (from, carrier) in sent {
-        let nodes = places.nodes.values();
-        let hear = nodes.filter(|n| n.gets.contains_key(carrier) && n.name != *from);
-        out.extend(hear.map(|n| Route {
-            from: from.clone(),
-            to: n.name.clone(),
-            carrier: carrier.clone(),
-        }));
+        for to in places.hearers(carrier) {
+            add(from, &to.name, carrier);
+        }
+    }
+    // Who is outside can send too.
+    for to in row.nodes.iter().filter_map(|n| places.nodes.get(n)) {
+        for carrier in to.gets.keys() {
+            for from in binding.senders(carrier) {
+                add(from, &to.name, carrier);
+            }
+        }
     }
     out
 }

@@ -24,7 +24,7 @@ const CHANGES: usize = 40;
 pub struct Found {
     /// Where the step must end: ms after its start; its full length if nothing changes.
     pub end_ms: Ms,
-    /// Events whose condition ended up to there (places in the binding).
+    /// Events whose condition ended up to there (numbers in the binding).
     pub armed: Vec<usize>,
     /// The laws for which the search ran out of halvings and saw no change in its places. To be told only if the step is taken.
     pub gaps: Vec<GapNote>,
@@ -68,7 +68,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
         .laws
         .iter()
         .zip(before)
-        .filter_map(|(l, f)| Some((*l, binding.laws.get(*l)?, f)))
+        .filter_map(|(l, f)| Some((*l, binding.law(*l)?, f)))
         .filter(|(_, law, _)| !(law.leaves.is_empty() && law.eats.is_empty()))
         .filter(|(_, law, _)| moves(course, law))
         .collect();
@@ -117,7 +117,7 @@ pub fn lost(course: &Course<'_>) -> Vec<GapNote> {
         return Vec::new();
     };
     let mut look = Look::new(course);
-    let laws = island.laws.iter().filter_map(|l| binding.laws.get(*l));
+    let laws = island.laws.iter().filter_map(|l| binding.law(*l));
     laws.filter(|law| !law.leaves.is_empty() && !matches!(law.pulse, Pulse::Dated { .. }))
         .filter(|law| moves(course, law))
         .flat_map(|law| look.lost(law))
@@ -662,7 +662,7 @@ mod tests {
             signals: &Signals::default(),
             tol: 0.1,
         };
-        let slots = &binding.islands[0].slots;
+        let slots = &binding.islands.get(0).unwrap().slots;
         let start: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
         let x = stores.find("t.a.x").unwrap();
         let x = slots.iter().position(|s| *s == x).unwrap();
@@ -683,7 +683,7 @@ mod tests {
                 values: &course.at(ms),
                 at_ms: ms,
             };
-            flags(&point, &binding.laws[0], &mut Vec::new())
+            flags(&point, binding.law(0).unwrap(), &mut Vec::new())
         };
         let found = locate(&course, &[at(0)]);
         let (mut first_on, mut seen) = (None, Vec::new());

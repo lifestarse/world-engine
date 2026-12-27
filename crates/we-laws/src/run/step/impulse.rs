@@ -975,7 +975,7 @@ mod tests {
 
     fn place(w: &World, name: &str) -> usize {
         let slot = slot(w, name);
-        let slots = &w.binding.islands[0].slots;
+        let slots = &w.binding.islands.get(0).unwrap().slots;
         slots.iter().position(|s| *s == slot).unwrap()
     }
 
@@ -992,7 +992,7 @@ mod tests {
             heat: Vec::new(),
             lifts: Vec::new(),
             loads,
-            ..w.binding.laws[0].clone()
+            ..w.binding.law(0).unwrap().clone()
         }
     }
 
@@ -1052,7 +1052,7 @@ mod tests {
         manner: Manner,
     ) -> std::result::Result<Outcome, Cut> {
         let ctx = w.ctx();
-        let isl = &w.binding.islands[0];
+        let isl = w.binding.islands.get(0).unwrap();
         let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
         let mut values = start.clone();
         for (name, x) in changed {

@@ -272,21 +272,25 @@ fn a_step_whose_news_cannot_be_told_has_not_happened() {
 
 /// A pair that exchanges heat, a walker, a bell and an ear, beside `idle` nodes in which nothing happens.
 fn crowd(idle: usize) -> World {
-    let nodes: serde_json::Map<String, Value> = (0..idle)
-        .map(|i| {
-            (
-                format!("n{i}"),
-                json!({"stuff": {"ore": "1 kg"}, "T": "300 K"}),
-            )
-        })
-        .collect();
-    let c = checked(&json!({
+    let mut things = json!({
         "busy": pair("500 K"),
         "walker": {"nodes": {"n": {"state": {"steps": "0"}}}},
         "bell": at(0.0, json!({"state": {"loud": "1"}})),
-        "ear": at(50.0, json!({"state": {"hits": "0"}})),
-        "idle": {"nodes": nodes}
-    }));
+        "ear": at(50.0, json!({"state": {"hits": "0"}}))
+    });
+    // No thing may have more than 200 nodes.
+    for first in (0..idle).step_by(200) {
+        let nodes: serde_json::Map<String, Value> = (first..idle.min(first + 200))
+            .map(|i| {
+                (
+                    format!("n{i}"),
+                    json!({"stuff": {"ore": "1 kg"}, "T": "300 K"}),
+                )
+            })
+            .collect();
+        things[format!("idle{first}")] = json!({ "nodes": nodes });
+    }
+    let c = checked(&things);
     let mut w = empty(&c);
     for (id, thing) in &c.things {
         w.place(id, thing).unwrap();

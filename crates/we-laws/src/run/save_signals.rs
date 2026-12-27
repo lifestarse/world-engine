@@ -207,17 +207,17 @@ pub(super) fn read(
     let next = whole(&top, "next")?;
     let out = Signals {
         next,
-        way: r.way(&top, next)?,
-        heard: r.heard(&top, &air)?,
-        got: r.got(&top)?,
-        strides: r.strides(&top)?,
-        air,
+        way: r.way(&top, next)?.into(),
+        heard: r.heard(&top, &air)?.into(),
+        got: r.got(&top)?.into(),
+        strides: r.strides(&top)?.into(),
+        air: air.into(),
     };
     check_ends(&out)?;
     Ok(out)
 }
 
-/// The type of [`Signals::got`].
+/// What [`Signals::got`] holds.
 type Got = BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>;
 
 struct Reader<'a> {
@@ -489,8 +489,8 @@ fn check_ends(signals: &Signals) -> Result<()> {
 
 fn law_of<'a>(binding: &'a Binding, emitter: &str) -> Option<(&'a Bound, usize)> {
     let (key, send) = law_and_send(emitter)?;
-    let place = binding.laws.binary_search_by(|l| l.key.as_str().cmp(key));
-    Some((binding.laws.get(place.ok()?)?, send))
+    let law: &Bound = binding.laws.named(key)?;
+    Some((law, send))
 }
 
 /// Does a law in the binding still send this under this name: the same carrier from the same node, and still as a pulse or still as
@@ -560,12 +560,16 @@ pub(super) fn set_words(world: &mut World) -> Result<()> {
 
 /// Before a grown book is bound: a node that hears a carrier only since the save was opened is to be told of all that lasts, like any
 /// new hearer. So it must not count as one that heard before. Its stores stay and are found again.
-pub(super) fn forget_new_ears(places: &mut Places, saved: &Places) {
-    for (name, node) in &mut places.nodes {
+pub(super) fn forget_new_ears(places: &mut Places, saved: &Places) -> Result<()> {
+    let mut new = Vec::new();
+    for (name, node) in &places.nodes {
         let before = saved.nodes.get(name);
-        node.gets
-            .retain(|id, _| before.is_some_and(|n| n.gets.contains_key(id)));
+        let ears = node.gets.keys();
+        let ears = ears.filter(|id| before.is_none_or(|n| !n.gets.contains_key(*id)));
+        new.extend(ears.map(|id| (name.clone(), id.clone())));
     }
+    let mut new = new.iter();
+    new.try_for_each(|(node, id)| places.deafen(node, id))
 }
 
 #[cfg(test)]
@@ -660,25 +664,29 @@ mod tests {
             air: BTreeMap::from([
                 (ONE.to_string(), air("puff", 5.0, None, 7.0)),
                 (BELL.to_string(), air("hum", 3.0, Some(1000), 0.0)),
-            ]),
+            ])
+            .into(),
             way: BTreeMap::from([
                 comes("puff", 3, ONE, false, &[2.0, 1.0]),
                 comes("puff", 4, GONE, false, &[0.0, -0.0]),
                 comes("hum", 5, BELL, true, &[-0.0]),
                 comes("hum", u64::MAX - 1, BELL, true, &[3.0]),
-            ]),
+            ])
+            .into(),
             heard: BTreeMap::from([
                 (two(ONE, "x.o"), heard(Some(path), true)),
                 (two(ONE, "x.p"), heard(None, false)),
-            ]),
+            ])
+            .into(),
             got: BTreeMap::from([(
                 two("x.o", "puff"),
                 BTreeMap::from([
                     (ONE.to_string(), vec![1.0, 2.0]),
                     (GONE.to_string(), vec![0.5, -1.0]),
                 ]),
-            )]),
-            strides: BTreeMap::from([("x.o".to_string(), 0.25)]),
+            )])
+            .into(),
+            strides: BTreeMap::from([("x.o".to_string(), 0.25)]).into(),
         };
         set_words(&mut w).unwrap();
         w
@@ -690,11 +698,14 @@ mod tests {
         w.signals.air.clear();
         w.signals.heard.clear();
         w.signals.strides.clear();
-        w.signals.way.retain(|_, a| a.emitter != ONE);
+        let way = w.signals.way.iter().filter(|(_, a)| a.emitter != ONE);
+        let way: BTreeMap<Due, Arrival> = way.map(|(d, a)| (d.clone(), a.clone())).collect();
+        w.signals.way = way.into();
         w.signals.got = BTreeMap::from([(
             two("x.o", "puff"),
             BTreeMap::from([(GONE.to_string(), vec![0.5, -1.0])]),
-        )]);
+        )])
+        .into();
         set_words(&mut w).unwrap();
         w
     }
@@ -924,14 +935,15 @@ mod tests {
             BTreeSet::from(["l1".to_string()])
         );
 
-        w.signals.air.remove(BELL);
-        let law = &mut Arc::make_mut(&mut w.binding).laws[0];
-        assert_eq!(law.key, "l1@x.n");
+        w.signals.air.remove(&BELL.to_string());
+        let mut law = Bound::clone(w.binding.laws.named("l1@x.n").unwrap());
         law.pulse = Pulse::Running;
         law.sends.push(Send {
             carrier: "puff".to_string(),
             with: Vec::new(),
         });
+        let laws = &mut Arc::make_mut(&mut w.binding).laws;
+        laws.put("l1@x.n", Arc::new(law));
         assert!(still_sends(&w.binding, ONE, &one));
         assert!(changed(&w.binding, &w.signals).is_empty());
         assert!(!still_sends(&w.binding, BELL, &one));
@@ -953,7 +965,8 @@ mod tests {
             assert!(!still_sends(&w.binding, ONE, &other));
         }
         // A law that is gone changes nothing: its signals are ended when all is bound.
-        let air = w.signals.air.remove(ONE).unwrap();
+        let air = w.signals.air[ONE].clone();
+        w.signals.air.remove(&ONE.to_string());
         w.signals.air.insert(GONE.to_string(), air);
         assert!(changed(&w.binding, &w.signals).is_empty());
     }
@@ -984,7 +997,7 @@ mod tests {
         let book = Arc::clone(&w.book);
         w.places.ear(&book, &mut w.stores, "x.p", "hum").unwrap();
         assert_ne!(w.places, before);
-        forget_new_ears(&mut w.places, &before);
+        forget_new_ears(&mut w.places, &before).unwrap();
         assert_eq!(w.places, before);
         // The store is found again.
         let stores = w.stores.len();

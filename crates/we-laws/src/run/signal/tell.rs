@@ -1,17 +1,18 @@
 //! Who sends is asked what it sends, and who hears is told (`resend`, `hush`, `again`, lines 1436-1466, `shout`, `tell`, lines 1739-1763, and the
 //! end of `bind`, lines 714-717 of kernel.py).
 use super::super::bind::{Binding, Island, Pulse};
+use super::super::kept::Undo;
 use super::super::save_signals::still_sends;
 use super::super::step::eval::{flags, rates, Point, Rest};
 use super::super::step::sends::{differs, sent, stride, unpaid};
-use super::super::step::{advance, Ctx, Pulsed};
-use super::super::store::{SlotId, Sort, Stores};
+use super::super::step::{advance, Pulsed};
+use super::super::store::{SlotId, Sort};
 use super::super::world::{GapNote, World};
 use super::super::Ms;
 use super::{silent, Air, Arrival, Due, Felt, Heard, Path, Wave};
 use crate::book::scope::AXES;
 use crate::error::{LawsError, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A stride may be this many times what is right for the distance now, before the step it was worked out for ends early. The other one goes at most a
@@ -26,13 +27,13 @@ struct Now {
     sent: Vec<f64>,
 }
 
-/// The stores as they are at the instant at which something is told. An island stands at the end of its last step, and that may be long ago: the
-/// step in which it is now is not finished. So who moves is worked out up to this instant, on a copy that is thrown away.
+/// What is in the stores at the instant at which something is told. An island stands at the end of its last step, and that may be long ago: the
+/// step in which it is now is not finished. So who moves is worked out up to this instant, his values are kept here, and all is taken back.
 struct Then {
     at_ms: Ms,
-    /// None: nobody who was asked for had to be brought there.
-    stores: Option<Stores>,
-    /// The islands that were.
+    /// Every store of the islands that had to be worked out. All others are as they stand.
+    values: BTreeMap<SlotId, f64>,
+    /// These islands.
     brought: BTreeSet<usize>,
 }
 
@@ -40,7 +41,7 @@ impl Then {
     fn at(at_ms: Ms) -> Then {
         Then {
             at_ms,
-            stores: None,
+            values: BTreeMap::new(),
             brought: BTreeSet::new(),
         }
     }
@@ -96,21 +97,21 @@ impl World {
             self.tell(&emitter, &hearer, &mut then)?;
         }
         let outrun = self.measure(&binding, island, &mut then)?;
-        self.recall(outrun, at_ms)
+        self.recall(&outrun, at_ms)
     }
 
-    /// Ends the steps of these islands at `at_ms` and works out their strides anew. An island that is being brought to now, and stands before it, calls
+    /// Ends the steps of the islands of these nodes at `at_ms` and works out their strides anew. An island that is being brought to now, and stands before it, calls
     /// nobody: it does so when it has come there.
     ///
     /// It hangs only on what is saved and on places worked out from it, so it is the same after an opening. It comes to an end: whoever has been
     /// brought here has a stride that is right for this instant.
-    fn recall(&mut self, islands: BTreeSet<usize>, at_ms: Ms) -> Result<()> {
-        if islands.is_empty() || at_ms < self.now_ms {
+    fn recall(&mut self, nodes: &BTreeSet<String>, at_ms: Ms) -> Result<()> {
+        if nodes.is_empty() || at_ms < self.now_ms {
             return Ok(());
         }
         // While a step is being taken, now is still the end of the one before.
         self.now_ms = at_ms;
-        for island in islands {
+        for island in self.homes(nodes)? {
             self.bring(island)?;
             // It may have stood here already, with a stride from before the other one came.
             self.ask_senders(island)?;
@@ -122,14 +123,14 @@ impl World {
     /// of those on which nothing is sent now: that can begin while the step runs. Where nothing can come through (no way, a word that is lacking)
     /// there is no limit.
     ///
-    /// Gives the islands of those at the other ends whose own stride is more than [`STALE`] times what is right for the distance now. Each fixed it when
+    /// Gives those at the other ends whose own stride is more than [`STALE`] times what is right for the distance now. Each fixed it when
     /// he came to stand, and since then somebody from here came near.
     fn measure(
         &mut self,
         binding: &Binding,
         island: usize,
         then: &mut Then,
-    ) -> Result<BTreeSet<usize>> {
+    ) -> Result<BTreeSet<String>> {
         let mut outrun = BTreeSet::new();
         let goers = binding.islands.get(island).map(|i| &i.ways.goers);
         for goer in goers.into_iter().flatten() {
@@ -146,7 +147,7 @@ impl World {
                     };
                     let his = self.signals.strides.get(other);
                     if his.is_some_and(|his| *his > STALE * right) {
-                        outrun.extend(self.island_of(other));
+                        outrun.insert(other.clone());
                     }
                 }
             }
@@ -220,7 +221,8 @@ impl World {
         }
 
         self.signals.strides.clear();
-        (0..binding.islands.len()).try_for_each(|island| self.ask_senders(island))
+        let all = self.all_islands();
+        all.into_iter().try_for_each(|i| self.ask_senders(i))
     }
 
     /// Every node with every carrier that it hears.
@@ -236,21 +238,20 @@ impl World {
         let heard = self.signals.heard.keys();
         let hearers = heard.filter(|(of, _)| of == emitter);
         let hearers: Vec<String> = hearers.map(|(_, node)| node.clone()).collect();
-        if let Some(air) = self.signals.air.get_mut(emitter) {
-            air.sent.fill(0.0);
-        }
+        let key = emitter.to_string();
+        let silenced = self.signals.air.change(&key, |air| air.sent.fill(0.0));
+        silenced.ok_or_else(|| LawsError::why("sends nothing that could end").at(emitter))?;
         let mut then = Then::at(self.now_ms);
         for hearer in hearers {
             self.tell(emitter, &hearer, &mut then)?;
         }
-        self.signals.air.remove(emitter);
+        self.signals.air.remove(&key);
         Ok(())
     }
 
     /// The nodes that hear a carrier, but not the sender.
     fn hearers(&self, carrier: &str, from: &str) -> Vec<String> {
-        let nodes = self.places.nodes.values();
-        let hear = nodes.filter(|n| n.gets.contains_key(carrier) && n.name != from);
+        let hear = self.places.hearers(carrier).filter(|n| n.name != from);
         hear.map(|n| n.name.clone()).collect()
     }
 
@@ -314,7 +315,7 @@ impl World {
     /// The path between two nodes at the instant of `then`. Whoever moves and stands earlier is worked out up to there. An island that stands later already
     /// (after an input all are brought to now, one after the other) is taken where it stands: nothing arrives before now anyway.
     fn path(
-        &self,
+        &mut self,
         then: &mut Then,
         wave: &Wave,
         from: &str,
@@ -325,12 +326,12 @@ impl World {
             let Some(island) = late.filter(|i| !then.brought.contains(i)) else {
                 continue;
             };
-            let stores = then.stores.get_or_insert_with(|| self.stores.clone());
-            self.work_out(island, then.at_ms, stores)?;
+            let values = self.work_out(island, then.at_ms)?;
+            then.values.extend(values);
             then.brought.insert(island);
         }
-        let stores = then.stores.as_ref().unwrap_or(&self.stores);
-        Ok(Path::between(&self.places, stores, wave, from, to))
+        let (places, stores) = (&self.places, &self.stores);
+        Ok(Path::between(places, stores, &then.values, wave, from, to))
     }
 
     /// The island of a node, if it stands before `at_ms` and something can change what the path reads of this node: its place, and the words of the
@@ -359,52 +360,58 @@ impl World {
         Ok(None)
     }
 
-    /// Steps an island up to `at_ms` in these stores alone. It starts where the island stands and not from the step that waits, so it is the same in a
-    /// world that was just opened. Only its own stores are moved: what it books on accounts changes no path.
-    fn work_out(&self, island: usize, at_ms: Ms, stores: &mut Stores) -> Result<()> {
-        let Some(isl) = self.binding.islands.get(island) else {
+    /// What is in the stores of an island at `at_ms`, later than it stands. Stores and memory are afterwards as they were.
+    fn work_out(&mut self, island: usize, at_ms: Ms) -> Result<Vec<(SlotId, f64)>> {
+        let before = (self.stores.mark(), self.memory.mark());
+        let values = self.step_up(island, at_ms);
+        self.stores.back(before.0);
+        self.memory.back(before.1);
+        values
+    }
+
+    /// Steps an island up to `at_ms` in its stores and its memory alone, and gives what is in its stores then; the caller takes all back. It starts
+    /// where the island stands and not from the step that waits, so it is the same in a world that was just opened. Only its own stores are
+    /// moved: what it books on accounts changes no path.
+    fn step_up(&mut self, island: usize, at_ms: Ms) -> Result<Vec<(SlotId, f64)>> {
+        let binding = Arc::clone(&self.binding);
+        let Some(isl) = binding.islands.get(island) else {
             return Err(LawsError::why(format!(
                 "there is no island number {island}"
             )));
         };
         let mut pace = self.pace(island)?;
-        let mut memory = self.memory.clone();
         while pace.at_ms < at_ms {
-            let ctx = Ctx {
-                stores: &*stores,
-                ..self.ctx()
-            };
-            let step = advance(&ctx, island, pace, &memory, Some(at_ms))?;
+            let step = advance(&self.ctx(), island, pace, &self.memory, Some(at_ms))?;
             for (slot, x) in step.moved {
                 if isl.slots.contains(&slot) {
-                    stores.shift(slot, x)?;
+                    self.stores.shift(slot, x)?;
                 }
             }
             for (slot, value) in isl.slots.iter().zip(step.values) {
-                if stores.row(*slot).is_some_and(|r| r.sort == Sort::State) {
-                    stores.set_state(*slot, value)?;
+                let row = self.stores.row(*slot);
+                if row.is_some_and(|r| r.sort == Sort::State) {
+                    self.stores.set_state(*slot, value)?;
                 }
             }
             for law in step.armed {
-                if let Some(m) = memory.get_mut(law) {
-                    m.spent = false;
-                }
+                self.remember(law, |m| m.spent = false)?;
             }
             if let Some(fired) = step.fired {
-                if let Some(m) = memory.get_mut(fired.law) {
-                    let law = self.binding.laws.get(fired.law);
+                let law = binding.laws.get(fired.law);
+                self.remember(fired.law, |m| {
                     m.fired_ms = Some(step.pace.at_ms);
                     m.spent = law.is_some_and(|l| l.pulse == Pulse::Event);
-                }
+                })?;
             }
             pace = step.pace;
         }
-        Ok(())
+        let slots = isl.slots.iter();
+        Ok(slots.map(|s| (*s, self.stores.value(*s))).collect())
     }
 
     /// The emitters and hearers between which the path has changed because of what happened in this island.
     fn moved(
-        &self,
+        &mut self,
         binding: &Binding,
         island: usize,
         then: &mut Then,
@@ -414,20 +421,25 @@ impl World {
             return Ok(out);
         };
         let here = |node: &str| isl.nodes.binary_search_by(|n| n.as_str().cmp(node)).is_ok();
+        // To work a path out steps islands to and fro in the world itself, so what is heard here is taken aside.
+        let mut all = Vec::new();
         for ((emitter, hearer), heard) in &self.signals.heard {
             let air = self.signals.air.get(emitter);
-            let Some(air) = air.filter(|a| here(&a.from) || here(hearer)) else {
-                continue;
-            };
-            let wave = wave(binding, &air.carrier)?;
-            let path = self.path(then, wave, &air.from, hearer)?;
-            let other = match (&path, &heard.path) {
+            if let Some(air) = air.filter(|a| here(&a.from) || here(hearer)) {
+                let ends = (air.carrier.clone(), air.from.clone());
+                all.push((emitter.clone(), hearer.clone(), ends, heard.path.clone()));
+            }
+        }
+        for (emitter, hearer, (carrier, from), old) in all {
+            let wave = wave(binding, &carrier)?;
+            let path = self.path(then, wave, &from, &hearer)?;
+            let other = match (&path, &old) {
                 (Ok(path), Some(old)) => path.is_other_than(old, wave.step),
                 (Err(_), None) => false,
                 (Ok(_), None) | (Err(_), Some(_)) => true,
             };
             if other {
-                out.push((emitter.clone(), hearer.clone()));
+                out.push((emitter, hearer));
             }
         }
         Ok(out)
@@ -447,7 +459,7 @@ impl World {
     fn tell(&mut self, emitter: &str, hearer: &str, then: &mut Then) -> Result<()> {
         let at_ms = then.at_ms;
         let binding = Arc::clone(&self.binding);
-        let Some(air) = self.signals.air.get(emitter) else {
+        let Some(air) = self.signals.air.get(emitter).cloned() else {
             return Err(LawsError::why("sends nothing that could be told").at(emitter));
         };
         let wave = wave(&binding, &air.carrier)?;

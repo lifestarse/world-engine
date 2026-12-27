@@ -1,5 +1,9 @@
 //! Nodes, links and references (`add`, `add_node`, `add_link`, `stuff`, `store`, `notice`, `state`, `temp` of
 //! kernel.py).
+//!
+//! [`Places`] notes what it replaces ([`super::kept`]), and it keeps three lists beside the nodes, so that nobody has to walk over all of them:
+//! which links are at a node, who names it, and who hears a carrier. Every write goes through its methods, which keep the lists right.
+use super::kept::{Kept, Undo};
 use super::motion;
 use super::step::DAY_MS;
 use super::store::{Owner, SlotId, Sort, StoreRow, Stores};
@@ -14,7 +18,7 @@ pub(super) const FIRST_STEP_MS: Ms = 1024;
 /// The end of the name of the store that holds the heat of a node; under it heat is given too. No state may have it.
 pub(super) const HEAT: &str = "H";
 
-/// Where the stepping of a node stands. All nodes of an island have the same.
+/// Where the stepping of a node stands ([`Places::paces`]). All nodes of an island have the same.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Pace {
     /// The end of the last step that was taken.
@@ -51,7 +55,19 @@ pub struct Node {
     pub mass0: f64,
     /// Heat capacity when it was placed, J/K: below 1e-9 of it a node is empty (`c0`).
     pub capacity0: f64,
-    pub pace: Pace,
+}
+
+impl Node {
+    /// Each name under a reference, with the name of this node.
+    fn named_by_it(&self) -> Vec<(String, String)> {
+        let whom = self.refs.values();
+        whom.map(|w| (w.clone(), self.name.clone())).collect()
+    }
+    /// Each carrier that it hears, with the name of this node.
+    fn heard_by_it(&self) -> Vec<(String, String)> {
+        let carriers = self.gets.keys();
+        carriers.map(|c| (c.clone(), self.name.clone())).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,12 +93,69 @@ impl Link {
             _ => None,
         }
     }
+
+    /// Each end, with the name of this link.
+    fn at_its_ends(&self) -> Vec<(String, String)> {
+        let ends = ["a", "b", "c"].into_iter().filter_map(|l| self.end(l));
+        ends.map(|n| (n.to_string(), self.name.clone())).collect()
+    }
 }
 
+/// Pairs of names. Sorted, so all with the same first name stand together, in the order of the second.
+type Pairs = Kept<(String, String), ()>;
+
+/// The nodes and links of a world. Read the maps as you like, but write only through the methods.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Places {
-    pub nodes: BTreeMap<String, Node>,
-    pub links: BTreeMap<String, Link>,
+    pub nodes: Kept<String, Node>,
+    pub links: Kept<String, Link>,
+    /// One for each node, also for an outside one, where it stays as it is.
+    pub paces: Kept<String, Pace>,
+    /// A node and a link at it.
+    at: Pairs,
+    /// A name and a node that has it under a reference, also if nothing with that name is there.
+    named: Pairs,
+    /// A carrier and a node that hears it.
+    hear: Pairs,
+}
+
+impl Undo for Places {
+    /// Nodes, links, paces and the three lists.
+    type Mark = [usize; 6];
+    fn mark(&self) -> [usize; 6] {
+        [
+            self.nodes.mark(),
+            self.links.mark(),
+            self.paces.mark(),
+            self.at.mark(),
+            self.named.mark(),
+            self.hear.mark(),
+        ]
+    }
+    fn back(&mut self, [nodes, links, paces, at, named, hear]: [usize; 6]) {
+        self.nodes.back(nodes);
+        self.links.back(links);
+        self.paces.back(paces);
+        self.at.back(at);
+        self.named.back(named);
+        self.hear.back(hear);
+    }
+    fn settle(&mut self) {
+        self.nodes.settle();
+        self.links.settle();
+        self.paces.settle();
+        self.at.settle();
+        self.named.settle();
+        self.hear.settle();
+    }
+    fn is_settled(&self) -> bool {
+        self.nodes.is_settled()
+            && self.links.is_settled()
+            && self.paces.is_settled()
+            && self.at.is_settled()
+            && self.named.is_settled()
+            && self.hear.is_settled()
+    }
 }
 
 impl Places {
@@ -117,24 +190,44 @@ impl Places {
             return Err(LawsError::why("is there already; choose another name").at(&at));
         }
 
-        // Everything is made aside, so an error leaves no trace.
-        let mut opened = stores.clone();
-        let mut nodes = BTreeMap::new();
+        let before = (self.mark(), stores.mark());
+        let done = self.put_thing(book, stores, id, thing, now);
+        if done.is_err() {
+            self.back(before.0);
+            stores.back(before.1);
+        }
+        done
+    }
+
+    /// All nodes of a thing and then its links. On an error some may be there already.
+    fn put_thing(
+        &mut self,
+        book: &Book,
+        stores: &mut Stores,
+        id: &str,
+        thing: &Thing,
+        now: Ms,
+    ) -> Result<()> {
+        let pace = Pace {
+            at_ms: now,
+            step_ms: FIRST_STEP_MS,
+            day: now.div_euclid(DAY_MS),
+            steps: 0,
+        };
         for (name, row) in &thing.nodes {
-            let full = format!("{prefix}{name}");
-            let mut node = new_node(book, &mut opened, &full, row, now)?;
+            let full = format!("{id}.{name}");
+            let mut node = new_node(book, stores, &full, row, now)?;
             for (word, whom) in &row.refs {
                 let whom = own(id, thing, whom).unwrap_or_else(|| whom.clone());
                 node.refs.insert(word.clone(), whom);
             }
-            nodes.insert(full, node);
+            self.put_node(node, pace);
         }
-        let mut links = BTreeMap::new();
         for (i, row) in thing.links.iter().enumerate() {
             let name = format!("{id}#{i}");
             let end = |x: &str| {
                 let full = own(id, thing, x).unwrap_or_else(|| x.to_string());
-                match nodes.get(&full).or_else(|| self.nodes.get(&full)) {
+                match self.nodes.get(&full) {
                     Some(node) => Ok((full, node.outside)),
                     None => Err(LawsError::why(format!("link to unknown node {x}")).at(&name)),
                 }
@@ -144,14 +237,34 @@ impl Places {
                 b: end(&row.b)?,
                 c: row.c.as_deref().map(end).transpose()?,
             };
-            let link = new_link(&mut opened, &name, row, ends, now)?;
-            links.insert(name, link);
+            let link = new_link(stores, &name, row, ends, now)?;
+            self.put_link(link);
         }
-
-        *stores = opened;
-        self.nodes.append(&mut nodes);
-        self.links.append(&mut links);
         Ok(())
+    }
+
+    /// Puts a node in, in the place of one with the same name.
+    pub fn put_node(&mut self, node: Node, pace: Pace) {
+        let was = self.nodes.get(&node.name);
+        let was = was.map(|n| (n.named_by_it(), n.heard_by_it()));
+        let (named, heard) = was.unwrap_or_default();
+        relist(&mut self.named, &named, node.named_by_it());
+        relist(&mut self.hear, &heard, node.heard_by_it());
+        self.paces.insert(node.name.clone(), pace);
+        self.nodes.insert(node.name.clone(), node);
+    }
+
+    /// Puts a link in, in the place of one with the same name.
+    pub fn put_link(&mut self, link: Link) {
+        let was = self.links.get(&link.name).map(Link::at_its_ends);
+        relist(&mut self.at, &was.unwrap_or_default(), link.at_its_ends());
+        self.links.insert(link.name.clone(), link);
+    }
+
+    /// Says where the stepping of a node stands. A node that is not there is an error.
+    pub fn set_pace(&mut self, node: &str, pace: Pace) -> Result<()> {
+        let done = self.paces.change(&node.to_string(), |p| *p = pace);
+        done.ok_or_else(|| no_node(node))
     }
 
     /// The store of a kind in a node, made with nothing in it if it is not there (`stuff`).
@@ -162,13 +275,15 @@ impl Places {
         node: &str,
         kind: &str,
     ) -> Result<SlotId> {
-        let n = self.node_mut(node)?;
+        let n = self.node(node)?;
         if let Some(s) = n.stuff.get(kind) {
             return Ok(*s);
         }
         let row = kind_row(node, n.outside, known(book, node, kind)?, 0.0, n.mass0);
         let s = stores.open(row, 0.0)?;
-        n.stuff.insert(kind.to_string(), s);
+        self.change_node(node, |n| {
+            n.stuff.insert(kind.to_string(), s);
+        })?;
         Ok(s)
     }
 
@@ -180,7 +295,7 @@ impl Places {
         node: &str,
         field: &str,
     ) -> Result<SlotId> {
-        let n = self.node_mut(node)?;
+        let n = self.node(node)?;
         if let Some(s) = n.energy.get(field) {
             return Ok(*s);
         }
@@ -189,7 +304,9 @@ impl Places {
             return Err(LawsError::why(why).at(node));
         }
         let s = stores.open(energy_row(book, node, n.outside, field, 0.0), 0.0)?;
-        n.energy.insert(field.to_string(), s);
+        self.change_node(node, |n| {
+            n.energy.insert(field.to_string(), s);
+        })?;
         Ok(s)
     }
 
@@ -205,7 +322,7 @@ impl Places {
         let Some(c) = book.carriers.get(carrier) else {
             return Err(LawsError::why(format!("unknown carrier {carrier}")).at(node));
         };
-        let n = self.node_mut(node)?;
+        let n = self.node(node)?;
         if n.outside {
             let why = format!("is outside; nothing changes it, so it cannot hear {carrier}");
             return Err(LawsError::why(why).at(node));
@@ -226,14 +343,34 @@ impl Places {
             };
             words.insert(felt.clone(), stores.open(row, 0.0)?);
         }
-        n.gets.insert(carrier.to_string(), words);
+        self.change_node(node, |n| {
+            n.gets.insert(carrier.to_string(), words);
+        })?;
+        let pair = (carrier.to_string(), node.to_string());
+        self.hear.insert_new(pair, ());
         Ok(())
     }
 
-    fn node_mut(&mut self, node: &str) -> Result<&mut Node> {
-        self.nodes
-            .get_mut(node)
-            .ok_or_else(|| LawsError::why(format!("there is no node {node}")))
+    /// Makes a node deaf for a carrier. Its stores stay and are found again by [`Places::ear`]. Who does not hear it stays as he is.
+    pub fn deafen(&mut self, node: &str, carrier: &str) -> Result<()> {
+        if !self.node(node)?.gets.contains_key(carrier) {
+            return Ok(());
+        }
+        self.change_node(node, |n| {
+            n.gets.remove(carrier);
+        })?;
+        self.hear.remove(&(carrier.to_string(), node.to_string()));
+        Ok(())
+    }
+
+    fn node(&self, node: &str) -> Result<&Node> {
+        self.nodes.get(node).ok_or_else(|| no_node(node))
+    }
+
+    /// Changes a node, but not what it names or hears: for that the lists must change too.
+    fn change_node(&mut self, node: &str, how: impl FnOnce(&mut Node)) -> Result<()> {
+        let done = self.nodes.change(&node.to_string(), how);
+        done.ok_or_else(|| no_node(node))
     }
 
     /// The temperature of a node, K. None: it holds nothing that has a heat capacity (at most 1e-9 of what it had, `temp`).
@@ -252,10 +389,39 @@ impl Places {
 
     /// The links at a node, sorted by name (`links_of`).
     pub fn links_of<'a>(&'a self, node: &'a str) -> impl Iterator<Item = &'a Link> + 'a {
-        self.links
-            .values()
-            .filter(move |l| l.a == node || l.b == node || l.c.as_deref() == Some(node))
+        seconds(&self.at, node).filter_map(move |link| self.links.get(link))
     }
+
+    /// The nodes that have this name under a reference, sorted by name. Nothing with the name need be there.
+    pub fn naming<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        seconds(&self.named, name).filter_map(move |node| self.nodes.get(node))
+    }
+
+    /// The nodes that hear a carrier, sorted by name.
+    pub fn hearers<'a>(&'a self, carrier: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        seconds(&self.hear, carrier).filter_map(move |node| self.nodes.get(node))
+    }
+}
+
+/// The second names of all pairs with this first one, sorted.
+fn seconds<'a>(pairs: &'a Pairs, first: &'a str) -> impl Iterator<Item = &'a String> + 'a {
+    let from = pairs.range((first.to_string(), String::new())..);
+    let its = from.take_while(move |((one, _), ())| one == first);
+    its.map(|((_, second), ())| second)
+}
+
+/// Takes the pairs that were out and puts those in that are.
+fn relist(pairs: &mut Pairs, was: &[(String, String)], is: Vec<(String, String)>) {
+    for pair in was.iter().filter(|p| !is.contains(p)) {
+        pairs.remove(pair);
+    }
+    for pair in is {
+        pairs.insert_new(pair, ());
+    }
+}
+
+fn no_node(node: &str) -> LawsError {
+    LawsError::why(format!("there is no node {node}"))
 }
 
 /// What counts as little of a kind (`notice`): what the kind says; else for kg kinds 1e-4 of the mass of the node, for
@@ -354,12 +520,6 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
         age_s: row.age,
         mass0,
         capacity0,
-        pace: Pace {
-            at_ms: now,
-            step_ms: FIRST_STEP_MS,
-            day: now.div_euclid(DAY_MS),
-            steps: 0,
-        },
     };
     movable(book, stores, &mut node)?;
     Ok(node)
@@ -511,6 +671,59 @@ mod tests {
         done?;
         let heat = stores.value(places.nodes["x.n"].heat);
         Ok((heat, places.temperature(book, &stores, "x.n")))
+    }
+
+    #[test]
+    fn a_thing_that_is_refused_for_its_last_link_leaves_no_trace_in_the_lists() {
+        let b = book(json!({"T_air": "300 K"}));
+        let node = |whom: &str| NodeRow {
+            stuff: BTreeMap::from([("k1".to_string(), 1.0)]),
+            refs: BTreeMap::from([("lord".to_string(), whom.to_string())]),
+            ..NodeRow::default()
+        };
+        let link = |to: &str| LinkRow {
+            a: "n".to_string(),
+            b: to.to_string(),
+            c: None,
+            par: BTreeMap::new(),
+            state: BTreeMap::new(),
+        };
+        let mut thing = Thing {
+            id: "x".to_string(),
+            nodes: BTreeMap::from([("n".to_string(), node("y.n")), ("o".to_string(), node("n"))]),
+            links: vec![link("o")],
+        };
+        let (mut places, mut stores) = (Places::default(), Stores::default());
+        places.add(&b, &mut stores, "x", &thing, 0).unwrap();
+        let names =
+            |all: Vec<&Node>| -> Vec<String> { all.into_iter().map(|n| n.name.clone()).collect() };
+        // Nobody with this name is there yet.
+        assert_eq!(names(places.naming("y.n").collect()), ["x.n"]);
+        assert_eq!(names(places.naming("x.n").collect()), ["x.o"]);
+
+        let before = (places.clone(), stores.clone());
+        let marks = (places.mark(), stores.mark());
+        thing.links = vec![link("o"), link("x.o"), link("z.n")];
+        let e = places.add(&b, &mut stores, "y", &thing, 0).unwrap_err();
+        assert_eq!(e.to_string(), "y#2: link to unknown node z.n");
+        assert!((&places, &stores) == (&before.0, &before.1));
+        assert_eq!((places.mark(), stores.mark()), marks);
+
+        thing.links.pop();
+        // It was written as x, so x.o would be its own node here.
+        thing.id = "y".to_string();
+        places.add(&b, &mut stores, "y", &thing, 0).unwrap();
+        let of =
+            |node: &str| -> Vec<String> { places.links_of(node).map(|l| l.name.clone()).collect() };
+        assert_eq!(
+            (of("x.o"), of("y.n")),
+            (
+                vec!["x#0".to_string(), "y#1".to_string()],
+                vec!["y#0".to_string(), "y#1".to_string()]
+            )
+        );
+        assert_eq!(names(places.naming("y.n").collect()), ["x.n", "y.n", "y.o"]);
+        assert!(places.set_pace("z.n", places.paces["x.n"]).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::error::{LawsError, Result};
 use crate::quantity::Quantity;
 use crate::text::g;
 use crate::unit::Dim;
+use std::collections::BTreeMap;
 
 /// One signal, as it is at a distance from its sender.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,7 +132,9 @@ impl World {
         if wave.reads.is_empty() {
             return Ok(Vec::new());
         }
-        Path::between(&self.places, &self.stores, wave, from, from).map(|path| path.words)
+        let now = BTreeMap::new();
+        let path = Path::between(&self.places, &self.stores, &now, wave, from, from);
+        path.map(|path| path.words)
     }
 }
 
@@ -157,7 +160,6 @@ fn hangs(wave: &Wave, outside: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::bind::Binding;
     use super::*;
     use crate::{check, Sources};
     use serde_json::json;
@@ -179,12 +181,8 @@ mod tests {
         s.add("book", &book.to_string()).unwrap();
         let c = check(&s, false);
         assert!(c.book.is_some(), "{:?}", c.first_fault());
-        let book = Arc::new(c.book.unwrap());
-        let mut w = World::new(Arc::clone(&book), 0.1).unwrap();
-        w.binding = Arc::new(Binding {
-            waves: Wave::all(&book).unwrap(),
-            ..Binding::default()
-        });
+        let mut w = World::new(Arc::new(c.book.unwrap()), 0.1).unwrap();
+        w.bind(BTreeMap::new()).unwrap();
         for (emitter, carrier, sent, pulse_ms) in air {
             let one = Air {
                 carrier: (*carrier).to_string(),

@@ -1,8 +1,8 @@
 //! Stores: everything that has an amount or a number which can change (`slot`, `shift`, `book_out` of kernel.py).
 use super::grains::Grains;
+use super::kept::{Kept, List, Undo};
 use crate::book::Grain;
 use crate::error::{LawsError, Result};
-use std::collections::BTreeMap;
 
 /// The place of a store in [`Stores`]. Never saved: a save names stores.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,18 +60,53 @@ pub struct StoreRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Levels {
     /// By [`SlotId`], in the unit of the store. Where there are grains it is their amount, never anything else.
-    pub value: Vec<f64>,
+    pub value: List<f64>,
     /// By [`SlotId`]; zero for a state.
-    pub grains: Vec<Grains>,
+    pub grains: List<Grains>,
     /// What came into (positive) or out of (negative) the fixed stores.
-    pub booked: BTreeMap<SlotId, Grains>,
+    pub booked: Kept<SlotId, Grains>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stores {
-    rows: Vec<StoreRow>,
-    index: BTreeMap<String, SlotId>,
+    rows: List<StoreRow>,
+    index: Kept<String, SlotId>,
     pub levels: Levels,
+}
+
+impl Undo for Stores {
+    /// Rows, index, values, grains, what is booked.
+    type Mark = [usize; 5];
+    fn mark(&self) -> [usize; 5] {
+        [
+            self.rows.mark(),
+            self.index.mark(),
+            self.levels.value.mark(),
+            self.levels.grains.mark(),
+            self.levels.booked.mark(),
+        ]
+    }
+    fn back(&mut self, [rows, index, value, grains, booked]: [usize; 5]) {
+        self.rows.back(rows);
+        self.index.back(index);
+        self.levels.value.back(value);
+        self.levels.grains.back(grains);
+        self.levels.booked.back(booked);
+    }
+    fn settle(&mut self) {
+        self.rows.settle();
+        self.index.settle();
+        self.levels.value.settle();
+        self.levels.grains.settle();
+        self.levels.booked.settle();
+    }
+    fn is_settled(&self) -> bool {
+        self.rows.is_settled()
+            && self.index.is_settled()
+            && self.levels.value.is_settled()
+            && self.levels.grains.is_settled()
+            && self.levels.booked.is_settled()
+    }
 }
 
 impl Stores {
@@ -164,11 +199,10 @@ impl Stores {
             self.levels.booked.insert(s, after);
             return Ok(());
         }
-        let grains = place_mut(&mut self.levels.grains, s)?;
+        let grains = *place(&self.levels.grains, s)?;
         let after = grains.add_to(&row.name, x, grain)?;
-        *place_mut(&mut self.levels.value, s)? = after.amount(grain);
-        *grains = after;
-        Ok(())
+        write(&mut self.levels.value, s, after.amount(grain))?;
+        write(&mut self.levels.grains, s, after)
     }
     /// Sets a state to a finite number; its limits are the caller's. For any other store an error: what is kept is only moved.
     pub fn set_state(&mut self, s: SlotId, x: f64) -> Result<()> {
@@ -177,8 +211,7 @@ impl Stores {
             return Err(LawsError::why("is a store; it is moved, not set").at(&row.name));
         }
         finite(&row.name, x)?;
-        *place_mut(&mut self.levels.value, s)? = x;
-        Ok(())
+        write(&mut self.levels.value, s, x)
     }
     /// The account of energy with this name (`acct`): fixed, 0 in it.
     pub fn energy_account(&mut self, name: &str) -> Result<SlotId> {
@@ -212,9 +245,12 @@ fn place<T>(list: &[T], s: SlotId) -> Result<&T> {
     i.and_then(|i| list.get(i)).ok_or_else(no_store)
 }
 
-fn place_mut<T>(list: &mut [T], s: SlotId) -> Result<&mut T> {
+fn write<T>(list: &mut List<T>, s: SlotId, x: T) -> Result<()> {
     let i = usize::try_from(s.0).ok();
-    i.and_then(|i| list.get_mut(i)).ok_or_else(no_store)
+    if i.is_some_and(|i| list.set(i, x)) {
+        return Ok(());
+    }
+    Err(no_store())
 }
 
 fn finite(name: &str, x: f64) -> Result<()> {

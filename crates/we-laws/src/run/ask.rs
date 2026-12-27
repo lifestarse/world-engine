@@ -91,7 +91,8 @@ impl World {
 
     /// Does it stand before now? What is outside never changes, so it never lags.
     fn lags(&self, n: &Node) -> bool {
-        !n.outside && n.pace.at_ms < self.now_ms
+        let pace = self.places.paces.get(&n.name);
+        !n.outside && pace.is_some_and(|p| p.at_ms < self.now_ms)
     }
 
     fn meaning(&self, place: &str, word: &str) -> Result<Meaning> {
@@ -234,7 +235,7 @@ impl World {
     /// [`World::look`], that is now.
     pub fn wakes(&self, id: &str) -> Wakes {
         let mut out = Wakes::default();
-        for (place, law) in self.binding.laws.iter().enumerate() {
+        for (_, place, law) in self.binding.laws.numbered() {
             // That what has a speed changes its place is no law of the book.
             if !self.book.laws.contains_key(&law.law) {
                 continue;
@@ -256,10 +257,9 @@ impl World {
 
     /// Asks something of a law at the instant at which its island stands. None: it is in no island, so it does nothing.
     fn at_law<T>(&self, place: usize, ask: impl FnOnce(&Point<'_>, &Bound) -> T) -> Option<T> {
-        let mut islands = self.binding.islands.iter();
-        let number = islands.position(|i| i.laws.contains(&place))?;
-        let island = self.binding.islands.get(number)?;
         let law = self.binding.laws.get(place)?;
+        let number = self.island_of(law.nodes.first()?)?;
+        let island = self.binding.islands.get(number)?;
         let at_ms = self.pace(number).ok()?.at_ms;
         let values: Vec<f64> = island.slots.iter().map(|s| self.stores.value(*s)).collect();
         let ctx = self.ctx();
@@ -283,7 +283,7 @@ impl World {
     /// A law of which nothing is there is left out, and so is one that only finds what the kernel works out for every node, such as its mass.
     pub fn nearly(&self, id: &str) -> Vec<Nearly> {
         let mut out = Vec::new();
-        for s in &self.binding.asleep {
+        for s in self.binding.asleep.values() {
             let ([word], None) = (s.lacks.as_slice(), &s.because) else {
                 continue;
             };
@@ -329,7 +329,7 @@ impl World {
         let text = row.when.as_ref().map_or("", |e| e.text.as_str());
         // How many words it lacks, one more than that where it sleeps.
         let mut out: Vec<(usize, String, Why)> = Vec::new();
-        for (place, l) in self.binding.laws.iter().enumerate() {
+        for (_, place, l) in self.binding.laws.numbered() {
             if l.law == law && stands_at(&l.site, id) {
                 let Flags { on, gap, .. } = self.condition(place);
                 let because = if on {
@@ -346,7 +346,7 @@ impl World {
                 out.push((0, l.key.clone(), acts));
             }
         }
-        for s in &self.binding.asleep {
+        for s in self.binding.asleep.values() {
             if s.law == law && stands_at(&s.site, id) {
                 let key = s.site.key(row);
                 let sleeps = Why::Sleeps {

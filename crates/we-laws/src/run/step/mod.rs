@@ -64,7 +64,7 @@ pub struct Ctx<'a> {
     pub tol: f64,
 }
 
-/// What a law remembers of its own past. By place in [`Binding::laws`].
+/// What a law remembers of its own past. By number in [`Binding::laws`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     /// An event that has happened and whose condition has held ever since (`off`): it waits until that ends.
@@ -76,7 +76,7 @@ pub struct Memory {
 /// An event that happens at the end of a step of length 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fired {
-    /// Place in [`Binding::laws`].
+    /// Number in [`Binding::laws`].
     pub law: usize,
     /// False: it was due, but not all of it could be done, so nothing was; a gap says why.
     pub done: bool,
@@ -114,7 +114,7 @@ pub struct Ahead {
 }
 
 /// Works out the next step of an island, or the event that is due now. A pure function of its inputs; the world does not
-/// change. `memory` is by place in [`Binding::laws`].
+/// change. `memory` is by number in [`Binding::laws`].
 ///
 /// 1. If an event is due it happens alone, in a step of length 0: in the order of keys the first whose condition holds and that is
 ///    not `spent`; a dated one if now is one of its dates. No event happens twice in one ms: if one that has already happened now is due
@@ -161,7 +161,7 @@ pub fn advance(
     let mut before = Vec::with_capacity(isl.laws.len());
     let mut laws = Vec::with_capacity(isl.laws.len());
     for l in &isl.laws {
-        let law = binding.laws.get(*l);
+        let law = binding.law(*l);
         let law = law.ok_or_else(|| LawsError::why(format!("no law number {l}")))?;
         before.push(flags(&point, law, &mut stack));
         laws.push((*l, law, memory.get(*l).copied().unwrap_or_default()));

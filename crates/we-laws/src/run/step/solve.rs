@@ -94,7 +94,7 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
     }
 }
 
-/// Works out a step with the laws `acting` (places in the binding, with their conditions at the start; running rows whose condition
+/// Works out a step with the laws `acting` (numbers in the binding, with their conditions at the start; running rows whose condition
 /// holds).
 ///
 /// Slopes by difference quotients, one store after the other, only for the laws that read it, each to the side to which the store goes
@@ -149,7 +149,7 @@ pub fn solve(
 ) -> Option<Trial> {
     let mut found = work_out(ctx, island, acting, span, Ramps::Followed, calls);
     let calm = |found: &Option<(Trial, bool)>| matches!(found, Some((_, false)));
-    let law = |l: usize| ctx.binding.laws.get(l);
+    let law = |l: usize| ctx.binding.law(l);
     let ramps = acting.iter().any(|(l, _)| law(*l).is_some_and(has_ramp));
     if span.last && ramps && !calm(&found) {
         let mut held = |span: Span<'_>| work_out(ctx, island, acting, span, Ramps::Held, calls);
@@ -223,7 +223,7 @@ fn instead(
     let isl = ctx.binding.islands.get(island)?;
     let laws: Vec<(&Bound, &Flags)> = acting
         .iter()
-        .filter_map(|(l, flags)| Some((ctx.binding.laws.get(*l)?, *flags)))
+        .filter_map(|(l, flags)| Some((ctx.binding.law(*l)?, *flags)))
         .collect();
     let dt = seconds(span.length_ms);
     let places = span.start.len();
@@ -384,7 +384,7 @@ fn turned_back(
     let isl = ctx.binding.islands.get(island)?;
     let laws: Vec<(&Bound, &Flags)> = acting
         .iter()
-        .map(|(l, flags)| Some((ctx.binding.laws.get(*l)?, *flags)))
+        .map(|(l, flags)| Some((ctx.binding.law(*l)?, *flags)))
         .collect::<Option<_>>()?;
     let one = if trial.rough {
         trial.clone()
@@ -662,7 +662,7 @@ fn stopped(
     let isl = ctx.binding.islands.get(island)?;
     let laws: Vec<(&Bound, &Flags)> = acting
         .iter()
-        .map(|(l, flags)| Some((ctx.binding.laws.get(*l)?, *flags)))
+        .map(|(l, flags)| Some((ctx.binding.law(*l)?, *flags)))
         .collect::<Option<_>>()?;
     let dt = seconds(span.length_ms);
     let places = span.start.len();
@@ -997,7 +997,7 @@ fn turned(
 ) -> BTreeSet<usize> {
     let ctx = end.ctx;
     let mut places = BTreeSet::new();
-    for law in isl.laws.iter().filter_map(|l| ctx.binding.laws.get(*l)) {
+    for law in isl.laws.iter().filter_map(|l| ctx.binding.law(*l)) {
         let always = law.leaves.is_empty() && law.eats.is_empty();
         if always || matches!(law.pulse, Pulse::Dated { .. }) {
             continue;
@@ -1104,7 +1104,7 @@ fn work_out(
     let end_ms = span.start_ms.saturating_add(span.length_ms);
     let laws: Vec<(&Bound, &Flags)> = acting
         .iter()
-        .map(|(l, f)| Some((ctx.binding.laws.get(*l)?, *f)))
+        .map(|(l, f)| Some((ctx.binding.law(*l)?, *f)))
         .collect::<Option<_>>()?;
 
     // The column of each store that moves.

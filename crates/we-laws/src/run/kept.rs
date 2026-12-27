@@ -54,6 +54,13 @@ impl<K: Ord + Clone, V> Kept<K, V> {
         }
     }
 
+    /// Takes everything out.
+    pub fn clear(&mut self) {
+        while let Some((key, was)) = self.now.pop_first() {
+            self.old.push((key, Some(was)));
+        }
+    }
+
     /// Changes what stands under a key and gives what `how` gives. None: nothing stands there.
     pub fn change<R>(&mut self, key: &K, how: impl FnOnce(&mut V) -> R) -> Option<R>
     where
@@ -242,7 +249,7 @@ mod tests {
     fn stir(map: &mut Kept<usize, usize>, list: &mut List<usize>, dice: &mut Dice) {
         for _ in 0..dice.below(20) {
             let (key, x) = (dice.below(8), dice.below(1000));
-            match dice.below(7) {
+            match dice.below(8) {
                 0 => map.insert(key, x),
                 1 => map.insert_new(key, x),
                 2 => assert_eq!(map.contains_key(&key), map.remove(&key)),
@@ -252,6 +259,7 @@ mod tests {
                 ),
                 4 => list.push(x),
                 5 => list.insert(key, x),
+                6 => map.clear(),
                 _ => assert_eq!(list.set(key, x), key < list.len()),
             }
         }

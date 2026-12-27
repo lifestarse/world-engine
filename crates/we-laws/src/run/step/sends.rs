@@ -175,7 +175,7 @@ pub(super) fn too_much(course: &Course<'_>, before: &[Flags]) -> bool {
     };
     let mut stack = Vec::new();
     let laws = island.laws.iter().zip(before).filter(|(_, f)| f.on);
-    let mut laws = laws.filter_map(|(l, f)| Some((ctx.binding.laws.get(*l)?, f)));
+    let mut laws = laws.filter_map(|(l, f)| Some((ctx.binding.law(*l)?, f)));
     laws.any(|(law, before)| {
         if law.pulse != Pulse::Running || law.sends.is_empty() {
             return false;

@@ -115,7 +115,7 @@ pub fn post(
     let isl = isl.ok_or_else(|| LawsError::why(format!("no island number {island}")))?;
     let mut asked = Vec::with_capacity(acting.len());
     for (l, amounts) in acting.iter().zip(amounts) {
-        let law = binding.laws.get(*l);
+        let law = binding.law(*l);
         let law = law.ok_or_else(|| LawsError::why(format!("no law number {l}")))?;
         asked.push((law, only_warms(law, amounts)));
     }
@@ -1063,7 +1063,7 @@ mod tests {
             let thing = json!({"nodes": {"a": a, "b": b}, "links": [{"a": "a", "b": "b"}]});
             let w = world(laws.clone(), &json!({ "t": thing }));
             let ctx = w.ctx();
-            let isl = &w.binding.islands[0];
+            let isl = w.binding.islands.get(0).unwrap();
             let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
             // 1 ms of the push; it brakes for a tiny part of that and would then drive.
             let amount = |what: &What| match what {
@@ -1071,7 +1071,7 @@ mod tests {
                 What::Follow { .. } => -1e-3 / 3.0,
                 _ => 0.0,
             };
-            let flows = isl.laws.iter().map(|l| &w.binding.laws[*l].flows);
+            let flows = isl.laws.iter().map(|l| &w.binding.law(*l).unwrap().flows);
             let amounts: Vec<Vec<f64>> = flows
                 .map(|flows| flows.iter().map(|f| amount(&f.what)).collect())
                 .collect();
@@ -1115,7 +1115,7 @@ mod tests {
             &json!({"t": {"nodes": {"a": a, "b": b}, "links": [link]}}),
         );
         let ctx = w.ctx();
-        let isl = &w.binding.islands[0];
+        let isl = w.binding.islands.get(0).unwrap();
         let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
         let into_b = w.stores.find("t.b.H").unwrap();
         let mut below = 0;
@@ -1128,7 +1128,7 @@ mod tests {
             }
             _ => 0.0,
         };
-        let flows = &w.binding.laws[isl.laws[0]].flows;
+        let flows = &w.binding.law(isl.laws[0]).unwrap().flows;
         let amounts = [flows.iter().map(|f| amount(&f.what)).collect::<Vec<f64>>()];
         assert_eq!(below, 1);
         for manner in [Manner::Running { length_s: 0.001 }, ROUGH] {
@@ -1163,7 +1163,7 @@ mod tests {
         let full = |t: &str| json!({"stuff": {"k1": "1 kg"}, "T": t});
         let w = tank(full("400 K"), full("300 K"), "1 W K^-1");
         let ctx = w.ctx();
-        let isl = &w.binding.islands[0];
+        let isl = w.binding.islands.get(0).unwrap();
         let start: Vec<f64> = isl.slots.iter().map(|s| w.stores.value(*s)).collect();
         let a = isl.warmth.iter().find(|n| n.node == "t.a").unwrap();
         // Half a kg goes with its heat, and so many J pass.

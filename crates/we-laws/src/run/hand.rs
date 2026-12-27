@@ -1,4 +1,4 @@
-//! What comes from outside into a running world: a hand gives, takes and sets (`give` of kernel.py). As in [`super::world`] it is done on a copy.
+//! What comes from outside into a running world: a hand gives, takes and sets (`give` of kernel.py). As in [`super::world`] it is done wholly or not at all.
 use super::grains::Grains;
 use super::motion;
 use super::place::{Node, HEAT};
@@ -11,6 +11,7 @@ use crate::error::{LawsError, Result};
 use crate::quantity::Quantity;
 use crate::text::g;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The account of the energy that a hand gives or takes.
 const HAND: &str = "~out.E.given/hand";
@@ -30,14 +31,12 @@ impl World {
         if !self.places.nodes.contains_key(node) {
             return Err(self.no_place(node, false));
         }
-        let mut next = self.clone();
-        let done = match self.book.kinds.get(store) {
-            Some(kind) => next.give_kind(node, kind, amount),
-            None => next.give_joules(node, store, amount),
-        };
-        done.map_err(|e| e.at(node))?;
-        *self = next;
-        Ok(())
+        let book = Arc::clone(&self.book);
+        let done = self.deed(|w| match book.kinds.get(store) {
+            Some(kind) => w.give_kind(node, kind, amount),
+            None => w.give_joules(node, store, amount),
+        });
+        done.map_err(|e| e.at(node))
     }
 
     /// Sets a state from outside, such as a hand on a switch; within its limits. `node` may also name a link (`thing#0`).
@@ -62,14 +61,12 @@ impl World {
             let why = format!("has no state \"{state}\"; {}", listed(&there));
             return Err(LawsError::why(why).at(node));
         };
-        let mut next = self.clone();
-        next.set_slot(slot, state, value).map_err(|e| e.at(node))?;
-        *self = next;
-        Ok(())
+        let done = self.deed(|w| w.set_slot(slot, state, value));
+        done.map_err(|e| e.at(node))
     }
 }
 
-/// Inputs. All of these work on a copy that is thrown away on an error.
+/// Inputs. All of these are parts of a deed, which is taken back on an error.
 impl World {
     /// Ready for an input at a node: its island stands at now, or all do if a store is to be made.
     fn ready(&mut self, node: &str, new_store: bool) -> Result<()> {
@@ -342,7 +339,6 @@ mod tests {
     use super::*;
     use crate::{check, Sources};
     use serde_json::{json, Value};
-    use std::sync::Arc;
 
     /// Two nodes and two links that say how fast time runs, each once as a state and once as a fixed value.
     fn paced() -> World {

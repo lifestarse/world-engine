@@ -145,10 +145,8 @@ pub(super) fn on_one_side(
 }
 
 pub(super) fn gauge<'a>(ctx: &Ctx<'a>, n: u32) -> Result<&'a Gauge, Stop> {
-    let place = usize::try_from(n).ok();
-    place
-        .and_then(|i| ctx.binding.gauges.get(i))
-        .ok_or(Stop::Math("reading a gauge that is not there"))
+    let gauge = ctx.binding.gauges.get(n);
+    gauge.ok_or(Stop::Math("reading a gauge that is not there"))
 }
 
 pub(super) fn seconds(ms: Ms) -> f64 {
@@ -863,7 +861,7 @@ mod tests {
             tol: World::TOLERANCE,
         };
         let law = binding.laws.iter().find(|l| l.law == "picks").unwrap();
-        let slots = &binding.islands[0].slots;
+        let slots = &binding.islands.get(0).unwrap().slots;
         let point = |x: f64, y: f64| -> Vec<f64> {
             let mut values: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
             for (name, v) in [("t.a.x", x), ("t.a.y", y)] {
@@ -904,7 +902,8 @@ mod tests {
             signals: &Signals::default(),
             tol: World::TOLERANCE,
         };
-        let place = binding.laws.iter().position(|l| l.law == law).unwrap();
+        let mut laws = binding.laws.numbered();
+        let (_, place, law) = laws.find(|(_, _, l)| l.law == law).unwrap();
         let island = binding.islands.iter().find(|i| i.laws.contains(&place));
         let slots = island.unwrap().slots.iter();
         let mut values: Vec<f64> = slots.map(|s| stores.value(*s)).collect();
@@ -912,7 +911,7 @@ mod tests {
             let slot = stores.find(&format!("t.a.{word}")).unwrap();
             values[seat(&ctx, slot).unwrap().place] = *x;
         }
-        let (law, mut stack) = (&binding.laws[place], Vec::new());
+        let mut stack = Vec::new();
         let start = flags(&at(&ctx, &values), law, &mut stack);
         rates(&at(&ctx, &values), law, &start, &mut stack).unwrap()
     }

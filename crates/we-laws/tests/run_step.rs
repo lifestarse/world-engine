@@ -157,11 +157,11 @@ impl Scene {
     }
     fn place(&self, name: &str) -> usize {
         let slot = self.slot(name);
-        let slots = &self.binding.islands[0].slots;
+        let slots = &self.binding.islands.get(0).unwrap().slots;
         slots.iter().position(|s| *s == slot).unwrap()
     }
     fn start(&self) -> Vec<f64> {
-        let slots = &self.binding.islands[0].slots;
+        let slots = &self.binding.islands.get(0).unwrap().slots;
         slots.iter().map(|s| self.stores.value(*s)).collect()
     }
     fn advance(&self, pace: Pace, limit: Option<Ms>) -> Ahead {
@@ -241,7 +241,7 @@ fn in_equal_steps(scene: &Scene, until: Ms, steps: Ms) -> f64 {
             values: &values,
             at_ms: i * length,
         };
-        let now = flags(&point, &scene.binding.laws[0], &mut Vec::new());
+        let now = flags(&point, scene.binding.law(0).unwrap(), &mut Vec::new());
         let span = Span {
             start: &values,
             start_ms: i * length,
@@ -1076,7 +1076,7 @@ fn what_is_only_read_is_no_unknown() {
             json!({"stuff": {"k1": "1 kg"}, "state": {"x": "0", "y": "1"}, "par": {"k": "1 s^-1"}}),
         ),
     );
-    let island = &scene.binding.islands[0];
+    let island = scene.binding.islands.get(0).unwrap();
     assert_eq!(island.moving, [scene.place("t.a.x")]);
     assert!(island.slots.len() > 3);
 }

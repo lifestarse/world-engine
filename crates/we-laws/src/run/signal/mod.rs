@@ -37,6 +37,7 @@ pub use path::Path;
 pub use seen::Seen;
 pub use wave::{Felt, Wave};
 
+use super::kept::{Kept, Undo};
 use super::place::Node;
 use super::store::SlotId;
 use super::Ms;
@@ -53,17 +54,55 @@ pub struct Signals {
     /// The number that the next arrival gets.
     pub next: u64,
     /// By emitter.
-    pub air: BTreeMap<String, Air>,
+    pub air: Kept<String, Air>,
     /// What has been sent and has not arrived yet.
-    pub way: BTreeMap<Due, Arrival>,
+    pub way: Kept<Due, Arrival>,
     /// By emitter of a lasting signal and node that hears its carrier.
-    pub heard: BTreeMap<(String, String), Heard>,
+    pub heard: Kept<(String, String), Heard>,
     /// By node and carrier, then by emitter: what is felt there now of each lasting signal. One that is felt as nothing has no entry.
-    pub got: BTreeMap<(String, String), BTreeMap<String, Vec<f64>>>,
+    pub got: Kept<(String, String), BTreeMap<String, Vec<f64>>>,
     /// By name of a node that can move and that hears, or is heard, from elsewhere ([`super::bind::ways::Goer`]): how far it may go in one step, m. It is
     /// worked out when its island comes to stand. If somebody comes near by motion, so that it is more than twice what is right, its island is brought
     /// to that instant and it is worked out anew. The others may stand later when the same step is worked out again, after an opening; so it is saved.
-    pub strides: BTreeMap<String, f64>,
+    pub strides: Kept<String, f64>,
+}
+
+impl Undo for Signals {
+    /// The next number, and what is in the air, on its way, heard, felt, and the strides.
+    type Mark = (u64, [usize; 5]);
+    fn mark(&self) -> (u64, [usize; 5]) {
+        let notes = [
+            self.air.mark(),
+            self.way.mark(),
+            self.heard.mark(),
+            self.got.mark(),
+            self.strides.mark(),
+        ];
+        (self.next, notes)
+    }
+    fn back(&mut self, (next, [air, way, heard, got, strides]): (u64, [usize; 5])) {
+        self.next = next;
+        self.air.back(air);
+        self.way.back(way);
+        self.heard.back(heard);
+        self.got.back(got);
+        self.strides.back(strides);
+    }
+    fn settle(&mut self) {
+        self.air.settle();
+        self.way.settle();
+        self.heard.settle();
+        self.got.settle();
+        self.strides.settle();
+    }
+    /// The next number has no note: it is part of the mark.
+    fn is_settled(&self) -> bool {
+        self.air.is_settled()
+            && self.way.is_settled()
+            && self.heard.is_settled()
+            && self.got.is_settled()
+            && self.strides.is_settled()
+    }
 }
 
 impl Signals {

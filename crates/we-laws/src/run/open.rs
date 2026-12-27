@@ -40,12 +40,13 @@ use std::sync::Arc;
 /// Another pace of time than 1 in it is refused as in [`World::set`].
 pub fn load(book: Arc<Book>, text: &str) -> Result<World> {
     let saved = Saved::read(&book, text).map_err(bad)?;
-    let world = if saved.same_book {
+    let mut world = if saved.same_book {
         saved.open(book)?
     } else {
         saved.open_with_other(book)?
     };
     world.all_even()?;
+    world.settle();
     Ok(world)
 }
 
@@ -130,7 +131,7 @@ impl Saved {
         world.stores = self.stores;
         world.signals = self.signals;
         world.placed = self.placed;
-        world.gaps = self.gaps;
+        world.gaps = self.gaps.into();
         Ok((world, self.memory))
     }
 
@@ -141,12 +142,12 @@ impl Saved {
         if world.stores.len() != stores {
             return wrong("a store that a law needs is missing".into());
         }
-        let known: BTreeSet<&str> = world.binding.laws.iter().map(|l| l.key.as_str()).collect();
-        if let Some(key) = memory.keys().find(|k| !known.contains(k.as_str())) {
+        let laws = &world.binding.laws;
+        if let Some(key) = memory.keys().find(|k| laws.named(k).is_none()) {
             return wrong(format!("it remembers {key}, but no law has this key"));
         }
         save_signals::check_bound(&world)?;
-        for island in &world.binding.islands {
+        for island in world.binding.islands.iter() {
             if !one_pace(&world.places, &island.nodes) {
                 let all = island.nodes.join(", ");
                 return wrong(format!("{all} are stepped together, but stand apart"));
@@ -180,7 +181,7 @@ impl Saved {
         world.bring_all()?;
         world.book = book;
         world.book_changed = true;
-        save_signals::forget_new_ears(&mut world.places, &start.places);
+        save_signals::forget_new_ears(&mut world.places, &start.places)?;
         save_signals::set_words(&mut world)?;
         world.rebind(memory)?;
 
@@ -212,10 +213,7 @@ fn balanced(world: World) -> Result<World> {
 
 /// Do all these nodes stand at the same instant with the same step?
 fn one_pace<'a>(places: &Places, nodes: impl IntoIterator<Item = &'a String>) -> bool {
-    let mut paces = nodes
-        .into_iter()
-        .filter_map(|n| places.nodes.get(n))
-        .map(|n| n.pace);
+    let mut paces = nodes.into_iter().filter_map(|n| places.paces.get(n));
     match paces.next() {
         Some(first) => paces.all(|p| p == first),
         None => true,
@@ -446,12 +444,12 @@ impl Reader {
                 age_s: bits(&row, "age_s")?,
                 mass0: bits(&row, "mass0")?,
                 capacity0: bits(&row, "capacity0")?,
-                pace: pace(name, &row, self.now_ms)?,
             };
+            let pace = pace(name, &row, self.now_ms)?;
             let words = node.par.keys().chain(node.state.keys());
             self.explained(name, words)?;
             self.explained(name, node.energy.keys())?;
-            out.nodes.insert(name.to_string(), node);
+            out.put_node(node, pace);
         }
         for (name, v) in top.pairs("links")? {
             let row = exact(name, v, &LINK_KEYS)?;
@@ -468,7 +466,7 @@ impl Reader {
                 return wrong(format!("{name} has {} at both ends", link.a));
             }
             self.explained(name, link.par.keys().chain(link.state.keys()))?;
-            out.links.insert(name.to_string(), link);
+            out.put_link(link);
         }
         Ok(out)
     }

@@ -2,7 +2,8 @@
 //! condition is proved with the same arithmetic with which it is worked out (`World.read` of kernel.py, whose text
 //! became code twice).
 //!
-//! In the code of a bound law `Op::Slot(n)` is number n of [`super::bind::Binding::gauges`]. What cannot change (a
+//! In the code of a bound law `Op::Slot(n)` is number n of [`super::bind::Binding::gauges`], for as long as the law is bound:
+//! the same word of a node with one store more is another gauge. What cannot change (a
 //! number of a thing, everything kept in an outside node) is a constant in the code and has no gauge.
 //! One exception: the temperature of the side that gives only when a flow runs back is always a gauge, because an outside
 //! node may be empty, and the law must then rest only while something is asked of it.

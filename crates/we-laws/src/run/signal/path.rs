@@ -1,9 +1,10 @@
 //! From a sender to a hearer.
 use super::super::place::Places;
-use super::super::store::Stores;
+use super::super::store::{SlotId, Stores};
 use super::super::world::GapNote;
 use super::Wave;
 use crate::book::scope::AXES;
+use std::collections::BTreeMap;
 use we_core::math;
 
 /// A distance less than this counts as this when it is asked how much it has changed, m.
@@ -21,7 +22,7 @@ pub struct Path {
 }
 
 impl Path {
-    /// The path between two nodes, from the stores as they are (`dist`, `extra`: lines 1684-1696 and 1737-1738 of kernel.py).
+    /// The path between two nodes, from the stores as they are, but where `then` has a value of a store, from that (`dist`, `extra`: lines 1684-1696 and 1737-1738 of kernel.py).
     ///
     /// * x, y and z of each node are a state or a number of it. If one is lacking there is no path: the gap `no place <node>`,
     ///   `<node> has no <words>, so nothing can come from it or to it`. (The prototype says nothing.)
@@ -37,6 +38,7 @@ impl Path {
     pub fn between(
         places: &Places,
         stores: &Stores,
+        then: &BTreeMap<SlotId, f64>,
         wave: &Wave,
         from: &str,
         to: &str,
@@ -46,8 +48,19 @@ impl Path {
             sort,
             text,
         };
+        // A state, a store or a number of a node.
+        let given = |node: &str, word: &str| -> Option<f64> {
+            let node = places.nodes.get(node)?;
+            match node.state.get(word).or_else(|| node.energy.get(word)) {
+                Some(slot) => {
+                    let value = then.get(slot).copied();
+                    Some(value.unwrap_or_else(|| stores.value(*slot)))
+                }
+                None => node.par.get(word).copied(),
+            }
+        };
         let spot = |node: &str| {
-            let found = AXES.map(|axis| given(places, stores, node, axis));
+            let found = AXES.map(|axis| given(node, axis));
             if let [Some(x), Some(y), Some(z)] = found {
                 return Ok([x, y, z]);
             }
@@ -83,7 +96,7 @@ impl Path {
                 lacking.push(gap(format!("no word {from} {to} {name}"), text));
                 continue;
             };
-            match given(places, stores, node, word) {
+            match given(node, word) {
                 Some(x) => words.push(x),
                 None => {
                     let text = format!("reads {name}, which {node} has not");
@@ -120,15 +133,6 @@ impl Path {
 /// Worked out as `l.far`, so that a law and a carrier find the same bits.
 pub(in crate::run) fn length([x, y, z]: [f64; 3]) -> f64 {
     math::sqrt(x * x + y * y + z * z)
-}
-
-/// A state, a store or a number of a node.
-fn given(places: &Places, stores: &Stores, node: &str, word: &str) -> Option<f64> {
-    let node = places.nodes.get(node)?;
-    match node.state.get(word).or_else(|| node.energy.get(word)) {
-        Some(slot) => Some(stores.value(*slot)),
-        None => node.par.get(word).copied(),
-    }
 }
 
 /// The first outside node that a link joins to this one.
@@ -188,12 +192,27 @@ mod tests {
         let reads = json!({"b.held": "J", "a.ux": "m s^-1", "b.ux": "m s^-1"});
         let (wave, places, stores) = placed(reads, &things);
         assert_eq!(wave.reads, ["a.ux", "b.held", "b.ux"]);
-        let path = Path::between(&places, &stores, &wave, "t.p", "t.q").unwrap();
+        let path = Path::between(&places, &stores, &BTreeMap::new(), &wave, "t.p", "t.q").unwrap();
         assert_eq!((path.r_m, path.to_m), (5.0, [3.0, -4.0, 0.0]));
         assert_eq!(path.words, [5.0, 3.0, 7.0]);
+        // What was worked out for another instant goes before what is in the stores.
+        let [x, held] = ["t.q.x", "t.q.E.held"].map(|name| stores.find(name).unwrap());
+        let then = BTreeMap::from([(x, 1.0), (held, 9.0)]);
+        let path = Path::between(&places, &stores, &then, &wave, "t.p", "t.q").unwrap();
+        assert_eq!(
+            (path.to_m, path.words),
+            ([0.0, -4.0, 0.0], vec![5.0, 9.0, 7.0])
+        );
         // The other way p would have to hold a store, which it has not.
         assert_eq!(
-            lacks(Path::between(&places, &stores, &wave, "t.q", "t.p")),
+            lacks(Path::between(
+                &places,
+                &stores,
+                &BTreeMap::new(),
+                &wave,
+                "t.q",
+                "t.p"
+            )),
             [["no word t.p held", "reads b.held, which t.p has not"]]
         );
     }
@@ -207,7 +226,14 @@ mod tests {
         let (wave, places, stores) = placed(json!({}), &things);
         for (from, to) in [("t.p", "t.q"), ("t.q", "t.p")] {
             let want = "t.q has no x, z, so nothing can come from it or to it";
-            let got = lacks(Path::between(&places, &stores, &wave, from, to));
+            let got = lacks(Path::between(
+                &places,
+                &stores,
+                &BTreeMap::new(),
+                &wave,
+                from,
+                to,
+            ));
             assert_eq!(got, [["no place t.q", want]]);
         }
     }
@@ -221,7 +247,14 @@ mod tests {
         let reads = json!({"a.ux": "m s^-1", "b.held": "J", "b.ux": "m s^-1", "m.ux": "m s^-1"});
         let (wave, places, stores) = placed(reads, &things);
         let sorts = |from, to| -> Vec<String> {
-            let told = lacks(Path::between(&places, &stores, &wave, from, to));
+            let told = lacks(Path::between(
+                &places,
+                &stores,
+                &BTreeMap::new(),
+                &wave,
+                from,
+                to,
+            ));
             told.into_iter().map(|[sort, _]| sort).collect()
         };
         assert_eq!(
@@ -250,7 +283,14 @@ mod tests {
         }}});
         let (wave, places, stores) = placed(json!({}), &things);
         assert_eq!(
-            lacks(Path::between(&places, &stores, &wave, "t.p", "t.q")),
+            lacks(Path::between(
+                &places,
+                &stores,
+                &BTreeMap::new(),
+                &wave,
+                "t.p",
+                "t.q"
+            )),
             [[
                 "distance t.p t.q",
                 "the distance from t.p to t.q is no finite number"
@@ -273,7 +313,7 @@ mod tests {
             ]
         }});
         let (wave, places, stores) = placed(json!({"m.ux": "m s^-1"}), &things);
-        let between = |from, to| Path::between(&places, &stores, &wave, from, to);
+        let between = |from, to| Path::between(&places, &stores, &BTreeMap::new(), &wave, from, to);
         let ux = |from, to| between(from, to).map(|p| p.words);
         assert_eq!(ux("t.p", "t.q"), Ok(vec![2.0]));
         assert_eq!(ux("t.q", "t.p"), Ok(vec![1.0]));

@@ -226,7 +226,7 @@ fn a_save_gives_back_the_same_grains() {
     let b = s
         .restore(row("x.n.open", Sort::State, false), Grains::ZERO, 0.3)
         .unwrap();
-    assert_eq!(s.levels.grains, [n, Grains::ZERO]);
+    assert_eq!(*s.levels.grains, [n, Grains::ZERO]);
     assert_eq!((s.value(a), s.value(b)), (n.amount(Grain::Fine), 0.3));
     let before = s.clone();
     for (r, g, x) in [
@@ -257,8 +257,9 @@ fn a_placed_node_has_its_stores_and_its_heat() {
     let n = &w.places.nodes["x.n"];
     assert_eq!((n.name.as_str(), n.outside, n.age_s), ("x.n", false, 60.0));
     assert_eq!((n.mass0, n.capacity0, n.par["size"]), (7.0, 13000.0, 2.0));
-    assert_eq!((n.born_ms, n.pace.at_ms), (NOW, NOW));
-    assert_eq!((n.pace.step_ms, n.pace.day, n.pace.steps), (1024, 3, 0));
+    let pace = &w.places.paces["x.n"];
+    assert_eq!((n.born_ms, pace.at_ms), (NOW, NOW));
+    assert_eq!((pace.step_ms, pace.day, pace.steps), (1024, 3, 0));
 
     // brine first: 2 x (-2e6 + 4000 x 1.85) + 5 x 1000 x 1.85
     near(w.value("x.n.H"), -4e6 + 14_800.0 + 9_250.0, 1e-6);

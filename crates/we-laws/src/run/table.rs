@@ -5,7 +5,7 @@
 //! In a table that was filled in the order of the names, and lost nothing, the numbers are 0, 1, 2 in that order.
 use super::kept::{Kept, List, Undo};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Table<T> {
     /// By number; None: free.
     rows: List<Option<T>>,
