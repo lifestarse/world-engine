@@ -4,7 +4,7 @@ use super::super::gauge::{Reader, EMPTY};
 use super::super::store::SlotId;
 use super::super::world::GapNote;
 use super::super::Ms;
-use super::eval::{asks, capacity, flags, level, rates, reach, seat, seconds, Flags, Point};
+use super::eval::{asks, capacity, flags, gate, level, rates, reach, seat, seconds, Flags, Point};
 use super::sends;
 use super::solve::allowed;
 use super::stretch::{Course, Stretch};
@@ -24,10 +24,14 @@ const CHANGES: usize = 40;
 pub struct Found {
     /// Where the step must end: ms after its start; its full length if nothing changes.
     pub end_ms: Ms,
-    /// Events whose condition ended up to there (places in the binding).
+    /// Events whose condition ended up to there (numbers in the binding).
     pub armed: Vec<usize>,
     /// The laws for which the search ran out of halvings and saw no change in its places. To be told only if the step is taken.
     pub gaps: Vec<GapNote>,
+    /// The laws in whose conditions the search saw a change, by number in the binding, and what they are at the end of the step. None: they
+    /// change at its last ms. All other laws that were searched are to the end what they were at the start. It says nothing if the step must end
+    /// earlier.
+    pub(super) changed: Vec<(usize, Option<Told>)>,
 }
 
 /// The gap of a law whose condition was not proved over a whole step.
@@ -58,6 +62,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
         end_ms: course.length_ms,
         armed: Vec::new(),
         gaps: Vec::new(),
+        changed: Vec::new(),
     };
     let binding = course.ctx.binding;
     let Some(island) = binding.islands.get(course.island) else {
@@ -68,7 +73,7 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
         .laws
         .iter()
         .zip(before)
-        .filter_map(|(l, f)| Some((*l, binding.laws.get(*l)?, f)))
+        .filter_map(|(l, f)| Some((*l, binding.law(*l)?, f)))
         .filter(|(_, law, _)| !(law.leaves.is_empty() && law.eats.is_empty()))
         .filter(|(_, law, _)| moves(course, law))
         .collect();
@@ -83,19 +88,25 @@ pub fn locate(course: &Course<'_>, before: &[Flags]) -> Found {
             };
             ended.push((*l, end));
             if end >= found.end_ms {
+                found.changed.push((*l, None));
                 continue;
             }
             from = end;
         }
         if let Some(m) = look.first(law, &Told::event(false), from, found.end_ms) {
             found.end_ms = found.end_ms.min(m);
+            found.changed.push((*l, None));
+        } else if from > 0 {
+            found.changed.push((*l, Some(Told::event(false))));
         }
     }
-    for (_, law, was) in laws
+    for (l, law, was) in laws
         .iter()
         .filter(|(_, law, _)| law.pulse == Pulse::Running)
     {
-        found.end_ms = look.running(law, was, found.end_ms);
+        let (end_ms, change) = look.running(law, was, found.end_ms);
+        found.end_ms = end_ms;
+        found.changed.extend(change.map(|told| (*l, told)));
     }
     ended.retain(|(_, m)| *m <= found.end_ms);
     found.armed = ended.into_iter().map(|(l, _)| l).collect();
@@ -117,7 +128,7 @@ pub fn lost(course: &Course<'_>) -> Vec<GapNote> {
         return Vec::new();
     };
     let mut look = Look::new(course);
-    let laws = island.laws.iter().filter_map(|l| binding.laws.get(*l));
+    let laws = island.laws.iter().filter_map(|l| binding.law(*l));
     laws.filter(|law| !law.leaves.is_empty() && !matches!(law.pulse, Pulse::Dated { .. }))
         .filter(|law| moves(course, law))
         .flat_map(|law| look.lost(law))
@@ -138,7 +149,7 @@ fn moves(course: &Course<'_>, law: &Bound) -> bool {
 
 /// What is looked at of a law: does it act, and which side of each `if` counts. Of an event only the first.
 #[derive(Clone, Debug, PartialEq)]
-struct Told {
+pub(super) struct Told {
     on: bool,
     ifs: Vec<bool>,
 }
@@ -159,6 +170,16 @@ impl Told {
             Pulse::Event | Pulse::Dated { .. } => Told::event(f.on),
         }
     }
+    /// The same as at an instant at which the law acts or not (`on`) and its leaves are these?
+    pub(super) fn agrees(&self, law: &Bound, on: bool, leaves: &[bool]) -> bool {
+        self.on == on && same_ifs(law, &self.ifs, leaves)
+    }
+}
+
+/// Is each `if` of a law on the side `ifs` when its leaves are these? Of an event nobody asks that.
+pub(super) fn same_ifs(law: &Bound, ifs: &[bool], leaves: &[bool]) -> bool {
+    let mut both = law.ifs.iter().zip(ifs);
+    law.pulse != Pulse::Running || both.all(|(g, was)| gate(g, leaves) == *was)
 }
 
 /// A condition over a stretch.
@@ -477,8 +498,9 @@ impl Look<'_> {
         true
     }
 
-    /// Where the step must end because of a running row, at most `end`.
-    fn running(&mut self, law: &Bound, was: &Flags, end: Ms) -> Ms {
+    /// Where the step must end because of a running row, at most `end`; and if its conditions change, what they are there, as in
+    /// [`Found::changed`].
+    fn running(&mut self, law: &Bound, was: &Flags, end: Ms) -> (Ms, Option<Option<Told>>) {
         let base = Told::of(law, was.clone());
         let mut now = base.clone();
         let (mut from, mut wrong) = (0, 0.0);
@@ -487,7 +509,7 @@ impl Look<'_> {
             if from > 0 && now != base {
                 wrong += self.wrong(law, was, from, next.unwrap_or(end));
                 if wrong > 1.0 {
-                    return from;
+                    return (from, Some(None));
                 }
             }
             match next {
@@ -497,13 +519,14 @@ impl Look<'_> {
                     if !law.sends.is_empty()
                         && (now.on != base.on || (now.on && self.jumps(law, m)))
                     {
-                        return from;
+                        return (from, Some(None));
                     }
                 }
-                _ => return end,
+                Some(_) => return (end, Some(None)),
+                None => return (end, (now != base).then_some(Some(now))),
             }
         }
-        from
+        (from, Some(None))
     }
 
     /// See [`sends::jumps`].
@@ -662,7 +685,7 @@ mod tests {
             signals: &Signals::default(),
             tol: 0.1,
         };
-        let slots = &binding.islands[0].slots;
+        let slots = &binding.islands.get(0).unwrap().slots;
         let start: Vec<f64> = slots.iter().map(|s| stores.value(*s)).collect();
         let x = stores.find("t.a.x").unwrap();
         let x = slots.iter().position(|s| *s == x).unwrap();
@@ -683,7 +706,7 @@ mod tests {
                 values: &course.at(ms),
                 at_ms: ms,
             };
-            flags(&point, &binding.laws[0], &mut Vec::new())
+            flags(&point, binding.law(0).unwrap(), &mut Vec::new())
         };
         let found = locate(&course, &[at(0)]);
         let (mut first_on, mut seen) = (None, Vec::new());

@@ -1,15 +1,22 @@
 //! The front door of a running world (`add`, `run`, `take`, `sync`, `look` of kernel.py). What a hand does is in `hand`, questions that
 //! change nothing are in [`super::ask`].
 //!
-//! Whatever comes from outside (a thing, an amount, a hand on a state) is done on a copy, which then takes the place of
-//! the world. So an error leaves nothing half done.
-use super::bind::{Binding, Island, Pulse};
+//! **Nothing is done on a copy.** Whatever comes from outside (a thing, an amount, a hand on a state), and every step and arrival, is done in the
+//! world itself, which notes what it replaces ([`super::kept`]). On an error the notes bring it back to the bit (`World::deed`). So an error
+//! leaves nothing half done. Only [`World::look`] works on a copy.
+//!
+//! **Only what is touched.** An input, an arrival or a step costs what it touches, however much else there is. A new thing, or a new sort of store,
+//! brings to now the islands that are bound in another way afterwards, and no other (`World::bring_touched`). Whose step was dropped is noted
+//! (`super::waiting`).
+use super::bind::{Binding, Change, Island, Pulse};
 use super::books::{AccountRow, Totals};
 use super::grains::Grains;
+use super::kept::{Kept, List, Undo};
 use super::place::{Pace, Places, FIRST_STEP_MS};
 use super::signal::Signals;
 use super::step::{advance, Ahead, Ctx, Memory, DAY_MS};
 use super::store::{SlotId, Sort, Stores};
+use super::waiting::Waiting;
 use super::{Ms, MAX_MS};
 use crate::book::Book;
 use crate::error::{LawsError, Result};
@@ -104,18 +111,36 @@ pub struct World {
     pub(super) stores: Stores,
     pub(super) signals: Signals,
     pub(super) binding: Arc<Binding>,
-    /// By place in [`Binding::laws`].
-    pub(super) memory: Vec<Memory>,
+    /// By number in [`Binding::laws`]; there is a place for every number below its end.
+    pub(super) memory: List<Memory>,
     /// The sum of all that was placed; [`World::books`] compares with it.
     pub(super) placed: Totals,
     /// By `at` and `sort`.
-    pub(super) gaps: BTreeMap<(String, String), GapRow>,
-    pub(super) events: Vec<Event>,
+    pub(super) gaps: Kept<(String, String), GapRow>,
+    /// In the order of time; among equal instants in the order in which they were told.
+    pub(super) events: List<Event>,
     pub(super) book_changed: bool,
-    /// Finished steps that wait, by end and then by number of the island. Never saved, never compared.
-    pub(super) ahead: BTreeMap<(Ms, usize), Ahead>,
+    waiting: Waiting,
     pub(super) steps: u64,
     pub(super) calls: u64,
+    /// How many deeds are being done, one inside the other ([`World::deed`]).
+    deeds: usize,
+}
+
+/// A moment to which the world can go back.
+struct Mark {
+    places: <Places as Undo>::Mark,
+    stores: <Stores as Undo>::Mark,
+    signals: <Signals as Undo>::Mark,
+    memory: usize,
+    gaps: usize,
+    events: usize,
+    binding: <Binding as Undo>::Mark,
+    now_ms: Ms,
+    placed: Totals,
+    steps: u64,
+    calls: u64,
+    book_changed: bool,
 }
 
 impl World {
@@ -138,35 +163,44 @@ impl World {
             stores: Stores::default(),
             signals: Signals::default(),
             binding: Arc::new(Binding::default()),
-            memory: Vec::new(),
+            memory: List::default(),
             placed: Totals::default(),
-            gaps: BTreeMap::new(),
-            events: Vec::new(),
+            gaps: Kept::default(),
+            events: List::default(),
             book_changed: false,
-            ahead: BTreeMap::new(),
+            waiting: Waiting::default(),
             steps: 0,
             calls: 0,
+            deeds: 0,
         })
     }
 
-    /// Puts a thing into the world now, under the name `id`. Everything in it is booked as placed. All islands are first brought to this
-    /// instant; then all laws are bound anew. What it sends starts now, and it is told what it hears. Events that wait keep what they remember, by key. On an error the world is as it was before.
+    /// Puts a thing into the world now, under the name `id`. Everything in it is booked as placed. What it sends starts now, and it is told what it hears.
+    /// On an error the world is as it was before.
+    ///
+    /// **Who is brought to this instant:** the islands that are bound in another way when the thing is there, and no other. These are the islands that the
+    /// thing joins by a law, and every other one of which something changes that its step reads: its nodes, its laws and what these read and do, its
+    /// stores, the routes of what it sends or hears. They come to now by the laws of before; what they do on the way may bring others too, as in any
+    /// step. Only then are the laws bound anew that the thing touches. An island with other nodes than before starts with a short step.
+    /// Every other island keeps the step in which it is, to the bit.
+    ///
+    /// Events that wait keep what they remember, as long as their law acts at the same place.
     pub fn place(&mut self, id: &str, thing: &Thing) -> Result<()> {
-        let mut next = self.clone();
-        next.bring_all()?;
-        let before = next.totals()?;
-        let now = next.now_ms;
-        next.places
-            .add(&next.book, &mut next.stores, id, thing, now)?;
-        next.rebind(BTreeMap::new())?;
-        let added = next.totals()?.minus(&before)?;
-        next.placed = next.placed.plus(&added)?;
-        *self = next;
-        Ok(())
+        let nodes = thing.nodes.keys().map(|n| format!("{id}.{n}"));
+        let nodes: BTreeSet<String> = nodes.collect();
+        let put = |w: &mut World| w.places.add(&w.book, &mut w.stores, id, thing, w.now_ms);
+        self.deed(|w| {
+            w.bring_touched(&nodes, put)?;
+            put(w)?;
+            let new = nodes.iter().filter_map(|n| w.places.nodes.get(n));
+            let added = Totals::of_nodes(&w.book, &w.stores, new)?;
+            w.placed = w.placed.plus(&added)?;
+            w.bind_touched(&nodes)
+        })
     }
 
     /// Runs to the instant `until` (never backwards; at most [`super::MAX_MS`]). Steps are taken in the order of their ends, at equal ends in the order of
-    /// islands. A signal arrives at its ms, `until` included, after all steps that end there. A step that would pass `until` waits, so slicing changes no bit (`run`). On an error the world stands where the last good step left it.
+    /// the first nodes of the islands. A signal arrives at its ms, `until` included, after all steps that end there. A step that would pass `until` waits, so slicing changes no bit (`run`). On an error the world stands where the last good step left it.
     /// The next step is always worked out ahead, so an error may be that of the step after `until`; then nothing at all can follow.
     /// More than 100000 signals on their way are an error too, and it comes again at every further call.
     pub fn run_to(&mut self, until: Ms) -> Result<()> {
@@ -189,29 +223,36 @@ impl World {
                     self.now_ms
                 )));
             }
-            let end = self.ahead.first_key_value().map(|((end, _), _)| *end);
+            let end = self.waiting.first_end();
             let comes = self.signals.way.first_key_value().map(|(due, _)| due.at_ms);
             let next = end.into_iter().chain(comes).min();
             if next.is_none_or(|ms| ms > until) {
                 break;
             }
             if next == end {
-                let Some(((end, island), step)) = self.ahead.pop_first() else {
+                let Some(step) = self.waiting.take_first() else {
                     break;
                 };
-                let jumped = self.take(step)?;
-                self.now_ms = self.now_ms.max(end);
-                if jumped {
-                    self.rouse(island)?;
-                }
+                let (end, island) = (step.pace.at_ms, step.island);
+                // Who must be roused belongs to the step: if that fails, the next call must come to it again.
+                self.deed(|w| {
+                    let jumped = w.do_step(step)?;
+                    w.go_to(end);
+                    match jumped {
+                        true => w.rouse(island),
+                        false => Ok(()),
+                    }
+                })?;
                 self.look_ahead(island)?;
             } else if let Some(island) = self.arrive()? {
                 self.look_ahead(island)?;
             }
             self.look_ahead_everywhere()?;
         }
-        self.now_ms = until;
-        Ok(())
+        self.deed(|w| {
+            w.go_to(until);
+            Ok(())
+        })
     }
 
     /// A copy brought exactly to `at` (now or later). This world does not change, not even its look-ahead or its count of steps (`look`).
@@ -234,6 +275,36 @@ impl World {
     /// What there is now minus what was placed: zero in every number, always.
     pub fn books(&self) -> Result<Totals> {
         self.totals()?.minus(&self.placed)
+    }
+    /// Is what is kept the same as if it were worked out from nothing now? An error says what is not. Asked are the laws, the islands and all that belongs
+    /// to them, and every step that waits; and whether an island was forgotten, for which no step waits and none will be worked out. It costs as
+    /// much as binding everything, so it is for tests alone. Numbers of laws, islands and gauges may differ: they hang on what came and went before
+    /// ([`super::table`]).
+    pub fn check_kept(&self) -> Result<()> {
+        let (mut places, mut stores) = (self.places.clone(), self.stores.clone());
+        let made = Binding::make(&self.book, &mut places, &mut stores)?;
+        let other = match self.binding.differs(&made) {
+            None if stores != self.stores || places != self.places => {
+                Some("the stores that laws need".to_string())
+            }
+            other => other,
+        };
+        if let Some(what) = other {
+            return Err(LawsError::why(format!("{what}: not as if bound anew")));
+        }
+        for (first, step) in self.waiting.iter() {
+            let island = self.binding.islands.number(first);
+            let now = island.map(|i| self.next_step(i, None)).transpose()?;
+            if now.as_ref() != Some(step) {
+                let why = "the step that waits is not the one that would be worked out now";
+                return Err(LawsError::why(why).at(first));
+            }
+        }
+        let mut names = self.binding.islands.numbered().map(|(first, ..)| first);
+        match names.find(|first| !self.waiting.knows(first)) {
+            None => Ok(()),
+            Some(first) => Err(LawsError::why("nobody works out its next step").at(first)),
+        }
     }
     /// What the outside gave and took.
     pub fn account(&self) -> Vec<AccountRow> {
@@ -266,6 +337,83 @@ impl World {
     }
 }
 
+/// Taking back.
+impl World {
+    /// Does something wholly or not at all: on an error the world is as it was before, to the bit. Deeds may stand inside each other; one that failed
+    /// inside another is taken back alone. At the end of the outermost one the notes are forgotten. So its cost hangs on what it touches.
+    pub(super) fn deed<T>(&mut self, how: impl FnOnce(&mut World) -> Result<T>) -> Result<T> {
+        let mark = self.mark();
+        self.deeds += 1;
+        let done = how(self);
+        self.deeds -= 1;
+        if done.is_err() {
+            self.back(mark);
+        }
+        if self.deeds == 0 {
+            self.settle();
+        }
+        done
+    }
+
+    /// Does something only to see what comes of it, and takes it back, also if it went well. Only inside a deed, for else a deed inside `how` would
+    /// be the outermost one and forget the notes.
+    fn trial<T>(&mut self, how: impl FnOnce(&mut World) -> Result<T>) -> Result<T> {
+        let mark = self.mark();
+        let seen = how(self);
+        self.back(mark);
+        seen
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            places: self.places.mark(),
+            stores: self.stores.mark(),
+            signals: self.signals.mark(),
+            memory: self.memory.mark(),
+            gaps: self.gaps.mark(),
+            events: self.events.mark(),
+            binding: self.binding.mark(),
+            now_ms: self.now_ms,
+            placed: self.placed.clone(),
+            steps: self.steps,
+            calls: self.calls,
+            book_changed: self.book_changed,
+        }
+    }
+
+    fn back(&mut self, to: Mark) {
+        self.places.back(to.places);
+        self.stores.back(to.stores);
+        self.signals.back(to.signals);
+        self.memory.back(to.memory);
+        self.gaps.back(to.gaps);
+        self.events.back(to.events);
+        // Most deeds bind nothing. The caller of such a one may hold the binding too, and then to write to it would make a copy, which has no notes. Whoever
+        // binds holds it alone.
+        if self.binding.mark() != to.binding {
+            Arc::make_mut(&mut self.binding).back(to.binding);
+        }
+        self.now_ms = to.now_ms;
+        self.placed = to.placed;
+        self.steps = to.steps;
+        self.calls = to.calls;
+        self.book_changed = to.book_changed;
+    }
+
+    /// Forgets the notes. Never inside a deed.
+    pub(super) fn settle(&mut self) {
+        self.places.settle();
+        self.stores.settle();
+        self.signals.settle();
+        self.memory.settle();
+        self.gaps.settle();
+        self.events.settle();
+        if !self.binding.is_settled() {
+            Arc::make_mut(&mut self.binding).settle();
+        }
+    }
+}
+
 /// Steps.
 impl World {
     pub(super) fn ctx(&self) -> Ctx<'_> {
@@ -284,33 +432,75 @@ impl World {
 
     /// Where an island stands: all its nodes have the same pace.
     pub(super) fn pace(&self, island: usize) -> Result<Pace> {
-        self.binding
-            .islands
-            .get(island)
+        let first = self.first_node(island)?;
+        let pace = self.places.paces.get(first).copied();
+        pace.ok_or_else(|| LawsError::why("stands nowhere in time").at(first))
+    }
+
+    /// The name of an island.
+    pub(super) fn first_node(&self, island: usize) -> Result<&str> {
+        let there = self.binding.islands.get(island);
+        there
             .and_then(|i| i.nodes.first())
-            .and_then(|n| self.places.nodes.get(n))
-            .map(|n| n.pace)
+            .map(String::as_str)
             .ok_or_else(|| LawsError::why(format!("there is no island number {island}")))
     }
 
-    fn set_pace(&mut self, nodes: &[String], pace: Pace) {
-        for name in nodes {
-            if let Some(n) = self.places.nodes.get_mut(name) {
-                n.pace = pace;
-            }
+    /// Now is `at_ms`, if that is later. What was told at an earlier instant has lasted then.
+    pub(super) fn go_to(&mut self, at_ms: Ms) {
+        if at_ms > self.now_ms {
+            self.now_ms = at_ms;
+            self.signals.forget_before(at_ms);
         }
+    }
+
+    fn set_pace(&mut self, nodes: &[String], pace: Pace) -> Result<()> {
+        nodes.iter().try_for_each(|n| self.places.set_pace(n, pace))
     }
 
     /// The number of the island of a node. None: it is outside, or there is no such node.
     pub(super) fn island_of(&self, node: &str) -> Option<usize> {
-        let has = |i: &Island| i.nodes.iter().any(|n| n == node);
-        self.binding.islands.iter().position(has)
+        self.binding.home(node)
+    }
+
+    /// The numbers of the islands of these nodes, each once, in the order of the first nodes.
+    pub(super) fn homes<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = &'a String>,
+    ) -> Result<Vec<usize>> {
+        let mut out: BTreeMap<&str, usize> = BTreeMap::new();
+        for island in nodes.into_iter().filter_map(|n| self.island_of(n)) {
+            out.insert(self.first_node(island)?, island);
+        }
+        Ok(out.into_values().collect())
+    }
+
+    /// The numbers of all islands, in the order of the first nodes.
+    pub(super) fn all_islands(&self) -> Vec<usize> {
+        let all = self.binding.islands.numbered();
+        all.map(|(_, number, _)| number).collect()
+    }
+
+    /// Changes what a law remembers.
+    pub(super) fn remember(&mut self, law: usize, how: impl FnOnce(&mut Memory)) -> Result<()> {
+        let Some(mut memory) = self.memory.get(law).copied() else {
+            return Err(LawsError::why(format!("there is no law number {law}")));
+        };
+        how(&mut memory);
+        self.memory.set(law, memory);
+        Ok(())
+    }
+
+    /// Puts an event behind the last one of the same or an earlier instant: other islands may stand later already.
+    fn tell_event(&mut self, event: Event) {
+        let at = self.events.partition_point(|e| e.at_ms <= event.at_ms);
+        self.events.insert(at, event);
     }
 
     /// Keeps a gap, once for each `at` and `sort`.
     pub(super) fn note(&mut self, first_ms: Ms, note: GapNote) {
         let key = (note.at.clone(), note.sort.clone());
-        self.gaps.entry(key).or_insert(GapRow { first_ms, note });
+        self.gaps.insert_new(key, GapRow { first_ms, note });
     }
 
     pub(super) fn next_step(&self, island: usize, limit: Option<Ms>) -> Result<Ahead> {
@@ -319,26 +509,32 @@ impl World {
 
     fn look_ahead(&mut self, island: usize) -> Result<()> {
         let step = self.next_step(island, None)?;
-        self.ahead.insert((step.pace.at_ms, island), step);
+        let first = self.first_node(island)?.to_string();
+        self.waiting.put(&first, step);
         Ok(())
     }
 
-    /// The same for every island for which no step waits.
+    /// The same for every island whose step was dropped or taken. If there is none, this costs nothing.
     fn look_ahead_everywhere(&mut self) -> Result<()> {
-        let all = self.binding.islands.len();
-        if self.ahead.len() == all {
-            return Ok(());
+        while let Some(first) = self.waiting.next_without().cloned() {
+            match self.binding.islands.number(&first) {
+                Some(island) => self.look_ahead(island)?,
+                None => self.waiting.forget(&first),
+            }
         }
-        let waiting: BTreeSet<usize> = self.ahead.keys().map(|(_, island)| *island).collect();
-        let mut others = (0..all).filter(|island| !waiting.contains(island));
-        others.try_for_each(|island| self.look_ahead(island))
+        Ok(())
     }
 
-    /// Makes a finished step true, and tells who hears it what it sends. If its grains cannot be moved nothing of it is true.
-    /// Gives whether an event in it changed a place at once; then the caller must [`World::rouse`] who goes by, when now is the end of the step.
+    /// Makes a finished step true, and tells who hears it what it sends. If its grains cannot be moved, or what it sends cannot be told, nothing of
+    /// it is true. Gives whether an event in it changed a place at once; then the caller must [`World::rouse`] who goes by, when now is the end of the step.
     /// Asking the senders may bring other islands to the end of this step, if somebody here came near one who is in a long step; then now is already
     /// the end of the step.
     pub(super) fn take(&mut self, step: Ahead) -> Result<bool> {
+        self.deed(|w| w.do_step(step))
+    }
+
+    /// [`World::take`] inside a deed: on an error a part of it may be done.
+    fn do_step(&mut self, step: Ahead) -> Result<bool> {
         let binding = Arc::clone(&self.binding);
         let from = self.pace(step.island)?;
         let no_law = |law: usize| LawsError::why(format!("there is no law number {law}"));
@@ -354,28 +550,18 @@ impl World {
             None => None,
         };
 
-        let before = self.stores.levels.clone();
-        let filled = self.fill(island, &step);
-        let owing = filled.and_then(|()| self.overdrawn(&step));
-        let owing = match owing {
-            Ok(owing) => owing,
-            Err(e) => {
-                self.stores.levels = before;
-                return Err(e);
-            }
-        };
-        self.set_pace(&island.nodes, step.pace);
+        self.fill(island, &step)?;
+        let owing = self.overdrawn(&step)?;
+        self.set_pace(&island.nodes, step.pace)?;
         for law in step.armed {
-            if let Some(m) = self.memory.get_mut(law) {
-                m.spent = false;
-            }
+            self.remember(law, |m| m.spent = false)?;
         }
         if let Some((place, done, law)) = fired {
-            if let Some(m) = self.memory.get_mut(place) {
+            self.remember(place, |m| {
                 m.fired_ms = Some(step.pace.at_ms);
                 m.spent = law.pulse == Pulse::Event;
-            }
-            self.events.push(Event {
+            })?;
+            self.tell_event(Event {
                 at_ms: step.pace.at_ms,
                 key: law.key.clone(),
                 law: law.law.clone(),
@@ -411,32 +597,54 @@ impl World {
     pub(super) fn rouse(&mut self, island: usize) -> Result<()> {
         let binding = Arc::clone(&self.binding);
         let beside = binding.islands.get(island).map(|i| &i.ways.beside);
-        for other in beside.into_iter().flatten().filter(|i| **i != island) {
-            self.bring(*other)?;
+        for other in self.homes(beside.into_iter().flatten())? {
+            if other == island {
+                continue;
+            }
+            self.bring(other)?;
             // It may have stood at now before the place was changed.
-            self.ask_senders(*other)?;
+            self.ask_senders(other)?;
         }
         Ok(())
     }
 
     /// The accounts of what is under way that this step has moved and that owe something at its end. The other islands may stand earlier:
-    /// a sender with long steps is booked after a taker with short ones. So what they move until that instant is counted too. It is worked
-    /// out from where they stand and not from the steps that wait, so it is the same in a world that was just opened.
+    /// a sender with long steps is booked after a taker with short ones. So what they move until that instant is counted too; only those are
+    /// asked that have a law which can book there ([`Binding::bookers`]). It is worked out from where they stand and not from the steps that wait, so
+    /// it is the same in a world that was just opened.
     fn overdrawn(&self, step: &Ahead) -> Result<Vec<String>> {
-        let mut owing: BTreeMap<SlotId, (&str, Grains)> = BTreeMap::new();
+        let owing = self.owing(step);
+        if owing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let others = owing.keys().flat_map(|slot| self.binding.bookers(*slot));
+        let others: BTreeSet<String> = others.collect();
+        self.still_owing(step, owing, &self.homes(&others)?)
+    }
+
+    /// Name and grains of the accounts of what is under way that this step has moved and that stand below 0 now.
+    fn owing(&self, step: &Ahead) -> BTreeMap<SlotId, (String, Grains)> {
+        let mut owing = BTreeMap::new();
         for (slot, _) in &step.moved {
             let row = self.stores.row(*slot);
             let row = row.filter(|r| r.name.starts_with(UNDER_WAY));
             let booked = self.stores.levels.booked.get(slot);
             if let (Some(row), Some(x)) = (row, booked.filter(|x| x.is_negative())) {
-                owing.insert(*slot, (row.name.as_str(), *x));
+                owing.insert(*slot, (row.name.clone(), *x));
             }
         }
-        if owing.is_empty() {
-            return Ok(Vec::new());
-        }
+        owing
+    }
+
+    /// The names of those that are below 0 also with what these islands move until the end of the step.
+    fn still_owing(
+        &self,
+        step: &Ahead,
+        mut owing: BTreeMap<SlotId, (String, Grains)>,
+        others: &[usize],
+    ) -> Result<Vec<String>> {
         let at_ms = step.pace.at_ms;
-        for other in (0..self.binding.islands.len()).filter(|i| *i != step.island) {
+        for other in others.iter().copied().filter(|i| *i != step.island) {
             if self.pace(other)?.at_ms >= at_ms {
                 continue;
             }
@@ -449,7 +657,7 @@ impl World {
             }
         }
         let below = owing.into_values().filter(|(_, x)| x.is_negative());
-        Ok(below.map(|(name, _)| name.to_string()).collect())
+        Ok(below.map(|(name, _)| name).collect())
     }
 
     /// Moves the grains of a step and sets its states. The values that the step told must be those of the grains.
@@ -485,10 +693,11 @@ impl World {
         Ok(())
     }
 
-    /// Brings one island exactly to now and drops its look-ahead (`sync`). What it sends on the way is told.
+    /// Brings one island exactly to now and drops its look-ahead (`sync`). What it sends on the way is told. Each step stands by itself: on an error
+    /// the good ones before it stay, unless all this is part of a deed.
     pub(super) fn bring(&mut self, island: usize) -> Result<()> {
-        self.ahead.retain(|(_, i), _| *i != island);
-        let events = self.events.len();
+        let first = self.first_node(island)?.to_string();
+        self.waiting.drop_step(&first);
         let mut jumped = false;
         while self.pace(island)?.at_ms < self.now_ms {
             let step = self.next_step(island, Some(self.now_ms))?;
@@ -497,66 +706,132 @@ impl World {
         if jumped {
             self.rouse(island)?;
         }
-        if self.events.len() > events {
-            // Other islands may stand later already; the list stays in the order of time.
-            self.events.sort_by_key(|e| e.at_ms);
-        }
         Ok(())
     }
 
     pub(super) fn bring_all(&mut self) -> Result<()> {
-        (0..self.binding.islands.len()).try_for_each(|island| self.bring(island))
+        let all = self.all_islands();
+        all.into_iter().try_for_each(|island| self.bring(island))
     }
 
-    /// Binds all laws. Memory goes over by key: that of the binding before, else `remembered`. Gives the binding before.
-    pub(super) fn bind(
+    /// Brings to now whoever a change at these nodes touches: the islands that are bound in another way afterwards, and those in which the nodes are
+    /// already. `how` makes the change. Whom it touches is only known when it is bound, and they must come to now by the laws of before; so it is made and
+    /// bound here to learn this, and all that is taken back. Then the caller makes it for good and calls [`World::bind_touched`]. What is bound hangs on
+    /// no amount, so it is the same both times. Only inside a deed.
+    pub(super) fn bring_touched(
         &mut self,
-        mut remembered: BTreeMap<String, Memory>,
-    ) -> Result<Arc<Binding>> {
-        let old = Arc::clone(&self.binding);
-        let keys = old.laws.iter().map(|l| l.key.clone());
-        remembered.extend(keys.zip(self.memory.iter().copied()));
-        let made = Binding::make(&self.book, &mut self.places, &mut self.stores)?;
-        self.memory = made
-            .laws
-            .iter()
-            .map(|l| remembered.get(&l.key).copied().unwrap_or_default())
-            .collect();
-        self.binding = Arc::new(made);
-        self.ahead.clear();
-        Ok(old)
+        touched: &BTreeSet<String>,
+        how: impl FnOnce(&mut World) -> Result<()>,
+    ) -> Result<()> {
+        let change = self.trial(|w| {
+            how(w)?;
+            w.change(touched)
+        })?;
+        for island in self.homes(change.old.iter().chain(touched))? {
+            self.bring(island)?;
+        }
+        Ok(())
     }
 
-    /// Binds all laws, when all islands stand at now. An island that is not the same set of nodes as before starts with a
-    /// short step; the steps of this day count on. Then who came or went is told or heard to stop (`bound_anew`). A law that sleeps although it would
-    /// act here is told as a gap ([`super::bind::Asleep::gaps`]).
-    pub(super) fn rebind(&mut self, remembered: BTreeMap<String, Memory>) -> Result<()> {
-        let heard_before = self.ears();
-        let old = self.bind(remembered)?;
-        let before: BTreeSet<&[String]> = old.islands.iter().map(|i| i.nodes.as_slice()).collect();
-        let new = Arc::clone(&self.binding);
-        for gap in new.asleep.iter().flat_map(|a| &a.gaps) {
-            self.note(self.now_ms, gap.clone());
+    /// Binds the laws anew that a change at these nodes touches ([`Binding::change`]), when whoever it touches stands at now
+    /// ([`World::bring_touched`]). Then who sends is asked, and who hears is told. Only inside a deed.
+    pub(super) fn bind_touched(&mut self, touched: &BTreeSet<String>) -> Result<()> {
+        let change = self.change(touched)?;
+        while self.memory.len() < self.binding.laws.end() {
+            self.memory.push(Memory::default());
         }
-        for island in &new.islands {
-            if before.contains(island.nodes.as_slice()) {
+        for law in &change.laws {
+            self.memory.set(*law, Memory::default());
+        }
+        self.begin(&change)
+    }
+
+    fn change(&mut self, touched: &BTreeSet<String>) -> Result<Change> {
+        // The binding is copied here only if a copy of this world shares it.
+        let binding = Arc::make_mut(&mut self.binding);
+        binding.change(&self.book, &mut self.places, &mut self.stores, touched)
+    }
+
+    /// Binds all laws from nothing, for a world that is opened. Memory goes over by key: that of the binding before, else `remembered`. The binding before
+    /// is given up and not noted, so never inside a deed. All islands of before are in [`Change::old`], and all there are now in [`Change::new`].
+    pub(super) fn bind(&mut self, mut remembered: BTreeMap<String, Memory>) -> Result<Change> {
+        let old = Arc::clone(&self.binding);
+        for (key, number, _) in old.laws.numbered() {
+            if let Some(memory) = self.memory.get(number) {
+                remembered.insert(key.to_string(), *memory);
+            }
+        }
+        let (made, mut change) = Binding::make_all(&self.book, &mut self.places, &mut self.stores)?;
+        // The numbers mean other laws now, so every place is written, also those that no law has.
+        for number in 0..made.laws.end().max(self.memory.len()) {
+            let law = made.laws.get(number);
+            let memory = law.and_then(|l| remembered.get(&l.key));
+            let memory = memory.copied().unwrap_or_default();
+            if !self.memory.set(number, memory) {
+                self.memory.push(memory);
+            }
+        }
+        for (first, _, before) in old.islands.numbered() {
+            change.old.insert(first.to_string());
+            let now = made.islands.named(first);
+            if now.is_some_and(|now| now.nodes == before.nodes) {
+                change.same_nodes.insert(first.to_string());
+            }
+        }
+        self.binding = Arc::new(made);
+        self.waiting = Waiting::for_all(change.new.iter().cloned());
+        Ok(change)
+    }
+
+    /// Binds all laws from nothing under another book, when all islands stand at now ([`World::bind`]). Every island counts as touched.
+    pub(super) fn rebind(&mut self, remembered: BTreeMap<String, Memory>) -> Result<()> {
+        let change = self.bind(remembered)?;
+        self.begin(&change)
+    }
+
+    /// What was bound in another way goes on from now. An island that is not the same set of nodes as before starts with a short step; the steps of
+    /// this day count on. A law that sleeps although it would act here is told as a gap ([`super::bind::Asleep::gaps`]). Then who came or went is told
+    /// or heard to stop (`bound_anew`).
+    ///
+    /// An island that does not stand at now would lose the time between. That cannot be made good any more, so it is an error.
+    fn begin(&mut self, change: &Change) -> Result<()> {
+        let now = self.now_ms;
+        for gap in &change.gaps {
+            self.note(now, gap.clone());
+        }
+        for first in change.old.union(&change.new) {
+            self.waiting.drop_step(first);
+        }
+        let day = now.div_euclid(DAY_MS);
+        for first in &change.new {
+            let island = self.binding.islands.named(first);
+            let island = island.ok_or_else(|| LawsError::why("is no island").at(first))?;
+            let nodes = island.nodes.clone();
+            let mut steps = 0;
+            for node in &nodes {
+                let pace = self.places.paces.get(node);
+                let pace = pace.ok_or_else(|| LawsError::why("stands nowhere in time").at(node))?;
+                if pace.at_ms != now {
+                    let at = pace.at_ms;
+                    let why = format!("stands at {at} ms, but is bound anew at {now} ms");
+                    return Err(LawsError::why(why).at(node));
+                }
+                if pace.day == day {
+                    steps = steps.max(pace.steps);
+                }
+            }
+            if change.same_nodes.contains(first) {
                 continue;
             }
-            let day = self.now_ms.div_euclid(DAY_MS);
-            let paces = island.nodes.iter().filter_map(|n| self.places.nodes.get(n));
-            let steps = paces
-                .filter(|n| n.pace.day == day)
-                .map(|n| n.pace.steps)
-                .max();
             let pace = Pace {
-                at_ms: self.now_ms,
+                at_ms: now,
                 step_ms: FIRST_STEP_MS,
                 day,
-                steps: steps.unwrap_or(0),
+                steps,
             };
-            self.set_pace(&island.nodes, pace);
+            self.set_pace(&nodes, pace)?;
         }
-        self.bound_anew(&heard_before)
+        self.bound_anew(change)
     }
 }
 
@@ -567,3 +842,6 @@ pub(super) fn listed(names: &[&str]) -> String {
         _ => format!("there is {}", names.join(", ")),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2,7 +2,7 @@
 //! of kernel.py, the synthetic row `~moves`, lines 671-675, and `meet`, lines 1191-1209, as far as the solver must see it).
 use super::super::gauge::{Gauge, Warmth, EMPTY};
 use super::super::motion::movers;
-use super::super::place::Places;
+use super::super::place::Node;
 use super::super::store::SlotId;
 use super::acts::{end, heat_of, rate};
 use super::draft::{Draft, LoadTask, Side, Task};
@@ -20,53 +20,51 @@ const MOVES: &str = "~moves";
 /// Mass that arrives is never divided by a smaller mass than this, kg: a node may start empty.
 const LEAST_MASS: f64 = 1e-9;
 
-/// A row for every node and way on which it moves: `~moves@<node>.<way>`, running, with one [`What::Way`] whose rate is the speed
+/// A row for every way on which a node moves: `~moves@<node>.<way>`, running, with one [`What::Way`] whose rate is the speed
 /// (lines 671-675). It has no condition and no heat, and its law is no law of the book.
-pub(super) fn ways(book: &Book, places: &Places, gauges: &mut Gauges) -> Result<Vec<Bound>> {
+pub(super) fn ways(book: &Book, node: &Node, gauges: &mut Gauges) -> Result<Vec<Bound>> {
     let mut out = Vec::new();
-    for node in places.nodes.values() {
-        for m in movers(book, node)? {
-            let named = |slot: &SlotId| node.state.iter().find(|(_, s)| *s == slot);
-            let (Some((place, _)), Some((speed, _))) = (named(&m.place), named(&m.speed)) else {
-                continue;
-            };
-            // The name under which the laws read it too.
-            let gauge =
-                gauges.number(&format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
-            out.push(Bound {
-                key: format!("{MOVES}@{}.{place}", node.name),
-                law: MOVES.to_string(),
-                site: Site {
-                    a: node.name.clone(),
-                    b: None,
-                    c: None,
-                    link: None,
-                    reaction: None,
+    for m in movers(book, node)? {
+        let named = |slot: &SlotId| node.state.iter().find(|(_, s)| *s == slot);
+        let (Some((place, _)), Some((speed, _))) = (named(&m.place), named(&m.speed)) else {
+            continue;
+        };
+        // The name under which the laws read it too.
+        let gauge = gauges.number(&format!("{} {speed}", node.name), || Gauge::Level(m.speed))?;
+        out.push(Bound {
+            key: format!("{MOVES}@{}.{place}", node.name),
+            law: MOVES.to_string(),
+            site: Site {
+                a: node.name.clone(),
+                b: None,
+                c: None,
+                link: None,
+                reaction: None,
+            },
+            pulse: Pulse::Running,
+            leaves: Vec::new(),
+            when: Gate::Fixed(true),
+            ifs: Vec::new(),
+            flows: vec![Flow {
+                rate: Code::new(vec![Op::Slot(gauge)])?,
+                fade: false,
+                what: What::Way {
+                    place: m.place,
+                    speed: m.speed,
                 },
-                pulse: Pulse::Running,
-                leaves: Vec::new(),
-                when: Gate::Fixed(true),
-                ifs: Vec::new(),
-                flows: vec![Flow {
-                    rate: Code::new(vec![Op::Slot(gauge)])?,
-                    fade: false,
-                    what: What::Way {
-                        place: m.place,
-                        speed: m.speed,
-                    },
-                }],
-                heat: Vec::new(),
-                lifts: Vec::new(),
-                loads: Vec::new(),
-                sends: Vec::new(),
-                eats: Vec::new(),
-                stock: BTreeSet::new(),
-                reads: BTreeSet::from([m.speed]),
-                reads_time: false,
-                longest_ms: None,
-                nodes: BTreeSet::from([node.name.clone()]),
-            });
-        }
+            }],
+            heat: Vec::new(),
+            lifts: Vec::new(),
+            loads: Vec::new(),
+            sends: Vec::new(),
+            eats: Vec::new(),
+            stock: BTreeSet::new(),
+            reads: BTreeSet::from([m.speed]),
+            reads_time: false,
+            longest_ms: None,
+            nodes: BTreeSet::from([node.name.clone()]),
+            gauges: vec![gauge],
+        });
     }
     Ok(out)
 }
@@ -649,7 +647,7 @@ mod tests {
         let mut a = holds(&json!({"state": {"moi": "2 kg m^2"}, "par": {"om": "3 s^-1"}}));
         // Without the one who pays the law sleeps; that is told first.
         let made = bind(&["a"], &act, &a, &holds(&json!({}))).unwrap();
-        let lacks = made.asleep.iter().find(|s| s.site.a == "t.a").unwrap();
+        let lacks = made.asleep.values().find(|s| s.site.a == "t.a").unwrap();
         assert_eq!(lacks.lacks, ["a.held"]);
         a["energy"] = json!({"held": "1000 J"});
         let e = bind(&["a"], &act, &a, &holds(&json!({}))).unwrap_err();

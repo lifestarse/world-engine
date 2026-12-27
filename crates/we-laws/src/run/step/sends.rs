@@ -89,8 +89,8 @@ fn is_felt(ctx: &Ctx<'_>, emitter: &str) -> bool {
     let from = ctx
         .signals
         .heard
-        .range((emitter.to_string(), String::new())..);
-    let mut its = from.take_while(|((of, _), _)| of == emitter);
+        .range((emitter.to_string(), String::new(), String::new())..);
+    let mut its = from.take_while(|((of, ..), _)| of == emitter);
     its.any(|(_, heard)| heard.loud)
 }
 
@@ -175,7 +175,7 @@ pub(super) fn too_much(course: &Course<'_>, before: &[Flags]) -> bool {
     };
     let mut stack = Vec::new();
     let laws = island.laws.iter().zip(before).filter(|(_, f)| f.on);
-    let mut laws = laws.filter_map(|(l, f)| Some((ctx.binding.laws.get(*l)?, f)));
+    let mut laws = laws.filter_map(|(l, f)| Some((ctx.binding.law(*l)?, f)));
     laws.any(|(law, before)| {
         if law.pulse != Pulse::Running || law.sends.is_empty() {
             return false;

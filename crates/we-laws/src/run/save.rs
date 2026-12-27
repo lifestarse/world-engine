@@ -12,7 +12,7 @@
 //! Signals are saved whole, with the names and units of what each carrier sends, makes felt and reads (`save_signals`).
 use super::books::kind_of;
 use super::grains::Grains;
-use super::place::{Node, Places};
+use super::place::{Node, Pace, Places};
 use super::save_signals;
 use super::step::Memory;
 use super::store::{Owner, Sort};
@@ -26,8 +26,9 @@ use we_core::canon::to_canon_string;
 
 pub use super::open::load;
 
-/// The number of the form; another one is refused. 2: with `motions`. 3: with `signals`, `carriers` and what each node `gets`.
-pub const FORMAT: u32 = 3;
+/// The number of the form; another one is refused. 2: with `motions`. 3: with `signals`, `carriers` and what each node `gets`. 4: the signals also say
+/// what was told before this instant.
+pub const FORMAT: u32 = 4;
 
 pub(super) const KEYS: [&str; 18] = [
     "format", "book", "laws", "now_ms", "tol", "kinds", "words", "fields", "motions", "carriers",
@@ -76,7 +77,9 @@ pub fn save(world: &World) -> Result<String> {
                 false => words.insert(e),
             };
         }
-        nodes.insert(name.clone(), node_json(n));
+        let pace = world.places.paces.get(name);
+        let pace = pace.ok_or_else(|| LawsError::why("stands nowhere in time").at(name))?;
+        nodes.insert(name.clone(), node_json(n, pace));
     }
     let mut links = Map::new();
     for (name, l) in &world.places.links {
@@ -136,10 +139,12 @@ pub fn save(world: &World) -> Result<String> {
     }
 
     let mut memory = Map::new();
-    for (law, m) in world.binding.laws.iter().zip(&world.memory) {
+    for (key, number, _) in world.binding.laws.numbered() {
+        let m = world.memory.get(number);
+        let m = m.ok_or_else(|| LawsError::why("nothing says what it remembers").at(key))?;
         if *m != Memory::default() {
             let row = json!({"spent": m.spent, "fired_ms": m.fired_ms});
-            memory.insert(law.key.clone(), row);
+            memory.insert(key.to_string(), row);
         }
     }
     let gaps: Vec<Value> = world
@@ -190,7 +195,7 @@ pub(super) fn motions<'a>(book: &'a Book, places: &Places) -> BTreeMap<&'a str, 
     there.map(|(place, m)| (place.as_str(), m)).collect()
 }
 
-fn node_json(n: &Node) -> Value {
+fn node_json(n: &Node, pace: &Pace) -> Value {
     json!({
         "outside": n.outside,
         "stuff": names(&n.stuff),
@@ -204,7 +209,7 @@ fn node_json(n: &Node) -> Value {
         "mass0": hex(n.mass0),
         "capacity0": hex(n.capacity0),
         "pace": {
-            "at_ms": n.pace.at_ms, "step_ms": n.pace.step_ms, "day": n.pace.day, "steps": n.pace.steps,
+            "at_ms": pace.at_ms, "step_ms": pace.step_ms, "day": pace.day, "steps": pace.steps,
         },
     })
 }

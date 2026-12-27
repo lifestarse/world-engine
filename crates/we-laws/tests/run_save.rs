@@ -282,11 +282,12 @@ fn a_broken_text_is_refused_and_never_a_panic() {
         refused(&book, &v.to_string(), says);
     };
 
-    // The form before signals were in it, and one that nobody knows.
-    broken("its format is 2, this build reads 3", &|v| {
-        v["format"] = json!(2)
-    });
-    broken("its format is 4", &|v| v["format"] = json!(4));
+    // The forms before this one, and one that nobody knows.
+    for old in [2, 3] {
+        let says = format!("its format is {old}, this build reads 4");
+        broken(&says, &|v| v["format"] = json!(old));
+    }
+    broken("its format is 5", &|v| v["format"] = json!(5));
     for key in ["signals", "carriers"] {
         broken(&format!("missing {key}"), &|v| {
             v.as_object_mut().unwrap().remove(key);
@@ -451,7 +452,10 @@ fn a_motion_that_the_book_lacks_for_the_save_is_not_in_it() {
 #[test]
 fn a_world_without_signals_says_so() {
     let v: Value = serde_json::from_str(&lived().save().unwrap()).unwrap();
-    let none = json!({"next": 0, "air": [], "way": [], "heard": [], "got": [], "strides": {}});
+    let none = json!({
+        "next": 0, "air": [], "way": [], "heard": [], "got": [], "strides": {},
+        "senders_before": [], "hearers_before": []
+    });
     assert_eq!(v["signals"], none);
     assert_eq!(v["carriers"], json!({}));
     assert_eq!(v["nodes"]["x.bed"]["gets"], json!([]));

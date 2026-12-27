@@ -10,10 +10,12 @@
 //! | [`post`] | amounts become grains; one number on both sides | `post` |
 //! | `heat` | the last heat of a node that runs empty; heat that is not there | `post`, and new |
 //! | [`locate`] | the first ms at which a condition changes; values lost inside a step | `prove`, `first`, `locate` |
+//! | `guard` | the last look at a step before it is taken: is what it leaves behind possible at all? | |
 //! | `sends` | what a law sends, and whether a step is too long for it or for who goes by | `louder`, and the sends in `fire` |
 //! | this one | the length of the step, dates, events, budget | `advance`, `fire` |
 
 pub mod eval;
+mod guard;
 mod heat;
 mod impulse;
 pub mod locate;
@@ -35,6 +37,7 @@ use crate::book::Book;
 use crate::error::{LawsError, Result};
 use crate::text::g;
 use eval::{flags, level, rates, seconds, temperature, Flags, Point, Rest};
+use guard::{Made, Searched};
 use post::{Manner, Posted};
 use solve::Span;
 use stretch::Course;
@@ -51,6 +54,10 @@ const FLOOR_MS: Ms = 1000;
 const GROWTH: f64 = 8.0;
 /// The same after a step that was cut because something sent, or the way to who hears it, changed too much in it. It will most likely be cut again.
 const GROWTH_WHILE_TOLD: f64 = 2.0;
+/// The sort of the gap of a step whose amounts are rough.
+const TOO_FAST: &str = "too fast";
+/// The sort of the gap of a step in which everything stands still, because it has no answer.
+const STUCK: &str = "stuck";
 
 /// What a step reads and never changes.
 #[derive(Copy, Clone, Debug)]
@@ -64,7 +71,7 @@ pub struct Ctx<'a> {
     pub tol: f64,
 }
 
-/// What a law remembers of its own past. By place in [`Binding::laws`].
+/// What a law remembers of its own past. By number in [`Binding::laws`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     /// An event that has happened and whose condition has held ever since (`off`): it waits until that ends.
@@ -76,7 +83,7 @@ pub struct Memory {
 /// An event that happens at the end of a step of length 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fired {
-    /// Place in [`Binding::laws`].
+    /// Number in [`Binding::laws`].
     pub law: usize,
     /// False: it was due, but not all of it could be done, so nothing was; a gap says why.
     pub done: bool,
@@ -114,7 +121,7 @@ pub struct Ahead {
 }
 
 /// Works out the next step of an island, or the event that is due now. A pure function of its inputs; the world does not
-/// change. `memory` is by place in [`Binding::laws`].
+/// change. `memory` is by number in [`Binding::laws`].
 ///
 /// 1. If an event is due it happens alone, in a step of length 0: in the order of keys the first whose condition holds and that is
 ///    not `spent`; a dated one if now is one of its dates. No event happens twice in one ms: if one that has already happened now is due
@@ -136,6 +143,9 @@ pub struct Ahead {
 ///    left no room to grow; at most twice the length if a signal made the step short. A step cut by `limit`, a date or a condition does not make the next one short.
 /// 5. More than [`BUDGET`] steps in one day: no step below 1 s, and the gap `needs more than 200000 steps in a day; held at 1 s`. That floor yields to
 ///    `limit` and to dates. What cannot be stepped in 1 s stays for that second.
+/// 6. Whatever step comes out, an event too, is looked at once more before it is given out (`guard`): every number is finite, no store is beyond
+///    its limits, the books close, and no condition is at the end another than the search says. If not, the step is taken back whole and tried again
+///    at half its length; if it is the shortest, or an event, that is an error with the name of the place ([`LawsError::Fault`]).
 ///
 /// Errors: what the ledger cannot hold even in the shortest step or in an event, and a reaction whose masses do not balance to the grain ([`post::post`]).
 /// An account of the outside that is too full does not shorten a step, because other islands book on it too; it is an error when the step is
@@ -143,10 +153,41 @@ pub struct Ahead {
 pub fn advance(
     ctx: &Ctx<'_>,
     island: usize,
-    pace: Pace,
+    mut pace: Pace,
     memory: &[Memory],
     limit: Option<Ms>,
 ) -> Result<Ahead> {
+    let mut most = None;
+    let (mut steps, mut calls) = (0, 0);
+    loop {
+        let mut made = work_out(ctx, island, pace, memory, limit, most)?;
+        #[cfg(test)]
+        guard::by_hand::spoil(&mut made);
+        let Some(fault) = guard::look(ctx, &made)? else {
+            made.step.steps += steps;
+            made.step.calls += calls;
+            return Ok(made.step);
+        };
+        if made.length_ms <= made.shortest_ms {
+            return Err(fault.at(pace.at_ms));
+        }
+        most = Some(made.length_ms / 2);
+        // The work was done all the same, and it counts for the budget.
+        steps += made.step.steps;
+        calls += made.step.calls;
+        (pace.day, pace.steps) = (made.step.pace.day, made.step.pace.steps);
+    }
+}
+
+/// [`advance`] without the last look. `most`: a longer step was taken back by it.
+fn work_out(
+    ctx: &Ctx<'_>,
+    island: usize,
+    pace: Pace,
+    memory: &[Memory],
+    limit: Option<Ms>,
+    most: Option<Ms>,
+) -> Result<Made> {
     let binding = ctx.binding;
     let isl = binding.islands.get(island);
     let isl = isl.ok_or_else(|| LawsError::why(format!("no island number {island}")))?;
@@ -161,7 +202,7 @@ pub fn advance(
     let mut before = Vec::with_capacity(isl.laws.len());
     let mut laws = Vec::with_capacity(isl.laws.len());
     for l in &isl.laws {
-        let law = binding.laws.get(*l);
+        let law = binding.law(*l);
         let law = law.ok_or_else(|| LawsError::why(format!("no law number {l}")))?;
         before.push(flags(&point, law, &mut stack));
         laws.push((*l, law, memory.get(*l).copied().unwrap_or_default()));
@@ -202,7 +243,8 @@ pub fn advance(
         if due && happened {
             again = true;
         } else if due {
-            return fire(ctx, isl, &point, (*l, *law), f, out);
+            let step = fire(ctx, isl, &point, (*l, *law), f, out)?;
+            return Ok(Made::at_once(start, step));
         }
     }
 
@@ -229,7 +271,10 @@ pub fn advance(
         length = length.min(limit.saturating_sub(now));
     }
     if length <= 0 {
-        return Ok(out);
+        return Ok(Made::at_once(start, out));
+    }
+    if let Some(most) = most {
+        length = length.min(most.max(floor));
     }
     if again {
         length = 1;
@@ -241,7 +286,10 @@ pub fn advance(
         .filter(|(f, (_, law, _))| f.on && law.pulse == Pulse::Running && !law.flows.is_empty())
         .map(|(f, (l, _, _))| (*l, f))
         .collect();
-    let mut good = Good::default();
+    let mut good = Good {
+        refused: most.is_some(),
+        ..Good::default()
+    };
     loop {
         out.steps += 1;
         count = count.saturating_add(1);
@@ -303,7 +351,17 @@ pub fn advance(
             day,
             steps: count,
         };
-        return Ok(out);
+        let searched = (found.end_ms >= length).then_some(Searched {
+            before,
+            changed: found.changed,
+        });
+        return Ok(Made {
+            start,
+            step: out,
+            length_ms: length,
+            shortest_ms: floor,
+            searched,
+        });
     }
 }
 
@@ -391,7 +449,7 @@ fn attempt(
     let stuck = || {
         let gap = GapNote {
             at: name(isl),
-            sort: "stuck".to_string(),
+            sort: STUCK.to_string(),
             text: "cannot be stepped".to_string(),
         };
         resting(vec![gap], 1.0)

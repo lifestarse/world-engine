@@ -4,8 +4,7 @@ use super::super::gauge::Warmth;
 use super::super::motion::movers;
 use super::super::place::Places;
 use super::super::store::{Owner, SlotId, StoreRow, Stores};
-use super::ways::Ways;
-use super::{Bound, Island, Pulse, Seat};
+use super::{Binding, Bound, Island, Pulse, Seat};
 use crate::book::Book;
 use crate::error::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,63 +13,162 @@ use std::collections::{BTreeMap, BTreeSet};
 /// cost time. The order is a matter of speed, not of the result.
 const MOST_JOINED: usize = 60;
 
-/// Joins all nodes that one law names in [`Bound::nodes`]. An outside node joins nobody.
-pub fn islands(
-    book: &Book,
-    places: &Places,
-    stores: &Stores,
-    laws: &[Bound],
-) -> Result<(Vec<Island>, Vec<Option<Seat>>)> {
-    let (mut islands, home) = groups(places, laws);
-    let of_node = |n: &str| home.get(n).copied();
-
-    let mut seats = vec![None; stores.len()];
-    for (s, row) in stores.by_name() {
-        let Owner::Node(owner) = &row.owner else {
-            continue;
-        };
-        let island = of_node(owner).filter(|_| !row.fixed);
-        let Some((island, at)) = island.and_then(|i| Some((i, islands.get_mut(i)?))) else {
-            continue;
-        };
-        let place = at.slots.len();
-        at.slots.push(s);
-        if let Some(seat) = usize::try_from(s.0).ok().and_then(|n| seats.get_mut(n)) {
-            *seat = Some(Seat { island, place });
-        }
-    }
-    let seat = |s: SlotId| -> Option<Seat> { *seats.get(usize::try_from(s.0).ok()?)? };
-
-    for (i, law) in laws.iter().enumerate() {
-        let island = law.nodes.first().and_then(|n| of_node(n));
-        if let Some(at) = island.and_then(|n| islands.get_mut(n)) {
-            at.laws.push(i);
-            at.longest_ms = [at.longest_ms, law.longest_ms].into_iter().flatten().min();
-        }
-    }
-    for at in &mut islands {
-        let here = at.laws.iter().filter_map(|i| laws.get(*i));
-        let near = nearness(stores, here.filter(|l| l.pulse == Pulse::Running));
-        for name in order(&near) {
-            at.moving
-                .extend(stores.find(&name).and_then(seat).map(|s| s.place));
-        }
-        let nodes = at.nodes.iter().filter_map(|n| places.nodes.get(n));
-        let warmth = nodes.map(|n| Warmth::of(book, n));
-        at.warmth = warmth.filter(Warmth::can_hold_heat).collect();
-        for n in at.nodes.iter().filter_map(|n| places.nodes.get(n)) {
-            at.movers.extend(movers(book, n)?);
-        }
-    }
-    Ok((islands, seats))
+/// A part of the world whose islands were put together anew.
+pub(super) struct Region {
+    /// All nodes of it. None is outside.
+    pub nodes: BTreeSet<String>,
+    /// The islands that it was before, by first node.
+    pub before: BTreeMap<String, Island>,
 }
 
-/// The islands with their nodes alone, sorted by name, and the number of the island of each node.
-fn groups<'a>(places: &'a Places, laws: &'a [Bound]) -> (Vec<Island>, BTreeMap<&'a str, usize>) {
-    let inside = places.nodes.values().filter(|n| !n.outside);
-    let mut beside: BTreeMap<&str, BTreeSet<&str>> =
-        inside.map(|n| (n.name.as_str(), BTreeSet::new())).collect();
-    for law in laws {
+impl Binding {
+    /// Puts the islands of these nodes together anew: all nodes of the islands in which they were, with the laws of these and the laws `put`. So islands may
+    /// join and split, and none that has nothing to do with it is looked at. For that `touched` must hold all nodes of each law
+    /// that came, went or changed. An island that comes out as it was keeps its row, a new one has no [`Island::ways`] yet.
+    pub(super) fn regroup(
+        &mut self,
+        book: &Book,
+        places: &Places,
+        stores: &Stores,
+        touched: &BTreeSet<String>,
+        put: &BTreeSet<usize>,
+    ) -> Result<Region> {
+        let mut nodes = BTreeSet::new();
+        let mut before: BTreeMap<String, Island> = BTreeMap::new();
+        let mut numbers = put.clone();
+        for name in touched {
+            let Some(node) = places.nodes.get(name) else {
+                continue;
+            };
+            if node.outside {
+                self.lists.home.insert_new(name.clone(), None);
+                continue;
+            }
+            nodes.insert(name.clone());
+            let island = self.home(name).and_then(|i| self.islands.get(i));
+            let Some((first, island)) = island.and_then(|i| Some((i.nodes.first()?, i))) else {
+                continue;
+            };
+            if !before.contains_key(first) {
+                nodes.extend(island.nodes.iter().cloned());
+                numbers.extend(&island.laws);
+                before.insert(first.clone(), island.clone());
+            }
+        }
+
+        // The number of a law that went may be free, or that of one that came, and then it is in `put` too.
+        let laws = numbers.iter().filter_map(|n| Some((*n, self.law(*n)?)));
+        let laws: BTreeMap<&str, (usize, &Bound)> =
+            laws.map(|(n, l)| (l.key.as_str(), (n, l))).collect();
+        let laws: Vec<(usize, &Bound)> = laws.into_values().collect();
+        let mut made = groups(&nodes, &laws);
+        for island in &mut made {
+            self.fill(book, places, stores, island)?;
+        }
+
+        let first: BTreeSet<&String> = made.iter().filter_map(|i| i.nodes.first()).collect();
+        for name in before.keys().filter(|name| !first.contains(name)) {
+            self.islands.remove(name);
+        }
+        while self.seats.len() < stores.len() {
+            self.seats.push(None);
+        }
+        // What a node hears no more belongs to no island.
+        let kept: BTreeSet<SlotId> = made.iter().flat_map(|i| &i.slots).copied().collect();
+        let old = before.values().flat_map(|i| &i.slots);
+        for slot in old.filter(|s| !kept.contains(s)) {
+            if let Ok(slot) = usize::try_from(slot.0) {
+                self.seats.set(slot, None);
+            }
+        }
+        for mut island in made {
+            let Some(name) = island.nodes.first().cloned() else {
+                continue;
+            };
+            let old = before.get(&name);
+            if let Some(old) = old {
+                island.ways = old.ways.clone();
+            }
+            let known = self.islands.number(&name).filter(|_| old == Some(&island));
+            let number = known.unwrap_or_else(|| self.islands.put(&name, island));
+            self.sit(number);
+        }
+        Ok(Region { nodes, before })
+    }
+
+    /// Fills in all that an island has beside its nodes and laws, but for its ways.
+    fn fill(&self, book: &Book, places: &Places, stores: &Stores, at: &mut Island) -> Result<()> {
+        at.slots = slots(places, stores, &at.nodes);
+        let seats = at.slots.iter().enumerate();
+        let seats: BTreeMap<SlotId, usize> = seats.map(|(place, s)| (*s, place)).collect();
+        let here = at.laws.iter().filter_map(|l| self.law(*l));
+        at.longest_ms = here.clone().filter_map(|l| l.longest_ms).min();
+        let near = nearness(stores, here.filter(|l| l.pulse == Pulse::Running));
+        for name in order(&near) {
+            let place = stores.find(&name).and_then(|s| seats.get(&s));
+            at.moving.extend(place);
+        }
+        for node in at.nodes.iter().filter_map(|n| places.nodes.get(n)) {
+            let warmth = Warmth::of(book, node);
+            if warmth.can_hold_heat() {
+                at.warmth.push(warmth);
+            }
+            at.movers.extend(movers(book, node)?);
+        }
+        Ok(())
+    }
+
+    /// Tells the nodes and stores of an island where they are. What is told already is not written again.
+    fn sit(&mut self, island: usize) {
+        let Some(row) = self.islands.get(island) else {
+            return;
+        };
+        for node in &row.nodes {
+            if self.lists.home.get(node) != Some(&Some(island)) {
+                self.lists.home.insert(node.clone(), Some(island));
+            }
+        }
+        for (place, slot) in row.slots.iter().enumerate() {
+            let seat = Some(Seat { island, place });
+            let Ok(slot) = usize::try_from(slot.0) else {
+                continue;
+            };
+            if self.seats.get(slot) != Some(&seat) {
+                self.seats.set(slot, seat);
+            }
+        }
+    }
+}
+
+/// The stores of these nodes that can change, by name of the store. The state of a link belongs to one of its ends ([`Owner`]).
+fn slots(places: &Places, stores: &Stores, nodes: &[String]) -> Vec<SlotId> {
+    let mut all: BTreeMap<&str, SlotId> = BTreeMap::new();
+    for node in nodes.iter().filter_map(|n| places.nodes.get(n)) {
+        let own = node.stuff.values().chain(std::iter::once(&node.heat));
+        let own = own.chain(node.energy.values()).chain(node.state.values());
+        let own = own.chain(node.gets.values().flat_map(|words| words.values()));
+        let links = places.links_of(&node.name);
+        for s in own.chain(links.flat_map(|l| l.state.values())) {
+            let Some(row) = stores.row(*s) else {
+                continue;
+            };
+            let its = matches!(&row.owner, Owner::Node(n) if *n == node.name);
+            if its && !row.fixed {
+                all.insert(row.name.as_str(), *s);
+            }
+        }
+    }
+    all.into_values().collect()
+}
+
+/// Joins all nodes that one law names in [`Bound::nodes`]. Gives the islands sorted by first node, with nothing but their nodes and laws; these
+/// stand in the order in which they are given here.
+fn groups(nodes: &BTreeSet<String>, laws: &[(usize, &Bound)]) -> Vec<Island> {
+    let mut beside: BTreeMap<&str, BTreeSet<&str>> = nodes
+        .iter()
+        .map(|n| (n.as_str(), BTreeSet::new()))
+        .collect();
+    for (_, law) in laws {
         // A chain through the first of them is enough.
         let Some(first) = law.nodes.first() else {
             continue;
@@ -101,16 +199,16 @@ fn groups<'a>(places: &'a Places, laws: &'a [Bound]) -> (Vec<Island>, BTreeMap<&
         }
         islands.push(Island {
             nodes: nodes.into_iter().map(str::to_string).collect(),
-            laws: Vec::new(),
-            slots: Vec::new(),
-            moving: Vec::new(),
-            warmth: Vec::new(),
-            movers: Vec::new(),
-            longest_ms: None,
-            ways: Ways::default(),
+            ..Island::default()
         });
     }
-    (islands, home)
+    for (number, law) in laws {
+        let island = law.nodes.first().and_then(|n| home.get(n.as_str()));
+        if let Some(at) = island.and_then(|i| islands.get_mut(*i)) {
+            at.laws.push(*number);
+        }
+    }
+    islands
 }
 
 /// For each store that these laws change, by name: what the laws read that change it.

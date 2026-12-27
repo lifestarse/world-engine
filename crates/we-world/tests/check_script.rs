@@ -163,7 +163,7 @@ fn cdpath_does_not_move_the_run_to_another_directory() {
 fn missing_reference_corpora_are_reported() {
     const DIR: &str = "books/ryu-an/engine/sim/acts/data/sources";
     const FILES: [&str; 4] = ["vn_pred_prims.tsv", "verbnet.json", "atus.tsv", "compendium.tsv"];
-    let acts = std::fs::read_to_string(repo_root().join("crates/we-acts/src/tests.rs")).unwrap();
+    let acts = std::fs::read_to_string(repo_root().join("crates/we-acts/src/tests/grasp_slots_two_handed_and_torch.rs")).unwrap();
     assert!(acts.contains(&format!("../../../{DIR}")), "the we-acts tests read another directory than check.sh looks in");
     let tmp = Path::new(TMP).join("check_script_corpora");
     let (scripts, data) = (tmp.join("repo/scripts"), tmp.join(DIR));

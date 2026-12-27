@@ -1,32 +1,14 @@
 //! What happens when a signal arrives (`arrive`, `rearm`, `sets`, `settle`, lines 1764-1816 of kernel.py, without parcels).
 use super::super::bind::Pulse;
-use super::super::place::Pace;
 use super::super::step::eval::{flags, Point};
 use super::super::step::Memory;
-use super::super::store::Levels;
-use super::super::world::{Event, GapNote, GapRow, World};
-use super::super::Ms;
-use super::{silent, Arrival, Due, Signals};
+use super::super::world::{GapNote, World};
+use super::{silent, Arrival, Due};
 use crate::error::{LawsError, Result};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Most events that one pulse sets off.
 const MOST_EVENTS: usize = 1000;
-
-/// All of a world that an arrival may change, as it was before. What only grows and can be long (what is on its way, the events, the gaps) is not
-/// copied but put aside whole: the arrival writes into empty lists, which are added to the old ones if it comes to its end.
-struct Before {
-    levels: Levels,
-    memory: Vec<Memory>,
-    /// In the order of the nodes.
-    paces: Vec<Pace>,
-    /// Without what is on its way.
-    signals: Signals,
-    way: BTreeMap<Due, Arrival>,
-    events: Vec<Event>,
-    gaps: BTreeMap<(String, String), GapRow>,
-}
 
 impl World {
     /// Takes the first arrival off the way and gives the number of the island of its hearer, whose look-ahead is dropped. None: nothing is on the way.
@@ -54,18 +36,26 @@ impl World {
         };
         let before = self.now_ms;
         self.now_ms = before.max(due.at_ms);
-        if let Err(e) = self.bring(island) {
+        let brought = self.bring(island);
+        self.now_ms = before;
+        let reached = match brought {
+            Ok(()) => due.at_ms,
             // It stands where its last good step left it.
-            self.now_ms = before.max(self.pace(island)?.at_ms);
-            return Err(e);
-        }
-        let before = self.put_aside();
-        if let Err(e) = self.happen(island, &due, arrival) {
-            self.undo(before);
-            return Err(e);
-        }
-        self.keep(before);
-        self.signals.way.remove(&due);
+            Err(_) => self.pace(island)?.at_ms,
+        };
+        // Time has gone on to there, whatever becomes of the arrival. So what was told before is forgotten here, for the next call finds this ms already.
+        self.deed(|w| {
+            w.go_to(reached);
+            Ok(())
+        })?;
+        brought?;
+        // What is sent meanwhile goes straight on its way. News overtakes only what would come at its own ms or later ([`World::tell`]), and it never
+        // comes before the ms after now: so it cannot overtake this arrival, which stays on its way until all else is done.
+        self.deed(|w| {
+            w.happen(island, &due, arrival)?;
+            w.signals.drop_way(&due);
+            Ok(())
+        })?;
         Ok(Some(island))
     }
 
@@ -84,75 +74,18 @@ impl World {
         self.ask_senders(island)
     }
 
-    fn put_aside(&mut self) -> Before {
-        let way = std::mem::take(&mut self.signals.way);
-        Before {
-            levels: self.stores.levels.clone(),
-            memory: self.memory.clone(),
-            paces: self.places.nodes.values().map(|n| n.pace).collect(),
-            signals: self.signals.clone(),
-            way,
-            events: std::mem::take(&mut self.events),
-            gaps: std::mem::take(&mut self.gaps),
-        }
-    }
-
-    /// Nothing has happened. A look-ahead that was dropped meanwhile is worked out again from what is saved.
-    fn undo(&mut self, before: Before) {
-        self.stores.levels = before.levels;
-        self.memory = before.memory;
-        for (node, pace) in self.places.nodes.values_mut().zip(before.paces) {
-            node.pace = pace;
-        }
-        self.signals = before.signals;
-        self.signals.way = before.way;
-        self.events = before.events;
-        self.gaps = before.gaps;
-    }
-
-    /// It has happened: what is new is added to what was put aside.
-    fn keep(&mut self, before: Before) {
-        let new = std::mem::replace(&mut self.signals.way, before.way);
-        // News of a lasting signal overtakes what is older (`tell`), here also what lay aside: by emitter, hearer and carrier the first ms of the news.
-        let mut news: BTreeMap<(&str, &str, &str), Ms> = BTreeMap::new();
-        for (due, a) in new.iter().filter(|(_, a)| !a.pulse) {
-            let key = (a.emitter.as_str(), due.node.as_str(), due.carrier.as_str());
-            news.entry(key).or_insert(due.at_ms);
-        }
-        if !news.is_empty() {
-            self.signals.way.retain(|due, a| {
-                let key = (a.emitter.as_str(), due.node.as_str(), due.carrier.as_str());
-                a.pulse || news.get(&key).is_none_or(|first| due.at_ms < *first)
-            });
-        }
-        self.signals.way.extend(new);
-
-        let new = std::mem::replace(&mut self.events, before.events);
-        // Another island may have been brought here from further back.
-        let ends = self.events.last().zip(new.first());
-        let mixed = ends.is_some_and(|(last, first)| first.at_ms < last.at_ms);
-        self.events.extend(new);
-        if mixed {
-            self.events.sort_by_key(|e| e.at_ms);
-        }
-
-        // Of each gap the first stays.
-        let new = std::mem::replace(&mut self.gaps, before.gaps);
-        for (key, row) in new {
-            self.gaps.entry(key).or_insert(row);
-        }
-    }
-
     /// What is felt now of a lasting signal. What is felt as nothing has no entry.
     fn hear(&mut self, due: &Due, arrival: Arrival) {
         let key = (due.node.clone(), due.carrier.clone());
-        let mut from = self.signals.got.remove(&key).unwrap_or_default();
+        let mut from = self.signals.got.get(&key).cloned().unwrap_or_default();
         if silent(&arrival.felt) {
             from.remove(&arrival.emitter);
         } else {
             from.insert(arrival.emitter, arrival.felt);
         }
-        if !from.is_empty() {
+        if from.is_empty() {
+            self.signals.got.remove(&key);
+        } else {
             self.signals.got.insert(key, from);
         }
     }
@@ -231,9 +164,7 @@ impl World {
             }
         }
         for l in armed {
-            if let Some(m) = self.memory.get_mut(l) {
-                *m = Memory::default();
-            }
+            self.remember(l, |m| *m = Memory::default())?;
         }
         Ok(())
     }
@@ -243,6 +174,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::quantity::Quantity;
+    use crate::run::Ms;
     use crate::{check, Sources};
     use serde_json::{json, Value};
 
@@ -329,6 +261,37 @@ mod tests {
         // The call is still on its way, and no answer to it.
         let way: Vec<&str> = w.signals.way.keys().map(|d| d.node.as_str()).collect();
         assert_eq!(way, ["t.q"]);
+    }
+
+    #[test]
+    fn an_arrival_that_fails_leaves_every_part_of_the_world_as_it_was() {
+        // The first event changes a state and answers, the second takes more than the ledger can hold.
+        let fills = json!({"id": "m3", "on": ["a"], "event": true, "outside": "for the test", "when": "a.gets.hum.v>0.5", "do": [
+            {"energy": "a.load", "from": "w", "to": "a.held"}
+        ]});
+        let p = json!({"par": {"tone": "1"}, "state": {"hits": "0"}});
+        let q =
+            json!({"par": {"load": "2e38 J"}, "state": {"hits": "0"}, "energy": {"held": "0 J"}});
+        let mut w = world(
+            &json!([calls(), answers(), fills]),
+            &[("p", 0.0, p), ("q", 10.0, q)],
+        );
+        w.run_to(5_500).unwrap();
+        let island = w.island_of("t.q").unwrap();
+        w.now_ms = 6_000;
+        w.bring(island).unwrap();
+        let before = w.clone();
+        for _ in 0..2 {
+            let e = w.arrive().unwrap_err().to_string();
+            assert!(e.contains("more than the ledger can hold"), "{e}");
+            assert!(w.places == before.places);
+            assert!(w.stores == before.stores);
+            assert_eq!(w.signals, before.signals);
+            assert_eq!(w.memory, before.memory);
+            assert_eq!(w.events, before.events);
+            assert_eq!(w.gaps, before.gaps);
+            assert_eq!((w.now_ms, w.work()), (6_000, before.work()));
+        }
     }
 
     #[test]

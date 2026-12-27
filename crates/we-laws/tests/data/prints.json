@@ -1,0 +1,597 @@
+{
+ "a.balloon": {
+  "at_ms": 3600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "56f56061bdb19aff7580b6233bec948a",
+  "words": 8
+ },
+ "a.lamp_as_signal": {
+  "at_ms": 120000,
+  "events": 12,
+  "gaps": 0,
+  "hash": "b06fe093b645eedf8b8a93f3298192c3",
+  "words": 11
+ },
+ "a.rocket": {
+  "at_ms": 100000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "4fe5f29afa4de70d2a4a8832df0b2983",
+  "words": 7
+ },
+ "a.skater": {
+  "at_ms": 5000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "b5c46b01ac8d741fbadc59c8f4d9fe02",
+  "words": 6
+ },
+ "attack.cart": {
+  "at_ms": 3600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "e387e6dbf8a167d16341acfb39846469",
+  "words": 7
+ },
+ "attack.clock": {
+  "at_ms": 86402000,
+  "events": 50,
+  "gaps": 0,
+  "hash": "89a1db2273b52b89cb3441dbd700cb0c",
+  "words": 7
+ },
+ "attack.cold_box": {
+  "at_ms": 172800000,
+  "events": 66,
+  "gaps": 0,
+  "hash": "5a8a8a2d46fb9eca905ba6b70fa54a47",
+  "words": 7
+ },
+ "attack.cold_box_unpaid": {
+  "at_ms": 43200000,
+  "events": 1,
+  "gaps": 1,
+  "hash": "d259ad3b29427c8b832c423cc5b15928",
+  "words": 7
+ },
+ "attack.cold_warms_hot": {
+  "at_ms": 3600000,
+  "events": 0,
+  "gaps": 1,
+  "hash": "786b1d9b1d5301adacafea01597694d2",
+  "words": 4
+ },
+ "attack.crowd": {
+  "at_ms": 1000,
+  "events": 30,
+  "gaps": 0,
+  "hash": "da8ad321c13839790a67aa1bd7b08ee6",
+  "words": 90
+ },
+ "attack.crowd_stops": {
+  "at_ms": 1000,
+  "events": 5,
+  "gaps": 0,
+  "hash": "efabc007dfc407647cb32919e39ea3c9",
+  "words": 90
+ },
+ "attack.day_and_night": {
+  "at_ms": 864000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "96048c8f0841a9dba291d342cc74600c",
+  "words": 2
+ },
+ "attack.gates": {
+  "at_ms": 4100,
+  "events": 0,
+  "gaps": 0,
+  "hash": "2275d43f7afefbdd60a88fa1bb37ff9a",
+  "words": 4
+ },
+ "attack.half_life": {
+  "at_ms": 50500000000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "0777f93b2eb24095a73b78c4d4141fff",
+  "words": 3
+ },
+ "attack.hearth_every_day": {
+  "at_ms": 2592000000,
+  "events": 31,
+  "gaps": 0,
+  "hash": "f483e5b94eb7fa85bfbc936e4a63a128",
+  "words": 3
+ },
+ "attack.lift_paid": {
+  "at_ms": 100000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "ef92cfb0b54e8cfd6b8ef736c1676dc3",
+  "words": 9
+ },
+ "attack.lift_unpaid": {
+  "at_ms": 100000,
+  "events": 0,
+  "gaps": 1,
+  "hash": "546a57ce48d4c96aa9816647bf4a0c35",
+  "words": 9
+ },
+ "attack.other_heat_law": {
+  "at_ms": 3600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "46e776c8f750f5034bd86bc295da4ef4",
+  "words": 4
+ },
+ "attack.own_unit": {
+  "at_ms": 864000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "6ce1e010e5d6651837e45074ce6dc741",
+  "words": 6
+ },
+ "attack.pump_that_never_stops": {
+  "at_ms": 21600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "a15db18dafce62766467d36958f0ed12",
+  "words": 4
+ },
+ "attack.quake_jar": {
+  "at_ms": 600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "7e39af8e05359218891f385de75974c0",
+  "words": 9
+ },
+ "attack.river_160": {
+  "at_ms": 7200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "97285cd202d05c1aa0d45486f9e588ab",
+  "words": 489
+ },
+ "attack.river_20": {
+  "at_ms": 7200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "e3bc92c4ffffda7e8947d562a7fe4ca5",
+  "words": 69
+ },
+ "attack.river_80": {
+  "at_ms": 7200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "45210ea9f5e6a3226dda174e6bcaa64a",
+  "words": 249
+ },
+ "attack.ship": {
+  "at_ms": 129600000,
+  "events": 1,
+  "gaps": 0,
+  "hash": "e38ff2064e3724d418c3affd2dc752e0",
+  "words": 9
+ },
+ "attack.two_bodies_meet": {
+  "at_ms": 10000,
+  "events": 1,
+  "gaps": 0,
+  "hash": "5c70b032d4bd66715d1a23d8e15c0a3e",
+  "words": 8
+ },
+ "attack.walk_to_fire": {
+  "at_ms": 1200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "addc8a53c74b5111e4d800b03e4effbc",
+  "words": 14
+ },
+ "attack.warming": {
+  "at_ms": 1200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "15fb89ece76902e5b476744dccdef1ca",
+  "words": 13
+ },
+ "b.cable_net": {
+  "at_ms": 10000,
+  "events": 2,
+  "gaps": 0,
+  "hash": "66d1bc6f018b68181a17686f82b7f60d",
+  "words": 20
+ },
+ "b.pile": {
+  "at_ms": 7500000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "285cb9e60ed03798ddaafa86e95ff645",
+  "words": 9
+ },
+ "derived.bell": {
+  "at_ms": 20000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "6d7109483a1b770e81c4540d1015024d",
+  "words": 12
+ },
+ "derived.jump_in_a_rate": {
+  "at_ms": 10000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "c93aa8df4e779f7a97473e346bcd3855",
+  "words": 3
+ },
+ "derived.limits_of_a_state": {
+  "at_ms": 10000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "9ee0cd0a081d7a0f2eb642f97db1cea9",
+  "words": 4
+ },
+ "derived.tithe": {
+  "at_ms": 3155695200000,
+  "events": 100,
+  "gaps": 0,
+  "hash": "218ef4739543825604c459d2ec777368",
+  "words": 5
+ },
+ "derived.wind": {
+  "at_ms": 500000,
+  "events": 1,
+  "gaps": 0,
+  "hash": "ec498207c38570d2ba470e14c498d0aa",
+  "words": 14
+ },
+ "derived.words": {
+  "at_ms": 15000,
+  "events": 2,
+  "gaps": 0,
+  "hash": "bf06d374be9ee193b73c5ec1ed92b0de",
+  "words": 14
+ },
+ "five.breaker_1e30": {
+  "at_ms": 10000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "caf1e20a4a2ccde667bf6bcda807bbdb",
+  "words": 8
+ },
+ "five.breaker_6e32": {
+  "at_ms": 10000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "ddb9c87c1734a0891eeee49ecf60084f",
+  "words": 8
+ },
+ "five.camp_fire": {
+  "at_ms": 9600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "b0cba712f531f2e2f8d833ce32a12e9f",
+  "words": 4
+ },
+ "five.charge": {
+  "at_ms": 4000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "0ce0bf2dd964ae299a0e5c1b21f3bdad",
+  "words": 4
+ },
+ "five.dam": {
+  "at_ms": 86400000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "edee88f8f61a945a0c514f06b5536653",
+  "words": 24
+ },
+ "five.stone": {
+  "at_ms": 60000,
+  "events": 2,
+  "gaps": 0,
+  "hash": "14c09cd0f656caf708f05bd56d019d17",
+  "words": 11
+ },
+ "g2.pile_with_floor": {
+  "at_ms": 43200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "85a9acf3c9cb2ec44a5de514573a1eec",
+  "words": 9
+ },
+ "life.blossom_1": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "cee708bd9fc7d5c7eee97ee9b864708f",
+  "words": 3
+ },
+ "life.blossom_2": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "28898365a2ba3c1eb82257b4bd0822a0",
+  "words": 3
+ },
+ "life.blossom_3": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "cbfa62ea08ba6ec495734bce66c32ce0",
+  "words": 3
+ },
+ "life.blossom_4": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "cbfa62ea08ba6ec495734bce66c32ce0",
+  "words": 3
+ },
+ "life.blossom_5": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "24c6e552bfe2ed339d89eafb1db49f65",
+  "words": 3
+ },
+ "life.blossom_by_dates": {
+  "at_ms": 315569520000,
+  "events": 20,
+  "gaps": 0,
+  "hash": "0a0176eeee81c439af11dddefcf124e5",
+  "words": 4
+ },
+ "life.diver_fast": {
+  "at_ms": 10800000,
+  "events": 1,
+  "gaps": 0,
+  "hash": "98ce6b35a2a8f7049c635b76e9c7ea46",
+  "words": 11
+ },
+ "life.diver_slow": {
+  "at_ms": 10800000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "25214ac3ad075e5e24b9314e1f0d7bb5",
+  "words": 11
+ },
+ "life.ham_no_salt": {
+  "at_ms": 5184000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "2b950e635618f07b382aa2fb1e565abf",
+  "words": 25
+ },
+ "life.ham_no_salt_notice": {
+  "at_ms": 5184000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "66c7e844cc6ad7560237b01998075a43",
+  "words": 25
+ },
+ "life.ham_salt": {
+  "at_ms": 5184000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "ef848ae3d71cb2f90058135db7448491",
+  "words": 25
+ },
+ "life.ham_salt_notice": {
+  "at_ms": 5184000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "485290cbd1cc2c418c75445a3797b6e6",
+  "words": 25
+ },
+ "life.moth": {
+  "at_ms": 1728000000,
+  "events": 22,
+  "gaps": 0,
+  "hash": "9646cdfc81eef8b15809bad53b9bd244",
+  "words": 12
+ },
+ "life.runner_food_ends": {
+  "at_ms": 120000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "dca6c45649c172e432f9349797e88aa2",
+  "words": 5
+ },
+ "life.runner_net_push": {
+  "at_ms": 3600000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "b6efabc32ecb6f6cd48f71d512c82b07",
+  "words": 5
+ },
+ "life.runner_stops_by_rule": {
+  "at_ms": 120000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "5c8d7f8e72072caaa8eacfee65f75f20",
+  "words": 5
+ },
+ "life.scent_still": {
+  "at_ms": 600000,
+  "events": 2,
+  "gaps": 0,
+  "hash": "79729fa078054ff0f24341aba4430a07",
+  "words": 10
+ },
+ "life.short_illness": {
+  "at_ms": 315569520000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "3fe29a900c8dfc1133374dfb827bf284",
+  "words": 3
+ },
+ "life.walker_one_row": {
+  "at_ms": 360000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "89030dcccae25787abbd3b5b8b04682e",
+  "words": 5
+ },
+ "life.walker_two_rows": {
+  "at_ms": 360000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "d9822a7e2da2c0e0c3009bb437dea96a",
+  "words": 5
+ },
+ "new.instead_of_acts": {
+  "at_ms": 1000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "cf77f7876f28c124e9b2373a7b490ee4",
+  "words": 2
+ },
+ "new.instead_of_lacks_a_word": {
+  "at_ms": 1000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "67a6078eb4db657efeef4319bbeba5e3",
+  "words": 2
+ },
+ "new.row_in_play": {
+  "at_ms": 1200000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "b76d79528b7f024a132793697b34ff35",
+  "words": 4
+ },
+ "people.hill_by_hand": {
+  "at_ms": 120000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "4926ed6b49b9840e271d3cb60dd73bab",
+  "words": 4
+ },
+ "people.relay_mirror": {
+  "at_ms": 2400000,
+  "events": 0,
+  "gaps": 1,
+  "hash": "bc3a8377b00553dd6b6bed2493d87dfa",
+  "words": 14
+ },
+ "regress.closed_pot": {
+  "at_ms": 3600000,
+  "events": 2,
+  "gaps": 0,
+  "hash": "0e157d9947dfda6938aa2bf8c7c162ec",
+  "words": 13
+ },
+ "regress.leaky_room": {
+  "at_ms": 4800000,
+  "events": 0,
+  "gaps": 1,
+  "hash": "f240151cff10957d96633048b9d7ff61",
+  "words": 13
+ },
+ "regress.shut_room": {
+  "at_ms": 4800000,
+  "events": 0,
+  "gaps": 1,
+  "hash": "098b7eebc20c4683498799219d70dba4",
+  "words": 9
+ },
+ "shipped": {
+  "at_ms": 7200000,
+  "events": 4,
+  "gaps": 0,
+  "hash": "0f8d302b86d322929dbbba5c190367dc",
+  "words": 51
+ },
+ "time.ball_bounces": {
+  "at_ms": 2000,
+  "events": 4,
+  "gaps": 0,
+  "hash": "c19e5a061874f0468ec929d2d0c06f3c",
+  "words": 5
+ },
+ "time.ball_comes_to_rest": {
+  "at_ms": 31536000000,
+  "events": 21,
+  "gaps": 0,
+  "hash": "fdae1a03c2f2d00822bac8ee40393b24",
+  "words": 5
+ },
+ "time.field_for_a_year": {
+  "at_ms": 31536000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "173befee80fd3241a338cdc69d4e8159",
+  "words": 2
+ },
+ "time.moon_feast": {
+  "at_ms": 3155695200000,
+  "events": 300,
+  "gaps": 0,
+  "hash": "41556bf51e5e852c9fea2458a0c01fb9",
+  "words": 4
+ },
+ "time.old_bone": {
+  "at_ms": 1577847600000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "f3104fe32938c30122888051c8082895",
+  "words": 4
+ },
+ "time.old_bone_notice": {
+  "at_ms": 1577847600000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "1b1ee2666a2e5cdcb238ae171dcb3af2",
+  "words": 4
+ },
+ "time.own_unit_book_grows": {
+  "at_ms": 864000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "0f128b40bd503408f2f474f591e9854f",
+  "words": 7
+ },
+ "time.own_unit_two_ways": {
+  "at_ms": 864000000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "0f128b40bd503408f2f474f591e9854f",
+  "words": 7
+ },
+ "time.sixty_rooms": {
+  "at_ms": 86400000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "17764d4367d955d3280ce35d28bd9d76",
+  "words": 184
+ },
+ "time.sixty_rooms_and_bucket": {
+  "at_ms": 3600000,
+  "events": 35,
+  "gaps": 0,
+  "hash": "1db94a34eeb9910db417b72e2246c1d3",
+  "words": 184
+ },
+ "time.skater": {
+  "at_ms": 5000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "38cb46c603ebf9f6a8a116f8047d7de3",
+  "words": 6
+ },
+ "time.skater_as_store": {
+  "at_ms": 5000,
+  "events": 0,
+  "gaps": 0,
+  "hash": "911a42c2a91aef1346f3f18975d92dae",
+  "words": 5
+ },
+ "time.tipping_bucket": {
+  "at_ms": 432000000,
+  "events": 4319,
+  "gaps": 0,
+  "hash": "442a6de2f962992ec7f2b9f521ab574a",
+  "words": 4
+ }
+}

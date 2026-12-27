@@ -176,6 +176,7 @@ fn what_is_given_and_taken_back_leaves_no_grain() {
         let (some, back) = (q(&w, some), q(&w, back));
         w.give("x.bed", store, &some).unwrap();
         assert!(w.books().unwrap().is_zero(), "{store}");
+        w.check_kept().unwrap();
         assert!(
             w.account().iter().any(|r| r.name.contains("given/hand")),
             "{store}"
@@ -201,7 +202,9 @@ fn a_kind_that_was_not_there_can_be_given_and_wakes_its_laws() {
     w.give("x.bed", "money", &coins).unwrap();
     assert_eq!(value(&w, "x.bed", "kg.money"), 8.0);
     assert!(w.wakes("x").laws.contains("pays"));
+    w.check_kept().unwrap();
     w.run_to(60_000).unwrap();
+    w.check_kept().unwrap();
     let (gone, come) = (
         value(&w, "x.bed", "kg.money"),
         value(&w, "x.tray", "kg.money"),
@@ -244,6 +247,7 @@ fn a_wrong_input_is_refused_and_changes_nothing() {
         let e = w.give(node, store, &amount).unwrap_err().to_string();
         assert!(e.contains(says), "{node} {store}: {e}");
         assert_eq!(w.save().unwrap(), text, "{node} {store}");
+        w.check_kept().unwrap();
     }
 }
 
@@ -419,10 +423,12 @@ fn a_thing_can_be_placed_while_the_world_runs() {
     let e = w.place("y", &second).unwrap_err().to_string();
     assert!(e.contains("z.tray"), "{e}");
     assert_eq!(w.save().unwrap(), text);
+    w.check_kept().unwrap();
 
     let mut other = second.clone();
     other.links[0].b = "x.tray".into();
     w.place("y", &other).unwrap();
+    w.check_kept().unwrap();
     assert_eq!(value(&w, "y.lid", "age"), 0.0);
     assert!(w.books().unwrap().is_zero());
     let struck = value(&w, "x.tray", "struck");
@@ -430,6 +436,7 @@ fn a_thing_can_be_placed_while_the_world_runs() {
     assert!(value(&w, "y.lid", "T") < 400.0);
     assert!(value(&w, "x.tray", "struck") > struck);
     assert!(w.books().unwrap().is_zero());
+    w.check_kept().unwrap();
 
     let text = w.save().unwrap();
     assert!(w.place("x", &other).is_err());
@@ -448,6 +455,7 @@ fn islands_do_not_feel_each_other() {
     two.run_to(333_333).unwrap();
     let heat = q(&two, "1e5 J");
     two.give("y.bed", "H", &heat).unwrap();
+    two.check_kept().unwrap();
     one.run_to(HOUR).unwrap();
     two.run_to(HOUR).unwrap();
     for word in ["T", "kg.sand", "held"] {
@@ -593,7 +601,9 @@ fn nothing_cannot_have_a_speed() {
     }
 
     w.give("x.frame", "ore", &some).unwrap();
+    w.check_kept().unwrap();
     w.set("x.frame", "vx", &go).unwrap();
+    w.check_kept().unwrap();
     assert!(w.books().unwrap().is_zero(), "{:?}", w.books());
     let text = w.save().unwrap();
     // The last mass does not go while it moves, and no energy is left behind in silence.

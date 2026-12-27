@@ -1,6 +1,6 @@
 //! One law at one place (`build`, `places`, `missing` of kernel.py).
 use super::super::gauge::Gauge;
-use super::super::place::Places;
+use super::super::place::{Link, Node, Places};
 use super::super::store::{Owner, Sort, Stores};
 use super::super::{Ms, MAX_MS};
 use super::acts::{act, reactants};
@@ -8,7 +8,7 @@ use super::conditions::{gate, ifs};
 use super::draft::Draft;
 use super::scope::{Gauges, PlaceScope, Want};
 use super::{Asleep, Bound, Flow, Gate, Leaf, Pulse, Site, What};
-use crate::book::{Book, Law, Reaction, Timing};
+use crate::book::{Book, Law, Timing};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{compile, run, Expr, NoEnv};
@@ -43,13 +43,18 @@ pub enum Built {
     Wants(Vec<Want>),
 }
 
-/// The places where the letters of a law fit, in the order of names (`places`): each node that is not outside for a law on `a`
+/// The places among these nodes and links where the letters of a law fit (`places`): each node that is not outside for a law on `a`
 /// alone; else each link, which must have `c` if the law has. With `r`: once for each reaction that names the law.
-pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
+pub fn sites<'a>(
+    book: &Book,
+    law: &Law,
+    nodes: impl Iterator<Item = &'a Node>,
+    links: impl Iterator<Item = &'a Link>,
+) -> Vec<Site> {
     let mut found = Vec::new();
     if law.on.contains_key("b") {
         let three = law.on.contains_key("c");
-        for l in places.links.values().filter(|l| l.c.is_some() || !three) {
+        for l in links.filter(|l| l.c.is_some() || !three) {
             found.push(Site {
                 a: l.a.clone(),
                 b: Some(l.b.clone()),
@@ -59,7 +64,7 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
             });
         }
     } else {
-        for n in places.nodes.values().filter(|n| !n.outside) {
+        for n in nodes.filter(|n| !n.outside) {
             found.push(Site {
                 a: n.name.clone(),
                 b: None,
@@ -84,7 +89,8 @@ pub fn sites(book: &Book, places: &Places, law: &Law) -> Vec<Site> {
     out
 }
 
-/// Binds one law at one place.
+/// Binds one law at one place. `seen` gets the nodes beyond the ends of the place on which the answer hangs ([`PlaceScope::seen`]), also where the law
+/// sleeps or is refused.
 ///
 /// **Flows**, in the order of `do`:
 /// * energy: one pair. Ends: a letter is the heat of the node; `a.store` an energy or a field of it (a field that is not there yet is
@@ -118,15 +124,19 @@ pub fn law(
     stores: &mut Stores,
     gauges: &mut Gauges,
     law: &Law,
-    reaction: Option<&Reaction>,
     site: &Site,
+    seen: &mut BTreeSet<String>,
 ) -> Result<Built> {
+    let id = site.reaction.as_ref();
+    let reaction = id.and_then(|r| book.reactions.get(r));
     let plan = {
         let mut scope = PlaceScope::new(book, places, stores, law, reaction, site, gauges)
             .map_err(|e| e.at(&law.id))?;
-        match draft(&mut scope) {
+        let made = draft(&mut scope).map_err(|e| asleep_or(&mut scope, e));
+        seen.append(&mut scope.seen);
+        match made {
             Ok(plan) => plan,
-            Err(e) => return asleep_or(scope, e).map_err(|e| e.at(&law.id)),
+            Err(answer) => return answer.map_err(|e| e.at(&law.id)),
         }
     };
     finish(places, stores, gauges, law, site, plan).map_err(|e| e.at(&law.id))
@@ -173,15 +183,15 @@ fn draft(s: &mut PlaceScope<'_>) -> Result<Plan> {
 
 /// The answer for a law that could not be worked out: it lacks words, needs stores, or is refused with `e`. All its words are asked
 /// for, because the first failure hides the rest.
-fn asleep_or(mut s: PlaceScope<'_>, e: LawsError) -> Result<Built> {
+fn asleep_or(s: &mut PlaceScope<'_>, e: LawsError) -> Result<Built> {
     let law = s.law;
     // What each of these notes is all that is of interest; the first error is known.
-    drop(reactants(&mut s));
+    drop(reactants(s));
     for e in law.exprs() {
         s.look(&e.node, false);
     }
     for a in &law.acts {
-        drop(act(&mut s, a, &mut Draft::default()));
+        drop(act(s, a, &mut Draft::default()));
     }
     let sleeps = |lacks: BTreeSet<String>, because: Option<String>| {
         Ok(Built::Asleep(Asleep {
@@ -199,7 +209,7 @@ fn asleep_or(mut s: PlaceScope<'_>, e: LawsError) -> Result<Built> {
         return sleeps(BTreeSet::new(), Some(OUTSIDE.to_string()));
     }
     if !s.wants.is_empty() {
-        let wants: BTreeSet<Want> = s.wants.into_iter().collect();
+        let wants: BTreeSet<Want> = std::mem::take(&mut s.wants).into_iter().collect();
         return Ok(Built::Wants(wants.into_iter().collect()));
     }
     Err(e)
@@ -359,7 +369,7 @@ fn finish(
             gaps: Vec::new(),
         }));
     }
-    let bound = Bound {
+    let mut bound = Bound {
         key: site.key(law),
         law: law.id.clone(),
         site: site.clone(),
@@ -378,7 +388,9 @@ fn finish(
         reads_time,
         longest_ms,
         nodes,
+        gauges: Vec::new(),
     };
+    bound.list_gauges();
     Ok(Built::Awake {
         bound: Box::new(bound),
         ways,

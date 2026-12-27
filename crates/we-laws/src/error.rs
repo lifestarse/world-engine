@@ -26,6 +26,10 @@ pub enum LawsError {
         amount: f64,
         most: f64,
     },
+    /// A step of the kernel came out as none may, and also the shortest one did. It is no fault of the laws. The step is not taken; the world stays as it was.
+    /// `at` names the store, the law or the first node of those that are stepped together; `at_ms` is the start of the step.
+    #[error("{at}: the step from {at_ms} ms on is not taken, by a fault of the kernel and not of the laws: {why}")]
+    Fault { at: String, at_ms: i64, why: String },
     /// A saved world that cannot be opened.
     #[error("the save cannot be read: {0}")]
     Save(String),

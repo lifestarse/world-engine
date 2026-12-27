@@ -109,7 +109,7 @@ Each is refused by name with "not in this build yet", except `pass`.
   in a note.
 * Sends to one receiver: `to`, `far`, `of`, `amount`, `says`, and `gets.<carrier>.says`, `.from`, `.back`.
 * Groups (`count`), `near`, and a `time_rate` other than 1.
-* Bind only what a change touched. Now all laws are bound anew; the result is the same, it only costs time.
+* DONE in part 1 of laws-all (DECISIONS.md 77): bind only what a change touched.
 
 ## 5. Known to be weak
 
@@ -164,7 +164,7 @@ What the kernel leaves out by design stands in design.md, section 16, and in `la
 
 ## 6. OPEN: small findings of the reviews that were not repaired
 
-Line numbers are left out because they move. All tests named here are in `run/step/solve.rs` unless a file is given.
+Line numbers are left out because they move. All tests named here are in `run/step/solve/tests.rs` unless a file is given (`solve.rs` was split on 2026-12-27: `method`, `clock`, `past_aim`, `amounts`, `factors`).
 
 Code:
 
@@ -195,3 +195,51 @@ Tests that are missing or too weak:
 13. `a_row_that_falls_asleep_throws_nothing_else` does not check x. The `sqrt` case in
     `a_stiff_row_without_a_ramp_is_not_thrown_past_its_threshold` checks only the gap; by a model x ends below its threshold.
 14. `too fast` and `stuck` are tested only at the shortest step of 1 ms, not at the 1 s after `budget`.
+
+## 7. Branch laws-all: the state of its parts
+
+### Part 1: bind only what changed; steps that touch only their own stores
+
+* DONE, built and tested at 037aea7. The contract is DECISIONS.md 77. The form of a save is now 4.
+* Clippy and build (we-laws and we-cli, all targets): no warning in either; the two old ones stand in we-contracts and we-perception.
+* Tests: we-laws 852 passed, we-cli 163 passed, 0 failed, 0 ignored. The slowest test file takes 15 s. The whole workspace was not run.
+* No bit moved: `run_prints` with its `prints.json` passes on the source of 898c1bf too, so the digests are really those of before.
+  The nine cases that have inputs or openings by hand and can run (left out of `prints.json`) gave the same digests in both builds, tried by hand.
+* Idle nodes, optimised build, shortest of 60:
+
+| Idle nodes | A hand, before | now | A minute of run, before | now | One thing more, before | now | Placing all, before | now |
+|---|---|---|---|---|---|---|---|---|
+| 100 | 80 us | 3.7 us | 21 us | 8.3 us | 1.9 ms | 0.11 ms | 2.0 ms | 2.5 ms |
+| 10,000 | 8.1 ms | 3.9 us | 402 us | 8.4 us | 272 ms | 0.27 ms | 9.35 s | 0.26 s |
+
+* Speed, example `speed`, before (898c1bf) and now in turn, 8 starts each, shortest times. Steps and calls are the same:
+
+| Thing | Run before | now | Placing before | now |
+|---|---|---|---|---|
+| dam, 24 hours | 139.6 ms | 141.3 ms (+1 %) | 2.9 ms | 5.3 ms |
+| stone, 60 seconds | 4.59 ms | 4.73 ms (+3 %) | 0.51 ms | 1.18 ms |
+| long river, 163 nodes, 2 hours | 117.8 ms | 131.3 ms (+11 %) | 67 ms | 116 ms |
+
+* Weak:
+  1. One large island got slower: the long river by 11 %. The cause was not looked for.
+  2. Placing a thing alone costs about twice as much, for it is bound twice.
+  3. Which of two senders that are placed at one ms is heard first, if both arrive in one ms, hangs on the order of placing
+     (entry 77, "What is told at one instant counts once", point 5).
+  4. The limit in `a_step_costs_the_same_beside_a_hundred_and_ten_thousand_idle_nodes` is a factor of 10; measured is 1.0.
+  5. `prints.json` holds no case with an input by hand. `check_kept` runs in the tests only.
+
+### From part 2: a guard looks at every step before it is taken
+
+* DONE. The contract is DECISIONS.md 78. The rest of part 2 (the look back, the way of a store as a cubic) is not in it.
+* No bit moved: `run_prints`, `run_cases` and `run_same_bits` pass, and no recorded file was changed. In all recorded cases the guard found no fault.
+* Tests: we-laws and we-cli together 1023 passed, 0 failed, 0 ignored. Clippy (both, all targets): no warning.
+* Speed, example `speed`, before (8771f1e) and now in turn, 8 starts each, shortest times. Steps and calls are the same:
+
+| Thing | Run before | now |
+|---|---|---|
+| dam, 24 hours | 158.5 ms | 149.7 ms (-5.6 %) |
+| stone, 60 seconds | 5.03 ms | 5.09 ms (+1.3 %) |
+| long river, 163 nodes, 2 hours | 133.5 ms | 133.1 ms (-0.3 %) |
+
+  Four such series of the program before gave 156.9 to 159.7 ms, 5.01 to 5.04 ms and 132.9 to 134.0 ms. Why the dam is faster now was not looked for.
+* Weak: a condition that changes inside a step and is back at its end is seen by the search alone.
