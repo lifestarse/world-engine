@@ -1,11 +1,11 @@
 //! Everything about a law that can be told before there is a world (`World.build` of kernel.py without a place).
 use super::scope::{counted_in, no_node, turned_in, LawScope};
-use super::settings::FIXED_NODE;
+use super::settings::{FIXED_LINK, FIXED_NODE, PACE};
 use super::{under, Act, Book, End, Law, Names, Reaction, Settings, Timing};
 use crate::error::{LawsError, Result};
-use crate::expr::code::Op;
+use crate::expr::code::{Code, Op};
 use crate::expr::compile::{compile_in, compile_truth};
-use crate::expr::Expr;
+use crate::expr::{run, Expr, NoEnv};
 use crate::formula::Library;
 use crate::unit::{Dim, Units};
 
@@ -30,7 +30,10 @@ use crate::unit::{Dim, Units};
 /// * `no motion "x" in the book`; `unknown carrier x`; a carrier without a speed; `<carrier> sends P, eta` if other values are given; `<carrier> carries energy; say how
 ///   much ("energy") and out of which store ("from")`, and energy in one that carries none;
 /// * a law in `instead_of` that does not exist, or the law itself;
-/// * a constant `every` below 1 ms; a tag as what comes from the outside; `left` of a reaction that uses up only gases.
+/// * a change of the pace of time: `time_rate other than 1 is not in this build yet`;
+/// * an `every` that reads nothing of the world and is below 1 ms, or has no value (`every: cannot be computed: a division by zero`),
+///   and an `at` of that sort without a value;
+/// * a tag as what comes from the outside; `left` of a reaction that uses up only gases.
 pub fn law(book: &Book, law: &Law) -> Result<()> {
     check_law(book, law).map_err(|e| e.at(&law.id))
 }
@@ -92,11 +95,13 @@ impl<'a> Check<'a> {
         if let Timing::Every { every, at } = &law.timing {
             let second = self.unit("s")?;
             let code = compile_in(&every.text, &every.node, &second, &mut self.scope)?;
-            if matches!(code.ops(), [Op::Const(x)] if !(*x >= 0.001)) {
+            let fixed = self.fixed(&code).map_err(|e| under("every", e))?;
+            if fixed.is_some_and(|x| x < 0.001) {
                 return Err(LawsError::why("\"every\" must be at least 0.001 s"));
             }
             if let Some(at) = at {
-                compile_in(&at.text, &at.node, &second, &mut self.scope)?;
+                let code = compile_in(&at.text, &at.node, &second, &mut self.scope)?;
+                self.fixed(&code).map_err(|e| under("at", e))?;
             }
         }
         for a in &law.acts {
@@ -207,6 +212,17 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// The value of code that reads nothing of the world; None if it does. No finite value is a refusal.
+    fn fixed(&self, code: &Code) -> Result<Option<f64>> {
+        if code.ops().iter().any(|op| matches!(op, Op::Slot(_))) {
+            return Ok(None);
+        }
+        let lib = &self.book.library;
+        run(lib, code, &NoEnv, &[], &mut Vec::new())
+            .map(Some)
+            .map_err(|stop| lib.explain(stop))
+    }
+
     fn unit(&self, text: &str) -> Result<Dim> {
         self.book.units.parse(text)
     }
@@ -306,7 +322,7 @@ impl<'a> Check<'a> {
                     "{what} needs a link: a row with b in \"on\""
                 )));
             }
-            if super::settings::FIXED_LINK.contains(&word) {
+            if FIXED_LINK.contains(&word) {
                 return Err(LawsError::why(format!(
                     "{what} is worked out by the kernel"
                 )));
@@ -320,6 +336,9 @@ impl<'a> Check<'a> {
             {
                 return Err(LawsError::why(format!("{what} is conserved or follows from what is conserved; use energy, move or turn with a giver and a taker")));
             }
+        }
+        if word == PACE {
+            return Err(LawsError::not_yet(format!("{PACE} other than 1")));
         }
         let moves = |(place, m): (&String, &super::Motion)| place == word || m.speed == word;
         if settings.motions.iter().any(moves) {
@@ -357,4 +376,87 @@ pub fn with_mass(units: &Units, lib: &Library, settings: &Settings) -> Result<()
             .map_err(|e| under("energy", e).at(&format!("with_mass {}", row.store)))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{check, LawsError, Sources};
+    use serde_json::{json, Value};
+
+    /// The faults of one law in a book of three words.
+    fn faults(law: Value) -> Vec<LawsError> {
+        let mut row = law;
+        row["id"] = json!("t");
+        let book = json!({
+            "words": {
+                "time_rate": ["1", "how fast time runs"],
+                "mark": ["1", "for the tests"],
+                "wait": ["s", "for the tests"],
+            },
+            "laws": [row],
+        });
+        let mut s = Sources::default();
+        s.add("book", &book.to_string()).unwrap();
+        let rows = check(&s, false).rows;
+        rows.into_iter().flat_map(|r| r.faults).collect()
+    }
+
+    fn texts(law: Value) -> Vec<String> {
+        faults(law).iter().map(ToString::to_string).collect()
+    }
+
+    fn dated(every: &str) -> Vec<String> {
+        let act = json!({"state": "a.mark", "by": "1"});
+        texts(json!({"on": ["a"], "num": {"p": "1 s"}, "every": every, "do": [act]}))
+    }
+
+    #[test]
+    fn no_law_changes_the_pace_of_time() {
+        let does = |word: &str| {
+            let act = json!({"state": word, "by": "1"});
+            json!({"on": ["a", "b"], "event": true, "do": [act]})
+        };
+        assert_eq!(texts(does("a.mark")), [""; 0]);
+        for word in ["a.time_rate", "b.time_rate"] {
+            let found = faults(does(word));
+            assert!(
+                matches!(found.as_slice(), [LawsError::NotYet { .. }]),
+                "{found:?}"
+            );
+            assert_eq!(
+                found[0].to_string(),
+                "t: time_rate other than 1 is not in this build yet"
+            );
+        }
+        // To read it is no change.
+        let act = json!({"state": "a.mark", "by": "a.time_rate"});
+        let reads = json!({"on": ["a"], "event": true, "do": [act]});
+        assert_eq!(texts(reads), [""; 0]);
+    }
+
+    #[test]
+    fn a_date_step_that_is_worked_out_is_checked_too() {
+        for good in [
+            "1 s", "0.001 s", "1 s/1000", "-(-5 s)", "p", "a.wait", "p-a.wait",
+        ] {
+            assert_eq!(dated(good), [""; 0], "{good}");
+        }
+        for short in [
+            "0 s",
+            "-5 s",
+            "0*1 s",
+            "1 s/5000",
+            "p-p",
+            "if(p>2 s, p, 0 s)",
+        ] {
+            let want = "t: \"every\" must be at least 0.001 s";
+            assert_eq!(dated(short), [want], "{short}");
+        }
+        assert_eq!(
+            dated("1 s/0"),
+            ["t: every: cannot be computed: a division by zero"]
+        );
+        let at = json!({"on": ["a"], "every": "1 s", "at": "1 s/0", "do": [{"state": "a.mark", "by": 1}]});
+        assert_eq!(texts(at), ["t: at: cannot be computed: a division by zero"]);
+    }
 }

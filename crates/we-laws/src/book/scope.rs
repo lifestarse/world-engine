@@ -203,6 +203,8 @@ impl<'a> LawScope<'a> {
             out.ops.extend_from_slice(code.ops());
             out.ops.push(if name == "most" { Op::Max } else { Op::Min });
         }
+        // How many neighbours there are only a world knows, so this is no constant even if x is one.
+        out.ops.extend([Op::Slot(0), Op::Add]);
         Ok(out)
     }
 

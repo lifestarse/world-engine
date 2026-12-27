@@ -355,6 +355,14 @@ fn calc_names_the_preferred_formula_of_a_group_and_the_kept_one_of_an_alias() {
     let (code, v) = laws(&args);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["same_as"], "light.horizon_distance");
+    let ranges = json!([
+        "Rp: 1000..inf m",
+        "h1: 0..inf m",
+        "h2: 0..inf m",
+        "ke: 0.3..20",
+        "kr of light.horizon_distance: -1..0.95"
+    ]);
+    assert_eq!(v["ranges"], ranges);
     assert_eq!(v["group"], Value::Null);
     assert!(
         (v["value"].as_f64().unwrap() / 41_200.0 - 1.0).abs() < 0.02,

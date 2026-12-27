@@ -221,6 +221,14 @@ fn a_motion_needs_a_place_its_speed_and_an_inertia() {
             json!({"x": {"speed": "vx", "inertia": "I"}}),
             "must be an energy",
         ),
+        (
+            json!({"x": {"speed": "time_rate", "inertia": "m"}}),
+            "motion x: time_rate other than 1 is not in this build yet",
+        ),
+        (
+            json!({"time_rate": {"speed": "vx", "inertia": "m"}}),
+            "motion time_rate: time_rate other than 1 is not in this build yet",
+        ),
         (json!({"x": {"speed": "vx"}}), "missing inertia"),
         (
             json!({"x": {"speed": "vx", "inertia": "m", "by": 1}}),
@@ -535,10 +543,10 @@ fn a_carrier_is_read_with_the_units_of_what_is_felt() {
     assert!(c.pass.is_some() && c.adds.contains("P"));
 
     let wind = carrier(
-        json!({"sends": {"smell": "1"}, "reads": {"m.ux": "m s^-1"}, "speed": "m.ux*dx/r"}),
+        json!({"sends": {"smell": "1"}, "reads": {"b.ux": "m s^-1"}, "speed": "b.ux*dx/r"}),
     );
     let wind = wind.unwrap();
-    assert_eq!(wind.reads["m.ux"], units.parse("m s^-1").unwrap());
+    assert_eq!(wind.reads["b.ux"], units.parse("m s^-1").unwrap());
     // Without "feel" what is sent is felt.
     assert_eq!(wind.felt("smell"), Some(&units.parse("1").unwrap()));
     assert_eq!(
@@ -614,6 +622,11 @@ fn a_carrier_with_a_fault_is_refused_with_the_reason() {
             "reads",
             json!({"c.ux": "m s^-1"}),
             "reads: c.ux must be a word of a. (sender)",
+        ),
+        (
+            "reads",
+            json!({"m.ux": "m s^-1"}),
+            "carrier wave: m. (rooms) is not in this build yet",
         ),
         (
             "reads",

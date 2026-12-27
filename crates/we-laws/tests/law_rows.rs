@@ -821,6 +821,10 @@ fn neighbours_are_summed_over_links() {
         "t: sum of a condition; write if(..., 1, 0)",
     );
     good(one(json!({"when": "sum(if(b.T>a.T, 1, 0))>1"})));
+    // How many neighbours there are is not known yet, so this is no date step below 1 ms.
+    good(one(
+        json!({"every": "sum(0.0005 s)", "do": [{"state": "a.mark", "by": 1}]}),
+    ));
 }
 
 #[test]

@@ -211,6 +211,39 @@ fn a_changed_setting_is_said() {
 }
 
 #[test]
+fn a_world_constant_says_which_formulas_it_changes() {
+    let row = |id: &str, value: f64, unit: &str| {
+        json!({
+            "id": id, "science": "tests", "title": "Way", "kind": "value", "status": "law", "expr": "k*t",
+            "in": {"t": {"unit": "1", "desc": "made up"}},
+            "const": {"k": {"value": value, "unit": unit, "source": "made up"}},
+            "out": {"name": "way", "unit": unit}, "valid": "in tests",
+            "source": [{"title": "Tests", "year": 2026}],
+            "examples": [{"in": {"t": 1}, "out": value}], "used_for": "tests"
+        })
+    };
+    let formulas = json!([
+        row("t.second", 5.0, "1"),
+        row("t.first", 3.0, "1"),
+        row("t.other_unit", 3.0, "m"),
+        row("t.equal", 2.0, "1"),
+    ]);
+    let book = json!({"world": {"k": "2", "nobody": "4"}});
+    let c = check(&of(&[&formulas, &book]), true);
+    assert!(c.ok(), "{:?}", c.first_fault());
+    let notes = |sort: &str, id: &str| {
+        let row = c.rows.iter().find(|r| r.sort == sort && r.id == id);
+        row.unwrap().notes.clone()
+    };
+    assert_eq!(
+        notes("world", "k"),
+        ["replaces the constant k of these formulas: t.first, t.second"]
+    );
+    assert_eq!(notes("world", "nobody"), [""; 0]);
+    assert_eq!(notes("formula", "t.first"), [""; 0]);
+}
+
+#[test]
 fn a_failed_file_leaves_no_trace() {
     let a = json!({"world": {"g": "9.8 m s^-2"}, "laws": [{"id": "l", "do": []}]});
     let bad = json!({"book": {"world": {"g": "1 m s^-2"}, "paths": ["air"], "kinds": {"new": {}}},

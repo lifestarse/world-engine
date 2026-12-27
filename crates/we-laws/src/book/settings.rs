@@ -55,6 +55,9 @@ pub const FIXED_NODE: [&str; 9] = [
 ];
 /// The same for links.
 pub const FIXED_LINK: [&str; 2] = ["far", "age"];
+/// The word for how fast time runs in a node. Time runs everywhere alike in this build, so nothing may give it
+/// another value than 1.
+pub const PACE: &str = "time_rate";
 
 impl Settings {
     /// Reads the keys `world cycles fields motions with_mass paths words law_of_heat` of a merged book. The rows
@@ -67,7 +70,8 @@ impl Settings {
     /// whose inertia is neither `m` nor a word (keys: speed inertia), or for which inertia x speed^2 is no energy, or that
     /// shares its speed with another motion; a `with_mass` row whose store is no
     /// field (keys: store energy). The unit of its energy is checked in [`super::verify::with_mass`].
-    /// A non-empty `shapes` is `not_yet("shapes (things made during play)")`.
+    /// A non-empty `shapes` is `not_yet("shapes (things made during play)")`, a motion whose place or speed is [`PACE`]
+    /// is `not_yet("time_rate other than 1")`.
     ///
     /// `with_mass` may be a list or an object of rows. A key that has a wrong form as a whole is a fault under its
     /// own name (`fields`, `paths`, `law_of_heat`, `words`, ...), a row of `with_mass` under `with_mass <store>`.
@@ -201,7 +205,7 @@ impl Settings {
         let whole = ms.round();
         // 1.001 s times 1000 is a hair off a whole number; more than that is a part of a ms.
         let hair = (ms.abs() * 1e-15).max(1e-9);
-        if !(whole >= 1.0 && whole <= MAX_CYCLE_MS && (ms - whole).abs() <= hair) {
+        if !((1.0..=MAX_CYCLE_MS).contains(&whole) && (ms - whole).abs() <= hair) {
             return Err(LawsError::why(
                 "must be a whole number of ms above 0 (and below 9e12 s)",
             ));
@@ -212,6 +216,10 @@ impl Settings {
     fn motion(&self, units: &Units, place: &str, v: &Value) -> Result<Motion> {
         let row = Row::new("", v, &["speed", "inertia"])?;
         let (speed, inertia) = (row.str("speed")?, row.str("inertia")?);
+        // A push, or the motion itself, would change the pace of time.
+        if place == PACE || speed == PACE {
+            return Err(LawsError::not_yet(format!("{PACE} other than 1")));
+        }
         let way = &self.word(place)?.dim;
         let fast = &self.word(speed)?.dim;
         let want = way.over(&units.parse("s")?)?;

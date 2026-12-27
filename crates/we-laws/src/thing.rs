@@ -1,5 +1,5 @@
 //! Described things: nodes and links, as they are placed (`add`, `add_node`, `add_link`, `state`, `word` of kernel.py).
-use crate::book::settings::{FIXED_LINK, FIXED_NODE};
+use crate::book::settings::{FIXED_LINK, FIXED_NODE, PACE};
 use crate::book::{Book, Grain};
 use crate::error::{LawsError, Result};
 use crate::json::Row;
@@ -18,8 +18,6 @@ const NODE_KEYS: [&str; 8] = [
 ];
 const LINK_KEYS: [&str; 5] = ["a", "b", "c", "par", "state"];
 const STATE_KEYS: [&str; 5] = ["value", "scale", "min", "max", "about"];
-/// The word for how fast time runs in a node.
-const PACE: &str = "time_rate";
 /// The temperature at which a kind has the energy content of its row, K.
 const T0: f64 = 298.15;
 

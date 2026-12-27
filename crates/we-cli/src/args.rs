@@ -254,8 +254,9 @@ pub enum LawsWhat {
     ///
     /// The rows are checked against the shipped library, book and things. The answer lists each row of
     /// the given files with its faults and notes; a shipped row is listed only if it has a fault now.
-    /// "changed" names the settings of the shipped book that a file changes. "hash" is there only if
-    /// the book is accepted. Exit code 0: no fault; 1: a fault.
+    /// "changed" names the settings of the shipped book that a file changes. A world constant that
+    /// replaces constants of formulas says so in the notes of its row. "hash" is there only if the
+    /// book is accepted. Exit code 0: no fault; 1: a fault.
     #[command(after_long_help = CHECK_HELP)]
     Check {
         /// JSON files, read in this order.

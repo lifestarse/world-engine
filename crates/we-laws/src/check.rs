@@ -327,6 +327,14 @@ impl<'a> Desk<'a> {
                 }
             }
         }
+        for name in settings.world.keys() {
+            let ids = library.replaced_by(name);
+            if !ids.is_empty() {
+                let ids = ids.join(", ");
+                let note = format!("replaces the constant {name} of these formulas: {ids}");
+                self.report("world", name).notes.push(note);
+            }
+        }
         library
     }
 

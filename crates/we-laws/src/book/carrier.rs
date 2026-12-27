@@ -33,7 +33,7 @@ pub struct Carrier {
     pub least: BTreeMap<String, f64>,
     /// The share that a link lets through.
     pub pass: Option<Expr>,
-    /// Words of the sender `a.`, the hearer `b.` and the room `m.` that speed and feel use.
+    /// Words of the sender `a.` and the hearer `b.` that speed and feel use.
     pub reads: BTreeMap<String, Dim>,
 }
 
@@ -46,8 +46,9 @@ impl Carrier {
     ///
     /// Refused: a speed that is not in m s^-1; `carries` other than `energy`; `joins` other than `max`; a name in `adds` or `within` that is not
     /// sent, or in `least` that is not felt; a range that is not `[lo, hi]`; a `step` not between 0 and 1; a felt value called
-    /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.`, `b.` or `m.`, is
+    /// `says`, `from` or `back`; one name with two meanings; a word in `reads` that does not start with `a.` or `b.`, is
     /// not in `words`, or has another unit there; a `pass` that reads anything but words of the link `l.` and the ends `a.` `b.`, or is no plain number.
+    /// Words of the room between the two, `m.`, are `not_yet("m. (rooms)")`.
     /// All messages start with `carrier <id>`.
     ///
     /// `speed` and `feel` may also read constants of the world, `w.<name>`. `words` must hold them, with the `w.`: give
@@ -224,7 +225,7 @@ fn felt_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `"reads": {"m.ux": "m s^-1"}`.
+/// `"reads": {"b.ux": "m s^-1"}`. No thing has a room in this build, so a word of the room `m.` could never have a value.
 fn read_words(
     units: &Units,
     words: &BTreeMap<String, Word>,
@@ -233,10 +234,11 @@ fn read_words(
     let mut out = BTreeMap::new();
     for (name, unit) in row.pairs("reads")? {
         let word = match name.split_once('.') {
-            Some(("a" | "b" | "m", w)) if !w.contains('.') => find_word(words, w)?,
+            Some(("a" | "b", w)) if !w.contains('.') => find_word(words, w)?,
+            Some(("m", _)) => return Err(LawsError::not_yet("m. (rooms)")),
             _ => {
                 return Err(LawsError::why(format!(
-                    "reads: {name} must be a word of a. (sender), b. (hearer) or m. (room)"
+                    "reads: {name} must be a word of a. (sender) or b. (hearer)"
                 )))
             }
         };

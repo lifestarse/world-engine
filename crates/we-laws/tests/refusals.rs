@@ -401,6 +401,11 @@ fn what_branch_2_brings_to_a_book_is_refused_by_name() {
             json!({"state": "a.lit", "by": "draw()"}),
             "draw()",
         ),
+        does(
+            "t.pace",
+            json!({"state": "a.time_rate", "by": "1"}),
+            "time_rate other than 1",
+        ),
         does("t.make", json!({"make": "heap", "by": "a.held"}), "make"),
         does("t.join", json!({"join": {"a": "a", "b": "b"}}), "join"),
         does("t.cut", json!({"cut": "l"}), "cut"),

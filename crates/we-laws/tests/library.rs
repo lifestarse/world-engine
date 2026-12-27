@@ -241,6 +241,56 @@ fn an_alias_obeys_the_range_of_its_kept_formula() {
     assert!(stricter >= 10);
 }
 
+/// The file says under `narrowed` where an alias is stricter than it declares; the code finds the same by itself.
+#[test]
+fn the_told_ranges_agree_with_the_narrowed_ones_of_the_file() {
+    let lib = whole(&World::new());
+    let (_, aliases, _) = shipped();
+    let told = |id: &str| lib.find(id).unwrap().1.ranges.clone();
+    let (mut ends, mut in_words) = (0, Vec::new());
+    for a in &aliases {
+        let id = a["id"].as_str().unwrap();
+        let ranges = told(id);
+        for entry in a["narrowed"].as_array().into_iter().flatten() {
+            // `T min 0 -> 200`
+            let entry = entry.as_str().unwrap();
+            let Some((old, new)) = entry.split_once(" -> ") else {
+                in_words.push(id);
+                continue;
+            };
+            let old: Vec<&str> = old.split(' ').collect();
+            let new: f64 = new.parse().unwrap();
+            let start = format!("{}: ", old[0]);
+            let mut hits = ranges.iter().filter_map(|r| r.strip_prefix(&start));
+            let range = hits.next().unwrap().split(' ').next().unwrap();
+            let (lo, hi) = range.split_once("..").unwrap();
+            let side = match old[1] {
+                "min" => lo,
+                "max" => hi,
+                other => panic!("{id}: {entry}: {other}"),
+            };
+            let got: f64 = side.parse().unwrap();
+            assert!(
+                (got - new).abs() <= 1e-9 * new.abs(),
+                "{id}: {entry}: {got}"
+            );
+            ends += 1;
+        }
+    }
+    assert_eq!(ends, 36);
+    // These two limit a worked-out value.
+    assert_eq!(
+        in_words,
+        ["heat.evaporation_energy_limited", "radio.horizon"]
+    );
+    let horizon = told("radio.horizon");
+    let kr = "kr of light.horizon_distance: -1..0.95";
+    assert!(horizon.iter().any(|r| r == kr), "{horizon:?}");
+    let dry = told("heat.evaporation_energy_limited");
+    let de = "de of atm.evaporation: 0..inf";
+    assert!(dry.iter().any(|r| r.starts_with(de)), "{dry:?}");
+}
+
 #[test]
 fn the_world_replaces_a_constant_of_the_same_name_and_unit() {
     let u = Units::default();

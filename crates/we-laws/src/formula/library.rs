@@ -38,7 +38,10 @@ pub struct Limit {
 pub struct Formula {
     pub row: FormulaRow,
     pub signature: Signature,
+    /// The declared ranges, checked at each call. A formula it calls checks its own.
     pub limits: Vec<Limit>,
+    /// Where it can really run, in words: [`Answer::ranges`].
+    pub ranges: Vec<String>,
     pub code: Code,
     /// Operations with those of all called formulas counted in.
     pub cost: usize,
@@ -54,7 +57,8 @@ pub struct Answer {
     pub unit: String,
     pub status: Status,
     pub valid: String,
-    /// `M: 1e-17..inf kg` for each input.
+    /// `M: 1e-17..inf kg` for each input, cut to what the called formulas take. Then `x of <id>: 0..1` for each
+    /// worked-out value that is handed to a called formula and must be in the range of that formula.
     pub ranges: Vec<String>,
     pub sources: Vec<String>,
     /// The kept formula behind an alias.
@@ -113,8 +117,18 @@ impl Scope for RowScope<'_> {
     }
 }
 
+/// Where a formula can really run. A formula it calls checks its own ranges, so the declared ones alone may
+/// promise too much.
+struct Reach {
+    /// The inputs, each with the part of its range that no called formula refuses.
+    inputs: Vec<Input>,
+    /// Ranges of worked-out values inside, by `<input> of <id>`; true if the call is always made.
+    inner: BTreeMap<String, (Input, bool)>,
+}
+
 /// What compiling a row gives.
 struct Built {
+    reach: Reach,
     signature: Signature,
     code: Code,
     cost: usize,
@@ -148,6 +162,70 @@ fn reached(calls: &[BTreeSet<usize>], from: usize) -> BTreeSet<usize> {
         }
     }
     out
+}
+
+/// Looks through all calls of `row`. An input handed on as it is must be in both ranges. Any other value that
+/// depends on an input, or that is handed on in one branch of an `if` only, is told apart; a value made of
+/// constants is the same in every call and needs no word.
+fn reach(row: &FormulaRow, ids: &BTreeMap<String, usize>, built: &[Option<Built>]) -> Reach {
+    let mut out = Reach {
+        inputs: row.inputs.clone(),
+        inner: BTreeMap::new(),
+    };
+    let mut todo = vec![(&row.expr.node, true)];
+    while let Some((node, always)) = todo.pop() {
+        if let Node::If(three) = node {
+            let [condition, yes, no] = &**three;
+            todo.extend([(condition, always), (yes, false), (no, false)]);
+            continue;
+        }
+        todo.extend(node.parts().into_iter().map(|n| (n, always)));
+        let Node::Call { name, named, .. } = node else {
+            continue;
+        };
+        let Some(called) = ids.get(name).and_then(|i| built.get(*i)?.as_ref()) else {
+            continue;
+        };
+        for (what, (x, sure)) in &called.reach.inner {
+            tell(&mut out.inner, what, x, always && *sure);
+        }
+        for (input, value) in named {
+            let Some(x) = called.reach.inputs.iter().find(|x| x.name == *input) else {
+                continue;
+            };
+            if let (Node::Name(mine), true) = (value, always) {
+                if let Some(own) = out.inputs.iter_mut().find(|own| own.name == *mine) {
+                    own.min = own.min.max(x.min);
+                    own.max = own.max.min(x.max);
+                    continue;
+                }
+            }
+            let names = value.names();
+            if row
+                .inputs
+                .iter()
+                .any(|own| names.contains(own.name.as_str()))
+            {
+                tell(&mut out.inner, &format!("{input} of {name}"), x, always);
+            }
+        }
+    }
+    out
+}
+
+/// Notes the range of a value inside; one without any limit says nothing.
+fn tell(inner: &mut BTreeMap<String, (Input, bool)>, what: &str, x: &Input, always: bool) {
+    if x.min == f64::NEG_INFINITY && x.max == f64::INFINITY {
+        return;
+    }
+    let (_, sure) = inner.entry(what.to_string()).or_insert_with(|| {
+        let named = Input {
+            name: what.to_string(),
+            ..x.clone()
+        };
+        (named, false)
+    });
+    *sure |= always;
 }
 
 /// Compiles one row whose called rows are all in `built`.
@@ -222,6 +300,7 @@ fn build_row(
         )));
     }
     Ok(Built {
+        reach: reach(row, ids, built),
         signature: Signature {
             inputs: row
                 .inputs
@@ -262,11 +341,29 @@ fn limit_text(x: f64) -> String {
 
 /// `M: 1e-17..inf kg`.
 fn range_text(x: &Input) -> String {
+    if x.min > x.max {
+        return format!("{}: no value", x.name);
+    }
     let range = format!("{}: {}..{}", x.name, limit_text(x.min), limit_text(x.max));
     if x.unit == "1" {
         range
     } else {
         format!("{range} {}", x.unit)
+    }
+}
+
+impl Reach {
+    /// The inputs in their order, then the values inside.
+    fn texts(&self) -> Vec<String> {
+        let inner = self.inner.values().map(|(x, always)| {
+            let range = range_text(x);
+            if *always {
+                range
+            } else {
+                format!("{range}, only where it is called")
+            }
+        });
+        self.inputs.iter().map(range_text).chain(inner).collect()
     }
 }
 
@@ -340,6 +437,7 @@ impl Library {
                         hi: x.max,
                     })
                     .collect(),
+                ranges: b.reach.texts(),
                 signature: b.signature,
                 code,
                 cost: b.cost,
@@ -461,6 +559,12 @@ impl Library {
     pub fn formulas(&self) -> &[Formula] {
         &self.formulas
     }
+    /// The formulas with a constant of this name that the world replaced, sorted by id.
+    pub(crate) fn replaced_by(&self, name: &str) -> Vec<&str> {
+        let has = |list: &[(String, f64)]| list.iter().any(|(n, _)| n == name);
+        let hits = self.replaced.iter().filter(|(_, list)| has(list));
+        hits.map(|(id, _)| id.as_str()).collect()
+    }
     /// The formula with this id.
     pub fn find(&self, id: &str) -> Option<(FormulaId, &Formula)> {
         let i = self
@@ -570,7 +674,7 @@ impl Library {
             unit: row.out_unit.clone(),
             status: row.status,
             valid: row.valid.clone(),
-            ranges: row.inputs.iter().map(range_text).collect(),
+            ranges: f.ranges.clone(),
             sources: row.sources.clone(),
             same_as: row.same_as.clone(),
             group: self
@@ -632,5 +736,122 @@ impl Library {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A row whose inputs are plain numbers with these ranges; null is no limit.
+    fn row(id: &str, expr: &str, inputs: &[(&str, Value, Value)]) -> FormulaRow {
+        let mut given = serde_json::Map::new();
+        let mut example = serde_json::Map::new();
+        for (name, min, max) in inputs {
+            let mut x = json!({"unit": "1", "desc": "made up"});
+            for (key, limit) in [("min", min), ("max", max)] {
+                if !limit.is_null() {
+                    x[key] = limit.clone();
+                }
+            }
+            given.insert((*name).to_string(), x);
+            let inside = if min.is_null() { json!(1) } else { min.clone() };
+            example.insert((*name).to_string(), inside);
+        }
+        let v = json!({
+            "id": id, "science": "tests", "title": "Test", "kind": "value", "status": "law",
+            "expr": expr, "in": given, "out": {"name": "y", "unit": "1"}, "valid": "in tests",
+            "source": [{"title": "Tests", "year": 2026}], "used_for": "tests",
+            "examples": [{"in": example, "out": 1}],
+        });
+        FormulaRow::read(&Units::default(), &v).unwrap()
+    }
+
+    fn ranges(lib: &Library, id: &str) -> Vec<String> {
+        let (_, f) = lib.find(id).unwrap();
+        let given = f.row.inputs.iter().map(|x| {
+            let q = Quantity {
+                value: 1.0,
+                dim: x.dim.clone(),
+            };
+            (x.name.clone(), q)
+        });
+        let answer = lib.calc(&Units::default(), id, &given.collect());
+        answer.unwrap().ranges
+    }
+
+    #[test]
+    fn the_told_ranges_are_those_of_the_called_formulas_too() {
+        let none = || Value::Null;
+        let wide = |name| (name, json!(0), json!(9));
+        let rows = vec![
+            row(
+                "t.x1",
+                "u+v+w",
+                &[
+                    ("u", json!(0.5), json!(4)),
+                    ("v", none(), json!(3)),
+                    ("w", none(), none()),
+                ],
+            ),
+            // Straight on: the stricter side of each range. A constant and a value without limits say nothing.
+            row(
+                "t.x2",
+                "t.x1(u=p,v=2,w=q*p)",
+                &[wide("p"), ("q", json!(-1), json!(1))],
+            ),
+            // Through two formulas, and a worked-out value.
+            row(
+                "t.x3",
+                "t.x2(p=r,q=s-r)",
+                &[("r", json!(0.7), none()), wide("s")],
+            ),
+            // The first call is made in one branch only; the condition is always worked out.
+            row(
+                "t.x4",
+                "if(t.x2(p=b,q=0)>0,t.x1(u=a,v=a,w=1),a)",
+                &[wide("a"), wide("b")],
+            ),
+            // Made in a branch and always: always.
+            row(
+                "t.x5",
+                "if(a>0,t.x1(u=2*a,v=1,w=1),0)+t.x1(u=3*a,v=1,w=1)",
+                &[wide("a")],
+            ),
+        ];
+        let (lib, bad) = Library::build(&Units::default(), rows, vec![], &BTreeMap::new());
+        assert_eq!(bad, vec![]);
+        assert_eq!(
+            ranges(&lib, "t.x1"),
+            ["u: 0.5..4", "v: -inf..3", "w: -inf..inf"]
+        );
+        assert_eq!(ranges(&lib, "t.x2"), ["p: 0.5..4", "q: -1..1"]);
+        assert_eq!(
+            ranges(&lib, "t.x3"),
+            ["r: 0.7..4", "s: 0..9", "q of t.x2: -1..1"]
+        );
+        assert_eq!(
+            ranges(&lib, "t.x4"),
+            [
+                "a: 0..9",
+                "b: 0.5..4",
+                "u of t.x1: 0.5..4, only where it is called",
+                "v of t.x1: -inf..3, only where it is called",
+            ]
+        );
+        assert_eq!(ranges(&lib, "t.x5"), ["a: 0..9", "u of t.x1: 0.5..4"]);
+    }
+
+    #[test]
+    fn a_formula_that_no_input_can_reach_says_so() {
+        let rows = vec![
+            row("t.x1", "u", &[("u", json!(5), json!(6))]),
+            row("t.x2", "t.x1(u=p)", &[("p", json!(0), json!(2))]),
+        ];
+        let (lib, bad) = Library::build(&Units::default(), rows, vec![], &BTreeMap::new());
+        assert_eq!(bad, vec![]);
+        let (_, f) = lib.find("t.x2").unwrap();
+        assert_eq!(f.ranges, ["p: no value"]);
     }
 }

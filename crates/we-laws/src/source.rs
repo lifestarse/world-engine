@@ -55,6 +55,14 @@ const SETTING_KEYS: [&str; 9] = [
     "shapes",
 ];
 
+/// What a setting is while no file names it, as in [`crate::book::Settings::read`]; None: there is no such setting then.
+fn unsaid(key: &str) -> Option<Value> {
+    match key {
+        "law_of_heat" => Some(Value::Bool(true)),
+        _ => None,
+    }
+}
+
 /// How the rows of one key of a book are written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Form {
@@ -113,7 +121,8 @@ pub struct Sources {
     /// (`fields`, `paths`, `law_of_heat`) stand under an empty name.
     pub(crate) book: BTreeMap<String, BTreeMap<String, Sourced>>,
     pub(crate) things: BTreeMap<String, Sourced>,
-    /// Settings that a later file changed: `world g: 3.71 m s^-2 instead of 9.80665 m s^-2`.
+    /// Settings that a later file changed: `world g: 3.71 m s^-2 instead of 9.80665 m s^-2`. A setting with a default
+    /// (`law_of_heat`) is also here if the first file that names it differs from the default.
     pub(crate) changed: Vec<String>,
 }
 
@@ -125,8 +134,9 @@ impl Sources {
     ///   its own rows are still listed under its own name.
     /// * Two different rows with one id are refused: `<sort> <id>: is also in <file>, with other content; choose another id`.
     ///   Nothing is replaced silently.
-    /// * `world`, `cycles` and `law_of_heat` are settings: a later file changes them, and [`Sources::changed`] says so. `fields` and `paths` are
-    ///   united. `motions` and `with_mass` (named by its store) are rows.
+    /// * `world`, `cycles` and `law_of_heat` are settings: a later file changes them, and [`Sources::changed`] says so; for `law_of_heat`
+    ///   also when no earlier file named it and it is not the default. `fields` and `paths` are united.
+    ///   `motions` and `with_mass` (named by its store) are rows.
     /// * A row in a list without a text as `id` is refused, with its place in the list. `units` of a book are names with a meaning.
     ///
     /// On an error nothing of the file is taken.
@@ -195,19 +205,20 @@ impl Sources {
         Ok(())
     }
 
-    /// A setting: the later file wins, and it is said.
+    /// A setting: the later file wins, and it is said. Where no earlier file names it, its default is the old value.
     fn change(&mut self, key: &str, id: &str, what: &str, file: &str, value: &Value) {
         let new = Sourced {
             file: file.to_string(),
             value: value.clone(),
         };
         let place = self.book.entry(key.to_string()).or_default();
-        if let Some(old) = place.insert(id.to_string(), new) {
-            if old.value != *value {
+        let old = place.insert(id.to_string(), new).map(|r| r.value);
+        if let Some(old) = old.or_else(|| unsaid(key)) {
+            if old != *value {
                 self.changed.push(format!(
                     "{what}: {} instead of {}",
                     plain(value),
-                    plain(&old.value)
+                    plain(&old)
                 ));
             }
         }
@@ -413,4 +424,42 @@ fn object(rows: &BTreeMap<String, Sourced>) -> Value {
 /// A value in a message: a text without its quotes.
 fn plain(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::book::Settings;
+    use crate::unit::Units;
+
+    fn of(files: &[&str]) -> Sources {
+        let mut s = Sources::default();
+        for text in files {
+            s.add("f", text).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_setting_that_leaves_its_default_is_said_without_an_older_row() {
+        let off = r#"{"law_of_heat": false}"#;
+        let on = r#"{"law_of_heat": true}"#;
+        let bundle = r#"{"book": {"law_of_heat": false}}"#;
+        let said = "law_of_heat: false instead of true";
+        assert_eq!(of(&[off]).changed(), [said]);
+        assert_eq!(of(&[bundle]).changed(), [said]);
+        assert_eq!(of(&[r#"{"paths": ["p"]}"#, off]).changed(), [said]);
+        // Said once, and not again by a file that repeats it.
+        assert_eq!(of(&[off, off]).changed(), [said]);
+        assert!(of(&[on]).changed().is_empty());
+        assert_eq!(of(&[on, off]).changed(), [said]);
+    }
+
+    #[test]
+    fn the_default_is_the_one_that_the_settings_use() {
+        let mut faults = Vec::new();
+        let none = Settings::read(&Units::default(), &Map::new(), &mut faults);
+        assert!(faults.is_empty());
+        assert_eq!(unsaid("law_of_heat"), Some(Value::Bool(none.law_of_heat)));
+    }
 }
