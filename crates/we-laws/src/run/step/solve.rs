@@ -4,8 +4,8 @@ use super::super::store::{SlotId, Sort, StoreRow};
 use super::super::world::GapNote;
 use super::super::{Ms, T0};
 use super::eval::{
-    capacity, flags, gauge, is_energy, rates, reach, seat, seconds, temperature, Flags, OnSide,
-    Point, Rest,
+    capacity, flags, gauge, is_energy, level, rates, reach, seat, seconds, temperature, Flags,
+    OnSide, Point, Rest,
 };
 use super::stretch::Course;
 use super::Ctx;
@@ -112,7 +112,7 @@ fn beside(row: &StoreRow, x: f64, rate: f64) -> f64 {
 /// The same comes from the other side: a stiff row that is whole at the start can be read below its threshold by the second stage. The
 /// correction it would make there is then missing. And without any ramp two stages pass the aim of something stiff by up to a fifth of the way. If
 /// a threshold lies there, the row sleeps from then on, or an event happens that was never due. So a `last` step that throws a store past its aim
-/// in one of these ways is worked out with one stage too, and told (`instead`).
+/// in one of these ways is worked out with one stage too, and told (`instead`). A reaction that cannot run backwards rests past its aim as well.
 ///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
@@ -162,14 +162,17 @@ pub fn solve(
 ///
 /// A store lies past its aim if all that acts, each row whole and on the side on which it began, would bring it back from where the two stages
 /// leave it, by more than the error allows. What only comes to a threshold, or hovers there, is not brought back: beyond the threshold the
-/// whole row would drive it on. This matters in two cases:
+/// whole row would drive it on. No store counts as beyond its limits ([`ended`]): one that is used up is at its end and not past it.
+/// This matters in three cases:
 ///
 /// * A condition that reads the store has changed ([`turned`]): a row may sleep now that should bring it back, or something may begin that was
 ///   never due.
+/// * A row that had a value at the start has none there, but would have one after one stage: it was thrown to where it rests, as a reaction that
+///   cannot run backwards does beyond its aim.
 /// * A row with a ramp reaches the store, and it changes by more than [`THROW`] times what one stage lets it change, all flows added: the
 ///   second stage has read the row where it sleeps.
 ///
-/// If a law has no value where the two stages end, nobody knows what it would do there. Then an error above 1 counts as past the aim. If
+/// If a law has no value where the two stages end, nobody knows what it would do there. Then only an error above 1 counts as past the aim. If
 /// one stage has no answer, the two stay, and are rough if a condition has changed or their error is above 1.
 fn instead(
     ctx: &Ctx<'_>,
@@ -187,7 +190,12 @@ fn instead(
     let dt = seconds(span.length_ms);
     let places = span.start.len();
     let change = net(ctx, island, places, &laws, &two.amounts);
-    let end: Vec<f64> = span.start.iter().zip(&change).map(|(x, d)| x + d).collect();
+    let end = ended(ctx, isl, span.start, &change);
+    let start = Point {
+        ctx,
+        values: span.start,
+        at_ms: span.start_ms,
+    };
     let point = Point {
         ctx,
         values: &end,
@@ -197,23 +205,28 @@ fn instead(
     // What the whole rows would do in one more step from there.
     let mut whole = Vec::with_capacity(laws.len());
     let mut unknown = BTreeSet::new();
+    // The whole rows that had a value at the start and have none there.
+    let mut lost = Vec::new();
     for (law, flags) in &laws {
         *calls += 1;
-        whole.push(
-            match rates(&point, &without_ramps(law), flags, &mut stack) {
-                Ok(v) => v.iter().map(|r| dt * r).collect(),
-                Err(rest) => {
-                    if matches!(rest, Rest::Gap(_)) && two.error > 1.0 {
-                        for f in &law.flows {
-                            into(ctx, island, &f.what, |place, _| {
-                                unknown.insert(place);
-                            });
-                        }
+        let row = without_ramps(law);
+        whole.push(match rates(&point, &row, flags, &mut stack) {
+            Ok(v) => v.iter().map(|r| dt * r).collect(),
+            Err(rest) => {
+                if matches!(rest, Rest::Gap(_)) && two.error > 1.0 {
+                    for f in &law.flows {
+                        into(ctx, island, &f.what, |place, _| {
+                            unknown.insert(place);
+                        });
                     }
-                    vec![0.0; law.flows.len()]
+                    *calls += 1;
+                    if rates(&start, &row, flags, &mut stack).is_ok() {
+                        lost.push((row, *flags));
+                    }
                 }
-            },
-        );
+                vec![0.0; law.flows.len()]
+            }
+        });
     }
     let back = net(ctx, island, places, &laws, &whole);
     // The places of the stores past their aim, with what the error allows.
@@ -230,9 +243,18 @@ fn instead(
     if past.is_empty() {
         return None;
     }
-    let turned = turned(isl, span, &point, &mut stack);
+    let turned = turned(isl, &start, &point, &mut stack);
     let turned = turned.iter().any(|place| past.contains_key(place));
-    if !turned && !laws.iter().any(|(law, _)| has_ramp(law)) {
+    lost.retain(|(law, _)| {
+        let mut reaches = false;
+        for f in &law.flows {
+            into(ctx, island, &f.what, |place, _| {
+                reaches |= past.contains_key(&place);
+            });
+        }
+        reaches
+    });
+    if !turned && lost.is_empty() && !laws.iter().any(|(law, _)| has_ramp(law)) {
         return None;
     }
     let rough = Span {
@@ -244,6 +266,15 @@ fn instead(
     };
     let less = net(ctx, island, places, &laws, &one.amounts);
     let mut thrown = turned;
+    let end = ended(ctx, isl, span.start, &less);
+    let point = Point {
+        values: &end,
+        ..point
+    };
+    for (law, flags) in &lost {
+        *calls += 1;
+        thrown |= rates(&point, law, flags, &mut stack).is_ok();
+    }
     for (law, _) in laws.iter().filter(|(law, _)| has_ramp(law)) {
         for f in &law.flows {
             into(ctx, island, &f.what, |place, _| {
@@ -254,6 +285,17 @@ fn instead(
         }
     }
     thrown.then_some((one, true))
+}
+
+/// What the stores of the island hold after this change. None passes its limits, for no more is posted than there is and than fits.
+fn ended(ctx: &Ctx<'_>, isl: &Island, start: &[f64], change: &[f64]) -> Vec<f64> {
+    let all = start.iter().zip(change).zip(&isl.slots);
+    all.map(|((x, d), slot)| {
+        let row = ctx.stores.row(*slot);
+        let end = row.and_then(|r| r.lo).map_or(x + d, |lo| lo.max(x + d));
+        row.and_then(|r| r.hi).map_or(end, |hi| hi.min(end))
+    })
+    .collect()
 }
 
 /// As [`reach`], with the place in the island of each store that belongs to it.
@@ -282,21 +324,23 @@ fn net(
     sum
 }
 
-/// The places of the stores that a condition reads which is not at `end` what it was at the start of the step: whether a law acts, or a side
-/// of an `if` in a running row that acts. Dated rows are left out: their condition is asked only at their dates.
-fn turned(isl: &Island, span: Span<'_>, end: &Point<'_>, stack: &mut Vec<f64>) -> BTreeSet<usize> {
+/// The places of the stores that a condition reads which is not at `end` what it was at the `start` of the step: whether a law acts, or a side
+/// of an `if` in a running row that acts. That there is something of all it eats is such a condition too. Dated rows are left out: their
+/// condition is asked only at their dates.
+fn turned(
+    isl: &Island,
+    start: &Point<'_>,
+    end: &Point<'_>,
+    stack: &mut Vec<f64>,
+) -> BTreeSet<usize> {
     let ctx = end.ctx;
-    let start = Point {
-        ctx,
-        values: span.start,
-        at_ms: span.start_ms,
-    };
     let mut places = BTreeSet::new();
     for law in isl.laws.iter().filter_map(|l| ctx.binding.laws.get(*l)) {
-        if law.leaves.is_empty() || matches!(law.pulse, Pulse::Dated { .. }) {
+        let always = law.leaves.is_empty() && law.eats.is_empty();
+        if always || matches!(law.pulse, Pulse::Dated { .. }) {
             continue;
         }
-        let (was, now) = (flags(&start, law, stack), flags(end, law, stack));
+        let (was, now) = (flags(start, law, stack), flags(end, law, stack));
         let chooses = law.pulse == Pulse::Running && was.on && was.ifs != now.ifs;
         if was.on == now.on && !chooses {
             continue;
@@ -308,6 +352,14 @@ fn turned(isl: &Island, span: Span<'_>, end: &Point<'_>, stack: &mut Vec<f64>) -
                 let read = gauge(ctx, *n).map_or(Vec::new(), |g| g.stores());
                 places.extend(read.iter().filter_map(|s| Some(seat(ctx, *s)?.place)));
             }
+        }
+        if was.on != now.on {
+            let there = |at: &Point<'_>, s: SlotId| level(ctx, at.values, s) > 0.0;
+            let ends = law
+                .eats
+                .iter()
+                .filter(|s| there(start, **s) != there(end, **s));
+            places.extend(ends.filter_map(|s| Some(seat(ctx, *s)?.place)));
         }
     }
     places
@@ -967,6 +1019,11 @@ mod tests {
         let node = json!({
             "stuff": {"k1": "10 kg"}, "state": {"x": x, "y": "0"}, "par": {"up": "1 s^-1"}
         });
+        ran(book, node, until)
+    }
+
+    /// The world after so many ms, with the thing `t` of this one node `a` in it, and its gaps.
+    fn ran(book: Value, node: Value, until: Ms) -> (World, Vec<String>) {
         let things = json!({"t": {"nodes": {"a": node}}});
         let mut s = Sources::default();
         s.add("book", &book.to_string()).unwrap();
@@ -1313,6 +1370,72 @@ mod tests {
         let (w, gaps) = after_from("10", 1000, json!([chooses]));
         assert_eq!(gaps, [TOO_FAST]);
         near(&w, "x", 1.0, 1e-3);
+    }
+
+    /// 10 kg of k1 and 1 kg of k2 after a second. Each law turns k1 into k2 by its rate; `reverse` says if it can turn it back.
+    fn turned_over(rows: &[(&str, &str, bool)]) -> (World, Vec<String>) {
+        let laws = rows
+            .iter()
+            .map(|(id, rate, _)| json!({"id": id, "on": ["a", "r"], "do": [{"turn": rate}]}));
+        let reactions = rows.iter().map(|(id, _, reverse)| {
+            let mut row =
+                json!({"id": format!("by {id}"), "by": [id], "turn": {"k1": -1, "k2": 1}});
+            if *reverse {
+                row["reverse"] = json!(true);
+            }
+            row
+        });
+        let book = json!({
+            "world": {"T_air": "300 K"},
+            "kinds": {
+                "k1": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"},
+                "k2": {"of": {"e": 1}, "c_p": "1000 J kg^-1 K^-1"}
+            },
+            "reactions": reactions.collect::<Vec<_>>(),
+            "laws": laws.collect::<Vec<_>>()
+        });
+        let node = json!({"stuff": {"k1": "10 kg", "k2": "1 kg"}});
+        ran(book, node, 1000)
+    }
+
+    /// It has no `when`, but it sleeps when nothing is left, and past its aim it would run backwards. Neither may be where it is thrown to.
+    #[test]
+    fn a_stiff_reaction_that_cannot_run_backwards_stops_at_its_aim() {
+        for (rate, told) in [
+            ("1000 s^-1*(a.kg.k1-1 kg)", false),
+            // Thrown past the aim, but not to the end of the store.
+            ("2600 s^-1*(a.kg.k1-1 kg)", true),
+            ("5000 s^-1*(a.kg.k1-1 kg)", true),
+            ("30000 s^-1*(a.kg.k1-1 kg)", true),
+            ("5000 s^-1*(a.kg.k1-7 kg)", true),
+        ] {
+            let aim = if rate.contains("7 kg") { 7.0 } else { 1.0 };
+            let (w, gaps) = turned_over(&[("l1", rate, false)]);
+            assert_eq!(gaps.iter().any(|g| g == TOO_FAST), told, "{rate}: {gaps:?}");
+            near(&w, "kg.k1", aim, 5e-3);
+            near(&w, "kg.k2", 11.0 - aim, 5e-3);
+        }
+    }
+
+    #[test]
+    fn a_stiff_reaction_that_uses_all_up_is_no_gap() {
+        for rate in ["5000 s^-1*a.kg.k1", "30000 s^-1*a.kg.k1"] {
+            let (w, gaps) = turned_over(&[("l1", rate, false)]);
+            assert!(gaps.is_empty(), "{rate}: {gaps:?}");
+            near(&w, "kg.k1", 0.0, 1e-6);
+            near(&w, "kg.k2", 11.0, 1e-6);
+        }
+    }
+
+    /// The stiff one can turn back by itself, but the slow one must not fall asleep because of it.
+    #[test]
+    fn what_a_reaction_eats_is_not_thrown_to_its_end_by_another() {
+        let (w, gaps) = turned_over(&[
+            ("l1", "5000 s^-1*(a.kg.k1-1 kg)", true),
+            ("l2", "0.001 kg s^-1", false),
+        ]);
+        assert_eq!(gaps, [TOO_FAST]);
+        near(&w, "kg.k1", 1.0, 5e-3);
     }
 
     #[test]
