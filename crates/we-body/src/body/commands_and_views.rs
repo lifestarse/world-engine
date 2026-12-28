@@ -578,6 +578,19 @@ impl Body {
             chest_sev: 0,
             neck_sev: 0,
             head_sev,
+            // Neither chest nor neck speaks here; the head eases with the healing of each wound, as in `speech_budget`.
+            chest_mult: None,
+            neck_mult: None,
+            head_mult: Some(
+                self.wounds
+                    .iter()
+                    .filter(|w| w.part == BodyPart::Head)
+                    .map(|w| {
+                        let full = crate::speech::sev_mult(&p.cfg.speech_mults.head, w.severity);
+                        full + (1.0 - full) * w.healed.clamp(0.0, 1.0)
+                    })
+                    .fold(1.0, f64::min),
+            ),
             shock_class: crate::bleeding::shock_class_of(self.blood.lost_l, self.blood_volume_l()),
             arousal: self.arousal.level,
             shiver: 0.0,
