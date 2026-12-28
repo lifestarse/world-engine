@@ -1,0 +1,69 @@
+{
+ "hearth_house": {
+  "nodes": {
+   "bed": {
+    "stuff": {
+     "dry_wood": "5 kg",
+     "rock": "0.5 kg"
+    },
+    "T": "283.15 K",
+    "par": {
+     "kg0": "5 kg",
+     "dense": "500 kg m^-3",
+     "stick": "0.04 m",
+     "gap": "0.1",
+     "face": "0.5 m^2",
+     "lid": "0.4 m^2",
+     "spread": "120 s",
+     "shines": "0",
+     "lumens": "0.16 lm W^-1",
+     "cg1": "1 J kg^-1 K^-1"
+    },
+    "state": {
+     "lit": "0.02"
+    }
+   },
+   "room": {
+    "stuff": {
+     "nitrogen": "46 kg",
+     "oxygen": "14 kg",
+     "soil": "4000 kg"
+    },
+    "T": "283.15 K"
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg"
+    },
+    "T": "278.15 K"
+   }
+  },
+  "links": [
+   {
+    "a": "bed",
+    "b": "room",
+    "par": {
+     "draught": "20 W K^-1",
+     "view": "1"
+    }
+   },
+   {
+    "a": "bed",
+    "b": "here",
+    "par": {
+     "opening": "0.05 m^2",
+     "draught": "10 W K^-1"
+    }
+   },
+   {
+    "a": "room",
+    "b": "here",
+    "par": {
+     "draught": "150 W K^-1"
+    }
+   }
+  ]
+ }
+}

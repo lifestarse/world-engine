@@ -199,11 +199,11 @@ fn heat_at(s: &mut PlaceScope<'_>, e: &End) -> Result<Option<Code>> {
 }
 
 /// The temperature of a node. None for an outside node that holds nothing with a heat capacity: its heat never changes and nothing here needs
-/// its temperature, so it is not lacking.
+/// its temperature, so it is not lacking. In a hosted world it always has one.
 fn warm(s: &mut PlaceScope<'_>, letter: &str) -> Result<Option<Code>> {
     let (book, stores) = (s.book, s.stores);
     let spot = s.spot(letter)?;
-    if !spot.outside {
+    if !spot.outside || spot.room.is_some() {
         return Ok(Some(Code::new(s.of_node(letter, "T")?)?));
     }
     let t: std::result::Result<f64, Stop> =

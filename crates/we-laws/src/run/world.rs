@@ -11,6 +11,7 @@
 use super::bind::{Binding, Change, Island, Pulse};
 use super::books::{AccountRow, Totals};
 use super::grains::Grains;
+use super::host::Rooms;
 use super::kept::{Kept, List, Undo};
 use super::place::{Pace, Places, FIRST_STEP_MS};
 use super::signal::Signals;
@@ -120,6 +121,8 @@ pub struct World {
     /// In the order of time; among equal instants in the order in which they were told.
     pub(super) events: List<Event>,
     pub(super) book_changed: bool,
+    /// What its outside is like is told ([`super::host`]). It never changes.
+    pub(super) hosted: bool,
     waiting: Waiting,
     pub(super) steps: u64,
     pub(super) calls: u64,
@@ -168,6 +171,7 @@ impl World {
             gaps: Kept::default(),
             events: List::default(),
             book_changed: false,
+            hosted: false,
             waiting: Waiting::default(),
             steps: 0,
             calls: 0,
@@ -185,10 +189,24 @@ impl World {
     /// Every other island keeps the step in which it is, to the bit.
     ///
     /// Events that wait keep what they remember, as long as their law acts at the same place.
+    ///
+    /// Refused in a hosted world: there each outside node stands in a room ([`World::place_in`]).
     pub fn place(&mut self, id: &str, thing: &Thing) -> Result<()> {
+        if self.hosted {
+            let why = "this world is hosted; use place_in, which says in which room it stands";
+            return Err(LawsError::why(why).at(&format!("thing {id}")));
+        }
+        self.put(id, thing, None)
+    }
+
+    /// Places a thing ([`World::place`]), in a hosted world with the rooms of its outside nodes.
+    pub(super) fn put(&mut self, id: &str, thing: &Thing, rooms: Option<&Rooms>) -> Result<()> {
         let nodes = thing.nodes.keys().map(|n| format!("{id}.{n}"));
         let nodes: BTreeSet<String> = nodes.collect();
-        let put = |w: &mut World| w.places.add(&w.book, &mut w.stores, id, thing, w.now_ms);
+        let put = |w: &mut World| {
+            let (book, now) = (&w.book, w.now_ms);
+            w.places.add_in(book, &mut w.stores, id, thing, now, rooms)
+        };
         self.deed(|w| {
             w.bring_touched(&nodes, put)?;
             put(w)?;

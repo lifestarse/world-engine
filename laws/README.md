@@ -10,6 +10,7 @@ flows stands here, not in Rust.
 | `library.json` | 587 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
 | `book.json` | the constants of the world, cycles, words, kinds, reactions, 20 laws, carriers and tests on kinds |
 | `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet |
+| `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney |
 
 A charge is only an amount of energy in joules.
 
@@ -75,6 +76,20 @@ What is sent can be watched from any distance, without a node that hears it. Put
 
 `seen` lists what of the light and the heat rays is felt 3 m and 1 km away, after how many ms it gets there, and whether it is too
 faint to be felt. A distance is a number and `mm`, `cm`, `m` or `km`.
+
+## The house with a hearth
+
+`house.json` stands in a file of its own and is not among the shipped things: name it to run it.
+
+    we laws run laws/house.json --for 2h --at 30m --at 1h
+
+At 278.15 K outside the 5 kg of wood are gone after about 29 minutes. The room, 283.15 K at the start, has 300.35 K after 30 minutes and
+298.51 K after 1 hour, and then cools toward the air outside. `crates/we-laws/tests/run_house.rs` compares this with numbers worked out apart from the kernel.
+
+* Chosen numbers (estimate), not measured ones: the conductances (`draught`), the chimney (`opening`), the mass of the walls (4000 kg of soil)
+  and the stone in the bed (0.5 kg of rock, for ash and hearth floor). Without the stone the last crumb of wood is all that holds heat in the bed, and
+  at some temperatures outside the kernel tells the gap `too fast` at the end of the fire.
+* Left out: loads on the house, moist wood, smoke in the room, refilling, and the air of the room as food of the fire. The fire takes its air from outside.
 
 ## What travels
 

@@ -112,7 +112,7 @@ impl World {
             self.signals
                 .put_air(&self.places, now.emitter.clone(), air.clone());
             for hearer in hearers {
-                self.tell(&now.emitter, &air, &hearer, &mut then)?;
+                self.tell_hearer(&now.emitter, &air, &hearer, &mut then)?;
             }
         }
         self.moved(&binding, island, &mut then)?;
@@ -232,7 +232,7 @@ impl World {
             self.signals
                 .put_air(&self.places, emitter.clone(), air.clone());
             for hearer in self.hearers(&row.carrier, &law.site.a) {
-                self.tell(&emitter, &air, &hearer, &mut then)?;
+                self.tell_hearer(&emitter, &air, &hearer, &mut then)?;
             }
         }
         Ok(())
@@ -267,7 +267,7 @@ impl World {
             }
         }
         for (emitter, air, node) in new {
-            self.tell(&emitter, &air, &node, &mut then)?;
+            self.tell_hearer(&emitter, &air, &node, &mut then)?;
         }
 
         let mut asked = Vec::new();
@@ -315,7 +315,7 @@ impl World {
             self.signals.note_sender(&sender, then.at_ms, Some(air));
         }
         for hearer in hearers {
-            self.tell(emitter, &nothing, &hearer, then)?;
+            self.tell_hearer(emitter, &nothing, &hearer, then)?;
         }
         self.signals.drop_air(&self.places, &key);
         let before = self.signals.sender_before(&sender, then.at_ms);
@@ -517,7 +517,7 @@ impl World {
         for (sender, air) in self.signals.ended(then.at_ms) {
             for hearer in self.signals.told_at(&sender, then.at_ms) {
                 if isl.nodes.contains(&hearer) || isl.nodes.contains(&air.from) {
-                    self.tell(&sender.0, &air, &hearer, then)?;
+                    self.tell_hearer(&sender.0, &air, &hearer, then)?;
                 }
             }
         }
@@ -548,7 +548,7 @@ impl World {
         } else if self.signals.heard.get(&told).is_some_and(same) {
             return Ok(());
         }
-        self.tell(emitter, air, hearer, then)
+        self.tell_hearer(emitter, air, hearer, then)
     }
 
     /// Tells one hearer what an emitter sends, from the instant of `then` on (`tell`).
@@ -566,7 +566,13 @@ impl World {
     ///   ([`super::instant`]).
     ///
     /// `air`: what the emitter sends now.
-    fn tell(&mut self, emitter: &str, air: &Air, hearer: &str, then: &mut Then) -> Result<()> {
+    fn tell_hearer(
+        &mut self,
+        emitter: &str,
+        air: &Air,
+        hearer: &str,
+        then: &mut Then,
+    ) -> Result<()> {
         let at_ms = then.at_ms;
         let binding = Arc::clone(&self.binding);
         let wave = wave(&binding, &air.carrier)?;

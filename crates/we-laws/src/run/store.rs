@@ -36,6 +36,8 @@ pub enum Owner {
     Node(String),
     /// An account of the outside or of what is under way.
     Account,
+    /// A room of a hosted world: what is told of it ([`super::host`]). It belongs to no node.
+    Room,
 }
 
 /// What does not change while a world runs.
@@ -52,7 +54,7 @@ pub struct StoreRow {
     pub lo: Option<f64>,
     pub hi: Option<f64>,
     /// A kind or an energy of an outside node, or an account: its value never changes, what flows is booked
-    /// ([`Levels::booked`]).
+    /// ([`Levels::booked`]). Also what is told of a room: no step changes it, only the host does.
     pub fixed: bool,
 }
 

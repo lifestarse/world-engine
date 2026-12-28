@@ -14,6 +14,7 @@
 //! | [`step`] | one step of one island: rates, solver, posting, motion, search for changed conditions, events |
 //! | [`world`] | the front door: place, run, look; what a change touches is brought to now and bound anew |
 //! | `waiting` | finished steps that wait for their end, by island |
+//! | [`host`] | a world whose outside is told: rooms, the temperature of the air there, and how it changes |
 //! | `hand` | what comes from outside: give, set |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text |
@@ -38,6 +39,7 @@ pub mod books;
 pub mod gauge;
 pub mod grains;
 mod hand;
+pub mod host;
 pub mod kept;
 pub mod motion;
 pub mod open;

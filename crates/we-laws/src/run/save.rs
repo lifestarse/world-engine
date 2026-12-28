@@ -9,9 +9,13 @@
 //! and for its kg, its shares, h and c_p: with another number there would be mass or warmth from nowhere. The same for the motions of the
 //! book whose speed some node has: a place and a speed are saved as states, and their energy hangs on which inertia belongs to them.
 //!
+//! A hosted world has one key more, `host`: its rooms with their told T, and the room of each outside node ([`super::host`]). These stores stand only
+//! there and not under `stores`.
+//!
 //! Signals are saved whole, with the names and units of what each carrier sends, makes felt and reads (`save_signals`).
 use super::books::kind_of;
 use super::grains::Grains;
+use super::host;
 use super::place::{Node, Pace, Places};
 use super::save_signals;
 use super::step::Memory;
@@ -30,6 +34,7 @@ pub use super::open::load;
 /// what was told before this instant.
 pub const FORMAT: u32 = 4;
 
+/// Beside these a hosted world has [`host::HOST`].
 pub(super) const KEYS: [&str; 18] = [
     "format", "book", "laws", "now_ms", "tol", "kinds", "words", "fields", "motions", "carriers",
     "nodes", "links", "stores", "signals", "memory", "placed", "gaps", "about",
@@ -93,6 +98,10 @@ pub fn save(world: &World) -> Result<String> {
 
     let mut stores = Map::new();
     for (slot, row) in world.stores.by_name() {
+        // It stands under "host".
+        if row.owner == Owner::Room {
+            continue;
+        }
         if row.owner == Owner::Account && row.sort != Sort::Energy {
             let kind = kind_of(book, &row.name)
                 .ok_or_else(|| LawsError::why("holds an unknown kind").at(&row.name))?;
@@ -159,7 +168,7 @@ pub fn save(world: &World) -> Result<String> {
     let parts = world.placed.parts.iter();
     let parts: BTreeMap<&String, String> = parts.map(|(k, g)| (k, g.to_string())).collect();
 
-    let all = json!({
+    let mut all = json!({
         "about": ABOUT,
         "format": FORMAT,
         "book": book.hash.hex(),
@@ -183,6 +192,9 @@ pub fn save(world: &World) -> Result<String> {
         },
         "gaps": gaps,
     });
+    if world.hosted {
+        all[host::HOST] = host::to_json(world);
+    }
     to_canon_string(&all).map_err(|e| LawsError::why(format!("the world cannot be saved: {e}")))
 }
 

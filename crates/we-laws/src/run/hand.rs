@@ -21,7 +21,7 @@ const HAND: &str = "~out.E.given/hand";
 
 impl World {
     /// Gives something from outside, or takes it (negative): joules to `H` (the heat) or a store, or an amount of a kind, which brings
-    /// its heat at the temperature of the node, else of `T_air`. Booked on `~out.E.given/hand` and `~out.M.given/hand/<kind>` (`give`). The island is
+    /// its heat at the temperature of the node, else of `T_air` (refused in a hosted world). Booked on `~out.E.given/hand` and `~out.M.given/hand/<kind>` (`give`). The island is
     /// first brought exactly to now and its look-ahead dropped. Afterwards it is asked what it sends now. More than is there is refused.
     ///
     /// A kind or a field that the node did not have gets a store. Some laws may wake by that, here or where somebody looks at this node. So all islands
@@ -249,8 +249,13 @@ impl World {
         self.stores.shift(account, less)
     }
 
-    /// The temperature of the air of the world, K.
+    /// The temperature of the air of the world, K. In a hosted world nobody knows it for a node inside.
     fn air(&self) -> Result<f64> {
+        if self.hosted {
+            return Err(LawsError::why(
+                "has no temperature, and in a hosted world the T_air of the book would be a guess",
+            ));
+        }
         let units = &self.book.units;
         match self.book.settings.world.get("T_air") {
             Some(q) => q.in_unit(units, &units.parse("K")?),

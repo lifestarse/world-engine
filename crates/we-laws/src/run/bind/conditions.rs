@@ -1,4 +1,5 @@
 //! Conditions of a law taken apart into comparisons, each with its margin (`~conds` and `~ifs` of kernel.py).
+use super::super::gauge::Gauge;
 use super::scope::{goes_over, PlaceScope};
 use super::{Gate, Leaf};
 use crate::book::scope::{over, Over};
@@ -53,7 +54,13 @@ fn leaf(s: &mut PlaceScope<'_>, op: CmpOp, left: &Node, right: &Node) -> Result<
     size.push(size_of);
     size.extend_from_slice(right.ops());
     size.extend([size_of, Op::Add]);
-    let still = |side: &Code| !side.ops().iter().any(|op| matches!(op, Op::Slot(_)));
+    // What is told of a room is as good as a number: no step changes it.
+    let still = |side: &Code| {
+        side.ops().iter().all(|op| match op {
+            Op::Slot(n) => s.gauges.get(*n).is_some_and(Gauge::is_told),
+            _ => true,
+        })
+    };
     let threshold = [right, left].into_iter().find(still);
     Ok(Leaf {
         margin: Code::new(margin)?,

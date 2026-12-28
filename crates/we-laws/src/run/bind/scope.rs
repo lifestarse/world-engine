@@ -193,11 +193,12 @@ pub(super) struct Neighbour {
 /// The names of one law at one place.
 ///
 /// * Everything kept in an outside node, every `par` and every constant is an `Op::Const` (but for the temperature of a side that
-///   gives only when a flow runs back, see `content` in acts.rs). The rest is `Op::Slot(n)`,
+///   gives only when a flow runs back, see `content` in acts.rs, and for `T` in a hosted world, which is told). The rest is `Op::Slot(n)`,
 ///   n a number of [`Gauges`].
 /// * A word that the place does not have is put into `lacks` with the letter it was asked with, and the name is an error;
 ///   the builder sees `lacks` and lets the law sleep. An error with empty `lacks` and `wants` is a real refusal.
-/// * `a.T` and `a.C` of an outside node without heat capacity: `T` is lacking.
+/// * `a.T` and `a.C` of an outside node without heat capacity: `T` is lacking. In a hosted world `T` is told all the same, `C` is lacking, and
+///   to read `heat` of an outside node is refused.
 /// * `a.kg.<kind>` that the node does not hold is 0; a tag nobody there has is 0.
 /// * `l.far` needs x, y and z of both ends; they may be states or numbers. The one that is missing is lacking, such as `b.z`.
 /// * `sum(x)`, `most(x)`, `least(x)` go over the links at `a` in the order of their names; `b` is the other end (a or b of the
@@ -479,16 +480,16 @@ impl<'a> PlaceScope<'a> {
         Ok(Named { ops, ty })
     }
 
-    /// A gauge of a node. What an outside node keeps never changes, so it is worked out now.
+    /// A gauge of a node. What an outside node keeps never changes, so it is worked out now; but what is told of its room does.
     fn gauge(&mut self, letter: &str, spot: &Spot, word: &str, gauge: Gauge) -> Result<Vec<Op>> {
-        if !spot.outside || gauge.is_clock() {
+        if !spot.outside || gauge.is_clock() || gauge.is_told() {
             let name = format!("{} {word}", spot.name);
             return Ok(vec![Op::Slot(self.gauges.number(&name, || gauge)?)]);
         }
         let value: std::result::Result<f64, Stop> = gauge.read(&AsTheyAre(self.stores));
         match value {
             Ok(x) => Ok(vec![Op::Const(x)]),
-            Err(Stop::Math(EMPTY)) => Err(self.lacking(format!("{letter}.T"))),
+            Err(Stop::Math(EMPTY)) => Err(self.lacking(format!("{letter}.{word}"))),
             Err(stop) => Err(self.book.library.explain(stop)),
         }
     }
@@ -523,12 +524,21 @@ impl<'a> PlaceScope<'a> {
             .iter()
             .filter_map(|(id, s)| Some((*s, book.kinds.get(id)?)));
         let gauge = match what {
-            "T" => Gauge::Temperature(Warmth::of(book, spot)),
+            "T" => Gauge::temperature(book, spot),
             "C" => {
                 if spot.outside {
-                    self.of_node(letter, "T")?;
+                    // Is there anything that holds heat? With a told T only the capacity can be lacking.
+                    let word = if spot.room.is_some() { "C" } else { "T" };
+                    let warm = Gauge::Temperature(Warmth::of(book, spot));
+                    self.gauge(letter, spot, word, warm)?;
                 }
                 Gauge::Capacity(Warmth::of(book, spot))
+            }
+            "heat" if spot.room.is_some() => {
+                return Err(LawsError::why(format!(
+                    "reads {letter}.heat, but {} is outside in a hosted world; its T is told, its heat is not known",
+                    spot.name
+                )));
             }
             "heat" => Gauge::Heat(Warmth::of(book, spot)),
             "m" => Gauge::mass(book, spot),

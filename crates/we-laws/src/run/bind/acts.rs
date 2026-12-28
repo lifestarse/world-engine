@@ -2,7 +2,7 @@
 //!
 //! In each function all that a place may lack is asked for before the first failure is given back, so that the list of
 //! lacking words becomes whole.
-use super::super::gauge::{Gauge, Warmth};
+use super::super::gauge::Gauge;
 use super::super::store::SlotId;
 use super::super::T0;
 use super::build::Way;
@@ -232,7 +232,7 @@ fn content(s: &mut PlaceScope<'_>, kind: &Kind, letter: &str, course: Course) ->
             Course::On => ops.extend(s.of_node(letter, "T")?),
             Course::Back => {
                 let (book, spot) = (s.book, s.spot(letter)?);
-                let make = || Gauge::Temperature(Warmth::of(book, spot));
+                let make = || Gauge::temperature(book, spot);
                 let name = format!("{} T", spot.name);
                 ops.push(Op::Slot(s.gauges.number(&name, make)?));
             }

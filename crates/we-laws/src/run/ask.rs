@@ -136,8 +136,12 @@ impl World {
                 .collect()
         };
         match word {
-            "T" => return read(Gauge::Temperature(Warmth::of(book, n)), "K"),
+            "T" => return read(Gauge::temperature(book, n), "K"),
             "C" => return read(Gauge::Capacity(Warmth::of(book, n)), "J K^-1"),
+            "heat" if n.room.is_some() => {
+                let why = "is outside in a hosted world; its T is told, its heat is not known";
+                return Err(LawsError::why(why).at(&n.name));
+            }
             "heat" => return read(Gauge::Heat(Warmth::of(book, n)), "J"),
             "m" => return read(Gauge::mass(book, n), "kg"),
             "gas" => {
@@ -209,7 +213,8 @@ impl World {
 
     /// All words of a node that change: `T`, kinds, stores, states, what it hears, in this order, each group by name.
     ///
-    /// `T` only if something in it can hold heat. Of an outside node nothing changes. A link has its states.
+    /// `T` only if something in it can hold heat. Of an outside node nothing changes, but in a hosted world its `T`, which is told. A link has its
+    /// states.
     pub fn words(&self, node: &str) -> Result<Vec<String>> {
         let Some(n) = self.places.nodes.get(node) else {
             let link = self.places.links.get(node);
@@ -217,7 +222,8 @@ impl World {
             return Ok(link.state.keys().cloned().collect());
         };
         if n.outside {
-            return Ok(Vec::new());
+            let told = n.room.iter().map(|_| "T".to_string());
+            return Ok(told.collect());
         }
         let mut out = Vec::new();
         if Warmth::of(&self.book, n).can_hold_heat() {
@@ -413,6 +419,7 @@ fn all_of_node(n: &Node) -> Vec<String> {
     let mut out: Vec<String> = ["T", "m", "C", "heat", "gas", "gaskg", "age"]
         .map(String::from)
         .into();
+    out.retain(|word| word != "heat" || n.room.is_none());
     out.extend(n.stuff.keys().map(|id| format!("kg.{id}")));
     let named = n.energy.keys().chain(n.state.keys()).chain(n.par.keys());
     out.extend(named.cloned());
