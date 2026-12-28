@@ -103,6 +103,18 @@ pub struct WeatherSample {
     pub fog: bool,
 }
 
+/// \[NEW\] The air of one row of the weather with its own beginning and end. The rows are the hours of the
+/// source, which need not begin at full hours of the world.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AirRow {
+    /// Air temperature through the whole row, C, always finite.
+    pub air_c: f64,
+    /// The first instant of the row.
+    pub from: Instant,
+    /// The first instant after the row; None = the row has no end.
+    pub until: Option<Instant>,
+}
+
 /// Bridge to the weather engine (the adapter lives in we-cosmos / we-world).
 pub trait WeatherOracle {
     /// Weather at a point and instant; None = unknown (never substituted by a clear sky).
@@ -119,6 +131,11 @@ pub trait WeatherOracle {
     }
     /// \[NEW\] Air pressure at the ground of a point, hPa. None = this oracle does not know it.
     fn pressure_hpa(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<f64> {
+        None
+    }
+    /// \[NEW\] The row of the weather that holds at an instant: `from <= at < until`, with the `air_c` that
+    /// `at` gives. None = the weather is unknown, or this oracle does not know its hours (the default).
+    fn air_row(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<AirRow> {
         None
     }
 }
@@ -489,6 +506,14 @@ mod tests {
 
     fn weather(air_c: f64, snow_mm_h: f64) -> Option<Arc<dyn WeatherOracle>> {
         Some(Arc::new(Still(WeatherSample { air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow_mm_h, snow_mm_h, fog: false })))
+    }
+
+    /// Who knows the weather of an instant alone does not know when it changes.
+    #[test]
+    fn an_oracle_without_hours_gives_no_row_of_air() {
+        let w = weather(3.0, 0.0).expect("weather");
+        assert_eq!(w.at(45.0, 10.0, Instant::ZERO).map(|s| s.air_c), Some(3.0));
+        assert_eq!(w.air_row(45.0, 10.0, Instant::ZERO), None);
     }
 
     fn close(got: Option<f64>, want: f64) {

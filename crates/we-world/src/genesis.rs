@@ -32,7 +32,7 @@ use we_cosmos::CosmosError;
 use we_names::NameService;
 use we_perception::knowledge::seed::SEED_CONF;
 use we_perception::knowledge::{Learn, Value};
-use we_sim::oracles::{PolityFacts, PolityOracle, PolityUnavailable, WeatherOracle};
+use we_sim::oracles::{AirRow, PolityFacts, PolityOracle, PolityUnavailable, WeatherOracle};
 use we_sim::state::{PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
 use we_society::civ::space::TargetProvider;
@@ -356,6 +356,10 @@ impl WeatherOracle for ConstWeather {
     fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
         Some(self.0)
     }
+    /// One row without an end. It has no beginning to tell either, so it is given from the instant asked.
+    fn air_row(&self, _lat: f64, _lon: f64, at: Instant) -> Option<AirRow> {
+        self.0.air_c.is_finite().then_some(AirRow { air_c: self.0.air_c, from: at, until: None })
+    }
 }
 
 /// The polity oracle of a genesis world (w1 3.5.1, 3.22.1). Two queries of the `Society` port
@@ -517,3 +521,22 @@ pub use oracle_bundle::*;
 
 mod populate;
 pub use populate::*;
+
+#[cfg(test)]
+mod const_weather_tests {
+    use super::*;
+
+    #[test]
+    fn constant_weather_is_one_row_without_an_end() {
+        let bare = EngineConfig::bare().bare_weather.expect("the weather of a bare world");
+        let w = ConstWeather(WeatherSample { air_c: -7.3, ..bare });
+        for at in [Instant::ZERO, Instant::at_minute(-24), Instant::at_minute(1_000_000)] {
+            let row = w.air_row(45.0, 10.0, at).expect("row");
+            assert_eq!(row, AirRow { air_c: -7.3, from: at, until: None });
+            assert_eq!(w.at(45.0, 10.0, at).expect("sample").air_c.to_bits(), row.air_c.to_bits());
+        }
+        for air_c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(ConstWeather(WeatherSample { air_c, ..bare }).air_row(45.0, 10.0, Instant::ZERO), None);
+        }
+    }
+}
