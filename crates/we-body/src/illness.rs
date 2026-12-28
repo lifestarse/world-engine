@@ -32,18 +32,39 @@ pub struct IllnessSpec {
 
 /// The common cold, the one Python entry: incubation 2 days, course 7-10 days, virulence 0.3. // [unverified]
 pub fn common_cold() -> IllnessSpec {
-    IllnessSpec { name: "common_cold".into(), incubation_days: 2, days: (7, 10), virulence: 0.3, death_severe: 0.0, immunity_days: Some(365), waterborne: false, diarrhea_per_day: 0 }
+    IllnessSpec {
+        name: "common_cold".into(),
+        incubation_days: 2,
+        days: (7, 10),
+        virulence: 0.3,
+        death_severe: 0.0,
+        immunity_days: Some(365),
+        waterborne: false,
+        diarrhea_per_day: 0,
+    }
 }
 
 /// \[NEW\] 8.6 waterborne dysentery: incubation 1 day, 5-7 days, virulence 0.4, severe deaths 5 %,
 /// 4 diarrhoea episodes per day. // [unverified]
 pub fn dysentery() -> IllnessSpec {
-    IllnessSpec { name: "dysentery".into(), incubation_days: 1, days: (5, 7), virulence: 0.4, death_severe: 0.05, immunity_days: Some(180), waterborne: true, diarrhea_per_day: 4 }
+    IllnessSpec {
+        name: "dysentery".into(),
+        incubation_days: 1,
+        days: (5, 7),
+        virulence: 0.4,
+        death_severe: 0.05,
+        immunity_days: Some(180),
+        waterborne: true,
+        diarrhea_per_day: 4,
+    }
 }
 
 /// The default table.
 pub fn default_illnesses() -> BTreeMap<IllnessId, IllnessSpec> {
-    [common_cold(), dysentery()].into_iter().map(|s| (IllnessId::named(&s.name), s)).collect()
+    [common_cold(), dysentery()]
+        .into_iter()
+        .map(|s| (IllnessId::named(&s.name), s))
+        .collect()
 }
 
 /// \[NEW\] 8.6/8.11 the illness table as a data file: `[[illness]]` entries in TOML (or a JSON
@@ -81,8 +102,15 @@ fn illnesses_from_value(v: serde_json::Value) -> Result<BTreeMap<IllnessId, Illn
         if !seen.insert(s.name.clone()) {
             return Err(format!("illness '{}' listed twice", s.name));
         }
-        if s.name.is_empty() || s.days.0 > s.days.1 || !(0.0..=1.0).contains(&s.virulence) || !(0.0..=1.0).contains(&s.death_severe) {
-            return Err(format!("illness '{}': empty name, days lo > hi, or a share outside 0..1", s.name));
+        if s.name.is_empty()
+            || s.days.0 > s.days.1
+            || !(0.0..=1.0).contains(&s.virulence)
+            || !(0.0..=1.0).contains(&s.death_severe)
+        {
+            return Err(format!(
+                "illness '{}': empty name, days lo > hi, or a share outside 0..1",
+                s.name
+            ));
         }
         table.insert(IllnessId::named(&s.name), s);
     }
@@ -187,22 +215,43 @@ mod tests {
         let t = illnesses_from_toml(src).unwrap();
         assert_eq!(t.len(), 3);
         assert_eq!(t[&IllnessId::named("marsh_fever")].days, (10, 21));
-        assert_eq!(t[&IllnessId::named("common_cold")].incubation_days, 3, "data replaces the built-in");
+        assert_eq!(
+            t[&IllnessId::named("common_cold")].incubation_days,
+            3,
+            "data replaces the built-in"
+        );
         assert_eq!(t[&IllnessId::named("common_cold")].immunity_days, None);
-        let j = illnesses_from_json(r#"{"illness":[{"name":"x","incubation_days":1,"days":[1,2],"virulence":0.1}]}"#).unwrap();
+        let j = illnesses_from_json(
+            r#"{"illness":[{"name":"x","incubation_days":1,"days":[1,2],"virulence":0.1}]}"#,
+        )
+        .unwrap();
         assert!(j.contains_key(&IllnessId::named("x")));
-        assert!(illnesses_from_toml("[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[3,2]\nvirulence=0.1\n").is_err());
+        assert!(illnesses_from_toml(
+            "[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[3,2]\nvirulence=0.1\n"
+        )
+        .is_err());
         assert!(illnesses_from_toml("[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\n[[illness]]\nname=\"a\"\nincubation_days=1\ndays=[1,2]\nvirulence=0.1\n").is_err());
         assert!(illnesses_from_toml("bogus = 1").is_err());
-        assert!(illnesses_from_ron("(illness: [(name: \"a\", incubation_days: 1, days: [3, 2], virulence: 0.1)])").is_err());
+        assert!(illnesses_from_ron(
+            "(illness: [(name: \"a\", incubation_days: 1, days: [3, 2], virulence: 0.1)])"
+        )
+        .is_err());
         assert!(illnesses_from_ron("(bogus: 1)").is_err());
-        assert_eq!(illnesses_from_ron("(illness: [])").unwrap(), illnesses_from_toml("").unwrap());
+        assert_eq!(
+            illnesses_from_ron("(illness: [])").unwrap(),
+            illnesses_from_toml("").unwrap()
+        );
     }
 
     #[test]
     fn stages_and_days() {
         let s = common_cold();
-        let i = Illness { id: IllnessId::named("common_cold"), since: 0.0, days: 7, severe: false };
+        let i = Illness {
+            id: IllnessId::named("common_cold"),
+            since: 0.0,
+            days: 7,
+            severe: false,
+        };
         assert_eq!(i.stage(&s, 2.0 * 1440.0, 1440.0), Stage::Sick);
         assert_eq!(i.stage(&s, 1.0 * 1440.0, 1440.0), Stage::Incubation);
         assert_eq!(i.stage(&s, 9.0 * 1440.0, 1440.0), Stage::Over);

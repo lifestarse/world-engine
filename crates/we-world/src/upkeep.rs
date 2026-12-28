@@ -117,7 +117,11 @@ impl<S: EventStore> Engine<S> {
             };
             // No sky: the constant light of a bare world reads as a sun above the horizon. No
             // terrain: the slope is None, level ground.
-            let hour = surround::sample_hour(&w, self.or.bare.sun_elev_deg, 1000.0 * self.or.bare.physics.pressure_bar);
+            let hour = surround::sample_hour(
+                &w,
+                self.or.bare.sun_elev_deg,
+                1000.0 * self.or.bare.physics.pressure_bar,
+            );
             let out = surround::outside_point(&hour, lux, ground, None);
             s.env = Some(surround::inside_point(&out, s.light, None));
             s.outside = Some(out);
@@ -150,7 +154,15 @@ impl<S: EventStore> Engine<S> {
             .find(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, height, c)
+            self.water_of(
+                &model,
+                &sky.wx,
+                (lat, lon),
+                at,
+                sky.view.flux_ratio,
+                height,
+                c,
+            )
         } else {
             None
         };
@@ -220,7 +232,15 @@ impl<S: EventStore> Engine<S> {
                 return None;
             }
         };
-        let water = self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, DEFAULT_HEIGHT_M, &mut EnvCache::default());
+        let water = self.water_of(
+            &model,
+            &sky.wx,
+            (lat, lon),
+            at,
+            sky.view.flux_ratio,
+            DEFAULT_HEIGHT_M,
+            &mut EnvCache::default(),
+        );
         water?.temp_c
     }
 
@@ -496,7 +516,6 @@ impl<S: EventStore> Engine<S> {
             }
         }
     }
-
 }
 
 #[cfg(test)]

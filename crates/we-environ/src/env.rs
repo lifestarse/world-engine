@@ -77,7 +77,17 @@ pub fn env_of(c: &EnvCtx<'_>) -> EnvResult<EnvPoint> {
     let water = if inside.is_some() {
         None
     } else {
-        c.water.and_then(|(cell, h)| water_at_pressure(cell, h, c.climate.water.as_ref(), c.height_m, SWIM_DEPTH_FRAC, &c.law, w.pressure_hpa))
+        c.water.and_then(|(cell, h)| {
+            water_at_pressure(
+                cell,
+                h,
+                c.climate.water.as_ref(),
+                c.height_m,
+                SWIM_DEPTH_FRAC,
+                &c.law,
+                w.pressure_hpa,
+            )
+        })
     };
     let air_c = inside.and_then(|i| i.air_c).unwrap_or(w.temp_c);
     let gctx = GroundCtx {
@@ -91,7 +101,14 @@ pub fn env_of(c: &EnvCtx<'_>) -> EnvResult<EnvPoint> {
     let ground = ground_at(c.ground, c.climate, &gctx).at;
     let smoke = match inside {
         Some(i) => i.smoke.clone(),
-        None if !c.plumes.is_empty() => Some(smoke_at(&c.plumes, c.xy, w.wind_ms, w.wind_from_deg, w.temp_c, w.pressure_hpa)),
+        None if !c.plumes.is_empty() => Some(smoke_at(
+            &c.plumes,
+            c.xy,
+            w.wind_ms,
+            w.wind_from_deg,
+            w.temp_c,
+            w.pressure_hpa,
+        )),
         None => None,
     };
     let out = inside.is_none();
@@ -125,7 +142,12 @@ mod tests {
     use we_contracts::scales::{Footing, WadeLevel};
     use we_sky::light::sky_of_sun_elevation;
 
-    fn base<'a>(w: &'a WeatherHour, sky: &'a SkyView, cl: &'a CellClimate, g: &'a GroundCell) -> EnvCtx<'a> {
+    fn base<'a>(
+        w: &'a WeatherHour,
+        sky: &'a SkyView,
+        cl: &'a CellClimate,
+        g: &'a GroundCell,
+    ) -> EnvCtx<'a> {
         EnvCtx {
             weather: w,
             sky,
@@ -158,15 +180,26 @@ mod tests {
         let forest = env_of(&c).unwrap();
         assert!((forest.lux / open.lux - math::exp(-2.0)).abs() < 1e-9);
         let mut c = base(&w, &sky, &cl, &g);
-        c.indoors = Some(Indoors { daylight_factor: 0.0137, air_c: Some(18.0), smoke: None });
+        c.indoors = Some(Indoors {
+            daylight_factor: 0.0137,
+            air_c: Some(18.0),
+            smoke: None,
+        });
         let room = env_of(&c).unwrap();
         assert!(room.indoors && room.wind_ms == 0.0 && room.air_c == 18.0);
         assert!((room.lux - open.lux * 0.0137).abs() < 1e-6);
         let mut c = base(&w, &sky, &cl, &g);
-        c.indoors = Some(Indoors { daylight_factor: 0.0, air_c: Some(18.0), smoke: None });
+        c.indoors = Some(Indoors {
+            daylight_factor: 0.0,
+            air_c: Some(18.0),
+            smoke: None,
+        });
         c.sources = vec![SourceAt::new("candle", 1.0, crate::fire::radiant::CANDLE_W)];
         let dark_room = env_of(&c).unwrap();
-        assert!(!dark_room.is_day, "a windowless room is not day at noon, even by candlelight");
+        assert!(
+            !dark_room.is_day,
+            "a windowless room is not day at noon, even by candlelight"
+        );
         let night_w = WeatherHour::calm(5.0, -20.0);
         let night = sky_of_sun_elevation(-20.0, 1.0).unwrap();
         let mut c = base(&night_w, &night, &cl, &g);
@@ -181,8 +214,15 @@ mod tests {
         let w = WeatherHour::calm(15.0, 40.0);
         let sky = sky_of_sun_elevation(40.0, 1.0).unwrap();
         let (cl, g) = (CellClimate::default(), GroundCell::default());
-        let cell = WaterCell { depth_m: Some(0.6), ..Default::default() };
-        let h = Hydro { kind: Some(WaterKind::Lake), lake_depth_m: Some(5.0), ..Default::default() };
+        let cell = WaterCell {
+            depth_m: Some(0.6),
+            ..Default::default()
+        };
+        let h = Hydro {
+            kind: Some(WaterKind::Lake),
+            lake_depth_m: Some(5.0),
+            ..Default::default()
+        };
         let mut c = base(&w, &sky, &cl, &g);
         c.water = Some((&cell, &h));
         c.plumes = vec![Plume::of_burn((-50.0, 0.0), 0.05, 1.0)];
@@ -203,7 +243,9 @@ mod tests {
         let t = env_of(&c2).unwrap();
         let s2 = t.smoke.unwrap();
         assert_eq!(s2.g_m3, smoke.g_m3);
-        assert!((s2.co_ppm.unwrap() - 2.0 * smoke.co_ppm.unwrap()).abs() < 1e-9 * s2.co_ppm.unwrap());
+        assert!(
+            (s2.co_ppm.unwrap() - 2.0 * smoke.co_ppm.unwrap()).abs() < 1e-9 * s2.co_ppm.unwrap()
+        );
         assert!(t.water.unwrap().temp_hours_needed > wa.temp_hours_needed);
     }
 }

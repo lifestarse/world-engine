@@ -12,7 +12,10 @@ pub(super) fn a_bare_world_derives_nothing_and_populates_one_site() {
     assert!(d.model.is_none() && d.home.is_none());
     let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     assert!(gaps.is_empty() && or.weather.is_some() && or.model.is_none());
-    assert!(Arc::ptr_eq(&or.names, &d.names), "one names service per world");
+    assert!(
+        Arc::ptr_eq(&or.names, &d.names),
+        "one names service per world"
+    );
     let (st, _events, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
     assert_eq!((st.people.len(), st.sites.len(), info.persons), (7, 1, 7));
     assert_eq!(info.home_site, BARE_SITE);
@@ -49,7 +52,13 @@ pub(super) fn a_bare_world_derives_nothing_and_populates_one_site() {
 
 /// The rows of s08 3.21 for a home with this city, address and occupation, as we-perception
 /// seeds them.
-pub(super) fn seeding_rows(who: ActorId, city: &str, address: &str, occupation: &str, at: Instant) -> Vec<we_contracts::world::MemoryRow> {
+pub(super) fn seeding_rows(
+    who: ActorId,
+    city: &str,
+    address: &str,
+    occupation: &str,
+    at: Instant,
+) -> Vec<we_contracts::world::MemoryRow> {
     use we_contracts::genesis::TechTier;
     use we_contracts::keys::{BiomeKey, CurrencyKey, PropKey};
     use we_contracts::world::{PlanetRef, ScenePoint, TierKey};
@@ -111,7 +120,12 @@ pub(super) fn starting_facts_are_rows_of_the_seeding_table() {
     st.sites.get_mut(BARE_SITE).unwrap().name = Some("Oakford".into());
     let p = st.people.get_mut(head).unwrap();
     p.core.occupation = Some("miller".into());
-    let address = p.ext.address.as_ref().expect("genesis houses the head").to_string();
+    let address = p
+        .ext
+        .address
+        .as_ref()
+        .expect("genesis houses the head")
+        .to_string();
     st.knowledge = we_perception::knowledge::Ledger::new(seed);
     let mut events = Vec::new();
     starting_knowledge(&mut st, &BTreeSet::from([head]), &mut events);
@@ -135,7 +149,11 @@ pub(super) fn starting_facts_are_rows_of_the_seeding_table() {
         assert_eq!((r.conf, r.imp), (conf, imp), "{key}");
         let row = table.iter().find(|x| x.fact_id.as_str() == key).expect(key);
         assert_eq!(row.value.get(), &r.value.to_json(), "{key}");
-        assert_eq!((row.source, row.confidence, row.importance), (r.source, r.conf, r.imp), "{key}");
+        assert_eq!(
+            (row.source, row.confidence, row.importance),
+            (r.source, r.conf, r.imp),
+            "{key}"
+        );
     }
 }
 
@@ -159,7 +177,11 @@ pub(super) fn a_genesis_name_the_generator_refuses_is_a_gap() {
         let some = st.people.get(head).unwrap().core.name.is_some();
         let code = format!("{}:{head:?}:", we_sim::vital::NAME_GAP);
         let gap = matches!(&events[..], [SimEvent::Gap { code: c }] if c.starts_with(&code));
-        assert_eq!((some, events.is_empty()), (!gap, !gap), "{lang}: {events:?}");
+        assert_eq!(
+            (some, events.is_empty()),
+            (!gap, !gap),
+            "{lang}: {events:?}"
+        );
         some
     };
     assert!((0..40).any(|lang| named(&or, lang)));
@@ -172,7 +194,10 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
     use we_contracts::genesis::PlanetPreset;
     // A star has at most 12 planets, so index 12 names none. The path comes from the user's spec:
     // a wrong input, not a failure of the cosmos model.
-    let spec = GenesisSpec { planet_preset: PlanetPreset::Path([0, 0, 0, 0, 12]), ..GenesisSpec::default() };
+    let spec = GenesisSpec {
+        planet_preset: PlanetPreset::Path([0, 0, 0, 0, 12]),
+        ..GenesisSpec::default()
+    };
     assert!(spec.check().is_ok(), "only the cosmos knows the fan-out");
     match derive(WorldSeed(1), &spec, &small_cfg()) {
         Err(GenesisError::Spec(e)) => assert!(e.contains("component 4 = 12"), "{e}"),
@@ -180,30 +205,68 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
         Ok(d) => panic!("a world on {:?}", d.model.map(|m| m.refs.clone())),
     }
     // So are a negative index and a species the planet does not have.
-    assert!(matches!(cosmos_error(CosmosError::NegativeComponent { index: 0, value: -1 }), GenesisError::Spec(_)));
-    assert!(matches!(cosmos_error(CosmosError::MissingSpecies(SpeciesId(5))), GenesisError::Spec(_)));
+    assert!(matches!(
+        cosmos_error(CosmosError::NegativeComponent {
+            index: 0,
+            value: -1
+        }),
+        GenesisError::Spec(_)
+    ));
+    assert!(matches!(
+        cosmos_error(CosmosError::MissingSpecies(SpeciesId(5))),
+        GenesisError::Spec(_)
+    ));
     // A failure of the model itself is not blamed on the spec.
-    assert!(matches!(cosmos_error(CosmosError::NoSky("no orbit".into())), GenesisError::Cosmos(_)));
-    assert!(matches!(cosmos_error(CosmosError::FounderUnfit), GenesisError::Cosmos(_)));
+    assert!(matches!(
+        cosmos_error(CosmosError::NoSky("no orbit".into())),
+        GenesisError::Cosmos(_)
+    ));
+    assert!(matches!(
+        cosmos_error(CosmosError::FounderUnfit),
+        GenesisError::Cosmos(_)
+    ));
 }
 
 /// A full world on a coarse planet.
 pub(super) fn small_cfg() -> EngineConfig {
-    EngineConfig { cosmos_subdiv: 2, ..EngineConfig::default() }
+    EngineConfig {
+        cosmos_subdiv: 2,
+        ..EngineConfig::default()
+    }
 }
 
 /// The same with a chronicle that has the space branch.
 pub(super) fn space_cfg() -> EngineConfig {
     use we_contracts::genesis::{ChronicleConfig, TechConfig};
-    let tech = TechConfig::Chronicle(ChronicleConfig { space: true, ..ChronicleConfig::default() });
-    EngineConfig { tech, ..small_cfg() }
+    let tech = TechConfig::Chronicle(ChronicleConfig {
+        space: true,
+        ..ChronicleConfig::default()
+    });
+    EngineConfig {
+        tech,
+        ..small_cfg()
+    }
 }
 
 /// The life service and the genesis planet of a seed, built as `derive` does, with the biosphere
 /// of the snapshot year (`first_home` replaces it for each candidate year).
-pub(super) fn planet_of(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig) -> Result<(LifeService, PlanetModel), CosmosError> {
-    let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: cfg.cosmos_subdiv, ..CosmosConfig::default() }).unwrap();
-    let life = LifeService::new(LifeConfig { human_share: cfg.human_share }, None).unwrap();
+pub(super) fn planet_of(
+    seed: WorldSeed,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+) -> Result<(LifeService, PlanetModel), CosmosError> {
+    let cosmos = PlanetCosmosService::new(CosmosConfig {
+        subdiv: cfg.cosmos_subdiv,
+        ..CosmosConfig::default()
+    })
+    .unwrap();
+    let life = LifeService::new(
+        LifeConfig {
+            human_share: cfg.human_share,
+        },
+        None,
+    )
+    .unwrap();
     let planet = cosmos.try_genesis_world(seed, spec)?;
     let mut model = assemble(&cosmos, &planet)?;
     let year = model.window.snapshot;
@@ -212,9 +275,15 @@ pub(super) fn planet_of(seed: WorldSeed, spec: &GenesisSpec, cfg: &EngineConfig)
 }
 
 impl TargetProvider for BrokenSky {
-    fn targets(&self, _: &CivWorld) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError> {
+    fn targets(
+        &self,
+        _: &CivWorld,
+    ) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError>
+    {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Err(we_society::civ::space::TargetError("the star map is torn".into()))
+        Err(we_society::civ::space::TargetError(
+            "the star map is torn".into(),
+        ))
     }
     fn minds(&self, _: &CivWorld, _: &we_society::civ::chronicle::SpaceTarget, _: f64) -> bool {
         false
@@ -228,13 +297,18 @@ pub(super) fn a_broken_star_map_ends_genesis_at_the_first_year() {
     let spec = GenesisSpec::default();
     let (life, model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
     let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let society = SocietyEngine::new(cfg.tech.clone(), world_names()).with_targets(Arc::new(BrokenSky(asked.clone())));
+    let society = SocietyEngine::new(cfg.tech.clone(), world_names())
+        .with_targets(Arc::new(BrokenSky(asked.clone())));
     match first_home(model, &life, society, &spec, &cfg) {
         Err(GenesisError::Cosmos(e)) => assert_eq!(e, "space targets: the star map is torn"),
         Err(e) => panic!("not a cosmos error: {e}"),
         Ok(_) => panic!("a home under a broken star map"),
     }
-    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "another year was tried");
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "another year was tried"
+    );
 }
 
 #[test]
@@ -246,7 +320,13 @@ pub(super) fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
     model.conditions.star_age_gyr = f64::NAN;
     // The conditions are the same in every year: neither a year without a biosphere nor a home
     // under the biosphere the model already has.
-    match first_home(model, &life, SocietyEngine::new(cfg.tech.clone(), world_names()), &spec, &cfg) {
+    match first_home(
+        model,
+        &life,
+        SocietyEngine::new(cfg.tech.clone(), world_names()),
+        &spec,
+        &cfg,
+    ) {
         Err(GenesisError::Cosmos(e)) => assert!(e.contains("star_age_gyr"), "{e}"),
         Err(e) => panic!("not a cosmos error: {e}"),
         Ok(_) => panic!("a home on a planet the life model refuses"),
@@ -269,7 +349,9 @@ pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     // The law times the area of the tiers gives back the impacts of the orbits, at both fitted diameters.
     let law = r.impact.expect("an impact law");
     for d in [IMPACT_FIT_KM.0, IMPACT_FIT_KM.1] {
-        let want = we_astro::orbits::impacts::total_impact_rate(&model.system, &model.system.home, d, t).unwrap();
+        let want =
+            we_astro::orbits::impacts::total_impact_rate(&model.system, &model.system.home, d, t)
+                .unwrap();
         let got = input.area() * law.coeff * we_core::math::powf(d, -law.slope);
         assert!((got / want - 1.0).abs() < 1e-9, "{d} km: {got} {want}");
     }
@@ -282,7 +364,10 @@ pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     input.a_au = f64::NAN;
     let unknown = cataclysm_rates(&model, &input, &mut gaps);
     assert_eq!(unknown.flare_factor, None);
-    assert!(gaps.len() == 1 && gaps[0].starts_with("world.cataclysm.distance"), "{gaps:?}");
+    assert!(
+        gaps.len() == 1 && gaps[0].starts_with("world.cataclysm.distance"),
+        "{gaps:?}"
+    );
 }
 
 /// The epochs come from `WorldConfig.tech`, not from the tech the society engine was built with.
@@ -292,27 +377,57 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
     let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
     let mut d = derive(seed, &spec, &cfg).unwrap();
     // The species of the home, named, so that no other tech can move the lead to another one.
-    let spec = GenesisSpec { species: d.species, ..spec };
+    let spec = GenesisSpec {
+        species: d.species,
+        ..spec
+    };
     let from = d.year.floor() as i64;
     let step = from + TECH_HORIZON_YEARS / 4;
     // The engine's own tech has another step at another year.
-    let own = TechConfig::Schedule { initial: spec.tech, changes: vec![(step + 100, TechTier::Industrial)] };
+    let own = TechConfig::Schedule {
+        initial: spec.tech,
+        changes: vec![(step + 100, TechTier::Industrial)],
+    };
     d.society = Some(Arc::new(SocietyEngine::new(own, d.names.clone())));
     let epochs_under = |tech: TechConfig| {
-        let cfg = EngineConfig { tech, ..cfg.clone() };
+        let cfg = EngineConfig {
+            tech,
+            ..cfg.clone()
+        };
         let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
-        let gaps: Vec<String> = gaps.into_iter().filter(|g| g.starts_with("world.cataclysm.tech")).collect();
-        (or.cataclysm.expect("a cataclysm schedule").state().tech, gaps)
+        let gaps: Vec<String> = gaps
+            .into_iter()
+            .filter(|g| g.starts_with("world.cataclysm.tech"))
+            .collect();
+        (
+            or.cataclysm.expect("a cataclysm schedule").state().tech,
+            gaps,
+        )
     };
-    let (got, gaps) = epochs_under(TechConfig::Schedule { initial: spec.tech, changes: vec![(step, TechTier::Modern)] });
+    let (got, gaps) = epochs_under(TechConfig::Schedule {
+        initial: spec.tech,
+        changes: vec![(step, TechTier::Modern)],
+    });
     assert!(gaps.is_empty(), "{gaps:?}");
-    let want = tech_epochs(&Epoch::new(d.start()), spec.tech, &[(step, TechTier::Modern)], from + TECH_HORIZON_YEARS).unwrap();
+    let want = tech_epochs(
+        &Epoch::new(d.start()),
+        spec.tech,
+        &[(step, TechTier::Modern)],
+        from + TECH_HORIZON_YEARS,
+    )
+    .unwrap();
     assert_eq!(got, want);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got[0].warheads == 0 && got[1].warheads > 0, "{got:?}");
     // A tech that contradicts the genesis tier is a gap, not the timeline of the engine's own tech.
-    let (got, gaps) = epochs_under(TechConfig::Schedule { initial: TechTier::Modern, changes: Vec::new() });
-    let fault = SocietyFault::TechMismatch { want: spec.tech, have: TechTier::Modern };
+    let (got, gaps) = epochs_under(TechConfig::Schedule {
+        initial: TechTier::Modern,
+        changes: Vec::new(),
+    });
+    let fault = SocietyFault::TechMismatch {
+        want: spec.tech,
+        have: TechTier::Modern,
+    };
     assert_eq!(gaps, vec![format!("world.cataclysm.tech:{fault}")]);
     assert!(got.is_empty(), "{got:?}");
 }
@@ -341,7 +456,12 @@ pub(super) fn known_people_bring_their_occupation_into_the_world() {
     let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
     let occupation = |id: u64| {
         let pid = we_sim::det::person_id(seed, &format!("genesis.kin.{id}"));
-        st.people.get(pid).expect("a known person is in the world").core.occupation.as_deref()
+        st.people
+            .get(pid)
+            .expect("a known person is in the world")
+            .core
+            .occupation
+            .as_deref()
     };
     assert_eq!((occupation(11), occupation(12)), (Some("weaver"), None));
 }
@@ -355,16 +475,27 @@ pub(super) fn settlements_pay_on_the_scale_of_their_country() {
     let map = d.map.clone().unwrap();
     let home = d.home.as_mut().unwrap();
     let country = map.settlement(home.city_id).unwrap().country_id;
-    let away = map.settlements.iter().find(|s| s.settlement_id != home.city_id && s.country_id == country).expect("a second settlement of the home country");
+    let away = map
+        .settlements
+        .iter()
+        .find(|s| s.settlement_id != home.city_id && s.country_id == country)
+        .expect("a second settlement of the home country");
     // Far from the default of a site (3000).
     home.monthly_income = Money(250_000);
-    let friend = home.people.iter_mut().find(|k| k.relation.as_str() == "friend").expect("every home has a friend");
+    let friend = home
+        .people
+        .iter_mut()
+        .find(|k| k.relation.as_str() == "friend")
+        .expect("every home has a friend");
     friend.settlement_id = away.settlement_id;
     let natural = format!("genesis.kin.{}", friend.person_id.0);
     let trade = friend.occupation.clone().expect("the friend works");
 
     // Every settlement of the map is active.
-    let spec = GenesisSpec { active_settlements: map.settlements.len() as u32, ..GenesisSpec::default() };
+    let spec = GenesisSpec {
+        active_settlements: map.settlements.len() as u32,
+        ..GenesisSpec::default()
+    };
     let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
     let model = d.model.as_ref().unwrap();
@@ -378,15 +509,31 @@ pub(super) fn settlements_pay_on_the_scale_of_their_country() {
             abroad += 1;
             let (own, here) = (money(s.polity), money(country));
             let want = 250_000.0 * own.base / here.base;
-            assert!((s.ref_income.0 as f64 - want).abs() <= own.step(), "{id:?}: {:?} for {want}", s.ref_income);
+            assert!(
+                (s.ref_income.0 as f64 - want).abs() <= own.step(),
+                "{id:?}: {:?} for {want}",
+                s.ref_income
+            );
         }
     }
     assert!(abroad > 0, "a country beside the home's");
-    let (_, p) = st.people.iter().find(|(_, p)| p.core.natural == natural).unwrap();
+    let (_, p) = st
+        .people
+        .iter()
+        .find(|(_, p)| p.core.natural == natural)
+        .unwrap();
     assert_eq!(p.core.site, away.settlement_id);
     let wage = p.econ.job.as_ref().expect("a job").wage.0 as f64;
-    let usual = 250.0 * f64::from(we_mind::mind::occupations::occupation(trade.as_str()).expect("a row").income_permille);
-    assert!((0.5..1.5).contains(&(wage / usual)), "{wage} for about {usual}");
+    let usual = 250.0
+        * f64::from(
+            we_mind::mind::occupations::occupation(trade.as_str())
+                .expect("a row")
+                .income_permille,
+        );
+    assert!(
+        (0.5..1.5).contains(&(wage / usual)),
+        "{wage} for about {usual}"
+    );
 }
 
 /// society-port-planet#50, #51, #53: a colleague and a boss with trades of their own work in the head's
@@ -400,10 +547,17 @@ pub(super) fn the_colleague_and_the_boss_work_in_the_heads_building() {
     let home = d.home.as_mut().unwrap();
     let site = home.city_id;
     // Three trades of the workplace kind "workshop".
-    (home.occupation, home.workplace) = (PropKey::new("potter").unwrap(), PropKey::new("workshop").unwrap());
+    (home.occupation, home.workplace) = (
+        PropKey::new("potter").unwrap(),
+        PropKey::new("workshop").unwrap(),
+    );
     let mut naturals = Vec::new();
     for (rel, trade) in [("colleague", "carpenter"), ("boss", "tailor")] {
-        let k = home.people.iter_mut().find(|k| k.relation.as_str() == rel).unwrap();
+        let k = home
+            .people
+            .iter_mut()
+            .find(|k| k.relation.as_str() == rel)
+            .unwrap();
         k.occupation = Some(PropKey::new(trade).unwrap());
         naturals.push(format!("genesis.kin.{}", k.person_id.0));
     }
@@ -411,27 +565,53 @@ pub(super) fn the_colleague_and_the_boss_work_in_the_heads_building() {
     let (mut st, _, info) = populate(seed, &spec, &cfg, &d, &or).unwrap();
     let head = info.head.unwrap();
     let work = place_id(seed, site, &work_key("potter"));
-    let others: Vec<PersonId> = naturals.iter().map(|n| we_sim::det::person_id(seed, n)).collect();
+    let others: Vec<PersonId> = naturals
+        .iter()
+        .map(|n| we_sim::det::person_id(seed, n))
+        .collect();
     let g = site_graph(&st, site, false);
     for pid in others.iter().chain([&head]) {
         assert_eq!(g.work_of[pid], work, "{pid:?}");
     }
     for pid in &others {
-        assert_eq!(st.people.get(*pid).unwrap().econ.job.as_ref().unwrap().place, Some(work));
+        assert_eq!(
+            st.people
+                .get(*pid)
+                .unwrap()
+                .econ
+                .job
+                .as_ref()
+                .unwrap()
+                .place,
+            Some(work)
+        );
     }
     // Everybody else in the settlement who is a potter is gone with the head.
-    let potters: Vec<PersonId> = g.work_of.iter().filter(|(pid, at)| **at == work && !others.contains(*pid)).map(|(pid, _)| *pid).collect();
+    let potters: Vec<PersonId> = g
+        .work_of
+        .iter()
+        .filter(|(pid, at)| **at == work && !others.contains(*pid))
+        .map(|(pid, _)| *pid)
+        .collect();
     assert!(potters.contains(&head));
     for pid in potters {
         st.people.get_mut(pid).unwrap().core.alive = false;
     }
     let g = site_graph(&st, site, false);
     assert_eq!(g.place(work).map(|p| p.key.as_str()), Some("work.potter"));
-    assert!(others.iter().all(|pid| g.work_of[pid] == work), "{:?}", g.work_of);
+    assert!(
+        others.iter().all(|pid| g.work_of[pid] == work),
+        "{:?}",
+        g.work_of
+    );
 }
 
 impl TargetProvider for Recorded {
-    fn targets(&self, w: &CivWorld) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError> {
+    fn targets(
+        &self,
+        w: &CivWorld,
+    ) -> Result<Vec<we_society::civ::chronicle::SpaceTarget>, we_society::civ::space::TargetError>
+    {
         let t = self.0.targets(w)?;
         lock(&self.1).push((w.clone(), t.clone()));
         Ok(t)
@@ -445,7 +625,9 @@ impl TargetProvider for Recorded {
 pub(super) fn genesis_asks_the_real_star_map_for_the_targets_of_the_home_world() {
     let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), space_cfg());
     let asked = Asked::default();
-    let got = derive_with(seed, &spec, &cfg, |c| Arc::new(Recorded(star_map(c), asked.clone())));
+    let got = derive_with(seed, &spec, &cfg, |c| {
+        Arc::new(Recorded(star_map(c), asked.clone()))
+    });
     // The chronicle decides the tier of the year, so the default tier may have no home; nothing
     // else may fail.
     match got {
@@ -454,7 +636,13 @@ pub(super) fn genesis_asks_the_real_star_map_for_the_targets_of_the_home_world()
     }
     // The home world was asked for, and the answer is the star map of a service with the same
     // genesis planet.
-    let cosmos = Arc::new(PlanetCosmosService::new(CosmosConfig { subdiv: cfg.cosmos_subdiv, ..CosmosConfig::default() }).unwrap());
+    let cosmos = Arc::new(
+        PlanetCosmosService::new(CosmosConfig {
+            subdiv: cfg.cosmos_subdiv,
+            ..CosmosConfig::default()
+        })
+        .unwrap(),
+    );
     let home = cosmos.try_genesis_world(seed, &spec).unwrap();
     let asked = lock(&asked);
     let (w, t) = asked.first().expect("the provider is asked");
