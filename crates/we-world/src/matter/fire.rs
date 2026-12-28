@@ -4,7 +4,7 @@
 use super::air::{burning_room, hot_words, Cell, PRESS};
 use super::{
     add_all, alight_of, burnt_down, from_kernel, glows, lay, next_mark, run_through, taken_from,
-    to_kernel, HERE, ID,
+    to_kernel, whole_molecules, HERE, ID,
 };
 use crate::described::TOLERANCE;
 use serde::{Deserialize, Serialize};
@@ -235,23 +235,24 @@ fn burn_piece(
         ]),
         links: Vec::new(),
     };
+    let (gases, wisps) = whole_molecules(&space.stuff);
     let mut lots = BTreeMap::from([(
         SPACE.to_string(),
-        Lot::at(book, to_kernel(&space.stuff)?, space.kelvin)?,
+        Lot::at(book, to_kernel(&gases)?, space.kelvin)?,
     )]);
     let laid = node_of(fire, LAID)?;
-    let named: Vec<Option<String>> = b
-        .pieces
+    let parts: Vec<(Stuff, Stuff)> = b.pieces.iter().map(|p| whole_molecules(&p.stuff)).collect();
+    let named: Vec<Option<String>> = parts
         .iter()
         .enumerate()
-        .map(|(i, p)| (!p.stuff.is_empty()).then(|| format!("{LAID}{i}")))
+        .map(|(i, (stuff, _))| (!stuff.is_empty()).then(|| format!("{LAID}{i}")))
         .collect();
-    for (p, name) in b.pieces.iter().zip(&named) {
+    for ((p, name), (stuff, _)) in b.pieces.iter().zip(&named).zip(&parts) {
         let Some(name) = name else { continue };
         let mut row = laid.clone();
         lay(&mut row, p, true);
         let kelvin = p.kelvin.unwrap_or(around.kelvin);
-        lots.insert(name.clone(), Lot::at(book, to_kernel(&p.stuff)?, kelvin)?);
+        lots.insert(name.clone(), Lot::at(book, to_kernel(stuff)?, kelvin)?);
         thing.nodes.insert(name.clone(), row);
     }
     for link in &fire.links {
@@ -279,13 +280,14 @@ fn burn_piece(
     let rooms = BTreeMap::from([(HERE.to_string(), HERE.to_string())]);
     w.place_lot(ID, &thing, &rooms, &lots)?;
     w.run_to(ms)?;
-    for (p, name) in b.pieces.iter_mut().zip(&named) {
+    for ((p, name), (_, dust)) in b.pieces.iter_mut().zip(&named).zip(&parts) {
         let Some(name) = name else { continue };
         let node = format!("{ID}.{name}");
         let lot = w.take(&node, &Share::whole())?;
         let was_kg = p.kg();
         p.kelvin = lot.kelvin(book).or(p.kelvin).or(Some(around.kelvin));
         p.stuff = from_kernel(lot.stuff())?;
+        add_all(&mut p.stuff, dust);
         p.alight = if p.stuff.is_empty() {
             0.0
         } else {
@@ -295,8 +297,10 @@ fn burn_piece(
     }
     let lot = w.take(&format!("{ID}.{SPACE}"), &Share::whole())?;
     let gained = from_kernel(&w.outside_gain(&format!("{ID}.{HERE}"))?)?;
+    let mut stuff = from_kernel(lot.stuff())?;
+    add_all(&mut stuff, &wisps);
     let gas = Space {
-        stuff: from_kernel(lot.stuff())?,
+        stuff,
         kelvin: lot.kelvin(book).unwrap_or(around.kelvin),
     };
     let after = bound_in(book, &b.pieces) + bound_j(book, &gas.stuff) + bound_j(book, &gained);

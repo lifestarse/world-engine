@@ -769,6 +769,9 @@ pub struct BurialPlan {
     pub way: Way,
     pub to: PlaceId,
     pub hands: Vec<PersonId>,
+    /// How many townspeople without a name help.
+    #[serde(default)]
+    pub nameless: usize,
     pub begin: Instant,
     pub done: Instant,
     pub wood_kg: f64,

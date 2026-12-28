@@ -505,7 +505,7 @@ pub(crate) fn vital_day_of(
 }
 
 /// The named people who belong to a site and live at `at`, wherever they are.
-fn named_living(st: &WorldState, site: SiteId, at: Instant) -> u32 {
+pub(crate) fn named_living(st: &WorldState, site: SiteId, at: Instant) -> u32 {
     let n = st
         .people
         .iter()

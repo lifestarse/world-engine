@@ -177,6 +177,16 @@ fn from_kernel(stuff: &BTreeMap<String, Grains>) -> Result<Stuff, LawsError> {
     Ok(out)
 }
 
+/// Less than a molecule, grains: the mass of one of water. So little takes part in no reaction, and the kernel, that would
+/// turn a part of it over and over, gets no further.
+const MOLECULE: Grain = Grain(37_900);
+
+/// What of some matter the laws can work on, and what of it is less than a molecule and stays as it is.
+fn whole_molecules(stuff: &Stuff) -> (Stuff, Stuff) {
+    let rows = stuff.iter().map(|(kind, x)| (kind.clone(), *x));
+    rows.partition(|(_, x)| *x >= MOLECULE)
+}
+
 /// Adds rows of matter; a row of nothing is no row.
 fn add_all(to: &mut Stuff, more: &Stuff) {
     for (kind, x) in more {
@@ -276,7 +286,8 @@ impl Laid {
         lay(piece, lump, burns);
         // Never told: it has the temperature of what it lies in.
         let kelvin = lump.kelvin.unwrap_or(around.kelvin);
-        let lot = Lot::at(book, to_kernel(&lump.stuff)?, kelvin)?;
+        let (stuff, _) = whole_molecules(&lump.stuff);
+        let lot = Lot::at(book, to_kernel(&stuff)?, kelvin)?;
         let mut world = World::hosted(book.clone(), TOLERANCE)?;
         world.tell_around(HERE, around)?;
         let rooms = BTreeMap::from([(HERE.to_string(), HERE.to_string())]);
@@ -297,6 +308,7 @@ impl Laid {
         let mut out = lump.clone();
         out.kelvin = lot.kelvin(book).or(Some(self.kelvin));
         out.stuff = from_kernel(lot.stuff())?;
+        add_all(&mut out.stuff, &whole_molecules(&lump.stuff).1);
         out.alight = 0.0;
         if self.burns {
             out.alight = alight_of(&self.world, &node)?;
@@ -315,7 +327,8 @@ fn run_once(
     cells: &[Cell],
     burns: bool,
 ) -> Result<(Lump, Stuff), LawsError> {
-    let Some(first) = cells.first().filter(|_| !lump.stuff.is_empty()) else {
+    let nothing = whole_molecules(&lump.stuff).0.is_empty();
+    let Some(first) = cells.first().filter(|_| !nothing) else {
         return Ok((lump.clone(), Stuff::new()));
     };
     let mut laid = Laid::new(book, thing, lump, &first.around, burns)?;

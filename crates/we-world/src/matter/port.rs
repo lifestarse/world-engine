@@ -240,7 +240,27 @@ struct Told {
 }
 
 impl Between<'_> {
+    /// Brings the curves up to a point, side by side: each is a function of its key alone, so nothing but the time it takes
+    /// hangs on who runs. A fault is told by who reads the point.
+    fn grow(&self, i: usize) {
+        let i = i.min(MOST_POINTS);
+        let lacks = |c: &&Arc<Curve>| {
+            let grown = c.grown.lock().unwrap_or_else(PoisonError::into_inner);
+            grown.points.len() <= i
+        };
+        let short: Vec<&Arc<Curve>> = self.curves.iter().map(|(_, c)| c).filter(lacks).collect();
+        if let Some((_, others)) = short.split_first().filter(|(_, o)| !o.is_empty()) {
+            std::thread::scope(|scope| {
+                for c in others {
+                    scope.spawn(|| drop(c.point(self.book, i)));
+                }
+                drop(short[0].point(self.book, i));
+            });
+        }
+    }
+
     fn germs(&self, i: usize) -> Result<f64, LawsError> {
+        self.grow(i);
         let rows = self.curves.iter();
         let rows = rows.map(|(w, c)| Ok((*w, c.point(self.book, i)?.germs)));
         Ok(mean(&rows.collect::<Result<Vec<_>, LawsError>>()?))
@@ -258,6 +278,7 @@ impl Between<'_> {
 
     fn at(&self, h: f64) -> Result<Told, LawsError> {
         let (i, way) = point_at(h);
+        self.grow(if way > 0.0 { i + 1 } else { i });
         let mut rows: Vec<(f64, Arc<Point>)> = Vec::new();
         for (w, c) in &self.curves {
             rows.push((w * (1.0 - way), c.point(self.book, i)?));

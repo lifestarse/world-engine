@@ -187,11 +187,16 @@ fn step(
             } else {
                 hands_for(st, or, dead, row.site, at)
             };
-            if hands.is_empty() {
+            let nameless = if hands.is_empty() && !held {
+                townspeople(st, dead, row.site, at)
+            } else {
+                0
+            };
+            if hands.is_empty() && nameless == 0 {
                 row.next = tomorrow;
                 return Some(row);
             }
-            match take_on(st, or, item, row.site, hands, &clock, at) {
+            match take_on(st, or, item, row.site, (hands, nameless), &clock, at) {
                 Ok(plan) => plan,
                 Err(why) => {
                     out.extend(st.gap(why, format!("{:?}", row.site)).map(|e| (at, e)));
@@ -203,7 +208,7 @@ fn step(
     };
     plan.hands
         .retain(|h| st.people.get(*h).is_some_and(|p| lives(p, at)));
-    if plan.hands.is_empty() {
+    if plan.hands.is_empty() && plan.nameless == 0 {
         row.next = tomorrow;
         return Some(row);
     }
@@ -299,6 +304,17 @@ fn hands_for(
     hands
 }
 
+/// How many of the townspeople without a name come when he has waited too long and nobody with a name can.
+fn townspeople(st: &WorldState, dead: PersonId, site: SiteId, at: Instant) -> usize {
+    let long = |d: &Person| d.core.dies.saturating_add(hours(times().wait_neighbours_d * DAY_H));
+    if !st.people.get(dead).is_some_and(|d| at >= long(d)) {
+        return 0;
+    }
+    let all = st.sites.get(site).map_or(0, |s| s.population);
+    let nameless = all.saturating_sub(u64::from(crate::vital::named_living(st, site, at)));
+    usize::try_from(nameless).map_or(MOST_HANDS, |n| n.min(MOST_HANDS))
+}
+
 /// How far two addresses lie apart, as an order: by streets, then houses, then flats. Unknown ones come last.
 fn apart(a: Option<Address>, b: Option<Address>) -> (u32, u32, u32) {
     let (Some(a), Some(b)) = (a, b) else {
@@ -367,7 +383,7 @@ fn take_on(
     or: &WorldOracles,
     item: ItemId,
     site: SiteId,
-    hands: Vec<PersonId>,
+    (hands, nameless): (Vec<PersonId>, usize),
     clock: &DayClock,
     at: Instant,
 ) -> Result<BurialPlan, &'static str> {
@@ -384,7 +400,7 @@ fn take_on(
         .ok_or(NO_WAY)?;
     let ground = ground_now(st, or, site, at).ok_or(NO_WAY)?;
     let tool = tool_of(st, &hands);
-    let n = u32::try_from(hands.len()).unwrap_or(1);
+    let n = u32::try_from(hands.len() + nameless).unwrap_or(1);
     let (way, need) = ways
         .into_iter()
         .find_map(|way| {
@@ -400,6 +416,7 @@ fn take_on(
         way,
         to: place_id(st.seed, site, key),
         hands,
+        nameless,
         begin: at,
         done: done_at(clock, at, hours(need.hours / f64::from(n.max(1)))),
         wood_kg: need.wood_kg,
@@ -440,7 +457,7 @@ fn spend(
         water: true,
         open: true,
     };
-    let n = u32::try_from(plan.hands.len()).unwrap_or(1);
+    let n = u32::try_from(plan.hands.len() + plan.nameless).unwrap_or(1);
     let met = st
         .items
         .get(item)
