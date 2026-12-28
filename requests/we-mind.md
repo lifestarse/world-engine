@@ -41,7 +41,7 @@
 8. **we-contracts `MoodAxis` has no Stress (spec-mind-perc:F1).** w1 3.11 (lines 737-741) sends a mood effect keyed
    `stress` to `mood.stress_add`; s07 3.3 weights the memory by (dp, da, ds). The contract axis is only
    Pleasure/Arousal, so we-acts-social maps its Stress to None and no action can move stress. Request: add
-   `Stress => "stress"` to `MoodAxis` (we-contracts/src/scales.rs:40) and map it in we-acts-social contract.rs:76.
+   `Stress => "stress"` to `MoodAxis` (we-contracts/src/scales.rs:12) and map it in we-acts-social contract.rs:76.
    Then we-mind effects.rs sums a third component per person and passes it as `dstress` to `MindState::feel`
    (today hard-wired 0). Not done here: the variant does not exist, and we-mind cannot add it.
    RESOLVED (merge 3261b2d, integration v3 round 1): `MoodAxis::Stress` exists; `apply_action_effects` sums it per person and

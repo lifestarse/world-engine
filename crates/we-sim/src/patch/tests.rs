@@ -1,3 +1,5 @@
+//! Tests of patch walking, the action gate, group shares, fauna, perception, exact resume and splitting of time.
+
 use super::*;
 
 fn body(age: f64, phase: u8) -> FocusBody {

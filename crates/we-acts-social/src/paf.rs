@@ -648,8 +648,8 @@ pub struct PResult {
 #[cfg(test)]
 mod tests;
 
-mod build_catalogue;
-pub use build_catalogue::*;
+mod catalogue_and_customs;
+pub use catalogue_and_customs::*;
 
 mod judge;
 pub use judge::*;

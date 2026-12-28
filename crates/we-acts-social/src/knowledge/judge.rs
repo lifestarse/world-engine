@@ -1,3 +1,5 @@
+//! The knowledge class table with METs, builders of facts and frames, refusal reasons, mark surfaces and tools, and the judge.
+
 use super::*;
 
 /// The class table.
@@ -404,4 +406,42 @@ pub fn judge(f: &KFrame, x: &KFacts) -> KVerdict {
         }
     }
     v
+}
+
+pub(super) fn mark_pair(f: &KFrame, x: &KFacts, v: &mut KVerdict) -> Option<(KReason, bool)> {
+    // Surface: the given patient (reachable or a wall), else a found writable/notchable thing, else the place.
+    let given = f.patient.as_ref().and_then(|p| x.entities.get(p).map(|e| (p, e))).filter(|(_, e)| (e.reach || e.held || e.has(KProp::Wall)) && surface_of(e).is_some());
+    let surface = match given {
+        Some((id, e)) => surface_of(e).map(|k| MarkSurface::Thing(id.clone(), k)),
+        None => reachable(x)
+            .into_iter()
+            .find(|(_, e)| e.has(KProp::Writable) || e.has(KProp::Notchable))
+            .and_then(|(id, e)| surface_of(e).map(|k| MarkSurface::Thing(id.clone(), k)))
+            .or_else(|| [SurfaceKind::Ground, SurfaceKind::Sand, SurfaceKind::Snow, SurfaceKind::Wall].into_iter().find(|s| x.place.surfaces.contains(s)).map(MarkSurface::Place)),
+    };
+    let Some(surface) = surface else { return Some((KReason::NoMaterial, false)) };
+    let k = surface.kind();
+    let finger = matches!(k, SurfaceKind::Ground | SurfaceKind::Sand | SurfaceKind::Snow);
+    let surf_id = match &surface {
+        MarkSurface::Thing(id, _) => Some(id.clone()),
+        MarkSurface::Place(_) => None,
+    };
+    let tool = f
+        .instrument
+        .as_ref()
+        .and_then(|i| x.entities.get(i).map(|e| (i, e)))
+        .filter(|(_, e)| tool_fits(k, e) && (e.has(KProp::Writing) || e.has(KProp::Sharp)))
+        .or_else(|| reachable(x).into_iter().find(|(id, e)| Some(*id) != surf_id.as_ref() && (e.has(KProp::Writing) || e.has(KProp::Sharp)) && tool_fits(k, e)));
+    match tool {
+        Some((id, _)) => {
+            v.bind.insert(Role::Instrument, id.clone());
+        }
+        None if finger => {}
+        None => return Some((KReason::NoTool, false)),
+    }
+    if let Some(id) = &surf_id {
+        v.bind.insert(Role::Destination, id.clone());
+    }
+    v.surface = Some(surface);
+    None
 }

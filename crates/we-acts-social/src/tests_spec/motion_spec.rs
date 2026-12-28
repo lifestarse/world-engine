@@ -1,3 +1,5 @@
+//! Spec cases of motion acts: fords, boats, mounts, rolling, jumps, climbing falls, traces, sneaking, offers and carts.
+
 use super::*;
 use crate::motion::*;
 use we_core::scale::Difficulty;

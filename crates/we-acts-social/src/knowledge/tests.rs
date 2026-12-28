@@ -1,3 +1,5 @@
+//! Tests that fact, estimate and trace keys carry the id text of an entity and that an unknown mass is a gap.
+
 use super::*;
 use we_contracts::control::has_id_text;
 use we_contracts::keys::TraceId;

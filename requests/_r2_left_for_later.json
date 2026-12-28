@@ -16,7 +16,7 @@
   "impact": "cleanup",
   "files": [
    "DECISIONS.md:317",
-   "crates/we-world/src/dispatch/elements.rs:531",
+   "crates/we-world/src/dispatch/elements/fire_calls.rs:6",
    "crates/we-acts-material/src/elements/bind.rs:80"
   ],
   "effect": "With several pieces of wood at hand the first one is burnt, held before near, not the heaviest as the decision says.",
@@ -39,7 +39,7 @@
   "id": "fight-records#14",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-links/src/fight.rs:604",
+   "crates/we-links/src/fight/ports_and_opening.rs:270",
    "crates/we-fight/src/options.rs:114",
    "DECISIONS.md:270",
    "requests/we-fight.md:200"
@@ -792,8 +792,8 @@
   "id": "effects-contract#11",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-acts-social/src/knowledge.rs:1388-1394",
-   "crates/we-acts-social/src/knowledge.rs:1176"
+   "crates/we-acts-social/src/knowledge/outcome.rs:271-277",
+   "crates/we-acts-social/src/knowledge/outcome.rs:59"
   ],
   "effect": "If knowledge acts were staged, a listener who caught only a voice or a noise would still learn the translated text from the translator.",
   "fix": "In the Translate loop, skip hearers unless h.hears.is_none_or(|l| l == HearLevel::Words), as the ReadAloud loop does (one shared iterator over recipient and audience). Add an audience member below Words to a_text_read_or_translated_to_a_hearer_is_heard_from_the_actor.",
@@ -803,9 +803,9 @@
   "id": "space-place-graph#40",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-acts-social/src/things.rs:314-318",
-   "crates/we-acts-social/src/things.rs:414",
-   "crates/we-acts-social/src/things.rs:520-524"
+   "crates/we-acts-social/src/things.rs:264-268",
+   "crates/we-acts-social/src/things.rs:354",
+   "crates/we-acts-social/src/things/model.rs:170-174"
   ],
   "effect": "If things acts were staged without hold rows, everybody could take up to 25 kg in the hands whatever the state of the body.",
   "fix": "Replace HoldCap with we_body::locomotion::HoldLimits in XFacts.hold and call HoldLimits::can_hold(kg, held_kg, hands used + grips - 1). Treat a missing row as a Gap instead of 25 kg. Do it together with staging the things family.",
@@ -815,12 +815,12 @@
   "id": "act-facts-fields#34",
   "impact": "cleanup",
   "files": [
-   "crates/we-acts-social/src/family.rs:514",
-   "crates/we-acts-social/src/family.rs:529",
+   "crates/we-acts-social/src/family.rs:537",
+   "crates/we-acts-social/src/family.rs:552",
    "crates/we-acts-social/src/staging.rs:211",
    "crates/we-acts-material/src/route.rs:222",
    "crates/we-acts-material/src/lib.rs:30",
-   "crates/we-world/src/dispatch/social.rs:210"
+   "crates/we-world/src/dispatch/social.rs:208"
   ],
   "effect": "Nothing visible: the predicted act number equals the one the pipeline gives.",
   "fix": "Use the hook's n: call s.run_at(degree, n), which overrides RollCtx.n in a cloned context. Then delete route::next_act_n with its re-export and test, and stage the roll context without a number.",
@@ -830,9 +830,9 @@
   "id": "space-place-graph#30",
   "impact": "test_gap",
   "files": [
-   "crates/we-acts-social/src/things.rs:437",
-   "crates/we-acts-social/src/tests.rs:384-470",
-   "crates/we-world/src/scene.rs:4501-4531"
+   "crates/we-acts-social/src/things/model.rs:75",
+   "crates/we-acts-social/src/tests/things_t.rs:76-162",
+   "crates/we-world/src/scene/body_wiring_tests/timing_and_speeds.rs:48-78"
   ],
   "effect": "Nothing visible: no test would notice if the social families and the real timing port disagreed.",
   "fix": "Add one we-world test that fills XFacts.timing with things::timing(&WorldTiming { st, or, at }, who) and compares things::cost of Open with port.action_seconds(who, DoorOpen), rounded to 0.01 s, for warm and cold hands. With both arms out it must be Err(Gap timing). Do the same for one manual class with violence::Timing::of.",
@@ -842,9 +842,9 @@
   "id": "dead-won#7",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-acts-social/src/things.rs:887-893",
-   "crates/we-acts-social/src/things.rs:1676-1698",
-   "crates/we-acts/src/outcome.rs:490-494"
+   "crates/we-acts-social/src/things/judge.rs:458-464",
+   "crates/we-acts-social/src/things/run.rs:139-161",
+   "crates/we-acts/src/outcome.rs:514-518"
   ],
   "effect": "If things acts were staged, a bag held in the hand could be put into itself and would then be nowhere.",
   "fix": "In destination_refusal, return WrongDestination when the destination item is one of f.items(), or when walking its holder chain (Ent::Item) meets one of them. Add both cases to a_thing_is_put_only_into_a_container_or_the_own_bag.",
@@ -854,9 +854,9 @@
   "id": "dead-won#8",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-acts-social/src/things.rs:664",
-   "crates/we-acts-social/src/things.rs:887-893",
-   "crates/we-acts-social/src/things.rs:1762-1770"
+   "crates/we-acts-social/src/things/model.rs:256",
+   "crates/we-acts-social/src/things/judge.rs:458-464",
+   "crates/we-acts-social/src/things/run.rs:225-233"
   ],
   "effect": "If things acts were staged, a thing could be hidden in a container that is unknown, far away, too small or no container at all.",
   "fix": "In destination_refusal, also handle Hide when a destination is named: check it with unresolved(), and for an Item destination apply the ReachDest, ContainerOpen and Fits checks. Add a Hide case to the destination test.",
@@ -866,9 +866,9 @@
   "id": "dead-won#6",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-acts-social/src/things.rs:1484-1489",
-   "crates/we-acts-social/src/things.rs:1874-1886",
-   "crates/we-acts-social/src/things.rs:2413-2443"
+   "crates/we-acts-social/src/things/check_offence_cost.rs:173-178",
+   "crates/we-acts-social/src/things/run.rs:337-349",
+   "crates/we-acts-social/src/things/tests.rs:253-283"
   ],
   "effect": "If things acts were staged, emptying a full chest would take 4 seconds however much is in it.",
   "fix": "For XCls::Unpack, let n be the number of things taken out: the sum over the patients of contents_of(i).len(), or of the own Slot::Bag items for OwnBag, with a minimum of 1. Share the lookup with the Unpack branch of run, and assert the exact seconds in the unpacking test (12 and 4).",
@@ -1852,8 +1852,8 @@
   "id": "far-skip-rollup#4",
   "impact": "test_gap",
   "files": [
-   "crates/we-sim/src/daily.rs:1300",
-   "crates/we-sim/src/daily.rs:1383"
+   "crates/we-sim/src/daily/clock_advance.rs:56",
+   "crates/we-sim/src/daily/clock_advance.rs:126"
   ],
   "effect": "None in a run; a bug in the tail of a very long fold would go unnoticed.",
   "fix": "Add a fold_timed test of a Background site over more than ROLLUP_EXACT_DAYS days with one cataclysm onset in the exact part and one in the tail. Assert each onset once and in time order, RolledUp.days equal to the whole fold, and net_cash equal to the change of the residents' cash.",
@@ -1863,8 +1863,8 @@
   "id": "far-skip-rollup#2",
   "impact": "test_gap",
   "files": [
-   "crates/we-sim/src/daily.rs:2244",
-   "crates/we-sim/src/daily.rs:2258"
+   "crates/we-sim/src/daily/fold_tests.rs:241",
+   "crates/we-sim/src/daily/fold_tests.rs:255"
   ],
   "effect": "None in a run.",
   "fix": "In a_wound_heals_in_a_fold replace the check with assert!(p.core.alive && b.wounds.is_empty(), ...), treating the wound first as the helper unwell() does if the seed infects it.",
@@ -1874,8 +1874,8 @@
   "id": "far-skip-rollup#45",
   "impact": "test_gap",
   "files": [
-   "crates/we-sim/src/daily.rs:1180",
-   "crates/we-sim/src/daily.rs:2472"
+   "crates/we-sim/src/daily/clock_advance.rs:573",
+   "crates/we-sim/src/daily/fold_tests.rs:469"
   ],
   "effect": "None in a run.",
   "fix": "Add the two proposed cases to the unpaid-dues test: cash 400 with rent 300 (one rent paid, date moved by one month, no gap), and cash 0 with a pension larger than the rents (all rents paid).",
@@ -1885,8 +1885,8 @@
   "id": "far-skip-rollup#38",
   "impact": "cleanup",
   "files": [
-   "crates/we-sim/src/hazards.rs:835",
-   "crates/we-sim/src/hazards.rs:871",
+   "crates/we-sim/src/hazards.rs:910",
+   "crates/we-sim/src/hazards.rs:944",
    "crates/we-hazards/src/cataclysm/types.rs:603",
    "crates/we-hazards/src/cataclysm/world.rs:581",
    "crates/we-hazards/src/cataclysm/world.rs:655"
@@ -1899,9 +1899,9 @@
   "id": "far-skip-rollup#18",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-sim/src/polity.rs:122",
-   "crates/we-sim/src/polity.rs:210",
-   "crates/we-sim/src/daily.rs:936"
+   "crates/we-sim/src/polity.rs:139",
+   "crates/we-sim/src/polity.rs:257",
+   "crates/we-sim/src/daily/pipeline.rs:129"
   ],
   "effect": "In years when the country has no facts, drafted residents of its last known war keep dying at the yearly war rate.",
   "fix": "In refresh_year, and in DailySystem::PolityRefresh, roll casualties only when the site's polity_now.year == at.year() after refresh. Put the year in the gap subject of sim.polity.unavailable. Test with facts for year 1 at war and none for year 2.",
@@ -1911,8 +1911,8 @@
   "id": "far-skip-rollup#41",
   "impact": "cleanup",
   "files": [
-   "crates/we-sim/src/work.rs:17",
-   "crates/we-sim/src/daily.rs:944"
+   "crates/we-sim/src/work.rs:41",
+   "crates/we-sim/src/daily/pipeline.rs:137"
   ],
   "effect": "None.",
   "fix": "Remove the active lookup and the early return, and say in the doc comment that the caller runs it only for a watched day. Check first that the two direct calls in tests_v2.rs (lines 885 and 910) use an Active site.",
@@ -1923,7 +1923,7 @@
   "impact": "wrong_only_in_rare_setup",
   "files": [
    "crates/we-sim/src/ports.rs:114",
-   "crates/we-sim/src/effects.rs:565"
+   "crates/we-sim/src/effects.rs:562"
   ],
   "effect": "A tourniquet applied outside a scene to someone whose worst bleeding is on the trunk does nothing, while the act is reported as done and the log gets a sim.effects.aid gap.",
   "fix": "Same change as fight-records#47. Also let legs_up pass without a wound, since the port refuses it with aid.no_wound when there is none.",
@@ -1944,8 +1944,8 @@
   "id": "hazards-places#8",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-sim/src/action.rs:748",
-   "crates/we-sim/src/action.rs:1113"
+   "crates/we-sim/src/action/judging.rs:341",
+   "crates/we-sim/src/action/carry_out.rs:167"
   ],
   "effect": "A person who 'travels' to the site they already live at loses their address, home and loss record.",
   "fix": "In the Travel pre-check of facts_of refuse t == person.core.site (for example RefusalCode::PlaceNoRoad or an already-here code). Add a test that home, address and displaced stay.",
@@ -1955,8 +1955,8 @@
   "id": "hazards-places#10",
   "impact": "test_gap",
   "files": [
-   "crates/we-world/src/scene.rs:5876",
-   "crates/we-sim/src/hazards.rs:506"
+   "crates/we-world/src/scene/outcome_tests.rs:661",
+   "crates/we-sim/src/hazards.rs:556"
   ],
   "effect": "None in a run.",
   "fix": "Use the literal \"sweptbywave\" in the scene test, and add a we-sim test that sends WorldEffect::Death { cause: SweptByWave } through apply_world_effects and expects that cause in PersonDied.",
@@ -1966,9 +1966,9 @@
   "id": "hazards-places#12",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-sim/src/wide.rs:169",
-   "crates/we-sim/src/hazards.rs:103",
-   "crates/we-sim/src/hazards.rs:580"
+   "crates/we-sim/src/wide.rs:175",
+   "crates/we-sim/src/hazards.rs:104",
+   "crates/we-sim/src/hazards.rs:630"
   ],
   "effect": "The record of a burnt home can name the new address together with the place of the old home, so a later hazard at the old home books its damage to the wrong address.",
   "fix": "In house_fires_as, when home_on gives a place whose address in the graph (as address_of_home finds it) is not the burnt address a, use home_place_id(seed, site, &key) for ext.home and Displaced.home. Share the helper with hazards.rs and add the widow test.",
@@ -1980,8 +1980,8 @@
   "files": [
    "crates/we-sim/src/society.rs:15",
    "crates/we-sim/src/society.rs:33",
-   "crates/we-society/src/world.rs:128",
-   "crates/we-sim/src/law.rs:295"
+   "crates/we-society/src/world.rs:129",
+   "crates/we-sim/src/law.rs:312"
   ],
   "effect": "Guards of a settlement are 5 % of the state's army over its provinces, so a village can get a town's guard and a state with a tiny army has none, and then no offence there is ever reported or arrested.",
   "fix": "Put the settlement card's guard on PolityQuery and use it for the site, or as a first step use card.guard divided over the state's settlements. Delete GUARD_SHARE_OF_ARMY and guard_of, and test army 0 with guard above 0.",
@@ -1991,8 +1991,8 @@
   "id": "society-port-planet#31",
   "impact": "test_gap",
   "files": [
-   "crates/we-society/src/world.rs:119",
-   "crates/we-society/src/engine.rs:1940",
+   "crates/we-society/src/world.rs:120",
+   "crates/we-society/src/engine/tests.rs:715",
    "crates/we-sim/src/society.rs:97"
   ],
   "effect": "None in a run; the mapping reads correctly today.",
@@ -2004,8 +2004,8 @@
   "impact": "wrong_only_in_rare_setup",
   "files": [
    "crates/we-sim/src/daily.rs:129",
-   "crates/we-sim/src/daily.rs:664",
-   "crates/we-sim/src/hazards.rs:288"
+   "crates/we-sim/src/daily/body_upkeep.rs:278",
+   "crates/we-sim/src/hazards.rs:308"
   ],
   "effect": "On a site nobody watches, a sick person would infect those at the place where he was last seen, not his household.",
   "fix": "Pass the day and the lived flag into illness_contacts and take the place from the rule of stand_of (registry when the day was watched or a scene holds him, else home_on), in one shared helper. Add the market and household test for Background and Active.",
@@ -3157,8 +3157,8 @@
   "id": "family-state-world#78",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-world/src/engine.rs:1276-1288",
-   "crates/we-world/src/dispatch/residue.rs:725-741"
+   "crates/we-world/src/engine/master_loop.rs:345-357",
+   "crates/we-world/src/dispatch/residue.rs:729-745"
   ],
   "effect": "The heat or fire of an act begun just before a long skip lands at the next midnight (or at the fold horizon, up to a year or more later in very long skips) instead of some minutes after it was started.",
   "fix": "In long_skip, before the fold, advance_world to each router.next_due() that is <= target (due_instant), then fold and slice the rest. Add a test that compares a pending boil over one long skip and over short steps.",
@@ -3168,8 +3168,8 @@
   "id": "family-state-world#77",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-world/src/engine.rs:1292-1295",
-   "crates/we-world/src/dispatch.rs:1314-1322"
+   "crates/we-world/src/engine/master_loop.rs:308",
+   "crates/we-world/src/dispatch/long_acts.rs:353"
   ],
   "effect": "The event log says the acts of the day the skip began on were done on the last skipped day.",
   "fix": "In long_skip, close the acts log for from.minute().div_euclid(STD_DAY_MINUTES) before the upkeep, or give acts_day a separate closed_day parameter (day - 1 from grid_hooks, the from day from long_skip). Assert the day in a_long_skip_after_the_plowing_ticks_every_day.",
@@ -3179,8 +3179,8 @@
   "id": "society-port-planet#7",
   "impact": "cleanup",
   "files": [
-   "crates/we-world/src/genesis.rs:210",
-   "crates/we-society/src/engine.rs:683-978"
+   "crates/we-world/src/genesis.rs:212",
+   "crates/we-society/src/engine/maps_and_polities.rs:196-491"
   ],
   "effect": "Nothing visible.",
   "fix": "Move the we-society engine tests (and genesis.rs:1582) to the Society port, delete the six try_* wrappers and the tech field, and make the constructor SocietyEngine::new(names). Update DECISIONS and requests/we-society.md.",
@@ -3190,7 +3190,7 @@
   "id": "society-port-planet#4",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-world/src/genesis.rs:277-280",
+   "crates/we-world/src/genesis.rs:279-282",
    "crates/we-sim/src/daily.rs:293-322"
   ],
   "effect": "On a planet with unknown weather the home counts as tested and livable, and the genesis gaps do not say that it was never tested.",
@@ -3201,7 +3201,7 @@
   "id": "society-port-planet#3",
   "impact": "error_hidden",
   "files": [
-   "crates/we-world/src/genesis.rs:290-323"
+   "crates/we-world/src/genesis.rs:292-325"
   ],
   "effect": "World creation fails with a message that blames the map and lists no error, while the home record is the bad part.",
   "fix": "Keep let checked = home.check(); and build last as `inconsistent home: {e:?}` when the population list is empty and the check failed.",
@@ -3212,7 +3212,7 @@
   "id": "society-port-planet#1",
   "impact": "error_hidden",
   "files": [
-   "crates/we-world/src/genesis.rs:325-334"
+   "crates/we-world/src/genesis.rs:327-336"
   ],
   "effect": "World creation tries every candidate year and then reports 'no suitable place' instead of stopping at once with the real fault. The fault text still appears as the last reason.",
   "fix": "Match every SocietyFault variant without a catch-all: Targets | Planet -> GenesisError::Cosmos, Gift -> Config, Household | NoTargetProvider -> GenesisError::Sim, and only the year-dependent ones (TechMismatch, NoSites, NoHome, NoSettlement, HistoryUnavailable...) -> last.",
@@ -3223,8 +3223,8 @@
   "id": "society-port-planet#6",
   "impact": "test_gap",
   "files": [
-   "crates/we-world/src/genesis.rs:1540-1600",
-   "crates/we-world/src/genesis.rs:2134-2163"
+   "crates/we-world/src/genesis/tests.rs:127-230",
+   "crates/we-world/src/genesis/tests/world_setup.rs:257-286"
   ],
   "effect": "Nothing visible today; a regression to the society engine's own tech would pass the tests.",
   "fix": "Add a test with MapPolity::new under a Schedule tech that steps after the home year, over a SocietyEngine built with another tech, and compare counts_at and facts with a reference built under the Schedule tech. Also check that a contradicting initial tier gives None.",
@@ -3236,7 +3236,7 @@
   "files": [
    "crates/we-mind/src/mind/occupations.rs:54-148",
    "crates/we-society/data/households/modern.json:35,95,131",
-   "crates/we-world/src/genesis.rs:2652-2662"
+   "crates/we-world/src/genesis/tests/species_and_households.rs:423-433"
   ],
   "effect": "In an industrial or modern world, drivers, dockers and lock keepers have the skills of nobody in particular and work inside a building.",
   "fix": "Add rows to OCCUPATIONS for driver (Road), docker (Water or Road) and lock_keeper (Water), and drop the first_tier <= 4 filter so the test covers every household job.",
@@ -3246,7 +3246,7 @@
   "id": "space-place-graph#49",
   "impact": "cleanup",
   "files": [
-   "crates/we-world/src/observe.rs:563-632",
+   "crates/we-world/src/observe/build_observation.rs:40-109",
    "crates/we-space/src/view.rs:235-259"
   ],
   "effect": "Nothing wrong in the state; a person who is only heard is shown with his exact distance band.",
@@ -3257,8 +3257,8 @@
   "id": "dead-won#14",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-world/src/observe.rs:168-176",
-   "crates/we-world/src/observe.rs:950-965",
+   "crates/we-world/src/observe.rs:174-182",
+   "crates/we-world/src/observe/wound_view.rs:5-20",
    "crates/we-body/src/signs.rs:180-189"
   ],
   "effect": "A controlled person with several bleeding wounds on one limb is told of several light wounds where the shared scale says the limb is badly hurt.",
@@ -3270,7 +3270,7 @@
   "impact": "cleanup",
   "files": [
    "crates/we-world/src/places.rs:44",
-   "crates/we-acts-material/src/land/mod.rs:29,319,448-450",
+   "crates/we-acts-material/src/land/mod.rs:29, 319, 448-450",
    "crates/we-acts-material/src/land/ops.rs:86-87"
   ],
   "effect": "Plowing a one-hectare field is finished after a quarter of a hectare, and the harvest is that of a quarter hectare.",
@@ -3281,7 +3281,7 @@
   "id": "space-place-graph#17",
   "impact": "cleanup",
   "files": [
-   "crates/we-world/src/places.rs:48-55,136-139",
+   "crates/we-world/src/places.rs:48-55, 157-160",
    "crates/we-cli/src/inspect.rs:295"
   ],
   "effect": "Nothing visible.",
@@ -3292,7 +3292,7 @@
   "id": "fight-records#4",
   "impact": "wrong_only_in_rare_setup",
   "files": [
-   "crates/we-world/src/scene.rs:598-611",
+   "crates/we-world/src/scene/entry.rs:239-252",
    "requests/we-world.md:531-538",
    "requests/we-fight.md:204-205"
   ],

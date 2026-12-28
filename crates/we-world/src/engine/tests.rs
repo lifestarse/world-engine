@@ -1,3 +1,5 @@
+//! Tests of hazards, homes and fields in long skips, rebuilds and reopened saves, and of refusing a save of another format.
+
 use super::*;
 use crate::error::{LoadError, RollbackError};
 use we_contracts::keys::SceneKey;
@@ -507,7 +509,7 @@ fn a_rebuild_gives_a_new_home_without_a_movement() {
     }
 }
 
-mod a_link_gap_names_its_link;
-use a_link_gap_names_its_link::*;
+mod long_skips;
+use long_skips::*;
 
-mod a_snapshot_of_the_old_act_state_is_refus;
+mod save_compatibility;

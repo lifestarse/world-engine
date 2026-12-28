@@ -1,3 +1,5 @@
+//! Queries on facts and frames, the variant, custom state and plan of an act, refusal reasons, the judge and conditions.
+
 use super::*;
 
 impl Default for PafFacts {

@@ -1,3 +1,5 @@
+//! Tests of how the family effects of an act reach body, mind, items, food and fires, at once or late, and which become gaps.
+
 use super::*;
 use crate::config::EngineConfig;
 use we_acts_material::body_care;

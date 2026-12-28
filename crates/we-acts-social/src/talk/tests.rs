@@ -1,3 +1,5 @@
+//! Tests that a missing sheet of the other side is a gap, and that an oath is known to its hearer by the swearer's id text.
+
 use super::*;
 use we_core::id::{PersonId, WorldSeed};
 

@@ -1,3 +1,5 @@
+//! Tests of thing acts: taking, containers, doors, searching, breaking, tying, giving, trade, sharing, theft, weighing, prices and offers.
+
 use super::*;
 use crate::things::*;
 use we_contracts::scales::{DoorState, ItemKind, ItemSize};

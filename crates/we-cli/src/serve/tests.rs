@@ -1,3 +1,5 @@
+//! Tests of the serve protocol: repeatable replies, stopped scenes, events, store errors, rollback, deferrals and god rights.
+
 use super::*;
 use crate::observe::fixture::engine_with_a_failing_scene;
 use we_links::{Link, LinkId, LinkRegistry, Point, Scene};

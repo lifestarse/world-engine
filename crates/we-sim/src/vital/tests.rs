@@ -1,3 +1,5 @@
+//! Tests of newborns, their names and home, name gaps, completed years, sky classes, and rain or snow by the wettest sample.
+
 use super::*;
 use crate::oracles::{WeatherOracle, WeatherSample};
 use crate::state::SiteState;

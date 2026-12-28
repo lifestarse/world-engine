@@ -1,3 +1,5 @@
+//! The motion class table, fall keys of surfaces, strengths of traces, and builders of actors, entities, facts and frames.
+
 use super::*;
 
 impl MSurface {

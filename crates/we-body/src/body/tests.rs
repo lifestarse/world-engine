@@ -1,3 +1,5 @@
+//! Tests of body steps, blood loss, heat, drowning, illness, fights, sleep, alcohol, growth, food, water, speech, movement, holds and timing.
+
 use super::*;
 use crate::profile::{make_profile, Occupation, PopulationParams};
 use we_contracts::body::BodyEnv;

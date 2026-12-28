@@ -504,9 +504,8 @@ impl<S: EventStore> Engine<S> {
 #[cfg(test)]
 mod tests;
 
-mod arrivals;
+mod visitors_and_senses;
+#[cfg(test)]
+use visitors_and_senses::*;
 
-mod open_planned_inner;
-
-mod sense_functions;
-use sense_functions::*;
+mod schedule_and_pursuit;

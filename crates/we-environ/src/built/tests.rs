@@ -1,3 +1,5 @@
+//! Tests of log cuts, door and shutter variants, bought leaves, the Pareto front, ties and the dwelling fabric.
+
 use super::*;
 use std::collections::BTreeMap;
 use we_contracts::keys::SpeciesId;

@@ -517,11 +517,11 @@ pub struct LaRuling {
 /// Default difficulty used when a hunt's species is unknown.
 pub const HUNT_DEFAULT: Difficulty = Difficulty::Hard;
 
-mod pick_tool;
-pub use pick_tool::*;
+mod binding;
+pub use binding::*;
 
 mod judge;
 pub use judge::*;
 
-mod rate_per_h;
-pub use rate_per_h::*;
+mod work_rate;
+pub use work_rate::*;

@@ -1,3 +1,5 @@
+//! Tests that a tourniquet ties only the limb that bleeds most and does nothing without a bleeding limb.
+
 use super::*;
 use crate::stub::sheet;
 use we_core::id::{PersonId, WorldSeed};

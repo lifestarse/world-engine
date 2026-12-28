@@ -1,3 +1,5 @@
+//! Decides whether a craft act is possible and with which class, tool, inputs, time and check, or why it is refused.
+
 use super::*;
 
 /// judge(frame, facts) (s12 3.3.2): pure; the first refusal wins.

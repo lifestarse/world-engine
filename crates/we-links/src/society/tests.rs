@@ -1,3 +1,5 @@
+//! Tests of who is blamed for a killing, captives who leave or return, the engagement tally and refused flights.
+
 use super::*;
 use crate::fixtures::*;
 use crate::registry::LinkWorldData;

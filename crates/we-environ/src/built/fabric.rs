@@ -1,3 +1,5 @@
+//! Walls, roof and hearth with their building hours, and the final choice for every kind of building part.
+
 use super::*;
 
 impl EnvironBuilt {
@@ -173,88 +175,6 @@ pub fn hearth_hours(h: HearthKind) -> f64 {
         HearthKind::Stove => 40.0,
         HearthKind::Range => 60.0,
     }
-}
-
-/// (no worse, strictly better) of i against j on quantity 'name' (s09 3.19 step 6; Python built_pareto._cmp):
-/// fastener quantities compare at level 0 for the same wood and fastener, 1 for the same wood, 2 otherwise;
-/// other quantities are equal on the same board, else level 0 for the same wood and way, 1 same wood, 2 else.
-/// i is no worse when its hi <= j's lo, strictly better when hi < lo.
-pub(super) fn cmp_q(name: &str, qi: &Quant, qj: &Quant, ti: &Tags, tj: &Tags) -> (bool, bool) {
-    let level = if FAST_Q.contains(&name) {
-        if ti.3 == tj.3 { 0 } else if ti.1 == tj.1 { 1 } else { 2 }
-    } else if ti.0 == tj.0 {
-        return (true, false);
-    } else if ti.2 == tj.2 {
-        0
-    } else if ti.1 == tj.1 {
-        1
-    } else {
-        2
-    };
-    let hi = qi[level].1;
-    let lo = qj[level].0;
-    (hi <= lo, hi < lo)
-}
-
-/// Names of the quantities known for every variant (the compared ones).
-pub fn compared(vs: &[DoorVariant]) -> Vec<&'static str> {
-    QUANTITIES.iter().map(|(n, _)| *n).filter(|n| vs.iter().all(|v| v.quant(n).is_some())).collect()
-}
-
-/// i beats j: no worse on all compared quantities and strictly better on one.
-pub(super) fn beats(i: &DoorVariant, j: &DoorVariant, ti: &Tags, tj: &Tags, names: &[&str]) -> bool {
-    let mut better = false;
-    for n in names {
-        let (Some(a), Some(b)) = (i.quant(n), j.quant(n)) else { continue };
-        let (ok, strict) = cmp_q(n, &a, &b, ti, tj);
-        if !ok {
-            return false;
-        }
-        better |= strict;
-    }
-    better
-}
-
-/// Pareto front (in the order of 'vs', which door_variants sorts by key).
-pub fn pareto(vs: &[DoorVariant]) -> Vec<&DoorVariant> {
-    let names = compared(vs);
-    let tags: Vec<Tags> = vs.iter().map(DoorVariant::tags).collect();
-    vs.iter()
-        .enumerate()
-        .filter(|(j, v)| !vs.iter().enumerate().any(|(i, o)| i != *j && beats(o, v, &tags[i], &tags[*j], &names)))
-        .map(|(_, v)| v)
-        .collect()
-}
-
-pub(super) fn result_of(v: &DoorVariant, front: Vec<PropKey>, tie: bool, dropped: Vec<Dropped>) -> BuiltResult {
-    let spec = DoorSpec {
-        leaf_mat: MaterialKey::new(&v.mat).ok(),
-        thickness_m: Some(v.thickness_m),
-        width_m: Some(v.width_m),
-        height_m: Some(v.height_m),
-        leaf_kg: Some(v.leaf_kg),
-        wood_g: Some(v.g),
-        fastener: Some(v.fastener.clone()),
-        bar: None,
-        glass_m: None,
-    };
-    BuiltResult {
-        spec: Some(PartSpec::Door(spec)),
-        hours: v.hours.clone(),
-        dropped,
-        choice: BuiltChoice {
-            key: PropKey::new(&v.key).ok(),
-            life_y: v.life_y.clone(),
-            life_src: v.life_src,
-            tie,
-            estimated: v.estimated.iter().filter_map(|e| PropKey::new(e).ok()).collect(),
-            front,
-        },
-    }
-}
-
-pub(super) fn wood_hi(v: &DoorVariant) -> f64 {
-    v.quant("wood_kg").map_or(f64::INFINITY, |q| q[2].1)
 }
 
 impl Built for EnvironBuilt {

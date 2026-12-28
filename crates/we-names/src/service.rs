@@ -507,8 +507,8 @@ impl NameService {
 #[cfg(test)]
 mod tests;
 
-mod make_in;
+mod name_records;
 
 mod person_name;
 
-mod family_name;
+mod bank_lookup;

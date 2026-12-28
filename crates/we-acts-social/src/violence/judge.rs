@@ -1,3 +1,5 @@
+//! Facts and frames with their predicates, the judge, law events, plan, check, cost, signature, menu and the simple blow model.
+
 use super::*;
 
 impl VActor {
@@ -9,6 +11,34 @@ impl VActor {
     /// The wielded weapon class (first held weapon), else fist.
     pub fn wielded(&self) -> WeaponClass {
         self.held.iter().find_map(|t| t.weapon).unwrap_or(WeaponClass::Fist)
+    }
+
+    pub fn person(id: ActorId) -> VActor {
+        VActor {
+            id,
+            beast: false,
+            alive: true,
+            conscious: true,
+            asleep: false,
+            hands_free: Some(2),
+            hands: 2,
+            jaws: false,
+            spent: false,
+            in_water: false,
+            held: Vec::new(),
+            owned: Vec::new(),
+            reach_m: None,
+            pace: 1.0,
+            bound: false,
+            bound_firm: true,
+            held_by: Vec::new(),
+            blind: false,
+            keys: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn free(&self) -> u8 {
+        self.hands_free.unwrap_or(self.hands)
     }
 }
 
@@ -477,4 +507,35 @@ impl BlowPort for SimpleBlows<'_> {
         let striker_wound = (p.armour && weapon == WeaponClass::Fist).then(|| WoundFx { part: Some(BodyPart::RightArm), kind: WoundKind::Blunt, severity: 1, bleed_ml_min: 0.0, cause: "knuckles".into() });
         Some(Blow { wound, striker_wound, vital })
     }
+}
+
+impl WeaponClass {
+    /// Damage kind of the weapon.
+    pub fn wound_kind(self) -> WoundKind {
+        match self {
+            WeaponClass::Knife | WeaponClass::Sword => WoundKind::Cut,
+            WeaponClass::Spear => WoundKind::Pierce,
+            WeaponClass::Club | WeaponClass::Fist => WoundKind::Blunt,
+        }
+    }
+}
+
+impl Thing {
+    pub fn new(id: Ent) -> Thing {
+        Thing { id, props: BTreeSet::new(), weapon: None, owner: None, substance: None }
+    }
+
+    #[must_use]
+    pub fn with(mut self, p: ThingProp) -> Thing {
+        self.props.insert(p);
+        self
+    }
+
+    pub fn has(&self, p: ThingProp) -> bool {
+        self.props.contains(&p)
+    }
+}
+
+pub(super) fn yes() -> bool {
+    true
 }

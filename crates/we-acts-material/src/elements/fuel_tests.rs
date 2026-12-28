@@ -1,3 +1,5 @@
+//! Tests of which things count as fuel at hand for kindling and feeding a fire.
+
 use super::*;
 use we_core::id::{ItemId, PersonId, PlaceId};
 

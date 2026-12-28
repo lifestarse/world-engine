@@ -25,7 +25,7 @@
    (`hazards::building_class`) fills both from the s09 3.2 materials, and the we-links scene uses the same function.
    Numbers and tests in DECISIONS 29 (owner to confirm).
 4. we-sky (life:WB-06): the storm that collapsed 18 of 79 homes in k200 was a 30.9 m/s sustained wind with a rain gust
-   factor of 1.8 (`weather/engine.rs:1008`, speed*(1.45+0.35)), i.e. a 55.6 m/s gust 11 days into the run. Please
+   factor of 1.8 (`we-sky/src/weather/engine/hours_and_summaries.rs:66`, speed*(1.45+0.35)), i.e. a 55.6 m/s gust 11 days into the run. Please
    check the frequency of such winds and the gust factor against reanalysis return periods. By design the we-hazards
    wind fragility depends on the building class (`BuildingClass::wind_curve`, DECISIONS 29): at that gust (about 124 mph)
    a timber house (median 132 mph = EF FR12 "exterior walls collapsed") collapses with chance ~0.2, an earthen one

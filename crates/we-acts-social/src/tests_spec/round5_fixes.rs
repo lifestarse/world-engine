@@ -1,3 +1,5 @@
+//! Tests of dragging and wading by the body model, delegated execution without offences, and haggling with persuasion grounds.
+
 use super::*;
 use crate::motion::*;
 use std::cell::RefCell;

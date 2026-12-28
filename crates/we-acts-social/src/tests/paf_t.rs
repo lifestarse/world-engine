@@ -1,3 +1,5 @@
+//! Tests of play, art and faith acts: catalogue, customs, judging, durations, checks, outcomes and offers.
+
 use super::*;
 use crate::paf::*;
 

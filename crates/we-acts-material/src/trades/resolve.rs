@@ -1,3 +1,5 @@
+//! Facts, judgement, check, cost, social labels and result of a trade act, the offer of acts, and table lookups and counts.
+
 use super::*;
 
 /// Conditions in force (s12 3.4.2 shift).
@@ -326,4 +328,116 @@ pub fn coverage(pack: Option<&TradesPack>) -> BTreeMap<String, usize> {
     m.insert("gwa".into(), d.gwa.len());
     m.insert("classes".into(), d.classes.len());
     m
+}
+
+impl TradesFacts {
+    pub fn new(actor: ActorId) -> TradesFacts {
+        TradesFacts {
+            actor,
+            caps: None,
+            flags: BTreeMap::new(),
+            hands_free: None,
+            visible: None,
+            have: None,
+            place: None,
+            place_id: None,
+            people: None,
+            beasts: None,
+            domains: None,
+            on_shift: false,
+            subordinates: Vec::new(),
+            owed_by: Vec::new(),
+            authority: None,
+            permitted: None,
+            consent: None,
+            claim: None,
+            helpers: false,
+            conditions: BTreeSet::new(),
+            tempo: 1.0,
+            amount: 1.0,
+            step_min: None,
+        }
+    }
+
+    pub(super) fn flag(&self, k: &str) -> Option<bool> {
+        match (k, self.hands_free) {
+            ("hands1", Some(h)) => Some(h >= 1),
+            ("hands2", Some(h)) => Some(h >= 2),
+            _ => self.flags.get(k).copied(),
+        }
+    }
+}
+
+/// judge(frame, facts) -> refusal reason (s12 3.4.2).
+pub fn judge(f: &TradesFrame, facts: &TradesFacts) -> Option<String> {
+    let Some(c) = record(&f.target) else { return Some("unknown".into()) };
+    if let Some(caps) = &facts.caps {
+        if c.species != "any" && !caps.contains(&c.species) {
+            return Some("species".into());
+        }
+    }
+    if facts.flag("alive") == Some(false) {
+        return Some("alive".into());
+    }
+    for k in BODY {
+        let needed = c.needs.iter().any(|n| n == k) || ((*k == "awake" || *k == "conscious") && matches!(f.target, Target::Own(_)));
+        if needed && facts.flag(k) == Some(false) {
+            return Some((*k).into());
+        }
+    }
+    let me = EntityId::Actor(facts.actor);
+    let patient = f.roles.get("patient");
+    let recipient_sem = c.people.as_deref() == Some("recipient");
+    if ["thing", "person", "beast"].contains(&c.patient.as_str()) && patient.is_none() && !recipient_sem {
+        return Some("no_patient".into());
+    }
+    if let (Some(p), Some(vis)) = (patient, &facts.visible) {
+        if *p != me && !vis.contains(p) {
+            return Some("patient_unseen".into());
+        }
+    }
+    if recipient_sem {
+        let rid = recipient_of(f, &c);
+        match rid {
+            None => {
+                if facts.people.as_ref().is_some_and(|p| p.iter().all(|x| *x == me)) {
+                    return Some("no_recipient".into());
+                }
+            }
+            Some(r) => {
+                if facts.visible.as_ref().is_some_and(|v| !v.contains(&r)) {
+                    return Some("recipient_unseen".into());
+                }
+            }
+        }
+    }
+    let any_missing = |want: &[String], have: Option<&BTreeSet<String>>| have.is_some_and(|h| !want.is_empty() && !want.iter().any(|w| h.contains(w)));
+    let first_missing = |want: &[String], have: Option<&BTreeSet<String>>| have.and_then(|h| want.iter().find(|w| !h.contains(*w)).cloned());
+    if any_missing(&c.tool, facts.have.as_ref()) {
+        return Some(format!("no_tool:{}", c.tool[0]));
+    }
+    if let Some(p) = first_missing(&f.req.tool, facts.have.as_ref()) {
+        return Some(format!("no_tool:{p}"));
+    }
+    if any_missing(&c.material, facts.have.as_ref()) {
+        return Some(format!("no_material:{}", c.material[0]));
+    }
+    if let Some(p) = first_missing(&f.req.material, facts.have.as_ref()) {
+        return Some(format!("no_material:{p}"));
+    }
+    if any_missing(&c.place, facts.place.as_ref()) {
+        return Some(format!("no_place:{}", c.place[0]));
+    }
+    if let Some(p) = first_missing(&f.req.place, facts.place.as_ref()) {
+        return Some(format!("no_place:{p}"));
+    }
+    if c.needs.iter().any(|n| n == "draft_beast") && facts.have.as_ref().is_some_and(|h| !h.contains("draft_beast")) && facts.flag("draft_beast") != Some(true) {
+        return Some("draft_beast".into());
+    }
+    for k in MIND {
+        if c.needs.iter().any(|n| n == k) && facts.flag(k) == Some(false) {
+            return Some((*k).into());
+        }
+    }
+    None
 }

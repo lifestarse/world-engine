@@ -1,3 +1,5 @@
+//! Tests of opening saves, rolling back to save points and committing snapshots, with refusals and store failures.
+
 use super::*;
 use we_contracts::genesis::GenesisSpec;
 use we_core::canon::{self, Versions};

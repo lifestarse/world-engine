@@ -1,3 +1,5 @@
+//! Tests of how bodies age in folds, in the Statistical tier and in days caught up later, with deaths, split skips and refused ages.
+
 use super::*;
 use crate::tests::{oracles, world};
 use we_core::time::{Span, MINUTES_PER_YEAR};

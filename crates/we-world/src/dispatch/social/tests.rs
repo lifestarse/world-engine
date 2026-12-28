@@ -1,3 +1,5 @@
+//! Tests of how social acts are staged with partners and audience, and how their moods, facts, flags and traces are applied.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;

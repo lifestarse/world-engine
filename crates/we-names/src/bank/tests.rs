@@ -1,3 +1,5 @@
+//! Tests of loading a name bank, surname and patronymic forms, person names, lookup, culture choice and bad data.
+
 use super::*;
 
 /// A synthetic two-culture bank: "aa" (given-family, gendered surnames, patronymics) and "bb"

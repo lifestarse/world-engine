@@ -1,3 +1,5 @@
+//! Tests of stellar relations, stages and their blending, the Sun today, remnants, black holes, proton decay and metallicity.
+
 use super::*;
 
 fn close(a: f64, b: f64, rel: f64) -> bool {

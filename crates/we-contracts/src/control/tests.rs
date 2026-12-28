@@ -1,3 +1,5 @@
+//! Tests of observations, their traces and id leak checks, and of intent checks, with a sample observation.
+
 use super::*;
 
 pub(crate) fn sample_obs() -> Observation {

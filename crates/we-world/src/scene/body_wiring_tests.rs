@@ -507,6 +507,6 @@ fn who_is_held_at_the_exit_stays_and_is_told() {
     }
 }
 
-mod a_refused_act_costs_the_body_what_waitin;
+mod refused_acts;
 
-mod body_events_give_the_cues_of_the_percept;
+mod timing_and_speeds;

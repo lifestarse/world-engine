@@ -1,3 +1,5 @@
+//! Tests of the family build and its hooks: registration, lowering, traces, wounds, costs, refusals and land steps.
+
 use super::*;
 use we_acts::Families;
 

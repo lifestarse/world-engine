@@ -1,3 +1,5 @@
+//! Tests of path search, dwellings and their entrances, public and wild places, grid functions and determinism of the place graph.
+
 use super::*;
 
 fn graph_of(n: u64, links: &[(u64, u64, u8, Option<f64>)]) -> PlaceGraph {

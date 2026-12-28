@@ -1,3 +1,5 @@
+//! The constants of the yearly history model: growth, order, plague, war, unions, revolts, faiths, customs and ideas.
+
 pub const R0_GROWTH: f64 = 0.015;
 pub const RHO0: f64 = 1.0;
 pub const C: f64 = 2.0;

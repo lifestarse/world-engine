@@ -1,3 +1,5 @@
+//! Effects and traces of a judged knowledge act, gaps for missing values, forecast trends and the full run.
+
 use super::*;
 
 /// Outcome of a judged knowledge act with degree, done fraction and error shift.

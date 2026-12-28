@@ -1,3 +1,5 @@
+//! Tests of the work tables and the data pack, and of routing, refusals, plans, costs, results and offers of trade acts.
+
 use super::*;
 use we_contracts::actions::TargetRef;
 use we_core::id::{PersonId, PlaceId};

@@ -1,3 +1,5 @@
+//! Tests that a person whose skill sheet cannot be built is reported as a gap in the daily and the sampled economy.
+
 use super::*;
 use crate::tests::{oracles, site_b, world};
 

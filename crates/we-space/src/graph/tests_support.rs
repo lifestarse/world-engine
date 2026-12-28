@@ -1,3 +1,5 @@
+//! Sample dwelling build, plain place and small graph with two links for tests.
+
 use super::*;
 use we_core::id::CellId;
 use we_environ::dwelling::{build_dwelling, DwellingClimate};

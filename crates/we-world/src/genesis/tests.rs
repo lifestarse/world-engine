@@ -1,3 +1,5 @@
+//! Tests of the light, laws, tech epochs, clock, countries and relation keys of a world, and of its resident generations and their names.
+
 use super::*;
 use we_core::time::Span;
 use we_society::civ::CivWorld;
@@ -514,8 +516,8 @@ type Asked = Arc<Mutex<Vec<(CivWorld, Vec<we_society::civ::chronicle::SpaceTarge
 #[derive(Debug)]
 struct Recorded(Arc<dyn TargetProvider>, Asked);
 
-mod seeding_rows;
-use seeding_rows::*;
+mod world_setup;
+use world_setup::*;
 
-mod a_sex_the_lead_of_a_later_life_epoch_has;
-use a_sex_the_lead_of_a_later_life_epoch_has::*;
+mod species_and_households;
+use species_and_households::*;

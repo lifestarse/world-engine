@@ -1,0 +1,256 @@
+//! Fights and chases in a scene: options, targets, bearings, sides, felt contacts, end reason, deaths, tie shifts and attack records.
+
+use super::*;
+
+/// Bearing of `other` relative to the facing of `me` (w3 3.6.7 `rel_angle`): Near when either is
+/// off the arena or they stand at one point.
+pub(crate) fn rel_bearing(
+    s: &Scene,
+    me: ActorId,
+    other: ActorId,
+) -> we_contracts::scales::BearingKey {
+    use we_contracts::scales::BearingKey;
+    let (Some(m), Some(q)) = (s.actors.get(&me), s.pos(other)) else {
+        return BearingKey::Near;
+    };
+    let Some(p) = m.pos else {
+        return BearingKey::Near;
+    };
+    we_links::geom::rel_deg(p, m.facing, q).map_or(BearingKey::Near, BearingKey::from_relative_deg)
+}
+
+/// The body's cause of death for a cause the fight tells: a shock death is one of the wounds that
+/// brought the shock, or of the lost blood when no wound is left on the body. Bleeding to death is not
+/// the fight's to tell: the body owns its blood (w3 3.15), knows its tourniquets and pressed wounds,
+/// and dies of the loss in its own step.
+pub(super) fn body_death(cause: &str, wounded: bool) -> Option<we_body::types::DeathCause> {
+    use we_body::types::DeathCause as D;
+    match cause {
+        "asphyxia" => Some(D::Asphyxia),
+        "heatstroke" => Some(D::Heatstroke),
+        "hypothermia" => Some(D::Hypothermia),
+        "shock" if wounded => Some(D::Wound),
+        "shock" => Some(D::BloodLoss),
+        _ => None,
+    }
+}
+
+/// The causes of death the fight rows of a moment tell, by the one who died: the `died` rows with the
+/// cause the fight gave, and the `drowned` rows. The first cause told stands; a `died` row without a
+/// cause tells none. The deaths of the other links (hazards) are no fight's (`link_death_code`).
+pub(super) fn fight_causes(events: &[we_links::scene::SceneEvent]) -> BTreeMap<ActorId, String> {
+    use we_links::scene::SceneEventKind;
+    let mut out = BTreeMap::new();
+    for ev in events {
+        let cause = match &ev.kind {
+            SceneEventKind::Fight { code, cause, .. } if code == we_fight::Code::Died.key() => {
+                cause.clone()
+            }
+            SceneEventKind::Fight { code, .. } if code == we_fight::Code::Drowned.key() => {
+                Some(kind_code(&we_body::types::DeathCause::Drowning))
+            }
+            _ => None,
+        };
+        if let (Some(a), Some(c)) = (ev.actor, cause) {
+            out.entry(a).or_insert(c);
+        }
+    }
+    out
+}
+
+/// The actor a fight row names, from the scene target of its event (moment::FightRow keeps actor
+/// targets only). One mapping for the rows and for the settle view of an NPC's fight move, so a
+/// move and the rows it made always read the same aim.
+pub(super) fn fight_row_target(t: &Target) -> Option<ActorId> {
+    match t {
+        Target::Actor(a) => Some(*a),
+        _ => None,
+    }
+}
+
+/// Felt kind of a fight contact code (w3 3.12.2).
+pub(crate) fn felt_kind(code: &str) -> FeltKind {
+    match code {
+        "grabbed" | "kept" | "kept_failed" | "wrested" | "dragged" | "drag_moved" => FeltKind::Grab,
+        "hit" | "free_strike" | "beast_attack" => FeltKind::Hit,
+        "pushed" => FeltKind::Push,
+        _ => FeltKind::Touch,
+    }
+}
+
+/// The fight's own end reason (we-fight outcome over the scene's fight state), if it ended.
+pub(crate) fn fight_reason(s: &Scene, hits: u32) -> Option<FightEndReason> {
+    match we_links::fight::outcome_of(s, Some(hits))? {
+        we_contracts::fight::FightOutcome::End(e) => Some(e.reason),
+        _ => None,
+    }
+}
+
+/// The fight options of an actor in a scene (`we_links::fight::options_of`): key and target actor.
+/// Empty without a live fight or for someone outside it.
+pub(crate) fn fight_options(s: &Scene, a: ActorId) -> Vec<(String, Option<ActorId>)> {
+    we_links::fight::options_of(s, a)
+        .into_iter()
+        .map(|o| {
+            (
+                o.key.move_key().as_str().to_string(),
+                o.target.as_ref().and_then(|t| t.actor()),
+            )
+        })
+        .collect()
+}
+
+/// The quarry and the chasers of a chase scene (\[NEW\]): the quarry is the side of the first
+/// cast role (the fled side of a pursuit); everyone present on another side chases. Without
+/// sides the first cast member is the quarry.
+pub(crate) fn chase_sides(run: &SceneRun) -> (Vec<ActorId>, Vec<ActorId>) {
+    let present = run.scene.present();
+    let Some(first) = run.spec.cast.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let side = run
+        .scene
+        .actors
+        .get(&first.actor)
+        .and_then(|x| x.side)
+        .or(first.side);
+    let is_quarry = |a: &ActorId| match side {
+        Some(s) => run.scene.actors.get(a).and_then(|x| x.side) == Some(s),
+        None => *a == first.actor,
+    };
+    let quarry = present.iter().copied().filter(|a| is_quarry(a)).collect();
+    let chasers = present.iter().copied().filter(|a| !is_quarry(a)).collect();
+    (quarry, chasers)
+}
+
+/// Living enemies of `a` in the fight within `a`'s engagement reach (w3 3.6.7 `noticed`), by id,
+/// with `true` when also within arm's reach (a touch line; else a hearing line). Distances are
+/// between body edges (centre distance less both body radii), as the fight's own reach test.
+/// A viewer without a fight sheet or with an unknown reach gets no fallback (fight data gap);
+/// an enemy off the arena is skipped.
+pub(crate) fn fallback_targets(s: &Scene, a: ActorId) -> Vec<(ActorId, bool)> {
+    let Some(st) = s.fight.as_ref() else {
+        return Vec::new();
+    };
+    if !st.bodies.contains_key(&a) {
+        return Vec::new();
+    }
+    let Some((Some(reach), arm)) = we_links::fight::with_cx(s, |cx, st| {
+        (
+            we_fight::predicates::melee_reach(cx, st, a).value(),
+            we_fight::predicates::arm_reach(cx, st, a).value(),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Some(me) = s.actors.get(&a) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in we_fight::predicates::enemies(st, a) {
+        let Some(x) = s.actors.get(&e).filter(|x| x.alive && x.pos.is_some()) else {
+            continue;
+        };
+        let Some(d) = s.dist(a, e) else { continue };
+        let edge = (d - me.r_body() - x.r_body()).max(0.0);
+        if edge <= reach + 1e-9 {
+            out.push((e, arm.is_some_and(|r| edge <= r + 1e-9)));
+        }
+    }
+    out
+}
+
+impl<S: EventStore> Engine<S> {
+    /// Tie shifts of the perceived deeds of a moment (w3 3.12.5): one appraisal per perceiving
+    /// person in his role; the actor is who the perceiver saw (the true actor: perception of the
+    /// fight does not misattribute deeds). \[NEW\] no base ties (NoBases).
+    pub(super) fn tie_shifts(
+        &mut self,
+        id: SceneId,
+        rows: &[moment::FightRow],
+        after: &BTreeMap<ActorId, Vec<Percept>>,
+        present: &[ActorId],
+        at: Instant,
+    ) {
+        for d in moment::tie_deeds(rows, Some(after), present) {
+            self.emit(WorldEvent::TieDeed {
+                scene: id,
+                deed: kind_code(&d.deed),
+                actor: d.actor,
+                perceivers: d.perceivers.iter().map(|p| p.0).collect(),
+            });
+            let Some(ap) = d.actor.person() else { continue };
+            for (v, role) in &d.perceivers {
+                let Some(vp) = v.person() else { continue };
+                let day_min = self.st.clock_of(vp).local(at).day_minutes;
+                let deed = we_mind::person::ties::PerceivedDeed {
+                    kind: d.deed,
+                    actor: Some(ap),
+                    perceived_by: vec![vp],
+                    with: None,
+                    scale: 1.0,
+                };
+                let _ = we_mind::person::ties::apply_perceived(
+                    &mut self.st.ties,
+                    vp,
+                    &deed,
+                    *role,
+                    at.minute().0,
+                    &we_mind::person::ties::NoBases,
+                    day_min,
+                    &self.or.mind.ties,
+                );
+            }
+        }
+    }
+
+    /// A person the fight killed (`FightStatus::Dead`: a choke, a shock death) dies in his world body
+    /// too, by the cause the fight told; a body that is dead already keeps its own cause. A cause the
+    /// fight cannot give a body (`body_death`) is a gap.
+    pub(super) fn fight_deaths(&mut self, run: &SceneRun, told: &BTreeMap<ActorId, String>) {
+        let Some(f) = run.scene.fight.as_ref() else {
+            return;
+        };
+        for (a, cause) in told {
+            if !f.has_status(*a, we_contracts::scales::FightStatus::Dead) {
+                continue;
+            }
+            let Some(b) = a
+                .person()
+                .and_then(|p| self.st.people.get_mut(p))
+                .and_then(|p| p.body.as_mut())
+                .filter(|b| b.vit.alive)
+            else {
+                continue;
+            };
+            match body_death(cause, !b.wounds.is_empty()) {
+                Some(c) => {
+                    b.die_from_fight(c, &mut Vec::new());
+                }
+                None => self.gap("world.scene.body_death", format!("{a} {cause}")),
+            }
+        }
+    }
+
+    /// Moves the attack records of the scene's fight moments into the world's ledger (p6 8.1), so a
+    /// saved and reopened world holds them. Run after every resolved moment, and at the close before
+    /// the queued effects are applied: a moment that failed after its fight was resolved still gives
+    /// its wounds to the world. A record that clashes with a kept one under the same id is refused by
+    /// the ledger and recorded as a gap. The gap log keeps one row per subject, so the subject names the
+    /// scene key, the blow and the digest of the refused record: each refused record has its own row.
+    ///
+    /// The id comes from the dice key of the blow: world seed, scene key (w3 3.2), own or free strike,
+    /// moment, attacker and defender. The keys of automatic fights differ by minute and first person,
+    /// but `open_scene` does not refuse a key that an earlier scene had: a second fight of the same
+    /// people under it repeats the dice and the ids, and its differing records end as that gap.
+    pub(crate) fn keep_attacks(&mut self, scene: &mut we_links::scene::Scene) {
+        let moment = std::mem::take(&mut scene.attacks);
+        for rec in moment.iter() {
+            if let Err(e) = self.st.attacks.insert(rec.clone()) {
+                let (id, by, on) = (rec.id(), rec.attacker(), rec.defender());
+                let about = format!("{}: {id} {by} -> {on} {}: {e}", scene.key, rec.digest());
+                self.gap("world.scene.attack_ledger", about);
+            }
+        }
+    }
+}

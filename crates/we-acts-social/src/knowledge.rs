@@ -505,8 +505,8 @@ mod tests;
 mod judge;
 pub use judge::*;
 
-mod check_spec;
-pub use check_spec::*;
+mod checks_and_estimates;
+pub use checks_and_estimates::*;
 
 mod outcome;
 pub use outcome::*;

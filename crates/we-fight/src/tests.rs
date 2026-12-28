@@ -513,8 +513,8 @@ impl FightPorts for MoraleProbe {
 
 mod props;
 
-mod beast_hunger_and_diet_come_from_the_figh;
+mod strikes_and_hunting;
 
-mod kernel_choke_faint_wake_and_death;
+mod choking_heat_and_drowning;
 
-mod a_loud_rear_blow_is_noticed_and_a_silent;
+mod aid_morale_and_water;

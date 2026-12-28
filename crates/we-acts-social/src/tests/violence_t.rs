@@ -1,3 +1,5 @@
+//! Tests of violence acts: seconds and effort, the class table, binding, attack, choking, torture, poison, barriers and repeatable runs.
+
 use super::*;
 use crate::violence::*;
 

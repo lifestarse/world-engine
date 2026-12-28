@@ -526,8 +526,8 @@ pub struct FireActsLink;
 #[cfg(test)]
 mod tests;
 
-mod apply_kindle;
-use apply_kindle::*;
+mod lighting_fires;
+use lighting_fires::*;
 
-mod apply_quench;
-pub use apply_quench::*;
+mod quench_flee_ports;
+pub use quench_flee_ports::*;

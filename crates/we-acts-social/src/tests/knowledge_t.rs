@@ -1,3 +1,5 @@
+//! Tests of knowledge acts: class count, grades, refusals of learning and sky time, estimate buckets and repeatable runs.
+
 use super::*;
 use crate::knowledge::*;
 

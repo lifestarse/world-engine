@@ -1,3 +1,5 @@
+//! Tests of the personal clocks of people off screen: who returns, is born or dies in a skip, and whom a scene holds.
+
 use super::*;
 use crate::action::{NoExecutor, FLEE};
 use crate::tests::{oracles, site_a, site_b, world};

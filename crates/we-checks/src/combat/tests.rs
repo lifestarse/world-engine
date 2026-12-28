@@ -1,3 +1,5 @@
+//! Tests of attacks, defence, armour, damage, bleeding, the attack ledger, catalog loading, initiative and turns.
+
 use super::*;
 use crate::actor::{tests::*, vital_status, VitalStatus};
 use crate::dice::DiceScope;

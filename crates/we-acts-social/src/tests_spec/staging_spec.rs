@@ -1,3 +1,5 @@
+//! Tests of typed acts staged through the family hooks, of the actor named in traces, and of lowering rows to act effects.
+
 use super::*;
 use crate::family::SocialFamily;
 use crate::staging::*;

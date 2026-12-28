@@ -1,3 +1,5 @@
+//! The action menu of knowledge acts, each row passing the judge.
+
 use super::*;
 
 /// Action menu.

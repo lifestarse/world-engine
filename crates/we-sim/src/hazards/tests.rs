@@ -1,3 +1,5 @@
+//! Tests of the harm, fear, prices and home losses hazards bring, of building classes and the footprint, with shared fixtures.
+
 use super::*;
 use crate::action::NoExecutor;
 use crate::oracles::{GraphRoads, WeatherSample};
@@ -502,7 +504,7 @@ const FIELD: PlaceId = PlaceId(304);
 /// The clock of a slice that steps through the end of the day.
 const LIVED: i64 = -600;
 
-mod the_next_home_is_lost_without_a_rebuilt;
-use the_next_home_is_lost_without_a_rebuilt::*;
+mod lost_homes_and_panic;
+use lost_homes_and_panic::*;
 
-mod the_dead_of_a_year_are_keyed;
+mod year_spans_and_shelter;

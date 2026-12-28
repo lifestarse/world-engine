@@ -1,3 +1,5 @@
+//! Tests of link actions in a scene (addresses, speech, touch, fire), of what people and scene get at the start, and of gaps of a failed start.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::Pending;

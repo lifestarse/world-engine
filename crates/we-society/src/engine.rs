@@ -496,7 +496,7 @@ impl SocietyEngine {
 #[cfg(test)]
 pub(crate) mod tests;
 
-mod assemble;
+mod maps_and_polities;
 
-mod genesis_home_in;
-pub use genesis_home_in::*;
+mod places_and_home;
+pub use places_and_home::*;

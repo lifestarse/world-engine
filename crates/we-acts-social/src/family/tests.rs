@@ -1,3 +1,5 @@
+//! Tests of the family build and hooks: ownership on handing over, refusals, costs, going, staged acts, lowering and traces.
+
 use super::*;
 use crate::paf::{PafFacts, PafFrame, TraceBase, TraceSense};
 use crate::staging::Staged;

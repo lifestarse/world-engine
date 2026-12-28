@@ -493,8 +493,8 @@ pub(crate) mod tests_support;
 #[cfg(test)]
 mod tests;
 
-mod build_places;
-pub use build_places::*;
+mod place_building;
+pub use place_building::*;
 
-mod path;
-pub use path::*;
+mod queries;
+pub use queries::*;
