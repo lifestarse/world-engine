@@ -471,8 +471,12 @@ mod tests {
         // The session's own error keeps its code and exit.
         assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
         assert!(err.detail.starts_with("output closed"), "{err}");
-        // The close keeps the code of the store error (`StoreError::Io`).
-        assert!(err.detail.contains("the close also failed: io: "), "{err}");
+        // The detach is an input of its own and is committed at once, so it meets the failing store first.
+        assert!(
+            err.detail
+                .contains("the detach also failed: commit_failed: "),
+            "{err}"
+        );
         assert!(err.detail.contains("injected append failure"), "{err}");
         assert!(
             err.detail.contains(&json!([val(&want)]).to_string()),

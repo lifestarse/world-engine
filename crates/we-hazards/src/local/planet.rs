@@ -412,7 +412,7 @@ mod tests {
         assert!((150..=250).contains(&hit), "{hit}");
 
         // rain from the hour of the eruption on makes the ash heavy
-        let ev = at(&near, &site(5.0)).unwrap();
+        let ev = at(&SiteNode { value: 0.3, ..near }, &site(5.0)).unwrap();
         let mut hours = DayHours::from(vec![HazardHour::calm(15.0, 60.0); 24]);
         let load = |hours: &DayHours| match in_weather(&ev, hours, 9.81).data {
             HazardKind::Eruption { wet, collapse, .. } => (wet, collapse),
@@ -426,7 +426,7 @@ mod tests {
         assert!(!dry.0 && wet.0 && wet.1 > dry.1, "{dry:?} {wet:?}");
         assert_eq!(
             wet.1,
-            round_to(ash_collapse_share(0.6, 9.81, true, RoofClass::Timber), 4)
+            round_to(ash_collapse_share(0.3, 9.81, true, RoofClass::Timber), 4)
         );
         let quake = HazardEvent {
             data: HazardKind::Tsunami {

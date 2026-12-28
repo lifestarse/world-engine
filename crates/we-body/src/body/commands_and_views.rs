@@ -720,12 +720,27 @@ impl Body {
         ctx: &StepCtx,
         p: &BodyParams,
     ) -> crate::locomotion::HoldLimits {
-        let hands = if self.vit.conscious() {
-            self.hands_work().into_iter().filter(|&w| w).count() as u8
+        let force = self.force_of(&self.caps(ctx, p));
+        // What each arm bears: the strength holds the mean over both.
+        let mut arms = crate::injury::part_factors(&self.wounds);
+        for o in &self.profile.old_wounds {
+            arms[o.part as usize] *= crate::profile::old_wound_factor(o.severity);
+        }
+        let arms = [BodyPart::RightArm, BodyPart::LeftArm].map(|a| arms[a as usize]);
+        let mean = (arms[0] + arms[1]) / 2.0;
+        let works: Vec<f64> = if self.vit.conscious() {
+            (self.hands_work().into_iter().zip(arms))
+                .filter_map(|(w, f)| w.then_some(f))
+                .collect()
         } else {
-            0
+            Vec::new()
         };
-        crate::locomotion::HoldLimits::of(self.force_of(&self.caps(ctx, p)), hands, g, p)
+        let hand = if works.is_empty() || !(mean > 0.0) {
+            0.0
+        } else {
+            force / mean * works.iter().sum::<f64>() / works.len() as f64
+        };
+        crate::locomotion::HoldLimits::of(force, hand, works.len() as u8, g, p)
     }
 
     /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on the

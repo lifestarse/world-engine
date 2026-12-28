@@ -529,23 +529,18 @@ fn a_refused_rollback_keeps_who_was_waiting() {
 }
 
 /// The last decision of a scene resolves its moment inside the request, so who leaves the scene
-/// with it stands at a new decision point at the same instant. He is asked there: the next step
-/// takes his answered decision for no missed one and leaves him where he went.
+/// with it is on his way out. He is asked at the arrival: no step takes his answered decision for a missed
+/// one, and each leaves him where he went.
 #[test]
 fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
-    // The decision of the one who stays, who is asked after it, and the deferrals he chose.
-    for (last, asked, deferred) in [
+    // The decision of the one who stays, and the deferrals he chose.
+    for (last, deferred) in [
         (
             json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}),
-            json!([1, 2]),
             0,
         ),
-        (
-            json!({"op": "wait", "controller": 2, "span_ms": 60_000}),
-            json!([1, 2]),
-            0,
-        ),
-        (json!({"op": "defer", "controller": 2}), json!([1]), 1),
+        (json!({"op": "wait", "controller": 2, "span_ms": 60_000}), 0),
+        (json!({"op": "defer", "controller": 2}), 1),
     ] {
         let mut s = server(6, true);
         let cast: Vec<ActorId> = s
@@ -596,9 +591,23 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
         let outside = place_of(&s, cast[0]);
         assert!(outside.is_some_and(|p| p != place), "{last}: he left");
 
-        let r = ask(&mut s, json!({"op": "step", "budget_ms": 0}));
-        assert_eq!(r["stopped"], "need_decision", "{last}: {r}");
-        assert_eq!(r["waiting"], asked, "{last}: {r}");
+        // The way out takes its time: he is asked when he is there, and nobody deferred him meanwhile.
+        let mut asked = false;
+        for _ in 0..20 {
+            let r = ask(&mut s, json!({"op": "step", "budget_ms": 600_000}));
+            let waiting = r["waiting"].as_array().expect("who waits").clone();
+            if waiting.contains(&json!(1)) {
+                asked = true;
+                break;
+            }
+            if waiting.contains(&json!(2)) {
+                ask(
+                    &mut s,
+                    json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}),
+                );
+            }
+        }
+        assert!(asked, "{last}: he is asked again");
         assert_eq!(deferrals(&s), deferred, "{last}");
         assert_eq!(place_of(&s, cast[0]), outside, "{last}");
         // Who does not answer the new report is deferred by the next step, as always.

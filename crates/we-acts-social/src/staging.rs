@@ -517,8 +517,13 @@ mod tests {
         }
     }
 
-    /// The staged act through the whole act pipeline; the act left on the stage, if the pipeline refused it.
-    fn attempt(fam: &SocialFamily, s: Staged, patient: Ent) -> (AttemptReport, Option<Staged>) {
+    /// The staged act through the whole act pipeline; the act left on the stage, if the pipeline refused it, and what
+    /// the typed engine ran.
+    fn attempt(
+        fam: &SocialFamily,
+        s: Staged,
+        patient: Ent,
+    ) -> (AttemptReport, Option<Staged>, Option<StagedRun>) {
         let cls = fam.stage(s).unwrap();
         let mut families = Families::new();
         families.register(fam).unwrap();
@@ -549,7 +554,7 @@ mod tests {
             observers: &[],
         };
         let rep = ActsStore::new().attempt(&ctx, &mut IdAlloc::default(), ME, &facts, &frame);
-        (rep, fam.unstage(ME, &cls))
+        (rep, fam.unstage(ME, &cls), fam.take_outcome(ME, &cls))
     }
 
     /// REQ-SOC-6 (DECISIONS 64): the pipeline does not open the door at the seconds of the class table
@@ -558,18 +563,31 @@ mod tests {
     fn the_pipeline_opens_no_door_for_an_untimed_body() {
         let fam = SocialFamily::things().unwrap();
         let door = Ent::Door(DoorId(1));
-        let opened = |r: &AttemptReport| {
-            r.effects
-                .iter()
-                .any(|e| matches!(e, ActEffect::StateChange { .. }))
+        // The typed engine alone tells what became of the door; the steps of the class add nothing to it.
+        let opened = |r: &Option<StagedRun>| {
+            r.iter().filter_map(|r| r.outcome.as_ref()).any(|o| {
+                o.effects.iter().any(|e| {
+                    matches!(
+                        e,
+                        crate::common::SocEffect::Door {
+                            to: DoorState::Open,
+                            ..
+                        }
+                    )
+                })
+            })
         };
-        let (rep, left) = attempt(&fam, open_door(DoorState::Closed, ME), door.clone());
-        assert!(rep.ledger.ok && opened(&rep) && left.is_none(), "{rep:?}");
+        let (rep, left, run) = attempt(&fam, open_door(DoorState::Closed, ME), door.clone());
+        assert!(rep.ledger.ok && opened(&run) && left.is_none(), "{rep:?}");
+        assert!(!rep
+            .effects
+            .iter()
+            .any(|e| matches!(e, ActEffect::StateChange { .. })));
         assert_eq!(rep.ledger.seconds, 2.0);
 
-        let (rep, left) = attempt(&fam, open_door(DoorState::Closed, OTHER), door);
+        let (rep, left, run) = attempt(&fam, open_door(DoorState::Closed, OTHER), door);
         assert!(
-            !rep.ledger.ok && !rep.observation.done && !opened(&rep),
+            !rep.ledger.ok && !rep.observation.done && !opened(&run),
             "{rep:?}"
         );
         assert_eq!(
@@ -586,11 +604,11 @@ mod tests {
     #[test]
     fn the_pipeline_strikes_no_blow_for_an_untimed_body() {
         let fam = SocialFamily::violence().unwrap();
-        let (rep, left) = attempt(&fam, beat(ME), Ent::Actor(OTHER));
+        let (rep, left, _) = attempt(&fam, beat(ME), Ent::Actor(OTHER));
         assert!(rep.ledger.ok && left.is_none(), "{rep:?}");
         assert_eq!(rep.ledger.seconds, we_contracts::fight::ROUND_S);
 
-        let (rep, left) = attempt(&fam, beat(OTHER), Ent::Actor(OTHER));
+        let (rep, left, _) = attempt(&fam, beat(OTHER), Ent::Actor(OTHER));
         assert!(!rep.ledger.ok && !rep.observation.done, "{rep:?}");
         assert_eq!(
             (rep.ledger.seconds, rep.effects.len(), rep.contract.len()),

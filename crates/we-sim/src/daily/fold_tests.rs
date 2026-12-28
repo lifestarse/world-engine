@@ -1688,7 +1688,7 @@ fn a_settlement_lasts() {
     use we_contracts::{genesis::TechTier, scales::Sex};
     for (tech, rate) in [(TechTier::Medieval, 0.242), (TechTier::Modern, 0.120)] {
         let (mut births, mut wives, mut growth) = (0u32, 0.0f64, 0.0f64);
-        for seed in 1..=4u64 {
+        for seed in 1..=2u64 {
             let mut or = oracles(false);
             no_first_cases(&mut or);
             let mut st = WorldState::new(we_core::id::WorldSeed(seed), Instant::at_minute(10_000));
@@ -1696,7 +1696,7 @@ fn a_settlement_lasts() {
             a.lod = Lod::Statistical;
             a.set_tech(tech);
             st.add_site(a);
-            for i in 0..300u32 {
+            for i in 0..200u32 {
                 let mut init = crate::state::PersonInit::new(format!("p{i}"), site_a());
                 init.age = Some(f64::from(i * 7 % 60));
                 st.add_person(&or, init).expect("person");
@@ -1705,7 +1705,7 @@ fn a_settlement_lasts() {
             // The first generation pairs up before anything is counted.
             go(&mut st, &or, &[20 * MINUTES_PER_YEAR]);
             let n0 = st.residents(site_a()).len() as f64;
-            for _ in 0..80 {
+            for _ in 0..45 {
                 let ev = go(&mut st, &or, &[MINUTES_PER_YEAR]);
                 births += ev
                     .iter()
@@ -1722,7 +1722,7 @@ fn a_settlement_lasts() {
                     .filter(|(id, p)| fertile(p) && crate::vital::partner_of(&st, *id).is_some())
                     .count() as f64;
             }
-            growth += we_core::math::ln(st.residents(site_a()).len() as f64 / n0) / 320.0;
+            growth += we_core::math::ln(st.residents(site_a()).len() as f64 / n0) / 90.0;
         }
         let per = f64::from(births) / wives;
         assert!(

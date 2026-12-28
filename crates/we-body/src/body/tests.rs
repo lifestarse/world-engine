@@ -1617,8 +1617,10 @@ fn a_poisoning_dries_the_body_that_is_stepped() {
         );
         b.needs.reserves.water_def_ml
     };
+    // the kidneys of the drier body hold a little back
+    let lost = run(true) - run(false);
     assert!(
-        (run(true) - run(false) - 800.0).abs() < 1.0,
+        (780.0..=800.0).contains(&lost),
         "{} {}",
         run(true),
         run(false)

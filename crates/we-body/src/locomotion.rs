@@ -666,14 +666,16 @@ impl HoldLimits {
     /// Limits of a body with this maximal force and this many usable hands under gravity 'g', m/s2.
     ///
     /// `max_force_n` is the force of one hand as the mean over both arms (the arm wounds enter the
-    /// strength as (left + right)/2, s06), so an arm that is out halves it. The hand that is left is as
-    /// strong as before: the force is shared by the usable hands only. \[NEW\] \[unverified\]
-    pub fn of(max_force_n: f64, hands: u8, g: f64, p: &BodyParams) -> HoldLimits {
-        let one_hand_kg = if hands == 0 {
-            0.0
-        } else {
-            max_force_n / g * f64::from(HANDS) / f64::from(hands)
-        };
+    /// strength as (left + right)/2, s06), so an arm that bears nothing halves it. `hand_force_n` is the force of a
+    /// hand that is left: a wound on the other arm takes nothing from it. \[NEW\] \[unverified\]
+    pub fn of(
+        max_force_n: f64,
+        hand_force_n: f64,
+        hands: u8,
+        g: f64,
+        p: &BodyParams,
+    ) -> HoldLimits {
+        let one_hand_kg = if hands == 0 { 0.0 } else { hand_force_n / g };
         HoldLimits {
             carry_kg: carry_limit_kg(max_force_n, g, p),
             one_hand_kg,
@@ -1100,7 +1102,7 @@ mod tests {
         let p = BodyParams::default();
         // the reference adult: 41 kgf in each hand, twice that carried
         let force = crate::exertion::max_force_n(1.0, 70.0, 1.0, None);
-        let two = HoldLimits::of(force, HANDS, G, &p);
+        let two = HoldLimits::of(force, force, HANDS, G, &p);
         assert_eq!(
             two.carry_kg,
             carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, G, &p).limit_kg
@@ -1132,14 +1134,14 @@ mod tests {
         assert!(!two.load_ok(two.carry_kg + 0.01) && !two.load_ok(f64::NAN) && !two.load_ok(-1.0));
 
         // one arm out: half the mean force, the other hand as strong as before
-        let one = HoldLimits::of(force / 2.0, 1, G, &p);
+        let one = HoldLimits::of(force / 2.0, force, 1, G, &p);
         assert!(
             (one.one_hand_kg - two.one_hand_kg).abs() < 1e-9
                 && (one.carry_kg - two.carry_kg / 2.0).abs() < 1e-9,
             "{one:?}"
         );
         // half the gravity: the same force lifts twice the mass
-        let light = HoldLimits::of(force, HANDS, G / 2.0, &p);
+        let light = HoldLimits::of(force, force, HANDS, G / 2.0, &p);
         assert!(
             (light.carry_kg - 2.0 * two.carry_kg).abs() < 1e-9
                 && (light.one_hand_kg - 2.0 * two.one_hand_kg).abs() < 1e-9,
@@ -1158,7 +1160,7 @@ mod tests {
             .limit_kg
                 > 120.0
         );
-        let none = HoldLimits::of(force, 0, G, &p);
+        let none = HoldLimits::of(force, force, 0, G, &p);
         assert!(
             none.one_hand_kg == 0.0 && !none.can_hold(0.1, 0.0, 0),
             "no usable hand"

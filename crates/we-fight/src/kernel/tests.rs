@@ -1634,7 +1634,9 @@ fn a_whetted_edge_strikes_as_another_weapon_of_the_same_name() {
             advantage: 0,
             disadvantage: 0,
             defense_disadvantage: 0,
-            armor: vec![],
+            // Mail takes the blow into the range where the depth of the cut decides; on bare skin a sword cuts to
+            // the highest grade either way.
+            armor: vec![wkey("mail")],
             distance_m: 1.0,
             sharp,
         };
