@@ -852,3 +852,12 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
     - **A refusal** is `EngineError::Laws` with the words of the kernel, and the mistake of the caller: code `laws`, exit 1.
     - `we-world` may use `we-laws` from now on.
     - Tests: `crates/we-world/tests/described.rs`.
+
+82. **A described thing is placed in a settlement [NEW].** Third piece of the join. Only tests call it; no clock drives the thing, and people do not feel it.
+    - **Each placing has a law world of its own** (`Engine::place_described`), by settlement and name, with its own origin and its own halt. This is the map of entry 81, which was empty until now. The kernel cannot take a thing out again, so homes must be able to end one by one. A thing that refers to another thing is refused.
+    - **The weather is told row by row**, each row at its own first instant, however far the target lies, so the result does not hang on how the time is cut. Of a place only the temperature of the air is told. Weather that is unknown, or a row that would never end, halts that law world where it stands; so does an error of the kernel. It is never run on with old values.
+    - **To look changes nothing.** `Engine::laws_seen` brings copies to now. The state keeps the law world as it stood at the placing.
+    - **The save.** A placing is one input row, `ThingPlaced`. The key `described` gets the list `worlds`, absent while empty, with each law world as the kernel saves it. A changed one is refused at open and rollback.
+    - **`describe` is refused while anything is placed.**
+    - **Tolerance 0.05** instead of the kernel's 0.1: at 0.1 the steps alone leave 1 kg of iron 0.012 K off after an hour of cooling.
+    - Tests: `crates/we-world/tests/described.rs` and those in `described.rs`.

@@ -282,6 +282,10 @@ impl<S: EventStore> Engine<S> {
             WorldEvent::LawsDescribed { files } => {
                 self.describe_as(seq, files).map_err(|e| format!("describe: {e}"))?;
             }
+            WorldEvent::ThingPlaced { site, id, thing, place, outdoors } => {
+                self.place_described_as(*site, id, thing, place, outdoors)
+                    .map_err(|e| format!("place: {e}"))?;
+            }
             WorldEvent::SceneRequested { spec } => {
                 // A failed request is logged too (it may have left gaps): the replayed outcome
                 // must be the logged one.
@@ -486,6 +490,7 @@ impl WorldEvent {
                 | WorldEvent::Autopilot { .. }
                 | WorldEvent::Watch { .. }
                 | WorldEvent::LawsDescribed { .. }
+                | WorldEvent::ThingPlaced { .. }
                 | WorldEvent::SceneRequested { .. }
                 | WorldEvent::PlannedRequested { .. }
                 | WorldEvent::ActorAdmitted { .. }
