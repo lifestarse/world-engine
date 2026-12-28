@@ -608,7 +608,7 @@ impl<S: EventStore> Engine<S> {
         at: we_contracts::effect::FoodAt,
         spec: &we_contracts::keys::SpecKey,
     ) -> Option<we_contracts::larder::Lot> {
-        self.lot_seen(at, spec)
+        self.lot_seen(at, spec, false)
     }
     /// What the rosters are planned from, in site order (the saved part of them).
     pub(crate) fn epochs(&self) -> Vec<genesis::RosterEpoch> {

@@ -180,14 +180,19 @@ fn from_larder(
     kcal: f64,
 ) -> Option<(SpecKey, u32, f64)> {
     let bad = |l: &Lot| l.lump.rot() >= market().throw_at;
+    let there = |spec: &SpecKey| -> f64 {
+        let lots = larder.0.iter().filter(|l| l.spec == *spec && fits(l));
+        (lots.map(|l| l.lump.kg()).sum::<f64>() * 1000.0).round()
+    };
     let first = larder
         .0
         .iter()
-        .filter(|l| fits(l) && l.lump.kcal() > 0.0)
+        // Nobody makes a meal of crumbs that no scales show.
+        .filter(|l| fits(l) && l.lump.kcal() > 0.0 && there(&l.spec) >= 1.0)
         .min_by(|a, b| (bad(a), a.lump.born, &a.spec).cmp(&(bad(b), b.lump.born, &b.spec)))?;
     let (mut kg, mut got) = (0.0, 0.0);
     // The oldest of a kind goes first, as `Larder::take` takes it.
-    for lot in larder.0.iter().filter(|l| l.spec == first.spec) {
+    for lot in larder.0.iter().filter(|l| l.spec == first.spec && fits(l)) {
         let all = lot.lump.kcal();
         let share = if all > kcal - got {
             (kcal - got) / all
@@ -200,7 +205,7 @@ fn from_larder(
             break;
         }
     }
-    let grams = ((kg * 1000.0).ceil() as u32).min(larder.grams(&first.spec));
+    let grams = ((kg * 1000.0).ceil() as u32).min(there(&first.spec) as u32);
     (grams > 0).then(|| (first.spec.clone(), grams, got))
 }
 
@@ -350,9 +355,9 @@ pub fn plan_verb(
             p.mood = (10, 0);
         }
         verb::COOK => {
+            // How it comes out is a matter of the fire and the food (`Effect::Cook`): no dice are thrown for it.
             p.minutes = COOK_MIN;
             p.met10 = 20;
-            p.skill = Some((SkillId::CRAFT, Difficulty::Easy));
         }
         verb::BUY => {
             let good = args

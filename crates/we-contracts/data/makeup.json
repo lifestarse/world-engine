@@ -25,7 +25,7 @@
   "blood": {"share": 0.06, "kinds": {"gut_germs": 0, "fat": 0, "bone_mineral": 0, "collagen": 0}},
   "bone": {"share": 0.08, "kinds": {"gut_germs": 0, "bone_mineral": 0.90, "collagen": 0.85}}
  },
- "smells": {"ammonia": 1.6e-8},
+ "smells": {"ammonia": 4e-7},
  "fire": {"gap": 0.4, "view": 0.35, "kindles_s": 120, "kindled": 0.05, "laid_alight": 0.5, "mixes_s": 10, "breath_s": 60, "room_k": 1150, "room_o2": 0.08, "room_min": 60, "pyre_h": 8, "fuel_kg_per_kg": 1.5, "stack_spec": "firewood",
   "burnable": ["collagen", "dry_wood", "fat", "germ_remains", "germs", "gut_germs", "gut_remains", "lactic_acid", "muscle_fuel", "protein", "starch"]},
  "poison": {

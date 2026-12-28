@@ -53,7 +53,8 @@
   "mouth",
   "flame",
   "glow",
-  "layer"
+  "layer",
+  "pores"
  ],
  "words": {
   "lit": [
@@ -541,6 +542,7 @@
     "N": 0.8224,
     "H": 0.1776
    },
+   "notice": "1e-6 kg",
    "h": "-2.695e6 J kg^-1",
    "c_p": "2100 J kg^-1 K^-1",
    "gas": 1,
@@ -552,6 +554,7 @@
     "C": 0.7487,
     "H": 0.2513
    },
+   "notice": "1e-6 kg",
    "h": "-4.65e6 J kg^-1",
    "c_p": "2230 J kg^-1 K^-1",
    "gas": 1,
@@ -666,6 +669,7 @@
     "C": 0.4288,
     "O": 0.5712
    },
+   "notice": "1e-6 kg",
    "h": "-3.946e6 J kg^-1",
    "c_p": "1040 J kg^-1 K^-1",
    "gas": 1,
@@ -677,6 +681,7 @@
     "C": 0.8563,
     "H": 0.1437
    },
+   "notice": "1e-6 kg",
    "h": "1.87e6 J kg^-1",
    "c_p": "1530 J kg^-1 K^-1",
    "gas": 1,
@@ -1772,7 +1777,7 @@
    },
    "do": [
     {
-     "turn": "N*I/(abs(N)+I+1e-15*kgs)+r.film*l.touch*a.skin*max(0*Tb,a.T-Tb)/(-q)",
+     "turn": "N*I/(abs(N)+I+1e-15*kgs)+r.film*l.touch*a.skin*max(0*Tb,a.T-Tb)/(-q)*a.kg.water/(a.kg.water+1e-3*a.m)",
      "gas": "b"
     }
    ],
@@ -1799,6 +1804,31 @@
    "path": "air",
    "status": "estimate",
    "note": "only where what lies around soaks: earth"
+  },
+  {
+   "id": "starch.swells",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Tg": "338.15 K",
+    "k1": "1 K",
+    "most": "2.5",
+    "tau": "1200 s"
+   },
+   "when": "b.wets>0",
+   "do": [
+    {
+     "move": "l.touch*a.bare*b.wets*max(0,min(1,(a.T-Tg)/(5*k1)))*max(0*a.kg.water,most*a.kg.starch-a.kg.water)/tau",
+     "of": "water",
+     "from": "b",
+     "to": "a"
+    }
+   ],
+   "path": "pores",
+   "status": "estimate",
+   "note": "starch that gets hot in water swells and holds up to most kg of water for a kg of it; the water comes in between its grains, so the size of the heap does not matter; Tg: from about there on it swells; tau and most [unverified]"
   },
   {
    "id": "water.soaks.in",
@@ -1833,15 +1863,16 @@
    ],
    "do": [
     {
-     "turn": "(r.kd*chem.temperature_factor(Ea=r.Es,Tr=r.Ts,T=a.T)+r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2)))*a.kg.germs"
+     "turn": "(r.kd*chem.temperature_factor(Ea=r.Es,Tr=r.Ts,T=min(Th,a.T))+r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=min(Th,a.T))-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2)))*a.kg.germs"
     }
    ],
    "status": "estimate",
    "num": {
     "T60": "333.15 K",
-    "T2": "318.15 K"
+    "T2": "318.15 K",
+    "Th": "373.15 K"
    },
-   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none"
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none; Th: 100 C, there none lives longer than a moment, so hotter it goes no faster"
   },
   {
    "id": "gut.opens",
@@ -1871,15 +1902,16 @@
    ],
    "num": {
     "T60": "333.15 K",
-    "T2": "318.15 K"
+    "T2": "318.15 K",
+    "Th": "373.15 K"
    },
    "do": [
     {
-     "turn": "r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2))*a.kg.gut_germs"
+     "turn": "r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=min(Th,a.T))-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2))*a.kg.gut_germs"
     }
    ],
    "status": "estimate",
-   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none"
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none; Th: 100 C, there none lives longer than a moment, so hotter it goes no faster"
   },
   {
    "id": "fat.turns.in.air",
@@ -2120,6 +2152,7 @@
     "Ls": "4e6 J kg^-1",
     "Lw": "2.6e6 J kg^-1",
     "Tc": "900 K",
+    "J0": "1 W m^-2",
     "Ton": "600 K",
     "eps": "0.9",
     "sb": "5.670374419e-8 W m^-2 K^-4",
@@ -2134,7 +2167,7 @@
     "slow": "0.2"
    },
    "let": {
-    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=sqrt((b.T-Tc)^2+(100*k1)^2),L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
     "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
     "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
     "Lv": "Ls+Lw*X",
@@ -2168,6 +2201,7 @@
     "Ls": "4e6 J kg^-1",
     "Lw": "2.6e6 J kg^-1",
     "Tc": "900 K",
+    "J0": "1 W m^-2",
     "Ton": "600 K",
     "eps": "0.9",
     "sb": "5.670374419e-8 W m^-2 K^-4",
@@ -2180,18 +2214,18 @@
     "Tg": "700 K"
    },
    "let": {
-    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=sqrt((b.T-Tc)^2+(100*k1)^2),L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
     "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
     "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
     "Lv": "Ls+Lw*X",
     "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
     "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
     "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
-    "rate": "l.touch*a.alight*S*max(0*J,J)/Lv*left/(a.kg.burnable+1e-9*u1)",
+    "rate": "l.touch*a.alight*S*0.5*(J+sqrt(J*J+(300*J0)^2))/Lv*left/(a.kg.burnable+1e-3*a.kg0)",
     "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
     "Ef": "E*max(0,1-X*Lst/qv)"
    },
-   "when": "a.alight>0.001 and left>0 kg",
+   "when": "left>1e-4*a.kg0",
    "do": [
     {
      "turn": "rate",
@@ -2219,6 +2253,7 @@
     "Ls": "4e6 J kg^-1",
     "Lw": "2.6e6 J kg^-1",
     "Tc": "900 K",
+    "J0": "1 W m^-2",
     "Ton": "600 K",
     "eps": "0.9",
     "sb": "5.670374419e-8 W m^-2 K^-4",
@@ -2231,25 +2266,32 @@
     "Tg": "700 K"
    },
    "let": {
-    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=sqrt((b.T-Tc)^2+(100*k1)^2),L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
     "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
     "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
     "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
-    "rate": "l.touch*min(1,(a.T-Tg)/(100*k1))*S*(1-f)*h/cp*Yo/2.6641"
+    "rate": "l.touch*max(0,min(1,(a.T-Tg)/(100*k1)))*S*(1-f)*h/cp*Yo/2.6641",
+    "hs": "matter.surface_film(g=w.g,beta=b.fluid_swell,T=a.T,Tb=b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind,view=l.view)",
+    "Ri": "a.thick/(6*a.inner_k)"
    },
-   "when": "b.kg.oxygen>0 kg and left>0 kg and a.T>Tg",
+   "when": "left>1e-4*a.kg0",
    "do": [
     {
      "turn": "rate",
      "gas": "b"
+    },
+    {
+     "energy": "rate*max(0*q,q)*Ri/(Ri+1/hs+a.cover)*max(0,min(1,(a.T-b.T)/(100*k1)))",
+     "from": "a",
+     "to": "b"
     }
    ],
    "path": "glow",
    "status": "model",
-   "note": "above Tg char burns with the oxygen that reaches the skin, and its heat stays in the piece; numbers [unverified]"
+   "note": "above Tg char burns with the oxygen that reaches the skin. Its heat is set free at the skin: it goes in and out as the ways in (Ri) and out (hs, cover) let it, so a thick piece keeps little of it; into a hotter space none goes; numbers [unverified]"
   },
   {
-   "id": "fire.draws",
+   "id": "fire.draws.oxygen",
    "on": [
     "a",
     "b"
@@ -2268,37 +2310,157 @@
      "of": "oxygen",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: oxygen goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.nitrogen",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.nitrogen/a.gaskg-(G+max(0*G,-Go))*b.kg.nitrogen/b.gaskg)",
      "of": "nitrogen",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: nitrogen goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.carbon_dioxide",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.carbon_dioxide/a.gaskg-(G+max(0*G,-Go))*b.kg.carbon_dioxide/b.gaskg)",
      "of": "carbon_dioxide",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: carbon dioxide goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.steam",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.steam/a.gaskg-(G+max(0*G,-Go))*b.kg.steam/b.gaskg)",
      "of": "steam",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: steam goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.methane",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.methane/a.gaskg-(G+max(0*G,-Go))*b.kg.methane/b.gaskg)",
      "of": "methane",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: methane goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.carbon_monoxide",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.carbon_monoxide/a.gaskg-(G+max(0*G,-Go))*b.kg.carbon_monoxide/b.gaskg)",
      "of": "carbon_monoxide",
      "from": "a",
      "to": "b"
-    },
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: carbon monoxide goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
+  },
+  {
+   "id": "fire.draws.ethylene",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
     {
      "move": "l.touch*(max(0*G,Go)*a.kg.ethylene/a.gaskg-(G+max(0*G,-Go))*b.kg.ethylene/b.gaskg)",
      "of": "ethylene",
@@ -2308,7 +2470,7 @@
    ],
    "path": "flow",
    "status": "model",
-   "note": "one opening: gases go in and out by the draught, and what is over room_kg goes out within t1"
+   "note": "one opening: ethylene goes in and out by the draught, and what is over room_kg goes out within t1. Each gas is a law of its own: a law is done as a whole, so a gas that runs short would hold all the others back"
   },
   {
    "id": "fire.shines",
@@ -2344,10 +2506,10 @@
    "let": {
     "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
    },
-   "when": "a.kg.oxygen>0 kg and a.kg.methane>0 kg",
+   "when": "a.kg.oxygen>0 kg",
    "do": [
     {
-     "turn": "a.kg.methane/a.mixes*Yo/(Yo+y0)"
+     "turn": "max(0*a.gaskg,a.kg.methane-1e-9*a.gaskg)/a.mixes*Yo/(Yo+y0)"
     }
    ],
    "status": "estimate",
@@ -2366,10 +2528,10 @@
    "let": {
     "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
    },
-   "when": "a.kg.oxygen>0 kg and a.kg.carbon_monoxide>0 kg",
+   "when": "a.kg.oxygen>0 kg",
    "do": [
     {
-     "turn": "a.kg.carbon_monoxide/a.mixes*Yo/(Yo+y0)"
+     "turn": "max(0*a.gaskg,a.kg.carbon_monoxide-1e-9*a.gaskg)/a.mixes*Yo/(Yo+y0)"
     }
    ],
    "status": "estimate",
@@ -2388,10 +2550,10 @@
    "let": {
     "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
    },
-   "when": "a.kg.oxygen>0 kg and a.kg.ethylene>0 kg",
+   "when": "a.kg.oxygen>0 kg",
    "do": [
     {
-     "turn": "a.kg.ethylene/a.mixes*Yo/(Yo+y0)"
+     "turn": "max(0*a.gaskg,a.kg.ethylene-1e-9*a.gaskg)/a.mixes*Yo/(Yo+y0)"
     }
    ],
    "status": "estimate",
@@ -2409,6 +2571,7 @@
     "Ls": "4e6 J kg^-1",
     "Lw": "2.6e6 J kg^-1",
     "Tc": "900 K",
+    "J0": "1 W m^-2",
     "Ton": "600 K",
     "eps": "0.9",
     "sb": "5.670374419e-8 W m^-2 K^-4",
@@ -2421,18 +2584,18 @@
     "Tg": "700 K"
    },
    "let": {
-    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=sqrt((b.T-Tc)^2+(100*k1)^2),L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
     "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
     "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
     "Lv": "Ls+Lw*X",
     "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
     "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
     "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
-    "rate": "l.touch*a.alight*S*max(0*J,J)/Lv*X*max(0,min(1,(b.T-a.T)/(100*k1)))*a.kg.burnable/(a.kg.burnable+0.01*a.kg0)",
+    "rate": "l.touch*a.alight*S*0.5*(J+sqrt(J*J+(300*J0)^2))/Lv*X*max(0,min(1,(b.T-a.T)/(100*k1)))*a.kg.burnable/(a.kg.burnable+0.01*a.kg0)",
     "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
     "Ef": "E*max(0,1-X*Lst/qv)"
    },
-   "when": "a.alight>0.001 and left>0 kg",
+   "when": "left>1e-4*a.kg0",
    "do": [
     {
      "turn": "rate",

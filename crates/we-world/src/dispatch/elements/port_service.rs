@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::matter::air::Cell;
-use crate::matter::fire::{burn_through, Burnt, Hearth};
+use crate::matter::fire::{burn_through, Burnt, Hearth, TENDED};
 use crate::matter::Spot;
 use we_contracts::scales::{ItemKind, ItemSize};
 use we_core::time::Span;
@@ -270,7 +270,7 @@ impl<S: EventStore> Engine<S> {
         }
         let hearth = Hearth::of_stack(fire.fuel.kg());
         let space = fire.space.clone();
-        burn_through(book, thing, &hearth, space, &pieces, from, &[cell])
+        burn_through(book, thing, &hearth, space, &pieces, from, &[cell], TENDED)
             .map(|burnt| (items, burnt))
             .map_err(|e| ("world.matter.halted", e.to_string()))
     }

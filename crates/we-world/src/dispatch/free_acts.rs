@@ -94,6 +94,18 @@ impl<S: EventStore> Engine<S> {
             Some(_) => Vec::new(),
         };
         if named.is_empty() {
+            // Who lays food in at home and names no store means that of his household.
+            let homely = scene.is_none()
+                && LAYS_IN.contains(&frame.class.as_str())
+                && !frame.roles.keys().any(|r| *r != Role::Patient)
+                && self.about(c, person, &frame).food;
+            if homely {
+                let purse = we_sim::household::purse_head(&self.st, person).unwrap_or(person);
+                let home = FoodAt::Of(Party::Person(purse));
+                if self.store_out_of_reach(person, home).is_none() {
+                    return self.lay_in(c, person, &frame, home);
+                }
+            }
             return self.free_act(c, person, &frame, scene, manner, None);
         }
         let class = frame.class.as_str().to_string();
@@ -122,7 +134,10 @@ impl<S: EventStore> Engine<S> {
             let taken = self
                 .grams_of(n, amount)
                 .ok_or(RefuseReason::Unclear)
-                .and_then(|grams| Ok((grams, self.take_in_hand(person, n, grams)?)));
+                .and_then(|grams| {
+                    let raw = class == "food.cook";
+                    Ok((grams, self.take_in_hand(person, n, grams, raw)?))
+                });
             let (grams, item) = match taken {
                 Ok(x) => x,
                 Err(why) => {
@@ -202,7 +217,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Why a person does not get at a store now: that of a household is his own and in the dwelling where it is kept (who
     /// has no home carries it with him), that of a market is where the market is.
-    fn store_out_of_reach(&self, person: PersonId, at: FoodAt) -> Option<RefuseReason> {
+    pub(crate) fn store_out_of_reach(&self, person: PersonId, at: FoodAt) -> Option<RefuseReason> {
         let far = Some(RefuseReason::ThingNoReach);
         let Some(p) = self.st.people.get(person) else {
             return far;
@@ -260,11 +275,13 @@ impl<S: EventStore> Engine<S> {
         person: PersonId,
         n: &Named,
         grams: u32,
+        raw: bool,
     ) -> Result<ItemId, RefuseReason> {
         let now = self.st.now;
         let kg = f64::from(grams) / 1000.0;
-        let mut items = larder::in_hand(&mut self.st, &self.or, person, n.at, &n.spec, kg, now)
-            .map_err(|no| why_no_food(&no))?;
+        let mut items =
+            larder::in_hand(&mut self.st, &self.or, person, n.at, &n.spec, kg, raw, now)
+                .map_err(|no| why_no_food(&no))?;
         let mass = |e: &Self, id: &ItemId| e.st.items.get(*id).map_or(0.0, |it| it.mass_kg);
         items.sort_by(|a, b| mass(self, b).total_cmp(&mass(self, a)));
         let mut items = items.into_iter();
@@ -372,8 +389,8 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Buys food of the stall. The verb of the world pays and lays it into the larder of the buyer; one piece goes from
-    /// there into his hand when he has one free.
+    /// Buys food of the stall. The verb of the world pays, and what he bought is with him, not at home: he has it in the hand
+    /// or, with both full, before his feet.
     fn buy_ware(
         &mut self,
         c: ControllerId,
@@ -388,24 +405,52 @@ impl<S: EventStore> Engine<S> {
         frame.roles.remove(&ware.role);
         frame.amount = None;
         let bought = Some((ware.spec.clone(), grams));
-        let run = self.free_act(c, person, &frame, None, manner, bought);
-        let one = self
-            .grams_of(ware, None)
-            .is_some_and(|piece| grams <= piece);
-        if !run.done || !one {
-            return run;
-        }
-        let acts = Arc::clone(&self.acts);
-        if self.own_facts(person, &acts.catalog, None).body.free_hands == 0 {
-            return run;
-        }
+        // The verb books it into the larder of his household. What lay there of the same food waits aside meanwhile, so
+        // that what comes out again is what he bought.
         let head = we_sim::household::purse_head(&self.st, person);
-        for purse in std::iter::once(person).chain(head) {
-            let at = FoodAt::Of(Party::Person(purse));
-            let there = Named { at, ..ware.clone() };
-            // What does not come into the hand stays in the larder.
-            if self.take_in_hand(person, &there, grams).is_ok() {
-                break;
+        let purses: Vec<PersonId> = std::iter::once(person)
+            .chain(head.filter(|h| *h != person))
+            .collect();
+        let aside: Vec<(PersonId, Vec<we_contracts::larder::Lot>)> = purses
+            .iter()
+            .filter_map(|id| {
+                let larder = &mut self.st.people.get_mut(*id)?.econ.larder;
+                let (same, rest) = larder
+                    .drain()
+                    .into_iter()
+                    .partition(|l| l.spec == ware.spec);
+                larder.0 = rest;
+                Some((*id, same))
+            })
+            .collect();
+        let run = self.free_act(c, person, &frame, None, manner, bought);
+        if run.done {
+            for purse in &purses {
+                let at = FoodAt::Of(Party::Person(*purse));
+                let there = Named { at, ..ware.clone() };
+                let (kg, now) = (f64::from(grams) / 1000.0, self.st.now);
+                // Who has no hand at all has it laid in at home.
+                if larder::in_hand(
+                    &mut self.st,
+                    &self.or,
+                    person,
+                    there.at,
+                    &there.spec,
+                    kg,
+                    false,
+                    now,
+                )
+                .is_ok()
+                {
+                    break;
+                }
+            }
+        }
+        for (id, lots) in aside {
+            if let Some(p) = self.st.people.get_mut(id) {
+                for lot in lots {
+                    p.econ.larder.put(lot);
+                }
             }
         }
         run

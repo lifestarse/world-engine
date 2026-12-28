@@ -128,7 +128,7 @@ impl<S: EventStore> Engine<S> {
                 let Some(no) = makeup::spec_no(spec.as_str()).filter(|_| grams > 0) else {
                     continue;
                 };
-                let lot = self.lot_seen(at, spec);
+                let lot = self.lot_seen(at, spec, false);
                 let signs = lot.as_ref().map_or_else(Vec::new, |lot| {
                     signs_at_hand(self.lump_signs(pid, spec.as_str(), &lot.lump), lit)
                 });
@@ -235,7 +235,26 @@ impl<S: EventStore> Engine<S> {
                         .any(|v| matches!(v, VisibleSign::Burning | VisibleSign::Embers))
                 });
                 if !hot {
-                    return Vec::new();
+                    // The hearth of his home cooks what lies in store there: what he has in the hand he lays in first.
+                    let home = FoodAt::Of(Party::Person(self.purse_of(pid)));
+                    if self.store_out_of_reach(pid, home).is_some() {
+                        return Vec::new();
+                    }
+                    let raw = held.iter().find(|h| {
+                        let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
+                            return false;
+                        };
+                        let lump = self.st.items.get(i).and_then(|it| it.lump.as_ref());
+                        lump.is_some_and(|l| to_cook(h.what.as_str(), l.has(COOKED)))
+                    });
+                    let lay = raw.and_then(|h| row("food.store", h.thing, None));
+                    return lay
+                        .map(|d| Draft {
+                            verb: "put_in".to_string(),
+                            ..d
+                        })
+                        .into_iter()
+                        .collect();
                 }
                 ("food.cook", to_cook)
             }
@@ -252,8 +271,8 @@ impl<S: EventStore> Engine<S> {
         let own = stores.iter().filter(|w| w.whose == StoreOf::Home);
         let in_store = own.filter_map(|w| {
             let (_, larder) = self.store_of(pid, StoreOf::Home)?;
-            // The oldest lot is the one he gets.
-            let lot = larder.0.iter().find(|lot| lot.spec == w.spec)?;
+            // The one he gets when he takes it for this.
+            let lot = larder.first(&w.spec, verb == "cook")?;
             fits(w.spec.as_str(), cooked(&lot.lump)).then(|| (foulness(&w.signs, w.smell), w.thing))
         });
         let best = in_hand.chain(in_store).min_by_key(|(foul, _)| *foul);

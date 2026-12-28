@@ -16,7 +16,7 @@ impl<S: EventStore> Engine<S> {
             .map_or_else(Vec::new, |l| self.lump_signs(me, it.spec.as_str(), &l))
     }
 
-    /// The signs of a lump that is a thing of this spec to a person. What is dry by its make-up (grain, wood) has not dried
+    /// The signs of a lump that is a thing of this spec to a person who feels it. What is dry by its make-up (grain, wood) has not dried
     /// out.
     pub(super) fn lump_signs(
         &self,
@@ -26,8 +26,16 @@ impl<S: EventStore> Engine<S> {
     ) -> Vec<we_contracts::body::VisibleSign> {
         use we_contracts::body::VisibleSign::DriedOut;
         use we_contracts::lump::Lump;
-        let body = self.st.people.get(me).and_then(|p| p.body.as_ref());
-        let mut signs = lump.signs(body.map(|b| b.thermal.core_c + 273.15));
+        let p = self.st.people.get(me);
+        // A body is cold beside a living one, any other thing beside the air about it.
+        let warm_k = if lump.was.is_some() {
+            p.and_then(|p| p.body.as_ref())
+                .map(|b| b.thermal.core_c + 273.15)
+        } else {
+            p.and_then(|p| we_sim::sky::room_air(&self.st, &self.or, p.core.site, self.st.now))
+                .map(|air| air.kelvin)
+        };
+        let mut signs = lump.signs(warm_k);
         let dry_by_nature = signs.contains(&DriedOut)
             && Lump::of_spec(spec, 1.0, None, self.st.now)
                 .is_some_and(|new| new.signs(None).contains(&DriedOut));

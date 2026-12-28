@@ -187,10 +187,10 @@ fn step(
             } else {
                 hands_for(st, or, dead, row.site, at)
             };
-            let nameless = if hands.is_empty() && !held {
-                townspeople(st, dead, row.site, at)
-            } else {
+            let nameless = if held {
                 0
+            } else {
+                townspeople(st, dead, row.site, at).min(MOST_HANDS - hands.len())
             };
             if hands.is_empty() && nameless == 0 {
                 row.next = tomorrow;
@@ -199,6 +199,11 @@ fn step(
             match take_on(st, or, item, row.site, (hands, nameless), &clock, at) {
                 Ok(plan) => plan,
                 Err(why) => {
+                    // His own were too few; the neighbours come yet.
+                    if !st.people.get(dead).is_some_and(|d| waited_long(d, at)) {
+                        row.next = tomorrow;
+                        return Some(row);
+                    }
                     out.extend(st.gap(why, format!("{:?}", row.site)).map(|e| (at, e)));
                     row.next = at.saturating_add(Span::ms(clock.solar_day.as_ms() * NO_WAY_DAYS));
                     return Some(row);
@@ -292,26 +297,30 @@ fn hands_for(
             .filter(|id| close.contains_key(id))
             .collect();
     }
-    let waited = |days: f64| at >= d.core.dies.saturating_add(hours(days * DAY_H));
-    if hands.is_empty() && waited(times().wait_neighbours_d) {
-        hands = ready;
-        hands.sort_by_key(|id| {
+    // One who is left alone with him cannot always carry him: after so long the neighbours help, the nearest first.
+    if hands.len() < MOST_HANDS && waited_long(d, at) {
+        let mut near: Vec<PersonId> = ready.into_iter().filter(|id| !hands.contains(id)).collect();
+        near.sort_by_key(|id| {
             let of = st.people.get(*id).and_then(|p| p.ext.address);
             (apart(d.ext.address, of), *id)
         });
+        hands.extend(near);
     }
     hands.truncate(MOST_HANDS);
     hands
 }
 
-/// How many of the townspeople without a name come when he has waited too long and nobody with a name can.
+/// Whether he has waited so long that the neighbours come.
+fn waited_long(dead: &Person, at: Instant) -> bool {
+    at >= dead
+        .core
+        .dies
+        .saturating_add(hours(times().wait_neighbours_d * DAY_H))
+}
+
+/// How many of the townspeople without a name come when he has waited too long.
 fn townspeople(st: &WorldState, dead: PersonId, site: SiteId, at: Instant) -> usize {
-    let long = |d: &Person| {
-        d.core
-            .dies
-            .saturating_add(hours(times().wait_neighbours_d * DAY_H))
-    };
-    if !st.people.get(dead).is_some_and(|d| at >= long(d)) {
+    if !st.people.get(dead).is_some_and(|d| waited_long(d, at)) {
         return 0;
     }
     let all = st.sites.get(site).map_or(0, |s| s.population);

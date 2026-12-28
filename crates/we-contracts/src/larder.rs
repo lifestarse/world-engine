@@ -19,8 +19,8 @@ const LOTS_OF_A_SPEC: usize = 4;
 /// Lots born less than so many hours apart are one lot. A larder does not know how long a day of its planet is
 /// \[unverified\].
 const ONE_BATCH_H: i64 = 24;
-/// kg that nobody can weigh out: who wants all but this gets all.
-const WEIGH_EPS_KG: f64 = 1e-9;
+/// kg that nobody weighs out: food is told in whole grams, and who wants all but half a gram gets all.
+const WEIGH_EPS_KG: f64 = 5e-4;
 /// Below so many kg of germs per kg two lots are alike, far under the first level of rot.
 const NO_GERMS: f64 = 1e-12;
 /// The shares of the wares may miss 1 by this much.
@@ -44,6 +44,11 @@ impl Lot {
     /// Whether it can be eaten as it is.
     fn ready(&self) -> bool {
         makeup::of(self.spec.as_str()).is_some_and(|m| m.ready) || self.lump.has(COOKED)
+    }
+
+    /// Whether people take it first who want it ready (`raw`: raw).
+    pub fn suits(&self, raw: bool) -> bool {
+        self.ready() != raw && self.lump.rot() < market().throw_at
     }
 
     /// Whether people would pour the two together, and may: both are worked out up to the same instant.
@@ -94,6 +99,13 @@ pub struct Larder(pub Vec<Lot>);
 impl Larder {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The lot of a spec that comes to hand first: what is not rotten and is ready (`raw`: is still raw), then the oldest.
+    pub fn first(&self, spec: &SpecKey, raw: bool) -> Option<&Lot> {
+        let lots = self.0.iter().filter(|lot| lot.spec == *spec);
+        lots.filter(|lot| lot.lump.kg() >= WEIGH_EPS_KG)
+            .min_by_key(|lot| (!lot.suits(raw), lot.lump.born))
     }
 
     pub fn kg(&self) -> f64 {

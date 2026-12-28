@@ -605,7 +605,8 @@ impl<S: EventStore> Engine<S> {
                 let cells = self.known_cells(&spot, from, end, out);
                 let hearth = fire::Hearth::of_stack(fuel.kg());
                 let pieces = [(**fuel).clone(), now.clone()];
-                match fire::burn_through(book, law, &hearth, None, &pieces, from, &cells) {
+                let long = fire::PYRE;
+                match fire::burn_through(book, law, &hearth, None, &pieces, from, &cells, long) {
                     Ok(burnt) => {
                         let mut gained = burnt.gained;
                         // Nobody keeps the gas of a fire that burns on: it goes, and new air comes in.
@@ -763,7 +764,7 @@ impl<S: EventStore> Engine<S> {
 
     /// The oldest food of a spec in a larder or on a stall, as who looks at it now finds it. Nothing is stored. None = there
     /// is none.
-    pub(crate) fn lot_seen(&self, at: FoodAt, spec: &SpecKey) -> Option<FoodLot> {
+    pub(crate) fn lot_seen(&self, at: FoodAt, spec: &SpecKey, raw: bool) -> Option<FoodLot> {
         let (larder, site) = match at {
             FoodAt::Of(Party::Person(p)) => {
                 let p = self.st.people.get(p)?;
@@ -772,7 +773,7 @@ impl<S: EventStore> Engine<S> {
             FoodAt::Market(site) => (&self.st.sites.get(site)?.market.larder, site),
             FoodAt::Of(_) | FoodAt::Out(_) => return None,
         };
-        let lot = larder.0.iter().find(|lot| lot.spec == *spec)?.clone();
+        let lot = larder.first(spec, raw)?.clone();
         let (now, from) = (self.st.now, lot.lump.aged_to);
         if !is_old(&lot.lump, now) {
             return Some(lot);

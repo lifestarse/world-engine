@@ -24,6 +24,23 @@ const LAID: &str = "laid";
 /// Fires run in whole pieces of this length on the absolute clock, and nothing but lumps and the space goes from one to the
 /// next. So a fire that is asked in between, at one of these marks, gives the same bits.
 const PIECE_MIN: i64 = 5;
+/// How a fire is worked out: the length of its pieces, min, and how exactly.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Pace {
+    pub piece_min: i64,
+    pub tolerance: f64,
+}
+/// A fire that somebody can deal with.
+pub(crate) const TENDED: Pace = Pace {
+    piece_min: PIECE_MIN,
+    tolerance: TOLERANCE,
+};
+/// A pyre that nobody tends: its fuel is laid once, so nothing has to be told in between, and nobody reads its heat by the
+/// minute. What is left of the body is asked at the end.
+pub(crate) const PYRE: Pace = Pace {
+    piece_min: 30,
+    tolerance: 4.0 * TOLERANCE,
+};
 /// The gas of a fire is told as gas of this temperature, K \[unverified\]: that of a space in which wood burns.
 const FLAME_K: f64 = 1000.0;
 /// A space that is no more than this warmer than the air around counts as cold, K \[unverified\].
@@ -102,6 +119,7 @@ pub(crate) fn burn_through(
     pieces: &[Lump],
     from: Instant,
     cells: &[Cell],
+    pace: Pace,
 ) -> Result<Burnt, LawsError> {
     let mut b = Burnt {
         pieces: pieces.to_vec(),
@@ -119,8 +137,9 @@ pub(crate) fn burn_through(
             if airless || is_out(&b, cell.around.kelvin) {
                 break 'fire;
             }
-            let until = next_mark(at, PIECE_MIN).min(cell.until);
-            burn_piece(book, fire, h, &mut b, &cell.around, until.since(at).as_ms())?;
+            let until = next_mark(at, pace.piece_min).min(cell.until);
+            let ms = until.since(at).as_ms();
+            burn_piece(book, fire, h, &mut b, &cell.around, ms, pace.tolerance)?;
             at = until;
         }
     }
@@ -193,6 +212,7 @@ fn burn_piece(
     b: &mut Burnt,
     around: &Around,
     ms: i64,
+    tolerance: f64,
 ) -> Result<(), LawsError> {
     let mut gas = node_of(fire, SPACE)?.clone();
     let mut around = around.clone();
@@ -270,12 +290,17 @@ fn burn_piece(
             }
             let view = if i == 0 { h.view } else { 1.0 };
             link.par.insert("view".into(), view);
+            // The flame is as wide as its stack: of a thing that lies on it only so much skin is in the fire.
+            let skin = b.pieces.get(i).map_or(0.0, |p| p.shape.skin_m2);
+            if i > 0 && skin > h.shines_m2 {
+                link.par.insert("touch".into(), h.shines_m2 / skin);
+            }
             thing.links.push(link);
         }
     }
 
     let before = bound_in(book, &b.pieces) + bound_j(book, &space.stuff);
-    let mut w = World::hosted(book.clone(), TOLERANCE)?;
+    let mut w = World::hosted(book.clone(), tolerance)?;
     w.tell_around(HERE, &around)?;
     let rooms = BTreeMap::from([(HERE.to_string(), HERE.to_string())]);
     w.place_lot(ID, &thing, &rooms, &lots)?;

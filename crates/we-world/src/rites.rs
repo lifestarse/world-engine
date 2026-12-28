@@ -149,7 +149,13 @@ impl RiteOracle for Rites {
     fn ways(&self, st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<Way> {
         let customs = customs_at(st, or, site);
         let modes = customs.map(|c| c.burial).unwrap_or_default();
-        modes.iter().filter_map(|m| way_of(m)).collect()
+        let mut ways: Vec<Way> = modes.iter().filter_map(|m| way_of(m)).collect();
+        // Where the land allows none of what custom asks, people do what the land allows.
+        if !ways.is_empty() {
+            let rest = WAYS.into_iter().filter(|w| !ways.contains(w));
+            ways.extend(rest.collect::<Vec<_>>());
+        }
+        ways
     }
 
     /// The body and the wood come the length of the road to the field of a settlement.

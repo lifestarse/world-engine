@@ -497,7 +497,7 @@ impl Recipe {
         if let Some(shape) = piece(&lot.spec, lot.lump.kg() / lot.pieces) {
             lot.lump.shape = shape;
         }
-        lot.lump.kelvin = None;
+        lot.lump.kelvin = Some(DONE_K);
         lot.along_h = None;
         done(lot);
     }
@@ -615,6 +615,7 @@ fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
 fn work_out(laws: &dyn MatterOracle, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
     let kg = makeup::of(spec.as_str())?.unit_kg.unwrap_or(1.0);
     let mut lot = fresh(spec, kg, Instant::at_minute(0))?;
+    lot.lump.kelvin = Some(air.kelvin);
     dish(&mut lot);
     let (way, seconds) = way_for(laws, &lot, air)?;
     let fate = laws.heat(&lot, &way, air, seconds).ok()?;
@@ -643,6 +644,8 @@ fn heat(
     book: &mut MatterBook,
 ) -> Result<f64, String> {
     let laws = or.matter.as_ref().ok_or("no laws of matter")?;
+    // Never told: it comes out of the room, not out of the fire.
+    lot.lump.kelvin = lot.lump.kelvin.or(Some(air.kelvin));
     let Some(way) = way else {
         let r = recipe(or, &lot.spec, air).ok_or("no way gets it hot through")?;
         dish(lot);
@@ -878,7 +881,7 @@ fn taken(
 }
 
 /// Food of a larder or a stall becomes things in a hand of who, else where he stands: one thing for each lot, worked out
-/// exactly up to at. It stays the property of whose larder it was, unless both keep one house.
+/// exactly up to at. What is ready goes first (`raw`: what is raw). It stays the property of whose larder it was, unless both keep one house.
 pub fn in_hand(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -886,6 +889,7 @@ pub fn in_hand(
     from: FoodAt,
     spec: &SpecKey,
     kg: f64,
+    raw: bool,
     at: Instant,
 ) -> Result<Vec<ItemId>, FoodNo> {
     if !makeup::is_food(spec.as_str()) {
@@ -927,7 +931,8 @@ pub fn in_hand(
         FoodAt::Of(Party::Person(p)) if holder(st, p) != holder(st, who) => p,
         _ => who,
     };
-    let lots = draw_all(st, &pools, &|l| l.spec == *spec, &ready, kg, By::Kg);
+    let first = |l: &Lot| l.suits(raw);
+    let lots = draw_all(st, &pools, &|l| l.spec == *spec, &first, kg, By::Kg);
     let mut out = Vec::new();
     for lot in lots {
         let free = crate::gear::hands_free(st, who, works, None) > 0;
