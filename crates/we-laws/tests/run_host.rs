@@ -203,7 +203,8 @@ fn law(id: &str, act: Value, more: Value) -> Value {
 }
 
 /// Runs a thing with one link from `in` to `out` in an ordinary world whose text gives this T, and in a hosted one where the text says another
-/// one and this T is told. Both must have the same bits. Gives the hosted one.
+/// one and this T is told. Both must have the same bits; so must the inside of a third one, placed under 340 K and told this T only then.
+/// Gives the hosted one.
 fn twins(laws: Value, inside: Value, stuff: Value, link: Value, kelvin: f64) -> World {
     let thing = |t: &str| {
         json!({
@@ -216,8 +217,10 @@ fn twins(laws: Value, inside: Value, stuff: Value, link: Value, kelvin: f64) -> 
     plain.place("x", &ordinary).unwrap();
     // Else the two would not have the same T, and nothing could be compared.
     assert_eq!(get(&plain, "x.out", "T").to_bits(), kelvin.to_bits());
-    let mut told = hosted(laws, &thing("350 K"), kelvin, World::TOLERANCE);
-    for w in [&mut plain, &mut told] {
+    let mut told = hosted(laws.clone(), &thing("350 K"), kelvin, World::TOLERANCE);
+    let mut late = hosted(laws, &thing("350 K"), 340.0, World::TOLERANCE);
+    tell(&mut late, "yard", kelvin);
+    for w in [&mut plain, &mut told, &mut late] {
         w.run_to(1_000_000).unwrap();
         *w = w.look(1_000_000).unwrap();
         closes(w);
@@ -228,6 +231,15 @@ fn twins(laws: Value, inside: Value, stuff: Value, link: Value, kelvin: f64) -> 
     assert_eq!(told.account(), plain.account());
     let word = |w: &World| get(w, "x.in", "T").to_bits();
     assert_eq!(word(&told), word(&plain));
+    // The heat that the outside had at the placing is another one there, so only what is inside can be compared.
+    let of_in = |w: &World| {
+        let mut stores = without_host(w)["stores"].take();
+        let stores = stores.as_object_mut().unwrap();
+        stores.retain(|name, _| name.starts_with("x.in."));
+        assert!(!stores.is_empty());
+        stores.clone()
+    };
+    assert_eq!(of_in(&late), of_in(&plain));
     told
 }
 
@@ -296,9 +308,79 @@ fn rays_pushes_and_conditions_read_the_told_temperature() {
         )]),
     ];
     for laws in laws {
+        // Friction brings heat to the outside whatever its T is; what hangs on that T is in the next two tests.
         let link = json!({"glow": "1e-9 W K^-4", "rub": "0.01 kg s^-1", "lead": "0.2 W K^-1"});
         twins(laws, bar(), json!({"ore": "1e6 kg"}), link, 253.15);
     }
+}
+
+/// A push of 0.01 N for which the heat of the outside pays.
+fn drives() -> Value {
+    let push = json!({"push": "l.rub*1 m s^-1", "along": "way", "of": "a", "by": "b"});
+    law("drives", push, json!({"makes_work": "for the test"}))
+}
+
+/// Below 1.001 K a giver of heat gives only the share T - 0.001 K: the one thing for which a push asks the T of who pays.
+#[test]
+fn a_push_paid_by_the_outside_has_the_bits_of_the_told_cold() {
+    let inside = json!({"stuff": {"ore": "1 kg"}, "T": "300 K", "state": {"pace": "0 m s^-1", "way": "0 m"}});
+    let w = twins(
+        json!([drives()]),
+        inside,
+        json!({"ore": "1e6 kg"}),
+        json!({"rub": "0.01 kg s^-1"}),
+        0.5,
+    );
+    // 0.499 of 0.01 m/s^2 for 1000 s.
+    near(get(&w, "x.in", "pace"), 4.99, 1e-6);
+}
+
+#[test]
+fn a_push_and_a_lift_follow_every_t_that_is_told_of_who_pays() {
+    let lift = json!({"move": "l.pump", "of": "damp", "from": "b", "to": "a", "by": "b"});
+    let lifts = law("lifts", lift, json!({"makes_work": "for the test"}));
+    let mut book = book(json!([drives(), lifts]));
+    book["world"]["g"] = json!("10 m s^-2");
+    book["fields"] = json!(["height"]);
+    book["with_mass"] = json!([{"store": "height", "energy": "w.g*(a.z-b.z)"}]);
+    book["words"]["z"] = json!(["m", "how high it is"]);
+    let out = json!({"outside": true, "stuff": {"ore": "1e6 kg", "damp": "1e6 kg"}, "T": "350 K", "par": {"z": "0 m"}});
+    let thing = json!({
+        "nodes": {
+            "cart": {"stuff": {"ore": "1 kg"}, "T": "300 K", "state": {"pace": "0 m s^-1", "way": "0 m"}},
+            "loft": {"stuff": {"ore": "100 kg", "damp": "1 kg"}, "T": "300 K", "par": {"z": "10 m"}},
+            "out": out
+        },
+        "links": [
+            {"a": "cart", "b": "out", "par": {"rub": "0.01 kg s^-1"}},
+            {"a": "loft", "b": "out", "par": {"pump": "0.01 kg s^-1"}}
+        ]
+    });
+    let (book, thing) = checked(&book, &thing);
+    let mut w = World::hosted(book, World::TOLERANCE).unwrap();
+    w.tell("yard", 283.15).unwrap();
+    w.place_in("x", &thing, &out_in("yard")).unwrap();
+    // By hand, 100 s each: whole, half (0.501 K - 0.001 K), whole again. 1 m/s and 1 kg for each whole 100 s.
+    let mut whole = 0.0;
+    for (i, (kelvin, share)) in [(283.15, 1.0), (0.501, 0.5), (283.15, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        tell(&mut w, "yard", kelvin);
+        w.run_to((i as i64 + 1) * 100_000).unwrap();
+        whole += share;
+        let look = w.look(w.now_ms()).unwrap();
+        near(get(&look, "x.cart", "pace"), whole, 1e-6);
+        near(get(&look, "x.loft", "kg.damp"), 1.0 + whole, 1e-6);
+        closes(&look);
+        quiet(&look);
+    }
+    // 10 m/s^2 x 10 m = 100 J for each kg that rose, all paid by the outside.
+    near(
+        account(&w.look(300_000).unwrap(), "~out.E.height"),
+        250.0,
+        1e-3,
+    );
 }
 
 #[test]
