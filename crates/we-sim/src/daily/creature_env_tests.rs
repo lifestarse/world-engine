@@ -1,3 +1,5 @@
+//! Test that the daily step of creatures reads one outside weather sample and needs no ground data.
+
 use super::*;
 use crate::oracles::{WeatherOracle, WeatherSample};
 use crate::state::Creature;

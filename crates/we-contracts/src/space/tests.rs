@@ -1,3 +1,5 @@
+//! Tests of places, addresses, the place graph, doors, materials and building choice records.
+
 use super::*;
 use crate::simple::SimpleValue;
 use crate::validate::{parse, to_json};

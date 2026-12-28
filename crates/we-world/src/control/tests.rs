@@ -1,3 +1,5 @@
+//! Tests of who is asked and awake, what a controller hears and sees of results, scripted order and life stages.
+
 use super::*;
 use crate::config::EngineConfig;
 use we_contracts::genesis::{GenesisSpec, TechTier};

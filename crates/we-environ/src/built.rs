@@ -496,7 +496,8 @@ type Tags = (String, String, String, String);
 #[cfg(test)]
 mod tests;
 
-mod make_variant;
+mod door_variants;
+pub use door_variants::*;
 
 mod fabric;
 pub use fabric::*;

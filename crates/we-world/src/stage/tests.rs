@@ -1,3 +1,5 @@
+//! Tests of the stage rules: view scales, calendar, seating, speech, scene ends, day plans, act kinds and order, ambient changes and noise.
+
 use super::*;
 use we_core::id::PersonId;
 

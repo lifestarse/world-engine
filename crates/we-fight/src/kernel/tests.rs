@@ -1,3 +1,5 @@
+//! Tests of the kernel ports: faints, choking, water, heat and cold, blood loss, morale, aid, species moves, attack records and gaps.
+
 use super::*;
 use crate::catalog::MoveKind;
 use crate::codes::Code;

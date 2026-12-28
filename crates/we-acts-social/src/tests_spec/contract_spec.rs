@@ -1,3 +1,5 @@
+//! Tests of lowering typed outcomes to contract effects and of applying the lowered effects to minds.
+
 use super::*;
 use crate::contract::*;
 use crate::talk::*;

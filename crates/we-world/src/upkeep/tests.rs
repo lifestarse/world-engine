@@ -1,3 +1,5 @@
+//! Tests of visitors, sides, gear, wounds and patience of the cast, and of the light, weather, ground and ambient events of a scene.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::engine::StopReason;
@@ -477,9 +479,9 @@ fn wounds_of_the_head_set_the_functions_of_the_senses() {
     assert_eq!((f.eyes, f.ears, f.head), (Some(1.0), Some(1.0), Some(0.2)));
 }
 
-mod a_fight_faint_reaches_the_body_and_the_s;
-use a_fight_faint_reaches_the_body_and_the_s::*;
+mod senses_and_duel;
+use senses_and_duel::*;
 
-mod a_comrade_drowned_by_his_world_body_frig;
+mod choking_and_drowning;
 
-mod a_moment_reads_the_outside_once_for_all;
+mod scene_flow;

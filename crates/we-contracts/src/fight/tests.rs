@@ -1,3 +1,5 @@
+//! Tests of fight ends, gear, events, body sheets, combatants, weapon range, aid results and state queries.
+
 use super::*;
 use crate::validate::{parse, to_json};
 use we_core::id::PersonId;

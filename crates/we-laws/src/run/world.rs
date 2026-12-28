@@ -844,4 +844,4 @@ pub(super) fn listed(names: &[&str]) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+mod bookkeeping_tests;

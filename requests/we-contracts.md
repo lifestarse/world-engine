@@ -113,7 +113,7 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   Effect::EntityState and Effect::ItemOwner are applied by we-sim (`WorldState.entity_states`, or the worn slot and
   `WorldState::attached` for the joined item keys worn/off/attached/detached; `Item.owner`);
   we-acts `lower` and we-acts-social `contract::lower_one` / `lower_one_in` produce them.
-- Signature `kind`: literals in we-acts outcome.rs:450, we-sim ports.rs:84, tests_pass4.rs:62.
+- Signature `kind`: literals in we-acts outcome.rs:523, we-sim ports.rs:87, tests_pass4.rs:62.
 - ObligationOp goods form: exhaustive match in we-mind person/obligations.rs:215-229.
 - RESOLVED (merge fb45ab9, integration v3 round 1, branch fix/r1-act-facts-fields): BodyCaps / ActFacts / EntityFacts / ActFrame
   fields (we-acts 1). `BodyCaps` has `manual`, `mouth_free`, `slots` and `speed_m_s`, `ActFacts`
@@ -124,13 +124,13 @@ literal or match the enum exhaustively (needs a coordinated change with those cr
   food, craft or tool attachments, we-world stages those as typed facts, with the mark `sharp` for a thing in the open
   state `sharpened`. The mark `mark:sharp` of craft.sharpen sets that state too. Still OPEN in we-world: a store for
   the other craft marks and any record of a blunt or worn edge. See the chunk section of requests/we-acts-material.md.
-- ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:118.
+- ActorSheet.body_state (we-fight 5/12/13/15): literals in we-links scene.rs:161, we-fight stub.rs:122.
   (DONE since: see the r1-fight-ports status at the end.)
-- CombatantInfo hungry/eats (we-fight 2): we-links fight.rs:311, we-fight tests.
-- WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:333, stub.rs:61/65, tests.
+- CombatantInfo hungry/eats (we-fight 2): we-links we-links/src/fight/ports_and_opening.rs:242, we-fight tests.
+- WeaponRecord range/contact/skill (we-fight 8): we-fight kernel.rs:347, stub.rs:61/65, tests.
   (Both DONE since, with `CombatantInfo.species_card`: see the r1-fight-records status at the end.)
 - SpeciesProfile mass/sexes (we-cosmos 3), PlanetConditions.hydrothermal_vents (we-cosmos 4): literals in
-  we-cosmos species.rs:265/326/536, service.rs:411, we-society engine.rs:1008/1033.
+  we-cosmos species.rs:270/326/536, service.rs:411, we-society we-society/src/engine/tests.rs:16/1033.
 - Place.key / Address, Percept.dist_m / place (we-space 2-5, 7, 8): many literals in we-links, we-space,
   we-perception, we-world, we-environ.
 - Port signatures (we-fight 4/6, we-body 10, we-cosmos 1/2/6, we-society 1/2/9/12): FightPorts, PlanetCosmos,

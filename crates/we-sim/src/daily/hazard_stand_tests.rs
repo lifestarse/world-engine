@@ -1,3 +1,5 @@
+//! Tests that a storm of a watched day hurts people by where they stood at its minute.
+
 use super::*;
 use crate::action::NoExecutor;
 use crate::oracles::{GraphRoads, WeatherOracle, WeatherSample};

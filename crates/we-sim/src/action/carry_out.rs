@@ -1,3 +1,5 @@
+//! Runs a request: contests and checks, handlers of household verbs and exchange, changes after the effects, and reports of errors.
+
 use super::*;
 
 /// `contest_after` (w1 3.7.4) through the p6 contest rules of we-checks: hide = stealth vs the
@@ -423,92 +425,67 @@ pub(super) fn exchange(st: &WorldState, me: PersonId, other: Option<PersonId>, r
     }
 }
 
-/// \[NEW\] Walking speed, m/s, that his own body (age, wounds, effort, carried gear) gives `pid` at `at` on
-/// level open ground, nothing outside read. He sets out on his feet, also when he lies now. 0 = his legs
-/// carry him nowhere; None = no such person, or one without a body.
-pub(super) fn level_ms(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<f64> {
-    let body = st.people.get(pid)?.body.as_ref()?;
-    let mover = MoverView { lying: false, ..body.mover_view(crate::gear::gear_kg(st, pid), &st.step_ctx(pid, at), &or.body) };
-    Some(speed_ms(&mover, Gait::Walk, &MoveEnv::default(), &or.body))
-}
-
-/// Minutes of a journey of `km` on foot at `ms` > 0 (w1 3.5.5: the walker's own speed and the share of the
-/// day he walks). The slopes and the weather of a way of many days are not known, so they do not count.
-pub(super) fn trip_minutes(km: f64, ms: f64) -> i64 {
-    (km * 1000.0 / (ms * 60.0 * TRAVEL_DAY_SHARE)).ceil().min(9.0e15) as i64
-}
-
-/// \[NEW\] What the roads of the person's site say of the way between two places for a sound walker (1 m/s
-/// everywhere): None = no roads known or no route. Nothing outside is read.
-pub(super) fn sound_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, from: PlaceId, to: PlaceId) -> Option<f64> {
-    or.roads.as_ref()?.road_minutes(st.people.get(pid)?.core.site, from, to, &WalkPace { outdoors_ms: 1.0, indoors_ms: 1.0 })
-}
-
-/// \[NEW\] Does nobody know the road between two different places of the person's site: no roads known, or no
-/// route for a sound walker either?
-pub(super) fn road_unknown(st: &WorldState, or: &WorldOracles, pid: PersonId, from: PlaceId, to: PlaceId) -> bool {
-    from != to && !sound_minutes(st, or, pid, from, to).is_some_and(f64::is_finite)
-}
-
-/// \[NEW\] Is it the body that keeps `pid` from walking to `to` when he sets out at `at` (a leg that
-/// carries nothing: speed 0, s09 3.5 "cannot walk")? An unknown road is no obstacle (0 minutes, w1 3.14),
-/// except to a body that walks nowhere, neither outside nor on a floor. False when he is there already
-/// and when his place or his speed is unknown.
-pub(super) fn cannot_walk(st: &WorldState, or: &WorldOracles, pid: PersonId, to: we_core::id::PlaceId, at: Instant) -> bool {
-    let Some(here) = st.whereabouts.place_of(ActorId::Person(pid)) else { return false };
-    // Whose legs carry him on level ground gets on in any weather and on any terrain (they only slow him),
-    // so neither the weather nor the slope is read for him. Only a configured walking speed of 0 on ice
-    // stops a sound walker: then the road decides.
-    if level_ms(st, or, pid, at).is_none_or(|ms| ms > 0.0 && or.body.cfg.ice_speed.walk > 0.0) {
-        return false;
+impl Done {
+    pub(super) fn fail(reason: &'static str) -> Done {
+        Done { ok: false, effects: Vec::new(), time: Span::ZERO, reason: CodeKey::new(reason).ok(), error: None, things: Vec::new(), money: Money::ZERO, keep: false, post: Vec::new() }
     }
-    match or.road_time(st, pid, here, to, at) {
-        RoadTime::Minutes(_) => false,
-        RoadTime::CannotWalk => true,
-        RoadTime::Unknown => WalkPace::of(st, or, pid, at).is_some_and(|p| p.outdoors_ms <= 0.0 && p.indoors_ms <= 0.0),
+
+    /// A failure caused by an engine error: a stable code for the verdict, the text for the gap list.
+    pub(super) fn error(reason: &'static str, e: &impl core::fmt::Display) -> Done {
+        Done { error: Some(e.to_string()), ..Done::fail(reason) }
+    }
+
+    pub(super) fn ok(effects: Vec<Effect>, time: Span) -> Done {
+        Done { ok: true, effects, time, reason: None, error: None, things: Vec::new(), money: Money::ZERO, keep: false, post: Vec::new() }
+    }
+
+    /// A lost contest: `done = false` with `reason`, and its effects still happen.
+    pub(super) fn lost(reason: &'static str, effects: Vec<Effect>) -> Done {
+        Done { ok: false, effects, time: Span::ZERO, reason: CodeKey::new(reason).ok(), error: None, things: Vec::new(), money: Money::ZERO, keep: true, post: Vec::new() }
     }
 }
 
-/// \[NEW\] The road of a verb that is itself a walk (`flee`, "go to place"): its time at the person's own
-/// pace when he sets out at `at`, and the gaps of its open ground (`oracles::road_gaps`), in one reading
-/// of the outside. An unknown road takes 0 minutes and is the gap `ROAD_GAP`; `facts_of` refused whoever
-/// cannot walk it.
-pub(super) fn walk(st: &mut WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> (Span, Vec<SimEvent>) {
-    let (road, ground) = crate::agents::road_and_ground(st, or, pid, from, to, at);
-    let gaps = if road == 0 && road_unknown(st, or, pid, from, to) {
-        vec![(ROAD_GAP, ROAD_ABOUT)]
-    } else if road > 0 && crate::agents::road_outside(st, or, pid, from, to) {
-        crate::oracles::road_gaps(ground.as_ref())
-    } else {
-        Vec::new()
+impl ContestRoll {
+    /// No contest took place: the action fails as `done` says and there is nothing to record.
+    pub(super) fn none(done: Done) -> ContestRoll {
+        ContestRoll { done, degree: None, versus_degree: None, won: None }
+    }
+}
+
+/// The p6 check context of a verdict's CheckSpec, through the bridge type of we-checks (p6 2.8). The
+/// contracts record carries the tool as simple data: a value that is no `Tool` is an error.
+pub(super) fn check_ctx(spec: &CheckSpec) -> SimResult<CheckCtx> {
+    let tool = if spec.tool.is_null() { None } else { Some(serde_json::from_value::<Tool>(spec.tool.get().clone()).map_err(|e| bad("check.tool", e.to_string()))?) };
+    let bridge = we_checks::CheckSpec {
+        skill: spec.skill,
+        difficulty: spec.difficulty,
+        modifier: spec.modifier,
+        advantage: spec.advantage,
+        disadvantage: spec.disadvantage,
+        tool,
+        versus_skill: spec.versus_skill,
     };
-    let told = gaps.into_iter().filter_map(|(code, about)| st.gap(code, about)).collect();
-    (Span::minutes(i64::from(road)), told)
+    Ok(bridge.ctx(None))
 }
 
-/// Whether the daily round may move a person: an NPC no scene and no squad holds.
-pub(super) fn goes_about(p: &crate::state::Person) -> bool {
-    p.control == ControlKind::Npc && p.scene_held.is_none() && p.ext.squad.is_none()
+/// The ordinary refusal behind a refused batch: a side of its transfers has too little money or too few
+/// things. None = the batch was refused for another reason, which is an engine error.
+pub(super) fn shortage_of(e: &SimError) -> Option<RefusalCode> {
+    match e {
+        SimError::Mind(MindError::Overdraft { .. }) => Some(RefusalCode::CostMoney),
+        SimError::Mind(MindError::StockNegative { .. }) => Some(RefusalCode::CostThings),
+        _ => None,
+    }
 }
 
-/// Where an NPC's daily verb takes it when it starts at `at` (w1 3.14 commute): its workplace for
-/// `work` when it is elsewhere; home (`way_home`) for the other household verbs but drink and talk,
-/// and from the workplace for any verb but those, `flee` and "go to place", which walk their own
-/// road from where the person stands. None = it stays where it is (or it is
-/// not an NPC, has no such place, or is not placed: travellers are not moved).
-pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str, at: Instant) -> Option<PlaceId> {
-    use we_mind::person::verbs::verb;
-    let p = st.people.get(pid).filter(|p| goes_about(p))?;
-    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
-    let work = p.econ.job.as_ref().and_then(|j| j.place);
-    if verb == verb::WORK {
-        return work.filter(|w| *w != here);
-    }
-    if verb == verb::DRINK || verb == verb::TALK || verb == FLEE || verb == GO_TO_PLACE {
-        return None;
-    }
-    if work != Some(here) && entry(verb).is_none_or(|e| e.handler != Handler::Household) {
-        return None;
-    }
-    way_home(st, pid, at)
+/// Reports an engine error of an action once per `about` (person, verb, reason). The error text goes
+/// to the event only: in the saved key every different amount or id would be a new gap.
+pub(super) fn engine_gap(st: &mut WorldState, code: &'static str, about: &str, text: &str) -> Option<SimEvent> {
+    st.gaps.report(Gap::new(code).about(about)).then(|| SimEvent::Gap { code: format!("{code}:{about}:{text}") })
+}
+
+/// Reports a person whose stored data make no character sheet (an error of `sheet_of`), once per
+/// person whoever asked for the sheet.
+pub fn sheet_gap(st: &mut WorldState, pid: PersonId, e: &SimError) -> Option<SimEvent> {
+    engine_gap(st, "sim.action.sheet", &format!("{pid:?}"), &e.to_string())
 }

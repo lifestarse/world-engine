@@ -1,3 +1,5 @@
+//! Tests of which traces a person perceives at a place, by which sense and in what light, moonlight included.
+
 use super::*;
 use crate::control::ControlMode;
 use we_contracts::effect::{Effect, TraceKind};

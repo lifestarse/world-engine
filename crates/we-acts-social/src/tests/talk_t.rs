@@ -1,3 +1,5 @@
+//! Tests of talk and society acts: delegation, refusals, costs, insults, proposals, orders, requests, kisses, flattery and class counts.
+
 use super::*;
 use crate::talk::*;
 use we_contracts::scales::HearLevel;

@@ -1,3 +1,5 @@
+//! Tests of fear on entering and leaving a scene, broken-off plans, told refusals, deaths and their causes, hazard wounds and link gaps.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::{ControlMode, StopReason};

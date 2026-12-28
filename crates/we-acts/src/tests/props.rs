@@ -1,3 +1,5 @@
+//! Property test that the act pipeline is total and pure on arbitrary facts and frames.
+
 use super::*;
 use proptest::prelude::*;
 

@@ -1,3 +1,5 @@
+//! Tests of free and long acts on things in a scene: how a failed act is told and how the scene copy of a thing follows its record.
+
 use super::*;
 use crate::control::{ControlMode, HKey, Pending};
 use we_contracts::control::{EntityRef, Frame, Handle};

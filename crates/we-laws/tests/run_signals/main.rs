@@ -518,6 +518,6 @@ const STOPS: [Ms; 14] = [
     0, 1, 1_999, 2_000, 2_032, 3_000, 3_001, 6_399, 6_400, 11_257, 24_000, 58_334, 80_123, 119_999,
 ];
 
-mod who_goes_by_hears_somebody_who_was_put_i;
+mod movers_and_range;
 
-mod crowd;
+mod energy_and_same_bits;

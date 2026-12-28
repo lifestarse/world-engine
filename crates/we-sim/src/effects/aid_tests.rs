@@ -1,3 +1,5 @@
+//! Tests of effects that bandage wounds or add new ones: the degree of the aid, wound ids and refused aid.
+
 use super::*;
 use crate::state::{PersonInit, SiteState};
 use we_contracts::effect::WoundSpec;

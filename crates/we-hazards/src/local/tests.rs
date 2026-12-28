@@ -518,7 +518,7 @@ const FIELD: PlaceId = PlaceId(20);
 const SQUARE: PlaceId = PlaceId(21);
 const SHOP: PlaceId = PlaceId(30);
 
-mod house_fires_come_through_daily;
-use house_fires_come_through_daily::*;
+mod fires_and_cues;
+use fires_and_cues::*;
 
-mod building_classes_meet_hazards_differentl;
+mod harm_and_flight;

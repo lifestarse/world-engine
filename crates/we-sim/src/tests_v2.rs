@@ -533,11 +533,11 @@ struct HotHours {
 /// The storms of `Stormy`, wet on two days of five, so the weather class of a site keeps changing.
 struct WetSpells;
 
-mod contest_matches_its_record;
-use contest_matches_its_record::*;
+mod actions_and_contests;
+use actions_and_contests::*;
 
-mod wspec09_the_body_follows_the_weather_wit;
+mod work_law_and_household;
 
-mod spec5_05_the_address_decides_flat_or_hou;
+mod folded_days_and_homes;
 
-mod f4_a_person_caught_in_a_quake_flees_home;
+mod fear_and_flight;

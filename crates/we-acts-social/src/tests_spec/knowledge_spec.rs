@@ -1,3 +1,5 @@
+//! Spec cases of knowledge acts: copying, signs, maps, weighing, measuring, counting, traces, learning, practice, forecasts and tallies.
+
 use super::*;
 use crate::knowledge::*;
 use we_contracts::scales::Role;

@@ -1,3 +1,5 @@
+//! Tests of who gets and owns a stake after a contest, and of the rows of the trace table.
+
 use super::*;
 use we_core::id::{ItemId, PersonId};
 

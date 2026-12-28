@@ -226,7 +226,9 @@ impl Snapshot {
             Ok(snap) if snap.format == SNAPSHOT_FORMAT => Ok(snap),
             Ok(snap) => Err(SnapshotError::Format(snap.format)),
             Err(e) => match canon::from_json_bytes::<Head>(bytes) {
-                Ok(head) if head.format != SNAPSHOT_FORMAT => Err(SnapshotError::Format(head.format)),
+                Ok(head) if head.format != SNAPSHOT_FORMAT => {
+                    Err(SnapshotError::Format(head.format))
+                }
                 _ => Err(SnapshotError::Decode(e.to_string())),
             },
         }
@@ -385,7 +387,8 @@ impl<S: EventStore> Engine<S> {
         cfg: EngineConfig,
         store: S,
     ) -> Result<Engine<S>, GenesisError> {
-        let acts = Arc::new(crate::dispatch::ActsSetup::standard(seed).map_err(GenesisError::Acts)?);
+        let acts =
+            Arc::new(crate::dispatch::ActsSetup::standard(seed).map_err(GenesisError::Acts)?);
         let mut record = Record::open(store)?;
         if record.load_snapshot()?.is_some() {
             return Err(GenesisError::NotEmpty);
@@ -396,7 +399,13 @@ impl<S: EventStore> Engine<S> {
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
         let (st, sim_events, info) = genesis::populate(seed, spec, &cfg, &derived, &or)?;
-        let roster = genesis::roster(seed, spec, &cfg, &derived, genesis::first_epoch(&derived, &st))?;
+        let roster = genesis::roster(
+            seed,
+            spec,
+            &cfg,
+            &derived,
+            genesis::first_epoch(&derived, &st),
+        )?;
         let mut e = Engine {
             cfg,
             seed,
@@ -503,13 +512,13 @@ impl<S: EventStore> Engine<S> {
     pub fn roster(&self) -> &genesis::Roster {
         &self.roster
     }
-
 }
 
 #[cfg(test)]
 mod tests;
 
-mod refresh_places;
+mod journal;
+pub use journal::*;
 
-mod run_mode;
-pub use run_mode::*;
+mod master_loop;
+pub(crate) use master_loop::*;

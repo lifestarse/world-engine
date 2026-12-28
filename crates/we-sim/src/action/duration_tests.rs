@@ -1,3 +1,5 @@
+//! Tests of the seconds a short act takes with the actor's body, wounds, posture and carried things.
+
 use super::*;
 use crate::ports::LocalExecutor;
 use crate::tests::{oracles, req, with_args, world};

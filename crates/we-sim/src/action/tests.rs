@@ -1,3 +1,5 @@
+//! Tests of where people flee to and return to when their home stands, burns, is in ruins or is lost.
+
 use super::*;
 use crate::tests::{oracles, req, site_a, world};
 use std::sync::Arc;

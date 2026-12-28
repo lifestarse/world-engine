@@ -1,3 +1,5 @@
+//! The talk class table, builders and defaults of facts and frames, plans with their phases, trace life and refusal reasons.
+
 use super::*;
 
 /// The class table (classes.json).

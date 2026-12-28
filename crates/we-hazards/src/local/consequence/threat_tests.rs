@@ -1,3 +1,5 @@
+//! Tests of whom a hazard event threatens, kills or displaces, of building classes and roofs, and of a burning row without an end.
+
 use super::*;
 use crate::physics::G0;
 use we_checks::DiceScope;

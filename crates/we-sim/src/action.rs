@@ -507,11 +507,11 @@ mod duration_tests;
 #[cfg(test)]
 mod walk_tests;
 
-mod facts_of;
-pub use facts_of::*;
+mod judging;
+pub use judging::*;
 
 mod carry_out;
 pub use carry_out::*;
 
-mod way_home;
-pub(crate) use way_home::*;
+mod walking;
+pub use walking::*;

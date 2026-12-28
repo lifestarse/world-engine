@@ -72,7 +72,7 @@ the pack). The `lang-ru` feature is not declared.
 ## Integration 2, fixer attempt 1 status (2026-12-20)
 
 - OPEN: item 1. Moving `approx` to we-checks needs edits in we-checks, we-perception and ARCHITECTURE.md section 4 / DECISIONS (a new we-names -> we-checks edge if the re-export at we-names lib.rs:40 is kept). we-names alone cannot fix it.
-- OPEN: item 2 (s05 8.10). `NameService::generator_hash()` (service.rs:317) exists and is tested (tests/names.rs:568), but we-world does not store it in Snapshot/SnapshotRef or check it in `Engine::open`. The fix is in we-world (a new field, a SNAPSHOT_FORMAT bump, a stated re-bless).
+- OPEN: item 2 (s05 8.10). `NameService::generator_hash()` (service.rs:317) exists and is tested (we-names/tests/names/registry_hash_and_rules.rs:103), but we-world does not store it in Snapshot/SnapshotRef or check it in `Engine::open`. The fix is in we-world (a new field, a SNAPSHOT_FORMAT bump, a stated re-bless).
 - OPEN: spec s05 section 1 (line 14) still says "65-entry meaning list". Section 2.5 and DECISIONS 17 say 64, and data/meanings.tsv has 64 rows. The fix is a one-word edit to the spec, which this crate does not own.
 
 ## Integration v3, coordinator round 1 status (2026-12-21, chunk r1-names)

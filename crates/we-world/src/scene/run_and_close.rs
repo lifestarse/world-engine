@@ -1,0 +1,373 @@
+//! Runs due moments of open scenes, names who woke, closes or fails scenes, releases who leaves, and builds the scene log and fingerprint.
+
+use super::*;
+
+impl<S: EventStore> Engine<S> {
+    /// Closes a scene (w3 3.18): link end point, fold-back, release of the cast.
+    ///
+    /// A failing `scene_end` (w2 3.1: every link still ran it, the first error is returned)
+    /// fails the scene: `SceneFailed`, end [`SCENE_FAILED`] without a fight reason, and no
+    /// pursuit scene follows. The fold-back effects are still applied: they are what the links
+    /// that ended cleanly (and the moments before) handed back, and links write part of their
+    /// fold-back straight into the world, so dropping the queued rest would leave the world half
+    /// folded. The cast is released either way, and who is in panic then, from the scene or from the
+    /// daily pass, drops the old plan (`act_on_fear`).
+    pub(crate) fn close_scene(
+        &mut self,
+        id: SceneId,
+        end: &str,
+        fight_reason: Option<FightEndReason>,
+    ) -> Result<(), EngineError> {
+        let Some(mut run) = self.scenes.remove(&id) else {
+            return Ok(());
+        };
+        let at = run.next_time().max(self.st.now);
+        let pursuit = if fight_reason == Some(FightEndReason::Fled) {
+            self.pursuit_of(&run)
+        } else {
+            None
+        };
+        let log = scene_log(&run, end, fight_reason)?;
+        let ended = {
+            let mut w =
+                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            self.links.scene_end(&mut run.scene, &mut w, log.as_ref())
+        };
+        self.log_link_gaps(&run.scene, &mut run.diag_logged);
+        self.keep_attacks(&mut run.scene);
+        let (end, fight_reason, pursuit) = match ended {
+            Ok(()) => (end, fight_reason, pursuit),
+            Err(e) => {
+                self.note_failure(id, &e);
+                (SCENE_FAILED, None, None)
+            }
+        };
+        let fx = std::mem::take(&mut run.scene.effects);
+        self.apply_link_effects(&fx, at);
+        let cast: Vec<ActorId> = self
+            .st
+            .scenes
+            .get(id)
+            .map(|s| s.cast.clone())
+            .unwrap_or_default();
+        let mut cast_persons: BTreeSet<PersonId> =
+            run.scene.actors.keys().filter_map(|a| a.person()).collect();
+        // The long acts of the cast end with the scene: outside a scene no clock advances them.
+        let mut busy: BTreeSet<ActorId> = run.busy.keys().copied().collect();
+        busy.extend(run.scene.actors.keys().copied());
+        self.with_open_gear(|e| {
+            for a in busy {
+                e.interrupt_acts_of(a, Some(&run), at);
+            }
+        });
+        run.busy.clear();
+        let mut released: Vec<PersonId> = Vec::new();
+        for a in cast {
+            let Some(pid) = a.person() else { continue };
+            cast_persons.insert(pid);
+            if self
+                .st
+                .people
+                .get(pid)
+                .is_some_and(|p| p.scene_held == Some(id))
+            {
+                self.release(a, None, at);
+                released.push(pid);
+            }
+        }
+        self.act_on_fear(&mut run.scene, released, at);
+        self.st.scenes.remove(id);
+        // Only the decisions of this scene's cast are void; controllers in other open scenes
+        // keep the decision they already gave.
+        for s in self.sessions.values_mut() {
+            if cast_persons.contains(&s.person) {
+                s.pending = None;
+            }
+        }
+        let fingerprint = moment_print(&run.scene)?;
+        self.emit(WorldEvent::SceneClosed {
+            scene: id,
+            end: end.to_string(),
+            fight_reason,
+            moments: run.scene.moment,
+            fingerprint,
+        });
+        if let Some(p) = pursuit {
+            self.open_pursuit(p);
+        }
+        Ok(())
+    }
+
+    /// Runs every scene moment that is due and decided. Returns whether anything happened.
+    pub(crate) fn run_scenes(&mut self) -> Result<bool, EngineError> {
+        let mut progress = false;
+        let ids: Vec<SceneId> = self.scenes.keys().copied().collect();
+        for id in ids {
+            // Bounded: a scene cannot resolve more moments than its cap in one pass.
+            for _ in 0..=u32::from(u16::MAX) {
+                let now = self.st.now;
+                // Before the inputs of a due moment: the environment of its minute, the speeds of
+                // the cast in it and the world arrivals at the door (w3 3.6.1, 3.14).
+                if let Some(mut r) = self.scenes.remove(&id) {
+                    let due = !r.ready && r.next_time() <= now;
+                    if due {
+                        let (site, water, at) = (r.site, r.water, r.next_time());
+                        let mut c = std::mem::take(&mut r.envc);
+                        self.refresh_env(&mut r.scene, site, water, &mut c, at);
+                        r.envc = c;
+                        self.cast_to_moment(&mut r, at);
+                        self.load_speeds(&mut r.scene, site, at);
+                    }
+                    self.scenes.insert(id, r);
+                    if due {
+                        self.arrivals(id);
+                    }
+                }
+                let Some(run) = self.scenes.get_mut(&id) else {
+                    break;
+                };
+                if run.next_time() > now {
+                    break;
+                }
+                let mut made_ready = None;
+                if !run.ready {
+                    let reg = self.links;
+                    let at = run.next_time();
+                    let logged = run.scene.events.len();
+                    let mut percepts = BTreeMap::new();
+                    // The perceive point runs only after a clean before_inputs (w2 3.1).
+                    let r = reg
+                        .before_inputs(&mut run.scene)
+                        .and_then(|()| reg.perceive(&mut run.scene, &mut percepts));
+                    run.percepts = percepts;
+                    run.ready = true;
+                    made_ready = Some(run.scene.moment);
+                    progress = true;
+                    let new_events = run.scene.events.get(logged..).unwrap_or_default();
+                    let woken = woken(new_events, |a| waking_cause(run.percepts.get(&a)));
+                    if let Err(e) = r {
+                        // The moment never reaches its inputs: the scene fails (w2 3.1).
+                        self.fail_scene(id, &e)?;
+                        break;
+                    }
+                    // Who woke decides in this moment, so his body is awake before he does.
+                    self.wake_before_inputs(id, &woken, at);
+                }
+                if !self.scene_decided(id) {
+                    // The moment waits: its ready pass has no other row, and replay must run it
+                    // before the inputs that follow.
+                    if let Some(i) = made_ready {
+                        self.emit(WorldEvent::MomentReady { scene: id, i });
+                    }
+                    break;
+                }
+                self.resolve_moment(id)?;
+                progress = true;
+            }
+        }
+        Ok(progress)
+    }
+
+    /// External controllers of the cast that still owe a decision for the current moment.
+    pub(crate) fn scene_decided(&self, id: SceneId) -> bool {
+        let Some(run) = self.scenes.get(&id) else {
+            return true;
+        };
+        self.sessions.values().all(|s| {
+            let in_scene = self
+                .st
+                .people
+                .get(s.person)
+                .is_some_and(|p| p.scene_held == Some(id));
+            let able = run
+                .scene
+                .actors
+                .get(&ActorId::Person(s.person))
+                .is_some_and(|a| a.able());
+            !in_scene || !able || s.autopilot || s.died || s.pending.is_some()
+        })
+    }
+
+    /// Gives a person back to the world layer at `to` (or where they were).
+    pub(super) fn release(&mut self, a: ActorId, to: Option<PlaceId>, at: Instant) {
+        let Some(pid) = a.person() else { return };
+        if let Some(to) = to {
+            crate::engine::put(&mut self.st, a, to);
+        }
+        let old = self.st.people.get(pid).map(|p| p.plan.busy_until);
+        if let Some(p) = self.st.people.get_mut(pid) {
+            p.scene_held = None;
+            p.plan.busy_until = p.plan.busy_until.max(at.minute().0);
+        }
+        self.st.schedule_wake(pid, old);
+    }
+
+    /// Takes a person out of a scene that goes on (w3 3.14). The link folds back what the hazards of
+    /// the scene left on them now: the fear, while the scene still knows their state (at the end of
+    /// the scene it would have calmed), and the events already settled for them, which a midnight
+    /// before the end of the scene must not settle again. Their captivity goes to the world with them
+    /// (`society::leave`). The fight of the scene has to know before (`fight::leave`), of everybody who
+    /// leaves in the moment at once. The world acts for them from here on.
+    pub(super) fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
+        {
+            let mut w =
+                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            we_links::hazards::leave(s, &mut w, a);
+        }
+        we_links::society::leave(s, &mut self.link, a);
+        s.actors.remove(&a);
+        self.release(a, to, at);
+        self.act_on_fear(s, a.person(), at);
+    }
+
+    /// \[NEW\] (spec-mind-perc:F4) Logs the fear the hazards link stored since the last call, and
+    /// breaks off the action the `released` had before the scene if their fear calls for flight, as
+    /// the daily pass does: a panic calms below the flee threshold within minutes, so a plan that
+    /// ran on until the evening would hide it from every decision. The fear need not come from the
+    /// scene: a person can bring it into the scene, and nothing interrupts them while the scene
+    /// holds them. So call it after `release`, with everybody released.
+    pub(super) fn act_on_fear(
+        &mut self,
+        s: &mut Scene,
+        released: impl IntoIterator<Item = PersonId>,
+        at: Instant,
+    ) {
+        let raised = std::mem::take(&mut s.hazards.raised);
+        let mut who: BTreeSet<PersonId> = released.into_iter().collect();
+        // The scene end also stores the fear of people who are no longer in the scene.
+        who.extend(raised.iter().filter_map(|e| e.actor()));
+        let who: Vec<PersonId> = who.into_iter().collect();
+        self.log_sim(raised.into_iter().map(we_sim::SimEvent::Mind).collect());
+        we_sim::hazards::break_off(&mut self.st, &self.or, at, &who);
+    }
+
+    /// A link error stopped scene `id` (w2 3.1: never swallowed, the scene fails loudly): the
+    /// failure is logged (`SceneFailed`) and kept for the step report, and the scene closes at
+    /// once with the end [`SCENE_FAILED`]. The moment in progress is not resolved.
+    /// An engine error of the close itself (its log fingerprint) is returned.
+    pub(crate) fn fail_scene(
+        &mut self,
+        id: SceneId,
+        e: &we_links::LinkError,
+    ) -> Result<(), EngineError> {
+        self.note_failure(id, e);
+        self.close_scene(id, SCENE_FAILED, None)
+    }
+
+    pub(super) fn note_failure(&mut self, id: SceneId, e: &we_links::LinkError) {
+        self.emit(WorldEvent::SceneFailed {
+            scene: id,
+            link: e.link,
+            point: e.point,
+            error: e.cause.clone(),
+        });
+        self.failures.push(crate::engine::SceneFailure::of(id, e));
+    }
+}
+
+/// The actors woken in these scene events (w2 2.4 `Woke`), each with the cause for his body.
+pub(super) fn woken(
+    events: &[we_links::scene::SceneEvent],
+    cause: impl Fn(ActorId) -> we_body::types::Cause,
+) -> Vec<(ActorId, we_body::types::Cause)> {
+    events
+        .iter()
+        .filter(|e| e.kind == we_links::scene::SceneEventKind::Woke)
+        .filter_map(|e| e.actor)
+        .map(|a| (a, cause(a)))
+        .collect()
+}
+
+/// What woke a sleeper at the perceive point: a sound he heard, else he was shaken awake (a
+/// vibration, w2 3.10).
+pub(super) fn waking_cause(percepts: Option<&Vec<Percept>>) -> we_body::types::Cause {
+    let heard = percepts.is_some_and(|l| {
+        l.iter()
+            .any(|x| matches!(x.level, we_contracts::scales::PerceptLevel::Hearing(_)))
+    });
+    if heard {
+        we_body::types::Cause::Sound
+    } else {
+        we_body::types::Cause::Forced
+    }
+}
+
+/// The outcome row of a controller's move for the scene log. `undone`: his free act came to nothing.
+pub(super) fn log_outcome(v: &OutcomeView, undone: bool) -> Outcome {
+    let done = !undone
+        && matches!(
+            v.feel,
+            Feel::Done | Feel::DoneSlow | Feel::Partial | Feel::Going
+        );
+    let code = v.verb.as_str().to_string();
+    let verdict = if done {
+        Verdict::accept(None, None)
+    } else {
+        match CodeKey::new(format!("stage.{}", kind_code(&v.feel))) {
+            Ok(c) => Verdict::refuse(c, None, None),
+            Err(_) => Verdict::accept(None, None),
+        }
+    };
+    Outcome {
+        done: done && verdict.ok,
+        n: 0,
+        verdict,
+        check: None,
+        degree: v.degree,
+        cost: Cost::default(),
+        effects: Vec::new(),
+        event: SimpleValue::new(serde_json::Value::String(code)).unwrap_or(SimpleValue::NULL),
+        seq: None,
+    }
+}
+
+/// The scene log handed to the links at the end (w3 2): None when the end is not a valid code;
+/// an error when the scene's fingerprint cannot be computed.
+pub(super) fn scene_log(
+    run: &SceneRun,
+    end: &str,
+    fight_reason: Option<FightEndReason>,
+) -> Result<Option<SceneLog>, EngineError> {
+    let kind: Option<EndKind> = serde_json::from_value(serde_json::Value::String(end.into())).ok();
+    let end = match kind {
+        Some(k) => SceneEnd::Kind(k),
+        None => match CodeKey::new(format!("world.{end}")) {
+            Ok(code) => SceneEnd::Fault(code),
+            Err(_) => return Ok(None),
+        },
+    };
+    let fight_end = matches!(
+        end,
+        SceneEnd::Kind(EndKind::Parted | EndKind::Fled | EndKind::Won | EndKind::BothOut)
+    );
+    let mut moments = run.log.clone();
+    moments.truncate(run.spec.max_moments as usize);
+    Ok(Some(SceneLog {
+        spec: run.spec.clone(),
+        moments,
+        end,
+        fingerprint: moment_print(&run.scene)?,
+        fight_reason: if fight_end { fight_reason } else { None },
+    }))
+}
+
+/// Fingerprint of a scene after a moment: clock, positions and vital flags of the cast. A scene
+/// that cannot be serialized has no fingerprint: the canon error is returned.
+pub(crate) fn moment_print(s: &Scene) -> Result<Hash128, EngineError> {
+    let rows: Vec<(ActorId, i64, i64, bool, bool)> = s
+        .actors
+        .iter()
+        .map(|(a, x)| {
+            (
+                *a,
+                x.pos.map_or(i64::MIN, |p| (p.x * 1000.0).round() as i64),
+                x.pos.map_or(i64::MIN, |p| (p.y * 1000.0).round() as i64),
+                x.alive,
+                x.able(),
+            )
+        })
+        .collect();
+    canon::to_canon_bytes(&(s.moment, s.minute, rows))
+        .map(|b| canon::hash128(&b))
+        .map_err(|e| EngineError::Snapshot(format!("scene moment fingerprint: {e}")))
+}

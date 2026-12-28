@@ -1,45 +1,6 @@
+//! The table of violence classes, the short constructors of its rows and its load-time validation.
+
 use super::*;
-
-/// Breath left to a choked victim by check degree.
-pub fn vent_by_degree(d: i8) -> f64 {
-    match d {
-        3 => 0.0,
-        2 => 0.05,
-        1 => 0.2,
-        -1 => 0.7,
-        _ => 1.0,
-    }
-}
-
-/// Tool multipliers for breaking (lever 2.0, heavy 2.5, edge 1.5).
-pub fn tool_mult(p: ThingProp) -> f64 {
-    match p {
-        ThingProp::Lever => 2.0,
-        ThingProp::Heavy => 2.5,
-        ThingProp::Edge => 1.5,
-        _ => 1.0,
-    }
-}
-
-impl WeaponClass {
-    /// Damage kind of the weapon.
-    pub fn wound_kind(self) -> WoundKind {
-        match self {
-            WeaponClass::Knife | WeaponClass::Sword => WoundKind::Cut,
-            WeaponClass::Spear => WoundKind::Pierce,
-            WeaponClass::Club | WeaponClass::Fist => WoundKind::Blunt,
-        }
-    }
-
-    /// Execute aims: cut -> neck, pierce -> chest, blunt -> head.
-    pub fn execute_aim(self) -> BodyPart {
-        match self.wound_kind() {
-            WoundKind::Cut => BodyPart::Neck,
-            WoundKind::Pierce => BodyPart::Chest,
-            _ => BodyPart::Head,
-        }
-    }
-}
 
 pub(super) const fn dr(when: DelegateCond, path: DelegatePath, verb: &'static str, target_kind: TargetKind) -> DelegateRule {
     DelegateRule { when, path, verb, target_kind }
@@ -421,52 +382,3 @@ pub fn validate() -> Result<(), String> {
     Ok(())
 }
 
-impl Thing {
-    pub fn new(id: Ent) -> Thing {
-        Thing { id, props: BTreeSet::new(), weapon: None, owner: None, substance: None }
-    }
-
-    #[must_use]
-    pub fn with(mut self, p: ThingProp) -> Thing {
-        self.props.insert(p);
-        self
-    }
-
-    pub fn has(&self, p: ThingProp) -> bool {
-        self.props.contains(&p)
-    }
-}
-
-pub(super) fn yes() -> bool {
-    true
-}
-
-impl VActor {
-    pub fn person(id: ActorId) -> VActor {
-        VActor {
-            id,
-            beast: false,
-            alive: true,
-            conscious: true,
-            asleep: false,
-            hands_free: Some(2),
-            hands: 2,
-            jaws: false,
-            spent: false,
-            in_water: false,
-            held: Vec::new(),
-            owned: Vec::new(),
-            reach_m: None,
-            pace: 1.0,
-            bound: false,
-            bound_firm: true,
-            held_by: Vec::new(),
-            blind: false,
-            keys: BTreeSet::new(),
-        }
-    }
-
-    pub(super) fn free(&self) -> u8 {
-        self.hands_free.unwrap_or(self.hands)
-    }
-}

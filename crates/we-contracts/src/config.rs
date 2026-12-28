@@ -532,7 +532,7 @@ pub const PROVENANCE: &[(&str, Provenance)] = &[
 #[cfg(test)]
 mod tests;
 
-mod skill_of_speed;
+mod body_settings;
 
-mod day_part;
-pub use day_part::*;
+mod world_settings;
+pub use world_settings::*;

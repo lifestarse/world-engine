@@ -1,3 +1,5 @@
+//! Tests of fear, falls, deaths, leavers, captives, water and gaps in a scene's fight, with shared set-up functions.
+
 use super::*;
 use crate::fixtures::*;
 use crate::scene::{BeastInfo, MoveRec, Percepts, SceneActor};
@@ -521,4 +523,4 @@ fn aware_of_spear(gap_m: f64, facing_deg: f64, prepare: impl FnOnce(&mut Scene, 
     facts[0].aware
 }
 
-mod a_river_of_unknown_direction_is_a_gap_an;
+mod notice_fear_and_death;

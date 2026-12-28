@@ -1,3 +1,5 @@
+//! Tests of how ground, water, currents, light, armour and wounds change a fighter's movement, and of gaps for unknown ground.
+
 use super::*;
 use crate::fixtures::{add_side, give, room, scene};
 use we_core::scale::BodyPart;

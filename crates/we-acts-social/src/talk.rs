@@ -382,8 +382,5 @@ mod tests;
 mod class;
 pub use class::*;
 
-mod outcome;
-pub use outcome::*;
-
-mod offer;
-pub use offer::*;
+mod pipeline;
+pub use pipeline::*;

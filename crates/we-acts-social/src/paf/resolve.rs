@@ -1,3 +1,5 @@
+//! Opponent, check, cost, grade and law qualifications of an act, its full resolution, and the menu rows.
+
 use super::*;
 
 pub fn topic_skill(topic: &str) -> Option<SkillId> {

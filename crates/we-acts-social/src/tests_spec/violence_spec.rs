@@ -1,3 +1,5 @@
+//! Spec cases of violence acts: binding, execution, choking, poison, ambush, locking in, guarding, disarming, barriers and beating.
+
 use super::*;
 use crate::violence::*;
 use we_contracts::keys::DoorId;

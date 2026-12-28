@@ -516,9 +516,7 @@ impl StarSystem {
 
 }
 
-mod apply_collision;
+mod motion;
 
-mod normalise;
-
-mod period_of;
-pub use period_of::*;
+mod events_and_bodies;
+pub use events_and_bodies::*;

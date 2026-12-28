@@ -1,3 +1,5 @@
+//! Tests of how the hands of a native species gate the hand verbs, and of a species the biosphere does not list.
+
 use super::*;
 use crate::ports::LocalExecutor;
 use crate::state::{PersonInit, SiteState};

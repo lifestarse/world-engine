@@ -1,3 +1,5 @@
+//! Tests of commands, mainly run, verify and rollback, on sound, damaged and foreign saves, and of the errors they report.
+
 use super::*;
 use crate::error::{EXIT_RUNTIME, EXIT_USAGE};
 use crate::observe::fixture::engine_with_a_failing_scene;

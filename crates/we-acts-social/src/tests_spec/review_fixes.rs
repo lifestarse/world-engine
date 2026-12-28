@@ -1,3 +1,5 @@
+//! Tests of zero prices, missing sheets and gravity, door strength on both sides of the force, and text length in characters.
+
 use super::*;
 use we_contracts::keys::DoorId;
 use we_contracts::scales::{DoorKind, DoorState};

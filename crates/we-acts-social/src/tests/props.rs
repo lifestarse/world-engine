@@ -1,3 +1,5 @@
+//! Property tests: customs are deterministic, play, art and faith costs stay in range, talk costs are positive, price bands are ordered.
+
 use super::*;
 use proptest::prelude::*;
 

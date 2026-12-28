@@ -1,3 +1,5 @@
+//! Tests of what a fight does to the bodies of the cast: choke deaths, bandaged wounds, attack records and their gaps.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::Pending;
@@ -470,6 +472,6 @@ struct RefusesStart;
 /// A link that tells of a shock death in the fight, as the fight link does.
 struct KillsByShock(ActorId);
 
-mod a_fight_bandage_reaches_a_wound_struck_i;
+mod wounds_and_flight;
 
-mod the_body_tick_takes_a_fighter_under_wate;
+mod deaths_and_gaps;

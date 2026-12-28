@@ -499,8 +499,8 @@ const NEARLY_EMPTY: f64 = 1e-3;
 /// The gap of a condition that was only looked at in places begins so. The prototype searches in the same way, but says nothing.
 const ONLY_LOOKED_AT: &str = "its condition could not be proved";
 
-mod compare_laws;
-use compare_laws::*;
+mod comparison;
+use comparison::*;
 
-mod off_numbers;
-use off_numbers::*;
+mod tolerances;
+use tolerances::*;

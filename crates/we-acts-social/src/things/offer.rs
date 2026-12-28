@@ -1,12 +1,6 @@
-use super::*;
+//! The action menu: acts on visible things and known doors that the judge allows.
 
-pub(super) fn finish(mut out: XResult, mut eff: Vec<SocEffect>, v: &XVerdict, me: ActorId) -> XResult {
-    // Offences are kept on success, or on an attempted failure.
-    out.offences = v.offences.clone();
-    eff.push(SocEffect::Time { who: me, seconds: out.seconds });
-    out.effects = eff;
-    out
-}
+use super::*;
 
 /// Action menu: take visible loose things, open/close containers and doors, give to present persons.
 pub fn offer(x: &XFacts) -> Vec<OfferRow> {

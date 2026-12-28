@@ -1,3 +1,5 @@
+//! Tests of the integrators, input errors, moon and planet stability, mode search, secular comparison, calibration and ephemeris.
+
 use super::*;
 use crate::orbits::system::solar_system;
 

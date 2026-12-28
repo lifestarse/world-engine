@@ -98,10 +98,10 @@ Upstream API changes we-fight would like. Each has a local workaround already in
 Checked against the tree (integration v2). Contract lines are crates/we-contracts/src/fight.rs.
 
 - RESOLVED: item 3. FightArena.body_r_m (fight.rs:146) is read at movement.rs:187 (approach stops at 2 body radii)
-  and grapple.rs:152. FightPlace.surface (fight.rs:129) is read at shove.rs:115 (edge fall surface; test
+  and grapple.rs:142. FightPlace.surface (fight.rs:129) is read at shove.rs:121 (edge fall surface; test
   `edge_fall_lands_on_the_place_surface`). FightPlace.line_side (fight.rs:126, the pass 5 request) is read at
-  movement.rs:234 (test `breach_needs_an_enemy_line`). FightCtx.body_r_m and FightCtx.surfaces are gone
-  (ctx.rs:81-91).
+  movement.rs:231 (test `breach_needs_an_enemy_line`). FightCtx.body_r_m and FightCtx.surfaces are gone
+  (ctx.rs:51-58).
 - RESOLVED: item 9 and the pass 5 `consumed` request. FightItem.wet_mass_kg (fight.rs:240) is read at rescue.rs:50
   (drag load in water, test `wet_mass_weighs_in_water_only`). FightItem.consumed (fight.rs:243) is read at rescue.rs:169 (test
   `reusable_aid_item_stays`). FightCtx.wet_mass_kg and the pass 5 FightCtx.reusable set are gone; FightItem.consumed
@@ -109,7 +109,7 @@ Checked against the tree (integration v2). Contract lines are crates/we-contract
 - RESOLVED: item 10. FightArena.place (fight.rs:143) feeds effect_of at resolve.rs:62 (Effect::Move, test
   `world_place_emits_moves`). FightCtx.world_place is gone.
 - OPEN: items 2, 4-8, 12-14.
-  - Item 4 also covers s10 5.5 step 4 (finding SPEC5-03): strike.rs:26-28 still treats every rear strike as unaware,
+  - Item 4 also covers s10 5.5 step 4 (finding SPEC5-03): strike.rs:31 still treats every rear strike as unaware,
     and kernel.rs:403 still uses SIGNAL_SIZE_M = 1.7 with no sound. The port has only `signal: f64`, so the resolver
     cannot pass occluded = rear, the attacker's height or the blow's sound level. Request (we-contracts):
     `FightPorts::passive_attention(&self, observer, signal: &FightSignal, env)` with

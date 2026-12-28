@@ -1,3 +1,5 @@
+//! Tests of country facts at a site: laws, owners, wars, musters, ranks, gear, casualties, stances, guards, tasks and gaps.
+
 use super::*;
 
 #[test]

@@ -530,9 +530,9 @@ impl PolitySim {
 #[cfg(test)]
 pub(crate) mod tests;
 
-mod account;
+mod states_and_rulers;
 
-mod internal;
+mod wars_and_splits;
 
-mod trade;
-pub use trade::*;
+mod migration_and_trade;
+pub use migration_and_trade::*;

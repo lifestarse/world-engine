@@ -1,3 +1,5 @@
+//! Tests that looks change nothing and decisions in unknown light record a gap, and of street exits and wounds outside the schema.
+
 use super::*;
 use crate::control::ControlMode;
 use crate::scene::fixture::bare;

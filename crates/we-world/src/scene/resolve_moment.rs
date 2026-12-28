@@ -1,3 +1,5 @@
+//! Resolves one decided moment of a scene: acts, link resolution, percepts, body tick, deaths, leaving, the log and the end rules.
+
 use super::*;
 
 impl<S: EventStore> Engine<S> {

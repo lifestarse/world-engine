@@ -1,3 +1,5 @@
+//! Grades and effects of a craft roll, the craft process with its pauses and waits, and the offer of possible crafts.
+
 use super::*;
 
 impl CraftGrade {

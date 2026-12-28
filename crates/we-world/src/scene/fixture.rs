@@ -1,3 +1,5 @@
+//! Test fixture: a bare world, its living people, a lame leg and an open scene with a chosen cast and step.
+
 use super::*;
 use crate::config::EngineConfig;
 use we_contracts::genesis::GenesisSpec;

@@ -71,7 +71,7 @@ cargo_test() {
   "$CARGO" test "$@" || rc=1
 }
 
-# The files the *_on_reference_corpora tests (crates/we-acts/src/tests.rs) read. Those tests return
+# The files the *_on_reference_corpora tests (crates/we-acts/src/tests/grasp_coverage_lowering.rs) read. Those tests return
 # early when one is missing, and cargo counts them as passed.
 CORPORA=../books/ryu-an/engine/sim/acts/data/sources
 missing_corpora() {

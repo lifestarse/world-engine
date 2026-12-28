@@ -1,3 +1,5 @@
+//! Tests of long skips: folded and missed days, statistical years, and their payments, wounds, ties, wars and population.
+
 use super::*;
 use crate::action::NoExecutor;
 use crate::oracles::{PolityFacts, PolityUnavailable, WeatherOracle, WeatherSample};

@@ -1,3 +1,5 @@
+//! Tests that a hazard or house fire rumour a resident cannot learn is reported as a gap.
+
 use super::*;
 use crate::tests::{oracles, site_a, world};
 use we_core::time::Span;

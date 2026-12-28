@@ -1,3 +1,5 @@
+//! Turns a wound into what its bearer feels: the body part, the tier and whether it bleeds.
+
 use super::*;
 
 /// A wound as its bearer feels it (w3 3.6.8, 8.9): its tier on the shared scale of s01 3.8 from the

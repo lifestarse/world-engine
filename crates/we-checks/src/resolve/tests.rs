@@ -1,3 +1,5 @@
+//! Tests of check targets, degrees, advantage, tools, conditions, recall, opposed and assisted checks, extended tasks and practice.
+
 use super::*;
 use crate::actor::{add_condition, tests::*, with_body, DamageKind, Wound};
 use crate::body_ref::Body;

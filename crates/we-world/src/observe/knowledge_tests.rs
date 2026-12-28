@@ -1,3 +1,5 @@
+//! Tests of the knowledge view: its ranking, remembered names, hearsay, value forms and handles instead of world ids.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;

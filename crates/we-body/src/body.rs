@@ -481,10 +481,7 @@ pub struct StrikeResult {
 #[cfg(test)]
 mod tests;
 
-mod fast_step;
+mod stepping;
 
-mod grow_to;
-pub use grow_to::*;
-
-mod daily_p_roll;
-use daily_p_roll::*;
+mod commands_and_views;
+pub use commands_and_views::*;

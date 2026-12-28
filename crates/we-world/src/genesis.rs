@@ -508,8 +508,8 @@ pub struct Roster {
 #[cfg(test)]
 mod tests;
 
-mod cataclysm_world;
-pub use cataclysm_world::*;
+mod oracle_bundle;
+pub use oracle_bundle::*;
 
 mod populate;
 pub use populate::*;

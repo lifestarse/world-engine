@@ -510,9 +510,9 @@ pub struct Record<S: EventStore> {
 #[cfg(test)]
 mod tests;
 
-mod read_segment;
-use read_segment::*;
+mod store_files;
+use store_files::*;
 
-mod build_rows;
+mod durable_store;
 
-mod verify;
+mod log_operations;
