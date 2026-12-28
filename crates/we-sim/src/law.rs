@@ -1222,14 +1222,11 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
     for t in &raw.taken {
         match t {
             Taken::Money(m) => owed = owed.saturating_add(m.0),
-            Taken::Good { good, count } if crate::larder::food_piece(good.as_str()).is_some() => {
-                let Some((spec, one)) = crate::larder::food_piece(good.as_str()) else {
-                    continue;
-                };
-                let grams = one.saturating_mul(u32::try_from(*count).unwrap_or(0));
+            Taken::Food { spec, grams } => {
+                let grams = *grams;
                 let left = larder.entry(spec.clone()).or_insert_with(|| {
                     crate::household::pooled_econ(st, raw.actor)
-                        .map_or(0, |e| e.larder.grams(&spec))
+                        .map_or(0, |e| e.larder.grams(spec))
                 });
                 let have = grams.min(*left);
                 *left -= have;
@@ -1242,9 +1239,9 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
                     });
                 }
                 if grams > have {
-                    match food_price(&spec, grams - have) {
+                    match food_price(spec, grams - have) {
                         Some(p) => owed = owed.saturating_add(p.0),
-                        None => unpriced.push(good.to_string()),
+                        None => unpriced.push(spec.to_string()),
                     }
                 }
             }

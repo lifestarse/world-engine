@@ -3,7 +3,6 @@
 use super::*;
 use std::collections::BTreeMap;
 use we_contracts::effect::Effect;
-use we_contracts::keys::SpecKey;
 use we_contracts::larder::market;
 use we_contracts::lump::Sink;
 use we_contracts::makeup;
@@ -616,65 +615,6 @@ pub(super) fn off_the_fields(
     }
 }
 
-/// \[NEW\] The board of the country: from the stall of the settlement what there is, cooked food first. The energy and the
-/// water, ml; what lacks is missed.
-fn board_food(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    shop: SiteId,
-    kcal: f64,
-    at: Instant,
-    out: &mut Vec<SimEvent>,
-) -> (f64, f64) {
-    let (mut got, mut water) = (0.0, 0.0);
-    let cooked = &market().cookshop;
-    let mut specs: Vec<SpecKey> = vec![cooked.clone()];
-    if let Some(s) = st.sites.get(shop) {
-        for lot in &s.market.larder.0 {
-            if !specs.contains(&lot.spec) {
-                specs.push(lot.spec.clone());
-            }
-        }
-    }
-    for spec in specs {
-        let left = kcal - got;
-        if left < 1.0 {
-            break;
-        }
-        let Some(stall) = st.sites.get(shop).map(|s| &s.market.larder) else {
-            break;
-        };
-        let (mut kg, mut energy) = (0.0, 0.0);
-        for lot in stall.0.iter().filter(|l| l.spec == spec) {
-            kg += lot.lump.kg();
-            energy += lot.lump.kcal();
-        }
-        if !(energy > 0.0) {
-            continue;
-        }
-        let grams = (kg * 1000.0 * (left / energy).min(1.0)).floor() as u32;
-        if grams == 0 {
-            continue;
-        }
-        // The oldest go first: what they hold is what is eaten.
-        let taken = stall.clone().take(&spec, f64::from(grams) / 1000.0);
-        let e = Effect::Food {
-            from: FoodAt::Market(shop),
-            to: FoodAt::Out(Sink::Eaten),
-            spec,
-            grams,
-        };
-        match crate::larder::move_food(st, or, &e, at) {
-            Ok(()) => {
-                got += taken.iter().map(|l| l.lump.kcal()).sum::<f64>();
-                water += taken.iter().map(|l| l.lump.water_kg()).sum::<f64>() * ML_PER_KG;
-            }
-            Err(e) => out.extend(st.gap("sim.daily.board", format!("{shop:?}:{e:?}"))),
-        }
-    }
-    (got, water)
-}
-
 /// \[NEW\] So many kcal for `eater` from the table of `payer`; where that is bare, from those of the settlement who have
 /// more than they need (`larder::helpers`), unless he is on the road. The energy, the water, ml, and whether something
 /// is missing.
@@ -806,7 +746,7 @@ pub(super) fn sit_down(
     }
     if board > 0 {
         let need = each * f64::from(board);
-        (kcal, water) = board_food(st, or, shop_site, need, to, &mut out);
+        (kcal, water) = crate::larder::board(st, or, shop_site, need, to, &mut out);
         let served = if need < 1.0 {
             board
         } else {

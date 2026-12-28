@@ -710,8 +710,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Whether a thing lies on a fire of the acts that burns. Then `burn_fires` works it out with the fire, and nobody else.
     fn is_burning(&self, id: ItemId) -> bool {
-        let mut fires = self.acts_ext.elements.fires.values();
-        fires.any(|f| f.burning() && f.laid_on.contains(&id))
+        self.acts_ext.elements.burns(id)
     }
 
     /// The matter of a thing as who looks at it now finds it. Looking is no input of the log, so nothing is stored: the

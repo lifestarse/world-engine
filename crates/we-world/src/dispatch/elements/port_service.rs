@@ -416,7 +416,6 @@ impl<S: EventStore> Engine<S> {
             signs: vec![sign],
             what: f.what.clone(),
             kg: f.fuel.kg(),
-            watts: f.power_w(),
         })
     }
 

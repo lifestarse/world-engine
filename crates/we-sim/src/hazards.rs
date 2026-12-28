@@ -2220,7 +2220,14 @@ impl CataclysmScan {
 
 /// The cause of a death by a node, as the event log names it.
 fn cataclysm_cause(kind: NodeKind) -> String {
-    format!("cataclysm:{kind:?}").to_lowercase()
+    format!("{CATACLYSM}{kind:?}").to_lowercase()
+}
+
+const CATACLYSM: &str = "cataclysm:";
+
+/// Whether a cause of death is a cataclysm.
+pub(crate) fn is_of_cataclysm(cause: &str) -> bool {
+    cause.starts_with(CATACLYSM)
 }
 
 /// \[NEW\] Notes what the window that ends at `to` takes of the counted people of the site: the hazard of every

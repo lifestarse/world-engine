@@ -677,7 +677,7 @@ fn heat(
 }
 
 /// Cooks so much food of a larder until it is hot through, and gives the seconds of the longest lot. way names a medium
-/// and is worked out by the kernel; None = the first that does it, by the table. Err: nothing changed for the lots that
+/// and is worked out by the kernel, for people nobody drives by the table when that has the same way; None = the first that does it, by the table. Err: nothing changed for the lots that
 /// could not be cooked.
 pub fn cook_lot(
     st: &mut WorldState,
@@ -697,6 +697,8 @@ pub fn cook_lot(
     // What it met is in the log of gaps already.
     let _ = age(st, or, from, at, exactly);
     let air = crate::sky::room_air(st, or, home, at).ok_or("the air is unknown")?;
+    // Far from the character the table tells it, when it is cooked in the way of the table.
+    let way = way.filter(|w| exactly || recipe(or, spec, &air).is_none_or(|r| r.way != *w));
     let mut longest: Option<f64> = None;
     let mut wrong = None;
     let mut left = kg;
@@ -870,13 +872,7 @@ fn taken(
     if lots.is_empty() && cookshop(from, spec) {
         let kcal = makeup::kcal_per_kg(spec.as_str()) * kg;
         lots = draw_all(st, &pools, &good, &ready, kcal, By::Kcal);
-        let air = site_of(st, from).and_then(|s| crate::sky::room_air(st, or, s, at));
-        if let Some(air) = air {
-            for lot in lots.iter_mut().filter(|l| !ready(l)) {
-                // Where nothing cooks it is eaten as it is.
-                let _ = heat(or, lot, &air, None, &mut st.matter_out);
-            }
-        }
+        cook_dish(st, or, from, &mut lots, at);
     }
     lots
 }
@@ -1382,6 +1378,42 @@ pub fn serve(
         short: got + 1.0 < kcal,
     };
     (served, out)
+}
+
+/// The board of the country: so many kcal from the stall of a settlement, cooked like the dish of a cookshop, as far as it
+/// has them. The energy and the water, ml, that were eaten.
+pub(crate) fn board(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    shop: SiteId,
+    kcal: f64,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> (f64, f64) {
+    let stall = FoodAt::Market(shop);
+    age_one(st, or, stall, at, false, out);
+    let mut plate = draw_all(st, &[stall], &good, &ready, kcal, By::Kcal);
+    cook_dish(st, or, stall, &mut plate, at);
+    gone(&mut st.matter_out, &plate, Sink::Eaten);
+    let water: f64 = plate.iter().map(|l| l.lump.water_kg()).sum();
+    (kcal_of(&plate), water * ML_PER_KG)
+}
+
+/// Cooks what is raw of a dish that comes from a place.
+fn cook_dish(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    from: FoodAt,
+    dish: &mut [Lot],
+    at: Instant,
+) {
+    let air = site_of(st, from).and_then(|s| crate::sky::room_air(st, or, s, at));
+    if let Some(air) = air {
+        for lot in dish.iter_mut().filter(|l| !ready(l)) {
+            // Where nothing cooks it is eaten as it is.
+            let _ = heat(or, lot, &air, None, &mut st.matter_out);
+        }
+    }
 }
 
 /// Cooks whole meals of what is raw and good, enough for so many kcal. Ok(false) = nothing raw; Err = it cannot be

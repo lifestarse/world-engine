@@ -47,6 +47,7 @@ fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
                     }
                 }
             }
+            Effect::Cook { by, .. } => party(by, &mut s),
             Effect::Mood { who, .. } | Effect::Skill { who, .. } => {
                 s.insert(*who);
             }
@@ -1922,6 +1923,18 @@ fn taken_from(
                 good: good.clone(),
                 count: *count,
             }),
+            // Out of his own larder or that of the household he eats from.
+            Effect::Food {
+                from: FoodAt::Of(Party::Person(p)),
+                to: FoodAt::Of(to),
+                spec,
+                grams,
+            } if (*p == v || crate::household::purse_head(st, v) == Some(*p)) && *to == to_me => {
+                Some(Taken::Food {
+                    spec: spec.clone(),
+                    grams: *grams,
+                })
+            }
             _ => None,
         }));
     }

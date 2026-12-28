@@ -561,8 +561,9 @@ pub fn settle_missed(st: &mut WorldState, or: &WorldOracles) -> Vec<(Instant, Si
     let mut missed = settle_days(st, or, now, true);
     // A child born in a missed day starts its personal clock at that day's midnight, on a site the
     // NPC loop runs again: it passed the days since then off screen, like everybody else.
+    // So did one of the townspeople who got a name in it.
     for (_, e) in &missed {
-        if let SimEvent::PersonBorn { who, .. } = e {
+        if let SimEvent::PersonBorn { who, .. } | SimEvent::Materialised { who, .. } = e {
             pass_off_screen(st, *who, now);
         }
     }

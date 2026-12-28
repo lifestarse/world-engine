@@ -328,7 +328,6 @@ pub(crate) struct FireSeen {
     pub signs: Vec<VisibleSign>,
     pub what: Option<SpecKey>,
     pub kg: f64,
-    pub watts: f64,
 }
 
 /// Water in a vessel.

@@ -169,7 +169,8 @@ pub(super) fn statistical_days(
         let rows = crate::vital::vital_day_of(st, or, site, LocalDay(day.0 - 1), t, &ids);
         let mut births = false;
         for e in &rows {
-            if let SimEvent::PersonBorn { who, .. } = e {
+            // A newborn, or one of the townspeople who gets a name.
+            if let SimEvent::PersonBorn { who, .. } | SimEvent::Materialised { who, .. } = e {
                 births = true;
                 here.insert(*who);
             }

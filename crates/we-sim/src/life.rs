@@ -586,7 +586,9 @@ pub fn apply_deaths_at(
                 dead.push((*who, cause));
                 let of_table = [CHILDHOOD_ILLNESS, ILLNESS, OLD_AGE].contains(&cause.as_str());
                 let home = p.home_site();
-                if let Some(s) = st.sites.get_mut(home).filter(|_| !of_table) {
+                // Whom a cataclysm takes is in the share of the settlement it takes already (`SiteState::kept_share`).
+                let counted = of_table || crate::hazards::is_of_cataclysm(cause);
+                if let Some(s) = st.sites.get_mut(home).filter(|_| !counted) {
                     s.struck += 1;
                 }
             }

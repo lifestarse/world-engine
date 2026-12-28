@@ -183,6 +183,8 @@ pub enum ObligationOp {
 pub enum Taken {
     Item(ItemId),
     Good { good: GoodId, count: i32 },
+    /// So many grams of food out of a larder.
+    Food { spec: SpecKey, grams: u32 },
     Money(Money),
 }
 
@@ -609,6 +611,7 @@ impl Record for Effect {
                 let nothing = |t: &Taken| match t {
                     Taken::Item(_) => false,
                     Taken::Good { count, .. } => *count <= 0,
+                    Taken::Food { grams, .. } => *grams == 0,
                     Taken::Money(m) => m.0 <= 0,
                 };
                 e.rule(
