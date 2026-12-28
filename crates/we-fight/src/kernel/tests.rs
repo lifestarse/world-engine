@@ -231,7 +231,7 @@ fn wkey(name: &str) -> WeaponKey {
 /// A blow of fighter 1 at fighter 2, always from the same stream.
 fn blow(k: &KernelPorts, weapon: &str, armor: Vec<WeaponKey>) -> Known<StrikeResult> {
     let spec = StrikeSpec { weapon: wkey(weapon), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor, distance_m: 1.0 };
-    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
+    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 };
     k.strike_wound(&sheet(p(1)), &sheet(p(2)), &spec, rng(), &env)
 }
 

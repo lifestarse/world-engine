@@ -52,7 +52,7 @@ fn instant_wrappers_match_weather_hours() {
     let sys = build_system(&earth_spec(), seed(1)).unwrap();
     let cal = Calendar::new(&sys, CalendarConfig::default());
     let (c, _) = fixtures::earth_like(600);
-    let w = WeatherEngine::new(c, PlanetParams::from_system(&sys, &cal, 1.0), seed(3)).unwrap();
+    let w = WeatherEngine::new(c, PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY), seed(3)).unwrap();
     let epoch = Epoch::new(Instant::new(0, 0).unwrap());
     let base = cal.time_base(epoch);
     let clock = w.clock(base);

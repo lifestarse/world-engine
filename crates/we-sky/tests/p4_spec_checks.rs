@@ -108,7 +108,7 @@ fn from_system_retrograde_spin_agrees_with_the_sky() {
     let sys = build_system(&spec, seed(1)).unwrap();
     assert_eq!(sys.spin.sgn, -1.0);
     let cal = Calendar::new(&sys, CalendarConfig::default());
-    let p = PlanetParams::from_system(&sys, &cal, 1.0);
+    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY);
     assert!((p.obliquity_deg - 10.0).abs() < 1e-9);
     // The sky: the sun rises in the east in this frame.
     let st = sun_times(&sys, 0.0, 0.0, 10).unwrap();

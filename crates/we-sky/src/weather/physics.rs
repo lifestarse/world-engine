@@ -128,16 +128,16 @@ pub fn feels_like_c(tc: f64, rh_pct: f64, wind_ms: f64) -> f64 {
 
 /// Barometric pressure at height (ISA by default: T0 288.15 K, lapse 0.0065 K/m), hPa; isothermal
 /// above the level where the temperature reaches `t_top_k`.
-pub fn pressure_at_height_hpa(p0_hpa: f64, h_m: f64, gravity_g: f64, t0_k: f64, lapse_k_m: f64, t_top_k: Option<f64>) -> f64 {
+pub fn pressure_at_height_hpa(p0_hpa: f64, h_m: f64, gravity_g: f64, t0_k: f64, lapse_k_m: f64, t_top_k: Option<f64>, r_dry: f64) -> f64 {
     let g = G0 * gravity_g;
     if lapse_k_m <= 1e-6 {
-        return p0_hpa * math::exp(-g * h_m / (R_DRY * t0_k));
+        return p0_hpa * math::exp(-g * h_m / (r_dry * t0_k));
     }
-    let ex = g / (R_DRY * lapse_k_m);
+    let ex = g / (r_dry * lapse_k_m);
     if let Some(tt) = t_top_k {
         if t0_k - lapse_k_m * h_m < tt {
             let h_top = (t0_k - tt) / lapse_k_m;
-            return p0_hpa * math::powf(tt / t0_k, ex) * math::exp(-g * (h_m - h_top) / (R_DRY * tt));
+            return p0_hpa * math::powf(tt / t0_k, ex) * math::exp(-g * (h_m - h_top) / (r_dry * tt));
         }
     }
     p0_hpa * math::powf((1.0 - lapse_k_m * h_m / t0_k).max(0.01), ex)
@@ -145,7 +145,7 @@ pub fn pressure_at_height_hpa(p0_hpa: f64, h_m: f64, gravity_g: f64, t0_k: f64, 
 
 /// ISA pressure at a height on Earth, hPa.
 pub fn isa_pressure_hpa(h_m: f64) -> f64 {
-    pressure_at_height_hpa(1013.25, h_m, 1.0, 288.15, 0.0065, None)
+    pressure_at_height_hpa(1013.25, h_m, 1.0, 288.15, 0.0065, None, R_DRY)
 }
 
 /// Temperature at which water saturates at pressure p (boiling or sublimation), K (48 bisections).

@@ -611,12 +611,12 @@ impl FightPorts for KernelPorts {
         };
         Known::Value(d)
     }
-    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, _env: &FightEnv) -> Known<DragResult> {
+    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult> {
         let mut have = 0.0;
         for c in carriers {
             have += we_checks::contests::effective_force_n(&tryk!(actor_of(c)));
         }
-        let weight = load.mass_kg * G - load.buoyancy_n.unwrap_or(0.0);
+        let weight = load.mass_kg * env.gravity - load.buoyancy_n.unwrap_or(0.0);
         let need = weight.max(0.0) * if load.medium == Medium::Water { 0.1 } else { DRAG_FRICTION };
         // \[NEW\] speed grows with spare force up to a walking 1.4 m/s. // [unverified]
         let speed = if have >= need && have > 0.0 { (0.5 + 0.9 * (1.0 - need / have)).min(1.4) } else { 0.0 };

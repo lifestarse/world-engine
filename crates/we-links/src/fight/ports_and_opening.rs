@@ -251,7 +251,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: fight_body_env(s), blow_db: None, ambient_db: None },
+        env: FightEnv { lux: s.lux().unwrap_or(0.0), footing: s.env.as_ref().map_or(Footing::Good, |e| e.ground.footing), situation: None, body: fight_body_env(s), blow_db: None, ambient_db: None, gravity: s.gravity },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),

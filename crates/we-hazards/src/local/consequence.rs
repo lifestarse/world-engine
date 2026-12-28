@@ -13,7 +13,6 @@ use super::types::*;
 use crate::physics::quake::{collapse_share, COLLAPSE_LETHALITY, INJURED_PER_DEATH};
 use crate::physics::sky::{drown_share, strike_area_km2, wind_collapse_legacy, wind_fragility, Fuel, MPH, ROOF_COLLECT_KM2, STRIKE_DEATH};
 use crate::physics::volcano::{ash_collapse_share, RoofClass};
-use crate::physics::G0;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_checks::combat::{grade, injury_ratio, pick_part, wound_bleed_ml_min, BLUNT_TRANSFER};
@@ -540,9 +539,9 @@ fn crush_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body) -> Woun
 }
 
 /// [NEW] Knock-down fall from centre-of-mass height onto wood (indoors) or soil (outdoors).
-fn fall_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body, indoor: bool) -> Option<WoundSpec> {
+fn fall_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body, indoor: bool, g_m_s2: f64) -> Option<WoundSpec> {
     let part = pick_part(body, part_roll(dice, eid, who));
-    let energy = body.mass_kg * G0 * COM_PER_HEIGHT * body.height_m * BLUNT_TRANSFER;
+    let energy = body.mass_kg * g_m_s2 * COM_PER_HEIGHT * body.height_m * BLUNT_TRANSFER;
     let density = if indoor { FLOOR_WOOD } else { FLOOR_SOIL };
     let sev = grade(injury_ratio(energy, part, DamageKind::Blunt, density, body.mass_kg)).min(FALL_MAX_SEVERITY);
     (sev > 0).then(|| WoundSpec { id: None, part: Some(part), kind: WoundKind::Blunt, severity: sev, bleed_ml_min: wound_bleed_ml_min(sev, DamageKind::Blunt, part), dirty_water: false })
@@ -550,7 +549,7 @@ fn fall_wound(dice: &DiceSource, eid: &str, who: PersonId, body: &Body, indoor: 
 
 /// Harm of one event to one person.
 #[allow(clippy::too_many_arguments)]
-fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>, height_m: f64, mass_kg: f64, dice: &DiceSource, params: &HazardParams) -> HarmOutcome {
+fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>, height_m: f64, mass_kg: f64, dice: &DiceSource, params: &HazardParams, g_m_s2: f64) -> HarmOutcome {
     let Some(body) = body_of(height_m, mass_kg) else { return HarmOutcome::None };
     let eid = ev.id.as_str();
     let u = u01(dice, (eid, who, "harm"));
@@ -568,10 +567,10 @@ fn harm(ev: &HazardEvent, im: &Impact, who: PersonId, place: Option<&PlaceInfo>,
         if u < COLLAPSE_LETHALITY * (1.0 + INJURED_PER_DEATH) {
             return HarmOutcome::Wounds(vec![crush_wound(dice, eid, who, &body)]);
         }
-        return fall_wound(dice, eid, who, &body, indoor).map_or(HarmOutcome::None, |w| HarmOutcome::Wounds(vec![w]));
+        return fall_wound(dice, eid, who, &body, indoor, g_m_s2).map_or(HarmOutcome::None, |w| HarmOutcome::Wounds(vec![w]));
     }
     match &ev.data {
-        HazardKind::Quake { mmi, .. } if *mmi >= KNOCKDOWN_MMI => fall_wound(dice, eid, who, &body, indoor).map_or(HarmOutcome::None, |w| HarmOutcome::Wounds(vec![w])),
+        HazardKind::Quake { mmi, .. } if *mmi >= KNOCKDOWN_MMI => fall_wound(dice, eid, who, &body, indoor, g_m_s2).map_or(HarmOutcome::None, |w| HarmOutcome::Wounds(vec![w])),
         HazardKind::Storm { trees, cover, .. } if !indoor && u < trees * cover => HarmOutcome::Wounds(vec![crush_wound(dice, eid, who, &body)]),
         HazardKind::Flood { depth_m, fast, .. } if u < drown_share(*depth_m, *fast) => HarmOutcome::Death(DeathCause::Drowned),
         HazardKind::Tsunami { death, .. } if u < *death => HarmOutcome::Death(DeathCause::SweptByWave),
@@ -767,7 +766,7 @@ fn apply(ledger: &mut HazardLedger, ctx: &SettlementCtx, stands: Stands<'_>, ev:
             PersonSpot::Open => None,
             PersonSpot::Away => continue,
         };
-        let o = harm(ev, &im, who.id, place, who.height_m, who.mass_kg, ctx.dice, ctx.params);
+        let o = harm(ev, &im, who.id, place, who.height_m, who.mass_kg, ctx.dice, ctx.params, ctx.site.g_m_s2);
         struck |= o != HarmOutcome::None;
         ledger.applied.entry(eid.clone()).or_default().insert(who.id);
         if fresh && !matches!(o, HarmOutcome::Death(_)) {
@@ -931,7 +930,7 @@ pub fn scene_resolve(ledger: &mut HazardLedger, ctx: &SettlementCtx, window: (Ab
             if ev.start < window.0 || ledger.applied.get(&ev.id).is_some_and(|s| s.contains(&a.person)) {
                 continue;
             }
-            let o = harm(&ev, &im, a.person, place, a.height_m, a.mass_kg, ctx.dice, ctx.params);
+            let o = harm(&ev, &im, a.person, place, a.height_m, a.mass_kg, ctx.dice, ctx.params, ctx.site.g_m_s2);
             ledger.applied.entry(ev.id.clone()).or_default().insert(a.person);
             if matches!(o, HarmOutcome::Death(_)) {
                 a.alive = false;

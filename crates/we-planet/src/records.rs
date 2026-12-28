@@ -275,6 +275,18 @@ pub enum Gas {
 
 impl Gas {
     pub const ALL: [Gas; 6] = [Gas::N2, Gas::O2, Gas::Ar, Gas::CO2, Gas::H2O, Gas::CH4];
+
+    /// kg/mol.
+    pub fn molar_mass(self) -> f64 {
+        match self {
+            Gas::N2 => 0.028_013_4,
+            Gas::O2 => 0.031_998_8,
+            Gas::Ar => 0.039_948,
+            Gas::CO2 => 0.044_009_5,
+            Gas::H2O => 0.018_015_3,
+            Gas::CH4 => 0.016_042_5,
+        }
+    }
 }
 
 /// Gas -> bar (or fraction). Only entries > 0 are present.
@@ -406,6 +418,11 @@ impl Atmosphere {
     /// Partial pressure of a gas, bar (0 when absent).
     pub fn partial(&self, g: Gas) -> f64 {
         self.partial_bar.get(&g).copied().unwrap_or(0.0)
+    }
+    /// Gas constant of the air as mixed on this planet, J/(kg K). Without any gas: that of N2.
+    pub fn gas_constant(&self) -> f64 {
+        let (n, m) = self.partial_bar.iter().fold((0.0, 0.0), |(n, m), (g, p)| (n + p, m + p * g.molar_mass()));
+        8.314_462_618 / if n > 0.0 { m / n } else { Gas::N2.molar_mass() }
     }
 }
 

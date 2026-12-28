@@ -459,14 +459,14 @@ pub fn rain_into_kg(mm_h: f64, seconds: f64, area_m2: f64) -> f64 {
     mm_h / 3600.0 * seconds * area_m2
 }
 
-/// Sunlight absorbed by cloth, W/m2 = 1361 0.7^(AM^0.678) (1 - 0.75 N^3.4) 0.7, AM = 1/sin(elevation)
+/// Sunlight absorbed by cloth, W/m2 = S 0.7^(AM^0.678) (1 - 0.75 N^3.4) 0.7, AM = 1/sin(elevation)
 /// (Meinel & Meinel 1976; Kasten & Czeplak 1980). 0 with the sun down.
-pub fn solar_on_cloth_w_m2(elev_deg: f64, cloud: f64) -> f64 {
+pub fn solar_on_cloth_w_m2(sun_w_m2: f64, elev_deg: f64, cloud: f64) -> f64 {
     if !(elev_deg > 0.0) {
         return 0.0;
     }
     let am = 1.0 / math::sin(math::to_rad(elev_deg));
-    SOLAR_W_M2 * math::powf(0.7, math::powf(am, 0.678)) * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4)) * 0.7
+    sun_w_m2.max(0.0) * math::powf(0.7, math::powf(am, 0.678)) * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4)) * 0.7
 }
 
 /// Exposed cloth area, m2 = kg / 0.25.
@@ -627,8 +627,8 @@ mod tests {
         let a = pot_bottom_m2(1.5);
         assert!(a > 0.01 && a < 0.02, "{a}");
         assert!((melt_j(1.0, -10.0) - (21_000.0 + 334_000.0)).abs() < 1e-9);
-        assert_eq!(solar_on_cloth_w_m2(-5.0, 0.0), 0.0);
-        let s = solar_on_cloth_w_m2(90.0, 0.0);
+        assert_eq!(solar_on_cloth_w_m2(SOLAR_W_M2, -5.0, 0.0), 0.0);
+        let s = solar_on_cloth_w_m2(SOLAR_W_M2, 90.0, 0.0);
         assert!((s - 1361.0 * 0.7 * 0.7).abs() < 1e-6);
         assert!(snow_melt_on_clothing_kg(33.0, 1.0, 1.0, 3600.0) > 0.0);
         assert!((rain_into_kg(3600.0, 1.0, 1.0) - 1.0).abs() < 1e-12);

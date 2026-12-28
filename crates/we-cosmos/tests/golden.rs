@@ -16,10 +16,10 @@ use we_sky::weather::engine::WeatherPoint;
 
 /// (seed, planet id, model fingerprint hex)
 const GOLDEN: &[(u64, u64, &str)] = &[
-    (0, 6174993808030004085, "25c321c617bbf90d7dec4abbffd7aea6"),
-    (1, 1808392036193359676, "5d9c347e9794394d834088aef5b680da"),
-    (2, 9118909730662496012, "9322d769abdea181c97c4c399cb5e433"),
-    (3, 4856463828135999586, "c5cfcca0c0f1f136ff7be9582755bd3a"),
+    (0, 6174993808030004085, "c3e3723a5d61cb3cec5af58b4047cbdc"),
+    (1, 1808392036193359676, "21938e6012be36d918f68cdd880788a3"),
+    (2, 9118909730662496012, "de55edd4d99c0a51edd4e71102a25484"),
+    (3, 4856463828135999586, "d8393878c94aa7cd16284de1aeb0dc91"),
 ];
 
 fn current() -> Vec<(u64, u64, String)> {
@@ -43,10 +43,10 @@ fn frozen_model_fingerprints() {
 /// (seed, fingerprint hex of the hourly weather sample). Baseline taken by integration v2 (we-cosmos
 /// fixer, finding goldens:G8) from the weather engine as it stood then; not a review of the physics.
 const WEATHER_GOLDEN: &[(u64, &str)] = &[
-    (0, "587a04b2f193dbde96318e21b27c2f7a"),
+    (0, "4733a4ec382130fda8c1f93df038bdf0"),
     (1, "57319b2465486ea92e49f2eabc482bc3"),
-    (2, "f007092d9cb445496a821cb6634c3ab2"),
-    (3, "b9ca5337e0ef9b7488b30ab4f29efb0e"),
+    (2, "7b10285d5372a64d1612a43e81bad73a"),
+    (3, "48d43c5bb2c8d794e7e4b9ad1dee5bd8"),
 ];
 
 /// Fixed sample points (lat, lon in degrees; elevation from the planet) and start hours. Each start
