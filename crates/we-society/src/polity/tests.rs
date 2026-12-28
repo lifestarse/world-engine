@@ -1,3 +1,5 @@
+//! Tests of the polity simulator: invariants, determinism, decisions, wars, secession, capitals, dynasties, prices and generated names.
+
 use super::*;
 use crate::geo::tests::geo;
 

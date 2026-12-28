@@ -1,3 +1,5 @@
+//! Tests of the political maps, history, coexistence, genesis homes and polities, and of the answers and refusals of the society port.
+
 use super::*;
 use crate::surface::tests::earth;
 use we_contracts::consistency::{home_setup_errors, population_errors};

@@ -1,3 +1,5 @@
+//! Tests of whom an act with fire, water or shelter wrongs, and of the cover of the place one shelters in.
+
 use super::*;
 use we_core::id::{CreatureId, ItemId, PersonId, PlaceId};
 

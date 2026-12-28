@@ -473,9 +473,9 @@ fn god_sessions_inspect_watch_and_stream_events() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-mod config_lists_pending_keys_and_validates;
+mod config_and_exit_codes;
 
-mod a_full_world_on_a_coarse_planet_answers;
-use a_full_world_on_a_coarse_planet_answers::*;
+mod saves_and_runs;
+use saves_and_runs::*;
 
-mod laws_try_refuses_a_bad_file_as_a_usage_e;
+mod laws_try_input;

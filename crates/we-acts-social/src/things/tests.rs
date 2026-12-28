@@ -1,3 +1,5 @@
+//! Tests of missing sheets, watchers, darkness, id text in facts, weighing, trade, patient kinds, unpacking, destinations and good keys.
+
 use super::*;
 use we_core::id::{PersonId, WorldSeed};
 

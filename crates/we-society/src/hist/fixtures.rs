@@ -1,3 +1,5 @@
+//! Made-up history inputs with provinces laid out as a ring or a grid.
+
 use super::*;
 use crate::tech::TECHS;
 

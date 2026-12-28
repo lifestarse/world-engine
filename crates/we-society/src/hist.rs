@@ -533,6 +533,6 @@ pub mod fixtures;
 #[cfg(test)]
 mod tests;
 
-mod demo;
+mod yearly_run;
 
 mod politics;

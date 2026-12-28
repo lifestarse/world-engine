@@ -1,3 +1,5 @@
+//! Tests of walks to a neighbouring place: minutes, mud and snow gaps, wounds, unknown roads and the street.
+
 use super::*;
 use crate::scene::fixture::bare;
 use std::sync::Arc;

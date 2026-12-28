@@ -1,3 +1,5 @@
+//! Tests of motion acts: class coverage, climbing refusals, fording, load, check keys, and repeatable offers and runs.
+
 use super::*;
 use crate::motion::*;
 

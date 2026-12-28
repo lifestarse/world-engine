@@ -17,11 +17,23 @@ const TMP: &str = env!("CARGO_TARGET_TMPDIR");
 /// and the logged cargo calls.
 fn check(name: &str, stages: &[&str], env: &[(&str, &str)]) -> (Output, Vec<String>) {
     // Not the root: the script must find it by itself.
-    check_from(&repo_root().join("scripts/check.sh"), Path::new(TMP), name, stages, env)
+    check_from(
+        &repo_root().join("scripts/check.sh"),
+        Path::new(TMP),
+        name,
+        stages,
+        env,
+    )
 }
 
 /// `check` with `script` as the path given to bash and `dir` as the caller's directory.
-fn check_from(script: &Path, dir: &Path, name: &str, stages: &[&str], env: &[(&str, &str)]) -> (Output, Vec<String>) {
+fn check_from(
+    script: &Path,
+    dir: &Path,
+    name: &str,
+    stages: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, Vec<String>) {
     let log = Path::new(TMP).join(format!("check_script_{name}.log"));
     std::fs::write(&log, "").unwrap();
     let out = Command::new("bash")
@@ -34,12 +46,19 @@ fn check_from(script: &Path, dir: &Path, name: &str, stages: &[&str], env: &[(&s
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("FAKE_CARGO_FAIL")
         .env_remove("FAKE_CARGO_ENV_LOG")
-        .env("CARGO", repo_root().join("crates/we-world/tests/common/fake_cargo.sh"))
+        .env(
+            "CARGO",
+            repo_root().join("crates/we-world/tests/common/fake_cargo.sh"),
+        )
         .env("FAKE_CARGO_LOG", &log)
         .envs(env.iter().copied())
         .output()
         .expect("bash runs");
-    let calls = std::fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
+    let calls = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
     (out, calls)
 }
 
@@ -80,7 +99,14 @@ fn the_check_run_refuses_to_bless() {
 
 #[test]
 fn a_failed_stage_fails_the_check_run_and_the_rest_still_runs() {
-    for (i, part) in ["test --workspace", "test --release --workspace", "golden_log"].into_iter().enumerate() {
+    for (i, part) in [
+        "test --workspace",
+        "test --release --workspace",
+        "golden_log",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (out, calls) = check(&format!("fail{i}"), &[], &[("FAKE_CARGO_FAIL", part)]);
         assert_eq!(out.status.code(), Some(1), "failing {part:?}");
         assert_eq!(calls.len(), 4, "failing {part:?}: {calls:?}");
@@ -110,13 +136,23 @@ fn a_relative_cargo_is_taken_from_the_callers_directory() {
     let want = ["CI=1 CARGO= test -p we-astro --features nbody --no-fail-fast"];
     // The script changes to the root, where this path does not exist.
     let env = [("CARGO", "we-world/tests/common/fake_cargo.sh")];
-    let (out, calls) = check_from(&repo_root().join("scripts/check.sh"), &repo_root().join("crates"), "relative", &["nbody"], &env);
+    let (out, calls) = check_from(
+        &repo_root().join("scripts/check.sh"),
+        &repo_root().join("crates"),
+        "relative",
+        &["nbody"],
+        &env,
+    );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(calls, want);
     // A name without a slash stays a PATH lookup.
     let common = repo_root().join("crates/we-world/tests/common");
     let path = format!("{}:{}", common.display(), std::env::var("PATH").unwrap());
-    let (out, calls) = check("bare", &["nbody"], &[("CARGO", "fake_cargo.sh"), ("PATH", path.as_str())]);
+    let (out, calls) = check(
+        "bare",
+        &["nbody"],
+        &[("CARGO", "fake_cargo.sh"), ("PATH", path.as_str())],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(calls, want);
 }
@@ -137,13 +173,26 @@ fn cargo_env(script: &Path, dir: &Path, name: &str, var: (&str, &str)) -> (Strin
 #[test]
 fn a_relative_target_dir_is_taken_from_the_callers_directory() {
     let (script, tmp) = (repo_root().join("scripts/check.sh"), Path::new(TMP));
-    let (_, target) = cargo_env(&script, tmp, "target_rel", ("CARGO_TARGET_DIR", "check_script_x"));
+    let (_, target) = cargo_env(
+        &script,
+        tmp,
+        "target_rel",
+        ("CARGO_TARGET_DIR", "check_script_x"),
+    );
     let target = Path::new(&target);
     assert!(target.is_absolute(), "{target:?}");
     assert_eq!(target.file_name().unwrap(), "check_script_x");
-    assert_eq!(target.parent().unwrap().canonicalize().unwrap(), tmp.canonicalize().unwrap());
+    assert_eq!(
+        target.parent().unwrap().canonicalize().unwrap(),
+        tmp.canonicalize().unwrap()
+    );
     let abs = tmp.join("check_script_y");
-    let (_, target) = cargo_env(&script, tmp, "target_abs", ("CARGO_TARGET_DIR", abs.to_str().unwrap()));
+    let (_, target) = cargo_env(
+        &script,
+        tmp,
+        "target_abs",
+        ("CARGO_TARGET_DIR", abs.to_str().unwrap()),
+    );
     assert_eq!(Path::new(&target), abs);
 }
 
@@ -153,8 +202,16 @@ fn cdpath_does_not_move_the_run_to_another_directory() {
     let other = Path::new(TMP).join("check_script_cdpath");
     std::fs::create_dir_all(other.join("scripts")).unwrap();
     // Only a relative script path makes the script's cd relative.
-    let (dir, _) = cargo_env(Path::new("scripts/check.sh"), &repo_root(), "cdpath", ("CDPATH", other.to_str().unwrap()));
-    assert_eq!(Path::new(&dir).canonicalize().unwrap(), repo_root().canonicalize().unwrap());
+    let (dir, _) = cargo_env(
+        Path::new("scripts/check.sh"),
+        &repo_root(),
+        "cdpath",
+        ("CDPATH", other.to_str().unwrap()),
+    );
+    assert_eq!(
+        Path::new(&dir).canonicalize().unwrap(),
+        repo_root().canonicalize().unwrap()
+    );
 }
 
 /// Two we-acts tests return early without corpora kept outside the repository; the summary must say so.
@@ -162,9 +219,20 @@ fn cdpath_does_not_move_the_run_to_another_directory() {
 #[test]
 fn missing_reference_corpora_are_reported() {
     const DIR: &str = "books/ryu-an/engine/sim/acts/data/sources";
-    const FILES: [&str; 4] = ["vn_pred_prims.tsv", "verbnet.json", "atus.tsv", "compendium.tsv"];
-    let acts = std::fs::read_to_string(repo_root().join("crates/we-acts/src/tests/grasp_slots_two_handed_and_torch.rs")).unwrap();
-    assert!(acts.contains(&format!("../../../{DIR}")), "the we-acts tests read another directory than check.sh looks in");
+    const FILES: [&str; 4] = [
+        "vn_pred_prims.tsv",
+        "verbnet.json",
+        "atus.tsv",
+        "compendium.tsv",
+    ];
+    let acts = std::fs::read_to_string(
+        repo_root().join("crates/we-acts/src/tests/grasp_coverage_lowering.rs"),
+    )
+    .unwrap();
+    assert!(
+        acts.contains(&format!("../../../{DIR}")),
+        "the we-acts tests read another directory than check.sh looks in"
+    );
     let tmp = Path::new(TMP).join("check_script_corpora");
     let (scripts, data) = (tmp.join("repo/scripts"), tmp.join(DIR));
     std::fs::create_dir_all(&scripts).unwrap();
@@ -177,7 +245,10 @@ fn missing_reference_corpora_are_reported() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     for f in FILES {
-        assert!(acts.contains(&format!("\"{f}\"")), "no we-acts test reads {f}");
+        assert!(
+            acts.contains(&format!("\"{f}\"")),
+            "no we-acts test reads {f}"
+        );
         std::fs::write(data.join(f), "").unwrap();
     }
     let text = summary();
@@ -185,7 +256,11 @@ fn missing_reference_corpora_are_reported() {
     for f in FILES {
         std::fs::remove_file(data.join(f)).unwrap();
         let text = summary();
-        assert!(text.lines().any(|l| l.contains("NOT CHECKED") && l.ends_with(&format!(": {f}"))), "{f}: {text}");
+        assert!(
+            text.lines()
+                .any(|l| l.contains("NOT CHECKED") && l.ends_with(&format!(": {f}"))),
+            "{f}: {text}"
+        );
         std::fs::write(data.join(f), "").unwrap();
     }
 }
@@ -199,11 +274,17 @@ fn every_we_world_json_golden_also_runs_in_release() {
     let mut goldens = Vec::new();
     let tests = repo_root().join("crates/we-world/tests");
     // Not tests/common, which defines `check_golden` and is no test target.
-    for path in rs_files(&tests).iter().filter(|p| p.parent() == Some(tests.as_path())) {
+    for path in rs_files(&tests)
+        .iter()
+        .filter(|p| p.parent() == Some(tests.as_path()))
+    {
         let stem = path.file_stem().unwrap().to_str().unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         if text.contains(concat!("check_", "golden(")) {
-            assert!(run.contains(&stem), "{stem}.rs compares goldens but check.sh does not run it in release: {run:?}");
+            assert!(
+                run.contains(&stem),
+                "{stem}.rs compares goldens but check.sh does not run it in release: {run:?}"
+            );
             goldens.push(stem.to_string());
         }
     }
@@ -216,7 +297,9 @@ fn every_ignored_test_says_why_and_how_to_run_it() {
     for path in rs_files(&repo_root().join("crates")) {
         let text = std::fs::read_to_string(&path).unwrap();
         for (i, line) in text.lines().enumerate() {
-            let Some(rest) = line.trim_start().strip_prefix("#[ignore") else { continue };
+            let Some(rest) = line.trim_start().strip_prefix("#[ignore") else {
+                continue;
+            };
             ignored += 1;
             assert!(
                 rest.contains("cargo test"),

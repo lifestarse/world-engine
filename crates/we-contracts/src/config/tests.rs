@@ -1,3 +1,5 @@
+//! Tests of config defaults, pending keys, validation, serialization, speech rates, day parts and old keys.
+
 use super::*;
 
 #[test]

@@ -518,12 +518,12 @@ struct Garden(Vec<ClassDef>, std::sync::Mutex<GardenState>);
 
 struct Rainy;
 
-mod declared_effects_are_emitted;
-use declared_effects_are_emitted::*;
+mod outcomes_and_offences;
+use outcomes_and_offences::*;
 
-mod attempt_commits_at_once;
+mod attempts;
 
-mod grasp_slots_two_handed_and_torch;
-use grasp_slots_two_handed_and_torch::*;
+mod grasp_coverage_lowering;
+use grasp_coverage_lowering::*;
 
-mod family_state_lives_in_the_store_and_tick;
+mod families_and_daily_state;

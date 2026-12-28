@@ -530,5 +530,5 @@ pub const KOPPARAPU_EARLY_MARS: [f64; 5] = [0.320, 5.547e-5, 1.526e-9, -2.874e-1
 #[cfg(test)]
 mod tests;
 
-mod star_state_with;
-pub use star_state_with::*;
+mod object_state;
+pub use object_state::*;

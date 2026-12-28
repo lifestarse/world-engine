@@ -526,5 +526,5 @@ mod tests;
 mod attack;
 pub use attack::*;
 
-mod resolve_damage;
-pub use resolve_damage::*;
+mod damage_and_turns;
+pub use damage_and_turns::*;

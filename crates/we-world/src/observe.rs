@@ -489,7 +489,7 @@ mod fear_view_tests {
 #[cfg(test)]
 mod view_tests;
 
-mod finish_menu;
+mod menu;
 
 mod build_observation;
 

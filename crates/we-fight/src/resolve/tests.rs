@@ -1,3 +1,5 @@
+//! Tests of a resolved moment: deaths, faints, shock saves, water and diving, changed holds and the gaps of a refused sheet.
+
 use super::*;
 use crate::kernel::{actor_of as kernel_actor, KernelPorts, WaterZone, FAINT_CORE_C, HEAT_FAINT_C};
 use crate::stub::{fight_state, StubPorts};

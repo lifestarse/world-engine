@@ -1,3 +1,5 @@
+//! Tests that logged looks, decisions and deferrals replay in the live order, and that a forged look fails the open.
+
 use super::*;
 use crate::control::{BodyFilter, ControlMode, MenuKind};
 use we_contracts::control::{Controller, Decision, Intent, MoveId, Observation};

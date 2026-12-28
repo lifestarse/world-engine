@@ -1,3 +1,5 @@
+//! Full person names that follow kinship and marriage conventions, singly or unique within a group.
+
 use super::*;
 
 impl NameService {
@@ -164,107 +166,43 @@ impl NameService {
         )))
     }
 
-    /// Record for a name from outside the generator (s05 3.8): agent-given or renamed text.
-    pub fn guess(
+    /// \[NEW\] Full person names unique within a scope (s05 8.6: no two living siblings share a given name).
+    /// Requests are resolved in key order; a request whose given name (the `Given` part, or the whole name
+    /// of a single-word name) is taken advances its variant, up to `UNIQUE_MAX_VARIANTS`. Results come back
+    /// in input order.
+    pub fn person_names_unique(
         &self,
-        text: &str,
-        sex: Option<Sex>,
-        kind: NameKind,
-        key: Option<NameKey>,
-    ) -> Result<NameRecord, NameError> {
-        let norm = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if norm.is_empty() {
-            return Err(NameError::EmptyText);
-        }
-        let (gender, alts) = match sex {
-            Some(s) => (s.gender(), Vec::new()),
-            None => self
-                .inflector
-                .guess_gender(&norm, kind)
-                .unwrap_or_else(|| guess_gender(&norm, kind)),
+        tree: &LanguageTree,
+        reqs: &[PersonNameRequest],
+    ) -> Result<Vec<Arc<NameRecord>>, NameError> {
+        let mut order: Vec<usize> = (0..reqs.len()).collect();
+        order.sort_by(|&a, &b| reqs[a].key.cmp(&reqs[b].key).then(a.cmp(&b)));
+        let given_of = |r: &NameRecord| -> String {
+            r.draft
+                .parts
+                .iter()
+                .find(|p| p.role == PartRole::Given)
+                .map_or(r.draft.display.as_str(), |p| p.draft.display.as_str())
+                .to_lowercase()
         };
-        let words: Vec<&str> = norm.split(' ').collect();
-        let make_draft = |g: Gender| -> NameDraft {
-            let mut d = NameDraft::simple(&norm, &norm, g);
-            d.animate = kind.is_animate();
-            if kind == NameKind::Person && words.len() > 1 {
-                let n = words.len();
-                let parts = words
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| {
-                        let mut pd = NameDraft::simple(w, w, g);
-                        pd.animate = true;
-                        let role = if i + 1 == n {
-                            PartRole::Family
-                        } else {
-                            PartRole::Given
-                        };
-                        NamePart { role, draft: pd }
-                    })
-                    .collect();
-                d = NameDraft::compound(parts, g, true, Some(NameOrder::GivenFamily), " ");
-            }
-            d
-        };
-        let draft = make_draft(gender);
-        let key = key.unwrap_or_else(|| NameKey::raw(&norm)).normalized();
-        let mut rec = self.record(kind, &key, None, draft, None);
-        if let Some(forms) = rec.forms.as_mut() {
-            for g in alts.iter().copied().filter(|g| *g != gender) {
-                let other = self
-                    .inflector
-                    .inflect(&make_draft(g), kind, None, Number::Sg);
-                if other.sg != forms.sg {
-                    forms.source = forms.source.worst(FormSource::Guess);
+        let mut taken: BTreeSet<String> = BTreeSet::new();
+        let mut out: Vec<Option<Arc<NameRecord>>> = vec![None; reqs.len()];
+        for i in order {
+            let mut chosen = None;
+            for v in 0..UNIQUE_MAX_VARIANTS {
+                let mut r = reqs[i].clone();
+                r.variant = r.variant.saturating_add(v);
+                let rec = self.person_name(tree, &r)?;
+                let k = given_of(&rec);
+                let fresh = !taken.contains(&k);
+                chosen = Some(rec);
+                if fresh {
+                    taken.insert(k);
+                    break;
                 }
             }
+            out[i] = chosen;
         }
-        Ok(rec)
-    }
-
-    /// One form of a record (s05 4 `form`).
-    pub fn form(&self, rec: &NameRecord, case: &str, num: Number) -> Result<String, NameError> {
-        let idx = self
-            .inflector
-            .cases()
-            .iter()
-            .position(|c| *c == case)
-            .ok_or_else(|| NameError::UnknownCase(case.to_string()))?;
-        let computed;
-        let forms = match &rec.forms {
-            Some(f) => f,
-            None => {
-                computed = self.inflector.inflect(&rec.draft, rec.kind, None, num);
-                &computed
-            }
-        };
-        let list = match num {
-            Number::Sg => &forms.sg,
-            Number::Pl => forms.pl.as_ref().ok_or(NameError::NoPlural)?,
-        };
-        list.get(idx)
-            .cloned()
-            .ok_or_else(|| NameError::UnknownCase(case.to_string()))
-    }
-
-    /// Render a draft in the display orthography (generated parts re-rendered from phonemes; bank and
-    /// outside names unchanged).
-    pub fn render(&self, d: &NameDraft) -> String {
-        if let Some(p) = &d.phonemes {
-            return self.display.render(p);
-        }
-        if d.parts.is_empty() {
-            return d.display.clone();
-        }
-        d.parts
-            .iter()
-            .map(|p| self.render(&p.draft))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    pub fn cultures(&self) -> &[CultureCode] {
-        self.bank.as_ref().map(|b| b.cultures()).unwrap_or(&[])
+        Ok(out.into_iter().flatten().collect())
     }
 }

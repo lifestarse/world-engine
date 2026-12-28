@@ -513,8 +513,8 @@ fn two_events_that_undo_each_other_happen_once_in_each_ms() {
 /// 1 kg x 9.80665 m/s^2 x 100 m.
 const HUNDRED_METRES: f64 = 980.665;
 
-mod cold_that_warms_the_hot_stands_still_unl;
-use cold_that_warms_the_hot_stands_still_unl::*;
+mod order_and_refusals;
+use order_and_refusals::*;
 
-mod mass_moves_between_two_heights_or_where;
-use mass_moves_between_two_heights_or_where::*;
+mod heights_and_forces;
+use heights_and_forces::*;

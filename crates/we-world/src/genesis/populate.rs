@@ -1,3 +1,5 @@
+//! Creates the first state of a world and the residents of each generation, with their households, names, origins and starting knowledge.
+
 use super::*;
 
 impl Roster {
@@ -94,6 +96,91 @@ impl Roster {
             out.push(init);
         }
         Ok(out)
+    }
+
+    /// The roster that fills `site` from the `epoch.base` persons who are there already up to `want`.
+    pub fn plan(
+        seed: WorldSeed,
+        site: SiteId,
+        species: Option<SpeciesId>,
+        place: &JobPlace,
+        epoch: RosterEpoch,
+        want: u32,
+    ) -> Result<Roster, GenesisError> {
+        let jobs = we_society::household::HouseholdPack::builtin()
+            .job_rows(place.tier, place.rank, place.in_town, &place.reasons)
+            .into_iter()
+            .map(|(j, w)| (j.occupation.clone(), w))
+            .collect();
+        let mut r = Roster {
+            epoch,
+            site,
+            species,
+            jobs,
+            tier: place.tier,
+            households: Vec::new(),
+            seed,
+        };
+        let mut placed = epoch.base;
+        while placed < want {
+            let left = want - placed;
+            let size = r.draw(r.households.len() as u32, left)?.len() as u32;
+            r.households.push(RosterHousehold { left, size });
+            placed += size;
+        }
+        Ok(r)
+    }
+
+    /// Persons of the whole roster, materialised or not.
+    pub fn persons(&self) -> u32 {
+        self.households.iter().map(|h| h.size).sum()
+    }
+
+    /// What the natural keys of this generation start with; the household number follows.
+    pub(super) fn key_prefix(&self) -> String {
+        match self.epoch.generation {
+            0 => "genesis.hh.".to_string(),
+            g => format!("gen.{g}.hh."),
+        }
+    }
+
+    /// The draws of household `k` of this generation.
+    pub(super) fn stream(&self, k: u32) -> we_core::rng::Stream {
+        let s = we_core::rng::Stream::root(self.seed).domain(DOMAIN_GENESIS);
+        match self.epoch.generation {
+            0 => s.sub(k),
+            g => s.sub("generation").sub(g).sub(k),
+        }
+    }
+
+    /// Roster position of a person's household: household `i` of this generation is at `i + 1`; the
+    /// genesis household, the residents of other generations and everybody else at 0.
+    pub fn position(&self, natural: &str) -> u32 {
+        natural
+            .strip_prefix(self.key_prefix().as_str())
+            .and_then(|r| r.split('.').next())
+            .and_then(|k| k.parse::<u32>().ok())
+            .map_or(0, |k| k.saturating_add(1))
+    }
+
+    /// Households within [`RESIDENT_WINDOW`] positions of any of the anchor positions, ascending.
+    pub fn near(&self, anchors: &BTreeSet<u32>) -> Vec<usize> {
+        let n = self.households.len();
+        let mut out = BTreeSet::new();
+        for a in anchors {
+            let lo = a.saturating_sub(RESIDENT_WINDOW).max(1) as usize;
+            let hi = (a.saturating_add(RESIDENT_WINDOW) as usize).min(n);
+            out.extend((lo..=hi).map(|q| q - 1));
+        }
+        out.into_iter().collect()
+    }
+
+    /// The persons of household `i` at `epoch.at`, head first; the others name no head yet.
+    pub fn members(&self, i: usize) -> Result<Vec<PersonInit>, GenesisError> {
+        match self.households.get(i) {
+            Some(h) => self.draw(i as u32, h.left),
+            None => Ok(Vec::new()),
+        }
     }
 }
 
@@ -483,4 +570,54 @@ pub fn populate(
         persons: st.people.len() as u32,
     };
     Ok((st, events, info))
+}
+
+pub(super) fn relation_of(key: &str) -> Relation {
+    match key {
+        "mother" => Relation::Mother,
+        "father" => Relation::Father,
+        "brother" => Relation::Brother,
+        "sister" => Relation::Sister,
+        "grandmother" => Relation::Grandmother,
+        "grandfather" => Relation::Grandfather,
+        "husband" => Relation::Husband,
+        "wife" => Relation::Wife,
+        "spouse" => Relation::Spouse,
+        "partner" => Relation::Partner,
+        "son" => Relation::Son,
+        "daughter" => Relation::Daughter,
+        "cousin" => Relation::Cousin,
+        "neighbor" | "neighbour" => Relation::Neighbor,
+        "landlord" => Relation::Landlord,
+        "colleague" | "coworker" => Relation::Colleague,
+        _ => Relation::Acquaintance,
+    }
+}
+
+pub(super) fn add(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    init: PersonInit,
+    events: &mut Vec<SimEvent>,
+) -> Result<PersonId, GenesisError> {
+    let (id, ev) = st
+        .add_person(or, init)
+        .map_err(|e| GenesisError::Sim(e.to_string()))?;
+    events.extend(ev);
+    Ok(id)
+}
+
+/// Site reasons of the home settlement in the map lore. The society engine records reasons for
+/// every settlement of the map, so a home missing there is a broken map, not a site without tags.
+pub fn home_reasons(lore: &MapLore, home: SiteId) -> Result<Vec<we_society::geo::Reason>, GenesisError> {
+    lore.site_reasons
+        .get(&home)
+        .cloned()
+        .ok_or_else(|| GenesisError::Sim(format!("home settlement {home:?} has no site reasons in the map lore")))
+}
+
+/// A head age from `u` in [0, 1): the inverse of the linear-falling density on
+/// [`HEAD_AGE_MIN`, `HEAD_AGE_MAX`].
+pub fn head_age(u: f64) -> f64 {
+    HEAD_AGE_MAX - (HEAD_AGE_MAX - HEAD_AGE_MIN) * (1.0 - u.clamp(0.0, 1.0)).sqrt()
 }

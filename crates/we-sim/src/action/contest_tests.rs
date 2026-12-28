@@ -1,3 +1,5 @@
+//! Tests of contests and plain checks, and of requests refused, failed or reported as gaps, such as bad args, shortages and roads.
+
 use super::*;
 use crate::tests::{oracles, req, with_args, world};
 

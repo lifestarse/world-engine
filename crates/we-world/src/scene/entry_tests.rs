@@ -1,3 +1,5 @@
+//! Tests of how people enter a scene: body, sleep, wounds, deaths on the way, custody and skills, and of saving a running long act.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;

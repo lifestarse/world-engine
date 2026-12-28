@@ -1,3 +1,5 @@
+//! Tests of effects on the states, joins and places of things, on late and stopped acts, and on the clocks of meals and drinks.
+
 use super::*;
 use crate::state::{PersonInit, SiteState};
 use we_contracts::effect::{ProcessOp, ThingSpec};

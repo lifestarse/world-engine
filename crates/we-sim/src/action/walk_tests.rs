@@ -1,3 +1,5 @@
+//! Tests of walks and journeys: who cannot walk, unknown roads, road times, mud and readings of the weather.
+
 use super::*;
 use crate::oracles::{RoadOracle, WeatherOracle, WeatherSample};
 use crate::tests::{oracles, req, site_a, site_b, with_args, world};

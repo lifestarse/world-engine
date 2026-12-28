@@ -1,3 +1,5 @@
+//! Decides whether a land or animal act is possible, with its refusals, the state of the creature and the skill check.
+
 use super::*;
 
 /// judge(frame, facts, store) (s12 3.6.2): the first failure wins.
@@ -254,4 +256,49 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     });
     let check = check_spec(c, &patient, f, store, quality);
     Ok(LaRuling { class: fr.class.clone(), op: c.op.clone(), patient, owner, tool, material, check, quality, offence })
+}
+
+pub(super) fn refuse(code: &str) -> FamRefusal {
+    let r = FamRefusal::new(LAND, code);
+    if code == "not_understood" || code == "no_patient" {
+        r
+    } else {
+        r.tried(TRY_S)
+    }
+}
+
+/// The merged creature view: body facts plus the herd record.
+pub(super) fn creature_state(f: &LaFacts, store: &LandStore, id: &EntityId) -> Option<(LaCreature, HerdRec)> {
+    let c = f.creature(id)?.clone();
+    let mut rec = store.rec(id);
+    if rec.owner.is_none() {
+        rec.owner = c.owner;
+    }
+    Some((c, rec))
+}
+
+/// check_spec (only with a skill): hunt difficulty from the species' stalk; modifiers.
+pub fn check_spec(c: &LaClass, patient: &LaRef, f: &LaFacts, store: &LandStore, quality: f64) -> Option<CheckSpec> {
+    let skill = skill_of(c.skill.as_deref()?)?;
+    let mut diff = difficulty_of(c.difficulty.as_deref()?)?;
+    let creature = if let LaRef::Creature(id) = patient { f.creature(id) } else { None };
+    if c.op == "hunt" {
+        if let Some(s) = creature.and_then(|cr| data().beasts.species.get(&cr.sp)) {
+            diff = difficulty_of(&s.stalk).unwrap_or(diff);
+        }
+    }
+    let mut m = 0i32;
+    if f.place.rain_mm > 0.0 && ["reap", "thresh", "gather", "trap_set"].contains(&c.op.as_str()) {
+        m -= 10;
+    }
+    if f.place.lux < 50.0 && ["hunt", "fish"].contains(&c.op.as_str()) {
+        m += 5;
+    }
+    if creature.is_some_and(|cr| store.rec(&cr.id).tamed) && ["milk", "shear", "harness", "treat", "lead", "slaughter"].contains(&c.op.as_str()) {
+        m += 10;
+    }
+    let mut cs = CheckSpec::new(skill, diff);
+    cs.modifier = m.clamp(-60, 60) as i16;
+    cs.tool = Some(ToolBonus { for_skills: vec![skill], quality: quality.clamp(-25.0, 25.0) as i8 });
+    Some(cs)
 }

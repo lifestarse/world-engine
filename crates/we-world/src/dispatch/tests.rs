@@ -1,3 +1,5 @@
+//! Tests of free acts outside scenes: felt degree, facts of body, hands and held things, snowfall and the way.
+
 use super::*;
 use we_cosmos::life::species::HUMAN_ID;
 
@@ -466,13 +468,13 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
     }
 }
 
-mod a_free_act_to_another_place_records_the;
-use a_free_act_to_another_place_records_the::*;
+mod free_acts;
+use free_acts::*;
 
-mod an_open_state_keeps_the_props_of_the_rec;
-use an_open_state_keeps_the_props_of_the_rec::*;
+mod thing_state_and_reach;
+use thing_state_and_reach::*;
 
-mod a_free_act_reads_the_family_state_of_the;
-use a_free_act_reads_the_family_state_of_the::*;
+mod family_state;
+use family_state::*;
 
-mod every_class_routes_to_one_family;
+mod class_routing;

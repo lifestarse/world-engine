@@ -110,7 +110,7 @@ Merged into main in fb45ab9 (2026-12-25): items 8 and 10 (spec-acts:ACTS-2) are 
   - Elements: staged since chunk r1-family-state-world, but for the facts the world lacks (item 11).
   - Land: the field work and the threshing are staged since chunk r1-family-state-world (below); the other land classes are not staged and take the generic path.
   - Body care and trades are staged (`body_care_typed`, `trades_typed`), but they name tools and materials in a vocabulary the item records do not carry ("cloth", "blade"). Those facts stay unknown and never forbid the act.
-- RESOLVED: items 8 and 10 (spec-acts:ACTS-2). The hook is `outcome_extra(plan, degree, facts, actor, n, out)` (we-acts system.rs:65, called at 582 with the actor and the number of the attempt).
+- RESOLVED: items 8 and 10 (spec-acts:ACTS-2). The hook is `outcome_extra(plan, degree, facts, actor, n, out)` (we-acts system.rs:87, called at 582 with the actor and the number of the attempt).
   - Staged acts: the staging is looked up by `actor` and its things, wounds and residue carry `n` (tests `an_outcome_never_runs_the_staging_of_another_actor`, `prebind_fills_the_knife_and_the_residue_has_the_act_number`).
   - Generic path: the traces and the mishap wound name `actor` and the wound carries `n`, also with an empty core outcome and no Myself entity (tests `generic_traces_name_the_actor_without_a_myself_entity`, `generic_mishap_wound_hits_the_actor_with_the_act_number`).
   - A core wound on the patient (DECISIONS 39) does not make the patient the actor (test `a_core_wound_on_the_patient_does_not_make_the_patient_the_actor`).

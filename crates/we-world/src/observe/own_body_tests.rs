@@ -1,3 +1,5 @@
+//! Tests of how a person's own pain and wounds are banded in the observation.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;

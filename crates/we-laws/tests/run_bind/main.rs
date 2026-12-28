@@ -496,9 +496,9 @@ const KG: (f64, &str) = (0.3, "x.n.kg.ore -> x.o.kg.ore");
 const WARM: (f64, &str) = (3e4, "x.n.H -> x.o.H");
 const WORK: f64 = 0.3 * 9.8 * 2.0;
 
-mod a_push_pays_its_work_and_pushes_back;
+mod islands_pushes_sends;
 
-mod an_inertia_that_changes_has_a_payer_for;
-use an_inertia_that_changes_has_a_payer_for::*;
+mod hearing_heights_motion;
+use hearing_heights_motion::*;
 
-mod a_condition_is_taken_apart_and_finds_its;
+mod conditions_dates_sums;

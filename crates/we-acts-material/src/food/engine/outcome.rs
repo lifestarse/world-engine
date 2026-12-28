@@ -1,3 +1,5 @@
+//! Outcome kinds, grades and effects of a food act, its traces, taste and interruption, and the ranked offer of food acts.
+
 use super::*;
 
 /// outcome(verdict, degree, facts, dice) (s12 3.1.5).
@@ -494,4 +496,112 @@ pub fn offer(facts: &FoodFacts, limit: usize) -> Vec<ActionOption> {
     rows.sort_by(|a, b| a.rank.total_cmp(&b.rank).then_with(|| a.class.cmp(&b.class)).then_with(|| a.bindings.cmp(&b.bindings)));
     rows.truncate(limit);
     rows
+}
+
+pub(super) fn push_row(rows: &mut Vec<ActionOption>, cls: &str, fr: &FoodFrame, facts: &FoodFacts, heat: bool) {
+    let Ok(v) = judge(fr, facts) else { return };
+    if v.class != cls {
+        return;
+    }
+    let rank = match cls {
+        "eat" => 10.0 - facts.actor.hunger.min(9.0),
+        "drink" | "give_drink" => 10.0 - facts.actor.thirst.min(9.0),
+        "boil" | "fry" | "roast" | "bake" if heat => 30.0,
+        "sniff" | "taste" | "pour" | "cover" | "chill" | "store" | "thaw" => 70.0,
+        _ => 50.0,
+    };
+    let row = ActionOption { family: FOOD.into(), class: cls.into(), bindings: v.frame.roles.clone(), rank };
+    if !rows.iter().any(|r| r.class == row.class && r.bindings == row.bindings) {
+        rows.push(row);
+    }
+}
+
+/// Outcome kind of a degree (s12 3.1.5): full when no roll or degree >= 1, else the class fail map.
+pub fn outcome_kind(cls: &str, degree: Option<Degree>) -> String {
+    let Some(c) = class(cls) else { return "full".into() };
+    match degree {
+        None => "full".into(),
+        Some(_) if c.skill.is_none() => "full".into(),
+        Some(d) if d.value() >= 1 => "full".into(),
+        Some(d) => {
+            let k = d.value().max(-3).to_string();
+            c.fail.get(&k).cloned().unwrap_or_else(|| "partial".into())
+        }
+    }
+}
+
+pub(super) fn grade_of_kind(kind: &str) -> Grade {
+    match kind {
+        "full" => Grade::Good,
+        "partial" | "under" | "miss" => Grade::Poor,
+        "spoil" | "burnt" | "spill" => Grade::Spoil,
+        k if k.starts_with("injury") => Grade::Harm,
+        _ => Grade::Fail,
+    }
+}
+
+impl Out<'_> {
+    pub(super) fn set(&mut self, later: bool, thing: &EntityId, state: FoodState) {
+        let e = MatEffect::FoodSet { thing: thing.clone(), state };
+        if later {
+            self.later.push(e)
+        } else {
+            self.now.push(e)
+        }
+    }
+
+    pub(super) fn mass(&mut self, later: bool, thing: &EntityId, kg: f64) {
+        let e = MatEffect::Num { entity: thing.clone(), key: "mass_kg".into(), value: kg.max(0.0) };
+        if later {
+            self.later.push(e)
+        } else {
+            self.now.push(e)
+        }
+    }
+
+    pub(super) fn consume(&mut self, later: bool, thing: &EntityId, kg: Option<f64>) {
+        let e = MatEffect::Consumed { thing: thing.clone(), kg, count: None };
+        if later {
+            self.later.push(e)
+        } else {
+            self.now.push(e)
+        }
+    }
+
+    pub(super) fn made(&mut self, later: bool, food: FoodState, kg: f64, at: Option<EntityId>, from: Vec<EntityId>) {
+        let mut m = MadeThing::new(&food.food, kg);
+        m.at = at;
+        m.from = from;
+        m.food = Some(food);
+        if later {
+            self.later.push(MatEffect::Made(m))
+        } else {
+            self.now.push(MatEffect::Made(m))
+        }
+    }
+
+    pub(super) fn ingest(&mut self, eater: EntityId, suffix: &str, fs: &FoodState, m: f64, share: f64) {
+        let (kcal, ml) = nutrition(fs, m);
+        let salt = self.facts.place.salt_water && fs.food == "water";
+        if kcal != 0.0 {
+            self.now.push(MatEffect::Need { who: eater.clone(), need: NeedKind::Kcal, delta: kcal });
+        }
+        if ml != 0.0 {
+            self.now.push(MatEffect::Need { who: eater.clone(), need: if salt { NeedKind::SeaMl } else { NeedKind::Ml }, delta: ml });
+        }
+        let eth = ethanol_g(fs, m);
+        if eth > 0.0 {
+            self.now.push(MatEffect::Intox { who: eater.clone(), ethanol_g: eth });
+        }
+        if let Some(p) = roll_poison(self.dice, suffix, fs, share, self.facts.now_min) {
+            self.now.push(MatEffect::Poison { who: eater, poison: p });
+        }
+    }
+}
+
+/// Sense and lifetime (h) of a trace key; a key without a row, or a sense that is none, is an error.
+pub(super) fn trace_row(table: &BTreeMap<String, TraceDef>, key: &str) -> Result<(Sense, f64), String> {
+    let d = table.get(key).ok_or_else(|| format!("unknown trace {key}"))?;
+    let sense = Sense::of(&d.sense).ok_or_else(|| format!("trace {key}: unknown sense {:?}", d.sense))?;
+    Ok((sense, d.fade_h))
 }

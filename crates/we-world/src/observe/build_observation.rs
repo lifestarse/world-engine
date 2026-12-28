@@ -1,3 +1,5 @@
+//! Builds the full observation of a session and records the gap when a person decides in an unknown light.
+
 use super::*;
 
 impl<S: EventStore> Engine<S> {
@@ -420,5 +422,17 @@ impl<S: EventStore> Engine<S> {
             },
             numeric,
         })
+    }
+
+    /// Records that the person of a session decides in a light nobody knows (a gap, once per
+    /// site). It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
+    /// which the live run and the replay both execute; looking is not an input of the log, so
+    /// `build_observation` must not change the world.
+    pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
+        let person = self.sessions.get(&c).map(|s| s.person);
+        let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
+        if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
+            self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
+        }
     }
 }

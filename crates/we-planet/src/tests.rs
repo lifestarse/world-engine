@@ -514,8 +514,8 @@ mod props {
     }
 }
 
-mod lake_depths_at_points_and_means;
+mod point_sampling;
 
-mod productivity_soil_and_gradient;
+mod water_life_and_climate;
 
-mod plate_euler_reproduces_the_boundary_colu;
+mod validation_and_plates;

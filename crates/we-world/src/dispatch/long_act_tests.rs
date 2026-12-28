@@ -1,3 +1,5 @@
+//! Tests of acts in a scene: reach, ways out, captivity, and how long acts go on, break off, end and leave products or state.
+
 use super::*;
 use crate::control::ControlMode;
 use crate::events::LeftReason;
@@ -525,8 +527,8 @@ fn defer_trace(e: &mut Engine<MemStore>, p: PersonId, key: &TraceKey) -> Process
     pid
 }
 
-mod a_thing_is_in_reach_where_the_scene_has;
-use a_thing_is_in_reach_where_the_scene_has::*;
+mod end_effects;
+use end_effects::*;
 
-mod one_who_lost_a_thing_in_a_scene_cannot_l;
-use one_who_lost_a_thing_in_a_scene_cannot_l::*;
+mod scene_things;
+use scene_things::*;

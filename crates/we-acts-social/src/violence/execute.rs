@@ -1,3 +1,5 @@
+//! Execution of native violence acts: contests, blows, choking, breaking, the outcome with its traces, and the whole pipeline.
+
 use super::*;
 
 pub(super) fn contest_then(f: &VFrame, k: &VKit, spec: Option<&CheckSpec>, raw: &mut VRaw) -> Result<bool, Gap> {
@@ -464,5 +466,37 @@ pub fn run(f: &VFrame, x: &VFacts, k: &VKit) -> (VVerdict, Option<Outcome>) {
             (v, Some(o))
         }
         Err(g) => (v, Some(Outcome { result: "gap".into(), gaps: vec![g], ..Outcome::default() })),
+    }
+}
+
+/// Breath left to a choked victim by check degree.
+pub fn vent_by_degree(d: i8) -> f64 {
+    match d {
+        3 => 0.0,
+        2 => 0.05,
+        1 => 0.2,
+        -1 => 0.7,
+        _ => 1.0,
+    }
+}
+
+/// Tool multipliers for breaking (lever 2.0, heavy 2.5, edge 1.5).
+pub fn tool_mult(p: ThingProp) -> f64 {
+    match p {
+        ThingProp::Lever => 2.0,
+        ThingProp::Heavy => 2.5,
+        ThingProp::Edge => 1.5,
+        _ => 1.0,
+    }
+}
+
+impl WeaponClass {
+    /// Execute aims: cut -> neck, pierce -> chest, blunt -> head.
+    pub fn execute_aim(self) -> BodyPart {
+        match self.wound_kind() {
+            WoundKind::Cut => BodyPart::Neck,
+            WoundKind::Pierce => BodyPart::Chest,
+            _ => BodyPart::Head,
+        }
     }
 }

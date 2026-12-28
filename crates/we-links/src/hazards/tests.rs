@@ -1,3 +1,5 @@
+//! Tests of hazards in a scene: the site clock, harm, stored fear, thunder, wildfire, building class and gaps.
+
 use super::*;
 use crate::fixtures::{add, begin, pid, room, scene, start, world, SEED};
 use we_core::id::{CellId, PlaceId, SiteId};

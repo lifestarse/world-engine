@@ -1,3 +1,5 @@
+//! Tests of what typed acts are judged on: hands, species, tools, light, weather, water; of food states after core acts, and of threshing.
+
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::{ControlMode, HKey};

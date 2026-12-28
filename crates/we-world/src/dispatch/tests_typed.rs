@@ -514,8 +514,8 @@ fn an_untimed_staged_act_leaves_its_gap() {
     assert!(fam.staged(me, &cls).is_none());
 }
 
-mod a_mended_thing_is_whole;
-pub(super) use a_mended_thing_is_whole::*;
+mod social_outcomes;
+pub(super) use social_outcomes::*;
 
-mod a_place_fire_gives_heat_to_food_and_craf;
-pub(super) use a_place_fire_gives_heat_to_food_and_craf::*;
+mod trades_and_elements;
+pub(super) use trades_and_elements::*;

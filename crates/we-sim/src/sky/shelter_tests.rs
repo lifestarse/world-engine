@@ -1,3 +1,5 @@
+//! Tests of clothing chosen for the air and effort, and of the indoor air of a dwelling, with constant and unknown weather.
+
 use super::*;
 use crate::oracles::WeatherOracle;
 

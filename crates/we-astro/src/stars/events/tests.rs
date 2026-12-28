@@ -1,3 +1,5 @@
+//! Tests of transient rates, danger radii, event queries, severe event search and the central black hole flash.
+
 use super::*;
 use crate::stars::config::StarsConfig;
 use crate::stars::cosmology::t_now;

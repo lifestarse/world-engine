@@ -381,14 +381,14 @@ pub const FREE_WAKE_STD: u32 = 420;
 #[cfg(test)]
 mod tests;
 
-mod seat_full;
-pub use seat_full::*;
+mod seating;
+pub use seating::*;
 
-mod calendar_view;
-pub use calendar_view::*;
+mod speech_and_timing;
+pub use speech_and_timing::*;
 
-mod plan_day;
-pub use plan_day::*;
+mod day_plan;
+pub use day_plan::*;
 
-mod planned_ends;
-pub use planned_ends::*;
+mod scene_ends;
+pub use scene_ends::*;

@@ -1,3 +1,5 @@
+//! Tests of a person's sleep, food, drink, effort and wound ids between daily ticks, and of the facts of his own life he keeps.
+
 use super::*;
 use crate::action::{self, NoExecutor};
 use crate::ports::LocalExecutor;

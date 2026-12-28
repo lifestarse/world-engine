@@ -1,3 +1,5 @@
+//! Property tests that random moments repeat for the same seed, in any move order and on replay, with valid positions and blood loss.
+
 use super::*;
 use proptest::prelude::*;
 

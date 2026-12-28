@@ -1,3 +1,5 @@
+//! Tests that name parts that cannot be composed give errors, and that the generator hash follows its built-in inputs.
+
 use super::*;
 use crate::key::Slot;
 use crate::meaning::meanings;

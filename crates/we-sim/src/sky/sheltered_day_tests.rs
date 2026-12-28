@@ -1,3 +1,5 @@
+//! Tests of a resting body over days indoors and outside, with our clothing compared to ISO 7730 clothing.
+
 use super::*;
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_body::params::BodyParams;

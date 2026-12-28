@@ -1,3 +1,5 @@
+//! Tests of commits, the hash chain, anchors, snapshots, branches, checkpoints, version stamps and verification.
+
 use super::*;
 use crate::canon::to_canon_bytes;
 use crate::event::EventPayload;

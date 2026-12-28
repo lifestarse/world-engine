@@ -479,8 +479,8 @@ mod fuel_tests;
 #[cfg(test)]
 mod society_tests;
 
-mod need;
-pub use need::*;
+mod judge;
+pub use judge::*;
 
-mod cost_bound;
-pub use cost_bound::*;
+mod outcome;
+pub use outcome::*;

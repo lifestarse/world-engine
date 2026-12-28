@@ -1,3 +1,5 @@
+//! Wars, unions, collapses and secessions, the drift of rule, faith and kinship, and people counts, event counts and validity checks.
+
 use super::*;
 
 impl Hist {
@@ -429,5 +431,40 @@ impl Hist {
             *m.entry(e.kind).or_insert(0) += 1;
         }
         m
+    }
+
+    pub(super) fn dec(&self, g: &Geom, cap: u32, q: u32) -> f64 {
+        let t = self.prov[cap as usize].tk;
+        math::round_to(math::exp(-g.dr[cap as usize][q as usize] / self.input.reach_km[t]), 12)
+    }
+
+    pub(super) fn truce(&self, a: u32, b: u32) -> bool {
+        let t = |x: u32, y: u32| self.states[x as usize].tr_with == i64::from(y) && self.year < self.states[x as usize].tr_until;
+        t(a, b) || t(b, a)
+    }
+
+    pub(super) fn end_state(&mut self, sid: u32, cause: EndCause) {
+        self.event(EventKind::End, None, Some(sid), vec![if cause == EndCause::Conquered { Cause::Conquered } else { Cause::Union }]);
+        let year = self.year;
+        let st = &mut self.states[sid as usize];
+        st.alive = false;
+        st.ended = year;
+        st.end_cause = Some(cause);
+        st.war_t = -1;
+        st.war_ev = -1;
+        for o in self.states.iter_mut().filter(|o| o.war_t == i64::from(sid)) {
+            o.war_t = -1;
+            o.war_ev = -1;
+        }
+    }
+
+    pub(super) fn move_prov(&mut self, q: u32, to: u32, coh: f64, acq: u32) {
+        let from = self.prov[q as usize].owner;
+        self.states[from as usize].mem.remove(&q);
+        self.states[to as usize].mem.insert(q);
+        let pr = &mut self.prov[q as usize];
+        pr.owner = to;
+        pr.coh = coh;
+        pr.acq = i64::from(acq);
     }
 }

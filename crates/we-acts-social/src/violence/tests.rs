@@ -1,3 +1,5 @@
+//! Tests of executed acts: how lost contests and broken holds are graded, and how a noticed poisoner or ambusher is named.
+
 use super::*;
 use we_core::id::{PersonId, WorldSeed};
 

@@ -1,3 +1,5 @@
+//! Resolving an act: the judge's verdict, the roll, and the effects, traces and offences that follow.
+
 use super::*;
 
 /// Resolve an act: judge, roll through the physics port, effects.
@@ -569,4 +571,21 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
         }
     }
     finish(out, eff, &v, me)
+}
+
+pub(super) fn finish(mut out: XResult, mut eff: Vec<SocEffect>, v: &XVerdict, me: ActorId) -> XResult {
+    // Offences are kept on success, or on an attempted failure.
+    out.offences = v.offences.clone();
+    eff.push(SocEffect::Time { who: me, seconds: out.seconds });
+    out.effects = eff;
+    out
+}
+
+pub(super) fn search_share(d: i8) -> f64 {
+    match d {
+        3 | 2 => 1.0,
+        1 => 0.75,
+        -1 => 0.4,
+        _ => 0.0,
+    }
 }

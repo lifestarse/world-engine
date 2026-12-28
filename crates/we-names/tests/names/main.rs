@@ -472,6 +472,6 @@ struct TestInflector {
     broken: bool,
 }
 
-mod registry_overrides_history_and_events;
+mod registry_hash_and_rules;
 
-mod bank_person_names_follow_the_kin_graph;
+mod person_names_and_records;

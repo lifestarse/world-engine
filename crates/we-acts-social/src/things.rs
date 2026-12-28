@@ -522,14 +522,14 @@ pub struct XResult {
 #[cfg(test)]
 mod tests;
 
-mod class;
-pub use class::*;
+mod model;
+pub use model::*;
 
-mod pre;
-pub use pre::*;
+mod judge;
+pub use judge::*;
 
-mod offences_of;
-pub use offences_of::*;
+mod check_offence_cost;
+pub use check_offence_cost::*;
 
 mod run;
 pub use run::*;

@@ -540,9 +540,7 @@ const FAUNA: [FaunaRow; 6] = [
 #[cfg(test)]
 mod tests;
 
-mod walk;
-pub use walk::*;
+mod opening;
+pub use opening::*;
 
-mod can_do;
-
-mod focus_xy;
+mod focus_and_fauna;

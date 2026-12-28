@@ -1,3 +1,5 @@
+//! Tests of whom a hazard event threatens, kills or displaces, of building classes and roofs, and of a burning row without an end.
+
 use super::*;
 use we_checks::DiceScope;
 use we_core::id::WorldSeed;

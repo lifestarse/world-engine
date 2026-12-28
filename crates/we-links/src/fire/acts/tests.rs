@@ -1,3 +1,5 @@
+//! Tests of hazard fires at the start of a scene and of the offer to flee a burning place.
+
 use super::*;
 use crate::attend::utility_policy;
 use crate::fixtures::{add, begin, room, scene, world};

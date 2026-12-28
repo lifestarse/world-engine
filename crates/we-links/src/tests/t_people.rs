@@ -523,4 +523,4 @@ fn the_persuader_gives_the_verdict_of_a_direct_persuasion_check() {
     assert_eq!(p.persuade(friend, &[], topic, 41), Ok(PersuadeVerdict { agreed: false, refused: true, degree: 0 }));
 }
 
-mod creature_reactions_follow_the_rule_order;
+mod address_needs_and_senses;

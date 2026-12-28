@@ -1,5 +1,5 @@
 //! Motion against closed formulas, with small books of its own: falling, throwing, lifting, pulling and braking, meeting, mass that is handed over
-//! or thrown out, turning, and heat that is pumped. What the shipped files do is in `run_motion_things.rs`; the pushes one by one are in `run_step.rs`.
+//! or thrown out, turning, and heat that is pumped. What the shipped files do is in `run_motion_things.rs`; the pushes one by one are in `run_step/`.
 //!
 //! Every world here goes in parts, and after each part its books and those of a look a little ahead must be 0 to the grain ([`go`]).
 //! The numbers are worked out by hand; the allowed distances are those of the prototype kernel.py for the same rows, with room.

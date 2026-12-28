@@ -398,18 +398,19 @@ mod fight_body_tests;
 #[cfg(test)]
 mod link_tests;
 
-mod open_scene_inner;
+mod entry;
 
-mod refresh_gear;
+mod gear;
 
 mod resolve_moment;
 
-mod body_tick;
+mod bodies;
 
-mod utter;
+mod speech;
+use speech::*;
 
-mod auto_scenes;
-pub(crate) use auto_scenes::*;
+mod run_and_close;
+pub(crate) use run_and_close::*;
 
-mod fight_causes;
-pub(crate) use fight_causes::*;
+mod fight;
+pub(crate) use fight::*;

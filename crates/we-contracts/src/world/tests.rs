@@ -1,3 +1,5 @@
+//! Tests of planet, species, life, known person, memory, tie and place query records.
+
 use super::*;
 use crate::validate::{parse, to_json};
 use we_core::id::PersonId;
