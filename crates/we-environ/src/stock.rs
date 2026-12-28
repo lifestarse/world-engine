@@ -78,12 +78,18 @@ pub fn heat_loss_ua(b: &Build, air: &PlacePhysics, air_c: f64) -> f64 {
         [AreaKey::Room, AreaKey::Kitchen, AreaKey::Hall].iter().map(|k| b.area(*k).unwrap_or(0.0)).sum()
     }
     .max(ROOM_MIN_M2);
+    let win: f64 = b.windows.values().map(|w| w.area_m2).sum();
+    loss_w_k(b, floor, win, air, air_c)
+}
+
+/// The heat-loss coefficient, W/K, of 'floor' m2 of the dwelling with 'win' m2 of windows (heat_loss_ua and
+/// hearth_house::hearth_house).
+pub(crate) fn loss_w_k(b: &Build, floor: f64, win: f64, air: &PlacePhysics, air_c: f64) -> f64 {
     let h = b.ceiling_m;
     let mut walls = 4.0 * math::sqrt(floor) * h;
     if b.class.in_building() {
         walls *= 0.5; // half the walls face warm neighbours
     }
-    let win: f64 = b.windows.values().map(|w| w.area_m2).sum();
     let u_win = if b.glazed { U_GLASS } else { crate::dwelling::shutter_u(crate::materials::table()) };
     let roof = if b.class.in_building() { 0.0 } else { floor / math::cos(math::to_rad(b.roof.pitch_deg)) };
     let u = b.walls.u_w_m2k;
@@ -280,6 +286,69 @@ mod tests {
         // warm day: only cooking
         let warm = firewood_kg_day(&b, 30.0, 5, Some(HearthKind::Stove), 1.0, &AIR, NEEDS_DAY_S).unwrap();
         assert!((warm - math::round_to(COOK_J_PERSON_DAY * 5.0 / 0.7 / 15e6, 1)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn heat_loss_ua_keeps_its_bits() {
+        // the formula as it stood in one piece, before loss_w_k was taken out of it
+        let whole = |b: &Build, floor: f64| {
+            let h = b.ceiling_m;
+            let mut walls = 4.0 * math::sqrt(floor) * h;
+            if b.class.in_building() {
+                walls *= 0.5;
+            }
+            let win: f64 = b.windows.values().map(|w| w.area_m2).sum();
+            let u_win = if b.glazed {
+                U_GLASS
+            } else {
+                crate::dwelling::shutter_u(crate::materials::table())
+            };
+            let roof = if b.class.in_building() {
+                0.0
+            } else {
+                floor / math::cos(math::to_rad(b.roof.pitch_deg))
+            };
+            let u = b.walls.u_w_m2k;
+            u * (walls - win).max(0.0)
+                + u_win * win
+                + u * roof
+                + AIR.rho_cp(HEATING_BASE_C) / 3600.0 * ach(b.glazed) * floor * h
+        };
+        let three = |b: &Build| {
+            [AreaKey::Room, AreaKey::Kitchen, AreaKey::Hall]
+                .iter()
+                .map(|k| b.area(*k).unwrap())
+                .sum::<f64>()
+        };
+        let house = medieval();
+        assert_eq!(
+            heat_loss_ua(&house, &AIR, HEATING_BASE_C).to_bits(),
+            whole(&house, three(&house)).to_bits()
+        );
+        let flat = build_dwelling(
+            HousingClass::Flat,
+            TechTier::Industrial,
+            &DwellingClimate::default(),
+            2,
+            Some(50_000),
+            1.71,
+        );
+        assert_eq!(
+            heat_loss_ua(&flat, &AIR, HEATING_BASE_C).to_bits(),
+            whole(&flat, three(&flat)).to_bits()
+        );
+        let dorm = build_dwelling(
+            HousingClass::Dorm,
+            TechTier::Medieval,
+            &DwellingClimate::default(),
+            3,
+            Some(5000),
+            1.71,
+        );
+        assert_eq!(
+            heat_loss_ua(&dorm, &AIR, HEATING_BASE_C).to_bits(),
+            whole(&dorm, dorm.area(AreaKey::DormRoom).unwrap()).to_bits()
+        );
     }
 
     #[test]

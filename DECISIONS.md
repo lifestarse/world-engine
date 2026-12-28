@@ -1058,3 +1058,31 @@ The owner, 2026-12-28: the parts of the engine must act on each other, and every
     - A lie is a claim against one's own memory (`Effect::Lie.claim`).
     - A hold ends when the holder does anything else or the scene closes; who is held cannot leave (`body.held`). Who acts or speaks is no longer hidden.
     - A fighter without a controller draws the weapon he carries.
+
+## Decisions 2026-12-28 (branch fix/r9-join-laws; owner to confirm)
+
+104. **A host tells what the outside is like, and it may change [NEW].** First piece of the join of the laws to the world (the owner, 2026-12-28: the laws come instead of mending the old physics, one hearth in one house first). Entries 72 to 78 hold for it too.
+    - **What is new.** `World::hosted` makes a world that a host drives. Each outside node of a thing stands in a room (`World::place_in`), a name that means nothing to the kernel, and `World::tell` says the temperature of the air there. The told value is one store for each room, a fixed state that belongs to no node, so two things in one room stay two islands. In an ordinary world everything of an outside node is still a number of its text, and no bit of it moves.
+    - **One way to read it.** Whoever wants the temperature of a node asks `Gauge::temperature` (or `Places::temperature`, for a hand). In a hosted world that is `Gauge::Told` for an outside node. In a condition it counts as a number: it bounds the least width of a ramp as a threshold does, and a comparison of nothing but told values has no ramp, because no step can hover there. So a run has the bits of an ordinary world whose text gives this T.
+    - **A change is no flow.** Nothing is booked. The islands with a law that reads the value come to now under the old one, then their senders are asked again; all others keep their steps. The same bits change nothing.
+    - **Refused rather than guessed.** An outside node without a room or in one that was not told of; `T_air` of the book for a node inside that can hold heat, also when a hand gives stuff to an empty one; the heat of an outside node, read by a law or asked for, because only its T is known.
+    - **Known limit.** Of all numbers of the place only the T of the air is told. Gravity, pressure, wind, sun and the gases of the air are those of the book and of the text of the thing, also a `w.T_air` that a law names itself.
+    - **The save.** A hosted world writes one key more, `host`: the rooms with their T, and the room of each outside node. An ordinary one writes the same bytes as before, so the form stays 4.
+    - Tests: we-laws `run_host.rs`. The numbers by hand hold to 0.01 K at the tolerance 0.01; at the ordinary one of 0.1 the steps alone are 0.011 K off after an hour, in an ordinary world too.
+105. **A book of laws is described to a world, and the save knows it [NEW].** Second piece of the join. Nothing can be placed under the book yet, so no law acts in the world.
+    - **One row holds everything.** `Engine::describe` puts the files together (`we_laws::Sources`), checks them (`we_laws::check`, without the worked examples, which `we laws check` runs) and writes their whole texts into one input row, `LawsDescribed`: about 2 MB with the shipped library, for each description. A smaller pack beside the save can come later. A second description takes the place of the first.
+    - **The snapshot only names it.** Its key `described` holds the number of the row, the hash of the files and the hash of the book; it is absent while nothing is described. So worlds without laws keep their bytes. The hash of the files is there because the hash of the book does not see the things.
+    - **Read before anything is changed.** An opening and a rollback read the row from the log, on the line of that snapshot, and compare both hashes. A row that is not the one described is refused with its number, and a refused rollback leaves the head and the world as they were.
+    - **Law worlds** will stand in a map by a name of their own, one for each home or placed thing: the kernel cannot take a thing out again, and a fault then stops one of them only. The map is empty in this build.
+    - **A refusal** is `EngineError::Laws` with the words of the kernel, and the mistake of the caller: code `laws`, exit 1.
+    - `we-world` may use `we-laws` from now on.
+    - Tests: `crates/we-world/tests/described.rs`.
+
+106. **A described thing is placed in a settlement [NEW].** Third piece of the join. Only tests call it; no clock drives the thing, and people do not feel it.
+    - **Each placing has a law world of its own** (`Engine::place_described`), by settlement and name, with its own origin and its own halt. This is the map of entry 105, which was empty until now. The kernel cannot take a thing out again, so homes must be able to end one by one. A thing that refers to another thing is refused.
+    - **The weather is told row by row**, each row at its own first instant, however far the target lies, so the result does not hang on how the time is cut. Of a place only the temperature of the air is told. Weather that is unknown, or a row that would never end, halts that law world where it stands; so does an error of the kernel. It is never run on with old values.
+    - **To look changes nothing.** `Engine::laws_seen` brings copies to now. The state keeps the law world as it stood at the placing.
+    - **The save.** A placing is one input row, `ThingPlaced`. The key `described` gets the list `worlds`, absent while empty, with each law world as the kernel saves it. A changed one is refused at open and rollback.
+    - **`describe` is refused while anything is placed.**
+    - **Tolerance 0.05** instead of the kernel's 0.1: at 0.1 the steps alone leave 1 kg of iron 0.012 K off after an hour of cooling.
+    - Tests: `crates/we-world/tests/described.rs` and those in `described.rs`.

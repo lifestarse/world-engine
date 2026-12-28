@@ -9,6 +9,7 @@ impl<S: EventStore> Engine<S> {
             .names
             .generator_hash()
             .map_err(|e| EngineError::Snapshot(e.to_string()))?;
+        let described = self.described.as_ref().map(Described::key).transpose();
         let snap = SnapshotRef {
             format: SNAPSHOT_FORMAT,
             seed: self.seed,
@@ -27,6 +28,7 @@ impl<S: EventStore> Engine<S> {
             ended: self.ended,
             acts_ext: &self.acts_ext,
             places: (self.graphs != self.graphs_of_state()).then_some(&self.graphs),
+            described: described.map_err(|e| EngineError::Snapshot(e.to_string()))?,
         };
         canon::to_canon_bytes(&snap).map_err(|e| EngineError::Snapshot(e.to_string()))
     }
@@ -272,6 +274,9 @@ impl<S: EventStore> Engine<S> {
     /// (state, sessions, scenes); in-process controllers are lost. The place graphs are those the saved
     /// world was using, and nobody is moved: a refresh here would come earlier than in the world that ran
     /// on, and change its state and decisions.
+    ///
+    /// No laws are described after this: the caller has read those of the snapshot from the record
+    /// (`Described::of_snapshot`) before anything was changed, and puts them in.
     pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
@@ -300,6 +305,7 @@ impl<S: EventStore> Engine<S> {
         self.failures.clear();
         self.acts_ext = snap.acts_ext;
         self.thrown_at.clear();
+        self.described = None;
         self.scripted.clear();
         for s in self.sessions.values_mut() {
             s.scripted = false;

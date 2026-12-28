@@ -49,7 +49,7 @@ impl World {
             Ok(())
         })?;
         brought?;
-        // What is sent meanwhile goes straight on its way. News overtakes only what would come at its own ms or later ([`World::tell`]), and it never
+        // What is sent meanwhile goes straight on its way. News overtakes only what would come at its own ms or later ([`World::tell_hearer`]), and it never
         // comes before the ms after now: so it cannot overtake this arrival, which stays on its way until all else is done.
         self.deed(|w| {
             w.happen(island, &due, arrival)?;

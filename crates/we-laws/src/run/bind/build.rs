@@ -161,9 +161,12 @@ fn draft(s: &mut PlaceScope<'_>) -> Result<Plan> {
         None => Gate::Fixed(true),
     };
     if law.timing == Timing::Running {
-        // One that reads only a clock passes its threshold once and does not hover there.
+        // One that reads only a clock, or what is told of a room, passes its threshold once and does not hover there.
         for l in leaves.iter_mut().filter(|l| l.strict) {
-            l.ramp = s.gauges.of(&l.margin).any(|g| !g.is_clock());
+            l.ramp = s
+                .gauges
+                .of(&l.margin)
+                .any(|g| !g.is_clock() && !g.is_told());
         }
     }
     let pulse = pulse(s)?;

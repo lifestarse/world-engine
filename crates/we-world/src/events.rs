@@ -218,6 +218,21 @@ pub enum WorldEvent {
         site: SiteId,
         on: bool,
     },
+    /// \[NEW\] A book of laws was described to the world (input). The whole texts stand here: the snapshot only
+    /// names this row, and every opening reads the book from it (`crate::described`).
+    LawsDescribed {
+        files: Vec<crate::described::LawFile>,
+    },
+    /// \[NEW\] A described thing was put into a place of a settlement (input), with the open place of each of its outside
+    /// nodes (`Engine::place_described`).
+    ThingPlaced {
+        site: SiteId,
+        id: String,
+        thing: String,
+        /// The key of the place.
+        place: String,
+        outdoors: std::collections::BTreeMap<String, String>,
+    },
     /// A long skip folded detail (ARCHITECTURE.md 7.2).
     LongSkip {
         from: Instant,

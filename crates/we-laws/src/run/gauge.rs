@@ -6,7 +6,8 @@
 //! the same word of a node with one store more is another gauge. What cannot change (a
 //! number of a thing, everything kept in an outside node) is a constant in the code and has no gauge.
 //! One exception: the temperature of the side that gives only when a flow runs back is always a gauge, because an outside
-//! node may be empty, and the law must then rest only while something is asked of it.
+//! node may be empty, and the law must then rest only while something is asked of it. In a hosted world the temperature of every outside node
+//! is a gauge too ([`Gauge::Told`]).
 use super::place::Node;
 use super::store::SlotId;
 use super::{Ms, T0};
@@ -97,6 +98,8 @@ pub enum Gauge {
     Heat(Warmth),
     /// `a.T`: T0 + heat / capacity (without the 1e-30), or [`EMPTY`] if the capacity is not above 1e-9 capacity0 + 1e-24.
     Temperature(Warmth),
+    /// `a.T` of an outside node in a hosted world: what was told of its room ([`super::host`]). No step changes it.
+    Told(SlotId),
     /// `left`: the least of max(x, 0) / n over what a reaction uses up and is no gas.
     Left(Vec<(SlotId, f64)>),
     /// `a.age`, `l.age`: seconds since `born_ms`, plus `start_s`.
@@ -144,7 +147,7 @@ impl Gauge {
 
     pub fn read<V: Arith, R: Reader<V>>(&self, at: &R) -> Result<V, Stop> {
         match self {
-            Gauge::Level(s) => at.level(*s),
+            Gauge::Level(s) | Gauge::Told(s) => at.level(*s),
             Gauge::Amount(kinds) => total(kinds.iter().map(|s| there(at, *s))),
             Gauge::Mass(kinds) => total(kinds.iter().map(|(s, kg)| at.level(*s)?.mul(V::of(*kg))))?
                 .add(V::of(NO_MASS)),
@@ -177,7 +180,7 @@ impl Gauge {
     /// The stores it reads.
     pub fn stores(&self) -> Vec<SlotId> {
         match self {
-            Gauge::Level(s) => vec![*s],
+            Gauge::Level(s) | Gauge::Told(s) => vec![*s],
             Gauge::Amount(kinds) => kinds.clone(),
             Gauge::Mass(kinds) | Gauge::Moles(kinds) | Gauge::Left(kinds) => {
                 kinds.iter().map(|(s, _)| *s).collect()
@@ -188,6 +191,19 @@ impl Gauge {
             }
             Gauge::Age { .. } | Gauge::Phase { .. } => Vec::new(),
         }
+    }
+
+    /// The temperature of a node: that of its heat, or for an outside node of a hosted world what was told of its room. Whoever asks for it asks here.
+    pub fn temperature(book: &Book, node: &Node) -> Gauge {
+        match &node.room {
+            Some(room) => room.gauge(),
+            None => Gauge::Temperature(Warmth::of(book, node)),
+        }
+    }
+
+    /// Does it stay as it is while a step runs, whatever the step does?
+    pub fn is_told(&self) -> bool {
+        matches!(self, Gauge::Told(_))
     }
 
     /// Does it change by time alone?

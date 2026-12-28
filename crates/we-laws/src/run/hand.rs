@@ -21,7 +21,7 @@ const HAND: &str = "~out.E.given/hand";
 
 impl World {
     /// Gives something from outside, or takes it (negative): joules to `H` (the heat) or a store, or an amount of a kind, which brings
-    /// its heat at the temperature of the node, else of `T_air`. Booked on `~out.E.given/hand` and `~out.M.given/hand/<kind>` (`give`). The island is
+    /// its heat at the temperature of the node, else of `T_air` (refused in a hosted world). Booked on `~out.E.given/hand` and `~out.M.given/hand/<kind>` (`give`). The island is
     /// first brought exactly to now and its look-ahead dropped. Afterwards it is asked what it sends now. More than is there is refused.
     ///
     /// A kind or a field that the node did not have gets a store. Some laws may wake by that, here or where somebody looks at this node. So all islands
@@ -37,9 +37,38 @@ impl World {
         }
         let book = Arc::clone(&self.book);
         let done = self.deed(|w| match book.kinds.get(store) {
-            Some(kind) => w.give_kind(node, kind, amount),
+            Some(kind) => w.give_kind(node, kind, amount, None),
             None => w.give_joules(node, store, amount),
         });
+        done.map_err(|e| e.at(node))
+    }
+
+    /// Gives an amount of a kind that comes with a temperature of its own, K, whatever the node has: something cold laid into a hot bed cools it.
+    /// All else is as with [`World::give`], also the accounts, the laws that wake and the motion. A node without a temperature needs none here.
+    ///
+    /// Refused, with the world as it was: a T that is not finite or not above 0; a store that is no kind, for joules have no temperature; less than
+    /// nothing, for what is taken has the temperature of the node (that is [`World::give`]); and whatever [`World::give`] refuses.
+    pub fn give_at(
+        &mut self,
+        node: &str,
+        kind: &str,
+        amount: &Quantity,
+        kelvin: f64,
+    ) -> Result<()> {
+        if !self.places.nodes.contains_key(node) {
+            return Err(self.no_place(node, false));
+        }
+        if !(kelvin.is_finite() && kelvin > 0.0) {
+            let why = format!("a T of {kelvin} K cannot be; it must be finite and above 0");
+            return Err(LawsError::why(why).at(node));
+        }
+        let book = Arc::clone(&self.book);
+        let Some(kind) = book.kinds.get(kind) else {
+            let why =
+                format!("\"{kind}\" is no kind of the book, and nothing else has a T of its own");
+            return Err(LawsError::why(why).at(node));
+        };
+        let done = self.deed(|w| w.give_kind(node, kind, amount, Some(kelvin)));
         done.map_err(|e| e.at(node))
     }
 
@@ -89,8 +118,20 @@ impl World {
         }
     }
 
-    fn give_kind(&mut self, node: &str, kind: &Kind, amount: &Quantity) -> Result<()> {
+    /// `own`: the temperature with which it comes, K; None: that of the node.
+    fn give_kind(
+        &mut self,
+        node: &str,
+        kind: &Kind,
+        amount: &Quantity,
+        own: Option<f64>,
+    ) -> Result<()> {
         let x = finite(amount.in_unit(&self.book.units, &kind.dim)?)?;
+        if own.is_some() && x < 0.0 {
+            return Err(LawsError::why(
+                "what is taken has the T of the node, so nobody can say another one",
+            ));
+        }
         let there = self.places.nodes.get(node).map(|n| &n.stuff);
         let new = !there.is_some_and(|s| s.contains_key(&kind.id));
         if new && x < 0.0 {
@@ -106,6 +147,8 @@ impl World {
         }
         let warmth = if kind.c_p == 0.0 {
             T0
+        } else if let Some(own) = own {
+            own
         } else {
             match self.places.temperature(&self.book, &self.stores, node) {
                 Some(t) => t,
@@ -128,6 +171,10 @@ impl World {
         }
         if x < 0.0 && kind.kg != 0.0 {
             motion::no_empty_flight(&self.book, &self.stores, self.node(node)?)?;
+        }
+        // Next to 0 K the grains of the heat may round to nothing.
+        if own.is_some() && !self.node(node)?.outside {
+            self.still_warm(node)?;
         }
         self.pay_motion(node, before)?;
         if new {
@@ -249,8 +296,13 @@ impl World {
         self.stores.shift(account, less)
     }
 
-    /// The temperature of the air of the world, K.
+    /// The temperature of the air of the world, K. In a hosted world nobody knows it for a node inside.
     fn air(&self) -> Result<f64> {
+        if self.hosted {
+            return Err(LawsError::why(
+                "has no temperature, and in a hosted world the T_air of the book would be a guess",
+            ));
+        }
         let units = &self.book.units;
         match self.book.settings.world.get("T_air") {
             Some(q) => q.in_unit(units, &units.parse("K")?),

@@ -15,6 +15,7 @@ pub mod env;
 pub mod error;
 pub mod fire;
 pub mod ground;
+pub mod hearth_house;
 pub mod materials;
 pub mod materials_scan;
 pub mod place_env;

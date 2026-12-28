@@ -206,6 +206,7 @@ pub fn engine_code(e: &EngineError) -> &'static str {
         EngineError::Snapshot(_) => "snapshot",
         EngineError::Scene(s) => scene_code(s),
         EngineError::SpanTooLong { .. } => "span_too_long",
+        EngineError::Laws(_) => "laws",
         EngineError::Commit(_) => "commit_failed",
     }
 }
@@ -220,13 +221,13 @@ impl From<AttachError> for CliError {
     }
 }
 
-/// A failure of the engine itself (a step, a snapshot) is a runtime failure. Only a span no run may cover is
-/// the user's mistake.
+/// A failure of the engine itself (a step, a snapshot) is a runtime failure. Only a span no run may cover and
+/// laws that are not accepted are the user's mistake.
 impl From<EngineError> for CliError {
     fn from(e: EngineError) -> CliError {
         match e {
             EngineError::Store(s) => CliError::from(s),
-            EngineError::SpanTooLong { .. } => CliError::usage(engine_code(&e), e.to_string()),
+            EngineError::SpanTooLong { .. } | EngineError::Laws(_) => CliError::usage(engine_code(&e), e.to_string()),
             other => CliError::runtime(engine_code(&other), other.to_string()),
         }
     }
@@ -453,6 +454,13 @@ mod tests {
         });
         assert_eq!((e.exit, e.code), (EXIT_USAGE, "span_too_long"));
         assert!(e.detail.contains("at most 10000 years"), "{e}");
+    }
+
+    #[test]
+    fn laws_that_are_refused_are_a_usage_error() {
+        let e = CliError::from(EngineError::Laws("t: unknown kind odd".into()));
+        assert_eq!((e.exit, e.code), (EXIT_USAGE, "laws"));
+        assert!(e.detail.contains("t: unknown kind odd"), "{e}");
     }
 
     /// An engine failure inside a controller call keeps the engine's own code ("snapshot",

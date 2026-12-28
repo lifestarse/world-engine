@@ -3,6 +3,7 @@
 //!
 //! [`Places`] notes what it replaces ([`super::kept`]), and it keeps three lists beside the nodes, so that nobody has to walk over all of them:
 //! which links are at a node, who names it, and who hears a carrier. Every write goes through its methods, which keep the lists right.
+use super::host::Rooms;
 use super::kept::{Kept, Undo};
 use super::motion;
 use super::step::DAY_MS;
@@ -31,11 +32,22 @@ pub struct Pace {
     pub steps: u32,
 }
 
+/// Where an outside node of a hosted world stands ([`super::host`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room {
+    /// The name that the host gave it.
+    pub name: String,
+    /// The store of the temperature that is told of it.
+    pub t: SlotId,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     /// `thing.node`.
     pub name: String,
     pub outside: bool,
+    /// Every outside node of a hosted world has one, and nobody else.
+    pub room: Option<Room>,
     /// By kind. A kind that a law can bring here has a store too, with nothing in it.
     pub stuff: BTreeMap<String, SlotId>,
     pub heat: SlotId,
@@ -182,6 +194,20 @@ impl Places {
         thing: &Thing,
         now: Ms,
     ) -> Result<()> {
+        self.add_in(book, stores, id, thing, now, None)
+    }
+
+    /// [`Places::add`], in a hosted world with the rooms of the outside nodes. There an outside node stands at the T of its room, whatever its text says,
+    /// and a node inside that can hold heat must give a T.
+    pub(super) fn add_in(
+        &mut self,
+        book: &Book,
+        stores: &mut Stores,
+        id: &str,
+        thing: &Thing,
+        now: Ms,
+        rooms: Option<&Rooms>,
+    ) -> Result<()> {
         let at = format!("thing {id}");
         good_name(id).map_err(|e| e.at(&at))?;
         let prefix = format!("{id}.");
@@ -191,7 +217,7 @@ impl Places {
         }
 
         let before = (self.mark(), stores.mark());
-        let done = self.put_thing(book, stores, id, thing, now);
+        let done = self.put_thing(book, stores, id, thing, now, rooms);
         if done.is_err() {
             self.back(before.0);
             stores.back(before.1);
@@ -207,6 +233,7 @@ impl Places {
         id: &str,
         thing: &Thing,
         now: Ms,
+        rooms: Option<&Rooms>,
     ) -> Result<()> {
         let pace = Pace {
             at_ms: now,
@@ -216,7 +243,7 @@ impl Places {
         };
         for (name, row) in &thing.nodes {
             let full = format!("{id}.{name}");
-            let mut node = new_node(book, stores, &full, row, now)?;
+            let mut node = new_node(book, stores, &full, row, now, rooms)?;
             for (word, whom) in &row.refs {
                 let whom = own(id, thing, whom).unwrap_or_else(|| whom.clone());
                 node.refs.insert(word.clone(), whom);
@@ -374,9 +401,12 @@ impl Places {
     }
 
     /// The temperature of a node, K. None: it holds nothing that has a heat capacity (at most 1e-9 of what it had, `temp`).
-    /// The same formula as [`super::gauge::Gauge::Temperature`].
+    /// The same formula as [`super::gauge::Gauge::Temperature`]; what was told, if the node stands in a room.
     pub fn temperature(&self, book: &Book, stores: &Stores, node: &str) -> Option<f64> {
         let n = self.nodes.get(node)?;
+        if let Some(room) = &n.room {
+            return Some(stores.value(room.t));
+        }
         let (mut capacity, mut content) = (0.0, 0.0);
         for (kind, s) in &n.stuff {
             let (k, x) = (book.kinds.get(kind)?, stores.value(*s));
@@ -459,8 +489,15 @@ fn known<'a>(book: &'a Book, at: &str, kind: &str) -> Result<&'a Kind> {
         .ok_or_else(|| LawsError::why(format!("unknown kind {kind}; describe it first")).at(at))
 }
 
-/// A node without its references.
-fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms) -> Result<Node> {
+/// A node without its references. `rooms`: see [`Places::add_in`].
+fn new_node(
+    book: &Book,
+    stores: &mut Stores,
+    name: &str,
+    row: &NodeRow,
+    now: Ms,
+    rooms: Option<&Rooms>,
+) -> Result<Node> {
     if row.state.contains_key(HEAT) {
         return Err(LawsError::why(format!("{HEAT} is a store, not a state")).at(name));
     }
@@ -480,7 +517,18 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
         held.push((k, x));
         stuff.insert(kind.clone(), s);
     }
-    let t = warmth(book, name, row.temperature, capacity0)?;
+    let warm = capacity0 > LEAST_CAPACITY;
+    let room = rooms.and_then(|r| r.get(name));
+    let given = match room {
+        // What holds nothing has no use for it here; a law reads it from the room.
+        Some(room) => warm.then(|| stores.value(room.t)),
+        None if rooms.is_some() && warm && row.temperature.is_none() => {
+            let why = "give it a T; in a hosted world the T_air of the book would be a guess";
+            return Err(LawsError::why(why).at(name));
+        }
+        None => row.temperature,
+    };
+    let t = warmth(book, name, given, capacity0)?;
     let mut heat = 0.0;
     for (k, x) in held {
         heat += x * (k.h + k.c_p * (t - T0));
@@ -509,6 +557,7 @@ fn new_node(book: &Book, stores: &mut Stores, name: &str, row: &NodeRow, now: Ms
     let mut node = Node {
         name: name.to_string(),
         outside: row.outside,
+        room: room.cloned(),
         stuff,
         heat,
         energy,

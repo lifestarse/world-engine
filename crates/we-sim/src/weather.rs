@@ -3,7 +3,7 @@
 //! hourly rows and month climate that the local hazard stepper needs. Every value is read from the
 //! engine, in the air the cataclysm schedule leaves (`EngineWeather::under`); a failed read, of the engine or of the
 //! schedule, is None (a gap), never a default sky and never the air without the schedule.
-use crate::oracles::{WeatherOracle, WeatherSample};
+use crate::oracles::{AirRow, WeatherOracle, WeatherSample};
 use std::sync::Arc;
 use we_core::time::{Epoch, Instant};
 use we_hazards::cataclysm::{years_of, CataclysmWorld};
@@ -202,6 +202,21 @@ impl WeatherOracle for EngineWeather {
     fn pressure_hpa(&self, lat: f64, lon: f64, at: Instant) -> Option<f64> {
         Some(self.hour(lat, lon, at)?.pressure_hpa).filter(|p| p.is_finite() && *p >= 0.0)
     }
+    fn air_row(&self, lat: f64, lon: f64, at: Instant) -> Option<AirRow> {
+        let air_c = self.at(lat, lon, at)?.air_c;
+        let k = self.base.weather_hour_index(at);
+        let from = self.base.instant_of_weather_h(k as f64).ok()?;
+        let until = self
+            .base
+            .instant_of_weather_h(k.checked_add(1)? as f64)
+            .ok()?;
+        // So far from the epoch that hours are no longer told apart there is no row to give.
+        (air_c.is_finite() && from <= at && at < until).then_some(AirRow {
+            air_c,
+            from,
+            until: Some(until),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +224,7 @@ pub(crate) mod tests {
     use super::*;
     use we_core::id::WorldSeed;
     use we_core::rng::Stream;
+    use we_core::time::Span;
 
     pub(crate) fn engine() -> EngineWeather {
         let (c, p) = we_sky::weather::fixtures::earth_like(300);
@@ -399,6 +415,71 @@ pub(crate) mod tests {
             w.pressure_hpa(45.0, 10.0, at),
             Some(h.pressure_hpa),
             "the air of the hour"
+        );
+    }
+
+    /// The hours of the weather begin at the equinox, here 0.6 h after a full hour of the world: 48 h of
+    /// the world from a full hour on meet the end of one row, 47 whole rows and the beginning of another.
+    #[test]
+    fn a_row_of_air_has_the_beginning_and_the_end_of_its_weather_hour() {
+        let mut w = engine();
+        w.base.equinox_offset_s = 2160.0;
+        let (lat, lon) = (45.0, 10.0);
+        let end = Instant::at_minute(48 * 60);
+        let mut rows: Vec<AirRow> = Vec::new();
+        let mut at = Instant::ZERO;
+        while at < end {
+            let row = w.air_row(lat, lon, at).expect("row");
+            let until = row.until.expect("an hour ends");
+            assert_eq!(
+                (row.from.minute().0.rem_euclid(60), row.from.ms_in_minute()),
+                (36, 0)
+            );
+            assert_eq!(until.since(row.from), Span::hours(1));
+            assert!(row.from <= at && at < until);
+            if let Some(before) = rows.last() {
+                assert_eq!(before.until, Some(row.from), "no gap and no overlap");
+            }
+            let last = until.checked_add(Span::ms(-1)).expect("instant");
+            for t in [row.from, last] {
+                assert_eq!(w.air_row(lat, lon, t), Some(row));
+                assert_eq!(
+                    w.at(lat, lon, t).expect("sample").air_c.to_bits(),
+                    row.air_c.to_bits()
+                );
+            }
+            rows.push(row);
+            at = until;
+        }
+        assert_eq!(rows.len(), 49);
+        assert_eq!(rows[0].from, Instant::at_minute(-24));
+        assert!(
+            rows.iter().any(|r| r.air_c != rows[0].air_c),
+            "the air changes from row to row"
+        );
+    }
+
+    #[test]
+    fn a_temperature_that_is_not_finite_gives_no_row() {
+        let mut w = engine();
+        let h = w.hour(45.0, 10.0, Instant::ZERO).expect("hour");
+        for temp_c in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                sample_of(&HourWeather { temp_c, ..h }),
+                None,
+                "the row takes its air from this sample"
+            );
+        }
+        assert_eq!(
+            w.air_row(f64::NAN, 10.0, Instant::ZERO),
+            None,
+            "no such point"
+        );
+        w.base.equinox_offset_s = f64::NAN;
+        assert_eq!(
+            w.air_row(45.0, 10.0, Instant::ZERO),
+            None,
+            "hours without a beginning"
         );
     }
 }

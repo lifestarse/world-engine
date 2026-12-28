@@ -152,7 +152,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 19 | `we-acts-material` | 4 | Families food, body care, craft, trades, elements, land and animals; land store and its daily tick | s12 | core, contracts, checks, sky, cosmos, body, environ, acts, space | 11 000 |
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
-| 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links | 9 500 |
+| 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links, laws | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
 | 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
 
@@ -245,7 +245,7 @@ we-acts-social   -> contracts, checks, names, body, perception, fight, acts, soc
 we-links         -> contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts,
                     society, mind, space, hazards, sim
 we-world         -> contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts,
-                    society, mind, space, hazards, sim, acts-material, acts-social, links
+                    society, mind, space, hazards, sim, acts-material, acts-social, links, laws
 we-cli           -> contracts, laws, world
 ~~~
 
@@ -1758,6 +1758,8 @@ impl Engine {
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
     pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
+    pub fn describe(&mut self, files: &[LawFile]) -> Result<(), EngineError>;   // a book of laws (DECISIONS.md 105)
+    pub fn described(&self) -> Option<&Described>;
 
     // god view (never reachable through a ControllerId)
     pub fn god(&self) -> GodView<'_>;                                    // state(), person(id), site(id), oracles(), events(range)
@@ -1875,7 +1877,8 @@ myworld/
   log/000001.jsonl     one canonical-JSON row per line: { seq, at, body, hash }   (segments of 64 MiB)
   snapshot.json        canonical JSON of Snapshot { format, seed, names_generator, spec, cfg, info,
                        roster: RosterEpoch, state: WorldState, link, scenes, sessions, watch, next_controller, reported_dead,
-                       ended, acts_ext, places }   (acts_ext is absent while empty, places while the place graphs
+                       ended, acts_ext, places, described }   (acts_ext is absent while empty, described while no
+                       laws are described (105), places while the place graphs
                        in use are those of the state, DECISIONS.md 29, 63; the agenda is part of state)
   kept/<seq>.json      immutable save points (rollback targets)
   checkpoints/<seq>.json   optional history checkpoints of the polity model
@@ -1916,6 +1919,9 @@ myworld/
   makes the same two snapshot checks on the save point and refuses it before the world is touched, with
   `RollbackError::VersionMismatch` or `RollbackError::NamesGenerator` (CLI: exit 3 and the same codes as on
   open).
+* Laws described to a world (`Engine::describe`, DECISIONS.md 105) stand whole in one row of the log; the snapshot
+  names the row and the hashes of its files and of its book. `open` and `rollback` read the book from that row before
+  anything is changed, and refuse a row that is not the one described (`Snapshot`, with the number of the row).
 * A commit writes the snapshot to `snapshot.json.pending`, then the rows, then renames the file. If the rename
   was interrupted or failed, the last `Snapshot` mark of the log names the pending file (rows may follow it): a
   writable open finishes the rename, a read-only open reads the pending file and changes nothing. A live writer

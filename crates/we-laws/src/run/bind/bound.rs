@@ -18,7 +18,7 @@ pub struct Leaf {
     /// |left| + |right|: the ramp of a running row is 1e-3 of it wide, but never narrower than a least width that hangs on the scales of the stores
     /// and on `threshold` (`step::eval`).
     pub size: Code,
-    /// The side that reads no gauge, if there is one: the number with which the other side is compared.
+    /// The side that reads no gauge, or only what is told of a room, if there is one: the number with which the other side is compared.
     pub threshold: Option<Code>,
     /// `<` and `<=`: true where the margin is below 0.
     pub below: bool,

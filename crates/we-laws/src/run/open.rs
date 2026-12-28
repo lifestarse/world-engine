@@ -3,6 +3,7 @@
 //! Nothing of the text is taken on trust: whatever does not fit the book, or another part of the text, is refused with a reason.
 use super::books::{kept, kind_of};
 use super::grains::Grains;
+use super::host::{self, Rooms};
 use super::motion;
 use super::place::{Link, Node, Pace, Places};
 use super::save::{
@@ -36,6 +37,8 @@ use std::sync::Arc;
 /// bound. A row that was edited so that it joins nodes which were stepped apart acts from now on as well. So does one that now sends something
 /// else: what it sent before is heard to stop. A share that only one of
 /// the two books keeps to the grain ([`Totals`]) is counted anew from now on.
+///
+/// The text of a hosted world gives a hosted world with the same rooms ([`super::host`]).
 ///
 /// Another pace of time than 1 in it is refused as in [`World::set`].
 pub fn load(book: Arc<Book>, text: &str) -> Result<World> {
@@ -74,6 +77,7 @@ struct Saved {
     memory: BTreeMap<String, Memory>,
     placed: Totals,
     gaps: BTreeMap<(String, String), GapRow>,
+    hosted: bool,
 }
 
 impl Saved {
@@ -84,7 +88,10 @@ impl Saved {
             let is = format.map_or("no number".to_string(), Value::to_string);
             return wrong(format!("its format is {is}, this build reads {FORMAT}"));
         }
-        let row = exact("the save", &v, &KEYS)?;
+        let told = v.get(host::HOST);
+        let mut keys = KEYS.to_vec();
+        keys.extend(told.map(|_| host::HOST));
+        let row = exact("the save", &v, &keys)?;
         if row.str("about")? != ABOUT {
             return wrong(format!("it is not {ABOUT}"));
         }
@@ -101,8 +108,12 @@ impl Saved {
             expected: BTreeMap::new(),
         };
         made.expect_stores(book, &row)?;
-        let stores = made.stores(book, &row)?;
-        let places = made.places(book, &row, &stores)?;
+        let mut stores = made.stores(book, &row)?;
+        let rooms = told.map(|v| host::read(v, &mut stores)).transpose()?;
+        let places = made.places(book, &row, &stores, rooms.as_ref())?;
+        if let Some(rooms) = &rooms {
+            host::fits(rooms, &places)?;
+        }
         check_motions(book, &places, &row)?;
         for node in places.nodes.values() {
             motion::check(book, &stores, node)?;
@@ -120,6 +131,7 @@ impl Saved {
             memory: memory(&row, now_ms)?,
             placed: placed(&row)?,
             gaps: gaps(&row, now_ms)?,
+            hosted: rooms.is_some(),
         })
     }
 
@@ -132,6 +144,7 @@ impl Saved {
         world.signals = self.signals;
         world.placed = self.placed;
         world.gaps = self.gaps.into();
+        world.hosted = self.hosted;
         Ok((world, self.memory))
     }
 
@@ -394,7 +407,13 @@ impl Reader {
         }
     }
 
-    fn places(&self, book: &Book, top: &Row<'_>, stores: &Stores) -> Result<Places> {
+    fn places(
+        &self,
+        book: &Book,
+        top: &Row<'_>,
+        stores: &Stores,
+        rooms: Option<&Rooms>,
+    ) -> Result<Places> {
         let slots = |row: &Row<'_>, key: &str, before: &str| -> Result<BTreeMap<_, _>> {
             let mut out = BTreeMap::new();
             for short in row.texts(key)? {
@@ -433,6 +452,7 @@ impl Reader {
             let node = Node {
                 name: name.to_string(),
                 outside: row.flag("outside")?,
+                room: rooms.and_then(|r| r.get(name)).cloned(),
                 stuff: slots(&row, "stuff", &format!("{name}.kg."))?,
                 heat,
                 energy: slots(&row, "energy", &format!("{name}.E."))?,
@@ -688,7 +708,7 @@ fn opt_grains(row: &Row<'_>, key: &str) -> Result<Option<Grains>> {
 fn floats(row: &Row<'_>, key: &str) -> Result<BTreeMap<String, f64>> {
     let mut out = BTreeMap::new();
     for (name, v) in row.pairs(key)? {
-        let x = v.as_str().and_then(from_hex);
+        let x = bits_of(v);
         out.insert(name.to_string(), x.ok_or_else(|| broken(row, name))?);
     }
     Ok(out)
@@ -698,6 +718,11 @@ fn broken(row: &Row<'_>, key: &str) -> LawsError {
     row.fault(format!(
         "{key} must be the 16 hex digits of a finite number"
     ))
+}
+
+/// A finite number from its bits.
+pub(super) fn bits_of(v: &Value) -> Option<f64> {
+    v.as_str().and_then(from_hex)
 }
 
 /// Reads what [`hex`] writes and nothing else.

@@ -163,6 +163,9 @@ pub enum EngineError {
     /// was changed.
     #[error("one run covers at most {max_years} years; split a longer time into several runs")]
     SpanTooLong { max_years: i64 },
+    /// A description of laws is refused, in the words of `we_laws`: the caller's mistake, nothing was changed.
+    #[error("laws: {0}")]
+    Laws(String),
     /// The journal could not be committed after a step: the world moved in memory but its rows
     /// are not durable, and the engine refuses further inputs until a commit succeeds
     /// (requests/_external-review.md B3).
