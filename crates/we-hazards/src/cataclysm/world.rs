@@ -16,7 +16,7 @@ use we_core::math::{exp, ln};
 use we_core::rng::Stream;
 
 /// Version of the persisted state.
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 /// Default event limit of a query.
 pub const DEFAULT_LIMIT: f64 = 2e6;
 /// Expected-count budget of an automatic skip.
@@ -239,7 +239,7 @@ impl CataclysmWorld {
                 };
                 let mut ev = fill_event(EventId::Stellar(i as u32), Kind::Supernova, TierRef::Stellar, scale, s.t, f64::INFINITY, x, &mut rng, &planet, &tech, &fix);
                 if let EventParams::Supernova { ozone_loss, dose_gy, radiation_death, .. } = &mut ev.params {
-                    if let Some(o) = s.ozone_loss {
+                    if let Some(o) = s.ozone_loss.filter(|_| planet.o2_bar > 0.0) {
                         *ozone_loss = o;
                     }
                     if let Some(d) = s.dose_gy {
@@ -556,7 +556,7 @@ impl CataclysmWorld {
         let (mut total, mut day_h) = (0.0, 0.0);
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, self.planet.radius_km, self.planet.g);
+                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
                 if !(start <= t && t <= end) || !(value > 0.0 || death > 0.0) {
                     continue;
@@ -636,7 +636,7 @@ impl CataclysmWorld {
         let mut active = Vec::new();
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, self.planet.radius_km, self.planet.g);
+                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
                 let (lo, hi) = (t0.max(start), t1.min(end));
                 if !(lo <= hi) || !(value > 0.0 || death > 0.0) {
@@ -664,7 +664,7 @@ impl CataclysmWorld {
         let mut out = Vec::new();
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, self.planet.radius_km, self.planet.g);
+                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, end) = (n.t_start + delay, n.t_end + delay);
                 let ov = t1.min(end) - t0.max(start);
                 if !(ov >= 0.0) || !(value > 0.0 || death > 0.0) || !(death > 0.0) {

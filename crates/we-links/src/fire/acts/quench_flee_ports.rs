@@ -13,7 +13,6 @@ pub(super) fn apply_quench(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
     let water = water_held(s, a);
     let kg: f64 = water.iter().filter_map(|w| s.items.get(w)).map(|x| f64::from(x.water_units)).sum();
     let t_w = water.first().and_then(|w| s.items.get(w)).and_then(|x| x.temp_c).or(s.air_c());
-    let boil = boil_c(s);
     let r = reach_m(s, a);
     let cover = math::PI * r * r;
     let use_water = |s: &mut Scene| {
@@ -44,16 +43,17 @@ pub(super) fn apply_quench(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
             let is_cell = matches!(s.fire.fires.get(&fid).map(|f| &f.body), Some(FireBody::Cell(_)));
             let area = s.fire.fires.get(&fid).map_or(0.0, source_area_m2);
             let small = !is_cell && p <= s.config.small_flame_w;
-            if !small && kg <= 0.0 {
+            if small {
+                return quench_fire(s, fid);
+            }
+            if kg <= 0.0 {
                 return ActionResult { done: false, feel: Some(Feel::Partial), reason: Some(PortFail::NoWater), target: Target::Fire(fid), ..Default::default() };
             }
             let Some(t) = t_w else {
-                if small {
-                    return quench_fire(s, fid);
-                }
                 s.gap(LinkId::FireActs, "fire.quench_temp", "no water temperature");
                 return ActionResult::refused(PortFail::NoEnv);
             };
+            let Some(boil) = boil_c(s) else { return ActionResult::refused(PortFail::NoEnv) };
             // a cell: the spec criterion (the cells in reach are drowned, or the moment's cooling beats
             // the cell's power). A large source (bug 8): its bed lies within reach, so it must be
             // drowned by enough water (DROWN_KG_M2 over the bed) or the water must hold it below
@@ -64,10 +64,8 @@ pub(super) fn apply_quench(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
                 let drowned = area <= cover && kg >= DROWN_KG_M2 * area;
                 drowned || water_cooling_at_w(kg, dt.max(QUENCH_HOLD_S), t, boil) >= p
             };
-            if small || ok {
-                if !small {
-                    use_water(s);
-                }
+            if ok {
+                use_water(s);
                 quench_fire(s, fid)
             } else {
                 ActionResult { done: false, feel: Some(Feel::Partial), reason: Some(PortFail::NoWater), target: Target::Fire(fid), ..Default::default() }
@@ -78,6 +76,7 @@ pub(super) fn apply_quench(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
             if kg <= 0.0 {
                 return ActionResult::refused(PortFail::NoWater);
             }
+            let Some(boil) = boil_c(s) else { return ActionResult::refused(PortFail::NoEnv) };
             let cooling = water_cooling_at_w(kg, dt, t, boil);
             let ok = s.fire.room.as_mut().is_some_and(|rf| {
                 let here = rf.here;
@@ -173,14 +172,17 @@ pub(super) fn port_heat(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     if !s.fire.heat_jobs.contains_key(&a) {
         let Some(item) = c.patient.item().or_else(|| s.held_items(a).first().copied()) else { return PortReply::fail(PortFail::NoItem) };
         let Some(it) = s.items.get(&item).cloned() else { return PortReply::fail(PortFail::NoItem) };
-        let air = s.air_c().unwrap_or(20.0);
+        let Some(air) = s.air_c() else {
+            s.gap(LinkId::FireActs, "fire.heat.air_c", item.0);
+            return PortReply::fail(PortFail::NoEnv);
+        };
         let method = c.method.as_deref().unwrap_or("warm");
         let (need, goal, melt) = match method {
             "boil" => {
                 let m = f64::from(it.water_units).max(it.cap_l.unwrap_or(1.0).round());
-                // boiling point at sea level (the world boil point needs the pressure: 100 C at 1 atm)
+                let Some(boil) = boil_c(s) else { return PortReply::fail(PortFail::NoEnv) };
                 let t0 = it.temp_c.unwrap_or(air);
-                (m * WATER_C * (100.0 - t0).max(0.0), 100.0, 0.0)
+                (m * WATER_C * (boil - t0).max(0.0), boil, 0.0)
             }
             "melt" => {
                 let m = c.amount.unwrap_or(it.mass_kg).max(0.0);
@@ -189,7 +191,10 @@ pub(super) fn port_heat(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             }
             _ => {
                 let t0 = it.temp_c.unwrap_or(air);
-                (it.mass_kg * WATER_C * (REHEAT_C - t0).max(0.0), REHEAT_C, 0.0)
+                // the water in the food gets no hotter than its boiling point in this air
+                let Some(boil) = boil_c(s) else { return PortReply::fail(PortFail::NoEnv) };
+                let goal = REHEAT_C.min(boil);
+                (it.mass_kg * WATER_C * (goal - t0).max(0.0), goal, 0.0)
             }
         };
         s.fire.heat_jobs.insert(a, super::super::HeatJob { item, need_j: need, j: 0.0, goal_c: goal, melt_kg: melt });

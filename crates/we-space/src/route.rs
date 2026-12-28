@@ -266,7 +266,8 @@ pub fn road_route(roads: &[Road], a: SiteId, b: SiteId, mode: TransportMode) -> 
     }
 }
 
-/// Normal wake time of a day, min (Borbely 1982 two-process sleep).
+/// Normal wake time per 24 h, min (Borbely 1982 two-process sleep). These three are human references: only their
+/// shares are used, of a day of any length.
 pub const NORM_WAKE_MIN: f64 = 960.0;
 pub const NORM_SLEEP_MIN: f64 = 480.0;
 /// A march day of walking, min (FM 21-18: 8 h, 32 km at 4 km/h [S]).
@@ -319,10 +320,12 @@ pub fn split_days(moving: f64, per_day: f64, day_min: f64) -> (f64, u32) {
 }
 
 /// trip_between: road route, speed (walk: the given body speed, else the mode speed), share of the day and
-/// the day split. None (with a gap) when there is no route or no speed.
-pub fn trip_between(roads: &[Road], a: SiteId, b: SiteId, mode: TransportMode, speed_ms: Option<f64>, day_min: u32, cfg: &SpaceConfig) -> Result<TripPlan, Gap> {
+/// the day split. None (with a gap) when there is no route or no speed. 'g' and 'air_density' of the place set the
+/// speed of a mode that has none of its own (`mode_speed_ms`).
+#[allow(clippy::too_many_arguments)]
+pub fn trip_between(roads: &[Road], a: SiteId, b: SiteId, mode: TransportMode, speed_ms: Option<f64>, day_min: u32, cfg: &SpaceConfig, g: f64, air_density: f64) -> Result<TripPlan, Gap> {
     let route = road_route(roads, a, b, mode).ok_or_else(|| Gap::new("space.trip.no_route"))?;
-    let v = speed_ms.filter(|v| *v > 0.0 && v.is_finite()).or_else(|| mode_speed_ms(mode, cfg)).ok_or_else(|| Gap::new("space.trip.speed"))?;
+    let v = speed_ms.filter(|v| *v > 0.0 && v.is_finite()).or_else(|| mode_speed_ms(mode, cfg, g, air_density)).ok_or_else(|| Gap::new("space.trip.speed"))?;
     let share = travel_share(mode);
     let day = f64::from(day_min.max(1));
     let per_day = share * day;
@@ -493,19 +496,20 @@ mod tests {
     #[test]
     fn trips() {
         let s = |n| SiteId { cell: CellId(n), nth: 0 };
+        use we_core::units::G0;
         let walk_v = 4.0 / 3.6;
         let per_day = 1440.0 / 3.0;
         let km = 2.0 * per_day * 60.0 * walk_v / 1000.0;
         let roads = vec![Road { a: s(1), b: s(2), km, kind: RoadKind::Road }, Road { a: s(1), b: s(2), km: km * 3.0, kind: RoadKind::Road }, Road { a: s(1), b: s(3), km: 5.0, kind: RoadKind::SeaLane }];
         let cfg = SpaceConfig::default();
-        let t = trip_between(&roads, s(1), s(2), TransportMode::Walk, Some(walk_v), 1440, &cfg).unwrap();
+        let t = trip_between(&roads, s(1), s(2), TransportMode::Walk, Some(walk_v), 1440, &cfg, G0, 1.2).unwrap();
         assert_eq!(t.days, 2);
         assert!((t.minutes - (1440.0 + per_day)).abs() < 1e-6, "{}", t.minutes);
         assert!((travel_share(TransportMode::Walk) - 1.0 / 3.0).abs() < 1e-12);
         assert_eq!(travel_share(TransportMode::Cart), 1.0);
         assert_eq!(split_days(per_day, per_day, 1440.0), (per_day, 0));
-        assert!(trip_between(&roads, s(1), s(3), TransportMode::Walk, Some(walk_v), 1440, &cfg).is_err(), "no land road");
-        assert!(trip_between(&roads, s(1), s(3), TransportMode::Boat, None, 1440, &cfg).is_ok());
+        assert!(trip_between(&roads, s(1), s(3), TransportMode::Walk, Some(walk_v), 1440, &cfg, G0, 1.2).is_err(), "no land road");
+        assert!(trip_between(&roads, s(1), s(3), TransportMode::Boat, None, 1440, &cfg, G0, 1.2).is_ok());
         assert_eq!(road_route(&roads, s(1), s(2), TransportMode::Walk).unwrap().km, km);
     }
 

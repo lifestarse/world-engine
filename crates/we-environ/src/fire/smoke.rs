@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use we_contracts::env::SmokeAt;
 use we_core::math;
+use we_core::units::{R_GAS, ZERO_CELSIUS_K};
 
 /// Soot yield, g/g (Tewarson, SFPE).
 pub const SMOKE_YIELD: f64 = 0.015;
@@ -19,8 +20,7 @@ pub const FED_CO_PPM_MIN: f64 = 35_000.0;
 pub const MIN_PLUME_WIND: f64 = 1.0;
 /// Smell threshold, g/m3 (EPA PM2.5 daily norm 35 ug/m3 as proxy).
 pub const SMELL_G_M3: f64 = 35e-6;
-/// Molar volume at 25 deg C, L/mol; CO molar mass g/mol.
-pub const MOLAR_L: f64 = 24.45;
+/// CO molar mass, g/mol.
 pub const CO_G_MOL: f64 = 28.01;
 
 /// Visibility through smoke, m: 3 / (sigma C); None (unlimited) without smoke.
@@ -32,9 +32,14 @@ pub fn visibility_m(c_g_m3: f64) -> Option<f64> {
     }
 }
 
-/// CO concentration in ppm from g/m3: C 1000 24.45 / 28.01.
-pub fn co_ppm(c_co_g_m3: f64) -> f64 {
-    c_co_g_m3.max(0.0) * 1000.0 * MOLAR_L / CO_G_MOL
+/// CO concentration in ppm (by volume) from g/m3 in air of this temperature and pressure: C / 28.01 (R T / p) 1e6.
+/// 0 without air (a pressure or temperature that is not above 0): there is no share of nothing.
+pub fn co_ppm(c_co_g_m3: f64, air_c: f64, pressure_hpa: f64) -> f64 {
+    let t = air_c + ZERO_CELSIUS_K;
+    if !(t > 0.0 && pressure_hpa > 0.0) {
+        return 0.0;
+    }
+    c_co_g_m3.max(0.0) / CO_G_MOL * (R_GAS * t / (pressure_hpa * 100.0)) * 1e6
 }
 
 /// FED accrued per minute at a CO level: ppm / 35000.
@@ -99,24 +104,30 @@ impl Plume {
     }
 }
 
-/// Smoke at a point from several plumes (summed in input order).
-pub fn smoke_at(plumes: &[Plume], p: (f64, f64), wind_ms: f64, wind_from_deg: f64) -> SmokeAt {
+/// (soot, CO) at a point from several plumes, g/m3 (summed in input order).
+fn plumes_at(plumes: &[Plume], p: (f64, f64), wind_ms: f64, wind_from_deg: f64) -> (f64, f64) {
     let (mut s, mut c) = (0.0, 0.0);
     for pl in plumes {
         let (a, b) = pl.at(p, wind_from_deg, wind_ms);
         s += a;
         c += b;
     }
-    SmokeAt { g_m3: s, co_ppm: Some(co_ppm(c)) }
+    (s, c)
+}
+
+/// Smoke at a point from several plumes, in air of 'air_c' and 'pressure_hpa'.
+pub fn smoke_at(plumes: &[Plume], p: (f64, f64), wind_ms: f64, wind_from_deg: f64, air_c: f64, pressure_hpa: f64) -> SmokeAt {
+    let (s, c) = plumes_at(plumes, p, wind_ms, wind_from_deg);
+    SmokeAt { g_m3: s, co_ppm: Some(co_ppm(c, air_c, pressure_hpa)) }
 }
 
 /// Smoke in a room, well mixed: burnt mass times yields over the volume -> (soot g/m3, CO ppm).
-pub fn smoke_in_room(burnt_kg: f64, volume_m3: f64) -> SmokeAt {
+pub fn smoke_in_room(burnt_kg: f64, volume_m3: f64, air_c: f64, pressure_hpa: f64) -> SmokeAt {
     if !(volume_m3 > 0.0) {
         return SmokeAt { g_m3: 0.0, co_ppm: None };
     }
     let g = burnt_kg.max(0.0) * 1000.0;
-    SmokeAt { g_m3: g * SMOKE_YIELD / volume_m3, co_ppm: Some(co_ppm(g * CO_YIELD / volume_m3)) }
+    SmokeAt { g_m3: g * SMOKE_YIELD / volume_m3, co_ppm: Some(co_ppm(g * CO_YIELD / volume_m3, air_c, pressure_hpa)) }
 }
 
 const GL5: [(f64, f64); 5] = [
@@ -133,7 +144,7 @@ const GL5: [(f64, f64); 5] = [
 pub fn mean_smoke_on_ray(a: (f64, f64), b: (f64, f64), plumes: &[Plume], wind_ms: f64, wind_from_deg: f64) -> f64 {
     let l = math::hypot(b.0 - a.0, b.1 - a.1);
     if !(l > 0.0) {
-        return smoke_at(plumes, a, wind_ms, wind_from_deg).g_m3;
+        return plumes_at(plumes, a, wind_ms, wind_from_deg).0;
     }
     let pt = |s: f64| (a.0 + (b.0 - a.0) * s / l, a.1 + (b.1 - a.1) * s / l);
     let ks = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0];
@@ -199,14 +210,19 @@ mod tests {
     fn basics() {
         assert!((visibility_m(0.1).unwrap() - 3.0 / 0.87).abs() < 1e-12);
         assert_eq!(visibility_m(0.0), None);
-        assert!((co_ppm(1e-3) - 1e-3 * 1000.0 * 24.45 / 28.01).abs() < 1e-12);
+        // 24.465 L/mol at 25 C and 1013.25 hPa; twice the share at half the pressure, more in warm air
+        let ppm = co_ppm(1e-3, 25.0, 1013.25);
+        assert!((ppm - 24.465 / 28.01).abs() < 1e-4, "{ppm}");
+        assert!((co_ppm(1e-3, 25.0, 506.625) - 2.0 * ppm).abs() < 1e-12);
+        assert!(co_ppm(1e-3, 50.0, 1013.25) > ppm);
+        assert_eq!(co_ppm(1e-3, 25.0, 0.0), 0.0);
         assert!((fed_rate_per_min(3500.0) - 0.1).abs() < 1e-12);
         assert_eq!(wind_to_deg(90.0), 180.0, "wind from the east blows to the west");
         let (x, y) = plume_xy((0.0, 0.0), (-10.0, 0.0), 90.0);
         assert!((x - 10.0).abs() < 1e-9 && y.abs() < 1e-9);
         assert_eq!(plume_g_m3(1.0, -5.0, 0.0, 3.0), 0.0);
         assert!(plume_g_m3(1.0, 50.0, 0.0, 3.0) > plume_g_m3(1.0, 50.0, 20.0, 3.0));
-        let r = smoke_in_room(1.0, 50.0);
+        let r = smoke_in_room(1.0, 50.0, 20.0, 1013.25);
         assert!((r.g_m3 - 15.0 / 50.0).abs() < 1e-12);
     }
 
@@ -220,7 +236,7 @@ mod tests {
         let mut s = 0.0;
         for i in 0..n {
             let t = (i as f64 + 0.5) / n as f64;
-            s += smoke_at(&pl, (30.0, -40.0 + 80.0 * t), 2.0, 270.0).g_m3;
+            s += smoke_at(&pl, (30.0, -40.0 + 80.0 * t), 2.0, 270.0, 15.0, 1013.25).g_m3;
         }
         let dense = s / n as f64;
         assert!((m - dense).abs() / dense < 1e-3, "{m} {dense}");

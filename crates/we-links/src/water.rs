@@ -21,8 +21,6 @@ pub const UNIT_KG: f64 = 1.0;
 pub const DRY_KG: f64 = 1e-3;
 /// Skin temperature for melting snow on clothes, C.
 pub const SKIN_C: f64 = 33.0;
-/// Solar constant, W/m2.
-pub const SOLAR_CONSTANT: f64 = 1361.0;
 /// Clear-sky transmittance of the atmosphere (broadband, mid-latitude) // [unverified]
 pub const CLEAR_SKY_T: f64 = 0.7;
 /// Cover of a built shelter (wind cut share) // [unverified]
@@ -518,8 +516,10 @@ mod tests {
     fn rain_and_sun() {
         assert!((rain_kg(1.0, 1.0, 3600.0) - 1.0).abs() < 1e-12);
         assert!(pot_area(0.002) > 0.0);
-        assert_eq!(solar_w_m2(SOLAR_CONSTANT, -5.0, 0.0), 0.0);
-        assert!(solar_w_m2(SOLAR_CONSTANT, 60.0, 0.0) > solar_w_m2(SOLAR_CONSTANT, 60.0, 1.0));
+        let sun = crate::fixtures::place().1;
+        assert_eq!(solar_w_m2(sun, -5.0, 0.0), 0.0);
+        assert!(solar_w_m2(sun, 60.0, 0.0) > solar_w_m2(sun, 60.0, 1.0));
+        assert!((solar_w_m2(0.5 * sun, 60.0, 0.0) - 0.5 * solar_w_m2(sun, 60.0, 0.0)).abs() < 1e-9, "half the sunlight, half the power");
         assert!(dry_kg(500.0, 20.0, 0.3, 1.0, 60.0) > dry_kg(0.0, 20.0, 0.3, 1.0, 60.0));
     }
 

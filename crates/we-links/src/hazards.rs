@@ -379,23 +379,21 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         s.hazards.ledger = Some(ledger);
         return out;
     };
-    let settle = match s.hazards.settle {
-        Some(x) => x,
-        None => {
-            // a site set by the host without the settlement figures: one-resident disc, 24 h day
-            s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
-            SceneSettle { settle_km: we_sim::hazards::sim_footprint_km(1), day_min: 1440 }
-        }
+    if s.hazards.settle.is_none() {
+        // a site set by the host without the settlement figures: neither its disc nor its day is known
+        s.gap(LinkId::Hazards, "hazards.no_settle", format!("{site_id:?}"));
+    }
+    if s.hazards.building.is_none() {
+        // the site's facts were set by the host without the building: no class to resolve with
+        s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
+    }
+    let (Some(settle), Some((class, roof))) = (s.hazards.settle, s.hazards.building) else {
+        s.hazards.ledger = Some(ledger);
+        return out;
     };
     let tables = hz::tables_for(&site, settle.day_min as f64);
     let dice = we_sim::hazards::site_dice(s.seed, site_id);
     let params = hz::HazardParams::default();
-    let Some((class, roof)) = s.hazards.building else {
-        // the site's facts were set by the host without the building: no class to resolve with
-        s.gap(LinkId::Hazards, "hazards.no_building", format!("{:?}", s.place));
-        s.hazards.ledger = Some(ledger);
-        return out;
-    };
     // The settlement graph of the daily step with the scene place as it is now: a slide or a strike
     // that lands on another place does nothing here. The scene place stays in the building the graph has
     // it in, since a roof strike picks buildings. A place the graph does not know is one more place.

@@ -767,7 +767,6 @@
   "ice_c_j_kg_k": 2100,
   "fusion_j_kg": 334000,
   "vaporization_j_kg": 2257000,
-  "boil_c_sea_level": 100,
   "new_snow_kg_m3": 100,
   "water_kg_l": 1
  }

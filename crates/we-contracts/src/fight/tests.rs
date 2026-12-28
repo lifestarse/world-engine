@@ -135,6 +135,10 @@ fn state_queries() {
     assert_eq!(st.active(), vec![p(1)]);
     let back: FightState = parse(&to_json(&st).unwrap()).unwrap();
     assert_eq!(back, st);
+    // the gravity of the place is always written and never guessed
+    let mut v = serde_json::to_value(&st.env).unwrap();
+    assert!(v.as_object_mut().unwrap().remove("gravity").is_some());
+    assert!(serde_json::from_value::<FightEnv>(v).unwrap_err().to_string().contains("gravity"));
     // the sound levels of the fight are numbers when they are given
     for (blow, ambient, ok) in [(Some(80.0), Some(30.0), true), (Some(f64::NAN), None, false), (None, Some(f64::INFINITY), false)] {
         let mut loud = st.clone();

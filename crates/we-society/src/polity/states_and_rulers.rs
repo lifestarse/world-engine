@@ -135,8 +135,10 @@ impl PolitySim {
 
     pub(super) fn event(&mut self, kind: PKind, scope: Scope, state: Option<u32>, other: Option<u32>, prov: Option<u32>, settlement: Option<u32>, causes: Vec<PCause>) -> u32 {
         let id = self.log.events.len() as u32;
-        let day = (mix(self.year_key(), e_event(id), ch::DAY) % 365) as u16;
-        self.log.events.push(PEvent { id, year: self.st.year, day, kind, scope, state, other, prov, settlement, causes });
+        // A whole number of time ticks, so that `t()` stays inside its year.
+        let ticks = crate::world::TICKS as u64;
+        let frac = (mix(self.year_key(), e_event(id), ch::DAY) % ticks) as f64 / ticks as f64;
+        self.log.events.push(PEvent { id, year: self.st.year, frac, kind, scope, state, other, prov, settlement, causes });
         id
     }
 

@@ -247,6 +247,8 @@ impl<S: EventStore> Engine<S> {
             None => None,
         };
         let have = abilities(&facts.species);
+        let site = self.st.people.get(person).and_then(|p| self.st.sites.get(p.core.site));
+        let year = site.and_then(|s| crate::stage::year_at(&self.or, self.st.epoch, s.lon, self.st.now));
         let mut x = PafFacts {
             caps: Some(paf::Caps::ALL.iter().copied().filter(|c| have.contains(c.key())).collect()),
             flags: self.known_flags(person, facts),
@@ -255,6 +257,8 @@ impl<S: EventStore> Engine<S> {
             place_id: facts.place.id,
             tempo: facts.tempo(),
             day_min: self.st.step_ctx(person, self.st.now).day_min,
+            year_days: year.map(|y| y.0),
+            year_frac: year.map(|y| y.1),
             ..PafFacts::default()
         };
         if let Some(s) = step_s {

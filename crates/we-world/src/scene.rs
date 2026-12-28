@@ -200,8 +200,8 @@ impl SceneRun {
     }
 }
 
-/// The body environment of a cast member: the scene's own point; a scene without one takes the
-/// site's `outside`, where only the slope is known without weather. A room without a point
+/// The body environment of a cast member: the scene's own point in the gravity and air of the scene; a
+/// scene without one takes the site's `outside`, where only the slope is known without weather. A room without a point
 /// still has a level, dry floor (as `surround::inside_point` and the dwelling of `we_sim::sky`),
 /// and its light is unknown: the ground and the light outside are not those of the room.
 fn body_env_in(
@@ -210,7 +210,11 @@ fn body_env_in(
     outside: impl FnOnce() -> we_contracts::body::BodyEnv,
 ) -> we_contracts::body::BodyEnv {
     if let Some(e) = s.env.as_ref() {
-        return e.body_env(Some(b.bsa_m2()));
+        return we_contracts::body::BodyEnv {
+            gravity_ms2: Some(s.gravity),
+            pressure_hpa: s.air_bar.map(|p| 1000.0 * p),
+            ..e.body_env(Some(b.bsa_m2()))
+        };
     }
     let out = outside();
     if s.light == Light::Outdoor {

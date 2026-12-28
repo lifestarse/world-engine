@@ -84,17 +84,18 @@ pub fn medium_loss_db(s: &Scene, from: ActorId, to: ActorId) -> f64 {
 pub fn hears(s: &Scene, speaker: ActorId, volume: Volume, maskers: &[(ActorId, Volume)]) -> BTreeMap<ActorId, HearLevel> {
     let mut out = BTreeMap::new();
     let Some(p) = s.pos(speaker) else { return out };
+    let absorption = crate::perception::absorption_db_m(s);
     for o in s.actors.values().filter(|o| o.id != speaker && o.alive && !o.unconscious) {
         let Some(q) = o.pos else { continue };
         let mut levels = vec![crate::perception::background_at(s, q)];
         for (m, v) in maskers.iter().filter(|(m, _)| *m != speaker && *m != o.id) {
             if let Some(mp) = s.pos(*m) {
-                levels.push(sound::level_at(sound::voice_db(*v), mp.dist(q), medium_loss_db(s, *m, o.id)));
+                levels.push(sound::level_at(sound::voice_db(*v), mp.dist(q), medium_loss_db(s, *m, o.id), absorption));
             }
         }
         let bg = sound::energy_sum(&levels);
         let wall = crate::perception::barrier(s, p, q).map_or(0.0, |b| b.sound_loss_db);
-        let sig = sound::level_at(sound::voice_db(volume), p.dist(q), wall + medium_loss_db(s, speaker, o.id));
+        let sig = sound::level_at(sound::voice_db(volume), p.dist(q), wall + medium_loss_db(s, speaker, o.id), absorption);
         out.insert(o.id, sound::hear_level(sig, bg, o.hearing_loss_db, true));
     }
     out

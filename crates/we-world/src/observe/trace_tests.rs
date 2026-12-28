@@ -279,7 +279,7 @@ fn a_moonlit_night_is_as_light_for_the_observation_as_for_the_scene() {
 
     for (place, light) in [(street, Light::Outdoor), (home, Light::Window)] {
         assert_eq!(e.graphs[&site].place(place).unwrap().light, light);
-        let mut sc = we_links::scene::Scene::new(e.seed, "t.moon", SceneKind::Daily, place, at, 6.0, 10.0);
+        let mut sc = we_links::scene::Scene::new(e.seed, "t.moon", SceneKind::Daily, place, at, 6.0, 10.0, &e.or.bare.physics, e.or.bare.sun_w_m2);
         sc.light = light;
         e.refresh_env(&mut sc, site, false, &mut crate::upkeep::EnvCache::default(), at);
         let scene = sc.lux().unwrap();

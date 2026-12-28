@@ -150,7 +150,8 @@ impl From<&StateCard> for we_contracts::polity::PolityCard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct MonthRow {
-    pub month: u8,
+    /// From 0; the planet's months laid over the polity year.
+    pub month: u32,
     pub people: f64,
     pub tax: i64,
     pub food: f64,
@@ -159,7 +160,8 @@ pub struct MonthRow {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DayRow {
     pub year: Year,
-    pub day: u16,
+    /// Local day of the polity year, from 0.
+    pub day: u32,
     pub population: u64,
     pub grain_price: f64,
     pub food: f64,
@@ -226,7 +228,7 @@ pub enum Detail {
 pub struct View {
     pub home: SettlementView,
     pub days: Vec<DayRow>,
-    pub own: Option<(StateCard, Option<[MonthRow; 12]>)>,
+    pub own: Option<(StateCard, Option<Vec<MonthRow>>)>,
     pub neighbours: Vec<(u32, Option<LedgerRow>)>,
     pub far: Vec<SummaryLine>,
 }
@@ -272,9 +274,10 @@ impl PolityWorld {
         self.now.div_euclid(TICKS)
     }
 
-    /// Day of the year of "now".
-    pub fn today(&self) -> u16 {
-        ((self.now.rem_euclid(TICKS) * 365) / TICKS) as u16
+    /// Local day of the polity year of "now".
+    pub fn today(&self) -> u32 {
+        let day = (self.now.rem_euclid(TICKS) as f64 * self.sim.cfg.days_per_year / TICKS as f64).floor() as u32;
+        day.min(self.sim.cfg.local_days() - 1)
     }
 
     /// advance(years >= 0), only forward.
@@ -506,23 +509,28 @@ impl PolityWorld {
         rows.get((year - first) as usize).copied()
     }
 
-    /// monthly(state, year): 12 rows; taxes peak after harvest, population interpolates linearly, food
-    /// + 0.5 cos((m - peak) pi / 6).
-    pub fn monthly(&self, id: u32, year: Year) -> Option<[MonthRow; 12]> {
+    /// monthly(state, year): one row per month of the planet in the polity year; taxes peak after harvest,
+    /// population interpolates linearly, food + 0.5 cos(2 pi (m - harvest) / months of a planet year). A
+    /// planet without seasons has neither the peak nor the wave.
+    pub fn monthly(&self, id: u32, year: Year) -> Option<Vec<MonthRow>> {
         let row = self.ledger(id, year)?;
         let s = self.sim.state(id)?;
         let north = self.sim.cfg.lat[s.capital as usize] >= 0.0;
-        let peak = if north { 8.0 } else { 2.0 };
-        let tax = card::monthly_tax(math::round_half_even(row.tax) as i64, north);
-        Some(std::array::from_fn(|m| {
-            let mf = m as f64;
-            MonthRow { month: m as u8, people: row.p0 + (row.p1 - row.p0) * mf / 12.0, tax: tax[m], food: (row.food + 0.5 * math::cos((mf - peak) * std::f64::consts::PI / 6.0)).max(0.0) }
-        }))
+        let cfg = &self.sim.cfg;
+        let (peak, cycle) = (cfg.harvest_month(year, north), cfg.season_months());
+        let tax = card::monthly_tax(math::round_half_even(row.tax) as i64, cfg.months, peak, cycle);
+        let rows = (0..cfg.months).zip(tax).map(|(month, tax)| {
+            let mf = f64::from(month);
+            let wave = peak.map_or(0.0, |p| 0.5 * math::cos(2.0 * std::f64::consts::PI * (mf - p) / cycle));
+            MonthRow { month, people: row.p0 + (row.p1 - row.p0) * mf / f64::from(cfg.months), tax, food: (row.food + wave).max(0.0) }
+        });
+        Some(rows.collect())
     }
 
-    /// daily(settlement, start_day, days) of the running year: population interpolated between this year
-    /// and the next (clone step); days after today are forecast and hold today's population.
-    pub fn daily(&self, i: u32, start_day: u16, days: u16) -> Result<Vec<DayRow>, PolityError> {
+    /// daily(settlement, start_day, days) of the running year, in local days of the planet: population
+    /// interpolated between this year and the next (clone step); days after today are forecast and hold
+    /// today's population.
+    pub fn daily(&self, i: u32, start_day: u32, days: u32) -> Result<Vec<DayRow>, PolityError> {
         let v = self.settlement(i)?;
         let year = self.year();
         let next = self.peek().pop(i as usize) as f64;
@@ -531,13 +539,15 @@ impl PolityWorld {
         let north = v.lat >= 0.0;
         let food = v.state.and_then(|s| self.sim.state(s)).map_or(card::STATELESS_FOOD, |s| s.food);
         let kd = rngx::key(self.seed(), DOM_PLACE, ("grain", i, year));
-        let pop_on = |d: u16| math::round_half_even(p0 + (next - p0) * f64::from(d) / 365.0).max(0.0) as u64;
-        let end = (u32::from(start_day) + u32::from(days)).min(365) as u16;
-        Ok((start_day.min(365)..end)
+        let cfg = &self.sim.cfg;
+        let (per_year, last) = (cfg.days_per_year, cfg.local_days());
+        let share = |d: u32| (f64::from(d) / per_year).min(1.0);
+        let pop_on = |d: u32| math::round_half_even(p0 + (next - p0) * share(d)).max(0.0) as u64;
+        Ok((start_day.min(last)..start_day.saturating_add(days).min(last))
             .map(|d| {
                 let forecast = d > today;
                 let population = pop_on(if forecast { today } else { d });
-                let (pf, df) = card::season(u32::from(d), north);
+                let (pf, df) = card::season(cfg.season_phase(year, share(d)), north);
                 let urban = if v.population > 0 { (v.urban as f64 * population as f64 / v.population as f64) as u64 } else { 0 };
                 DayRow {
                     year,
@@ -545,8 +555,8 @@ impl PolityWorld {
                     population,
                     grain_price: v.card.prices.grain * pf * (0.97 + 0.06 * rngx::unit(kd, u64::from(d), 0)),
                     food: (food + df).max(0.0),
-                    market: v.card.market != card::Market::None && card::market_day(self.seed(), i, u32::from(d)),
-                    crimes: card::crimes_on(self.seed(), i, year, u32::from(d), v.card.crime_per_1000_y, urban),
+                    market: v.card.market != card::Market::None && card::market_day(self.seed(), i, d),
+                    crimes: card::crimes_on(self.seed(), i, year, d, v.card.crime_per_1000_y, urban, per_year),
                     forecast,
                 }
             })
@@ -922,9 +932,12 @@ mod tests {
         w.advance(0.25).unwrap();
         let id = w.states(true)[0];
         let cap = w.state_card(id).unwrap().capital;
-        let rows = w.daily(cap, 0, 365).unwrap();
-        assert_eq!(rows.len(), 365);
+        let n = w.sim.cfg.local_days();
+        assert!((365..=366).contains(&n), "an Earth has {n} days");
+        let rows = w.daily(cap, 0, n + 100).unwrap();
+        assert_eq!(rows.len(), n as usize);
         let today = w.today();
+        assert_eq!(today, (0.25 * w.sim.cfg.days_per_year).floor() as u32);
         assert!(rows.iter().all(|r| r.forecast == (r.day > today)));
         assert!(rows.iter().any(|r| r.market));
         assert_eq!(w.observe(cap, PlaceRef::Settlement(cap)), Detail::Daily);
@@ -935,6 +948,70 @@ mod tests {
         let v = w.view(cap).unwrap();
         assert_eq!(v.days.len(), 7);
         assert!(v.own.is_some());
+    }
+
+    /// The Earth's harvest falls in the ninth month of the north and in the third of the south.
+    #[test]
+    fn the_months_of_an_earth() {
+        let mut w = world();
+        let id = w.states(true)[0];
+        let cap = w.sim.state(id).unwrap().capital as usize;
+        for (lat, peak) in [(40.0, 8), (-40.0, 2)] {
+            w.sim.cfg.lat[cap] = lat;
+            // The first year of the sky: the two years differ by a quarter of a day a year.
+            w.sim.cfg.season_origin = w.year() - 1;
+            let m = w.monthly(id, w.year() - 1).unwrap();
+            assert_eq!(m.len(), 12);
+            assert_eq!(m.iter().max_by_key(|r| r.tax).unwrap().month, peak, "latitude {lat}: {m:?}");
+        }
+    }
+
+    /// Days, months and harvests are the planet's: a day of 12 h and a year of 100 standard days give 730
+    /// days, 15 months of 4 to the year and 3 or 4 harvests in one polity year.
+    #[test]
+    fn a_fast_planet_has_its_own_days_months_and_harvests() {
+        let sim = crate::polity::tests::sim_on(|c| {
+            (c.solar_day_h, c.year_days) = (12.0, 100.0);
+            c.calendar = Some(we_contracts::world::PlanetCalendar { months: 4, equinox_offset_s: -20.0 * 86_400.0, obliquity_deg: 25.0, tidally_locked: false });
+        });
+        let mut w = PolityWorld::new(sim);
+        w.advance(3.5).unwrap();
+        assert_eq!((w.sim.cfg.local_days(), w.sim.cfg.months, w.today()), (730, 15, 365));
+        let id = w.states(true)[0];
+        let m = w.monthly(id, w.year() - 1).unwrap();
+        let row = w.ledger(id, w.year() - 1).unwrap();
+        assert_eq!((m.len(), m.iter().map(|r| r.tax).sum::<i64>()), (15, math::round_half_even(row.tax) as i64));
+        // Grain is cheapest at each harvest: once every 200 local days, not once in the polity year.
+        let cfg = &w.sim.cfg;
+        let price = |d: u32| card::season(cfg.season_phase(w.year(), f64::from(d) / cfg.days_per_year), true).0;
+        let harvests: Vec<u32> = (1..729).filter(|d| price(*d) < price(d - 1) && price(*d) <= price(d + 1)).collect();
+        assert!((3..=4).contains(&harvests.len()) && harvests.windows(2).all(|h| (199..=201).contains(&(h[1] - h[0]))), "{harvests:?}");
+        let cap = w.state_card(id).unwrap().capital;
+        assert_eq!(w.daily(cap, 700, 100).unwrap().iter().map(|r| r.day).collect::<Vec<_>>(), (700..730).collect::<Vec<_>>());
+        assert_eq!(w.daily(cap, u32::MAX, 7).unwrap(), vec![]);
+    }
+
+    /// Without a tilt, with a locked sun or without a sky there is no season: equal taxes, a steady price.
+    #[test]
+    fn a_planet_without_seasons_has_none() {
+        use we_contracts::world::PlanetCalendar;
+        let cal = PlanetCalendar { months: 12, equinox_offset_s: 0.0, obliquity_deg: 23.0, tidally_locked: false };
+        for (what, calendar) in [
+            ("no tilt", Some(PlanetCalendar { obliquity_deg: 1.0, ..cal })),
+            ("upside down without a tilt", Some(PlanetCalendar { obliquity_deg: 179.0, ..cal })),
+            ("locked", Some(PlanetCalendar { tidally_locked: true, ..cal })),
+            ("no sky", None),
+        ] {
+            let sim = crate::polity::tests::sim_on(|c| (c.solar_day_h, c.calendar) = (30.0, calendar));
+            let mut w = PolityWorld::new(sim);
+            w.advance(2.0).unwrap();
+            // The day of a locked planet is the accounting day.
+            assert_eq!(w.sim.cfg.local_days(), if what == "locked" { 365 } else { 292 }, "{what}");
+            assert_eq!(w.sim.cfg.season_phase(w.year(), 0.3), None, "{what}");
+            let m = w.monthly(w.states(true)[0], w.year() - 1).unwrap();
+            assert_eq!(m.len(), 12, "{what}");
+            assert!(m.iter().all(|r| (r.tax - m[0].tax).abs() <= 12 && r.food == m[0].food), "{what}: {m:?}");
+        }
     }
 
     #[test]

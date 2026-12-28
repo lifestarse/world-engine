@@ -139,22 +139,34 @@ pub struct TempGapHours {
     pub hours_left: u32,
 }
 
-/// The hours a window gap still needs; None when there is no window gap (temperature known, or a depth gap).
+/// The hours a window gap still needs; None when there is no window gap (temperature known, or a depth gap). At the
+/// reference pressure `weather::P0_HPA`; `temp_gap_hours_at` takes that of the place.
 pub fn temp_gap_hours(h: &Hydro, temp: Option<&WaterTempState>, law: &ChannelLaw) -> Option<TempGapHours> {
+    temp_gap_hours_at(h, temp, law, crate::weather::P0_HPA)
+}
+
+/// `temp_gap_hours` under the air pressure of the place.
+pub fn temp_gap_hours_at(h: &Hydro, temp: Option<&WaterTempState>, law: &ChannelLaw, pressure_hpa: f64) -> Option<TempGapHours> {
     let d = body_depth(h, law).ok()?;
     let (code, done) = match temp {
         None => ("env.water.no_history", 0),
         Some(s) if !s.full() => ("env.water.window", s.hours),
         Some(_) => return None,
     };
-    let need = crate::water_temp::hours_needed(d);
+    let need = crate::water_temp::hours_needed_at(d, pressure_hpa);
     Some(TempGapHours { code, hours_needed: need, hours_left: u64::from(need).saturating_sub(done).try_into().unwrap_or(u32::MAX) })
 }
 
 /// Water at a point: None when dry. 'temp' is the incremental water temperature of the body (or None).
 /// The direction of the current is the one the hydrology gives; without it `flow_to` stays None, also when
-/// `flow_ms` > 0, and whoever needs the direction reports a gap.
+/// `flow_ms` > 0, and whoever needs the direction reports a gap. The hours of a temperature gap are those of the
+/// reference pressure; `water_at_pressure` takes that of the place.
 pub fn water_at(cell: &WaterCell, h: &Hydro, temp: Option<&WaterTempState>, height_m: f64, swim_frac: f64, law: &ChannelLaw) -> Option<WaterAt> {
+    water_at_pressure(cell, h, temp, height_m, swim_frac, law, crate::weather::P0_HPA)
+}
+
+/// `water_at` under the air pressure of the place.
+pub fn water_at_pressure(cell: &WaterCell, h: &Hydro, temp: Option<&WaterTempState>, height_m: f64, swim_frac: f64, law: &ChannelLaw, pressure_hpa: f64) -> Option<WaterAt> {
     let mut depth = 0.0;
     let mut flow = 0.0;
     if let Some(d) = cell.depth_m {
@@ -198,7 +210,7 @@ pub fn water_at(cell: &WaterCell, h: &Hydro, temp: Option<&WaterTempState>, heig
         flow_to: h.flow_to_deg.map(Compass::new),
         temp_c: t,
         temp_gap: gap.and_then(|g| CodeKey::new(g).ok()),
-        temp_hours_needed: if t.is_none() { temp_gap_hours(h, temp, law).map(|g| g.hours_needed) } else { None },
+        temp_hours_needed: if t.is_none() { temp_gap_hours_at(h, temp, law, pressure_hpa).map(|g| g.hours_needed) } else { None },
         bottom: cell.bottom.clone().or_else(|| h.bottom.clone()).unwrap_or_else(|| pk("unknown")),
         kind: pk(h.kind.map_or("unknown", WaterKind::key)),
         wade: wade_level(depth, height_m, swim_frac).unwrap_or(WadeLevel::Swim),

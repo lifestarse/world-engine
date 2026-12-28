@@ -458,8 +458,9 @@ impl PEnt {
 }
 
 impl MFacts {
+    /// Facts of an actor alone. The gravity is unknown until the caller sets it from the planet.
     pub fn new(actor: MActor) -> MFacts {
-        MFacts { actor, place: MPlace::default(), ents: BTreeMap::new(), step_s: 6.0, g: Some(G0), in_scene: true, process: None }
+        MFacts { actor, place: MPlace::default(), ents: BTreeMap::new(), step_s: 6.0, g: None, in_scene: true, process: None }
     }
 
     pub fn with(mut self, e: PEnt) -> MFacts {

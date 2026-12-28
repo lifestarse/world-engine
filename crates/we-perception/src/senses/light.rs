@@ -30,12 +30,6 @@ pub const FOREST_HIDE_L: f64 = 2.0;
 pub const SMOKE_EXTINCTION_M2_G: f64 = we_contracts::perception::SMOKE_EXTINCTION_M2_G;
 /// Underwater sight edge, m \[unverified; y = 4.8/c, Zaneveld & Pegau 2003; 10 m <=> c = 0.48 /m\].
 pub const WATER_SIGHT_M: f64 = 10.0;
-/// Fallback scene light, lx: day; end of civil twilight (Schlyter; IES Lighting Handbook); night \[REG\].
-pub const LUX_DAY: f64 = 10_000.0;
-pub const LUX_TWILIGHT: f64 = 3.4;
-pub const LUX_NIGHT_DEFAULT: f64 = 0.05;
-/// Lit streets, lx (EN 13201-2 class P, 2-15 lx).
-pub const LUX_STREET: f64 = 10.0;
 /// Starlight, lx (sky_light.STARLIGHT_LUX).
 pub const STARLIGHT_LUX: f64 = 0.001;
 /// Koschmieder constant for 2 % contrast threshold: V = 3.912 / beta.
@@ -235,29 +229,6 @@ pub fn lux_at(pos: Pos3, base: f64, lights: &[(Pos3, f64)]) -> f64 {
         s += cd.max(0.0) / (r * r);
     }
     s
-}
-
-/// Day phase of the fallback scene light.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DayPhase {
-    Day,
-    Twilight,
-    Night,
-}
-
-/// A given lux wins over the phase word (0.0 included); lit places get at least 10 lx.
-pub fn phase_lux(phase: DayPhase, lit: bool, lux: Option<f64>) -> f64 {
-    let base = lux.unwrap_or(match phase {
-        DayPhase::Day => LUX_DAY,
-        DayPhase::Twilight => LUX_TWILIGHT,
-        DayPhase::Night => LUX_NIGHT_DEFAULT,
-    });
-    if lit {
-        base.max(LUX_STREET)
-    } else {
-        base
-    }
 }
 
 /// Inputs of `detect_range_m` beyond light and level.

@@ -73,7 +73,10 @@ impl DailySystem {
     pub(super) fn run_as(self, st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, mode: DayMode) -> Vec<SimEvent> {
         let mut out = Vec::new();
         let now = at.minute().0;
-        let day_min = st.sites.get(site).map(|s| s.day_min).unwrap_or(1440);
+        let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else {
+            out.extend(st.gap(crate::state::UNKNOWN_SITE_GAP, format!("{site:?}")));
+            return out;
+        };
         match self {
             DailySystem::Arrivals => {
                 for (t, who, place) in st.whereabouts.arrive_due(at) {

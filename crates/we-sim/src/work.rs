@@ -37,7 +37,10 @@ pub(crate) fn withhold_in_custody(st: &mut WorldState, site: SiteId, first: Loca
 pub fn judge_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let cal = crate::time::week_calendar(st.seed);
-    let day_min = st.sites.get(site).map(|s| s.day_min).unwrap_or(1440);
+    let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else {
+        out.extend(st.gap(crate::state::UNKNOWN_SITE_GAP, format!("{site:?}")));
+        return out;
+    };
     let active = st.sites.get(site).is_some_and(|s| s.lod == we_core::sched::Lod::Active || s.lod == we_core::sched::Lod::Scene);
     if !active {
         // Off-screen days are lived by the background summary; attendance is not judged (no place events).

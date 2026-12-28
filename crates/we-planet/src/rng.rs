@@ -24,6 +24,7 @@ pub const DOMAINS: &[Domain] = &[STREAM_DOMAIN, MEANDER_DOMAIN];
 pub mod names {
     pub const STAR: &str = "star";
     pub const PLANET: &str = "planet";
+    pub const PERIHELION: &str = "perihelion";
     pub const INTERIOR: &str = "interior";
     pub const ATMOSPHERE: &str = "atmosphere";
     pub const RELIEF: &str = "relief";

@@ -22,7 +22,7 @@ fn site() -> SiteId {
 fn small_world(seed: u64, or: &WorldOracles, n: usize) -> (WorldState, Vec<PersonId>) {
     let now = Instant::at_minute(10_000);
     let mut st = WorldState::new(WorldSeed(seed), now);
-    let mut a = SiteState::new(site(), 45.0, 10.0, now);
+    let mut a = SiteState::new(site(), 45.0, 10.0, now, 1440);
     a.lod = Lod::Active;
     a.population = 800;
     st.add_site(a);
@@ -352,7 +352,7 @@ fn planet_refine_gives_a_real_patch_ground() {
     assert_eq!(g.tiles.len(), crate::patch::GRID * crate::patch::GRID);
     assert!(g.t_c.is_finite());
     let (p, t) = crate::patch::planet_land_means(&planet).expect("means");
-    let eco = crate::patch::PatchGround::eco_of(&r, p, t);
+    let eco = crate::patch::PatchGround::eco_of(&r, p, t, 1.0);
     assert!(eco.rich_land.is_finite() && eco.rich_land >= 0.0);
     // Same planet, same ground.
     let again = crate::patch::PatchGround::of_planet(&planet, land.lat, land.lon, Some(24.0)).expect("ground");

@@ -120,6 +120,10 @@ fn conditions() -> PlanetConditions {
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
         fingerprint: Hash128([7; 16]),
+        air_gas_constant: 270.0,
+        air_cp_j_kg_k: 950.0,
+        lapse_k_per_km: 7.1,
+        calendar: Some(PlanetCalendar { months: 9, equinox_offset_s: -4.0e6, obliquity_deg: 31.0, tidally_locked: false }),
     }
 }
 
@@ -177,4 +181,35 @@ fn planet_conditions_vents_required_and_round_trip() {
         let c = PlanetConditions { hydrothermal_vents, ..conditions() };
         assert_eq!(parse::<PlanetConditions>(&to_json(&c).unwrap()).unwrap(), c);
     }
+}
+
+#[test]
+fn planet_conditions_air_and_calendar_required_and_round_trip() {
+    for key in ["air_gas_constant", "air_cp_j_kg_k", "lapse_k_per_km", "calendar"] {
+        assert_required(&conditions(), key);
+    }
+    let skyless = PlanetConditions { calendar: None, ..conditions() };
+    for c in [conditions(), skyless] {
+        assert_eq!(parse::<PlanetConditions>(&to_json(&c).unwrap()).unwrap(), c);
+    }
+    let cal = conditions().calendar.unwrap();
+    for (bad, field) in [
+        (PlanetConditions { air_gas_constant: 0.0, ..conditions() }, "air_gas_constant"),
+        (PlanetConditions { air_cp_j_kg_k: f64::NAN, ..conditions() }, "air_cp_j_kg_k"),
+        (PlanetConditions { lapse_k_per_km: -1.0, ..conditions() }, "lapse_k_per_km"),
+        (PlanetConditions { calendar: Some(PlanetCalendar { months: 0, ..cal }), ..conditions() }, "calendar.months"),
+        (PlanetConditions { calendar: Some(PlanetCalendar { equinox_offset_s: 1.0, ..cal }), ..conditions() }, "calendar.equinox_offset_s"),
+        (PlanetConditions { calendar: Some(PlanetCalendar { obliquity_deg: 181.0, ..cal }), ..conditions() }, "calendar.obliquity_deg"),
+    ] {
+        let fields: Vec<Option<String>> = bad.errors().iter().map(|e| e.field().map(str::to_string)).collect();
+        assert_eq!(fields, [Some(field.to_string())], "{bad:?}");
+    }
+}
+
+#[test]
+fn sea_level_is_the_air_and_gravity_of_the_planet() {
+    let p = conditions().sea_level();
+    assert_eq!((p.pressure_bar, p.o2_bar, p.r_dry, p.cp_j_kg_k), (1.6, 0.2, 270.0, 950.0));
+    assert!((p.gravity_ms2 - 1.1 * we_core::units::G0).abs() < 1e-12);
+    assert!(p.check().is_ok());
 }

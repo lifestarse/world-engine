@@ -14,7 +14,7 @@ use crate::records::*;
 use crate::refine::RefineCaches;
 use crate::relief::{apply_sea_level, erode, make_relief, relief_cap};
 use crate::rng::{names, stream};
-use crate::stellar::{make_body, make_interior, make_star};
+use crate::stellar::{draw_perihelion, make_body, make_interior, make_star};
 use crate::surface::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -318,7 +318,8 @@ struct FullFile {
 /// Star, body, interior and atmosphere: the one computation shared by `describe` and `generate`.
 pub fn physics(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<(Star, Body, Interior, Atmosphere), PlanetError> {
     let star = make_star(&mut stream(seed, planet_id, names::STAR), ov);
-    let body = make_body(&mut stream(seed, planet_id, names::PLANET), &star, ov)?;
+    let perihelion = draw_perihelion(&mut stream(seed, planet_id, names::PERIHELION));
+    let body = make_body(&mut stream(seed, planet_id, names::PLANET), &star, perihelion, ov)?;
     let inner = make_interior(&mut stream(seed, planet_id, names::INTERIOR), &star, &body, ov);
     let atm = make_atmosphere(&mut stream(seed, planet_id, names::ATMOSPHERE), &star, &body, &inner, ov);
     Ok((star, body, inner, atm))
@@ -328,7 +329,12 @@ pub fn physics(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<(Star,
 pub fn may_have_life(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<bool, PlanetError> {
     ov.validate()?;
     let star = make_star(&mut stream(seed, planet_id, names::STAR), ov);
-    let body = make_body(&mut stream(seed, planet_id, names::PLANET), &star, ov)?;
+    let body = make_body(
+        &mut stream(seed, planet_id, names::PLANET),
+        &star,
+        draw_perihelion(&mut stream(seed, planet_id, names::PERIHELION)),
+        ov,
+    )?;
     if body.flux_earth >= 1.107 {
         return Ok(false); // liquid water is impossible in make_atmosphere
     }

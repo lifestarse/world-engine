@@ -287,7 +287,7 @@ mod tests {
         let or = we_sim::WorldOracles::bare();
         let (mut st, _) = world();
         let site = SiteId { cell: CellId(0), nth: 0 };
-        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, start()));
+        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, start(), 1440));
         let who = st.add_person(&or, we_sim::PersonInit::new("sleeper", site)).expect("a person").0;
         let b = st.people.get_mut(who).and_then(|p| p.body.as_mut()).expect("a body");
         let now = b.now_min();
@@ -421,7 +421,7 @@ mod tests {
         let or = WorldOracles::bare();
         let (mut st, _) = world();
         let site = SiteId { cell: CellId(0), nth: 0 };
-        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start()));
+        st.sites.insert(site, we_sim::SiteState::new(site, 45.0, 0.0, start(), 1440));
         let [scared, calm] = ["scared", "calm"].map(|k| st.add_person(&or, we_sim::PersonInit::new(k, site)).unwrap().0);
         let mind = &mut st.people.get_mut(scared).unwrap().mind;
         we_mind::effects::raise_fear(mind, scared, st.now.minute().0, 90.0, &or.mind);
@@ -436,7 +436,7 @@ mod tests {
     fn smith(or: &WorldOracles) -> (WorldState, PersonId) {
         let (mut st, _) = world();
         let site = SiteId { cell: CellId(0), nth: 0 };
-        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, st.now));
+        st.sites.insert(site, we_sim::state::SiteState::new(site, 45.0, 10.0, st.now, 1440));
         let init = we_sim::PersonInit { age: Some(30.0), occupation: Some("smith".into()), ..we_sim::PersonInit::new("population.smith", site) };
         let who = st.add_person(or, init).unwrap().0;
         (st, who)

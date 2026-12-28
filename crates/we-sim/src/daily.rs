@@ -256,7 +256,7 @@ pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day
         b.needs.reserves.gut_ml += held.1 - ml;
         *held = (k, ml);
         if let Some(air) = env.air_c {
-            b.clothing.clo = crate::sky::dress_clo(air, met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0));
+            b.clothing.clo = crate::sky::dress_clo(air, met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0), crate::sky::p_rel_of(env));
             b.clothing.worn = b.clothing.clo > 0.0;
         }
         let act = BodyAction { met, ..BodyAction::default() };
@@ -291,7 +291,7 @@ pub const LIVABLE_AGES_Y: [f64; 2] = [30.0, 2.0];
 /// cannot be made. Genesis uses it so that the first home is not a place where the body model
 /// kills everybody in the first hot or cold season.
 pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instant, days: u32) -> Option<bool> {
-    let wx = or.weather.as_ref()?;
+    or.weather.as_ref()?;
     let day_min = day_min.max(1);
     let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
     let seed = we_core::id::WorldSeed(0);
@@ -305,8 +305,8 @@ pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instan
     let dt = f64::from(day_min) * 60.0;
     for d in 1..=i64::from(days) {
         let at = from.saturating_add(we_core::time::Span::minutes(d * i64::from(day_min)));
-        let env = crate::sky::shelter_at(wx.as_ref(), lat, lon, day_min, at)?;
-        let slices = crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)?;
+        let env = crate::sky::shelter_at(or, lat, lon, day_min, at)?;
+        let slices = crate::sky::shelter_slices(or, lat, lon, day_min, at)?;
         let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
         for b in &mut people {
             let mut sink = Vec::new();

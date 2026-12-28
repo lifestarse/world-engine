@@ -112,8 +112,8 @@ fn golden_matrix() {
     // Planet worlds: the full genesis chain, the weather of the planet, local hazards and the
     // cataclysm schedule of the planet; then a year (a long skip, the sites in Background) and a
     // far long skip of 999 years more (the sites Statistical). Seed 1 has local hazard events and
-    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 15
-    // has a building set on fire by lightning within the year.
+    // damaged places within the first month; seed 2 has cataclysm onsets from the first day; seed 20
+    // has a building set on fire within the first month.
     // In the y1000 window the sites settle one timeline year after the other (ARCHITECTURE 7.2,
     // `we_sim::daily`): a Rollup and a RolledUp row each, the wars of its country (polity tier,
     // `sim.war_declared`) and the cataclysms that reach it (planetary tier, `hazard:cataclysm`).
@@ -206,13 +206,13 @@ fn golden_matrix() {
         ),
     );
     // The burning place. Fires that reach a place are rare (DECISIONS 65): of the 48 seeds from 3 to 60
-    // with a genesis only seed 15 has one in the y1 window. 44 days after the genesis lightning strikes
-    // the roof of the shoemaker's workshop in the settlement of a relative (`lightning_fire.d56.h15`,
-    // local day 56). It is no wildfire front and no home. No far skip here: seeds 1 and 2 pin it.
+    // with a genesis only seed 20 has one in the first year, in its first month. (It was seed 15 until the
+    // weather and the disasters took their numbers from the planet, DECISIONS 79: its lightning fire of
+    // local day 56 belonged to the old weather.) No far skip here: seeds 1 and 2 pin it.
     scenario(
         &mut out,
-        "planet_s15_p8",
-        &|| planet(15, 8),
+        "planet_s20_p8",
+        &|| planet(20, 8),
         &[
             Window {
                 label: "d1",
@@ -222,12 +222,12 @@ fn golden_matrix() {
             Window {
                 label: "d30",
                 span: d29(),
-                needs: &["sim.background", "hazard:place_damaged", "sim.displaced"],
+                needs: &["sim.background", "hazard:place_damaged", "hazard:place_burning", "sim.displaced"],
             },
             Window {
                 label: "y1",
                 span: Span::std_days(365 - 30),
-                needs: &["world.long_skip", "sim.background", "hazard:place_burning"],
+                needs: &["world.long_skip", "sim.background", "hazard:place_damaged"],
             },
         ],
     );

@@ -105,7 +105,7 @@ fn wound(on: ActorId, by: ActorId) -> FightEvent {
 fn embodied() -> (Scene, we_sim::WorldState, crate::registry::LinkWorldData, [ActorId; 3]) {
     let (mut st, data) = world();
     let site = we_core::id::SiteId { cell: we_core::id::CellId(1), nth: 0 };
-    st.add_site(we_sim::SiteState::new(site, 50.0, 10.0, st.now));
+    st.add_site(we_sim::SiteState::new(site, 50.0, 10.0, st.now, 1440));
     let mut s = scene("body-death-law");
     s.site = Some(site);
     let ids = [("law.a", 5.0), ("law.b", 5.5), ("law.c", 15.0)].map(|(key, x)| {

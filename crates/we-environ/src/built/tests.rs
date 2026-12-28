@@ -21,6 +21,9 @@ fn facts(woods: &[&str], caps: &[&str], free_h: Option<f64>) -> BuiltFacts {
         tools,
         bodies: vec![BuiltBody { age_y: 35.0, species: sp, kg: 75.0, m: 1.75 }, BuiltBody { age_y: 8.0, species: sp, kg: 25.0, m: 1.28 }],
         econ: free_h.map(|f| BuiltEcon { income_h: None, cash: None, free_h: Some(f) }),
+        // the Earth preset of the tests
+        gravity_ms2: Some(G0),
+        year_s: Some(JULIAN_YEAR_S),
         ..BuiltFacts::default()
     }
 }
@@ -44,7 +47,34 @@ fn log_and_cuts() {
     assert!((h.t_m - 0.3 / math::SQRT_2).abs() < 1e-12 && h.t_m == h.b_m);
     let s = Way::Saw.cut(0.3, 3);
     assert!((s.t_m - 0.1).abs() < 1e-12 && (s.b_m - math::sqrt(0.09 - 0.01)).abs() < 1e-12);
-    assert!((carry_limit_kg(35.0, 70.0) - 2.0 * 42.0).abs() < 1e-9);
+    assert!((carry_limit_kg(35.0, 70.0, G0) - 2.0 * 42.0).abs() < 1e-9);
+}
+
+#[test]
+fn another_planet_gives_another_door() {
+    let f = facts(&["wood_oak_white"], &["split", "drill"], None);
+    let site = |f: &BuiltFacts| {
+        let mut d = Vec::new();
+        let s = EnvironBuilt.site("door", f, &mut d);
+        (s, d)
+    };
+    let earth = site(&f).0.unwrap();
+    // half the gravity: twice the log and twice the leaf, the same push
+    let light = site(&BuiltFacts { gravity_ms2: Some(G0 / 2.0), ..f.clone() }).0.unwrap();
+    assert!((light.log_kg - 2.0 * earth.log_kg).abs() < 1e-9 && (light.hang_kg - 2.0 * earth.hang_kg).abs() < 1e-9);
+    assert_eq!(light.push, earth.push);
+    // a year twice as long: a part lasts half as many of them
+    let slow = site(&BuiltFacts { year_s: Some(2.0 * JULIAN_YEAR_S), ..f.clone() }).0.unwrap();
+    assert!((slow.year_ratio - 0.5).abs() < 1e-12);
+    // what the planet does not say is a gap, not the Earth
+    for (bad, what) in [(BuiltFacts { gravity_ms2: None, ..f.clone() }, "gravity"), (BuiltFacts { year_s: None, ..f.clone() }, "year_s")] {
+        let r = EnvironBuilt.choose(&pk("door"), &bad);
+        assert!(r.spec.is_none() && r.dropped.iter().any(|d| d.what.as_str() == what && d.why.as_str() == "missing"), "{r:?}");
+    }
+    for kind in ["window", "walls", "roof"] {
+        let r = EnvironBuilt.choose(&pk(kind), &f);
+        assert!(r.spec.is_none() && r.dropped.iter().any(|d| d.what.as_str() == "climate.t_mean_c"), "{kind}: {r:?}");
+    }
 }
 
 #[test]
@@ -114,6 +144,8 @@ fn nails_need_metal_and_hammer_and_saw_needs_metal() {
 fn window_shutter_is_smaller_than_a_door() {
     let f = facts(&["wood_oak_white"], &["split", "drill"], None);
     let (doors, _) = EnvironBuilt.door_variants("door", &f);
+    let mut f = f;
+    f.climate.t_mean_c = Some(10.0);
     let (wins, _) = EnvironBuilt.door_variants("window", &f);
     assert!(!wins.is_empty());
     assert!(wins[0].width_m * wins[0].height_m < doors[0].width_m * doors[0].height_m);
@@ -222,6 +254,7 @@ fn pareto_drops_dominated() {
 #[test]
 fn fabric_parts() {
     let mut f = facts(&[], &[], None);
+    f.climate.t_mean_c = Some(10.0);
     f.climate.biome = Some(we_contracts::keys::BiomeKey::new("taiga").unwrap());
     f.tech = vec![pk("iron_smelting")];
     for k in ["walls", "roof", "hearth"] {

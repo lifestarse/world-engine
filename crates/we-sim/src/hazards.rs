@@ -205,9 +205,9 @@ impl hz::WeatherSource for OracleDays<'_> {
         })
     }
     /// A day without a month has no `hours` either, and `step_day` reads nothing of such a day: the
-    /// default is never used.
+    /// month without any numbers is never used.
     fn month(&self, day: WorldDay) -> MonthClimate {
-        self.month_of(day).unwrap_or_default()
+        self.month_of(day).unwrap_or(MonthClimate { precip_mm: 0.0, norm_precip_mm: 0.0, spi3: 0.0, months_per_year: 0.0 })
     }
 }
 
@@ -946,7 +946,7 @@ fn arrival_of(cw: &CataclysmWorld, node: &str, lat: f64, lon: f64) -> Option<f64
     let chain = cw.chain(&event.parse::<EventId>().ok()?)?;
     let n = chain.nodes.iter().chain(chain.aftershocks.iter()).find(|n| n.id == node)?;
     let anywhere = QuerySite { coast_km: 0.0, elev_m: 0.0 };
-    let (_, _, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, anywhere, cw.planet().radius_km, cw.planet().g);
+    let (_, _, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, anywhere, cw.planet());
     Some(n.t_start + delay)
 }
 

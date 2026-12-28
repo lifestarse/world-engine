@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::body::{Clothing, Wound};
 use we_contracts::effect::Effect;
-use we_contracts::env::EnvPoint;
+use we_contracts::env::{EnvPoint, PlacePhysics};
 use we_contracts::fight::{ActorSheet, FightState, SpeciesCard};
 use we_contracts::keys::{GroupId, ItemId, LangId, PlaceId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::perception::Percept;
@@ -573,15 +573,18 @@ pub struct Scene {
     pub indoors: bool,
     pub env: Option<EnvPoint>,
     pub outside: Option<EnvPoint>,
-    /// O2 partial pressure, bar (None = unknown: open flame allowed + gap).
+    /// O2 partial pressure at the place, bar (None = unknown: open flame allowed + gap).
     pub o2_bar: Option<f64>,
-    /// Air pressure, bar (the boiling point of water thrown on a fire). None = unknown: water boils
-    /// at 100 C with the gap `fire.no_air_pressure`.
-    #[serde(default)]
+    /// Air pressure at the place, bar. None = unknown: what needs it (the boiling point of water, the
+    /// oxygen share, smoke, flame height) is not computed and leaves a gap (`fire.no_air_pressure`).
     pub air_bar: Option<f64>,
+    /// Gravity of the planet, m/s2.
     pub gravity: f64,
+    /// Specific gas constant of the planet's dry air, J/(kg K).
+    pub r_dry: f64,
+    /// Heat capacity of the planet's air at constant pressure, J/(kg K).
+    pub cp_j_kg_k: f64,
     /// Sunlight above the air at the planet's mean distance from its star, W/m2.
-    #[serde(default = "home_sun", skip_serializing_if = "is_home_sun")]
     pub sun_w_m2: f64,
     /// Local standard minute of the day (for meals and hearths).
     pub local_min: Option<f64>,
@@ -631,17 +634,11 @@ pub struct Scene {
     pub diag: Vec<Diag>,
 }
 
-/// Sunlight of a scene whose planet is not known, W/m2 (also what older saves mean).
-fn home_sun() -> f64 {
-    crate::water::SOLAR_CONSTANT
-}
-fn is_home_sun(x: &f64) -> bool {
-    *x == crate::water::SOLAR_CONSTANT
-}
-
 impl Scene {
-    /// A scene of a kind at a place with a square arena.
-    pub fn new(seed: WorldSeed, key: &str, kind: SceneKind, place: PlaceId, start: Instant, step_s: f64, side_m: f64) -> Scene {
+    /// A scene of a kind at a place with a square arena, in the air and gravity of that place
+    /// (`WorldOracles::place`) and under the sunlight of its planet (W/m2 above the air).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(seed: WorldSeed, key: &str, kind: SceneKind, place: PlaceId, start: Instant, step_s: f64, side_m: f64, physics: &PlacePhysics, sun_w_m2: f64) -> Scene {
         Scene {
             key: key.to_string(),
             kind,
@@ -662,10 +659,12 @@ impl Scene {
             indoors: false,
             env: None,
             outside: None,
-            o2_bar: Some(0.2095),
-            air_bar: Some(1.01325),
-            gravity: we_core::units::G0,
-            sun_w_m2: home_sun(),
+            o2_bar: Some(physics.o2_bar),
+            air_bar: Some(physics.pressure_bar),
+            gravity: physics.gravity_ms2,
+            r_dry: physics.r_dry,
+            cp_j_kg_k: physics.cp_j_kg_k,
+            sun_w_m2,
             local_min: None,
             tech: we_contracts::genesis::TechTier::DEFAULT,
             site: None,
@@ -695,6 +694,11 @@ impl Scene {
             effects: vec![],
             diag: vec![],
         }
+    }
+
+    /// The physics of the place as one value; None while its pressure or its oxygen is unknown.
+    pub fn physics(&self) -> Option<PlacePhysics> {
+        Some(PlacePhysics { gravity_ms2: self.gravity, pressure_bar: self.air_bar?, o2_bar: self.o2_bar?, r_dry: self.r_dry, cp_j_kg_k: self.cp_j_kg_k })
     }
 
     /// Keyed stream under the scene stream.

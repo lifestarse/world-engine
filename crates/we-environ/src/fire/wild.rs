@@ -11,7 +11,7 @@ use crate::error::{nonneg, positive, EnvResult, EnvironError};
 use crate::water::pk;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::env::HeatSource;
+use we_contracts::env::{HeatSource, PlacePhysics};
 use we_core::math;
 use we_core::rng::{F64Bits, Stream};
 use we_planet::Biome;
@@ -320,8 +320,8 @@ impl WildFire {
         Ok(out)
     }
 
-    /// Smoke plumes of burning cells and lit sources with positions.
-    pub fn plumes(&self, wind_ms: f64) -> Vec<Plume> {
+    /// Smoke plumes of burning cells and lit sources with positions; the flames stand in the place's air.
+    pub fn plumes(&self, wind_ms: f64, air: &PlacePhysics, air_c: f64) -> Vec<Plume> {
         let mut out = Vec::new();
         for c in self.cells.values() {
             if let (CellFireState::Burning, Some(p)) = (c.state, c.xy) {
@@ -331,7 +331,7 @@ impl WildFire {
         }
         for s in self.sources.values() {
             if let (true, Some(p)) = (s.lit, s.xy) {
-                out.push(Plume::of_burn(p, s.burn_kg_h().unwrap_or(0.0) / 3600.0, s.flame_m()));
+                out.push(Plume::of_burn(p, s.burn_kg_h().unwrap_or(0.0) / 3600.0, s.flame_m(air, air_c)));
             }
         }
         out
@@ -469,7 +469,8 @@ mod tests {
         assert!((fx[0].lux - 1.0).abs() < 1e-6);
         let ev = f.step(3600.0, &FireEnv::calm(20.0)).unwrap();
         assert!(ev.iter().any(|e| e.kind == FireEventKind::SourceOut), "candle of one hour burns out");
-        assert!(f.plumes(0.0).is_empty());
+        let air = PlacePhysics { gravity_ms2: we_core::units::G0, pressure_bar: 1.01325, o2_bar: 0.2123, r_dry: 287.05, cp_j_kg_k: 1005.0 };
+        assert!(f.plumes(0.0, &air, 20.0).is_empty());
     }
 
     #[test]

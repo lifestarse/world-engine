@@ -39,7 +39,7 @@ pub const SAD: i16 = -300;
 pub const SAD_BONUS: i32 = 300;
 /// REPEAT_PENALTY = 400.
 pub const REPEAT_PENALTY: i32 = 400;
-/// [NEW] 8.3 hygiene: minutes since washing, limit ~1440.
+/// [NEW] 8.3 hygiene: minutes since washing, limit ~24 h (a need of the human body, not the day of the planet).
 pub const LIMIT_HYGIENE: u32 = 1440;
 /// [NEW] 8.3 social: minutes since talking, limit ~720 (scaled by the talk trait).
 pub const LIMIT_SOCIAL: u32 = 720;

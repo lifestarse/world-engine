@@ -126,7 +126,7 @@ pub struct StageError {
     pub why: String,
 }
 
-/// [NEW] Most world days 'daily_to' replays in one call after a gap (a year); older days are
+/// [NEW] Most world days 'daily_to' replays in one call after a gap (a cap of the work, not the year of the planet); older days are
 /// skipped (the store jumps to the window start).
 pub const MAX_CATCHUP_DAYS: i64 = 366;
 
@@ -410,19 +410,20 @@ impl MaterialFamily {
 
     /// [NEW] Bring the land store up to world day 'day': every day after the store's last day is
     /// ticked once, in order (at most MAX_CATCHUP_DAYS), with the adapter's root stream. 'now_h'
-    /// is the world hour at 'day' (earlier days are ticked at their own hour, 24 h apart).
+    /// is the world hour at 'day' and 'day_h' the length of the days that 'day' counts, hours: earlier days
+    /// are ticked at their own hour, 'day_h' apart.
     /// 'weather(place, d)' is asked for each replayed day 'd', so a gap across seasons uses
     /// each day's own weather. A place (of a plot, a trap) whose weather is unknown (None) on a day is left
     /// as it was and loses that day; the others are ticked. When there are plots and no place at all has known
     /// weather, the day is not ticked, nor any day after it: the store stays at the last day it could run and
     /// catches up on a later call. So nothing runs on made-up weather.
     /// Returns the number of days ticked; 0 when the store is current or ahead.
-    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> Option<crate::land::DayWeather>, now_h: f64) -> u32 {
+    pub fn daily_to(&self, day: i64, weather: &dyn Fn(&we_contracts::actions::TargetRef, i64) -> Option<crate::land::DayWeather>, now_h: f64, day_h: f64) -> u32 {
         let mut st = lock(&self.land);
         let first = st.last_day.map_or(day, |d| (d + 1).max(day - MAX_CATCHUP_DAYS + 1));
         let mut n = 0u32;
         for d in first..=day {
-            let h = now_h - (day - d) as f64 * 24.0;
+            let h = now_h - (day - d) as f64 * day_h;
             let w = |p: &we_contracts::actions::TargetRef| weather(p, d);
             // A day on which no place has known weather does not run, nor any day after it.
             if crate::land::daily(&mut st, d, &w, self.root, h).is_err() {
@@ -878,7 +879,9 @@ impl ActFamily for MaterialFamily {
             ctx.world.weather(p, d).map(|w| crate::land::DayWeather { t_c: w.t_c, rain_mm: w.rain_mm, density: w.density })
         };
         let now_h = ctx.now.minute().0 as f64 / 60.0;
-        self.daily_to(ctx.day, &weather, now_h);
+        // 'DailyCtx::day' counts standard world days (a unit of time), not the sunrises of a place.
+        let day_h = we_core::time::STD_DAY_MINUTES as f64 / 60.0;
+        self.daily_to(ctx.day, &weather, now_h, day_h);
     }
     fn outcome_extra(&self, plan: &Plan, degree: Degree, facts: &Facts, actor: ActorId, n: u64, out: &mut Vec<ActEffect>) {
         let Some(m) = self.meta.get(&plan.frame.cls) else { return };

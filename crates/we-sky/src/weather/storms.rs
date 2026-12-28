@@ -4,7 +4,7 @@
 
 use crate::astro::{dot, unit};
 use crate::weather::climate::{wrap_lon, CellSample, ClimateMap};
-use crate::weather::physics::{ah77_deficit_hpa, coriolis, rossby_radius_km};
+use crate::weather::physics::{ah77_deficit_hpa, coriolis, rossby_radius_km, PA_PER_BAR};
 use crate::weather::planet::PlanetParams;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI};
@@ -33,14 +33,20 @@ pub const PHASES: usize = 12;
 /// Tropical cyclone genesis SST threshold, C.
 pub const SST_TC_C: f64 = 26.5;
 pub const TC_MIN_LAT: f64 = 5.0;
-/// Calibrated: about 5 extratropical cyclones a day on Earth.
+/// Reference: calibrated to about 5 extratropical cyclones a day under the Earth's climate; the birth
+/// weights scale it with the planet's gradients, rotation, water and air.
 pub const ETC_RATE_PER_DAY: f64 = 0.52;
-/// Calibrated: about 90 tropical cyclones a year on Earth.
+/// Reference: calibrated to about 90 tropical cyclones a year under the Earth's climate; scaled the
+/// same way.
 pub const TC_RATE_PER_DAY: f64 = 0.225;
 pub const ETC_LIFE_H: (f64, f64) = (72.0, 168.0);
 pub const TC_LIFE_H: (f64, f64) = (96.0, 288.0);
 pub const NODE_H: f64 = 6.0;
 pub const MAX_LIFE_H: f64 = 288.0;
+/// Reference: sidereal day of the Earth, h, the storm birth weights are calibrated at.
+pub const REFERENCE_ROTATION_H: f64 = 23.9345;
+/// Reference: obliquity of the Earth, degrees, the seasonal amplitudes of [`season_terms`] are given at.
+pub const REFERENCE_OBLIQUITY_DEG: f64 = 23.44;
 /// Birth latitude limit (p4 7.5 fixed: the first node is clamped like the rest).
 pub const MAX_STORM_LAT: f64 = 85.0;
 
@@ -158,7 +164,7 @@ pub fn season_terms(c: &CellSample, lat: f64, p: &PlanetParams, locked: bool) ->
         _ => {
             let press = p.pressure_bar.max(1e-3);
             let amp = if c.sea { 5.0 } else { 17.0 } * math::sin(math::to_rad(lat));
-            (amp * p.obliquity_deg / 23.44 * math::powf(press, -0.3).clamp(0.15, 1.4), 0.0)
+            (amp * p.obliquity_deg / REFERENCE_OBLIQUITY_DEG * math::powf(press, -0.3).clamp(0.15, 1.4), 0.0)
         }
     };
     limit_season(a, b, c.tm)
@@ -193,6 +199,7 @@ pub struct StormCatalog {
     radius_km: f64,
     rotation_h: f64,
     pressure_bar: f64,
+    r_dry: f64,
     grid: Vec<(f64, f64, CellSample, f64, f64)>,
     table: Vec<BirthRow>,
 }
@@ -213,7 +220,7 @@ impl StormCatalog {
             }
         }
         let km_deg = PI * p.radius_km / 180.0;
-        let rot_rel = (23.9345 / p.rotation_h.abs()).clamp(0.0, 4.0);
+        let rot_rel = (REFERENCE_ROTATION_H / p.rotation_h.abs()).clamp(0.0, 4.0);
         let press = p.pressure_bar.clamp(0.0, 3.0);
         let air = press / (press + 0.05);
         let total_area: f64 = grid.iter().map(|g| math::cos(math::to_rad(g.0))).sum();
@@ -268,6 +275,7 @@ impl StormCatalog {
             radius_km: p.radius_km,
             rotation_h: p.rotation_h,
             pressure_bar: p.pressure_bar,
+            r_dry: p.r_dry,
             grid,
             table,
         }
@@ -336,7 +344,8 @@ impl StormCatalog {
         if !tropical {
             life = rng.range_f64(ETC_LIFE_H.0, ETC_LIFE_H.1);
             dp = (10.0 + 35.0 * rng.beta(2.0, 4.0)) * p_rel;
-            vmax = 0.62 * math::sqrt(dp * 100.0 / (1.2 * p_rel * core::f64::consts::E));
+            let air_density = PA_PER_BAR * p_rel / (self.r_dry * self.norm_at_phase(cell, phase, month_h, locked));
+            vmax = 0.62 * math::sqrt(dp * 100.0 / (air_density * core::f64::consts::E));
             radius = rossby_radius_km(lat.abs().max(15.0), self.rotation_h).clamp(250.0, 1600.0f64.min(0.35 * rkm).max(250.0));
             ue = rot * rng.range_f64(7.0, 15.0);
             vn = sgn * rng.range_f64(0.5, 3.0);

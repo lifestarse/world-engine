@@ -166,13 +166,13 @@ pub(super) fn body_env_events_reach_the_fight() {
 pub(super) fn kernel_heat_balance_and_heatstroke() {
     use crate::kernel::{heat_balance, HEATSTROKE_C};
     // cool still air at rest: the body loses heat; hot humid air at fight effort: it stores heat
-    let rest = heat_balance(1.0, 15.0, 0.5, 0.0, 0.0, 1.0, 1.8).unwrap();
+    let rest = heat_balance(1.0, 15.0, 0.5, 0.0, 0.0, 1.0, 1.8, 1.0).unwrap();
     assert!(rest.storage < 0.0, "{rest:?}");
-    let hot = heat_balance(8.0, 45.0, 0.6, 0.0, 0.0, 1.0, 1.8).unwrap();
+    let hot = heat_balance(8.0, 45.0, 0.6, 0.0, 0.0, 1.0, 1.8, 1.0).unwrap();
     assert!(hot.storage > 0.0 && hot.dry < 0.0, "{hot:?}");
-    let sun = heat_balance(8.0, 45.0, 0.6, 0.0, 200.0, 1.0, 1.8).unwrap();
+    let sun = heat_balance(8.0, 45.0, 0.6, 0.0, 200.0, 1.0, 1.8, 1.0).unwrap();
     assert!((sun.storage - hot.storage - 200.0).abs() < 1e-9 || sun.evap > hot.evap, "radiant heat adds load");
-    assert!(heat_balance(f64::NAN, 30.0, 0.5, 0.0, 0.0, 1.0, 1.8).is_none());
+    assert!(heat_balance(f64::NAN, 30.0, 0.5, 0.0, 0.0, 1.0, 1.8, 1.0).is_none());
 
     let k = KernelPorts::new();
     let rng = Stream::root(WorldSeed(1));

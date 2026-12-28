@@ -13,7 +13,7 @@ fn wounded(or: &WorldOracles, part: BodyPart) -> (WorldState, PersonId, WoundId)
     let now = Instant::at_minute(10_000);
     let site = SiteId { cell: CellId(9), nth: 1 };
     let mut st = WorldState::new(WorldSeed(21), now);
-    st.add_site(SiteState::new(site, 45.0, 10.0, now));
+    st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
     let mut init = PersonInit::new("patient".to_string(), site);
     init.age = Some(30.0);
     let pid = st.add_person(or, init).expect("person").0;

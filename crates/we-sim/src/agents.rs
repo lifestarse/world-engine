@@ -258,10 +258,11 @@ pub(crate) fn agent_view(st: &WorldState, or: &WorldOracles, actors: &[PersonId]
     }
 }
 
-/// Closeness to each talk partner (s07 8.4 partner choice), kin read from their kin base.
+/// Closeness to each talk partner (s07 8.4 partner choice), kin read from their kin base. Nobody without a
+/// known site: how fast a tie fades goes by the local day.
 fn partner_close(st: &WorldState, or: &WorldOracles, actors: &[PersonId], pid: PersonId, pm: i64) -> BTreeMap<PersonId, i8> {
     let Some(p) = st.people.get(pid) else { return BTreeMap::new() };
-    let day_min = st.sites.get(p.core.site).map(|s| s.day_min).unwrap_or(1440);
+    let Some(day_min) = st.sites.get(p.core.site).map(|s| s.day_min) else { return BTreeMap::new() };
     actors
         .iter()
         .copied()

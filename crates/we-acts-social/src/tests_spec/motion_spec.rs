@@ -8,7 +8,15 @@ fn z(n: u64) -> Ent {
     Ent::Item(ItemId(n))
 }
 fn me() -> MFacts {
-    MFacts::new(MActor::human(p(1)))
+    MFacts { g: Some(G0), ..MFacts::new(MActor::human(p(1))) }
+}
+
+/// No gravity is made up: an actor alone does not know his planet.
+#[test]
+fn a_jump_needs_the_gravity_of_the_planet() {
+    let f = MFrame::new(MCls::Jump, p(1));
+    let x = MFacts::new(MActor::human(p(1)));
+    assert_eq!((x.g, cost(&f, &x).gap), (None, Some(Gap::new("planet", &["g"]))));
 }
 fn zone(id: u64, depth: f64, flow: f64) -> PEnt {
     let mut e = PEnt::new(EntKind::Zone, z(id)).at(10.0);
@@ -114,6 +122,22 @@ fn climb_fall_wounds_on_soil() {
     assert_eq!(o.result, "fumble");
 }
 
+/// The same fall from the saddle is harder on a heavy planet; without a gravity it is a gap, not the Earth's wound.
+#[test]
+fn a_fall_hurts_by_the_gravity_of_the_planet() {
+    let f = MFrame::new(MCls::Ride, p(1));
+    let fall = |g: Option<f64>| {
+        let x = MFacts { g, ..me() };
+        let o = outcome(&f, &x, Some(-3), &MCost::default());
+        let sev = o.effects.iter().find_map(|e| match e { SocEffect::Wound { wound, .. } => Some(wound.severity), _ => None });
+        (sev, o.gaps)
+    };
+    let (moon, home, heavy) = (fall(Some(1.62)), fall(Some(G0)), fall(Some(4.0 * G0)));
+    assert!(moon.0 <= home.0 && home.0 < heavy.0, "{moon:?} {home:?} {heavy:?}");
+    assert!(home.1.is_empty());
+    assert_eq!(fall(None), (None, vec![Gap::new("planet", &["g"])]));
+}
+
 #[test]
 fn drag_and_row_traces() {
     let f = MFrame::new(MCls::Drag, p(1));
@@ -187,7 +211,7 @@ fn cart_speed_unloaded_loaded_and_too_heavy() {
     assert_eq!(k0.speed_ms, we_space::transport::STEP_MS);
     let y = cart_facts(Some(400.0), Some(500.0), true, 1500.0);
     let k1 = cost(&f, &y);
-    let want = we_space::transport::cart_speed_ms(400.0 + 1500.0 + 70.0, 500.0, y.place.surface.crr(), 0.0, we_space::transport::STEP_MS).unwrap();
+    let want = we_space::transport::cart_speed_ms_g(400.0 + 1500.0 + 70.0, 500.0, y.place.surface.crr(), 0.0, we_space::transport::STEP_MS, G0).unwrap();
     assert!((k1.speed_ms - want).abs() < 1e-12, "{} {want}", k1.speed_ms);
     assert!(k1.speed_ms > 0.0 && k1.speed_ms < k0.speed_ms);
     let w = cart_facts(Some(400.0), Some(500.0), true, 10_000.0);

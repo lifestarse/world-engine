@@ -187,3 +187,35 @@ fn day_parts_and_keys() {
     assert_eq!(map_key("body.arousal.hr_peak").as_deref(), Some("body.arousal_hr_peak"));
     assert_eq!(map_key("tube.x"), None);
 }
+
+#[test]
+fn a_bare_place_is_set_as_a_whole_and_checked() {
+    let d = BarePlace::default();
+    assert_eq!(d.errors(), vec![]);
+    assert_eq!(serde_json::from_str::<BarePlace>("{}").unwrap(), d);
+    let other = BarePlace {
+        physics: PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.4, o2_bar: 0.15, r_dry: 270.0, cp_j_kg_k: 980.0 },
+        sun_w_m2: 590.0,
+        sun_elev_deg: 55.0,
+        radius_m: 3.39e6,
+        lat: -12.0,
+        lon: 77.0,
+        day_min: 1480,
+        year_s: 5.9e7,
+        spring_equinox_day: 300.0,
+    };
+    assert_eq!(crate::validate::parse::<BarePlace>(&crate::validate::to_json(&other).unwrap()).unwrap(), other);
+    assert_eq!(serde_json::from_str::<BarePlace>(r#"{"day_min":600}"#).unwrap(), BarePlace { day_min: 600, ..d });
+    assert!(serde_json::from_str::<BarePlace>(r#"{"daymin":600}"#).is_err());
+    for bad in [
+        BarePlace { day_min: 0, ..d },
+        BarePlace { year_s: 0.0, ..d },
+        BarePlace { lat: 91.0, ..d },
+        BarePlace { radius_m: f64::NAN, ..d },
+        BarePlace { sun_w_m2: -1.0, ..d },
+        BarePlace { spring_equinox_day: 365.0, ..d },
+        BarePlace { physics: PlacePhysics { gravity_ms2: 0.0, ..d.physics }, ..d },
+    ] {
+        assert_eq!(bad.errors().len(), 1, "{bad:?}: {:?}", bad.errors());
+    }
+}

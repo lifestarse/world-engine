@@ -16,10 +16,10 @@ use we_core::units::Permille;
 /// How long a forced state lasts when nothing ends it \[NEW\] \[unverified\]: 10 minutes
 /// (panic and shock wear off within a scene; unconsciousness is the body's business after that).
 pub const FORCED_LIFE_MIN: i64 = 10;
-/// How long a signal stays in the log \[NEW\]: one day (a gesture is seen when made, the
+/// How long a signal stays in the log \[NEW\]: 24 h (a gesture is seen when made, the
 /// log only lets later readers ask who signalled what).
 pub const SIGNAL_LIFE_MIN: i64 = 1440;
-/// How long a lie stays in the log \[NEW\]: 30 days (enough for the law and for rumours).
+/// How long a lie stays in the log \[NEW\]: 30 standard days (enough for the law and for rumours).
 pub const LIE_LIFE_MIN: i64 = 30 * 1440;
 /// Finished processes are kept this long after their end \[NEW\].
 pub const PROCESS_KEEP_MIN: i64 = 1440;

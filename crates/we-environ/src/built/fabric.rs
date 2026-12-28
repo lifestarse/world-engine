@@ -7,7 +7,12 @@ impl EnvironBuilt {
     /// the material and its numbers, person-hours per world year from the build volume, and life.
     pub fn fabric(&self, kind: &str, facts: &BuiltFacts) -> BuiltResult {
         let tier = tier_of_facts(facts);
-        let climate = DwellingClimate::from_contract(&facts.climate, facts.slope_deg);
+        let mut gaps = Vec::new();
+        // a kind this crate does not build needs no facts: it is told as unsupported below
+        let known = matches!(kind, "walls" | "roof" | "hearth");
+        let climate = if matches!(kind, "walls" | "roof") { climate_of(facts, &mut gaps) } else { Some(DwellingClimate::from_contract(&facts.climate, facts.slope_deg)) };
+        let year_ratio = if known { year_ratio_of(facts, &mut gaps) } else { Some(1.0) };
+        let (Some(climate), Some(year_ratio)) = (climate, year_ratio) else { return BuiltResult::none(Vec::new(), false, gaps) };
         let tallest = facts.bodies.iter().map(|b| b.m).fold(anthro::ADULT_HEIGHT_M, f64::max);
         let n = facts.bodies.len().max(1) as u32;
         let b = build_dwelling(HousingClass::House, tier, &climate, n, None, tallest);
@@ -17,7 +22,6 @@ impl EnvironBuilt {
         let ages: Vec<f64> = facts.bodies.iter().map(|x| x.age_y).collect();
         let workers: Vec<Worker> = facts.bodies.iter().filter(|x| x.age_y >= ADULT_AGE_Y).map(|x| Worker { age_y: x.age_y, kg: x.kg }).collect();
         let slope = facts.slope_deg.filter(|s| (0.0..=90.0).contains(s)).unwrap_or(0.0);
-        let year_ratio = facts.year_s.map_or(1.0, |ys| JULIAN_YEAR_S / ys);
         let mut p = SimpleMap::new();
         let mut put = |k: &str, v: SimpleValue| {
             p.insert(k.to_string(), v);

@@ -223,6 +223,11 @@ fn built_key_order_independent() {
     assert_eq!(built_key(&a), built_key(&b));
     b.slope_deg = Some(5.0);
     assert_ne!(built_key(&a), built_key(&b));
+    // Another gravity is another building choice.
+    let on = |g: f64| BuiltFacts { gravity_ms2: Some(g), ..a.clone() };
+    assert_ne!(built_key(&on(3.71)), built_key(&on(9.0)));
+    assert_eq!(crate::validate::parse::<BuiltFacts>(&crate::validate::to_json(&on(3.71)).unwrap()).unwrap(), on(3.71));
+    assert!(on(3.71).check().is_ok() && on(0.0).check().is_err());
 }
 
 #[test]

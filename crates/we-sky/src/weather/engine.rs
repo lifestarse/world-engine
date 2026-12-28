@@ -19,10 +19,11 @@ use we_core::math::{self, PI, TAU};
 use we_core::rng::Stream;
 use we_core::store::Lru;
 
-/// State format version of the weather engine (p4 3.15; Python was 2).
-pub const STATE_VERSION: u32 = 3;
-/// mm per 8766 h: precipitation is given per Earth Julian year of hours.
-pub const EARTH_YEAR_H: f64 = 8766.0;
+/// State format version of the weather engine (p4 3.15; Python was 2). 4: the planet block carries its
+/// lapse rate and has no defaults.
+pub const STATE_VERSION: u32 = 4;
+/// Unit: precipitation is given in mm per Julian year of 8766 h, on every planet.
+pub const JULIAN_YEAR_H: f64 = 8766.0;
 /// Relative humidity air near rain tends to (share of saturation) [unverified].
 const RAIN_RH: f64 = 0.92;
 
@@ -55,7 +56,7 @@ impl WeatherPoint {
 }
 
 /// Everything the engine is built from (the full state together with the seed).
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WeatherInput {
     pub climate: ClimateColumns,

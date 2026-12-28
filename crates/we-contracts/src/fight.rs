@@ -397,16 +397,8 @@ pub struct FightEnv {
     /// Background sound level, dB; None = the checks' quiet default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient_db: Option<f64>,
-    /// Gravity of the place, m/s2 (older saves: standard gravity).
-    #[serde(default = "standard_g", skip_serializing_if = "is_standard_g")]
+    /// Gravity of the place, m/s2. Required: a fight never assumes the planet it is on.
     pub gravity: f64,
-}
-
-fn standard_g() -> f64 {
-    we_core::units::G0
-}
-fn is_standard_g(x: &f64) -> bool {
-    *x == we_core::units::G0
 }
 
 /// What an observer may notice of another fighter (s10 5.5 step 4 passive_attention signal).
@@ -818,7 +810,8 @@ pub trait FightPorts {
     fn weapon(&self, key: &WeaponKey) -> Known<WeaponRecord>;
     fn strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> Known<StrikeResult>;
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult>;
-    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>>;
+    /// `gravity_ms2` is that of the place (`FightEnv::gravity`): the energy of a fall is m g h.
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, gravity_ms2: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>>;
     /// Fight = physics round_s.
     fn step_seconds(&self, kind: SceneKind) -> f64;
     fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64>;

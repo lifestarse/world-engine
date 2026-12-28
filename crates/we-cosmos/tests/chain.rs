@@ -46,7 +46,7 @@ fn default_genesis_models_build_for_seeds_0_to_29() {
         assert!(again.verify(&m.materialized()).is_ok());
         let c = m.cataclysm_planet(0.0);
         assert!(c.radius_km > 0.0 && c.g > 0.0 && (0.0..=1.0).contains(&c.ocean_fraction) && c.star.flux_w_m2 > 0.0);
-        assert!(c.boundaries.iter().all(|b| (1.0..=200.0).contains(&b.rate_mm_yr)));
+        assert!(c.boundaries.iter().all(|b| b.rate_mm_yr.is_finite() && b.rate_mm_yr >= 0.0));
         assert_eq!(c, m.cataclysm_planet(0.0));
         assert_eq!(c.validate(), Vec::<String>::new(), "seed {seed:?}");
         assert!(!c.regions.is_empty() && c.population() == 0.0);

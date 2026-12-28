@@ -126,7 +126,8 @@ pub trait DailyWorld {
 
 /// \[NEW\] Inputs of one day upkeep ('ActFamily::daily').
 pub struct DailyCtx<'a> {
-    /// The world day being run (whole days since the epoch).
+    /// The world day being run (whole standard days of 24 h since the epoch, a unit of time and not the
+    /// day of a place).
     pub day: i64,
     /// The world instant of the upkeep (the start of 'day').
     pub now: Instant,

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct MoodConfig {
     /// MOOD_HALF_MIN = 480 \[own\].
     pub mood_half_min: f64,
-    /// STRESS_HALF_MIN = 1440 \[own\].
+    /// STRESS_HALF_MIN = 1440 \[own\]: 24 h of the human body, whatever the day of the planet.
     pub stress_half_min: f64,
     /// PAD_SCALE = 50: strength 10 moves half an axis.
     pub pad_scale: i64,

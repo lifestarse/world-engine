@@ -132,7 +132,7 @@ impl<S: EventStore> Engine<S> {
     pub(super) fn rain_at(&self, site: SiteId, minute: i64) -> Option<f64> {
         let s = self.st.sites.get(site)?;
         let w = self.or.weather.as_ref()?.at(s.lat, s.lon, Instant::at_minute(minute))?;
-        Some(crate::surround::sample_hour(&w, 0.0).rain_mm)
+        Some(we_sim::sky::rain_and_snow(&w).0)
     }
 
     /// The ports for the calls of one routing pass, over the store burnt down to `at` and the works of the
@@ -208,7 +208,7 @@ impl<S: EventStore> Engine<S> {
             None | Some("well" | "spring") => None,
             Some(_) => self.source_water_c(site, at),
         };
-        let p_bar = self.or.model.as_ref().map_or(BARE_PRESSURE_BAR, |m| m.planet.atmosphere.pressure_bar);
+        let air = self.st.sites.get(site).and_then(|s| self.or.place(&self.st, s.lat, s.lon, at)).ok_or("the air pressure is unknown")?;
         let mut items: BTreeMap<ItemId, PortItem> = self.st.items.on(a).into_iter().map(|it| (it.id, port_item(it))).collect();
         for c in calls {
             let to = c.roles.get("destination").filter(|_| c.port == "water.carry");
@@ -228,8 +228,8 @@ impl<S: EventStore> Engine<S> {
             indoors,
             air_c,
             humidity: rh_pct / 100.0,
-            rain_mm_h: crate::surround::sample_hour(&outside, 0.0).rain_mm,
-            boil_c: we_planet::atmosphere::boiling_k(p_bar) - 273.15,
+            rain_mm_h: we_sim::sky::rain_and_snow(&outside).0,
+            boil_c: we_planet::atmosphere::boiling_k(air.pressure_bar) - 273.15,
             water_c,
             water_source: near.is_some(),
             items,

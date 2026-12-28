@@ -19,7 +19,7 @@ fn world(or: &WorldOracles) -> (WorldState, PersonId, ItemId) {
     let now = Instant::at_minute(10_000);
     let site = SiteId { cell: CellId(7), nth: 0 };
     let mut st = WorldState::new(WorldSeed(6), now);
-    st.add_site(SiteState::new(site, 45.0, 10.0, now));
+    st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
     let mut init = PersonInit::new("p0".to_string(), site);
     init.age = Some(30.0);
     let who = st.add_person(or, init).expect("person").0;

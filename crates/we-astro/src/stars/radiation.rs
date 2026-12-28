@@ -2,7 +2,7 @@
 //! boost and a severity class.
 
 use super::consts::PC;
-use crate::error::{non_negative, AstroResult};
+use crate::error::{non_negative, positive, AstroResult};
 use crate::util::LN_10;
 use serde::{Deserialize, Serialize};
 use we_core::math;
@@ -15,8 +15,6 @@ pub const MU_EN_TISSUE_M2_KG: f64 = 0.003;
 pub const CR_BACKGROUND_ERG_CM3: f64 = 1.6e-12;
 /// Cosmic-ray diffusion coefficient, cm^2/s.
 pub const CR_DIFFUSION_CM2_S: f64 = 1e28;
-/// Specific heat of air, J/kg/K.
-pub const CP_AIR: f64 = 1004.0;
 /// Ozone response (log10 fluence J/m^2, global ozone loss): rough interpolation through
 /// atmospheric-model results for gamma-ray fluences (~35% loss at 100 kJ/m^2; Thomas, Melott et
 /// al. 2005).
@@ -41,24 +39,26 @@ impl Severity {
     }
 }
 
-/// Atmosphere of the planet as a radiation shield.
+/// Atmosphere of the planet as a radiation shield. Every value is the planet's: there is no default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct PlanetShield {
     /// Column mass, g/cm^2 (Earth 1033).
     pub atmosphere_column_g_cm2: f64,
     pub has_ozone: bool,
-}
-
-impl Default for PlanetShield {
-    fn default() -> PlanetShield {
-        PlanetShield { atmosphere_column_g_cm2: 1033.0, has_ozone: true }
-    }
+    /// Specific heat of the planet's air at constant pressure, J/(kg K), > 0.
+    pub cp_j_kg_k: f64,
 }
 
 impl PlanetShield {
+    /// The Earth preset of tests. Never a fallback for a planet with missing data.
+    pub fn earth() -> PlanetShield {
+        PlanetShield { atmosphere_column_g_cm2: 1033.0, has_ozone: true, cp_j_kg_k: 1004.0 }
+    }
+
     pub fn validate(&self) -> AstroResult<()> {
         non_negative("atmosphere_column_g_cm2", self.atmosphere_column_g_cm2)?;
+        positive("cp_j_kg_k", self.cp_j_kg_k)?;
         Ok(())
     }
 }
@@ -144,7 +144,7 @@ pub(crate) fn radiation_raw(
     let unshielded = f * MU_EN_TISSUE_M2_KG;
     let tau = MU_AIR_CM2_G * column;
     let surface = if tau < 700.0 { unshielded * math::exp(-tau) } else { 0.0 };
-    let heating = if column > 0.0 { Some(f / (column * 10.0 * CP_AIR)) } else { None };
+    let heating = if column > 0.0 { Some(f / (column * 10.0 * planet.cp_j_kg_k)) } else { None };
     let (boost, delay) = if cr > 0.0 {
         let d_cm = d.max(1e-3) * PC * 100.0;
         let dens = cr / (4.0 / 3.0 * math::PI * d_cm * d_cm * d_cm);
@@ -189,7 +189,7 @@ mod tests {
     fn grb_anchor() {
         let f = fluence_j_m2(5e52, 2000.0).unwrap();
         assert!((f / 1.04e5 - 1.0).abs() < 0.02, "{f}");
-        let r = radiation_at_planet(5e52, 1e50, 2000.0, 30.0, true, &PlanetShield::default()).unwrap();
+        let r = radiation_at_planet(5e52, 1e50, 2000.0, 30.0, true, &PlanetShield::earth()).unwrap();
         assert!(r.ozone_depletion_fraction > 0.30 && r.ozone_depletion_fraction < 0.40);
         assert_eq!(r.severity, Severity::ExtinctionLevel);
         let ratio = fluence_j_m2(1.0, 10.0).unwrap() / fluence_j_m2(1.0, 20.0).unwrap();
@@ -198,10 +198,15 @@ mod tests {
 
     #[test]
     fn supernova_shielding_and_cosmic_rays() {
-        let p = PlanetShield::default();
+        let p = PlanetShield::earth();
         let sn = radiation_at_planet(2e47, 0.0, 8.0, 8.6e6, true, &p).unwrap();
         assert!(sn.surface_gamma_dose_gy < 1e-20);
-        let bare = PlanetShield { atmosphere_column_g_cm2: 0.0, has_ozone: true };
+        let bare = PlanetShield { atmosphere_column_g_cm2: 0.0, ..PlanetShield::earth() };
+        // The heating of the air goes with the planet's own column and specific heat.
+        let heat = |s: &PlanetShield| radiation_at_planet(2e47, 0.0, 8.0, 8.6e6, true, s).unwrap().atmosphere_heating_k.unwrap();
+        let co2 = PlanetShield { cp_j_kg_k: 502.0, ..PlanetShield::earth() };
+        assert!((heat(&co2) / heat(&p) - 2.0).abs() < 1e-12);
+        assert!(PlanetShield { cp_j_kg_k: 0.0, ..PlanetShield::earth() }.validate().is_err());
         let sn0 = radiation_at_planet(2e47, 0.0, 8.0, 8.6e6, true, &bare).unwrap();
         assert_eq!(sn0.surface_gamma_dose_gy, sn0.unshielded_dose_gy);
         assert!(sn0.atmosphere_heating_k.is_none());

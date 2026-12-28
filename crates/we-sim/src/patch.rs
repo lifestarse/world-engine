@@ -19,6 +19,7 @@ pub const SIZE_M: f64 = 410.0;
 pub const AREA_KM2: f64 = 0.1681;
 pub const MAX_PEOPLE: u64 = 120;
 pub const MAX_FAUNA: u32 = 60;
+/// Most minutes of one step: 24 h, a limit of the method and not the day of the planet.
 pub const MAX_STEP: u32 = 1440;
 /// Kill chance per hunter, matching prey and minute in one tile (s10 4.4) \[unverified\].
 pub const ATTACK: f64 = 0.004;
@@ -26,6 +27,7 @@ pub const ATTACK: f64 = 0.004;
 pub const DIGEST: i64 = 240;
 /// Hourly inflow share of the missing group members \[unverified\].
 pub const INFLOW: f64 = 0.12;
+/// Minutes of the unit year (365 standard days) the per-year rates of the species are given in.
 pub const MIN_PER_YEAR: f64 = 525_600.0;
 pub const PATCH_FORMAT: u8 = 1;
 /// Entries of the perception slice.
@@ -170,9 +172,11 @@ pub struct Eco {
 
 impl Eco {
     /// Planet-relative densities times the local share: `land_rel * NPP(local)/NPP(planet) * vegetated`.
-    pub fn of(planet_p_mm: f64, planet_t_c: f64, local_p_mm: f64, local_t_c: f64, vegetated_share: f64) -> Eco {
+    /// `light` is the use plants make of the light of the star against that of the Sun
+    /// (`we_planet::surface::star_light_factor`): the Miami model was measured under the Sun.
+    pub fn of(planet_p_mm: f64, planet_t_c: f64, local_p_mm: f64, local_t_c: f64, vegetated_share: f64, light: f64) -> Eco {
         let np = npp_miami(planet_p_mm, planet_t_c);
-        let land_rel = np / NPP_EARTH;
+        let land_rel = light * np / NPP_EARTH;
         let local = if np > 0.0 { npp_miami(local_p_mm, local_t_c) / np } else { 0.0 };
         let (wp, wl) = (water_rel(planet_t_c), water_rel(local_t_c));
         Eco { rich_land: land_rel * local * vegetated_share.clamp(0.0, 1.0), rich_water: wp * (wl / wp) }
@@ -279,14 +283,15 @@ impl PatchGround {
     }
 
     /// Ecology inputs of this ground (s10 4.3): planet land means against the local precipitation
-    /// and temperature of the refined samples, with the vegetated share of the tiles.
-    pub fn eco_of(r: &we_planet::refine::RefinedPatch, planet_p_mm: f64, planet_t_c: f64) -> Eco {
+    /// and temperature of the refined samples, with the vegetated share of the tiles, under a star of the
+    /// light factor `light` (`Eco::of`).
+    pub fn eco_of(r: &we_planet::refine::RefinedPatch, planet_p_mm: f64, planet_t_c: f64, light: f64) -> Eco {
         let all: Vec<&we_planet::refine::Sample> = r.samples.iter().flatten().map(|s| &s.s).collect();
         let n = all.len().max(1) as f64;
         let p = all.iter().map(|s| s.precip_mm).sum::<f64>() / n;
         let t = all.iter().map(|s| s.t_mean_c).sum::<f64>() / n;
         let veg = all.iter().filter(|s| vegetated(biome_of(s.biome))).count() as f64 / n;
-        Eco::of(planet_p_mm, planet_t_c, p, t, veg)
+        Eco::of(planet_p_mm, planet_t_c, p, t, veg, light)
     }
 
     /// A uniform ground (not from the planet: `real = false`).
@@ -484,6 +489,8 @@ pub struct PerceptionSlice {
 /// Sky answers for the patch (world minute -> value). Unknown stays unknown.
 pub trait PatchSky {
     fn sun_elev_deg(&self, world_minute: i64) -> Option<f64>;
+    /// Elevation of the sun at its rise and set on this planet, degrees (`sky::horizon_deg`).
+    fn horizon_deg(&self) -> Option<f64>;
     fn lux(&self, world_minute: i64) -> Option<f64>;
 }
 

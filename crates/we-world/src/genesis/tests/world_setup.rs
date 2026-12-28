@@ -75,8 +75,8 @@ pub(super) fn seeding_rows(who: ActorId, city: &str, address: &str, occupation: 
                 planet_id: PlanetId(9),
             },
             year: CosmicYear(0.0),
-            lat: BARE_LAT,
-            lon: BARE_LON,
+            lat: 45.0,
+            lon: 10.0,
             cell: CellId(1),
             biome: BiomeKey::new("forest").unwrap(),
             elev_m: 100.0,
@@ -251,6 +251,38 @@ pub(super) fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
         Err(e) => panic!("not a cosmos error: {e}"),
         Ok(_) => panic!("a home on a planet the life model refuses"),
     }
+}
+
+/// The rates of the disasters are those of this planet: its volcanism, its distance to the star and the small
+/// bodies of its system. What is not known is a gap.
+#[test]
+pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
+    use we_hazards::cataclysm::PlanetInput;
+    let (_, model) = planet_of(WorldSeed(1), &GenesisSpec::default(), &small_cfg()).unwrap();
+    let t = model.cosmic_year(0.0);
+    let mut input = PlanetInput::from(&model.cataclysm_planet(0.0));
+    let mut gaps = Vec::new();
+    let r = cataclysm_rates(&model, &input, &mut gaps);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert_eq!(r.volcano_factor, Some(input.volcanism_index));
+    assert_eq!(r.flare_factor, Some(1.0 / (input.a_au * input.a_au)));
+    // The law times the area of the tiers gives back the impacts of the orbits, at both fitted diameters.
+    let law = r.impact.expect("an impact law");
+    for d in [IMPACT_FIT_KM.0, IMPACT_FIT_KM.1] {
+        let want = we_astro::orbits::impacts::total_impact_rate(&model.system, &model.system.home, d, t).unwrap();
+        let got = input.area() * law.coeff * we_core::math::powf(d, -law.slope);
+        assert!((got / want - 1.0).abs() < 1e-9, "{d} km: {got} {want}");
+    }
+    // Twice as far from its star a planet has a quarter of the flares; a quiet one has no eruptions.
+    input.a_au *= 2.0;
+    input.volcanism_index = 0.0;
+    let far = cataclysm_rates(&model, &input, &mut gaps);
+    assert!((far.flare_factor.unwrap() / r.flare_factor.unwrap() - 0.25).abs() < 1e-12);
+    assert_eq!(far.volcano_factor, Some(0.0));
+    input.a_au = f64::NAN;
+    let unknown = cataclysm_rates(&model, &input, &mut gaps);
+    assert_eq!(unknown.flare_factor, None);
+    assert!(gaps.len() == 1 && gaps[0].starts_with("world.cataclysm.distance"), "{gaps:?}");
 }
 
 /// The epochs come from `WorldConfig.tech`, not from the tech the society engine was built with.

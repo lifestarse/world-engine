@@ -55,6 +55,9 @@ pub struct PlanetOverrides {
     /// Degrees, 0.0..=180.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obliquity: Option<f64>,
+    /// Solar longitude of perihelion, degrees, 0.0..=360.0 (0 = northern spring equinox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perihelion_deg: Option<f64>,
     /// Explicit moon list; moons that cannot exist or unstable pairs are an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moons: Option<Vec<MoonSpec>>,
@@ -107,6 +110,7 @@ pub const RANGES: &[(&str, f64, f64)] = &[
     ("water_fraction", 0.0, 0.5),
     ("rotation_h", 1.0, 1e5),
     ("obliquity", 0.0, 180.0),
+    ("perihelion_deg", 0.0, 360.0),
     ("o2_bar", 0.0, 10.0),
     ("n2_factor", 0.0, 1000.0),
     ("co2_factor", 0.0, 1000.0),
@@ -130,6 +134,7 @@ pub const KEYS: &[&str] = &[
     "water_fraction",
     "rotation_h",
     "obliquity",
+    "perihelion_deg",
     "moons",
     "tectonics",
     "photosynthesis",
@@ -162,7 +167,7 @@ fn check(key: &'static str, v: Option<f64>) -> Result<(), PlanetError> {
 impl PlanetOverrides {
     /// The Earth preset (Python EARTH): star_mass 1.0, age_gyr 4.57, feh 0.0, a_au 1.0,
     /// eccentricity 0.0167, mass 1.0, cmf 0.325, water_fraction 2.3e-4, rotation_h 23.934,
-    /// obliquity 23.44, moons [{0.0123, 60.3}], tectonics, photosynthesis, o2_bar 0.2095,
+    /// obliquity 23.44, perihelion_deg 283, moons [{0.0123, 60.3}], tectonics, photosynthesis, o2_bar 0.2095,
     /// n2_factor 1.0, co2_factor 1.0, continental_fraction 0.40, n_plates 12, rad_factor 1.0.
     pub fn earth() -> PlanetOverrides {
         PlanetOverrides {
@@ -176,6 +181,7 @@ impl PlanetOverrides {
             water_fraction: Some(2.3e-4),
             rotation_h: Some(23.934),
             obliquity: Some(23.44),
+            perihelion_deg: Some(283.0),
             moons: Some(vec![MoonSpec { mass_ratio: 0.0123, dist_r: 60.3 }]),
             tectonics: Some(true),
             photosynthesis: Some(true),
@@ -220,6 +226,7 @@ impl PlanetOverrides {
         check("water_fraction", self.water_fraction)?;
         check("rotation_h", self.rotation_h)?;
         check("obliquity", self.obliquity)?;
+        check("perihelion_deg", self.perihelion_deg)?;
         check("o2_bar", self.o2_bar)?;
         check("n2_factor", self.n2_factor)?;
         check("co2_factor", self.co2_factor)?;
@@ -299,6 +306,7 @@ impl PlanetOverrides {
         ov.water_fraction = num("water_fraction")?;
         ov.rotation_h = num("rotation_h")?;
         ov.obliquity = num("obliquity")?;
+        ov.perihelion_deg = num("perihelion_deg")?;
         ov.o2_bar = num("o2_bar")?;
         ov.n2_factor = num("n2_factor")?;
         ov.co2_factor = num("co2_factor")?;

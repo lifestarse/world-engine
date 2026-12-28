@@ -34,6 +34,17 @@ pub const NORMAL_CORE_C: f64 = 37.0;
 /// \[NEW\] p6 7.14: hours of warm rest that refill the shivering reserve from empty. // [unverified]
 pub const RESERVE_REFILL_H: f64 = 8.0;
 
+/// Pressure at which the exchange laws of a body in air were measured, hPa (standard atmosphere). A place gives its
+/// own pressure as a share of it, `pressure_rel`.
+pub const P_REF_HPA: f64 = 1013.25;
+
+/// Convection of a body in air, W/m2K: max(3.1, 8.3 wind^0.6 p_rel^0.6). Forced convection goes with the Reynolds
+/// number, so with the air density to the same power as the wind (laws/library.json heat.forced_convection); the
+/// floor of still air does not follow the pressure.
+pub fn convection_w_m2k(wind_m_s: f64, pressure_rel: f64) -> f64 {
+    (8.3 * math::powf(wind_m_s, 0.6) * math::powf(pressure_rel, 0.6)).max(3.1)
+}
+
 /// One cold exposure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +70,9 @@ pub struct ColdExposure {
     /// Multiplies the dry heat loss: r_eff = r / heat_loss.
     #[serde(default = "one")]
     pub heat_loss: f64,
+    /// Air pressure of the place over `P_REF_HPA`; 1 = the reference. Counts in air only.
+    #[serde(default = "one")]
+    pub pressure_rel: f64,
 }
 
 fn default_core() -> f64 {
@@ -82,7 +96,14 @@ impl ColdExposure {
             start_c: NORMAL_CORE_C,
             reserve: 1.0,
             heat_loss: 1.0,
+            pressure_rel: 1.0,
         }
+    }
+    /// The same exposure in air of another pressure (share of `P_REF_HPA`).
+    #[must_use]
+    pub fn with_pressure(mut self, p_rel: f64) -> ColdExposure {
+        self.pressure_rel = p_rel;
+        self
     }
     /// A fresh immersion.
     pub fn water(water_c: f64, clo: f64, hours: f64) -> ColdExposure {
@@ -100,6 +121,7 @@ impl ColdExposure {
         non_negative(self.wind_m_s, "wind_m_s")?;
         non_negative(self.clo, "clo")?;
         non_negative(self.hours, "hours")?;
+        non_negative(self.pressure_rel, "pressure_rel")?;
         finite(self.start_c, "start_c")?;
         crate::error::in_range(self.reserve, 0.0, 1.0, "reserve")?;
         if !(finite(self.heat_loss, "heat_loss")? > 0.0) {
@@ -134,7 +156,7 @@ pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<Cold
     if !(area > 0.0) || !area.is_finite() {
         return Err(InvalidInput::new("body surface area", InvalidReason::Other("must be > 0")).into());
     }
-    let h = if e.in_water { WATER_H } else { (8.3 * math::powf(e.wind_m_s, 0.6)).max(3.1) + 4.7 };
+    let h = if e.in_water { WATER_H } else { convection_w_m2k(e.wind_m_s, e.pressure_rel) + 4.7 };
     let clo = e.clo * if e.in_water { WATER_CLO_FACTOR } else if e.wet { WET_CLO_FACTOR } else { 1.0 };
     let r = (TISSUE_R + CLO_R * clo + 1.0 / h) / e.heat_loss;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / area;
@@ -267,11 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn thin_air_chills_less_in_the_wind_only() {
+        let m = man();
+        let at = |wind: f64, p_rel: f64| core(&m, &ColdExposure::air(-20.0, wind, 0.5, 6.0).with_pressure(p_rel));
+        assert_eq!(at(8.0, 1.0), core(&m, &ColdExposure::air(-20.0, 8.0, 0.5, 6.0)), "1 is the reference");
+        assert!(at(8.0, 0.3) > at(8.0, 1.0) && at(8.0, 1.0) > at(8.0, 3.0), "{} {} {}", at(8.0, 0.3), at(8.0, 1.0), at(8.0, 3.0));
+        assert_eq!(at(0.0, 0.3), at(0.0, 3.0), "still air");
+        // a wind in air of half the density cools like half the wind
+        assert!((convection_w_m2k(8.0, 0.5) - convection_w_m2k(4.0, 1.0)).abs() < 1e-12);
+        let w = ColdExposure::water(5.0, 0.0, 1.0);
+        assert_eq!(core(&m, &w.clone().with_pressure(0.3)), core(&m, &w), "water does not follow the air");
+        // an exposure written before the pressure was known reads as the reference
+        let old: ColdExposure = serde_json::from_str(r#"{"air_c":-20.0,"wind_m_s":8.0,"clo":0.5,"hours":6.0}"#).unwrap();
+        assert_eq!(old.pressure_rel, 1.0);
+    }
+
+    #[test]
     fn validation() {
         let m = man();
         assert!(cold_state(&m, &ColdExposure::air(f64::NAN, 0.0, 0.0, 1.0), true).is_err());
         assert!(cold_state(&m, &ColdExposure::air(0.0, -1.0, 0.0, 1.0), true).is_err());
         assert!(cold_state(&m, &ColdExposure { reserve: 2.0, ..ColdExposure::air(0.0, 0.0, 0.0, 1.0) }, true).is_err());
+        assert!(cold_state(&m, &ColdExposure::air(0.0, 0.0, 0.0, 1.0).with_pressure(-0.1), true).is_err());
         assert!(cold_state(&m, &ColdExposure { heat_loss: 0.0, ..ColdExposure::air(0.0, 0.0, 0.0, 1.0) }, true).is_err());
     }
 

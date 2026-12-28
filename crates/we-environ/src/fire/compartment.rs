@@ -308,8 +308,9 @@ impl BuildingFire {
         keys.into_iter().map(|k| (k, find(&mut parent, k))).collect()
     }
 
-    /// Smoke and CO in a room: everything burnt in its open group (energy / wood NCV(0)) over the group volume.
-    pub fn smoke_of(&self, id: RoomId) -> EnvResult<SmokeAt> {
+    /// Smoke and CO in a room: everything burnt in its open group (energy / wood NCV(0)) over the group volume,
+    /// in air of 'air_c' and 'pressure_hpa'.
+    pub fn smoke_of(&self, id: RoomId, air_c: f64, pressure_hpa: f64) -> EnvResult<SmokeAt> {
         let g = self.groups();
         let root = *g.get(&id).ok_or(EnvironError::Unknown { what: "room", id: id.0.to_string() })?;
         let (mut e, mut vol) = (0.0, 0.0);
@@ -321,7 +322,7 @@ impl BuildingFire {
                 }
             }
         }
-        Ok(smoke_in_room(e / (wood_ncv_mj_kg(0.0) * 1e6), vol))
+        Ok(smoke_in_room(e / (wood_ncv_mj_kg(0.0) * 1e6), vol, air_c, pressure_hpa))
     }
 
     /// Put a room out: water cooling power >= Q, or a covered area >= the burning area. True if put out.
@@ -340,11 +341,12 @@ impl BuildingFire {
         Ok(ok)
     }
 
-    /// Throw water on a room: cooling P = m (4186 (100 - T_w) + 2.257e6) / s.
-    pub fn apply_water(&mut self, id: RoomId, water_kg: f64, water_c: f64, seconds: f64) -> EnvResult<bool> {
+    /// Throw water on a room: cooling P = m (4186 (T_boil - T_w) + 2.257e6) / s, T_boil of the place's pressure.
+    pub fn apply_water(&mut self, id: RoomId, water_kg: f64, water_c: f64, seconds: f64, t_boil_c: f64) -> EnvResult<bool> {
         let s = positive(seconds, "seconds")?;
         let t = fin(water_c, "water_c")?;
-        let p = water_kg.max(0.0) * (WATER_C_J_KG * (100.0 - t).max(0.0) + WATER_LATENT_J_KG) / s;
+        let boil = fin(t_boil_c, "t_boil_c")?;
+        let p = water_kg.max(0.0) * (WATER_C_J_KG * (boil - t).max(0.0) + WATER_LATENT_J_KG) / s;
         self.extinguish(id, p, 0.0)
     }
 
@@ -467,7 +469,7 @@ mod tests {
         b.set_door(RoomId(0), RoomId(1), true);
         let g = b.groups();
         assert_eq!(g[&RoomId(0)], g[&RoomId(1)]);
-        assert!(b.smoke_of(RoomId(1)).unwrap().g_m3 > 0.0);
+        assert!(b.smoke_of(RoomId(1), 20.0, 1013.25).unwrap().g_m3 > 0.0);
     }
 
     #[test]
@@ -476,7 +478,7 @@ mod tests {
         b.ignite(RoomId(0)).unwrap();
         b.step(30.0).unwrap();
         // 10 kW at 30 s; 1 kg of water in 10 s absorbs ~0.26 MW
-        assert!(b.apply_water(RoomId(0), 1.0, 15.0, 10.0).unwrap());
+        assert!(b.apply_water(RoomId(0), 1.0, 15.0, 10.0, 100.0).unwrap());
         assert!(b.burning_rooms().is_empty());
         assert!(!b.extinguish(RoomId(0), 1e9, 0.0).unwrap(), "already out");
         assert!(b.ignite(RoomId(0)).unwrap(), "fuel left: can be relit");

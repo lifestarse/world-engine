@@ -478,8 +478,10 @@ pub struct PafFacts {
     pub customs: Option<Customs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year_frac: Option<f64>,
-    #[serde(default = "year_days")]
-    pub year_days: f64,
+    /// \[NEW\] Local days in the year of the planet; None = unknown: then no festival can be placed, and an act
+    /// that asks for the festival of the day is a gap (s13 invariant 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year_days: Option<f64>,
     /// Days since the death being remembered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days_since_death: Option<f64>,
@@ -487,6 +489,8 @@ pub struct PafFacts {
     pub tempo: f64,
     #[serde(default = "step_min")]
     pub step_min: f64,
+    /// Minutes of the local day of the place. The world fills it from the site; the default is the standard day
+    /// of test fixtures.
     #[serde(default = "day_min")]
     pub day_min: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

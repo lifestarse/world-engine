@@ -21,11 +21,8 @@ use we_core::math;
 use we_environ::fire::fuel::{self as ffuel, Fuel};
 use we_environ::fire::radiant;
 use we_environ::fire::smoke::{self, Plume};
-use we_environ::fire::sources::{FireSource, SourceKind, Stack};
+use we_environ::fire::sources::{flame_height_m, FireSource, SourceKind, Stack};
 
-/// Heskestad flame length coefficients (SFPE Handbook: L = 0.235 Q^0.4 - 1.02 D, Q kW, D m).
-pub const HESKESTAD_A: f64 = 0.235;
-pub const HESKESTAD_B: f64 = 1.02;
 /// A point fire irradiates one side of the body.
 pub const SIDE_SHARE: f64 = 0.5;
 /// Radiative fraction of a flame's power (sim/space/fire).
@@ -253,9 +250,12 @@ pub fn point_flux_kw_m2(power_w: f64, d: f64) -> f64 {
     (RADIATIVE_FRACTION * power_w.max(0.0) / (4.0 * math::PI * d * d) / 1000.0).min(FLAME_CONTACT_KW_M2)
 }
 
-/// Flame height of a fire of power P and diameter D (Heskestad), floored by D and 1 mm.
-pub fn flame_size_m(power_w: f64, d: f64) -> f64 {
-    (HESKESTAD_A * math::powf((power_w / 1000.0).max(0.0), 0.4) - HESKESTAD_B * d).max(d).max(1e-3)
+/// Flame height of a fire of power P and diameter D in the air and gravity of the scene
+/// (`flame_height_m`), floored by D and 1 mm. While the air is unknown only the floor is left
+/// ([`sources`] records the gap).
+pub fn flame_size_m(s: &Scene, power_w: f64, d: f64) -> f64 {
+    let h = s.physics().zip(s.air_c()).map_or(0.0, |(air, air_c)| flame_height_m(power_w.max(0.0), d, &air, air_c));
+    h.max(d).max(1e-3)
 }
 
 /// Power of a scene fire, W (0 unlit or unknown; a fanned campfire x (1 + fan_k), w2 7.9).
@@ -556,6 +556,10 @@ pub fn sources(s: &mut Scene) -> Vec<Emission> {
     if crackle.is_none() && s.fire.fires.values().any(|f| f.lit() && f.wood()) {
         s.gap(LinkId::Fire, "fire.crackle_db_1m", "config");
     }
+    if (s.physics().is_none() || s.air_c().is_none()) && (!s.fire.held.is_empty() || s.fire.fires.values().any(|f| f.lit())) {
+        // flame height and the smell of smoke need the air of the place
+        s.gap(LinkId::Fire, "fire.flame_no_air", s.place);
+    }
     let wind = s.env.as_ref().map(|e| (e.wind_ms, e.wind_from));
     let mut out = Vec::new();
     let mut calm = false;
@@ -567,7 +571,7 @@ pub fn sources(s: &mut Scene) -> Vec<Emission> {
             FireBody::Source(src) => src.moisture_pct,
             FireBody::Cell(c) => c.moisture_pct,
         };
-        let size = flame_size_m(p, 2.0 * f.radius_m);
+        let size = flame_size_m(s, p, 2.0 * f.radius_m);
         let smell = if s.indoors {
             Some(SmellOf::Indoor { range_m: s.side_m * std::f64::consts::SQRT_2 })
         } else {
@@ -585,7 +589,7 @@ pub fn sources(s: &mut Scene) -> Vec<Emission> {
         out.push(Emission { fire: id, pos: f.at, label: f.label, light_cd: radiant::FLAME_LM_PER_W * p / (4.0 * math::PI), size_m: size, crackle_db_1m: if f.wood() { crackle } else { None }, smell });
     }
     for h in s.fire.held.clone() {
-        let size = flame_size_m(h.power_w, 0.0).max(h.reach_m);
+        let size = flame_size_m(s, h.power_w, 0.0).max(h.reach_m);
         let smell = if h.closed {
             None
         } else if s.indoors {
@@ -620,9 +624,9 @@ pub fn smell_strength(s: &Scene, e: &Emission, at: Xy) -> f64 {
             }
         }
         Some(SmellOf::Plume { burn_kg_s, flame_m }) => {
-            let Some(env) = &s.env else { return 0.0 };
+            let (Some(env), Some(air_bar)) = (&s.env, s.air_bar) else { return 0.0 };
             let pl = Plume::of_burn((e.pos.x, e.pos.y), *burn_kg_s, *flame_m);
-            smoke::smoke_at(&[pl], (at.x, at.y), env.wind_ms, env.wind_from.deg()).g_m3 / SMOKE_SMELL_G_M3
+            smoke::smoke_at(&[pl], (at.x, at.y), env.wind_ms, env.wind_from.deg(), env.air_c, 1000.0 * air_bar).g_m3 / SMOKE_SMELL_G_M3
         }
     }
 }

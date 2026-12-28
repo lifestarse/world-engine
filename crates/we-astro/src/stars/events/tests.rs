@@ -54,7 +54,7 @@ fn rates_today() {
 
 #[test]
 fn danger_radii() {
-    let p = PlanetShield::default();
+    let p = PlanetShield::earth();
     let near = |k, b, want: f64, tol: f64| {
         let d = danger_radius_pc(k, &p, b);
         assert!((d / want - 1.0).abs() < tol, "{k:?} {b} {d}");
@@ -72,14 +72,14 @@ fn danger_radii() {
 fn determinism_additivity_and_counts() {
     let g = galaxy();
     let t0 = t_now();
-    let q = EventQuery { limit: 20000, kinds: Some(vec![EventKind::CoreCollapseSupernova]), ..EventQuery::default() };
+    let q = EventQuery { limit: 20000, kinds: Some(vec![EventKind::CoreCollapseSupernova]), ..EventQuery::of(PlanetShield::earth()) };
     let whole = g.events_between(root(3), t0, t0 + 2e5, &q).unwrap();
     assert!(whole.complete);
     let n = whole.events.len() as f64;
     let exp = whole.expected_in_galaxy[&EventKind::CoreCollapseSupernova];
     assert!((n - exp).abs() < 5.0 * exp.sqrt(), "{n} vs {exp}");
     // Order independence: an unrelated query first does not change the answer.
-    let _ = g.events_between(root(9), 1e9, 2e9, &EventQuery::default()).unwrap();
+    let _ = g.events_between(root(9), 1e9, 2e9, &EventQuery::of(PlanetShield::earth())).unwrap();
     let again = g.events_between(root(3), t0, t0 + 2e5, &q).unwrap();
     assert_eq!(whole, again);
     // Exact interval additivity.
@@ -109,7 +109,7 @@ fn determinism_additivity_and_counts() {
 fn events_belong_to_the_galaxy() {
     let g = galaxy();
     let t0 = t_now();
-    let q = EventQuery { limit: 20000, kinds: Some(vec![EventKind::CoreCollapseSupernova]), ..EventQuery::default() };
+    let q = EventQuery { limit: 20000, kinds: Some(vec![EventKind::CoreCollapseSupernova]), ..EventQuery::of(PlanetShield::earth()) };
     let a = g.events_between(root(5), t0, t0 + 5e4, &q).unwrap();
     let moved = EventQuery { observer: Observer { galactocentric_pc: 8001.0, ..Observer::default() }, ..q.clone() };
     let b = g.events_between(root(5), t0, t0 + 5e4, &moved).unwrap();
@@ -129,7 +129,7 @@ fn events_belong_to_the_galaxy() {
 #[test]
 fn huge_skip_is_fast_and_incomplete() {
     let g = galaxy();
-    let q = EventQuery { limit: 200, ..EventQuery::default() };
+    let q = EventQuery { limit: 200, ..EventQuery::of(PlanetShield::earth()) };
     let b = g.events_between(root(1), 1e9, 1e100, &q).unwrap();
     assert!(!b.complete);
     assert!(b.events.len() < 100_000);
@@ -139,7 +139,7 @@ fn huge_skip_is_fast_and_incomplete() {
 fn severe_search_finds_distant_grbs_and_matches_direct_search() {
     let g = galaxy();
     let obs = Observer::default();
-    let planet = PlanetShield::default();
+    let planet = PlanetShield::earth();
     let mut far_grbs = 0;
     for s in 0..6 {
         let sev = g.severe_events_between(root(s), 5e9, 6e9, &obs, &planet).unwrap();
@@ -150,7 +150,7 @@ fn severe_search_finds_distant_grbs_and_matches_direct_search() {
     // Direct search of LGRBs to the beamed danger radius gives the same severe beamed set.
     let sev = g.severe_events_between(root(2), 5e9, 6e9, &obs, &planet).unwrap();
     let r = danger_radius_pc(EventKind::LongGammaRayBurst, &planet, true);
-    let q = EventQuery { max_distance_pc: Some(r), kinds: Some(vec![EventKind::LongGammaRayBurst]), limit: SEVERE_LIMIT, ..EventQuery::default() };
+    let q = EventQuery { max_distance_pc: Some(r), kinds: Some(vec![EventKind::LongGammaRayBurst]), limit: SEVERE_LIMIT, ..EventQuery::of(PlanetShield::earth()) };
     let direct = g.events_between(root(2), 5e9, 6e9, &q).unwrap();
     let a: Vec<_> = direct.events.iter().filter(|e| e.radiation.severity.is_severe() && e.radiation.beamed_at_planet).map(|e| e.id.clone()).collect();
     let b: Vec<_> = sev.events.iter().filter(|e| e.kind == EventKind::LongGammaRayBurst && e.radiation.beamed_at_planet).map(|e| e.id.clone()).collect();
@@ -163,7 +163,7 @@ fn central_flash_is_scheduled_once() {
     let cfg = g.config();
     let end = black_hole_state(cfg.central_black_hole_msun, 0.0, cfg.first_stars_yr).unwrap().evaporation_end_yr;
     assert!(end > 1e86 && end < 1e88, "{end}");
-    let q = EventQuery { kinds: Some(vec![EventKind::CentralBlackHoleFinalFlash]), ..EventQuery::default() };
+    let q = EventQuery { kinds: Some(vec![EventKind::CentralBlackHoleFinalFlash]), ..EventQuery::of(PlanetShield::earth()) };
     let b = g.events_between(root(1), end / 2.0, 2.0 * end, &q).unwrap();
     assert_eq!(b.events.len(), 1);
     assert_eq!(b.events[0].id.0, "central_black_hole_final_flash:0");
@@ -173,9 +173,9 @@ fn central_flash_is_scheduled_once() {
 #[test]
 fn bad_input() {
     let g = galaxy();
-    assert!(g.events_between(root(1), 2.0, 1.0, &EventQuery::default()).is_err());
-    assert!(g.events_between(root(1), f64::NAN, 1.0, &EventQuery::default()).is_err());
-    assert!(g.events_between(root(1), -5.0, 1.0, &EventQuery::default()).is_err());
+    assert!(g.events_between(root(1), 2.0, 1.0, &EventQuery::of(PlanetShield::earth())).is_err());
+    assert!(g.events_between(root(1), f64::NAN, 1.0, &EventQuery::of(PlanetShield::earth())).is_err());
+    assert!(g.events_between(root(1), -5.0, 1.0, &EventQuery::of(PlanetShield::earth())).is_err());
     assert!(EventKind::from_name("nova").is_err());
     assert_eq!(EventKind::from_name("tidal_disruption").unwrap(), EventKind::TidalDisruption);
     let id = EventId::sampled(EventKind::CoreCollapseSupernova, Beam::Beamed, 2154, 203176, 0);
@@ -210,7 +210,7 @@ fn central_flash_has_expected_entry() {
     let g = galaxy();
     let cfg = g.config();
     let end = black_hole_state(cfg.central_black_hole_msun, 0.0, cfg.first_stars_yr).unwrap().evaporation_end_yr;
-    let q = EventQuery { kinds: Some(vec![EventKind::CentralBlackHoleFinalFlash]), ..EventQuery::default() };
+    let q = EventQuery { kinds: Some(vec![EventKind::CentralBlackHoleFinalFlash]), ..EventQuery::of(PlanetShield::earth()) };
     let b = g.events_between(root(1), end / 2.0, 2.0 * end, &q).unwrap();
     assert_eq!(b.expected_in_galaxy[&EventKind::CentralBlackHoleFinalFlash], 1.0);
     let b = g.events_between(root(1), 1e9, 2e9, &q).unwrap();

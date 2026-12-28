@@ -83,10 +83,11 @@ pub struct HoldResult {
 
 /// hold_in_water(holder, other, floats_n) (s06 3.10): valid for one step; both in water, holder conscious.
 /// static = can_hold_other -> Tread; else if the holder has W' left, hands not numb (exposure < 1) and the
-/// head is not under -> HoldOther; else "too heavy". 'floats_n' is extra float lift the holder can use.
-pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_water: f64, p: &BodyParams) -> HoldResult {
+/// head is not under -> HoldOther; else "too heavy". 'floats_n' is extra float lift the holder can use, 'g' the
+/// gravity of the place, m/s2.
+pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_water: f64, g: f64, p: &BodyParams) -> HoldResult {
     let fl = |b: &Body| Floater { kg: b.profile.kg, fat_frac: b.profile.fat_frac, height_m: b.profile.cm / 100.0, age: b.profile.age, sex: b.profile.sex };
-    let need = hold_lift_n(&fl(other), gear_in_water_kg(&other.clothing.armor), float_share(&other.clothing.floats), rho_water, p);
+    let need = hold_lift_n(&fl(other), gear_in_water_kg(&other.clothing.armor), float_share(&other.clothing.floats), rho_water, g, p);
     let fail = |f: HoldFail| HoldResult { held: false, mode: None, fail: Some(f), need_n: need };
     if !holder.water.in_water || !other.water.in_water {
         return fail(HoldFail::NotInWater);
@@ -94,7 +95,7 @@ pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_wat
     if !holder.vit.conscious() || holder.asleep() {
         return fail(HoldFail::HolderCannotAct);
     }
-    let static_ok = can_hold_other(&fl(holder), gear_in_water_kg(&holder.clothing.armor), float_share(&holder.clothing.floats) + floats_n.max(0.0), need, rho_water, p);
+    let static_ok = can_hold_other(&fl(holder), gear_in_water_kg(&holder.clothing.armor), float_share(&holder.clothing.floats) + floats_n.max(0.0), need, rho_water, g, p);
     let mode = if static_ok {
         SwimMode::Tread
     } else if holder.effort.frac() > 0.0 && holder.thermal.hand_exposure < 1.0 && holder.water.head != HeadPos::Under {
@@ -330,8 +331,9 @@ pub fn step_pair(
     let mut released_at: Option<f64> = None;
     let holding = |h: &Body, o: &Body| h.hold_other.is_some_and(|s| s.other == o.id) && o.water.held_by == Some(h.id);
     let chunk_ctx = |done: f64| {
-        let day = if ctx.day_min > 0.0 { ctx.day_min } else { 1440.0 };
-        StepCtx { day_min: ctx.day_min, local_min: (ctx.local_min + done / 60.0).rem_euclid(day) }
+        let local = ctx.local_min + done / 60.0;
+        // without a day there is no hour to wrap
+        StepCtx { day_min: ctx.day_min, local_min: if ctx.day_min > 0.0 { local.rem_euclid(ctx.day_min) } else { local } }
     };
     while done < dt - 1e-9 && holding(holder, held) {
         let h = crate::body::ACUTE_DT_S.min(dt - done);
@@ -375,6 +377,7 @@ mod tests {
     use we_contracts::scales::WoundKind;
     use we_core::id::{PersonId, WorldSeed};
     use we_core::time::Instant;
+    use we_core::units::G0;
 
     fn body(seed: u64, pid: u64) -> Body {
         let p = BodyParams::default();
@@ -382,10 +385,10 @@ mod tests {
         Body::new(ActorId::Person(PersonId(pid)), WorldSeed(seed), prof, Instant::at_minute(10_000), &StepCtx::default(), &p).unwrap()
     }
     fn land() -> BodyEnv {
-        BodyEnv { air_c: Some(20.0), rh: Some(0.5), wind_m_s: Some(1.0), depth_m: Some(0.0), ..BodyEnv::default() }
+        BodyEnv { air_c: Some(20.0), rh: Some(0.5), wind_m_s: Some(1.0), depth_m: Some(0.0), gravity_ms2: Some(G0), pressure_hpa: Some(1013.25), ..BodyEnv::default() }
     }
     fn water() -> BodyEnv {
-        BodyEnv { air_c: Some(20.0), water_c: Some(20.0), depth_m: Some(4.0), rh: Some(0.5), ..BodyEnv::default() }
+        BodyEnv { air_c: Some(20.0), water_c: Some(20.0), depth_m: Some(4.0), rh: Some(0.5), gravity_ms2: Some(G0), pressure_hpa: Some(1013.25), ..BodyEnv::default() }
     }
     fn cut(b: &mut Body, id: u64, part: BodyPart, sev: u8, bleed: f64) {
         let now = b.now();
@@ -502,16 +505,16 @@ mod tests {
         let ctx = StepCtx::default();
         let mut h = body(7, 1);
         let mut o = body(8, 2);
-        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, &p).fail, Some(HoldFail::NotInWater));
+        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, G0, &p).fail, Some(HoldFail::NotInWater));
         h.step(1.0, &water(), &BodyAction::default(), &ctx, &p, &mut Vec::new());
         o.step(1.0, &water(), &BodyAction::default(), &ctx, &p, &mut Vec::new());
         o.clothing.armor.push(we_contracts::body::SubmergedMass { kg: 15.0, density_kg_m3: 7800.0 });
-        let r = hold_in_water(&mut h, &mut o, 0.0, 1000.0, &p);
+        let r = hold_in_water(&mut h, &mut o, 0.0, 1000.0, G0, &p);
         assert!(r.held && r.need_n > 0.0);
         assert_eq!(r.mode, Some(SwimMode::HoldOther));
-        assert!(o.buoyant(1000.0, &p));
+        assert!(o.buoyant(1000.0, G0, &p));
         // a big float makes the hold static
-        let r2 = hold_in_water(&mut h, &mut o, 2000.0, 1000.0, &p);
+        let r2 = hold_in_water(&mut h, &mut o, 2000.0, 1000.0, G0, &p);
         assert_eq!(r2.mode, Some(SwimMode::Tread));
         // the hold lapses at the step end for both
         h.step(2.0, &water(), &BodyAction::default(), &ctx, &p, &mut Vec::new());
@@ -529,7 +532,7 @@ mod tests {
         o.step(1.0, &water(), &BodyAction::default(), &ctx, &p, &mut Vec::new());
         o.clothing.armor.push(we_contracts::body::SubmergedMass { kg: 15.0, density_kg_m3: 7800.0 });
         h.effort.w_bal_j = 1.0;
-        let r = hold_in_water(&mut h, &mut o, 0.0, 1000.0, &p);
+        let r = hold_in_water(&mut h, &mut o, 0.0, 1000.0, G0, &p);
         assert_eq!(r.mode, Some(SwimMode::HoldOther));
         let mut out = Vec::new();
         h.step(5.0, &water(), &BodyAction::default(), &ctx, &p, &mut out);
@@ -539,7 +542,7 @@ mod tests {
         assert_eq!(rel[0].cause, Some(Cause::Exhausted));
         // too tired to start a new active hold
         h.effort.w_bal_j = 0.0;
-        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, &p).fail, Some(HoldFail::TooHeavy));
+        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, G0, &p).fail, Some(HoldFail::TooHeavy));
     }
 
     #[test]
@@ -581,6 +584,12 @@ mod tests {
         assert!(b.gaps.contains(&crate::types::DataGap::Humidity) && !b.gaps.contains(&crate::types::DataGap::AirTemp));
         b.step(60.0, &land(), &BodyAction::default(), &StepCtx::default(), &p, &mut Vec::new());
         assert!(b.gaps.is_empty());
+        // an unknown planet: the reference stands in, and the body says so
+        use crate::types::DataGap::{Gravity, Pressure};
+        b.step(60.0, &BodyEnv { gravity_ms2: None, pressure_hpa: None, ..land() }, &BodyAction::default(), &StepCtx::default(), &p, &mut Vec::new());
+        assert_eq!(b.gaps.iter().copied().collect::<Vec<_>>(), [Pressure]);
+        b.step(3.0, &BodyEnv { gravity_ms2: None, pressure_hpa: None, ..water() }, &BodyAction::default(), &StepCtx::default(), &p, &mut Vec::new());
+        assert_eq!(b.gaps.iter().copied().collect::<Vec<_>>(), [Gravity]);
     }
 
     #[test]
@@ -615,7 +624,7 @@ mod tests {
         o.step(1.0, &water(), &BodyAction::default(), &ctx, &p, &mut Vec::new());
         o.clothing.armor.push(we_contracts::body::SubmergedMass { kg: 15.0, density_kg_m3: 7800.0 });
         h.effort.w_bal_j = 1.0;
-        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, &p).mode, Some(SwimMode::HoldOther));
+        assert_eq!(hold_in_water(&mut h, &mut o, 0.0, 1000.0, G0, &p).mode, Some(SwimMode::HoldOther));
         let t0 = h.t_s;
         let (mut oh, mut oo) = (Vec::new(), Vec::new());
         let (h2, o2) = (h.clone(), o.clone());

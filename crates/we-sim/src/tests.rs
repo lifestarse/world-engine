@@ -42,11 +42,11 @@ pub(crate) fn oracles(weather: bool) -> WorldOracles {
 pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
     let now = Instant::at_minute(10_000);
     let mut st = WorldState::new(WorldSeed(seed), now);
-    let mut a = SiteState::new(site_a(), 45.0, 10.0, now);
+    let mut a = SiteState::new(site_a(), 45.0, 10.0, now, 1440);
     a.lod = Lod::Active;
     a.population = 900;
     st.add_site(a);
-    let mut b = SiteState::new(site_b(), 45.5, 130.0, now);
+    let mut b = SiteState::new(site_b(), 45.5, 130.0, now, 1440);
     b.population = 5000;
     b.urban = true;
     st.add_site(b);
@@ -435,7 +435,7 @@ impl WeatherOracle for Stormy {
         }).collect())
     }
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_hazards::local::MonthClimate> {
-        Some(we_hazards::local::MonthClimate { precip_mm: 10.0, norm_precip_mm: 60.0, spi3: -1.8 })
+        Some(we_hazards::local::MonthClimate { precip_mm: 10.0, norm_precip_mm: 60.0, spi3: -1.8, months_per_year: 12.0 })
     }
 }
 

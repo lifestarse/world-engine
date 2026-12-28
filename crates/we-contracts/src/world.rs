@@ -1,6 +1,7 @@
 //! Planet, cosmos, life, society, scene-request and memory records (s01 3.4).
 
 use crate::error::ContractError;
+use crate::env::PlacePhysics;
 use crate::keys::*;
 use crate::scales::*;
 use crate::simple::SimpleValue;
@@ -56,7 +57,7 @@ pub struct PlanetConditions {
     /// Hydrothermal vents under a sea (s03 8.10: plate tectonics or strong volcanism, and a sea).
     pub hydrothermal_vents: bool,
     pub solar_day_h: f64,
-    /// In Earth days.
+    /// Length of the planet's year in standard days of 24 h.
     pub year_days: f64,
     pub has_life: bool,
     pub land_plants: bool,
@@ -64,6 +65,54 @@ pub struct PlanetConditions {
     pub minds_from: Option<CosmicYear>,
     pub life_until: Option<CosmicYear>,
     pub fingerprint: Hash128,
+    /// Specific gas constant of the planet's dry air, J/(kg K).
+    pub air_gas_constant: f64,
+    /// Heat capacity of the planet's air at constant pressure, J/(kg K).
+    pub air_cp_j_kg_k: f64,
+    /// Fall of the air temperature with height, K/km.
+    pub lapse_k_per_km: f64,
+    /// Months, equinox and tilt of the planet's year; None = no sky. The key is required: a record without
+    /// it is refused, not read as a world without a sky.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub calendar: Option<PlanetCalendar>,
+}
+
+/// The year of a planet as its sky gives it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanetCalendar {
+    /// Months in one year of the planet.
+    pub months: u32,
+    /// Time of the last northern spring equinox at or before the epoch (second 0 of the sky), s, <= 0.
+    pub equinox_offset_s: f64,
+    /// Axial tilt, degrees 0..180.
+    pub obliquity_deg: f64,
+    pub tidally_locked: bool,
+}
+
+impl Record for PlanetCalendar {
+    fn errors(&self) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        e.rule(self.months == 0, "calendar.months", "a year has at least one month");
+        e.finite("calendar.equinox_offset_s", self.equinox_offset_s);
+        e.rule(self.equinox_offset_s > 0.0, "calendar.equinox_offset_s", "the equinox lies at or before the epoch");
+        e.range("calendar.obliquity_deg", self.obliquity_deg, 0.0, 180.0);
+        e.finish()
+    }
+}
+
+impl PlanetConditions {
+    /// Gravity and air at the reference level of the planet (sea level). A place above it takes
+    /// `PlacePhysics::at_pressure` with its own pressure.
+    pub fn sea_level(&self) -> PlacePhysics {
+        PlacePhysics {
+            gravity_ms2: self.gravity_g * we_core::units::G0,
+            pressure_bar: self.pressure_bar,
+            o2_bar: self.o2_bar,
+            r_dry: self.air_gas_constant,
+            cp_j_kg_k: self.air_cp_j_kg_k,
+        }
+    }
 }
 
 impl Record for PlanetConditions {
@@ -85,6 +134,12 @@ impl Record for PlanetConditions {
         e.rule(self.minds_from.is_some() && self.biosphere_from.is_none(), "minds_from", "minds without a biosphere");
         if let (Some(b), Some(m)) = (self.biosphere_from, self.minds_from) {
             e.rule(m.0 < b.0, "minds_from", "minds before the biosphere");
+        }
+        e.positive("air_gas_constant", self.air_gas_constant);
+        e.positive("air_cp_j_kg_k", self.air_cp_j_kg_k);
+        e.nonneg("lapse_k_per_km", self.lapse_k_per_km);
+        if let Some(c) = &self.calendar {
+            e.nested(c);
         }
         e.finish()
     }

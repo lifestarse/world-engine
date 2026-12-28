@@ -214,6 +214,11 @@ impl PlanetCosmos for ToyCosmos {
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),
             fingerprint: card.fingerprint,
+            // The air and the calendar of a toy Earth: this stub is a named fixture.
+            air_gas_constant: 287.05,
+            air_cp_j_kg_k: 1005.0,
+            lapse_k_per_km: 6.5,
+            calendar: Some(PlanetCalendar { months: 12, equinox_offset_s: 0.0, obliquity_deg: 23.44, tidally_locked: false }),
         })
     }
     fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {

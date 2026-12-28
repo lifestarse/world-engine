@@ -490,7 +490,7 @@ impl FightPorts for MoraleProbe {
         weapon(&self, key: &WeaponKey) -> we_core::gap::Known<WeaponRecord>;
         strike_wound(&self, attacker: &ActorSheet, defender: &ActorSheet, spec: &StrikeSpec, rng: Stream, env: &FightEnv) -> we_core::gap::Known<StrikeResult>;
         aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> we_core::gap::Known<AidResult>;
-        fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> we_core::gap::Known<Option<we_contracts::body::Wound>>;
+        fall_wound(&self, sheet: &ActorSheet, height_m: f64, gravity_ms2: f64, surface: Surface, rng: Stream) -> we_core::gap::Known<Option<we_contracts::body::Wound>>;
         step_seconds(&self, kind: SceneKind) -> f64;
         duration_s(&self, key: &we_contracts::keys::DurationKey, sheet: &ActorSheet) -> we_core::gap::Known<f64>;
         drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> we_core::gap::Known<DragResult>;

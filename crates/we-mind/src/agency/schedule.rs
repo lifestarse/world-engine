@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// DAY = 1440 standard minutes.
+/// DAY = 1440 standard minutes (a unit: local minutes are scaled to them by the local day, `person::work::to_std`).
 pub const DAY: i32 = 1440;
 /// SLEEP_MIN = 540.
 pub const SLEEP_MIN: i32 = 540;

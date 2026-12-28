@@ -3,8 +3,11 @@
 //! 'Option' = None and the mechanic that needs it returns a 'Gap'; dotted Python keys map to field paths
 //! through 'KEY_MAP'; no runtime mutation.
 
+use crate::env::PlacePhysics;
+use crate::error::ContractError;
 use crate::genesis::TechConfig;
 use crate::scales::*;
+use crate::validate::{Errs, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_core::config::{rules, ConfigError, PendingKey, Provenance, Validate};
@@ -510,6 +513,76 @@ pub const KEY_MAP: &[(&str, &str)] = &[
     ("body.substances", "body.substances"),
     ("body.threat_kinds", "body.threat_kinds"),
 ];
+
+/// The place of a bare world: a world without a planet has no source for these values, so they are owner
+/// settings, and the `Default` below is the only place where the engine keeps them. A world with a planet
+/// never reads this record.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BarePlace {
+    /// Gravity and air of the place.
+    pub physics: PlacePhysics,
+    /// Sunlight above the air on a surface facing the sun, W/m2.
+    pub sun_w_m2: f64,
+    /// Height of the sun by day, degrees above the horizon.
+    pub sun_elev_deg: f64,
+    /// Radius of the ground's curvature (distance to the horizon, map distances), m.
+    pub radius_m: f64,
+    /// Latitude, degrees.
+    pub lat: f64,
+    /// Longitude, degrees.
+    pub lon: f64,
+    /// Length of the day, minutes.
+    pub day_min: u32,
+    /// Length of the year, s.
+    pub year_s: f64,
+    /// Day of the year (from 0) of the northern spring equinox.
+    pub spring_equinox_day: f64,
+}
+
+impl Default for BarePlace {
+    /// Values of the Earth, the ground a bare world stands on until its owner sets another.
+    fn default() -> Self {
+        BarePlace {
+            physics: PlacePhysics {
+                gravity_ms2: we_core::units::G0, // standard gravity
+                pressure_bar: 1.01325,           // standard atmosphere at sea level
+                o2_bar: 0.2095,                  // partial pressure of oxygen
+                r_dry: 287.05,                   // gas constant of dry N2/O2/Ar air
+                cp_j_kg_k: 1005.0,               // heat capacity of dry air
+            },
+            sun_w_m2: 1361.0,                          // solar constant
+            sun_elev_deg: 30.0,                        // a middling daytime sun
+            radius_m: we_core::units::R_EARTH_M,       // mean radius
+            lat: 45.0,                                 // middle northern latitude
+            lon: 10.0,                                 // no meaning: a bare world has no other places
+            day_min: 1440,                             // 24 h
+            year_s: 365.0 * 86_400.0,                  // 365 days of 24 h
+            spring_equinox_day: 79.0,                  // 21 March counted from 1 January
+        }
+    }
+}
+
+impl Record for BarePlace {
+    fn errors(&self) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        e.nested(&self.physics);
+        e.nonneg("bare_place.sun_w_m2", self.sun_w_m2);
+        e.range("bare_place.sun_elev_deg", self.sun_elev_deg, -90.0, 90.0);
+        e.positive("bare_place.radius_m", self.radius_m);
+        e.range("bare_place.lat", self.lat, -90.0, 90.0);
+        e.range("bare_place.lon", self.lon, -180.0, 180.0);
+        e.rule(self.day_min == 0, "bare_place.day_min", "a day has a length");
+        e.positive("bare_place.year_s", self.year_s);
+        e.nonneg("bare_place.spring_equinox_day", self.spring_equinox_day);
+        e.rule(
+            self.day_min > 0 && self.year_s > 0.0 && self.spring_equinox_day * f64::from(self.day_min) * 60.0 >= self.year_s,
+            "bare_place.spring_equinox_day",
+            "the equinox lies within the year",
+        );
+        e.finish()
+    }
+}
 
 /// Provenance of config sections (for 'we config --pending' reports).
 pub const PROVENANCE: &[(&str, Provenance)] = &[

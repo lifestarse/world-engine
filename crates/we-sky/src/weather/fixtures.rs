@@ -12,6 +12,10 @@ use crate::weather::climate::ClimateColumns;
 use crate::weather::planet::PlanetParams;
 use we_core::math;
 
+/// Lapse of the thin, light dry fixtures (0.38 g, 0.006 bar): 6.5 K/km times gravity times the share
+/// 0.06 of the pressure 0.1 bar above which air convects freely.
+const DRY_LAPSE_K_PER_KM: f64 = 6.5 * 0.38 * 0.06;
+
 /// Fibonacci-sphere points (deterministic, near-uniform).
 pub fn fibonacci_points(n: usize) -> Vec<(f64, f64)> {
     let golden = math::PI * (3.0 - math::sqrt(5.0));
@@ -51,7 +55,7 @@ pub fn earth_like(n: usize) -> (ClimateColumns, PlanetParams) {
     }
     c.sea = Some(sea);
     c.h = Some(hs);
-    (c, PlanetParams::default())
+    (c, PlanetParams::earth())
 }
 
 /// Tidally locked world: hot day side, cold night side, substellar point at lon 0.
@@ -69,7 +73,7 @@ pub fn tidally_locked(n: usize) -> (ClimateColumns, PlanetParams) {
     }
     c.sea = Some(sea);
     c.h = Some(hs);
-    let p = PlanetParams { tidally_locked: true, rotation_h: 400.0, year_h: 400.0, obliquity_deg: 0.0, ..Default::default() };
+    let p = PlanetParams { tidally_locked: true, rotation_h: 400.0, year_h: 400.0, obliquity_deg: 0.0, ..PlanetParams::earth() };
     (c, p)
 }
 
@@ -79,14 +83,14 @@ pub fn dry_planet(n: usize) -> (ClimateColumns, PlanetParams) {
     c.precip.iter_mut().for_each(|p| *p = 0.0);
     c.sea = Some(vec![false; c.lat.len()]);
     c.tm.iter_mut().for_each(|t| *t -= 60.0);
-    let p = PlanetParams { pressure_bar: 0.006, rotation_h: 24.6, year_h: 687.0 * 24.0, obliquity_deg: 25.2, gravity_g: 0.38, radius_km: 3390.0, ..Default::default() };
+    let p = PlanetParams { pressure_bar: 0.006, rotation_h: 24.6, year_h: 687.0 * 24.0, obliquity_deg: 25.2, gravity_g: 0.38, radius_km: 3390.0, lapse_k_per_km: DRY_LAPSE_K_PER_KM, ..PlanetParams::earth() };
     (c, p)
 }
 
 /// Slow rotator (solar day > 48 h): day of 24 weather hours, slow diurnal term.
 pub fn slow_rotator(n: usize) -> (ClimateColumns, PlanetParams) {
     let (c, _) = earth_like(n);
-    (c, PlanetParams { rotation_h: 600.0, year_h: 200.0 * 24.0, ..Default::default() })
+    (c, PlanetParams { rotation_h: 600.0, year_h: 200.0 * 24.0, ..PlanetParams::earth() })
 }
 
 // ------------------------------------------------------------------------------ spec fixtures (p4 8)
@@ -164,7 +168,7 @@ pub fn spec_earth_like(step_deg: f64) -> (ClimateColumns, PlanetParams) {
         }
         push_cell(&mut c, lat, lon, tm, tm + sgn * amp, tm - sgn * amp, p, sea, if sea { 0.0 } else { 350.0 });
     }
-    (c, PlanetParams::default())
+    (c, PlanetParams::earth())
 }
 
 /// p4 tidally_locked(step, period_days): mu = cos lat cos lon; tm = 250 + 45 max(mu, 0)^0.5 - 18 [mu < 0];
@@ -181,11 +185,12 @@ pub fn spec_tidally_locked(step_deg: f64, period_days: f64) -> (ClimateColumns, 
     let p = PlanetParams {
         radius_km: 7100.0,
         gravity_g: 1.1,
+        lapse_k_per_km: 6.5 * 1.1,
         rotation_h: period_days * 24.0,
         year_h: period_days * 24.0,
         obliquity_deg: 0.0,
         tidally_locked: true,
-        ..PlanetParams::default()
+        ..PlanetParams::earth()
     };
     (c, p)
 }
@@ -209,7 +214,8 @@ pub fn spec_dry_planet(step_deg: f64) -> (ClimateColumns, PlanetParams) {
         year_h: 687.0 * 24.0,
         obliquity_deg: 25.2,
         pressure_bar: 0.006,
-        ..PlanetParams::default()
+        lapse_k_per_km: DRY_LAPSE_K_PER_KM,
+        ..PlanetParams::earth()
     };
     (c, p)
 }

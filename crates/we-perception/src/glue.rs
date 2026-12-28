@@ -218,7 +218,7 @@ impl Minds {
         self.len() == 0
     }
     /// s08 3.20 `tick`: one forget pass per day over each distinct ledger (in actor order).
-    pub fn daily_tick(&mut self, up: &mut Upkeep, now: Instant, day_min: Option<i64>) -> TickReport {
+    pub fn daily_tick(&mut self, up: &mut Upkeep, now: Instant, day_min: i64) -> TickReport {
         match self {
             Minds::Shared(l) => up.daily_tick(&mut [l], now, day_min),
             Minds::PerActor { ledgers, .. } => {

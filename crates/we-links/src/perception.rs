@@ -21,6 +21,9 @@ pub const DOOR_W_M: f64 = 0.8;
 pub const DOOR_LOSS_DB: f64 = 20.0;
 /// Weapon clash at 1 m, dB(A) (perception WEAPON_CLASH_DB) // [unverified]
 pub const CLASH_DB: f64 = sound::WEAPON_CLASH_DB;
+/// Frequency the sounds of a scene are damped at, Hz: the main speech band, the one
+/// [`sound::AIR_ABSORPTION_DB_M`] is given for.
+pub const SOUND_HZ: f64 = 1000.0;
 /// Quiet ambient floor, dB(A) (rural night ~ 30 dB, WHO 2009).
 pub const AMBIENT_DB: f64 = 35.0;
 /// Contrast of a person against the scene (no smoke) // [unverified]
@@ -130,25 +133,37 @@ pub fn battle_sources(s: &Scene) -> Vec<(we_core::geo::Xy, f64)> {
     out
 }
 
+/// Sound the air of the scene absorbs, dB/m; None while its temperature, humidity or pressure is unknown.
+pub fn air_absorption(s: &Scene) -> Option<f64> {
+    let e = s.env.as_ref()?;
+    Some(sound::air_absorption_db_m(SOUND_HZ, e.air_c, e.humidity?, s.air_bar.filter(|p| *p > 0.0)?))
+}
+
+/// [`air_absorption`], or the reference air of [`sound::AIR_ABSORPTION_DB_M`] while it is unknown ([`pass`]
+/// records the gap `perception.air_absorption`).
+pub fn absorption_db_m(s: &Scene) -> f64 {
+    air_absorption(s).unwrap_or(sound::AIR_ABSORPTION_DB_M)
+}
+
 /// Battle noise (w2 3.7) at the arena centre: the battle sources summed by energy.
 pub fn battle_db(s: &Scene) -> Option<f64> {
     let centre = we_core::geo::Xy::new(s.side_m / 2.0, s.side_m / 2.0);
-    battle_db_at(&battle_sources(s), centre)
+    battle_db_at(&battle_sources(s), centre, absorption_db_m(s))
 }
 
-/// Battle noise at a point from a source list, dB (None = no battle).
-pub fn battle_db_at(src: &[(we_core::geo::Xy, f64)], at: we_core::geo::Xy) -> Option<f64> {
+/// Battle noise at a point from a source list, dB, in air that absorbs `absorption_db_m` (None = no battle).
+pub fn battle_db_at(src: &[(we_core::geo::Xy, f64)], at: we_core::geo::Xy, absorption_db_m: f64) -> Option<f64> {
     if src.is_empty() {
         return None;
     }
-    let levels: Vec<f64> = src.iter().map(|(p, db)| sound::level_at(*db, p.dist(at).max(1.0), 0.0)).collect();
+    let levels: Vec<f64> = src.iter().map(|(p, db)| sound::level_at(*db, p.dist(at).max(1.0), 0.0, absorption_db_m)).collect();
     Some(sound::energy_sum(&levels))
 }
 
 /// Background at a point, dB: the ambient floor plus the battle sources of the moment heard there.
 /// Without sources (a host that sets only the centre level) the centre level is used.
 pub fn background_at(s: &Scene, at: we_core::geo::Xy) -> f64 {
-    let battle = if s.perception.bg_sources.is_empty() { s.perception.battle_db } else { battle_db_at(&s.perception.bg_sources, at) };
+    let battle = if s.perception.bg_sources.is_empty() { s.perception.battle_db } else { battle_db_at(&s.perception.bg_sources, at, absorption_db_m(s)) };
     sound::energy_sum(&[AMBIENT_DB, battle.unwrap_or(f64::NEG_INFINITY)])
 }
 
@@ -175,6 +190,10 @@ fn bearing(me: &crate::scene::SceneActor, other: we_core::geo::Xy) -> BearingKey
 /// wall of the room (see [`barrier`]) is heard like one inside it, so 'place' would be a guess.
 pub fn pass(s: &mut Scene) -> Percepts {
     let lux = s.lux().unwrap_or(0.0);
+    if air_absorption(s).is_none() && !(s.perception.spoke.is_empty() && s.perception.bg_sources.is_empty()) {
+        s.gap(LinkId::Perception, "perception.air_absorption", s.place);
+    }
+    let absorption = absorption_db_m(s);
     let mut out: Percepts = BTreeMap::new();
     let mut heard: Vec<(ActorId, ActorId)> = Vec::new();
     let actors: Vec<crate::scene::SceneActor> = s.actors.values().cloned().collect();
@@ -213,7 +232,7 @@ pub fn pass(s: &mut Scene) -> Percepts {
             if let Some(v) = s.perception.spoke.get(&o.id) {
                 // barrier plus the water-surface loss between the two heads (s08 3.11, once per path)
                 let losses = wall.map_or(0.0, |b| b.sound_loss_db) + crate::attend::medium_loss_db(s, o.id, me.id);
-                let sig = sound::level_at(sound::voice_db(*v), p.dist(q), losses);
+                let sig = sound::level_at(sound::voice_db(*v), p.dist(q), losses, absorption);
                 let mut lvl = sound::hear_level(sig, bg, me.hearing_loss_db, true);
                 if lvl == HearLevel::Words && !shares_lang(me, o) {
                     lvl = HearLevel::Voice;
@@ -391,8 +410,26 @@ mod tests {
 
     #[test]
     fn closer_is_louder() {
-        let near = sound::level_at(sound::voice_db(Volume::Normal), 1.0, 0.0);
-        let far = sound::level_at(sound::voice_db(Volume::Normal), 20.0, 0.0);
+        let near = sound::level_at(sound::voice_db(Volume::Normal), 1.0, 0.0, sound::AIR_ABSORPTION_DB_M);
+        let far = sound::level_at(sound::voice_db(Volume::Normal), 20.0, 0.0, sound::AIR_ABSORPTION_DB_M);
         assert!(near > far);
+    }
+
+    /// Thin air damps sound more: the scene takes the pressure of its own planet.
+    #[test]
+    fn the_air_of_the_place_damps_the_sound() {
+        let mut s = crate::fixtures::scene("thin-sound");
+        let here = air_absorption(&s).expect("known air");
+        s.air_bar = Some(0.1);
+        let thin = air_absorption(&s).expect("known air");
+        assert!(here > 0.0 && thin > here, "{here} {thin}");
+        s.air_bar = None;
+        assert_eq!(air_absorption(&s), None);
+        crate::fixtures::add(&mut s, 1, 5.0, 5.0);
+        pass(&mut s);
+        assert!(!s.has_gap("perception.air_absorption"), "nothing sounds");
+        s.perception.bg_sources = vec![(we_core::geo::Xy::new(6.0, 5.0), CLASH_DB)];
+        pass(&mut s);
+        assert!(s.has_gap("perception.air_absorption"));
     }
 }

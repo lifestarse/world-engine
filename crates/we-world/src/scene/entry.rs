@@ -83,6 +83,12 @@ impl<S: EventStore> Engine<S> {
             we_sim::law::pass_custody(&mut self.st, *pid, now);
         }
         let id: SceneId = self.st.ids.alloc();
+        // The weight, the air and the sunlight of this place (`WorldOracles::place`). Where the planet is known
+        // and the pressure of the hour is not, the air is unknown: the links say so when they need it.
+        let bare = self.or.bare;
+        let place_air = self.st.sites.get(site).and_then(|x| self.or.place(&self.st, x.lat, x.lon, now));
+        let sea = self.or.model.as_ref().map_or(bare.physics, |m| m.conditions.sea_level());
+        let sun_w_m2 = self.or.model.as_ref().map_or(bare.sun_w_m2, |m| m.sky.mean_flux_w_m2());
         let mut s = Scene::new(
             self.seed,
             spec.key.as_str(),
@@ -91,14 +97,11 @@ impl<S: EventStore> Engine<S> {
             spec.start,
             spec.step_seconds(),
             side_m,
+            &place_air.unwrap_or(sea),
+            sun_w_m2,
         );
-        // The weight, the air and the sunlight of this planet. A bare world has no planet model and
-        // keeps the values of `Scene::new`.
-        if let Some(m) = self.or.model.as_ref() {
-            s.gravity = m.conditions.gravity_g * we_core::units::G0;
-            s.o2_bar = Some(m.conditions.o2_bar);
-            s.air_bar = Some(m.conditions.pressure_bar);
-            s.sun_w_m2 = m.sky.mean_flux_w_m2();
+        if place_air.is_none() {
+            (s.o2_bar, s.air_bar) = (None, None);
         }
         s.config.rules = self.or.judge.rules;
         s.place_kind = Some(place_kind);
@@ -295,7 +298,7 @@ impl<S: EventStore> Engine<S> {
         let site = run.site;
         let mut sc = std::mem::replace(
             &mut run.scene,
-            Scene::new(self.seed, "", SceneKind::Daily, PlaceId(0), now, 1.0, 1.0),
+            Scene::new(self.seed, "", SceneKind::Daily, PlaceId(0), now, 1.0, 1.0, &self.or.bare.physics, self.or.bare.sun_w_m2),
         );
         self.load_gear(&mut sc, actor);
         self.load_speeds(&mut sc, site, now);

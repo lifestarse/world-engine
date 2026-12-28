@@ -7,8 +7,8 @@ proptest! {
     #[test]
     fn customs_always_deterministic(seed in 0u64..10_000, k in 0usize..7) {
         let kind = crate::paf::FaithKind::ALL[k].key();
-        let a = crate::paf::customs_of("faith", kind, seed, None).unwrap();
-        prop_assert_eq!(&a, &crate::paf::customs_of("faith", kind, seed, None).unwrap());
+        let a = crate::paf::customs_of("faith", kind, seed, None, 365.0).unwrap();
+        prop_assert_eq!(&a, &crate::paf::customs_of("faith", kind, seed, None, 365.0).unwrap());
         for f in &a.festivals {
             prop_assert!((0.0..1.0).contains(&f.at));
             prop_assert!(f.days >= 1);

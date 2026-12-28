@@ -145,8 +145,9 @@ pub(super) fn apply_feed(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult 
     ActionResult::done(Feel::Done).on(Target::Fire(fid))
 }
 
+/// Oxygen in the air of the place, % by volume; None while the oxygen or the pressure is unknown.
 pub(super) fn o2_pct(s: &Scene) -> Option<f64> {
-    s.o2_bar.map(|o| 100.0 * o / 1.01325)
+    ffuel::o2_pct(s.o2_bar?, s.air_bar?)
 }
 
 pub(super) fn burnable(s: &Scene, mat: &Option<String>) -> Option<ffuel::BurnModel> {
@@ -189,14 +190,19 @@ pub(super) fn catch_clothes(s: &mut Scene, v: ActorId) -> Option<SceneEvent> {
         s.gap(LinkId::FireActs, "fire.clothes.air_c", v);
         return None;
     };
+    let worn = worn_burnable(s, v);
+    if worn.is_empty() {
+        return None;
+    }
+    let boil = boil_c(s)?;
     let hold = s.step_s;
     let stature = s.actor(v)?.height_m();
     let mut caught = Vec::new();
-    for i in worn_burnable(s, v) {
+    for i in worn {
         let it = s.items.get(&i)?;
         let model = burnable(s, &it.material)?;
         let Some(share) = it.water_share() else { continue };
-        if ffuel::catches(&model, hold, o2_pct(s), air, share) {
+        if ffuel::catches(&model, hold, o2_pct(s), air, share, boil) {
             caught.push((i, it.mass_kg, model));
         }
     }
@@ -263,7 +269,8 @@ pub(super) fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
                 s.gap(LinkId::FireActs, "fire.set.air_c", it.0);
                 return ActionResult::refused(PortFail::NoEnv);
             };
-            if !ffuel::catches(&model, s.step_s, o2_pct(s), air, share) {
+            let Some(boil) = boil_c(s) else { return ActionResult::refused(PortFail::NoEnv) };
+            if !ffuel::catches(&model, s.step_s, o2_pct(s), air, share, boil) {
                 return ActionResult { done: false, feel: Some(Feel::Partial), target: Target::Item(*it), ..Default::default() };
             }
             let src = new_source(SourceKind::Campfire, item.mass_kg, 100.0 * share, true);

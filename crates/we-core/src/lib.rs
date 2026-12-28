@@ -9,6 +9,7 @@
 // `!(x > 0.0)` is used on purpose: it is true for NaN as well.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod air;
 pub mod canon;
 pub mod config;
 pub mod data;

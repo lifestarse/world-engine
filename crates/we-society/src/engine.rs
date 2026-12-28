@@ -43,7 +43,7 @@ pub const RURAL_MAX_PEOPLE: u64 = 1999;
 pub const RAIL_KMH: f64 = 120.0;
 pub const RAIL_DETOUR: f64 = 1.25;
 pub const WALK_KMH: f64 = 4.2;
-/// 8 h marching per day (FM 21-18).
+/// 8 h marching per 24 h (FM 21-18): human endurance, not the day of the planet.
 pub const WALK_DAY_SHARE: f64 = 1.0 / 3.0;
 /// \[NEW\] Cost cap of one continuous run: a segment longer than this is cut into runs of this length on
 /// a grid fixed at the segment start (an explicit 'horizon' restart, reported in MapLore.origin). A fresh
@@ -118,7 +118,8 @@ impl From<SocietyError> for SocietyFault {
     }
 }
 
-/// Earth 2026 people and land area (s04b F.4 step 2): 55.0 people per km2 of land.
+/// Reference: Earth 2026 people and land area (s04b F.4 step 2), used only as their ratio, 55.0 people per
+/// km2, on the land of the planet.
 pub const MODERN_PEOPLE: f64 = 8.2e9;
 pub const MODERN_LAND_KM2: f64 = 1.49e8;
 

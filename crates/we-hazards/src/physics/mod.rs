@@ -38,7 +38,7 @@ pub const G0: f64 = 9.80665;
 pub const J_PER_MT: f64 = 4.184e15;
 /// Joules per kiloton TNT.
 pub const J_PER_KT: f64 = 4.184e12;
-/// Mean Earth radius, km.
+/// Mean Earth radius, km (reference of the Earth-calibrated rates and curves; a planet brings its own).
 pub const R_EARTH_KM: f64 = 6371.0;
 /// Seconds per Julian year (ARCHITECTURE.md C4: physical rates use the Julian year).
 pub const SECONDS_PER_YEAR: f64 = we_core::time::JULIAN_YEAR_S;
@@ -50,5 +50,13 @@ pub const DAY_YEARS: f64 = 1.0 / JULIAN_DAYS;
 pub const HOUR_YEARS: f64 = DAY_YEARS / 24.0;
 /// Absorbed-flux limit of the moist runaway greenhouse, W/m^2 (Goldblatt et al. 2013, ~282).
 pub const RUNAWAY_LIMIT_W_M2: f64 = 282.0;
+/// Earth's air: surface pressure, bar; oxygen, bar; gas constant and heat capacity of dry air, J/(kg K).
+/// Only the references the curves below were measured in and the numbers of the named Earth presets.
+pub const EARTH_PRESSURE_BAR: f64 = 1.01325;
+pub const EARTH_O2_BAR: f64 = 0.2123;
+pub const EARTH_R_DRY: f64 = 287.05;
+pub const EARTH_CP_J_KG_K: f64 = 1005.0;
+/// Mean orbital speed of the Earth, km/s (reference of the impactor speeds).
+pub const EARTH_ORBITAL_SPEED_KMS: f64 = 29.78;
 /// Minutes in an Earth day (s10 8.9: EARTH_DAY_MIN = 1440).
 pub const EARTH_DAY_MIN: f64 = 1440.0;

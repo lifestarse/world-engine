@@ -54,10 +54,14 @@ pub fn sphere_point(u: f64, v: f64) -> (f64, f64) {
     (to_deg(asin(clamp(2.0 * u - 1.0, -1.0, 1.0))), -180.0 + 360.0 * v)
 }
 
+/// One degree of arc at the Earth's radius, km (reference of [`region_stencil`]).
+const EARTH_KM_PER_DEG: f64 = 111.2;
+
 /// Five-point stencil averaging a field over a region disc (p5 3.1):
-/// k = 0.6 r / 111.2 deg, c = max(0.2, cos lat).
-pub fn region_stencil(lat: f64, lon: f64, radius_km: f64) -> [(f64, f64); 5] {
-    let k = 0.6 * radius_km / 111.2;
+/// k = 0.6 r / (km per degree) deg, c = max(0.2, cos lat). A degree is 111.2 km on the Earth and scales with the
+/// planet's radius.
+pub fn region_stencil(lat: f64, lon: f64, radius_km: f64, planet_radius_km: f64) -> [(f64, f64); 5] {
+    let k = 0.6 * radius_km / (EARTH_KM_PER_DEG * (planet_radius_km / super::R_EARTH_KM));
     let c = cos(to_rad(lat)).max(0.2);
     [(lat, lon), ((lat + k).min(89.9), lon), ((lat - k).max(-89.9), lon), (lat, lon + k / c), (lat, lon - k / c)]
 }
@@ -116,6 +120,15 @@ mod tests {
         assert!((m.0).abs() < 1e-9 && (m.1 - 45.0).abs() < 1e-9);
         let s = along_arc((10.0, 10.0), (10.0, 10.0), 0.3);
         assert!((s.0 - 10.0).abs() < 1e-9 && (s.1 - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_stencil_keeps_its_size_in_km_on_any_planet() {
+        for r in [1700.0, R, 12000.0] {
+            let p = region_stencil(0.0, 0.0, 500.0, r);
+            let d = distance_km(p[0].0, p[0].1, p[1].0, p[1].1, r);
+            assert!((d - 300.0).abs() < 0.1, "{d} km at radius {r}");
+        }
     }
 
     #[test]

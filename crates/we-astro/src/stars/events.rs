@@ -213,21 +213,31 @@ pub struct TransientEvent {
 
 /// Query of [`Galaxy::events_between`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct EventQuery {
     /// None = unlimited.
+    #[serde(default)]
     pub max_distance_pc: Option<f64>,
     /// None = all kinds.
+    #[serde(default)]
     pub kinds: Option<Vec<EventKind>>,
     /// Expected-event budget; nearest tiles first when exceeded.
+    #[serde(default = "default_limit")]
     pub limit: usize,
+    #[serde(default)]
     pub observer: Observer,
+    /// The planet the events are judged for; always given.
     pub planet: PlanetShield,
 }
 
-impl Default for EventQuery {
-    fn default() -> EventQuery {
-        EventQuery { max_distance_pc: None, kinds: None, limit: 2000, observer: Observer::default(), planet: PlanetShield::default() }
+fn default_limit() -> usize {
+    2000
+}
+
+impl EventQuery {
+    /// Every event of the galaxy, judged for this planet at the default observer.
+    pub fn of(planet: PlanetShield) -> EventQuery {
+        EventQuery { max_distance_pc: None, kinds: None, limit: default_limit(), observer: Observer::default(), planet }
     }
 }
 

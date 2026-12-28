@@ -16,9 +16,11 @@ impl<S: EventStore> Engine<S> {
             .place_of(pid)
             .ok_or_else(|| ControlError::Observation("the person is nowhere".into()))?;
         let lt = self.st.clock_of(pid).local(self.st.now);
-        let lat = self.st.sites.get(p.core.site).map(|x| x.lat);
+        let (date, lat) = self
+            .local_date(p.core.site)
+            .map_or((None, 0.0), |(d, lat)| (d.ok(), lat));
         let (season, doy, year) =
-            stage::calendar_view(self.st.now, lat, p.literacy.is_some_and(|l| l > 0));
+            stage::calendar_view(date.as_ref(), lat, p.literacy.is_some_and(|l| l > 0));
         let time = PerceivedTime {
             part: stage::day_part(lt.minute, lt.day_minutes),
             season,
@@ -424,8 +426,20 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// The date of a site by the year of this world, or why the calendar cannot tell it, and the latitude
+    /// of the site; None for an unknown site.
+    pub(crate) fn local_date(&self, site: we_core::id::SiteId) -> Option<(Result<stage::LocalDate, String>, f64)> {
+        let s = self.st.sites.get(site)?;
+        let date = match self.or.model.as_ref() {
+            Some(m) => stage::LocalDate::of_planet(m, self.st.epoch, s.lon, self.st.now).map_err(|e| e.to_string()),
+            None => Ok(stage::LocalDate::of_bare(&self.or.bare, self.st.now)),
+        };
+        Some((date, s.lat))
+    }
+
     /// Records that the person of a session decides in a light nobody knows (a gap, once per
-    /// site). It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
+    /// site), or without a date because the calendar of the planet cannot tell it (`world.calendar`).
+    /// It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
     /// which the live run and the replay both execute; looking is not an input of the log, so
     /// `build_observation` must not change the world.
     pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
@@ -433,6 +447,9 @@ impl<S: EventStore> Engine<S> {
         let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
         if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
             self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
+        }
+        if let Some((Err(e), _)) = site.and_then(|x| self.local_date(x)) {
+            self.gap("world.calendar", e);
         }
     }
 }

@@ -91,9 +91,11 @@ pub fn perceive_traces(senses: &Senses, lux: Option<f64>, traces: &[TraceAt]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::senses::light::LUX_DAY;
     use crate::senses::observer::{senses_of, SenseTraits};
     use we_contracts::perception::SensesBodyView;
+
+    /// A bright day, lx.
+    const LUX_DAY: f64 = 10_000.0;
 
     fn at(key: &str, channel: Channel, fresh: f64) -> TraceAt {
         TraceAt { key: TraceKey::new(key).unwrap(), channel, fresh }

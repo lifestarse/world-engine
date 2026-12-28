@@ -6,7 +6,7 @@
 
 use crate::astro;
 use crate::consts::{DEFAULT_MOON_ALBEDO, SOLAR_CONSTANT_W_M2};
-use crate::error::{fin, invalid, SkyResult};
+use crate::error::{fin, invalid, within, SkyResult};
 use crate::sky::{self, LightState};
 use crate::system::PlanetSystem;
 use serde::{Deserialize, Serialize};
@@ -150,8 +150,10 @@ pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyRe
 }
 
 /// The sky without an ephemeris: sun elevation only (e.g. from weather), no moons (p6 sky_of_weather).
-pub fn sky_of_sun_elevation(sun_elev_deg: f64) -> SkyResult<SkyView> {
-    Ok(SkyView { sun_elev_deg: fin(sun_elev_deg, "sun_elevation_deg")?, sun_light: None, flux_ratio: 1.0, sun_obscured: 0.0, moons: Vec::new() })
+/// `flux_ratio`: flux of the star at the planet over the solar constant.
+pub fn sky_of_sun_elevation(sun_elev_deg: f64, flux_ratio: f64) -> SkyResult<SkyView> {
+    let flux_ratio = within(flux_ratio, 0.0, f64::MAX, "flux_ratio")?;
+    Ok(SkyView { sun_elev_deg: fin(sun_elev_deg, "sun_elevation_deg")?, sun_light: None, flux_ratio, sun_obscured: 0.0, moons: Vec::new() })
 }
 
 /// Outdoor illuminance, lux: (sun + moons + starlight) times the cloud factor.
@@ -211,18 +213,22 @@ mod tests {
         assert_eq!(shortwave_w_m2(-1.0, 0.0, false, 1.0).unwrap(), 0.0);
         assert!((shortwave_w_m2(90.0, 0.0, false, 1.0).unwrap() - 880.0).abs() < 1e-9);
         assert!(shortwave_w_m2(30.0, 0.0, false, -1.0).is_err());
-        let v = sky_of_sun_elevation(10.0).unwrap();
+        let v = sky_of_sun_elevation(10.0, 1.0).unwrap();
         assert!(day_at(&v, 0.0, false).unwrap());
-        let night = sky_of_sun_elevation(-30.0).unwrap();
+        let night = sky_of_sun_elevation(-30.0, 1.0).unwrap();
         let l = lux_outdoor(&night, 0.0, false).unwrap();
         assert!((l - STARLIGHT_LUX).abs() < 1e-12);
         assert!(!day_at(&night, 0.0, false).unwrap());
+        // A star half as bright at the planet gives half the daylight.
+        let sun = |flux: f64| lux_outdoor(&sky_of_sun_elevation(30.0, flux).unwrap(), 0.0, false).unwrap() - STARLIGHT_LUX;
+        assert!((sun(0.5) / sun(1.0) - 0.5).abs() < 1e-9);
+        assert!(sky_of_sun_elevation(30.0, -1.0).is_err() && sky_of_sun_elevation(30.0, f64::NAN).is_err());
         assert!(is_day(100.0).unwrap() && !is_day(99.9).unwrap());
     }
 
     #[test]
     fn light_never_falls_as_the_sun_climbs_and_cloud_and_fog_dim_it() {
-        let lux = |e: f64, cloud: f64, fog: bool| lux_outdoor(&sky_of_sun_elevation(e).unwrap(), cloud, fog).unwrap();
+        let lux = |e: f64, cloud: f64, fog: bool| lux_outdoor(&sky_of_sun_elevation(e, 1.0).unwrap(), cloud, fog).unwrap();
         let mut last = 0.0;
         for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
             let l = lux(e, 0.0, false);

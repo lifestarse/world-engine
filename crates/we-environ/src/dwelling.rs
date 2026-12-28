@@ -231,6 +231,8 @@ impl Build {
 }
 
 /// Climate input of a dwelling (defaults of s09 3.2: t_mean 10, t_cold = t_mean, precip 2 koppen_dry(t), slope 0).
+/// The default mean temperature serves callers that only want an example dwelling: `built` refuses a dwelling whose
+/// place gives no mean temperature.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct DwellingClimate {
     pub t_mean_c: Option<f64>,

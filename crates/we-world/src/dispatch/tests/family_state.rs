@@ -191,7 +191,7 @@ pub(super) fn the_plots_of_a_site_nobody_lives_at_tick_with_the_others() {
     let site = crate::genesis::BARE_SITE;
     let other = SiteId { nth: site.nth + 1, ..site };
     let (lat, lon) = e.st.sites.get(site).map(|s| (s.lat, s.lon)).unwrap();
-    e.st.add_site(we_sim::state::SiteState::new(other, lat, lon, e.st.now));
+    e.st.add_site(we_sim::state::SiteState::new(other, lat, lon, e.st.now, e.or.bare.day_min));
     for p in e.st.people.keys().collect::<Vec<_>>() {
         e.st.people.get_mut(p).unwrap().core.site = other;
     }

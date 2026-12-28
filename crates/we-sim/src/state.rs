@@ -266,6 +266,9 @@ pub enum Wake {
     Custom(String),
 }
 
+/// \[NEW\] Gap: a day of a site the world does not know. Its length is unknown, so nothing is lived there.
+pub const UNKNOWN_SITE_GAP: &str = "sim.site.unknown";
+
 /// Per-settlement state (ARCHITECTURE.md 8.2 `SiteState`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SiteState {
@@ -274,7 +277,8 @@ pub struct SiteState {
     pub lod: Lod,
     pub lat: f64,
     pub lon: f64,
-    /// Local solar day in minutes (1440 if unknown or tidally locked, w1 3.1).
+    /// Local solar day in minutes; the unit day of the world on a tidally locked planet or where the day is
+    /// unknown (`time::day_minutes`, w1 3.1).
     pub day_min: u32,
     /// Persisted cursor of the daily pipeline (w1 7.5).
     pub daily_done: Instant,
@@ -367,9 +371,9 @@ impl SiteState {
         self.hazard_seen.push_back(id.to_string());
         true
     }
-    /// A site with defaults: Background tier, medieval tech, 24 h day.
-    pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant) -> SiteState {
-        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min: 1440, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, polity_lost: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
+    /// A site with defaults: Background tier, medieval tech. `day_min` is the local day of the planet.
+    pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant, day_min: u32) -> SiteState {
+        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, polity_lost: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
     }
     /// Local clock of the site.
     pub fn clock(&self, epoch: Epoch) -> DayClock {
@@ -556,11 +560,12 @@ impl WorldState {
         self.people.get(id).ok_or_else(|| SimError::UnknownPerson(format!("{id:?}")))
     }
 
-    /// Local clock of the site a person lives in (w1 7.12: per-settlement longitude).
+    /// Local clock of the site a person lives in (w1 7.12: per-settlement longitude). A person without a
+    /// known site has no local day: his clock counts the standard day (a unit) at longitude 0.
     pub fn clock_of(&self, id: PersonId) -> DayClock {
         match self.people.get(id).and_then(|p| self.sites.get(p.core.site)) {
             Some(s) => s.clock(self.epoch),
-            None => crate::time::site_clock(self.epoch.origin, 1440, 0.0),
+            None => crate::time::site_clock(self.epoch.origin, we_core::time::STD_DAY_MINUTES as u32, 0.0),
         }
     }
 
@@ -749,7 +754,7 @@ mod remove_item_tests {
         let now = Instant::at_minute(10_000);
         let site = SiteId { cell: CellId(7), nth: 0 };
         let mut st = WorldState::new(WorldSeed(6), now);
-        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
         let mut init = PersonInit::new("p0", site);
         init.age = Some(30.0);
         let who = st.add_person(&or, init).expect("person").0;
@@ -779,7 +784,7 @@ mod hazard_seen_tests {
 
     #[test]
     fn a_hazard_event_is_reported_once_and_the_memory_is_bounded() {
-        let mut s = SiteState::new(SiteId { cell: we_core::id::CellId(1), nth: 0 }, 0.0, 0.0, Instant::at_minute(0));
+        let mut s = SiteState::new(SiteId { cell: we_core::id::CellId(1), nth: 0 }, 0.0, 0.0, Instant::at_minute(0), 1440);
         assert!(s.note_hazard_event("wildfire.d1.wf1"));
         assert!(!s.note_hazard_event("wildfire.d1.wf1"));
         assert!(s.note_hazard_event("wildfire.d1.wf2"));

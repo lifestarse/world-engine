@@ -161,7 +161,7 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
         }
     }
     if !planet.volcanoes.is_empty() {
-        let f = rates.volcano_factor.unwrap_or(1.0);
+        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index);
         for (i, (lo, hi, s)) in [(4.0, 5.0, 1), (5.0, 6.0, 2), (6.0, 7.0, 3), (7.0, 8.0, 4), (8.0, 8.8, 5)].into_iter().enumerate() {
             push(Tier::new(n(Kind::Volcano, i as u8), lo, hi, s, Survivor::Vei, f, None, None));
         }
@@ -187,7 +187,10 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
     push(Tier::new(n(Kind::Drought, 1), 0.4, 0.9, 2, Survivor::Drought, land, Some(60.0), None));
     push(Tier::new(n(Kind::CropBlight, 0), 0.2, 0.45, 1, Survivor::Blight, land, Some(6.0), None));
     push(Tier::new(n(Kind::CropBlight, 1), 0.45, 0.95, 2, Survivor::Blight, land, None, None));
-    push(Tier::new(n(Kind::Greenhouse, 0), 1000.0, 20000.0, 5, Survivor::Greenhouse, 1.0, Some(200_000.0), None));
+    // A carbon pulse forces the CO2 already in the air; an air without CO2 has no such event.
+    if planet.co2_base_ppm().is_some() {
+        push(Tier::new(n(Kind::Greenhouse, 0), 1000.0, 20000.0, 5, Survivor::Greenhouse, 1.0, Some(200_000.0), None));
+    }
     let pf = rates.pandemic_factor.unwrap_or(1.0);
     for (i, (lo, hi, s)) in [(0.001, 0.01, 2), (0.01, 0.1, 3), (0.1, 0.6, 4)].into_iter().enumerate() {
         let lb = LOOKBACK_BY_SCALE[s as usize].max(80.0);

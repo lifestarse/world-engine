@@ -8,8 +8,6 @@ use we_contracts::scales::TravelMode;
 use we_core::math;
 use we_core::units::Money;
 
-/// Standard gravity, m/s2 (we_core::units::G0); the default for callers that pass no planet gravity.
-pub const G: f64 = we_core::units::G0;
 /// Walking speed of service trips, km/h (service_place WALK_KMH).
 pub const WALK_KMH: f64 = 4.2;
 /// Train speed, km/h [unverified].
@@ -137,12 +135,7 @@ pub fn modes_at(tech: TechTier, kind: Option<SettlementKind>, water: bool) -> Ve
 
 /// Cart speed, m/s (Baker 1903 *Treatise on Roads and Pavements* 24 [OCR]): F = (mu_r cos th + sin th) M g;
 /// F <= 0 -> step speed; F > 0.25 M_beast g -> None (cannot pull); else min(step, 0.1 M_beast g 1.12 / F).
-/// Standard gravity G0; see cart_speed_ms_g for a planet's own g.
-pub fn cart_speed_ms(mass_total_kg: f64, beast_kg: f64, mu_r: f64, slope_rad: f64, step_ms: f64) -> Option<f64> {
-    cart_speed_ms_g(mass_total_kg, beast_kg, mu_r, slope_rad, step_ms, G)
-}
-
-/// cart_speed_ms at surface gravity g_m_s2 (planet gravity_g * G0). Non-finite or non-positive g -> None.
+/// g_m_s2 is the surface gravity of the place. Non-finite or non-positive g -> None.
 pub fn cart_speed_ms_g(mass_total_kg: f64, beast_kg: f64, mu_r: f64, slope_rad: f64, step_ms: f64, g_m_s2: f64) -> Option<f64> {
     if ![mass_total_kg, beast_kg, mu_r, slope_rad, step_ms, g_m_s2].iter().all(|x| x.is_finite()) || beast_kg <= 0.0 || g_m_s2 <= 0.0 {
         return None;
@@ -159,12 +152,8 @@ pub fn cart_speed_ms_g(mass_total_kg: f64, beast_kg: f64, mu_r: f64, slope_rad: 
 
 /// Bicycle speed, m/s (Martin et al. 1998): solve P eff = a V^3 + b V^2 + c V by bisection, a = 0.5 rho
 /// (0.262 + 0.0044), b = 0.0087, c = 0.0032 m g + 0.091 + m g sin th, m = rider + 15 kg [unverified].
-/// 150 W, 70 kg, rho 1.2, flat -> 9.106 m/s. Standard gravity G0; see bike_speed_ms_g for a planet's own g.
-pub fn bike_speed_ms(power_w: f64, rider_kg: f64, rho: f64, slope_rad: f64) -> f64 {
-    bike_speed_ms_g(power_w, rider_kg, rho, slope_rad, G)
-}
-
-/// bike_speed_ms at surface gravity g_m_s2 (planet gravity_g * G0). Non-finite or negative g -> 0.
+/// 150 W, 70 kg, rho 1.2, flat, G0 -> 9.106 m/s. g_m_s2 is the surface gravity and rho the air density of the
+/// place. Non-finite or negative g -> 0.
 pub fn bike_speed_ms_g(power_w: f64, rider_kg: f64, rho: f64, slope_rad: f64, g_m_s2: f64) -> f64 {
     if ![power_w, rider_kg, rho, slope_rad, g_m_s2].iter().all(|x| x.is_finite()) || g_m_s2 < 0.0 {
         return 0.0;
@@ -195,13 +184,14 @@ pub fn bike_speed_ms_g(power_w: f64, rider_kg: f64, rho: f64, slope_rad: f64, g_
 
 /// Speed of a mode on a road, m/s, when it has a fixed or configured speed (walk 4.2 km/h, train 120 km/h,
 /// bus/ferry/boat from config, bicycle by physics at 150 W / 70 kg, cart by physics with a 500 kg ox
-/// pulling 1000 kg on mu_r 0.05 [unverified]).
-pub fn mode_speed_ms(m: TransportMode, cfg: &SpaceConfig) -> Option<f64> {
+/// pulling 1000 kg on mu_r 0.05 [unverified]). 'g' is the gravity of the place, m/s2, 'air_density' that of its air,
+/// kg/m3.
+pub fn mode_speed_ms(m: TransportMode, cfg: &SpaceConfig, g: f64, air_density: f64) -> Option<f64> {
     match m {
         TransportMode::Walk => Some(WALK_KMH / 3.6),
         TransportMode::Train => Some(mode_cfg(m, cfg).and_then(|c| c.kmh).unwrap_or(TRAIN_KMH) / 3.6),
-        TransportMode::Bicycle => Some(bike_speed_ms(150.0, 70.0, 1.2, 0.0)),
-        TransportMode::Cart => mode_cfg(m, cfg).and_then(|c| c.kmh).map(|k| k / 3.6).or_else(|| cart_speed_ms(1000.0, 500.0, 0.05, 0.0, STEP_MS)),
+        TransportMode::Bicycle => Some(bike_speed_ms_g(150.0, 70.0, air_density, 0.0, g)),
+        TransportMode::Cart => mode_cfg(m, cfg).and_then(|c| c.kmh).map(|k| k / 3.6).or_else(|| cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, g)),
         _ => mode_cfg(m, cfg).and_then(|c| c.kmh).map(|k| k / 3.6),
     }
 }
@@ -251,9 +241,11 @@ pub struct Ride {
 }
 
 /// ride(mode, metres, now, monthly income, has_pass): ride_min = metres / v / 60; fare = share(income,
-/// permille) for scheduled modes without a pass. None without a speed.
-pub fn ride(m: TransportMode, metres: f64, now_min: i64, day_min: u32, income: Option<Money>, has_pass: bool, cfg: &SpaceConfig) -> Option<Ride> {
-    let v = mode_speed_ms(m, cfg).filter(|v| *v > 0.0)?;
+/// permille) for scheduled modes without a pass. None without a speed. 'g' and 'air_density' as in
+/// `mode_speed_ms`.
+#[allow(clippy::too_many_arguments)]
+pub fn ride(m: TransportMode, metres: f64, now_min: i64, day_min: u32, income: Option<Money>, has_pass: bool, cfg: &SpaceConfig, g: f64, air_density: f64) -> Option<Ride> {
+    let v = mode_speed_ms(m, cfg, g, air_density).filter(|v| *v > 0.0)?;
     let wait = wait_minutes(m, now_min, day_min, cfg)?;
     let (fare, gap) = if m.scheduled() && !has_pass {
         match (income, mode_cfg(m, cfg).and_then(|c| c.fare_permille)) {
@@ -297,36 +289,40 @@ pub fn personal<'a>(specs: impl IntoIterator<Item = &'a str>) -> Personal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_core::units::G0;
 
-    /// SPEC5-07: cart and bicycle physics default to G0 and take a planet's own gravity.
+    /// SPEC5-07: cart and bicycle physics take a planet's own gravity and air.
     #[test]
     fn bike_and_cart_follow_planet_gravity() {
-        let g0 = we_core::units::G0;
-        assert_eq!(G, g0);
-        assert_eq!(bike_speed_ms(150.0, 70.0, 1.2, 0.0), bike_speed_ms_g(150.0, 70.0, 1.2, 0.0, g0));
-        assert_eq!(cart_speed_ms(1000.0, 500.0, 0.05, 0.1, STEP_MS), cart_speed_ms_g(1000.0, 500.0, 0.05, 0.1, STEP_MS, g0));
-        // Default gravity is G0: the rolling term c = 0.0032 m g + 0.091 solved by hand at G0.
-        let v = bike_speed_ms(150.0, 70.0, 1.2, 0.0);
-        let (a, b, c) = (0.5 * 1.2 * (0.262 + 0.0044), 0.0087, 0.0032 * 85.0 * g0 + 0.091);
+        // The rolling term c = 0.0032 m g + 0.091 solved by hand at G0.
+        let v = bike_speed_ms_g(150.0, 70.0, 1.2, 0.0, G0);
+        let (a, b, c) = (0.5 * 1.2 * (0.262 + 0.0044), 0.0087, 0.0032 * 85.0 * G0 + 0.091);
         assert!((a * v * v * v + b * v * v + c * v - 150.0 * BIKE_EFF).abs() < 1e-6, "{v}");
         // Uphill on a low-gravity world a bicycle is faster (rolling and grade terms scale with g).
-        let moon = 0.1654 * g0;
-        assert!(bike_speed_ms_g(150.0, 70.0, 1.2, 0.05, moon) > bike_speed_ms(150.0, 70.0, 1.2, 0.05));
+        let moon = 0.1654 * G0;
+        assert!(bike_speed_ms_g(150.0, 70.0, 1.2, 0.05, moon) > bike_speed_ms_g(150.0, 70.0, 1.2, 0.05, G0));
+        // The configured modes follow the place: thin air and weak gravity make a bicycle faster.
+        let cfg = SpaceConfig::default();
+        let bike = |g: f64, rho: f64| mode_speed_ms(TransportMode::Bicycle, &cfg, g, rho).unwrap();
+        assert!((bike(G0, 1.2) - v).abs() < 1e-12);
+        assert!(bike(G0, 0.6) > v && bike(moon, 1.2) > v);
+        let minutes = |rho: f64| ride(TransportMode::Bicycle, 5000.0, 0, 1000, None, false, &cfg, G0, rho).unwrap().ride_min;
+        assert!(minutes(0.6) < minutes(1.2));
         // Cart (Baker): the load F, the pull limit 0.25 M_beast g and the pull 0.1 M_beast g all scale
         // linearly with g, so the speed itself is g-free; a non-positive or non-finite g is rejected.
         assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, 0.0), None);
         assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, f64::NAN), None);
-        assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, moon), cart_speed_ms(1000.0, 500.0, 0.05, 0.0, STEP_MS));
+        assert_eq!(cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, moon), cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, G0));
     }
 
     #[test]
     fn bike_and_cart() {
-        assert!((bike_speed_ms(150.0, 70.0, 1.2, 0.0) - 9.106).abs() < 1e-3, "{}", bike_speed_ms(150.0, 70.0, 1.2, 0.0));
-        assert_eq!(bike_speed_ms(0.0, 70.0, 1.2, 0.0), 0.0);
-        assert!(bike_speed_ms(0.0, 70.0, 1.2, -0.1) > 0.0, "coasting downhill");
-        assert!(cart_speed_ms(5000.0, 400.0, 0.05, 0.3, STEP_MS).is_none(), "over the pull limit");
-        assert_eq!(cart_speed_ms(500.0, 400.0, 0.0, -0.1, STEP_MS), Some(STEP_MS));
-        let v = cart_speed_ms(1000.0, 500.0, 0.05, 0.0, STEP_MS).unwrap();
+        assert!((bike_speed_ms_g(150.0, 70.0, 1.2, 0.0, G0) - 9.106).abs() < 1e-3, "{}", bike_speed_ms_g(150.0, 70.0, 1.2, 0.0, G0));
+        assert_eq!(bike_speed_ms_g(0.0, 70.0, 1.2, 0.0, G0), 0.0);
+        assert!(bike_speed_ms_g(0.0, 70.0, 1.2, -0.1, G0) > 0.0, "coasting downhill");
+        assert!(cart_speed_ms_g(5000.0, 400.0, 0.05, 0.3, STEP_MS, G0).is_none(), "over the pull limit");
+        assert_eq!(cart_speed_ms_g(500.0, 400.0, 0.0, -0.1, STEP_MS, G0), Some(STEP_MS));
+        let v = cart_speed_ms_g(1000.0, 500.0, 0.05, 0.0, STEP_MS, G0).unwrap();
         assert!(v > 0.0 && v <= STEP_MS);
     }
 
@@ -347,10 +343,10 @@ mod tests {
         let t = modes_at(TechTier::Modern, Some(SettlementKind::Town), false);
         assert!(t.contains(&TransportMode::Bus) && t.contains(&TransportMode::Train) && !t.contains(&TransportMode::Ferry));
         let cfg = SpaceConfig::default();
-        let r = ride(TransportMode::Bus, 2000.0, 360, 1440, Some(Money(100_000)), false, &cfg).unwrap();
+        let r = ride(TransportMode::Bus, 2000.0, 360, 1440, Some(Money(100_000)), false, &cfg, G0, 1.2).unwrap();
         assert_eq!(r.fare, Some(Money(100)));
         assert!((r.ride_min - 6.0).abs() < 1e-9);
-        let free = ride(TransportMode::Bus, 2000.0, 360, 1440, Some(Money(100_000)), true, &cfg).unwrap();
+        let free = ride(TransportMode::Bus, 2000.0, 360, 1440, Some(Money(100_000)), true, &cfg, G0, 1.2).unwrap();
         assert_eq!(free.fare, None);
         let p = personal(["pass.bus", "bicycle", "knife", "bicycle"]);
         assert_eq!(p.vehicles, vec![TransportMode::Bicycle]);

@@ -21,7 +21,7 @@ impl Default for PafFacts {
             bans: BTreeSet::new(),
             customs: None,
             year_frac: None,
-            year_days: 360.0,
+            year_days: None,
             days_since_death: None,
             tempo: 1.0,
             step_min: 1.0,
@@ -52,7 +52,12 @@ impl PafFacts {
 
     pub(super) fn festival_today(&self) -> Option<&Festival> {
         let c = self.customs.as_ref()?;
-        festival_on(c, self.year_frac?, self.year_days)
+        festival_on(c, self.year_frac?, self.year_days?)
+    }
+
+    /// Whether an act of class `c` asks for the festival of the day and only the length of the year is missing.
+    pub(super) fn year_missing(&self, c: &PafClass) -> bool {
+        c.custom == Some(CustomKey::Festival) && self.customs.is_some() && self.year_frac.is_some() && self.year_days.is_none()
     }
 }
 

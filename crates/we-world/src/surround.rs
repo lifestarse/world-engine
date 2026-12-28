@@ -33,10 +33,10 @@ pub fn daylight_factor(light: Light) -> Option<f64> {
 
 /// \[NEW\] A weather hour from a coarse weather sample (bare worlds without a planet model): vapour
 /// pressure from the relative humidity by the Magnus formula over water (Alduchov and Eskridge
-/// 1996: e_s = 6.1094 exp(17.625 T / (T + 243.04)) hPa), standard sea-level pressure, the wind
+/// 1996: e_s = 6.1094 exp(17.625 T / (T + 243.04)) hPa), the pressure of the bare place, the wind
 /// from the north [unverified] with gusts equal to the mean, precipitation split by the rule of the
 /// daily ground (`we_sim::sky::rain_and_snow`).
-pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> WeatherHour {
+pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64, pressure_hpa: f64) -> WeatherHour {
     let t = if w.air_c.is_finite() { w.air_c } else { 10.0 };
     let rh = if w.rh.is_finite() {
         w.rh.clamp(0.0, 1.0)
@@ -53,7 +53,7 @@ pub fn sample_hour(w: &we_sim::oracles::WeatherSample, sun_elev_deg: f64) -> Wea
     WeatherHour {
         temp_c: t,
         vapor_hpa: rh * es,
-        pressure_hpa: 1013.25,
+        pressure_hpa,
         wind_ms: wind,
         wind_from_deg: 0.0,
         gust_ms: wind,
@@ -331,7 +331,8 @@ mod tests {
             (5.0, f64::INFINITY, 0.0, (0.0, 0.0)),
         ] {
             let w = we_sim::oracles::WeatherSample { air_c, rh: 0.8, wind_m_s: 3.0, cloud: 0.5, precip_mm_h, snow_mm_h, fog: false };
-            let h = sample_hour(&w, 30.0);
+            let h = sample_hour(&w, 30.0, 700.0);
+            assert_eq!(h.pressure_hpa, 700.0, "the air of the place");
             assert_eq!((h.rain_mm, h.snow_mm), want, "{w:?}");
             assert_eq!(we_sim::sky::rain_and_snow(&w), want, "{w:?}");
         }

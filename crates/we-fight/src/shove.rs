@@ -120,7 +120,7 @@ pub fn landing(cx: &Cx, st: &FightState, who: ActorId, at: Xy) -> Vec<Ev> {
             };
             let surface = pl.surface.unwrap_or(Surface::Dry);
             let mut e = Ev::new(Code::OffEdge, m).actor(who).target(Some(TargetRef::Zone(*z))).forced().sound(Some(Sound::Fall)).data(json!({"drop_m": h, "surface": surface.key()}));
-            match cx.p.fall_wound(s, h, surface, cx.key(("fall", m, who))) {
+            match cx.p.fall_wound(s, h, st.env.gravity, surface, cx.key(("fall", m, who))) {
                 Known::Value(Some(w)) => e = e.op(Op::Wound(who, w)),
                 Known::Value(None) => {}
                 Known::Gap(g) => return vec![e, gap_ev(cx, &g, Some(who))],

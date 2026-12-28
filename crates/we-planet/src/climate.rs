@@ -57,6 +57,9 @@ pub fn effective_obliquity_deg(obliquity_deg: f64) -> f64 {
     }
 }
 
+/// Lapse of air over condensed water as a share of the dry adiabat g/cp. \[unverified\]
+pub const WET_LAPSE_SHARE: f64 = 2.0 / 3.0;
+
 /// Daily insolation relative to the global mean = 1.
 pub fn daily_insolation(phi: f64, delta: f64) -> f64 {
     let phi = clamp(phi, -1.5691, 1.5691);
@@ -72,11 +75,13 @@ pub fn month_phase(m: usize) -> f64 {
 }
 
 /// [NEW] [unverified] Relative insolation factor (a/r)^2 of month m, normalized to a 12-month mean
-/// of 1; perihelion is placed at the southern-summer solstice (month phase 9, like the Earth today).
-pub fn distance_factors(ecc: f64) -> [f64; 12] {
+/// of 1. `perihelion_deg` is the solar longitude of perihelion: 0 = month phase 0 (northern spring
+/// equinox), 270 = month phase 9 (southern-summer solstice).
+pub fn distance_factors(ecc: f64, perihelion_deg: f64) -> [f64; 12] {
     let mut f = [1.0; 12];
     for (m, x) in f.iter_mut().enumerate() {
-        let r = 1.0 - ecc * math::cos(2.0 * math::PI * (m as f64 + 0.5 - 9.0) / 12.0);
+        let r =
+            1.0 - ecc * math::cos(2.0 * math::PI * (m as f64 + 0.5 - perihelion_deg / 30.0) / 12.0);
         *x = 1.0 / (r * r);
     }
     let mean: f64 = f.iter().sum::<f64>() / 12.0;
@@ -130,7 +135,7 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
     let locked = body.tidally_locked;
     let t_boil = atm.t_boil_k;
     let dist = sea_distance(g, sea, 6);
-    let dfac = distance_factors(body.eccentricity);
+    let dfac = distance_factors(body.eccentricity, body.perihelion_deg);
     let mut tab_m = vec![0.0; 181];
     let mut tab_j = vec![0.0; 181];
     let mut tab_d = vec![0.0; 181];
@@ -158,7 +163,10 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
     let rot = clamp(powf(24.0 / body.rotation_h.max(1.0), 0.15), 0.6, 1.4);
     let k_lat = 70.0 * damp * rot; // K per unit of relative insolation
     let season = 45.0 * clamp(powf(pb, -0.3), 0.15, 1.4) * (1.0 - math::exp(-body.year_days / 120.0));
-    let lapse = 6.5 * body.gravity_g * if wet { 1.0 } else { 1.5 } * 1.0f64.min(p_bar / 0.1); // K/km
+    // Adiabat of the planet's own air, g/cp; condensing water cuts it to the share the Earth's mean
+    // lapse has of its dry adiabat. K/km
+    let dry_lapse = 1000.0 * body.gravity_ms2 / atm.heat_capacity();
+    let lapse = dry_lapse * if wet { WET_LAPSE_SHARE } else { 1.0 } * 1.0f64.min(p_bar / 0.1);
     let k_lock = 45.0 / (1.0 + p_bar);
     let carry = p_bar / (p_bar + 0.1); // share of heat redistributed by the air
     let absorbed = S_E * body.flux_earth * (1.0 - atm.albedo); // W/m2 at the substellar point

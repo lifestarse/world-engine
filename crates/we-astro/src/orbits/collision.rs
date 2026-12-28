@@ -89,6 +89,11 @@ pub fn hit_and_run_velocity(gamma: f64, b: f64) -> f64 {
     2.43 * big_gamma * theta - 0.0408 * big_gamma + 1.86 * theta + 1.08
 }
 
+/// Reference: smallest complex crater on the Earth, m, at [`REFERENCE_GRAVITY_MS2`]; it scales with 1/g.
+const REFERENCE_COMPLEX_CRATER_M: f64 = 3200.0;
+/// Reference: gravity of the crater scaling of Collins et al. 2005, m/s^2.
+const REFERENCE_GRAVITY_MS2: f64 = 9.81;
+
 /// Final crater diameter, km, on a solid surface (Collins et al. 2005).
 pub fn crater_diameter_km(impactor_diameter_km: f64, v_kms: f64, gravity: f64, rho_i: f64, rho_t: f64, b: f64) -> f64 {
     let sin_h = math::sqrt((1.0 - b * b).max(1e-4));
@@ -98,7 +103,7 @@ pub fn crater_diameter_km(impactor_diameter_km: f64, v_kms: f64, gravity: f64, r
         * math::powf(v_kms * 1000.0, 0.44)
         * math::powf(gravity, -0.22)
         * math::cbrt(sin_h);
-    let d_c = 3200.0 * 9.81 / gravity;
+    let d_c = REFERENCE_COMPLEX_CRATER_M * REFERENCE_GRAVITY_MS2 / gravity;
     let simple = 1.25 * d_tc;
     // Complex crater: Collins exponent normalised for continuity at D = D_c.
     let fin = if simple < d_c { simple } else { simple * math::powf(simple / d_c, 0.13) };

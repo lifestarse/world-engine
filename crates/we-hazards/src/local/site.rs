@@ -3,11 +3,11 @@
 use crate::physics::geo::distance_km;
 use crate::physics::quake::BoundaryKind;
 use crate::physics::sky::Fuel;
-use crate::physics::G0;
+use crate::physics::{EARTH_CP_J_KG_K, EARTH_R_DRY, G0};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::math::{atan, hypot, to_deg};
-use we_planet::{Biome, Boundary, Planet, PlanetError, RefineLevel};
+use we_planet::{Biome, Boundary, ChannelLaw, Planet, PlanetError, RefineLevel};
 
 /// Beyond this even Mw 9.6 is not felt at MMI V, km.
 pub const FAR_KM: f64 = 2000.0;
@@ -15,9 +15,10 @@ pub const FAR_KM: f64 = 2000.0;
 pub const VENT_MIN: f64 = 0.35;
 /// One arc volcano per this much arc (de Bremond d'Ars et al. 1995, JGR 100:20421), km.
 pub const ARC_SPACING_KM: f64 = 70.0;
-/// Earth heat flow, W/m2 (Pollack et al. 1993).
+/// Earth heat flow, W/m2 (Pollack et al. 1993): the reference the plate speed of a planet is scaled from.
 pub const EARTH_HEAT_FLOW: f64 = 0.087;
-/// Typical plate speed, mm/yr (DeMets et al. 2010 MORVEL) [approximation].
+/// Typical plate speed of the Earth, mm/yr (DeMets et al. 2010 MORVEL) [approximation]; `site_of` scales it by
+/// the heat flow of the planet.
 pub const PLATE_MM_YR: f64 = 50.0;
 
 /// A quake source near the site.
@@ -77,11 +78,17 @@ pub struct Site {
     /// `min(t_jan, t_jul)` of w1 3.18.2 (s09 3.2: turf walls and roofs below -10 C). Required on read:
     /// a site without it would get the walls of its annual mean.
     pub t_cold_c: f64,
-    pub flux_ratio: Option<f64>,
+    /// Sunlight at the planet relative to the Earth's.
+    pub flux_ratio: f64,
+    /// Channel geometry of the planet's rivers (its year sets the bank).
+    pub channel: ChannelLaw,
+    /// Gas constant and heat capacity of the planet's air, J/(kg K).
+    pub r_dry: f64,
+    pub cp_j_kg_k: f64,
 }
 
 impl Site {
-    /// A flat inland test site with no tectonics, rivers or sea.
+    /// Named fixture on the Earth: a flat inland site with no tectonics, rivers or sea.
     pub fn flat(biome: Biome) -> Site {
         let (fuel, cover) = biome_fuel(biome);
         Site {
@@ -111,7 +118,10 @@ impl Site {
             precip_mm: 800.0,
             t_mean_c: 12.0,
             t_cold_c: 12.0,
-            flux_ratio: Some(1.0),
+            flux_ratio: 1.0,
+            channel: ChannelLaw::earth(),
+            r_dry: EARTH_R_DRY,
+            cp_j_kg_k: EARTH_CP_J_KG_K,
         }
     }
 }
@@ -202,7 +212,17 @@ pub(crate) fn city_patch(planet: &Planet, lat: f64, lon: f64) -> Result<(Vec<Vec
     patch_z(planet, lat, lon, RefineLevel::City, 9)
 }
 
-/// Derive the site of a point (pure function of the planet; cache in the caller).
+/// A number the site needs from the planet; the error names it.
+fn known(x: f64, lo: f64, key: &'static str) -> Result<f64, PlanetError> {
+    if x.is_finite() && x >= lo {
+        Ok(x)
+    } else {
+        Err(PlanetError::OutOfRange { key, lo, hi: f64::INFINITY, got: x })
+    }
+}
+
+/// Derive the site of a point (pure function of the planet; cache in the caller). A planet without a radius,
+/// a gravity or a volcanism is an error.
 pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError> {
     let i = planet.nearest(lat, lon);
     let cv = planet.cell(i)?;
@@ -216,7 +236,9 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         up_deg = d_up;
         up_m = d_m;
     }
-    let radius_km = if planet.body.radius_km > 0.0 { planet.body.radius_km } else { crate::physics::R_EARTH_KM };
+    let radius_km = known(planet.body.radius_km, f64::MIN_POSITIVE, "radius_km")?;
+    let g_m_s2 = known(planet.body.gravity_ms2, f64::MIN_POSITIVE, "gravity_ms2")?;
+    let volcanism = known(planet.interior.volcanism_index, 0.0, "volcanism_index")?;
     let plate_mm_yr = PLATE_MM_YR * planet.interior.heat_flow_w_m2 / EARTH_HEAT_FLOW;
     let edge = we_core::math::sqrt(cv.area_km2.max(0.0));
     let steps = (FAR_KM / edge.max(1.0)).floor() as usize + 1;
@@ -308,13 +330,16 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         plate_mm_yr,
         edge_km: edge,
         volcanoes,
-        volcanism: if planet.interior.volcanism_index.is_finite() { planet.interior.volcanism_index } else { 1.0 },
+        volcanism,
         radius_km,
-        g_m_s2: planet.body.gravity_g * G0,
+        g_m_s2,
         precip_mm: s.precip_mm,
         t_mean_c: s.t_mean_c,
         t_cold_c,
-        flux_ratio: Some(planet.body.flux_earth),
+        flux_ratio: planet.body.flux_earth,
+        channel: law,
+        r_dry: planet.atmosphere.gas_constant(),
+        cp_j_kg_k: planet.atmosphere.heat_capacity(),
     })
 }
 
@@ -350,6 +375,20 @@ mod tests {
         assert_eq!(s.cell, i);
         let c = p.cell(i).unwrap();
         assert!(((s.t_mean_c - s.t_cold_c) - (c.t_mean_c - solstice(&c))).abs() < 0.011, "{} at mean {}, cell {} at {}", s.t_cold_c, s.t_mean_c, solstice(&c), c.t_mean_c);
+    }
+
+    #[test]
+    fn a_site_carries_the_numbers_of_its_planet() {
+        let p = we_planet::generate(1, 0, &we_planet::PlanetOverrides::earth_at(4)).unwrap();
+        let i = p.columns.sea.as_slice().iter().position(|s| !s).unwrap();
+        let (lat, lon) = (p.grid().lat[i], p.grid().lon[i]);
+        let s = site_of(&p, lat, lon).unwrap();
+        assert_eq!((s.channel, s.flux_ratio), (p.channel_law(), p.body.flux_earth));
+        assert_eq!((s.r_dry, s.cp_j_kg_k), (p.atmosphere.gas_constant(), p.atmosphere.heat_capacity()));
+        assert_eq!((s.radius_km, s.g_m_s2, s.volcanism), (p.body.radius_km, p.body.gravity_ms2, p.interior.volcanism_index));
+        // a missing number is an error that names it, not the Earth's
+        assert!(matches!(known(f64::NAN, 0.0, "volcanism_index"), Err(PlanetError::OutOfRange { key: "volcanism_index", .. })));
+        assert!(known(0.0, f64::MIN_POSITIVE, "radius_km").is_err());
     }
 
     /// Review pass 1 (spec-body-env:SPEC5-05): a saved site that lost its cold-season temperature is

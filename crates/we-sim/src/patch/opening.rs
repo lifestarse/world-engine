@@ -51,6 +51,9 @@ impl PatchSky for NoSky {
     fn sun_elev_deg(&self, _m: i64) -> Option<f64> {
         None
     }
+    fn horizon_deg(&self) -> Option<f64> {
+        None
+    }
     fn lux(&self, _m: i64) -> Option<f64> {
         None
     }

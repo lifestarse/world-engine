@@ -113,7 +113,7 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
                 return out;
             };
             let metres = dist.unwrap_or(1.0);
-            let env = DragEnv::land(body_ground(x.place.surface), slope_of(x)).with_g(g);
+            let env = DragEnv::land(body_ground(x.place.surface), slope_of(x), g);
             let plan = loco::drag_plan(&[Carrier { view: mover_view(a), max_force_n: maxf }], kg, 0.0, &env, metres, body_params());
             if !plan.possible {
                 out.refuse = Some(MReason::CantMove);
@@ -163,7 +163,8 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
             let cart = vehicle_of(f, x, "cart");
             let beast = cart.and_then(|c| c.draft.clone()).and_then(|d| x.ents.get(&d).cloned());
             let mut missing = Vec::new();
-            if x.g.is_none() {
+            let g = x.g;
+            if g.is_none() {
                 missing.push("g");
             }
             if cart.and_then(|c| c.mass_kg).is_none_or(|m| m <= 0.0) {
@@ -178,14 +179,14 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
                 out.gap = Some(Gap::new("drive", &missing));
                 return out;
             }
-            let (cart, beast) = match (cart, beast) {
-                (Some(c), Some(b)) => (c, b),
+            let (cart, beast, g) = match (cart, beast, g) {
+                (Some(c), Some(b), Some(g)) => (c, b, g),
                 _ => return out,
             };
             let cargo: f64 = x.ents.values().filter(|e| e.holder.as_ref() == Some(&cart.id)).filter_map(|e| e.mass_kg).sum();
             let total = cart.mass_kg.unwrap_or(0.0) + cargo + a.mass_kg + a.load_kg;
             let step = beast.walk_ms.unwrap_or(we_space::transport::STEP_MS);
-            let v = we_space::transport::cart_speed_ms(total, beast.mass_kg.unwrap_or(0.0), x.place.surface.crr(), x.place.slope_deg.to_radians(), step);
+            let v = we_space::transport::cart_speed_ms_g(total, beast.mass_kg.unwrap_or(0.0), x.place.surface.crr(), x.place.slope_deg.to_radians(), step, g);
             match v {
                 Some(v) => pace_move(f, x, &c, v, dist, &mut out),
                 None => {
@@ -324,6 +325,13 @@ pub fn law_of(f: &MFrame, flags: &[SocietyFlag]) -> Vec<LawEvent> {
         .collect()
 }
 
+/// Height at standard gravity (the reference of the fall numbers here) with the energy m g h of a drop of 'height'
+/// metres under gravity 'g'.
+fn reference_drop_m(height: f64, g: f64) -> f64 {
+    height * (g / G0)
+}
+
+/// The wound of a fall of 'height' metres at standard gravity (`reference_drop_m`).
 pub(super) fn fall_wound(height: f64, surface: &str) -> WoundFx {
     // [NEW] severity grows with the fall height: 1 per 1.5 m (soft ground one step less) [unverified].
     let soft = matches!(surface, "snow" | "sand" | "soil");
@@ -337,6 +345,7 @@ pub fn outcome(f: &MFrame, x: &MFacts, degree: Option<i8>, cost: &MCost) -> Outc
     let me = f.actor;
     let share = progress_of(degree);
     let mut eff = Vec::new();
+    let mut gaps: Vec<Gap> = cost.gap.clone().into_iter().collect();
     let mut seconds = cost.seconds.unwrap_or(x.step_s);
     let mut metres = 0.0;
     let mut finished = share > 0.0;
@@ -369,12 +378,22 @@ pub fn outcome(f: &MFrame, x: &MFacts, degree: Option<i8>, cost: &MCost) -> Outc
     }
     let st = |who: Ent, key: &str, on: bool, vs: Vals| SocEffect::State { who, key: key.to_string(), on, vals: vs };
     let surf = x.place.surface.fall_key(x.place.indoors);
+    // Without the gravity of the planet nobody knows how hard he fell: a gap, no wound (s13 invariant 7).
+    let mut fell = |eff: &mut Vec<SocEffect>, height: f64| match x.g {
+        Some(g) => eff.push(SocEffect::Wound { who: Ent::Actor(me), wound: fall_wound(reference_drop_m(height, g), surf) }),
+        None => {
+            let gap = Gap::new("planet", &["g"]);
+            if !gaps.contains(&gap) {
+                gaps.push(gap);
+            }
+        }
+    };
     if mishap {
         match f.cls {
             MCls::Climb | MCls::ClimbDown => {
                 eff.push(st(Ent::Actor(me), "elevated_m", true, vals(vec![("m", Val::Num(0.0))])));
                 eff.push(posture(Posture::LieDown));
-                eff.push(SocEffect::Wound { who: Ent::Actor(me), wound: fall_wound(a.elevated_m + 0.5 * cost.up_m.max(0.0), surf) });
+                fell(&mut eff, a.elevated_m + 0.5 * cost.up_m.max(0.0));
             }
             MCls::Jump => {
                 eff.push(posture(Posture::LieDown));
@@ -382,13 +401,13 @@ pub fn outcome(f: &MFrame, x: &MFacts, degree: Option<i8>, cost: &MCost) -> Outc
                 if j.is_some_and(|j| j.into_water) {
                     eff.push(st(Ent::Actor(me), "in_water", true, Vals::new()));
                 } else if j.is_some_and(|j| j.drop_m > 0.0) {
-                    eff.push(SocEffect::Wound { who: Ent::Actor(me), wound: fall_wound(j.map_or(0.0, |j| j.drop_m), surf) });
+                    fell(&mut eff, j.map_or(0.0, |j| j.drop_m));
                 }
             }
             MCls::Mount | MCls::Ride => {
                 eff.push(st(Ent::Actor(me), "riding", false, Vals::new()));
                 eff.push(posture(Posture::LieDown));
-                eff.push(SocEffect::Wound { who: Ent::Actor(me), wound: fall_wound(MOUNT_HEIGHT_M, surf) });
+                fell(&mut eff, MOUNT_HEIGHT_M);
             }
             MCls::Ford => {
                 eff.push(st(Ent::Actor(me), "in_water", true, Vals::new()));
@@ -469,10 +488,11 @@ pub fn outcome(f: &MFrame, x: &MFacts, degree: Option<i8>, cost: &MCost) -> Outc
             }
             MCls::Jump => {
                 // [NEW] PY bug 7: a successful jump down from height still lands: a landing wound when the drop
-                // exceeds 2 m (degree 1 adds one severity step).
-                if let Some(j) = &cost.jump {
-                    if j.drop_m > 2.0 && !j.into_water {
-                        let mut w = fall_wound(j.drop_m - 1.5, surf);
+                // exceeds 2 m at standard gravity (degree 1 adds one severity step). A jump without a gravity has no cost.
+                if let (Some(j), Some(g)) = (&cost.jump, x.g) {
+                    let drop_m = reference_drop_m(j.drop_m, g);
+                    if drop_m > 2.0 && !j.into_water {
+                        let mut w = fall_wound(drop_m - 1.5, surf);
                         if degree == Some(1) {
                             w.severity = (w.severity + 1).min(5);
                         }
@@ -494,7 +514,7 @@ pub fn outcome(f: &MFrame, x: &MFacts, degree: Option<i8>, cost: &MCost) -> Outc
     } else {
         "fail"
     };
-    Outcome { result: result.to_string(), effects: eff, traces, law: law_of(f, &flags), signature: signature(f, degree), process, gaps: cost.gap.clone().into_iter().collect(), seconds }
+    Outcome { result: result.to_string(), effects: eff, traces, law: law_of(f, &flags), signature: signature(f, degree), process, gaps, seconds }
 }
 
 /// [NEW] Load speed factor: unloaded 1.0, falling linearly to 0.5 at a load equal to body mass [unverified].

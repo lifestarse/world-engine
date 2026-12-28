@@ -154,7 +154,7 @@ fn old_state_reads_no_bound_of_unseen_snow() {
 
 /// A dry climate: 10 mm a month, so at most 120 mm of older snow.
 fn dry_month() -> MonthClimate {
-    MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 }
+    MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0, months_per_year: 12.0 }
 }
 
 #[test]
@@ -162,7 +162,13 @@ fn snow_from_before_the_first_stepped_day_is_bounded_until_a_thaw() {
     let (site, t, d) = (Site::flat(Biome::Grassland), no_tables(), dice(4));
     let mut st = new_state();
     step(&mut st, &site, &t, &day_of(hour(-10.0, 60.0)), &dry_month(), 0, &d);
-    assert_eq!((st.swe_mm, st.snow_unseen_mm), (0.0, Some(UNSEEN_SNOW_MONTHS * 10.0)), "frost melts none of it");
+    assert_eq!((st.swe_mm, st.snow_unseen_mm), (0.0, Some(120.0)), "frost melts none of it");
+    // the year of the planet sets the bound; a year of unknown length gives none
+    for (months_per_year, want) in [(20.0, Some(200.0)), (0.0, None)] {
+        let mut st = new_state();
+        step(&mut st, &site, &t, &day_of(hour(-10.0, 60.0)), &MonthClimate { months_per_year, ..dry_month() }, 0, &d);
+        assert_eq!(st.snow_unseen_mm, want);
+    }
     let thaw = HazardHour { wind_ms: 5.0, vapor_hpa: 12.0, ..hour(12.0, 85.0) };
     let mut days = 0;
     while st.snow_unseen_mm != Some(0.0) {
@@ -191,7 +197,7 @@ fn the_trace_of_snow_in_a_rain_is_rain() {
     let wet = HazardHour { rain_mm: 0.4986, snow_mm: 0.0014, precip_mm: 0.5, vapor_hpa: 7.7, wind_ms: 1.0, cloud: 0.8, sun_elevation_deg: -20.0, ..hour(4.0, 95.0) };
     let mut st = new_state();
     step(&mut st, &Site::flat(Biome::Grassland), &no_tables(), &vec![wet; 24], &dry_month(), 0, &dice(4));
-    assert_eq!((st.swe_mm, st.hn), (0.0, [0.0; 3]));
+    assert_eq!((st.swe_mm, st.hn.clone()), (0.0, vec![0.0; 3]));
     let water: f64 = st.rain72.iter().sum();
     assert!((water - 12.0).abs() < 1e-9, "no water is lost: {water} mm");
 }
@@ -298,14 +304,14 @@ fn flood_depth_matches_hourly_series() {
     let HazardKind::Flood { depth_m, rise_m_h, fast, .. } = f.data else { panic!() };
     let above = 0.05 * 1000.0 * we_core::math::tan(we_core::math::to_rad(0.5));
     let inputs: Vec<f64> = hours.iter().map(|h| h.rain_mm).collect();
-    let series = flood_depths(Some(20.0), prev, &inputs, s.precip_mm, above, 365.25);
+    let series = flood_depths(Some(20.0), prev, &inputs, s.precip_mm, above, 365.25, &s.channel);
     assert_eq!(series.len(), 25);
     assert!((series[24] - depth_m).abs() < 0.006);
     assert!((max_rise(&series) - rise_m_h).abs() < 6e-4);
     assert_eq!(fast, flood_fast(rise_m_h, depth_m));
     assert_eq!(f.minute, 5 * 60);
     // one-row day rises from the zero point of the two previous days
-    let one = flood_depths(Some(20.0), 0.0, &[500.0], 800.0, 0.0, 365.25);
+    let one = flood_depths(Some(20.0), 0.0, &[500.0], 800.0, 0.0, 365.25, &s.channel);
     assert_eq!(one[0], 0.0);
     assert!(max_rise(&one) == one[1]);
 }
@@ -332,6 +338,77 @@ fn routing_lowers_the_peak() {
     assert!(raw > 0.0 && routed < raw, "{raw} {routed}");
 }
 
+/// The windows of 3 days and the signs of 60 days are days of 24 hours, however long the world day is.
+#[test]
+fn windows_are_clock_days_on_any_planet() {
+    let s = river_site();
+    let t = no_tables();
+    let d = dice(5);
+    // the same steady rain and the same clock time in days of 12, 24, 36 and 96 hours: the same stage
+    let stage = |h: usize| {
+        let mut st = new_state();
+        for day in 0..(288 / h) as i64 {
+            let hours = vec![HazardHour { rain_mm: 2.0, ..hour(15.0, 95.0) }; h];
+            step_day(&mut st, &s, &t, &hours, &MonthClimate::default(), day, h as i64 * 60, 1.0, &d, &HazardParams::default());
+        }
+        st.stage
+    };
+    let want = flood_stage(144.0, s.precip_mm, 365.25, &s.channel).0;
+    for h in [12, 24, 36, 96] {
+        assert!((stage(h) - want).abs() < 1e-9, "a day of {h} h: {} against {want}", stage(h));
+    }
+    let snow = |h: usize| {
+        let mut st = new_state();
+        for day in 0..(144 / h) as i64 {
+            let hours = vec![HazardHour { snow_mm: 0.5, ..hour(-10.0, 90.0) }; h];
+            step_day(&mut st, &s, &t, &hours, &MonthClimate::default(), day, h as i64 * 60, 1.0, &d, &HazardParams::default());
+        }
+        st.today.hn3_cm
+    };
+    assert!((snow(24) - 36.0).abs() < 1e-9 && (snow(12) - 36.0).abs() < 1e-9 && (snow(48) - 36.0).abs() < 1e-9);
+    // an eruption every day is announced for 60 clock days: 30 world days of 48 hours
+    let t = HazardTables { volcanoes: vec![VolcanoRow { vei: 4.5, dist_km: 40.0, vent: 0, rate: 1e6 }], ..no_tables() };
+    let hours = vec![hour(15.0, 60.0); 48];
+    let ev = step_day(&mut new_state(), &s, &t, &hours, &MonthClimate::default(), 0, 2880, 1.0, &d, &HazardParams::default());
+    let left: Vec<u32> = ev.iter().filter_map(|e| if let HazardKind::VolcanoSigns { days_left, .. } = e.data { Some(days_left) } else { None }).collect();
+    assert!(!left.is_empty() && left.iter().all(|k| *k <= 30), "{left:?}");
+}
+
+#[test]
+fn the_air_of_the_planet_sets_the_force_of_a_gust() {
+    let t = no_tables();
+    let d = dice(5);
+    let storm = |site: &Site, h: HazardHour| {
+        let ev = step(&mut new_state(), site, &t, &day_of(h), &MonthClimate::default(), 0, &d);
+        ev.into_iter().find_map(|e| if let HazardKind::Storm { gust_ms, level, .. } = e.data { Some((gust_ms, level)) } else { None })
+    };
+    let earth = Site::flat(Biome::TemperateForest);
+    let wild = HazardHour { gust_ms: 40.0, wind_ms: 20.0, ..hour(15.0, 60.0) };
+    assert_eq!(storm(&earth, wild.clone()), Some((40.0, 1)));
+    // four times the density: the pressure of a gust of 80 m/s
+    assert_eq!(storm(&earth, HazardHour { pressure_hpa: 4.0 * 1013.25, ..wild.clone() }), Some((80.0, 4)));
+    assert_eq!(storm(&Site { r_dry: 188.9, ..earth }, HazardHour { pressure_hpa: 6.0, temp_c: -60.0, ..wild }), None);
+}
+
+#[test]
+fn no_sea_depth_no_tsunami_and_no_pressure_no_step() {
+    let mut site = Site::flat(Biome::Grassland);
+    site.coast_km = Some(1.0);
+    assert_eq!(super::day::tsunami(9.0, 100.0, &site), None);
+    site.sea_depth_m = Some(1000.0);
+    let shallow = super::day::tsunami(9.0, 100.0, &site).unwrap();
+    site.sea_depth_m = Some(4000.0);
+    let deep = super::day::tsunami(9.0, 100.0, &site).unwrap();
+    assert!((shallow.1 / deep.1 - 2.0).abs() < 1e-9 && shallow.0 < deep.0);
+
+    assert_eq!(HazardHour { pressure_hpa: 0.0, ..hour(5.0, 50.0) }.to_environ().pressure_hpa, 0.0);
+    let mut unknown = HazardHour { pressure_hpa: f64::NAN, ..hour(5.0, 50.0) };
+    unknown.snow_mm = 1.0;
+    let mut st = HazardState { snow_unseen_mm: Some(0.0), ..new_state() };
+    step(&mut st, &site, &no_tables(), &day_of(unknown), &MonthClimate::default(), 0, &dice(1));
+    assert_eq!((st.swe_mm, st.snow_unseen_mm), (0.0, None), "an hour without its pressure is not stepped as the Earth's");
+}
+
 #[test]
 fn drought_onset_and_end() {
     let s = Site::flat(Biome::Grassland);
@@ -339,12 +416,12 @@ fn drought_onset_and_end() {
     let mut st = new_state();
     let d = dice(1);
     let hours = day_of(hour(20.0, 50.0));
-    let a = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 20.0, norm_precip_mm: 80.0, spi3: -1.5 }, 0, &d);
+    let a = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 20.0, norm_precip_mm: 80.0, spi3: -1.5, months_per_year: 12.0 }, 0, &d);
     let dr = a.iter().find(|e| e.data.code() == "drought").unwrap();
     assert!(matches!(dr.data, HazardKind::Drought { loss, .. } if loss > 0.0));
-    let b = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 20.0, norm_precip_mm: 80.0, spi3: -1.5 }, 1, &d);
+    let b = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 20.0, norm_precip_mm: 80.0, spi3: -1.5, months_per_year: 12.0 }, 1, &d);
     assert!(b.iter().all(|e| e.data.code() != "drought"));
-    let c = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 80.0, norm_precip_mm: 80.0, spi3: 0.0 }, 30, &d);
+    let c = step(&mut st, &s, &t, &hours, &MonthClimate { precip_mm: 80.0, norm_precip_mm: 80.0, spi3: 0.0, months_per_year: 12.0 }, 30, &d);
     assert!(c.iter().any(|e| e.data.code() == "drought_end"));
 }
 
@@ -352,6 +429,7 @@ fn drought_onset_and_end() {
 fn quakes_aftershocks_and_tsunami() {
     let mut site = Site::flat(Biome::Grassland);
     site.coast_km = Some(1.0);
+    site.sea_depth_m = Some(4000.0);
     site.elev_m = 2.0;
     let t = HazardTables { quakes: vec![QuakeRow { mw: 9.0, dist_km: 100.0, kind: BoundaryKind::Subduction, sea: true, rate: 1e6 }], ..no_tables() };
     let mut st = new_state();

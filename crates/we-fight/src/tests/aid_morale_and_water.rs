@@ -216,6 +216,16 @@ pub(super) fn the_kernel_aid_gives_the_degree_it_rolled() {
     assert!(seen.len() > 1, "{seen:?}");
 }
 
+/// A drop hurts by its energy m g h: the severity steps are heights at standard gravity.
+#[test]
+pub(super) fn a_drop_hurts_by_the_gravity_of_the_place() {
+    let (k, st) = (KernelPorts::new(), aid_state());
+    let sev = |h: f64, g: f64| k.fall_wound(&st.bodies[&p(1)], h, g, Surface::Dry, Stream::root(WorldSeed(1))).value().unwrap().map(|w| w.severity);
+    let g0 = we_core::units::G0;
+    assert_eq!((sev(2.0, g0), sev(4.0, g0)), (Some(1), Some(2)));
+    assert_eq!((sev(2.0, 2.0 * g0), sev(2.0, 1.62)), (Some(2), None), "as 4 m, and as 0.33 m, at standard gravity");
+}
+
 /// REQ-FIGHT-2: the species card answers the `species can run` and `can swim` needs of the catalogue (s10 5.2).
 #[test]
 pub(super) fn the_species_card_refuses_moves_the_body_cannot_do() {

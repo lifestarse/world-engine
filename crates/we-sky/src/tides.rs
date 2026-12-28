@@ -623,18 +623,23 @@ pub fn height_with_surge(sys: &PlanetSystem, c: &CoastResponse, t: f64, surge_m:
     Ok(((total - mean) * c.swing_gain + s).clamp(-c.cap_m, c.cap_m))
 }
 
-/// Inverse barometer set-up, m: about 1 cm per hPa below the mean pressure.
-pub fn inverse_barometer_m(pressure_hpa: f64, mean_hpa: f64) -> f64 {
-    (mean_hpa - pressure_hpa) * 0.01
+/// Density of sea water of 3.5 % salt, kg/m^3 (a property of the material).
+pub const SEA_WATER_DENSITY: f64 = 1025.0;
+
+/// Inverse barometer set-up, m: the water column that weighs as much as the missing air,
+/// dp / (rho_w g). About 1 cm per hPa at 9.8 m/s^2.
+pub fn inverse_barometer_m(pressure_hpa: f64, mean_hpa: f64, gravity_ms2: f64) -> f64 {
+    (mean_hpa - pressure_hpa) * 100.0 / (SEA_WATER_DENSITY * gravity_ms2)
 }
 
 /// Wind stress drag coefficient over water (typical 1.2e-3..2.5e-3). [unverified]
 pub const WIND_STRESS_CD: f64 = 1.5e-3;
 
-/// Steady wind set-up over a fetch: eta = rho_a Cd U^2 F / (rho_w g h) (onshore wind > 0). [NEW]
-pub fn wind_setup_m(onshore_wind_ms: f64, fetch_km: f64, depth_m: f64, g: f64) -> f64 {
+/// Steady wind set-up over a fetch: eta = rho_a Cd U^2 F / (rho_w g h) (onshore wind > 0), with
+/// the gravity and the air density (p / (R T), kg/m^3) of the planet. [NEW]
+pub fn wind_setup_m(onshore_wind_ms: f64, fetch_km: f64, depth_m: f64, gravity_ms2: f64, air_density: f64) -> f64 {
     let u = onshore_wind_ms;
-    1.2 * WIND_STRESS_CD * u * u.abs() * fetch_km * 1000.0 / (1025.0 * g * depth_m.max(1.0))
+    air_density * WIND_STRESS_CD * u * u.abs() * fetch_km * 1000.0 / (SEA_WATER_DENSITY * gravity_ms2 * depth_m.max(1.0))
 }
 
 /// The tide at a coast point (p3 3.9 tide_at).

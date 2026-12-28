@@ -35,7 +35,7 @@ pub enum Target<'a> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Apparent {
-    /// Equatorial coordinates of the observer planet (ecliptic ones for planets without spin data).
+    /// Equatorial coordinates of the observer planet.
     pub ra_deg: f64,
     pub dec_deg: f64,
     pub distance_au: f64,
@@ -68,10 +68,14 @@ fn lambert_phase(alpha: f64) -> f64 {
     ((1.0 - alpha / math::PI) * math::cos(alpha) + math::sin(alpha) / math::PI).max(1e-6)
 }
 
-/// Apparent place of a target seen from (observer planet, latitude, longitude) at t.
+/// Apparent place of a target seen from (observer planet, latitude, longitude) at t. The observer has to
+/// be the planet whose spin the system knows: a horizon and a sky frame need its axis and its day.
 pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg: f64, t_yr: f64, target: &Target) -> AstroResult<Apparent> {
     let lat = crate::error::in_range("lat_deg", lat_deg, -90.0, 90.0)? * DEG;
     let obs = sys.position(observer, t_yr, Detail::Fine)?;
+    if sys.spin.planet != observer {
+        return Err(AstroError::BadParam("no spin data of the observer planet"));
+    }
     let (pos, diameter_km, albedo) = match target {
         Target::Star => ([0.0; 3], 2.0 * sys.star.radius_km, 0.0),
         Target::Body(name) => {
@@ -86,7 +90,7 @@ pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg
     if !(dist > 0.0) {
         return Err(AstroError::BadParam("observer and target coincide"));
     }
-    let eps = if sys.spin.planet == observer { sys.obliquity_rad(t_yr)? } else { 0.0 };
+    let eps = sys.obliquity_rad(t_yr)?;
     // Ecliptic -> equatorial.
     let (ce, se) = (math::cos(eps), math::sin(eps));
     let eq = [d[0], ce * d[1] - se * d[2], se * d[1] + ce * d[2]];
@@ -105,8 +109,7 @@ pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg
         }
     };
     // Local sidereal angle from the rotation period (sidereal) and longitude.
-    let rot_h = if sys.spin.planet == observer { sys.spin.rotation_h } else { 24.0 };
-    let turns = t_yr * YEAR_S / 3600.0 / rot_h;
+    let turns = t_yr * YEAR_S / 3600.0 / sys.spin.rotation_h;
     let lst = (wrap_360(360.0 * (turns - f64::floor(turns)) + lon_deg)) * DEG;
     let ha = lst - ra;
     let alt = math::asin((math::sin(lat) * math::sin(dec) + math::cos(lat) * math::cos(dec) * math::cos(ha)).clamp(-1.0, 1.0));

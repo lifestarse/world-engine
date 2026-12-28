@@ -175,24 +175,44 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
     assert!(tilled > 0.0);
     // daily tick: first call ticks one day, catch-up after a gap, idempotent
     let w = |_: &TargetRef, _: i64| Some(land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
-    assert_eq!(fam.daily_to(10, &w, 240.0), 1);
-    assert_eq!(fam.daily_to(10, &w, 240.0), 0);
-    assert_eq!(fam.daily_to(13, &w, 312.0), 3);
+    assert_eq!(fam.daily_to(10, &w, 240.0, 24.0), 1);
+    assert_eq!(fam.daily_to(10, &w, 240.0, 24.0), 0);
+    assert_eq!(fam.daily_to(13, &w, 312.0, 24.0), 3);
     assert_eq!(fam.land_store().last_day, Some(13));
-    assert_eq!(fam.daily_to(2000, &w, 48000.0), crate::family::MAX_CATCHUP_DAYS as u32);
+    assert_eq!(fam.daily_to(2000, &w, 48000.0, 24.0), crate::family::MAX_CATCHUP_DAYS as u32);
     // each replayed day is asked for its own weather
     let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let w2 = |_: &TargetRef, d: i64| {
         seen.borrow_mut().insert(d);
         Some(land::DayWeather { t_c: 15.0, rain_mm: 0.0, density: BTreeMap::new() })
     };
-    assert_eq!(fam.daily_to(2003, &w2, 48072.0), 3);
+    assert_eq!(fam.daily_to(2003, &w2, 48072.0, 24.0), 3);
     assert!([2001, 2002, 2003].iter().all(|d| seen.borrow().contains(d)), "{:?}", seen.borrow());
     // the store survives set/get and a clone is independent
     let c = fam.clone();
     c.set_land_store(land::LandStore::default());
     assert_eq!(fam.land_store().last_day, Some(2003));
     assert_eq!(c.land_store().last_day, None);
+}
+
+/// A day that is caught up is ticked at its own hour, as many hours back as the days between are long: a trace
+/// that is gone by then in days of 24 h is still fresh when the days are 45 h long.
+#[test]
+fn daily_to_goes_back_by_the_length_of_the_day() {
+    let place = TargetRef::Place(PlaceId(7));
+    let left = |day_h: f64| {
+        let fam = MaterialFamily::land().unwrap();
+        fam.with_land(|s| {
+            s.plot(&place).tilled = 0.5;
+            s.last_day = Some(10);
+            s.traces.insert(place.clone(), vec![land::LaTrace { kind: "track".into(), t_h: 0.0, by: "p1".into(), strength: 1.0, life_h: 30.0 }]);
+        });
+        // Only day 11 has weather, two days before day 13, which starts at hour 100.
+        let known = |_: &TargetRef, d: i64| (d == 11).then(|| land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
+        assert_eq!(fam.daily_to(13, &known, 100.0, day_h), 1);
+        fam.land_store().traces.len()
+    };
+    assert_eq!((left(24.0), left(45.0)), (0, 1));
 }
 
 /// A day on which the weather of no plot is known is not ticked, nor any later day: the store waits
@@ -203,11 +223,11 @@ fn daily_to_stops_at_a_day_with_unknown_weather() {
     let place = TargetRef::Place(PlaceId(7));
     fam.with_land(|s| s.plot(&place).tilled = 0.5);
     let known = |_: &TargetRef, d: i64| (d != 12).then(|| land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
-    assert_eq!(fam.daily_to(10, &known, 240.0), 1);
-    assert_eq!(fam.daily_to(14, &known, 336.0), 1, "day 11 runs, day 12 has no weather");
+    assert_eq!(fam.daily_to(10, &known, 240.0, 24.0), 1);
+    assert_eq!(fam.daily_to(14, &known, 336.0, 24.0), 1, "day 11 runs, day 12 has no weather");
     assert_eq!(fam.land_store().last_day, Some(11));
     let all = |_: &TargetRef, _: i64| Some(land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
-    assert_eq!(fam.daily_to(14, &all, 336.0), 3);
+    assert_eq!(fam.daily_to(14, &all, 336.0, 24.0), 3);
     assert_eq!(fam.land_store().last_day, Some(14));
 }
 

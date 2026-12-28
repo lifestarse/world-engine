@@ -139,7 +139,7 @@ pub fn crush(s: &mut Scene) -> Vec<SceneEvent> {
         };
         let h = s.actor(a).map_or(geom::DEFAULT_HEIGHT_M, |x| x.height_m());
         let rng = s.key_stream("space.crush").sub((a, s.moment as u64));
-        for e in crowd::crush_events(rho, s.step_s, depth, rng, h) {
+        for e in crowd::crush_events_g(rho, s.step_s, depth, rng, h, s.gravity) {
             match e {
                 CrowdEvent::ChestCompression { ventilation, seconds, .. } => {
                     out.push(SceneEvent::new(SceneEventKind::ChestCompression { ventilation, seconds }, Some(a), s.moment));
@@ -498,7 +498,7 @@ pub fn chase_hears(s: &Scene, pursuer: ActorId, quarry: ActorId) -> bool {
     }
     let walls = crate::perception::barrier(s, a, b).map_or(0.0, |x| x.sound_loss_db);
     let bg = crate::perception::background_at(s, a);
-    a.dist(b) <= sound::max_range(sound::SoundEvent::Running.db_1m(), bg, we_contracts::scales::HearLevel::Noise, loss.max(0.0), walls, false)
+    a.dist(b) <= sound::max_range(sound::SoundEvent::Running.db_1m(), bg, we_contracts::scales::HearLevel::Noise, loss.max(0.0), walls, false, crate::perception::absorption_db_m(s))
 }
 
 /// The quarry got away: the pursuer neither sees nor hears it (w2 3.7 'escaped').

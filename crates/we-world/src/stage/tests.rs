@@ -10,19 +10,75 @@ fn a(n: u64) -> ActorId {
 #[test]
 fn the_calendar_view_follows_hemisphere_and_literacy() {
     use we_contracts::scales::Season;
-    let day = |d: i64| we_core::time::Instant::at_minute(d * 1440);
-    let (s, doy, y) = calendar_view(day(180), Some(45.0), false);
+    let place = we_contracts::config::BarePlace::default();
+    let day = |d: i64| LocalDate::of_bare(&place, we_core::time::Instant::at_minute(d * 1440));
+    let (s, doy, y) = calendar_view(Some(&day(180)), 45.0, false);
     assert_eq!((s, doy, y), (Some(Season::Summer), None, None));
-    let (s, doy, y) = calendar_view(day(180), Some(-45.0), true);
+    let (s, doy, y) = calendar_view(Some(&day(180)), -45.0, true);
     assert_eq!(s, Some(Season::Winter));
     assert_eq!(doy, Some(181));
     assert_eq!(y, Some(0));
-    assert_eq!(calendar_view(day(10), Some(2.0), false).0, None);
+    assert_eq!(calendar_view(Some(&day(10)), 2.0, false).0, None);
     assert_eq!(
-        calendar_view(day(10), Some(50.0), false).0,
+        calendar_view(Some(&day(10)), 50.0, false).0,
         Some(Season::Winter)
     );
-    assert_eq!(calendar_view(day(100), None, true).1, Some(101));
+    assert_eq!(calendar_view(Some(&day(100)), f64::NAN, true), (None, Some(101), Some(0)));
+    assert_eq!(calendar_view(Some(&day(365 + 3)), 45.0, true), (Some(Season::Winter), Some(4), Some(1)));
+    assert_eq!(calendar_view(None, 45.0, true), (None, None, None), "no date is no season either");
+}
+
+/// The year of a bare world is that of its place: another length and another day give another date.
+#[test]
+fn a_bare_world_counts_by_its_own_year() {
+    use we_contracts::scales::Season;
+    // 200 days of 20 h, spring from day 50.
+    let place = we_contracts::config::BarePlace { day_min: 1200, year_s: 200.0 * 72_000.0, spring_equinox_day: 50.0, ..Default::default() };
+    let at = |d: i64| LocalDate::of_bare(&place, we_core::time::Instant::at_minute(d * 1200));
+    assert_eq!((at(199).year, at(199).day_of_year), (0, 200));
+    assert_eq!((at(200).year, at(200).day_of_year), (1, 1));
+    let season = |d: i64| calendar_view(Some(&at(d)), 45.0, false).0;
+    assert_eq!([49, 50, 100, 150].map(season), [Season::Winter, Season::Spring, Season::Summer, Season::Autumn].map(Some));
+    let or = {
+        let mut or = we_sim::WorldOracles::bare();
+        or.bare = place;
+        or
+    };
+    let now = we_core::time::Instant::at_minute(250 * 1200);
+    assert_eq!(year_at(&or, we_core::time::Epoch::new(we_core::time::Instant::ZERO), 0.0, now), Some((200.0, 0.25)));
+}
+
+/// On a planet the date is that of its calendar and the season that of its orbit; an upright axis or a
+/// locked side has none.
+#[test]
+fn a_planet_counts_by_its_own_calendar_and_orbit() {
+    use std::sync::Arc;
+    let mut model = crate::dispatch::tests::native_model(&[(78, 0.4)]);
+    let start = we_core::time::Instant::at_minute(1400 * we_core::time::MINUTES_PER_YEAR);
+    let epoch = we_core::time::Epoch::new(start);
+    let year_min = (model.calendar.year_s / 60.0).ceil() as i64;
+    for k in 0..8 {
+        let now = we_core::time::Instant::at_minute(start.minute().0 + k * year_min / 8);
+        let d = LocalDate::of_planet(&model, epoch, 0.0, now).unwrap();
+        let date = model.calendar.date_at(epoch.seconds(now), 0.0).unwrap();
+        assert_eq!((d.day_of_year, d.year), (date.day_of_year + 1, 1400 + date.year));
+        assert!((0.0..=1.0).contains(&d.spring_frac), "{d:?}");
+        let sun = we_sky::sky::season_at(&model.sky, 0.0, epoch.seconds(now)).unwrap();
+        assert!((d.spring_frac * 360.0 - sun.solar_longitude_deg).abs() < 1e-6);
+    }
+    // Two years later by the planet's own year, wherever the standard year stands.
+    let later = we_core::time::Instant::at_minute(start.minute().0 + 2 * year_min + 10);
+    let (a, b) = (LocalDate::of_planet(&model, epoch, 0.0, start).unwrap(), LocalDate::of_planet(&model, epoch, 0.0, later).unwrap());
+    assert_eq!(b.year, a.year + 2);
+    for (tilt_deg, locked, seasons) in [(25.0, false, true), (1.0, false, false), (25.0, true, false)] {
+        let mut sky = (*model.sky).clone();
+        sky.planet.obliquity_rad = we_core::math::to_rad(tilt_deg);
+        sky.spin.star_locked = locked;
+        Arc::get_mut(&mut model).expect("one owner").sky = Arc::new(sky);
+        let d = LocalDate::of_planet(&model, epoch, 0.0, start).unwrap();
+        assert_eq!(d.seasons, seasons, "tilt {tilt_deg}, locked {locked}");
+        assert_eq!(calendar_view(Some(&d), 45.0, false).0.is_some(), seasons);
+    }
 }
 
 #[test]

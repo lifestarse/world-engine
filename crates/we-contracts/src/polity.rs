@@ -278,8 +278,8 @@ pub enum PCause {
 pub struct PEvent {
     pub id: u32,
     pub year: Year,
-    /// Day of the year, 0..365.
-    pub day: u16,
+    /// When in the polity year it happened, 0..1: a share, so it does not depend on the length of a day.
+    pub frac: f64,
     pub kind: PKind,
     pub scope: Scope,
     pub state: Option<u32>,
@@ -293,7 +293,7 @@ pub struct PEvent {
 impl PEvent {
     /// Time as a year fraction.
     pub fn t(&self) -> f64 {
-        self.year as f64 + f64::from(self.day) / 365.0
+        self.year as f64 + self.frac
     }
 }
 
@@ -444,6 +444,15 @@ mod tests {
             assert_eq!(serde_json::from_str::<LawCode>(text).unwrap(), code);
         }
         assert_eq!((LandLaw::default(), LawCode::default()), (LandLaw::Communal, LawCode::Custom));
+    }
+
+    #[test]
+    fn an_event_is_stamped_with_a_share_of_the_year() {
+        let e = PEvent { id: 1, year: 12, frac: 0.25, kind: PKind::Famine, scope: Scope::State, state: Some(2), other: None, prov: None, settlement: None, causes: vec![] };
+        assert_eq!(e.t(), 12.25);
+        let json = serde_json::to_value(&e).unwrap();
+        assert_eq!(json["frac"], 0.25);
+        assert_eq!(serde_json::from_value::<PEvent>(json).unwrap(), e);
     }
 
     #[test]

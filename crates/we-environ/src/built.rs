@@ -28,7 +28,8 @@ pub const ADULT_AGE_Y: f64 = 16.0;
 /// Carry limit as a multiple of the body's maximum force / g (Python carry.CARRY_MAX_OF_FORCE): a load on the
 /// shoulders is twice what the arms hold.
 pub const CARRY_MAX_OF_FORCE: f64 = 2.0;
-/// Maximum force of one body, N (hold.max_force_n): grip_kg g (mass/70)^(1/3).
+/// Maximum force of one body, N (hold.max_force_n): grip_kg G0 (mass/70)^(1/3). The grip is measured in kgf, so G0
+/// only turns it into newtons: a body is as strong on any planet.
 pub fn body_force_n(age_y: f64, kg: f64) -> f64 {
     let m = if kg > 0.0 && kg.is_finite() { kg } else { 70.0 };
     BodyAttr::GripKg.at_age(age_y) * G0 * math::powf(m / 70.0, 1.0 / 3.0)
@@ -37,13 +38,13 @@ pub fn body_force_n(age_y: f64, kg: f64) -> f64 {
 pub fn push_n(age_y: f64) -> f64 {
     body_force_n(age_y, 70.0)
 }
-/// Carry limit of a body, kg: CARRY_MAX_OF_FORCE max_force / g.
-pub fn carry_limit_kg(age_y: f64, kg: f64) -> f64 {
-    CARRY_MAX_OF_FORCE * body_force_n(age_y, kg) / G0
+/// Carry limit of a body, kg: CARRY_MAX_OF_FORCE max_force / g under the gravity of the place, m/s2.
+pub fn carry_limit_kg(age_y: f64, kg: f64, g_ms2: f64) -> f64 {
+    CARRY_MAX_OF_FORCE * body_force_n(age_y, kg) / g_ms2
 }
-/// Carry limit of a 70 kg body, kg.
-pub fn carry_kg(age_y: f64) -> f64 {
-    carry_limit_kg(age_y, 70.0)
+/// Carry limit of a 70 kg body under the gravity of the place, kg.
+pub fn carry_kg(age_y: f64, g_ms2: f64) -> f64 {
+    carry_limit_kg(age_y, 70.0, g_ms2)
 }
 /// \[NEW\] Resident horizon when no service life is known: years until 80, at least 10 [unverified].
 pub fn resident_horizon_y(ages: &[f64]) -> f64 {
@@ -263,6 +264,24 @@ impl DoorVariant {
     }
 }
 
+/// World years per reference (Julian) year of the part lives; None and a gap when the planet's year is unknown.
+fn year_ratio_of(facts: &BuiltFacts, dropped: &mut Vec<Dropped>) -> Option<f64> {
+    let y = facts.year_s.filter(|y| y.is_finite() && *y > 0.0);
+    if y.is_none() {
+        drop(dropped, "year_s", "missing");
+    }
+    y.map(|y| JULIAN_YEAR_S / y)
+}
+
+/// The climate of a dwelling; None and a gap when its mean temperature is unknown.
+fn climate_of(facts: &BuiltFacts, dropped: &mut Vec<Dropped>) -> Option<DwellingClimate> {
+    if !facts.climate.t_mean_c.is_some_and(f64::is_finite) {
+        drop(dropped, "climate.t_mean_c", "missing");
+        return None;
+    }
+    Some(DwellingClimate::from_contract(&facts.climate, facts.slope_deg))
+}
+
 fn drop(dropped: &mut Vec<Dropped>, what: &str, why: &'static str) {
     if let Ok(w) = PropKey::new(what) {
         dropped.push(Dropped { what: w, why: pk(why) });
@@ -388,12 +407,18 @@ impl EnvironBuilt {
             drop(dropped, "bodies", "missing");
             return None;
         }
+        let g = facts.gravity_ms2.filter(|g| g.is_finite() && *g > 0.0);
+        if g.is_none() {
+            drop(dropped, "gravity", "missing");
+        }
+        let year_ratio = year_ratio_of(facts, dropped);
+        let (g, year_ratio) = (g?, year_ratio?);
         let workers: Vec<Worker> = facts.bodies.iter().filter(|b| b.age_y >= ADULT_AGE_Y).map(|b| Worker { age_y: b.age_y, kg: b.kg }).collect();
         // step 1: push = the max force of any resident; log = the adults' carry limits summed; hang = the
         // strongest adult's force / g
         let push = facts.bodies.iter().map(|b| body_force_n(b.age_y, b.kg)).fold(0.0, f64::max);
-        let log_kg: f64 = workers.iter().map(|w| carry_limit_kg(w.age_y, w.kg)).sum();
-        let hang_kg = workers.iter().map(|w| body_force_n(w.age_y, w.kg) / G0).fold(0.0, f64::max);
+        let log_kg: f64 = workers.iter().map(|w| carry_limit_kg(w.age_y, w.kg, g)).sum();
+        let hang_kg = workers.iter().map(|w| body_force_n(w.age_y, w.kg) / g).fold(0.0, f64::max);
         if !(push > 0.0 && log_kg > 0.0) {
             drop(dropped, "bodies", "no_adult");
             return None;
@@ -402,7 +427,7 @@ impl EnvironBuilt {
         let tallest = if tallest > 0.0 { tallest } else { anthro::ADULT_HEIGHT_M };
         let (width, height) = if kind == "window" {
             // the shutter of the dwelling's room window (s09 3.2 window rule) [NEW: Python sizes 1 m2]
-            let climate = DwellingClimate::from_contract(&facts.climate, facts.slope_deg);
+            let climate = climate_of(facts, dropped)?;
             let b = build_dwelling(HousingClass::House, tier_of_facts(facts), &climate, facts.bodies.len().max(1) as u32, None, tallest);
             match b.windows.get(&AreaKey::Room).filter(|w| w.area_m2 > 0.0 && w.height_m > 0.0) {
                 Some(w) => (w.area_m2 / w.height_m, w.height_m),
@@ -421,7 +446,6 @@ impl EnvironBuilt {
         let metal = has_metal(facts);
         let nails = metal && caps.iter().any(|(c, _)| NAIL_TOOLS.contains(&c.as_str()));
         let pegs = caps.iter().any(|(c, h)| PEG_TOOLS.contains(&c.as_str()) && *h >= WOOD_HARD);
-        let year_ratio = facts.year_s.map_or(1.0, |ys| JULIAN_YEAR_S / ys);
         let dt_k = cold_dt_k(kind, &facts.climate);
         let craft = if facts.crafts.iter().any(|c| WOOD_CRAFTS.contains(&c.as_str())) { CRAFT_FACTOR } else { 1.0 };
         let slope_deg = facts.slope_deg.filter(|s| (0.0..=90.0).contains(s)).unwrap_or(0.0);

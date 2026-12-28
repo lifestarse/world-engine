@@ -4,8 +4,9 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use we_laws::source::FileKind;
-use we_laws::{check, Checked, Sources};
+use we_laws::{check, Checked, Sources, World};
 
 fn shipped(name: &str) -> Value {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../laws");
@@ -208,6 +209,66 @@ fn a_changed_setting_is_said() {
         ["air", "work"]
     );
     assert!(settings.fields.contains("height"));
+}
+
+/// The shipped `world` and `cycles` are those of Earth; a file of a scenario gives another world, and what runs there runs by it.
+#[test]
+fn a_scenario_file_gives_another_world() {
+    let stone = json!({"fallen": {"nodes": {"it": {
+        "stuff": {"rock": "1 kg"}, "energy": {"height": "0 J"}, "state": {"z": "100 m", "vz": "0 m s^-1"}
+    }}}});
+    let mars = json!({
+        "world": {"g": "3.71 m s^-2", "T_air": "210 K", "p_air": "610 Pa"},
+        "cycles": {"day": "88775 s"}
+    });
+    let shipped = [
+        shipped("library.json"),
+        shipped("book.json"),
+        shipped("things.json"),
+    ];
+    let runs = |files: &[&Value]| {
+        let s = of(files);
+        let mut changed = s.changed().to_vec();
+        changed.sort();
+        let c = check(&s, false);
+        assert!(c.ok(), "{:?}", c.first_fault());
+        let book = Arc::new(c.book.unwrap());
+        let mut w = World::new(book.clone(), World::TOLERANCE).unwrap();
+        w.place("fallen", &c.things["fallen"]).unwrap();
+        w.run_to(2000).unwrap();
+        let get = |word: &str| w.get("fallen.it", word).unwrap().unwrap().value;
+        (changed, book, [get("z"), get("vz"), get("T")])
+    };
+    let base = [&shipped[0], &shipped[1], &shipped[2], &stone];
+    let (changed, earth, on_earth) = runs(&base);
+    assert!(changed.is_empty(), "{changed:?}");
+    let mut with_mars = base.to_vec();
+    with_mars.push(&mars);
+    let (changed, other, on_mars) = runs(&with_mars);
+    assert_eq!(
+        changed,
+        [
+            "cycle day: 88775 s instead of 86400 s",
+            "world T_air: 210 K instead of 288.15 K",
+            "world g: 3.71 m s^-2 instead of 9.80665 m s^-2",
+            "world p_air: 610 Pa instead of 101325 Pa",
+        ]
+    );
+    // A fall of 2 s: z = 100 m - g t^2 / 2, vz = -g t.
+    for (got, g, t_air) in [(on_earth, 9.80665, 288.15), (on_mars, 3.71, 210.0)] {
+        assert!((got[0] - (100.0 - 2.0 * g)).abs() < 0.05, "{got:?}");
+        assert!((got[1] + 2.0 * g).abs() < 0.02, "{got:?}");
+        assert!((got[2] - t_air).abs() < 0.01, "{got:?}");
+    }
+    // What the file does not name stays as it was, and so do the laws.
+    let (a, b) = (&earth.settings, &other.settings);
+    assert_eq!((b.world["g"].value, b.cycles["day"]), (3.71, 88_775_000));
+    assert_eq!(b.cycles["year"], a.cycles["year"]);
+    for name in ["c", "G", "rho_w", "R_planet"] {
+        assert_eq!(a.world[name].value, b.world[name].value, "{name}");
+    }
+    assert!(earth.laws.keys().eq(other.laws.keys()));
+    assert_ne!(earth.hash, other.hash);
 }
 
 #[test]

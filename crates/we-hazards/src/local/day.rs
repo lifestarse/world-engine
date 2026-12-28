@@ -9,12 +9,12 @@ use crate::physics::quake::{aftershock_magnitude, aftershock_n, collapse_share, 
 use crate::physics::sky::*;
 use crate::physics::tsunami::{quake_tsunami_coast_m, shallow_wave_speed, wave_death_share};
 use crate::physics::volcano::{ash_collapse_share, ash_thickness_m, pyroclastic_radius_km, RoofClass};
-use crate::physics::EARTH_DAY_MIN;
+use crate::physics::{EARTH_DAY_MIN, JULIAN_DAYS};
 use we_checks::{DiceSource, RollKey};
 use we_core::math::{cos, exp, ln, round_to, sqrt, tan, to_rad, PI};
 use we_core::rng::KeyPart;
 
-/// Days ahead that eruption precursors are visible.
+/// Days (of 24 h) ahead that eruption precursors are visible.
 pub const PRECURSOR_DAYS: i64 = 60;
 /// Share of eruptions announced by signs (physics catalog) [unverified].
 pub const SIGN_RELIABILITY: f64 = 0.8;
@@ -22,14 +22,27 @@ pub const SIGN_RELIABILITY: f64 = 0.8;
 pub const NEW_SNOW_KG_M3: f64 = 100.0;
 /// Smallest tsunami wave reported, m.
 pub const TSUNAMI_MIN_M: f64 = 0.5;
-/// Default deep-water depth when the sea depth is unknown, m.
-pub const DEFAULT_DEEP_M: f64 = 4000.0;
 /// Keep a main shock while it expects one felt aftershock per this many days.
 pub const MAIN_KEEP_N: f64 = 0.01;
 
-/// [NEW] [unverified] Months of normal precipitation that bound the snow lying before the first stepped
-/// day (DECISIONS.md 56).
-pub const UNSEEN_SNOW_MONTHS: f64 = 12.0;
+/// Hours of the window of new snow and of flood water: 3 days of 24 h, whatever the length of the world day.
+pub const WINDOW_H: usize = 72;
+
+/// Sum over the last `span` world days of `days` (oldest first); of the oldest day in part, its share.
+fn window_before(days: &[f64], span: f64) -> f64 {
+    let span = span.max(0.0);
+    let whole = span.floor();
+    let from = days.len().saturating_sub(whole as usize);
+    let part = if from > 0 { days[from - 1] * (span - whole) } else { 0.0 };
+    part + days[from..].iter().sum::<f64>()
+}
+
+/// Add today's value and forget the days no window of `keep` days needs.
+fn remember(days: &mut Vec<f64>, today: f64, keep: usize) {
+    days.push(today);
+    let old = days.len().saturating_sub(keep);
+    days.drain(..old);
+}
 
 /// A uniform in [0, 1) for a hazard roll.
 pub fn u01(dice: &DiceSource, parts: impl KeyPart) -> f64 {
@@ -73,13 +86,14 @@ pub fn eruption(vei: f64, d_km: f64, site: &Site, wet: bool) -> HazardKind {
     HazardKind::Eruption { vei, dist_km: round_to(d_km, 2), wet, ash_m: round_to(ash, 4), collapse: round_to(collapse, 4), pyro, death: if pyro { 1.0 } else { 0.0 } }
 }
 
-/// Tsunami at the site from a quake: (wave m, arrival minutes after the quake, death share).
+/// Tsunami at the site from a quake: (wave m, arrival minutes after the quake, death share). None without a
+/// coast or without a known depth of the sea.
 pub fn tsunami(mw: f64, d_km: f64, site: &Site) -> Option<(f64, f64, f64)> {
     let coast = site.coast_km?;
     if mw < 7.0 {
         return None;
     }
-    let deep = site.sea_depth_m.unwrap_or(DEFAULT_DEEP_M);
+    let deep = site.sea_depth_m?;
     let wave = quake_tsunami_coast_m(mw, d_km, deep);
     let speed = shallow_wave_speed(site.g_m_s2, deep);
     if !(speed > 0.0) {
@@ -146,22 +160,31 @@ pub fn step_day(
     if hours.is_empty() {
         return Vec::new();
     }
-    if state.snow_unseen_mm.is_none() && month.norm_precip_mm.is_finite() {
-        state.snow_unseen_mm = Some(UNSEEN_SNOW_MONTHS * month.norm_precip_mm.max(0.0));
+    // [NEW] [unverified] A year of normal precipitation bounds the snow lying before the first stepped day
+    // (DECISIONS.md 56). A wet month of a year of unknown length gives no bound.
+    let norm = month.norm_precip_mm.max(0.0);
+    if state.snow_unseen_mm.is_none() && month.norm_precip_mm.is_finite() && (month.months_per_year > 0.0 || norm <= 0.0) {
+        state.snow_unseen_mm = Some(month.months_per_year.max(0.0) * norm);
     }
     let day_min = day_min.max(1);
     let n_h = hours.len();
     let mut out = Out { day, day_min, events: Vec::new() };
     let horizon = horizon_km(site.radius_km, params.plume_top_m);
     let slow = if site.fuel == Some(Fuel::Timber) { Fuel::Timber } else { Fuel::Litter };
-    let flux = site.flux_ratio.unwrap_or(1.0);
+    let flux = site.flux_ratio;
+    // The 3-day window in world days, and the rows of today inside it.
+    let window = WINDOW_H as f64 * 60.0 / day_min as f64;
+    let keep = (window.ceil() as usize).max(3);
+    let recent = n_h.saturating_sub(WINDOW_H);
     let profile = params.tree_profile(site.biome);
     let max_fires = params.max_fires;
 
     let (mut gust_max, mut gust_h, mut ros_max, mut thunder_h) = (0.0f64, 0usize, 0.0f64, 0u32);
+    // The same gust in the air the damage curves were measured in (equal pressure).
+    let mut gust_eq = 0.0f64;
     // The first and the last hour with thunder.
     let mut thunder_span: Option<(usize, usize)> = None;
-    let (mut snow_day, mut rain_on_snow) = (0.0, 0.0);
+    let (mut snow_day, mut rain_on_snow) = (0.0, 0.0); // snow of the rows inside the window
     let mut raw_inputs = Vec::with_capacity(n_h);
     let mut rains = Vec::with_capacity(n_h);
     for (h, row) in hours.iter().enumerate() {
@@ -185,15 +208,18 @@ pub fn step_day(
         state.snow_melted = snow.melted;
         raw_inputs.push(rain + melt);
         state.rain72.push_back(rain + melt);
-        while state.rain72.len() > 72 {
+        while state.rain72.len() > WINDOW_H {
             state.rain72.pop_front();
         }
-        snow_day += w.snow_mm;
+        if h >= recent {
+            snow_day += w.snow_mm;
+        }
         // 4. gust
         let gust = pos(row.gust_ms);
         if gust > gust_max {
             gust_max = gust;
             gust_h = h;
+            gust_eq = equal_pressure_gust(gust, air_density(row.pressure_hpa, temp, site.r_dry));
         }
         // 5. danger
         let covered = state.swe_mm > 0.0;
@@ -254,7 +280,7 @@ pub fn step_day(
             f.front_m = f.head_m / lb;
             if !f.at {
                 f.dist_km = (f.dist_km - toward * 3.6).max(0.0);
-                let top = smoke_rise_m(fire_burn_kg_s(head, f.front_m, f.fuel), m, wind).min(params.plume_top_m);
+                let top = smoke_rise_m(fire_burn_kg_s(head, f.front_m, f.fuel), m, wind, site.g_m_s2, row.pressure_hpa, site.cp_j_kg_k / site.r_dry).min(params.plume_top_m);
                 if !f.seen && f.dist_km <= horizon_km(site.radius_km, top) {
                     f.seen = true;
                     out.push(&f.id, h as i64 * 60, 1, false, HazardKind::Wildfire { fire: f.id.clone(), dist_km: round_to(f.dist_km, 2), bearing: f.bearing_deg, cause: IgnitionCause::Lightning });
@@ -275,18 +301,18 @@ pub fn step_day(
 
     // 2. new snow
     let hn_cm = snow_day * 1000.0 / NEW_SNOW_KG_M3 / 10.0;
-    state.hn = [state.hn[1], state.hn[2], hn_cm];
-    let hn3: f64 = state.hn.iter().sum();
+    let hn3 = window_before(&state.hn, window - 1.0) + hn_cm;
+    remember(&mut state.hn, hn_cm, keep);
 
     // 3. thunder
     if let Some((first, last)) = thunder_span {
         out.push("all", first as i64 * 60, (last - first + 1) as i64 * 60, true, HazardKind::Thunder { hours: thunder_h, ng: round_to(flashes_per_km2(f64::from(thunder_h), params.flash_exponent), 4) });
     }
     // 4. storm
-    let lvl = wind_damage(gust_max);
-    let trees = tree_down_share(gust_max, profile);
+    let lvl = wind_damage(gust_eq);
+    let trees = tree_down_share(gust_eq, profile);
     if lvl > 0 || trees > 0.0 {
-        out.push(format!("h{gust_h}"), gust_h as i64 * 60, 180, true, HazardKind::Storm { gust_ms: round_to(gust_max, 1), level: lvl, trees: round_to(trees, 3), cover: site.cover });
+        out.push(format!("h{gust_h}"), gust_h as i64 * 60, 180, true, HazardKind::Storm { gust_ms: round_to(gust_eq, 1), level: lvl, trees: round_to(trees, 3), cover: site.cover });
     }
     // 5. flood
     let inputs = match params.routing_lag_h {
@@ -297,18 +323,21 @@ pub fn step_day(
         }
         _ => raw_inputs.clone(),
     };
+    let inputs = &inputs[recent..];
     let inp: f64 = inputs.iter().sum();
-    let in_prev = state.in3[1] + state.in3[2];
-    state.in3 = [state.in3[1], state.in3[2], inp];
-    let (stage, bank_ratio) = flood_stage(state.in3.iter().sum(), site.precip_mm, tables.year_days);
+    let in_prev = window_before(&state.in3, window - 1.0);
+    remember(&mut state.in3, inp, keep);
+    let law = &site.channel;
+    // The window is 3 days of 24 h, so the year of the precipitation is counted in them too.
+    let (stage, bank_ratio) = flood_stage(in_prev + inp, site.precip_mm, JULIAN_DAYS, law);
     let prev = state.stage;
     state.stage = stage;
     if let Some(q) = site.river_q_m3s {
-        let over = overbank_depth_m(Some(q), stage, bank_ratio);
+        let over = overbank_depth_m(Some(q), stage, bank_ratio, law);
         let above = site.river_dist_km.unwrap_or(0.0) * 1000.0 * tan(to_rad(site.slope_deg.max(0.05)));
         let depth = over - above;
         if depth > 0.0 {
-            let depths = flood_depths(Some(q), in_prev, &inputs, site.precip_mm, above, tables.year_days);
+            let depths = flood_depths(Some(q), in_prev, inputs, site.precip_mm, above, JULIAN_DAYS, law);
             let rise = max_rise(&depths);
             let mut wettest = 0usize;
             for (i, &r) in rains.iter().enumerate() {
@@ -316,7 +345,7 @@ pub fn step_day(
                     wettest = i;
                 }
             }
-            let flow = river_speed_ms(q * bank_ratio * stage, q * bank_ratio);
+            let flow = river_speed_ms(q * bank_ratio * stage, q * bank_ratio, law);
             let data = HazardKind::Flood { depth_m: round_to(depth, 2), rise_m_h: round_to(rise, 3), fast: flood_fast(rise, depth), onset: prev <= 1.0, flow_ms: round_to(flow, 2) };
             out.push("all", wettest as i64 * 60, day_min, true, data);
         }
@@ -420,7 +449,8 @@ fn step_volcano(site: &Site, tables: &HazardTables, hours: &[HazardHour], out: &
         out.push("main", minute, day_min, true, eruption(r.vei, r.dist_km, site, wet));
     }
     let mut seen = std::collections::BTreeSet::new();
-    for k in 1..=PRECURSOR_DAYS {
+    let ahead = (PRECURSOR_DAYS * EARTH_DAY_MIN as i64 / day_min).max(1);
+    for k in 1..=ahead {
         if let Some(r) = erupts(rows, day + k, dice) {
             if u01(dice, (day + k, "vosign")) < SIGN_RELIABILITY && seen.insert((r.vent, day + k)) {
                 out.push(format!("k{k}"), 0, day_min, true, HazardKind::VolcanoSigns { days_left: k as u32, dist_km: round_to(r.dist_km, 2) });

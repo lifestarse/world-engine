@@ -66,10 +66,22 @@ pub fn make_star(rng: &mut SeqRng, ov: &PlanetOverrides) -> Star {
     }
 }
 
+/// Sampled solar longitude of perihelion, deg in [0, 360) (stream "perihelion": one uniform draw,
+/// the direction of an orbit's perihelion against the planet's equinox has no preferred value).
+pub fn draw_perihelion(rng: &mut SeqRng) -> f64 {
+    360.0 * u(rng)
+}
+
 /// Planet body and orbit (stream "planet"). Draw order: u_a; gauss (ecc); gauss (mass);
 /// gauss (cmf); gauss (water); gauss (rotation); U (obliquity branch); gauss or U (obliquity);
-/// then, only when `moons` is not overridden: U (count) and per moon gauss + U.
-pub fn make_body(rng: &mut SeqRng, star: &Star, ov: &PlanetOverrides) -> Result<Body, PlanetError> {
+/// then, only when `moons` is not overridden: U (count) and per moon gauss + U. `perihelion_s` is
+/// the sampled solar longitude of perihelion ([`draw_perihelion`]), a stream of its own.
+pub fn make_body(
+    rng: &mut SeqRng,
+    star: &Star,
+    perihelion_s: f64,
+    ov: &PlanetOverrides,
+) -> Result<Body, PlanetError> {
     let u_a = u(rng);
     let lo = 0.75 * star.hz_inner_au;
     let hi = 1.5 * star.hz_outer_au;
@@ -187,11 +199,12 @@ pub fn make_body(rng: &mut SeqRng, star: &Star, ov: &PlanetOverrides) -> Result<
         area_km2: 4.0 * math::PI * r_km * r_km,
         density_kg_m3: density,
         gravity_ms2: g,
-        gravity_g: g / G_E,
+        gravity_g: g / we_core::units::G0,
         escape_kms: sqrt(2.0 * G * m_kg / r_m) / 1000.0,
         a_au: a,
         eccentricity: ecc,
         obliquity_deg: obl,
+        perihelion_deg: ov.perihelion_deg.unwrap_or(perihelion_s),
         rotation_h: rot,
         solar_day_h,
         year_days,

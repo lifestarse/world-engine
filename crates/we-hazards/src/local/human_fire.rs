@@ -21,7 +21,8 @@ pub const FIRE_PER_FLAME_HOUR: f64 = US_HOME_FIRES / US_HOUSEHOLDS * COOKING_SHA
 pub const HEAT_BELOW_C: f64 = 15.5;
 /// Civil twilight: darker than this needs a light.
 pub const DARK_SUN_DEG: f64 = -6.0;
-/// [NEW] Waking window of a household, hour of day [start, end).
+/// [NEW] Waking window of a household, hour of a day of 24 hours [start, end); a day of another length keeps
+/// the shares.
 pub const AWAKE_HOURS: (usize, usize) = (6, 22);
 
 /// Heat source of an era.
@@ -75,10 +76,12 @@ pub fn flame_hours(tech: TechTier, temps_c: &[f64], dark_awake_h: f64, cook_h: f
     h
 }
 
-/// [NEW] (s10 9.1) Awake hours in the dark: hours of day inside AWAKE_HOURS with the sun below -6 deg.
-/// `sun_deg[h]` is the sun elevation at hour h of the day.
+/// [NEW] (s10 9.1) Awake hours in the dark: hours of day inside AWAKE_HOURS, stretched to the length of
+/// the day, with the sun below -6 deg. `sun_deg[h]` is the sun elevation at hour h of the day, one per hour.
 pub fn dark_awake_hours(sun_deg: &[f64]) -> f64 {
-    sun_deg.iter().enumerate().filter(|(h, s)| (AWAKE_HOURS.0..AWAKE_HOURS.1).contains(h) && s.is_finite() && **s < DARK_SUN_DEG).count() as f64
+    let len = sun_deg.len();
+    let awake = |h: usize| (AWAKE_HOURS.0 * len..AWAKE_HOURS.1 * len).contains(&(24 * h));
+    sun_deg.iter().enumerate().filter(|(h, s)| awake(*h) && s.is_finite() && **s < DARK_SUN_DEG).count() as f64
 }
 
 /// Probability that a household has a fire today.
@@ -124,6 +127,11 @@ mod tests {
             *s = 20.0;
         }
         assert_eq!(dark_awake_hours(&sun), 6.0);
+        // a day twice as long with the sun up for the same share of it: twice the dark waking hours
+        let long: Vec<f64> = sun.iter().flat_map(|s| [*s, *s]).collect();
+        assert_eq!(dark_awake_hours(&long), 12.0);
+        // a dark day of 12 hours: awake from hour 3 to hour 11
+        assert_eq!(dark_awake_hours(&[-20.0; 12]), 8.0);
     }
 
     #[test]

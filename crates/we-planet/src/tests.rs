@@ -2,7 +2,7 @@
 //! channel tests live in channel.rs, grid tests in grid.rs, additional invariants (6.6) and tests of
 //! the [NEW] mechanics. Reference vectors that the C4 year change touches are converted.
 
-use crate::consts::{PY_YEAR_S, YEAR_S};
+use crate::consts::{G_E, PY_YEAR_S, YEAR_S};
 use crate::grid::{dot, unit};
 use crate::*;
 use std::sync::OnceLock;
@@ -100,7 +100,7 @@ fn earth_preset_reference_vector() {
     close!(b.area_km2, 511968992.1928666);
     close!(b.density_kg_m3, 5482.523453519417);
     close!(b.gravity_ms2, 9.78300345742952);
-    close!(b.gravity_g, 0.9972480588613171);
+    close!(b.gravity_g, 0.9972480588613171 * G_E / we_core::units::G0);
     close!(b.escape_kms, 11.175309247284549);
     close!(b.year_days, 365.25);
     close!(b.solar_day_h.unwrap(), 23.99952642773459);
@@ -157,7 +157,7 @@ fn earth_preset_reference_vector() {
 fn venus_like_reference_vector() {
     let f = describe(3, 0, &venus()).unwrap();
     let b = &f.body;
-    close!(b.gravity_g, 0.8983726278255919);
+    close!(b.gravity_g, 0.8983726278255919 * G_E / we_core::units::G0);
     close!(b.flux_earth, 1.9130840280535648);
     assert!(!b.tidally_locked);
     close!(b.lock_time_gyr, 0.0458593753484478 * PY_YEAR_S / YEAR_S);
@@ -188,7 +188,7 @@ fn mars_like_reference_vector() {
     let f = describe(4, 0, &mars()).unwrap();
     let b = &f.body;
     close!(b.radius_earth, 0.5573210683901034);
-    close!(b.gravity_g, 0.34482174042060737);
+    close!(b.gravity_g, 0.34482174042060737 * G_E / we_core::units::G0);
     close!(b.escape_kms, 4.901210489667437);
     close!(b.flux_earth, 0.43243052355527634);
     let a = &f.atmosphere;

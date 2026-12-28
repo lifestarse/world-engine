@@ -3,10 +3,11 @@
 
 use we_contracts::ports::PlanetHandle;
 use we_contracts::validate::Record;
-use we_contracts::world::PlanetConditions;
+use we_contracts::world::{PlanetCalendar, PlanetConditions};
 use we_core::canon::Hash128;
 use we_core::id::CellId;
 use we_core::math;
+use we_core::units::ZERO_CELSIUS_K;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
@@ -45,8 +46,17 @@ pub struct Surface {
     pub land_id: Vec<i32>,
     /// Connected component among sea cells (-1 on land).
     pub sea_id: Vec<i32>,
+    /// Oxygen and air pressure at sea level, bar.
     pub o2_bar: f64,
     pub pressure_bar: f64,
+    /// Air pressure and oxygen of each cell at the height of its ground, bar.
+    pub cell_pressure_bar: Vec<f64>,
+    pub cell_o2_bar: Vec<f64>,
+    /// Solar day of the planet, h, and its year in standard days.
+    pub solar_day_h: f64,
+    pub year_days: f64,
+    /// None = no sky.
+    pub calendar: Option<PlanetCalendar>,
     /// Water is liquid or frozen.
     pub wet: bool,
     pub life: bool,
@@ -104,6 +114,13 @@ impl Surface {
         if cols.cells() != n {
             return Err(format!("{} column entries for {n} cells", cols.cells()));
         }
+        // The planet's own values, never replaced: without them neither the air of a cell nor the days of a
+        // year are known.
+        for (what, x) in [("gravity_g", c.gravity_g), ("solar_day_h", c.solar_day_h), ("year_days", c.year_days), ("air_gas_constant", c.air_gas_constant)] {
+            if !(x.is_finite() && x > 0.0) {
+                return Err(format!("{what} of the planet is {x}"));
+            }
+        }
         let radius_km = card.radius_m / 1000.0;
         let mut s = Surface {
             fingerprint: h.fingerprint(),
@@ -138,10 +155,17 @@ impl Surface {
             sea_id: Vec::new(),
             o2_bar: c.o2_bar,
             pressure_bar: c.pressure_bar,
+            cell_pressure_bar: Vec::with_capacity(n),
+            cell_o2_bar: Vec::with_capacity(n),
+            solar_day_h: c.solar_day_h,
+            year_days: c.year_days,
+            calendar: c.calendar,
             wet: c.sea_fraction > 0.0 || c.ice_fraction > 0.0,
             life: c.has_life,
             land_plants: c.land_plants,
         };
+        let sea_air = c.sea_level();
+        let lapse_k_m = c.lapse_k_per_km / 1000.0;
         for i in 0..n {
             let x = h.cell(CellId(i as u32)).ok_or_else(|| format!("cell {i} of {n} is missing"))?;
             s.xyz.push(x.center.to_xyz());
@@ -152,6 +176,13 @@ impl Surface {
             s.t_mean_c.push(x.t_mean_c);
             s.precip_mm.push(x.precip_mm_y);
             s.rough.push(rough_key(x.biome.as_str()));
+            // The air thins with height as in the weather model: the sea-level temperature of the cell by the
+            // planet's lapse rate, isothermal above 0.72 of it.
+            let height = x.elev_m.max(0.0);
+            let t_sea = (x.t_mean_c + ZERO_CELSIUS_K + lapse_k_m * height).max(30.0);
+            let p = we_core::air::pressure_at_height(sea_air.pressure_bar, height, sea_air.gravity_ms2, t_sea, lapse_k_m, Some(0.72 * t_sea), sea_air.r_dry);
+            s.cell_pressure_bar.push(p);
+            s.cell_o2_bar.push(sea_air.at_pressure(p).o2_bar);
         }
         s.finish();
         Ok(s)
@@ -237,6 +268,31 @@ pub(crate) mod tests {
             assert_eq!(s.nearest(s.xyz[i], 0), i);
             assert!((arc(xyz_of(s.lat[i], s.lon[i]), s.xyz[i])).abs() < 1e-6);
         }
+    }
+
+    /// The air of a cell is the air of the planet at the height of the cell: heavier gravity thins it faster.
+    #[test]
+    fn the_air_of_a_cell_follows_its_height_and_the_planet() {
+        let h = crate::engine::tests::handle();
+        let c = crate::engine::tests::conditions(&h);
+        let light = Surface::from_handle(&h, &PlanetConditions { gravity_g: 0.4, ..c.clone() }).unwrap();
+        let heavy = Surface::from_handle(&h, &PlanetConditions { gravity_g: 2.0, ..c.clone() }).unwrap();
+        let mut high = 0;
+        for i in 0..light.n {
+            if light.elev_m[i] <= 0.0 {
+                assert!((light.cell_pressure_bar[i] - c.pressure_bar).abs() < 1e-12);
+            } else if light.elev_m[i] > 100.0 {
+                high += 1;
+                assert!(heavy.cell_pressure_bar[i] < light.cell_pressure_bar[i] && light.cell_pressure_bar[i] < c.pressure_bar, "cell {i}");
+            }
+            let share = light.cell_o2_bar[i] / light.cell_pressure_bar[i];
+            assert!((share - c.o2_bar / c.pressure_bar).abs() < 1e-9, "the oxygen keeps its share");
+        }
+        assert!(high > 100);
+        // An airless planet has no air anywhere; a planet without a day is refused, not given one.
+        let bare = Surface::from_handle(&h, &PlanetConditions { pressure_bar: 0.0, o2_bar: 0.0, ..c.clone() }).unwrap();
+        assert!(bare.cell_pressure_bar.iter().chain(&bare.cell_o2_bar).all(|x| *x == 0.0));
+        assert!(Surface::from_handle(&h, &PlanetConditions { solar_day_h: 0.0, ..c }).unwrap_err().contains("solar_day_h"));
     }
 
     /// requests we-society 3 / spec-society:SOC-6: the surface behind the port carries the planet's

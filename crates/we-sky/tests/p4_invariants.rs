@@ -44,6 +44,7 @@ fn uniform(tk: f64, bar: f64) -> WeatherEngine {
         ..c
     };
     p.pressure_bar = bar;
+    p.lapse_k_per_km *= (bar / 0.1).min(1.0);
     WeatherEngine::new(c, p, seed(2)).unwrap()
 }
 
@@ -52,7 +53,7 @@ fn instant_wrappers_match_weather_hours() {
     let sys = build_system(&earth_spec(), seed(1)).unwrap();
     let cal = Calendar::new(&sys, CalendarConfig::default());
     let (c, _) = fixtures::earth_like(600);
-    let w = WeatherEngine::new(c, PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY), seed(3)).unwrap();
+    let w = WeatherEngine::new(c, PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY, 6.5), seed(3)).unwrap();
     let epoch = Epoch::new(Instant::new(0, 0).unwrap());
     let base = cal.time_base(epoch);
     let clock = w.clock(base);
@@ -166,7 +167,8 @@ fn elevation_relapse_and_limits() {
         prev = cur;
     }
     // ISA sanity of the helper used for the re-lapse.
-    assert!((ph::isa_pressure_hpa(1000.0) - 898.7).abs() < 0.5);
+    let isa = ph::pressure_at_height_hpa(1013.25, 1000.0, 1.0, 288.15, 0.0065, None, ph::R_DRY);
+    assert!((isa - 898.7).abs() < 0.5);
 }
 
 #[test]
@@ -184,7 +186,7 @@ fn season_is_limited_to_forty_percent_of_the_mean() {
     c.tj = Some(vec![200.0; n]);
     c.td = Some(vec![20.0; n]);
     c.precip = vec![0.0; n];
-    let w = WeatherEngine::new(c, PlanetParams { pressure_bar: 1e-5, rotation_h: 153.0, year_h: 90_560.0 * 24.0, ..p }, seed(1)).unwrap();
+    let w = WeatherEngine::new(c, PlanetParams { pressure_bar: 1e-5, lapse_k_per_km: 6.5e-3, rotation_h: 153.0, year_h: 90_560.0 * 24.0, ..p }, seed(1)).unwrap();
     for t in (0..400).step_by(2) {
         let h = w.hour(WeatherPoint::new(0.0, 0.0), t as f64).unwrap();
         assert!(h.temp_c + 273.15 >= 15.0, "{}", h.temp_c);
@@ -415,4 +417,27 @@ fn ranges_over_random_hours() {
         assert!(800.0 < h.pressure_hpa && h.pressure_hpa < 1040.0, "{}", h.pressure_hpa);
         assert!(h.visibility_m > 0.0);
     }
+}
+
+/// The weather takes lapse, gravity and air of its planet: another planet, another hour.
+#[test]
+fn another_planet_has_another_air_column_and_storms() {
+    let (c, p) = fixtures::earth_like(600);
+    let at = |p: &PlanetParams, h: f64| WeatherEngine::new(c.clone(), p.clone(), seed(5)).unwrap().site(WeatherPoint::at(45.0, -90.0, h)).unwrap();
+    let steep = PlanetParams { lapse_k_per_km: 9.0, ..p.clone() };
+    let drop = |p: &PlanetParams| at(p, 1000.0).tm_k - at(p, 3000.0).tm_k;
+    assert!((drop(&p) - 13.0).abs() < 1e-9 && (drop(&steep) - 18.0).abs() < 1e-9);
+    let heavy_gas = PlanetParams { r_dry: 188.9, ..p.clone() };
+    let light = PlanetParams { gravity_g: 0.4, ..p.clone() };
+    let ps = |p: &PlanetParams| at(p, 3000.0).p_s_hpa;
+    assert!(ps(&heavy_gas) < ps(&p) && ps(&p) < ps(&light));
+    // The same pressure deficit moves a heavier gas more slowly: wind goes with sqrt(R).
+    let storm = |p: &PlanetParams| {
+        let w = WeatherEngine::new(c.clone(), p.clone(), seed(5)).unwrap();
+        let s = (0..30).flat_map(|d| w.storms_born_on(d).iter().cloned().collect::<Vec<_>>()).find(|s| s.kind == StormKind::Extratropical);
+        s.expect("an extratropical storm in 30 days")
+    };
+    let (a, b) = (storm(&p), storm(&heavy_gas));
+    assert_eq!((a.id, a.dp_hpa), (b.id, b.dp_hpa));
+    assert!((b.vmax_ms / a.vmax_ms - math::sqrt(188.9 / p.r_dry)).abs() < 1e-9);
 }

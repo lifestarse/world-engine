@@ -82,12 +82,6 @@ pub fn wood_moisture_pct(parts: &[(f64, f64)]) -> f64 {
     100.0 * parts.iter().map(|(w, k)| w.max(0.0) * k.max(0.0)).sum::<f64>() / kg
 }
 
-/// Cooling power of water thrown on a fire, W: kg (c (T_boil - T) + L) / dt, with the boiling point
-/// at 100 C (sea-level air).
-pub fn water_cooling_w(kg: f64, dt: f64, t_c: f64) -> f64 {
-    water_cooling_at_w(kg, dt, t_c, 100.0)
-}
-
 /// Cooling power of water thrown on a fire, W, boiling at 'boil_c': kg (c (T_boil - T) + L) / dt.
 pub fn water_cooling_at_w(kg: f64, dt: f64, t_c: f64, boil_c: f64) -> f64 {
     if dt <= 0.0 {
@@ -97,15 +91,13 @@ pub fn water_cooling_at_w(kg: f64, dt: f64, t_c: f64, boil_c: f64) -> f64 {
 }
 
 /// Boiling point of water at the scene's air pressure, C (Clausius-Clapeyron, we-planet
-/// `boiling_k`); unknown pressure: 100 C with the gap `fire.no_air_pressure`.
-pub fn boil_c(s: &mut Scene) -> f64 {
-    match s.air_bar.filter(|p| p.is_finite() && *p > 0.0) {
-        Some(p) => we_planet::atmosphere::boiling_k(p) - 273.15,
-        None => {
-            s.gap(LinkId::FireActs, "fire.no_air_pressure", s.place);
-            100.0
-        }
-    }
+/// `boiling_k`); unknown pressure: None with the gap `fire.no_air_pressure`.
+pub fn boil_c(s: &mut Scene) -> Option<f64> {
+    let Some(p) = s.air_bar.filter(|p| p.is_finite() && *p > 0.0) else {
+        s.gap(LinkId::FireActs, "fire.no_air_pressure", s.place);
+        return None;
+    };
+    Some(we_planet::atmosphere::boiling_k(p) - 273.15)
 }
 
 /// \[NEW\] Water a burning fuel bed needs to be drowned, kg per m2 of bed (about a 5 mm layer:
@@ -386,6 +378,7 @@ fn say_once(s: &mut Scene, line: FireLine, out: &mut Vec<SceneEvent>) {
 fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     let dt = s.step_s;
     let mut out = Vec::new();
+    let air = s.air_c().zip(s.air_bar.map(|p| 1000.0 * p));
     let Some(rf) = s.fire.room.as_mut() else { return out };
     let before: BTreeMap<RoomId, RoomPhase> = rf.building.rooms.iter().map(|(k, r)| (*k, r.phase)).collect();
     let stepped = if rf.any_burning() { rf.building.step(dt).err() } else { None };
@@ -403,7 +396,11 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     // the room as a fire source of the scene
     let room = rf.building.rooms.get(&here).cloned();
     let released = rf.released();
-    let smoke_here = rf.building.smoke_of(here).ok();
+    let smoke_here = air.and_then(|(air_c, hpa)| rf.building.smoke_of(here, air_c, hpa).ok());
+    if released && air.is_none() {
+        // how much gas the smoke is in depends on the air: no smoke is invented
+        s.gap(LinkId::FireActs, "fire.smoke_no_air", s.place);
+    }
     if let Some(e) = stepped {
         // the building did not advance this moment (w2 6: an error is a gap, never silent)
         s.gap(LinkId::FireActs, "fire.room_step", e.to_string());
@@ -506,8 +503,12 @@ fn ground_items_catch(s: &mut Scene) -> Vec<SceneEvent> {
             }
             q += super::point_flux_kw_m2(power_of(s, *fid), (p.dist(f.at) - f.radius_m).max(0.05));
         }
-        let o2 = s.o2_bar.map(|o| 100.0 * o / 1.01325);
-        if (inside || q >= q_ig) && ffuel::catches(&model, s.step_s, o2, air, it.water_share().unwrap_or(1.0)) {
+        if !inside && q < q_ig {
+            continue;
+        }
+        // unknown pressure: how long the water in it takes to boil off is not known, nothing catches
+        let Some(boil) = boil_c(s) else { return out };
+        if ffuel::catches(&model, s.step_s, o2_pct(s), air, it.water_share().unwrap_or(1.0), boil) {
             let n = s.fire.next_n();
             let fid = FireId::Thing(n);
             let mut src = new_source(SourceKind::Campfire, it.mass_kg, 100.0 * it.water_share().unwrap_or(0.0), true);

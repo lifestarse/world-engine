@@ -5,6 +5,9 @@ use super::radiant::CANDLE_W;
 use crate::error::{EnvResult, EnvironError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use we_contracts::env::PlacePhysics;
+use we_core::math;
+use we_core::units::ZERO_CELSIUS_K;
 
 /// Candle burn, g/min, and paraffin heat, J/kg (Hamins, Bundy & Dillon 2005 JFPE 15:265).
 pub const CANDLE_BURN_G_MIN: f64 = 0.105;
@@ -158,19 +161,32 @@ impl FireSource {
         wood_ncv_dry_j_kg(self.moisture_pct) > 0.0
     }
 
-    /// \[NEW\] Flame length, m, for the smoke plume and light geometry: candle 0.03, lamp 0.03, torch 0.3,
-    /// campfire by the Heskestad law L = 0.235 Q^(2/5) - 1.02 D (kW, m) floored at the stack height [unverified].
-    pub fn flame_m(&self) -> f64 {
+    /// \[NEW\] Flame length, m, for the smoke plume and light geometry: candle 0.03, lamp 0.03, torch 0.3 (reference
+    /// lengths of small flames, outside the plume law), campfire by `flame_height_m` in the place's air, floored at
+    /// the stack height [unverified].
+    pub fn flame_m(&self, air: &PlacePhysics, air_c: f64) -> f64 {
         match self.kind {
             SourceKind::Candle | SourceKind::OilLamp => 0.03,
             SourceKind::Torch => 0.3,
             SourceKind::Campfire => {
-                let q_kw = self.power_w().unwrap_or(0.0) / 1000.0;
+                let q_w = self.power_w().unwrap_or(0.0);
                 let d = self.stack.map_or(0.5, |s| s.stack_h_m.max(s.log_d_m));
-                (0.235 * we_core::math::powf(q_kw.max(0.0), 0.4) - 1.02 * d).max(self.stack.map_or(0.3, |s| s.stack_h_m))
+                flame_height_m(q_w, d, air, air_c).max(self.stack.map_or(0.3, |s| s.stack_h_m))
             }
         }
     }
+}
+
+/// Mean flame height above the fuel, m (laws/library.json fire.flame_height, Heskestad):
+/// L = D (3.7 (Q / (rho cp T sqrt(g D) D^2))^0.4 - 1.02), written 3.7 (Q / (rho cp T sqrt g))^0.4 - 1.02 D, which is
+/// the same and stays finite for D -> 0. Not floored: below 0 the fire is many small flames. Where there is no air
+/// or no gravity the law says nothing and the height is 0.
+pub fn flame_height_m(power_w: f64, d_m: f64, air: &PlacePhysics, air_c: f64) -> f64 {
+    let k = air.rho_cp(air_c) * (air_c + ZERO_CELSIUS_K) * math::sqrt(air.gravity_ms2.max(0.0));
+    if !(k.is_finite() && k > 0.0) {
+        return 0.0;
+    }
+    3.7 * math::powf(power_w.max(0.0) / k, 0.4) - 1.02 * d_m
 }
 
 /// Campfire burn rate, kg/s (Babrauskas 1979): min of the surface regime (4/D) M0 v_p (m/M0)^(1-1/F),
@@ -204,6 +220,25 @@ mod tests {
         assert!(t.power_w().unwrap() > 2000.0);
     }
 
+    /// Air of 1.2 kg/m3 at 20 C under 9.81 m/s2, as in the examples of the law.
+    fn lab_air() -> PlacePhysics {
+        let r_dry = 287.05;
+        PlacePhysics { gravity_ms2: 9.81, pressure_bar: 1.2 * r_dry * 293.15 / 1e5, o2_bar: 0.21, r_dry, cp_j_kg_k: 1000.0 }
+    }
+
+    #[test]
+    fn flame_height_follows_the_air_and_the_gravity() {
+        let air = lab_air();
+        assert!((flame_height_m(1e6, 1.0, &air, 20.0) - 2.539).abs() < 0.01);
+        assert!((flame_height_m(1e5, 0.3, &air, 20.0) - 1.111).abs() < 0.01);
+        assert!(flame_height_m(1e4, 0.0, &air, 20.0).is_finite());
+        // thinner air and weaker gravity feed the flame slower: it stands taller
+        let h = flame_height_m(1e5, 0.3, &air, 20.0);
+        assert!(flame_height_m(1e5, 0.3, &air.at_pressure(0.5), 20.0) > h);
+        assert!(flame_height_m(1e5, 0.3, &PlacePhysics { gravity_ms2: 3.7, ..air }, 20.0) > h);
+        assert_eq!(flame_height_m(1e5, 0.3, &air.at_pressure(0.0), 20.0), 0.0, "no air");
+    }
+
     #[test]
     fn campfire() {
         let mut f = FireSource::new(SourceKind::Campfire, 5.0);
@@ -212,6 +247,7 @@ mod tests {
         let p = f.power_w().unwrap();
         assert!(p > 1_000.0 && p < 200_000.0, "{p}");
         assert!(f.can_burn());
+        assert!(f.flame_m(&lab_air(), 20.0) >= 0.3, "not below the stack");
         f.moisture_pct = 800.0;
         assert!(!f.can_burn());
         assert_eq!(campfire_burn_kg_s(5.0, 0.0, Stack { log_d_m: 0.08, gap_m: 0.05, stack_h_m: 0.3 }), 0.0);

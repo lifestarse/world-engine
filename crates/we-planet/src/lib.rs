@@ -38,7 +38,7 @@ pub mod tables;
 pub mod validate;
 
 pub use atmosphere::{boiling_k, es_bar, make_atmosphere};
-pub use channel::{bankfull_ratio, channel_discharge, channel_geometry, ChannelGeometry, ChannelLaw, KM3Y_TO_M3S};
+pub use channel::{bankfull_ratio, ChannelGeometry, ChannelLaw, KM3Y_TO_M3S};
 pub use climate::{make_climate, Climate};
 pub use consts::MODEL_VERSION;
 pub use error::PlanetError;
@@ -54,7 +54,7 @@ pub use records::*;
 pub use refine::{Gradient, RefinedPatch, RefinedSample, Sample};
 pub use relief::{apply_sea_level, erode, make_relief, Relief, SeaLevel};
 pub use rng::DOMAINS;
-pub use stellar::{make_body, make_interior, make_star};
+pub use stellar::{draw_perihelion, make_body, make_interior, make_star};
 pub use surface::{classify_biome, make_resources, Landmass, Sea};
 pub use tables::{BiomeTable, ResourceTable};
 pub use validate::Violation;

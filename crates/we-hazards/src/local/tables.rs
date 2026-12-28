@@ -38,7 +38,8 @@ pub struct HazardTables {
     pub year_days: f64,
 }
 
-/// World days per Earth year.
+/// World days per year of 365.25 days of 24 h: the unit of time of the yearly rates of the tables, not the year
+/// of the planet.
 pub fn year_days(day_min: f64) -> f64 {
     365.25 * EARTH_DAY_MIN / day_min
 }

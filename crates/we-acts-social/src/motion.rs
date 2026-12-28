@@ -21,8 +21,9 @@ pub const FAMILY: &str = "motion";
 // rates.json (embedded; sources kept)
 // ---------------------------------------------------------------------------------------------
 
-/// Standard gravity, m/s2.
-pub const G0: f64 = 9.80665;
+/// Standard gravity, m/s2: the reference the jump heights below were measured at, never the gravity of a place
+/// (`MFacts::g`).
+pub use we_core::units::G0;
 /// Standing long jump ~1.1-1.25 x stature (GTO/Eurofit norms).
 pub const JUMP_STANDING_OF_HEIGHT: f64 = 1.15;
 /// Take-off angle, deg (Hay 1993; Linthorne 2001).
@@ -413,7 +414,7 @@ pub struct MFacts {
     pub place: MPlace,
     pub ents: BTreeMap<Ent, PEnt>,
     pub step_s: f64,
-    /// Gravity of the planet, m/s2 (None = gap for jump and drive).
+    /// Gravity of the planet, m/s2 (None = gap for every act that needs it: jump, drag, push, roll and drive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub g: Option<f64>,
     #[serde(default)]

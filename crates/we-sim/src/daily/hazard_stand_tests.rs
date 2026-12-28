@@ -21,7 +21,7 @@ impl WeatherOracle for Calm {
         Some(vec![hz::HazardHour::calm(15.0, 60.0); hours as usize])
     }
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<hz::MonthClimate> {
-        Some(hz::MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0 })
+        Some(hz::MonthClimate { precip_mm: 60.0, norm_precip_mm: 60.0, spi3: 0.0, months_per_year: 12.0 })
     }
 }
 

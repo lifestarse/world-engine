@@ -18,13 +18,16 @@ pub const R_EARTH: f64 = we_core::units::R_EARTH_M;
 pub const JULIAN_YEAR_S: f64 = we_core::time::JULIAN_YEAR_S;
 /// 1 Gyr in seconds (Julian years).
 pub const GYR_S: f64 = JULIAN_YEAR_S * 1e9;
-/// Present Earth k2/Q including the ocean (p3 2.1).
+/// Earth reference: present k2/Q including the ocean (p3 2.1). The planet model has no tidal quality of
+/// its own, so a spec without `k2_over_q` takes this one.
 pub const DEFAULT_K2_OVER_Q: f64 = 0.024;
 /// Geological-mean k2/Q = present / 3 (p3 2.1).
 pub const LONG_TERM_FACTOR: f64 = 1.0 / 3.0;
-/// 1 + k2 - h2: ocean tide relative to the solid ground (p3 2.1).
+/// Earth reference: 1 + k2 - h2, ocean tide relative to the solid ground (p3 2.1); used by a spec
+/// without `love_gamma`.
 pub const LOVE_GAMMA: f64 = 0.69;
-/// Moment of inertia factor I = moi M R^2 (p3 2.1; Earth 0.3307).
+/// Earth reference: moment of inertia factor I = moi M R^2 (p3 2.1; Earth 0.3307); used by a spec
+/// without `moi_factor`.
 pub const MOI_FACTOR: f64 = 0.33;
 /// Reject orbits whose periapsis is closer than this many stellar radii.
 pub const MIN_PERIAPSIS_STAR_RADII: f64 = 1.1;
@@ -51,7 +54,8 @@ pub const MULTI_GAP_HILL: f64 = 8.0;
 /// Hard bound on the steps of one sun, tide, spring/neap, eclipse or calendar scan; replaces the
 /// 200 000-step cap of the source (p3 7.9 fixed), a runaway request is still refused. [NEW]
 pub const MAX_TOTAL_SCAN_STEPS: u64 = 50_000_000;
-/// Atmospheric refraction at the horizon, degrees (p3 2.1).
+/// Earth reference: atmospheric refraction at the horizon, degrees (p3 2.1), under 1.01325 bar at
+/// 283 K. A planet with known air passes its own `refraction_deg`: this times (p / 1.01325)(283 / T).
 pub const DEFAULT_REFRACTION_DEG: f64 = 0.567;
 /// Quality factor of the ocean basin resonator (p3 2.1).
 pub const BASIN_Q: f64 = 4.0;

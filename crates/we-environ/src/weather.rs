@@ -6,7 +6,7 @@ use we_sky::weather::HourWeather;
 
 /// Hours of the wetting window after rain (MOIST_H of the weather engine, Python physics/weather/engine.py).
 pub const MOIST_H: usize = 3;
-/// Water vapour density of the condensation term, standard pressure, hPa.
+/// Reference pressure of the measured exchange laws (Bowen term, snow melt), hPa: they scale with p / P0_HPA.
 pub const P0_HPA: f64 = 1013.25;
 
 /// One hour of weather at a point.

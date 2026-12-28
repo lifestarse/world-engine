@@ -13,12 +13,14 @@ use we_contracts::error::PortResult;
 use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::keys::BiomeKey;
 use we_contracts::ports::{PlanetCosmos, PlanetHandle};
-use we_contracts::world::{self as cw, CacheInfo, CosmicYear, LifeWindow, PlanetConditions, PlanetRef};
+use we_contracts::world::{self as cw, CacheInfo, CosmicYear, LifeWindow, PlanetCalendar, PlanetConditions, PlanetRef};
 use we_core::canon::Hash128;
 use we_core::geo::GeoPoint;
 use we_core::id::{CellId, WorldSeed};
 use we_core::store::Lru;
 use we_planet::{may_have_life, Biome, FarCard, Gas, Planet, PlanetOverrides, SpectralClass, WorldType};
+use we_sky::calendar::{Calendar, CalendarConfig};
+use we_sky::PlanetSystem;
 
 /// Settings of the service.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,7 +438,8 @@ impl PlanetCosmosService {
         }
         let handle = self.try_planet(r)?;
         let w = self.life_span(r)?;
-        let c = conditions_of(r, &handle, &w);
+        let sky = self.resolve(r)?.sky.clone();
+        let c = conditions_of(r, &handle, &w, sky.as_deref());
         lock(&self.conditions).insert(r.clone(), c.clone());
         Ok(c)
     }
@@ -465,8 +468,8 @@ impl PlanetCosmosService {
     }
 }
 
-/// Build the conditions from the generated planet and its life window.
-pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> PlanetConditions {
+/// Build the conditions from the generated planet, its life window and its sky (None = no calendar).
+pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan, sky: Option<&PlanetSystem>) -> PlanetConditions {
     let card = &handle.card;
     let (a, b, s) = (&card.atmosphere, &card.body, &card.surface);
     PlanetConditions {
@@ -491,6 +494,21 @@ pub fn conditions_of(r: &PlanetRef, handle: &SurfaceHandle, w: &LifeSpan) -> Pla
         minds_from: w.minds_from.map(CosmicYear),
         life_until: w.life_until.map(CosmicYear),
         fingerprint: handle.fingerprint,
+        air_gas_constant: a.gas_constant(),
+        air_cp_j_kg_k: a.heat_capacity(),
+        lapse_k_per_km: handle.planet.lapse_k_per_km,
+        calendar: sky.map(planet_calendar),
+    }
+}
+
+/// The year of a planet under its sky: the calendar every model of the world is built with.
+fn planet_calendar(sky: &PlanetSystem) -> PlanetCalendar {
+    let cal = Calendar::new(sky, CalendarConfig::default());
+    PlanetCalendar {
+        months: cal.months,
+        equinox_offset_s: cal.equinox_offset_s,
+        obliquity_deg: we_core::math::to_deg(sky.planet.obliquity_rad).clamp(0.0, 180.0),
+        tidally_locked: sky.spin.solar_day_s.is_none(),
     }
 }
 
@@ -651,8 +669,29 @@ mod tests {
             let i = &h.planet.interior;
             assert_eq!((i.plate_tectonics, i.volcanism), (plates, volcanism), "{name}: the interior of the row");
             assert_eq!(h.planet.columns.sea.as_slice().iter().any(|&wet| wet), sea, "{name}: the sea of the row");
-            assert_eq!(conditions_of(&r, &h, &w).hydrothermal_vents, vents, "{name}");
+            assert_eq!(conditions_of(&r, &h, &w, None).hydrothermal_vents, vents, "{name}");
         }
+    }
+
+    #[test]
+    fn conditions_carry_the_air_and_the_year_of_the_planet() {
+        let s = svc();
+        let mut airs = Vec::new();
+        for i in 0..12 {
+            let r = sample_ref(&s, S, i);
+            let (c, h) = (s.try_conditions(&r).unwrap(), s.try_planet(&r).unwrap());
+            let a = &h.planet.atmosphere;
+            assert_eq!((c.air_gas_constant, c.air_cp_j_kg_k, c.lapse_k_per_km), (a.gas_constant(), a.heat_capacity(), h.planet.lapse_k_per_km));
+            let sky = s.resolve(&r).unwrap().sky.clone();
+            assert_eq!(c.calendar.is_some(), sky.is_some(), "no sky, no calendar");
+            if let (Some(k), Some(sky)) = (c.calendar, sky) {
+                let cal = Calendar::new(&sky, CalendarConfig::default());
+                assert_eq!((k.months, k.equinox_offset_s, k.tidally_locked), (cal.months, cal.equinox_offset_s, h.planet.body.tidally_locked));
+                assert!((k.obliquity_deg - h.planet.body.obliquity_deg).abs() < 1e-9);
+            }
+            airs.push(c.air_gas_constant);
+        }
+        assert!(airs.iter().any(|x| *x != airs[0]), "other planets have other air: {airs:?}");
     }
 
     #[test]

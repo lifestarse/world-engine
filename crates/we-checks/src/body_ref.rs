@@ -12,7 +12,8 @@ use we_core::error::{InvalidInput, InvalidReason};
 use we_core::math;
 use we_core::scale::BodyPart;
 
-/// Standard gravity, m/s^2.
+/// Standard gravity, m/s^2: turns forces measured in kgf (the grip) into newtons. A reference of the unit, not the
+/// gravity of the place: weights take that as an argument.
 pub const G: f64 = 9.80665;
 /// Hand-grip strength of the reference adult, kgf (capacity strength = 1).
 pub const REF_GRIP_KG: f64 = 41.0;

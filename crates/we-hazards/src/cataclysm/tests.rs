@@ -130,6 +130,10 @@ fn state_round_trip() {
     assert_eq!(text, json(&back.state()));
     assert_eq!(w.events(90.0, 110.0, EventFilter::default()).unwrap(), back.events(90.0, 110.0, EventFilter::default()).unwrap());
     assert_eq!(w.hazard(10.0, 20.0, 100.5, Detail::Near, None).unwrap(), back.hazard(10.0, 20.0, 100.5, Detail::Near, None).unwrap());
+    // a state of the version before the planet's air is refused, not filled with the Earth's
+    let mut old = w.state();
+    old.version = 1;
+    assert_eq!(CataclysmWorld::from_state(old).unwrap_err().field, "version");
     // chains are shared immutable values: a caller's copy cannot leak back
     let id = EventId::Forced { i: 0, kind: Kind::Impact };
     let mut c = (*w.chain(&id).unwrap()).clone();
@@ -431,6 +435,110 @@ fn no_tsunami_on_dry_planet() {
     assert!(!w.chain(&EventId::Forced { i: 0, kind: Kind::Impact }).unwrap().stages.contains(&NodeKind::Tsunami));
 }
 
+/// The event of a forced spec and its chain on a planet.
+fn on(p: &PlanetInput, spec: ForcedEventSpec) -> (Event, std::sync::Arc<Chain>) {
+    let id = EventId::Forced { i: 0, kind: spec.kind };
+    let w = world(11, p, vec![], vec![spec]);
+    (w.event(&id).unwrap(), w.chain(&id).unwrap())
+}
+
+fn dust_veil(c: &Chain) -> f64 {
+    c.nodes.iter().find(|n| n.kind == NodeKind::DustVeil).map_or(0.0, |n| n.peak)
+}
+
+#[test]
+fn an_airless_planet_has_craters_but_no_blast_airburst_or_veil() {
+    let earth = planet(11);
+    let bare = PlanetInput { pressure_bar: 0.0, o2_bar: 0.0, co2_bar: 0.0, ..earth.clone() };
+    let stone = |d: f64| forced(Kind::Impact).num("diameter_km", d).num("density", 3000.0).num("velocity_km_s", 20.0).flag("ocean", false);
+    let of = |p: &PlanetInput, d: f64| {
+        let (e, c) = on(p, stone(d));
+        let EventParams::Impact { airburst, crater_km, .. } = e.params else { panic!() };
+        (airburst, crater_km, c)
+    };
+    let (burst, crater, _) = of(&earth, 0.05);
+    assert!(burst && crater == 0.0);
+    let (burst, crater, c) = of(&bare, 0.05);
+    assert!(!burst && crater > 0.0, "{crater}");
+    assert_eq!(c.nodes[0].peak, 0.0, "no air carries a blast wave");
+    assert!(dust_veil(&of(&earth, 5.0).2) > 0.3);
+    assert_eq!(dust_veil(&of(&bare, 5.0).2), 0.0);
+    assert_eq!(dust_veil(&on(&bare, forced(Kind::Volcano).num("vei", 8.0)).1), 0.0);
+}
+
+#[test]
+fn a_veil_thins_over_a_larger_planet() {
+    let earth = planet(11);
+    let big = PlanetInput { radius_km: 2.0 * earth.radius_km, ..earth.clone() };
+    let vei7 = || forced(Kind::Volcano).num("vei", 7.5);
+    let EventParams::Volcano { so2_mt, .. } = on(&earth, vei7()).0.params else { panic!() };
+    assert_eq!(dust_veil(&on(&earth, vei7()).1), physics::sulfate_cooling_k(so2_mt));
+    assert!((dust_veil(&on(&big, vei7()).1) - physics::sulfate_cooling_k(so2_mt / 4.0)).abs() < 1e-12);
+}
+
+#[test]
+fn a_blast_reaches_farther_in_thicker_air() {
+    let earth = planet(11);
+    let thick = PlanetInput { pressure_bar: 64.0 * earth.pressure_bar, ..earth.clone() };
+    let site = QuerySite { coast_km: 1e9, elev_m: 0.0 };
+    let f = Field::Blast { yield_kt: 1000.0, height_km: 0.0 };
+    let psi = |p: &PlanetInput| field_at(&f, 0.0, 0.0, 0.0, 0.2, site, p).0;
+    assert!((psi(&thick) / psi(&earth) - 4.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_drawn_impactor_falls_at_the_speed_of_the_planet() {
+    let earth = planet(11);
+    let small = PlanetInput { g: 3.72, radius_km: 3389.5, orbital_speed_kms: 24.07, ..earth.clone() };
+    let speed = |p: &PlanetInput| {
+        let EventParams::Impact { velocity_km_s, body, .. } = on(p, forced(Kind::Impact).num("diameter_km", 1.0)).0.params else { panic!() };
+        (velocity_km_s, body)
+    };
+    let ((ve, be), (vs, bs)) = (speed(&earth), speed(&small));
+    assert_eq!(be, bs, "the same draws");
+    assert!(ve >= 13.0);
+    assert!((vs - physics::entry_speed_kms(ve, 3.72, 3389.5, 24.07)).abs() < 1e-9 && vs < ve, "{vs} {ve}");
+}
+
+#[test]
+fn ozone_and_greenhouse_need_their_gases() {
+    let earth = planet(11);
+    let sn = |p: &PlanetInput| {
+        let EventParams::Supernova { ozone_loss, dose_gy, .. } = on(p, forced(Kind::Supernova).num("distance_pc", 6.0)).0.params else { panic!() };
+        (ozone_loss, dose_gy)
+    };
+    let no_o2 = PlanetInput { o2_bar: 0.0, ..earth.clone() };
+    assert!(sn(&earth).0 > 0.1);
+    assert_eq!(sn(&no_o2), (0.0, sn(&earth).1));
+    let opts = WorldOptions { rates: RateInjection { stellar: Some(vec![StellarInput { t: 50.0, distance_pc: 3.0, ozone_loss: Some(0.4), dose_gy: None }]), ..RateInjection::default() }, ..WorldOptions::default() };
+    let w = CataclysmWorld::with_options(3, no_o2, vec![], vec![], opts).unwrap();
+    assert!(matches!(w.event(&EventId::Stellar(0)).unwrap().params, EventParams::Supernova { ozone_loss, .. } if ozone_loss == 0.0));
+
+    let no_co2 = PlanetInput { co2_bar: 0.0, ..earth.clone() };
+    let has = |p: &PlanetInput| world(3, p, vec![], vec![]).tiers().iter().any(|t| t.kind == Kind::Greenhouse);
+    assert!(has(&earth) && !has(&no_co2));
+    assert!(CataclysmWorld::new(1, no_co2, vec![], vec![forced(Kind::Greenhouse).num("gtc", 5000.0)]).is_err());
+    let warm = |p: &PlanetInput| {
+        let EventParams::Greenhouse { warming_k, .. } = on(p, forced(Kind::Greenhouse).num("gtc", 5000.0)).0.params else { panic!() };
+        warming_k
+    };
+    let rich = PlanetInput { co2_bar: 0.05, ..earth.clone() };
+    let small = PlanetInput { radius_km: 0.5 * earth.radius_km, ..earth.clone() };
+    assert!(warm(&rich) < 0.1 * warm(&earth) && warm(&small) > warm(&earth));
+}
+
+#[test]
+fn volcanism_sets_the_eruptions_and_an_unknown_orbit_has_no_ice_ages() {
+    let earth = planet(3);
+    let rate = |p: &PlanetInput| world(3, p, vec![], vec![]).tiers().iter().find(|t| t.key.to_string() == "vo0").map_or(0.0, |t| t.rate);
+    let hot = PlanetInput { volcanism_index: 2.5, ..earth.clone() };
+    assert!((rate(&hot) / rate(&earth) - 2.5).abs() < 1e-12);
+    let alien = PlanetInput { glacial_sensitivity: 0.0, ..earth };
+    let w = world(3, &alien, vec![], vec![]);
+    assert!(w.events(0.0, 1e6, EventFilter { min_scale: 4, kinds: kinds(&[Kind::IceAge]), limit: 2e6 }).unwrap().is_empty());
+    assert!((0..200).all(|k| { let b = w.baseline(f64::from(k) * 1000.0); b.temp_anomaly_k == 0.0 && !b.glacial }));
+}
+
 #[test]
 fn hazard_near_far_quake() {
     let spec = ForcedEventSpec::new(Kind::Earthquake, 100.0).at(0.0, 0.0).with_scale(5).num("mw", 8.5).flag("offshore", false);
@@ -502,7 +610,7 @@ fn short_node_day_risk_bounded() {
     let lon = we_core::math::to_deg(500.0 / 6371.0);
     let c = w.chain(&EventId::Forced { i: 0, kind: Kind::Earthquake }).unwrap();
     let tsu = c.nodes.iter().find(|n| n.kind == NodeKind::Tsunami).unwrap();
-    let (_, share, delay) = field_at(&tsu.field, tsu.lat, tsu.lon, 0.0, lon, site, 6371.0, physics::G0);
+    let (_, share, delay) = field_at(&tsu.field, tsu.lat, tsu.lon, 0.0, lon, site, w.planet());
     let h = w.hazard(0.0, lon, 100.0 + delay + 1e-6, Detail::Near, Some(site)).unwrap();
     let wave = h.active.iter().find(|a| a.kind == NodeKind::Tsunami).unwrap();
     let left = tsu.t_end + delay - h.t;

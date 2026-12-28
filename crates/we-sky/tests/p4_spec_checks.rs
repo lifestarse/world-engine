@@ -41,7 +41,7 @@ fn spec_fixture_matches_the_reference_formulas() {
     let sea = c.sea.as_ref().unwrap();
     let share = sea.iter().filter(|&&x| x).count() as f64 / sea.len() as f64;
     assert!(share > 0.4 && share < 0.9, "sea share {share}");
-    assert_eq!(p, PlanetParams::default());
+    assert_eq!(p, PlanetParams::earth());
     let (_, lp) = fixtures::spec_tidally_locked(6.0, 11.2);
     assert!(lp.tidally_locked && (lp.rotation_h - 11.2 * 24.0).abs() < 1e-12);
     let (_, sp) = fixtures::spec_slow_rotator(6.0);
@@ -62,7 +62,7 @@ fn one_day_months_with_a_deep_perihelion_swing_stay_finite() {
         h: Some(vec![0.0; n]),
         ..c
     };
-    let p = PlanetParams { year_h: 264.0, eccentricity: 0.9, perihelion_deg: 165.0, ..Default::default() };
+    let p = PlanetParams { year_h: 264.0, eccentricity: 0.9, perihelion_deg: 165.0, ..PlanetParams::earth() };
     let w = WeatherEngine::new(c, p, seed(3)).unwrap();
     let pt = WeatherPoint::new(10.0, 20.0);
     let floor = w.site(pt).unwrap().t_floor_k - 273.15;
@@ -86,7 +86,7 @@ fn one_day_months_with_a_deep_perihelion_swing_stay_finite() {
 fn retrograde_parameters_shift_noon_and_storm_spin() {
     // p4 6: rotation -23.9345 h: (noon(90) - noon(0)) mod 24 = 6; all northern storms have hemisphere < 0.
     let (c, _) = fixtures::spec_earth_like(6.0);
-    let w = WeatherEngine::new(c, PlanetParams { rotation_h: -23.9345, ..Default::default() }, seed(11)).unwrap();
+    let w = WeatherEngine::new(c, PlanetParams { rotation_h: -23.9345, ..PlanetParams::earth() }, seed(11)).unwrap();
     let off = (noon_hour(&w, 0.0, 90.0, 40) - noon_hour(&w, 0.0, 0.0, 40)).rem_euclid(24);
     assert_eq!(off, 6);
     let mut north = 0;
@@ -108,7 +108,7 @@ fn from_system_retrograde_spin_agrees_with_the_sky() {
     let sys = build_system(&spec, seed(1)).unwrap();
     assert_eq!(sys.spin.sgn, -1.0);
     let cal = Calendar::new(&sys, CalendarConfig::default());
-    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY);
+    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY, 6.5);
     assert!((p.obliquity_deg - 10.0).abs() < 1e-9);
     // The sky: the sun rises in the east in this frame.
     let st = sun_times(&sys, 0.0, 0.0, 10).unwrap();
@@ -143,7 +143,7 @@ fn short_years_keep_a_consistent_calendar() {
     let (c, _) = fixtures::spec_earth_like(6.0);
     for days in [5.5, 11.2, 1.25, 3.0] {
         let year_h = days * 24.0;
-        let w = WeatherEngine::new(c.clone(), PlanetParams { year_h, ..Default::default() }, seed(1)).unwrap();
+        let w = WeatherEngine::new(c.clone(), PlanetParams { year_h, ..PlanetParams::earth() }, seed(1)).unwrap();
         for k in 0..500 {
             // Weather time is whole hours (the calendar floors t_h first).
             let t = f64::from(k * 7 - 300);
@@ -162,7 +162,7 @@ fn fast_rotators_keep_a_diurnal_cycle() {
     // p4 6: rotation 1.4, 2.49, 3.4 h: day_h >= 6 and diurnal range > 0.5 K.
     let (c, _) = fixtures::spec_earth_like(6.0);
     for rot in [1.4, 2.49, 3.4] {
-        let w = WeatherEngine::new(c.clone(), PlanetParams { rotation_h: rot, ..Default::default() }, seed(1)).unwrap();
+        let w = WeatherEngine::new(c.clone(), PlanetParams { rotation_h: rot, ..PlanetParams::earth() }, seed(1)).unwrap();
         assert!(w.day_h() >= 6, "rotation {rot}: day_h {}", w.day_h());
         let d = i64::from(w.day_h());
         let mut range = 0.0;
@@ -329,7 +329,7 @@ fn spec_fixture_storm_climatology() {
 fn synchronous_rotation_without_the_flag_has_a_fixed_sun() {
     // p4 6: rot 2400 h, year 100 d, not flagged as locked: the sun elevation is constant.
     let (c, _) = fixtures::spec_earth_like(6.0);
-    let p = PlanetParams { rotation_h: 2400.0, year_h: 2400.0, obliquity_deg: 0.0, ..Default::default() };
+    let p = PlanetParams { rotation_h: 2400.0, year_h: 2400.0, obliquity_deg: 0.0, ..PlanetParams::earth() };
     let w = WeatherEngine::new(c, p, seed(1)).unwrap();
     let hs = w.hours(WeatherPoint::new(20.0, 30.0), 0, 24 * 30).unwrap();
     let e0 = hs[0].sun_elevation_deg;

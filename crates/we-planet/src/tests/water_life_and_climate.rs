@@ -275,9 +275,93 @@ pub(super) fn monthly_climatology() {
     let m = c.t_month_c[CellId(i)];
     assert!(m[2] > m[8], "{m:?}");
     // eccentricity shifts the seasons' insolation but keeps the mean
-    let f = climate::distance_factors(0.1);
+    let f = climate::distance_factors(0.1, 283.0);
     close!(f.iter().sum::<f64>() / 12.0, 1.0, 1e-12);
     assert!(f[9] > f[3]);
+    // perihelion on the other side of the orbit: the other summer gets the closer star
+    let f = climate::distance_factors(0.1, 103.0);
+    close!(f.iter().sum::<f64>() / 12.0, 1.0, 1e-12);
+    assert!(f[3] > f[9]);
+    assert_eq!(climate::distance_factors(0.0, 77.0), [1.0; 12]);
+}
+
+/// The lapse rate is g/cp of the planet's own air, not the Earth's 6.5 K/km.
+#[test]
+pub(super) fn lapse_follows_gravity_and_air() {
+    let at = |ov: PlanetOverrides| {
+        generate(
+            1,
+            0,
+            &PlanetOverrides {
+                subdiv: Some(2),
+                moons: Some(vec![]),
+                ..ov
+            },
+        )
+        .unwrap()
+    };
+    let want = |p: &Planet| {
+        let wet = if p.atmosphere.water_state.is_condensed() {
+            climate::WET_LAPSE_SHARE
+        } else {
+            1.0
+        };
+        1000.0 * p.body.gravity_ms2 / p.atmosphere.heat_capacity()
+            * wet
+            * (p.atmosphere.pressure_bar / 0.1).min(1.0)
+    };
+    let e = at(earth());
+    close!(e.lapse_k_per_km, want(&e));
+    assert!(
+        (e.lapse_k_per_km - 6.5).abs() < 0.2,
+        "the Earth keeps its mean lapse: {}",
+        e.lapse_k_per_km
+    );
+    let heavy = at(PlanetOverrides {
+        mass: Some(3.0),
+        ..earth()
+    });
+    close!(heavy.lapse_k_per_km, want(&heavy));
+    assert!(heavy.lapse_k_per_km > 1.2 * e.lapse_k_per_km);
+    // CO2 air: cp 843.7 J/(kg K) against 1011 of the Earth's
+    let air = |gases: &[(Gas, f64)]| {
+        Atmosphere {
+            partial_bar: gases.iter().copied().collect(),
+            ..e.atmosphere.clone()
+        }
+        .heat_capacity()
+    };
+    assert!((air(&[(Gas::CO2, 90.0)]) - 843.7).abs() < 0.5);
+    assert!((air(&[(Gas::N2, 0.78), (Gas::O2, 0.21), (Gas::Ar, 0.01)]) - 1005.0).abs() < 5.0);
+    assert_eq!(air(&[]), air(&[(Gas::N2, 1.0)]));
+}
+
+/// Perihelion has its own stream: sampled per planet, replaced by the override, nothing else moves.
+#[test]
+pub(super) fn perihelion_is_a_property_of_the_orbit() {
+    let at = |id: u64, ov: &PlanetOverrides| describe(5, id, ov).unwrap();
+    let free = PlanetOverrides::default();
+    let drawn: Vec<f64> = (0..200).map(|k| at(k, &free).body.perihelion_deg).collect();
+    assert!(drawn.iter().all(|x| (0.0..360.0).contains(x)));
+    assert!(drawn.iter().any(|x| *x < 90.0) && drawn.iter().any(|x| *x > 270.0));
+    let fixed = at(
+        7,
+        &PlanetOverrides {
+            perihelion_deg: Some(12.5),
+            ..Default::default()
+        },
+    );
+    assert_eq!(fixed.body.perihelion_deg, 12.5);
+    let mut same = fixed.clone();
+    same.body.perihelion_deg = drawn[7];
+    assert_eq!(same, at(7, &free));
+    assert_eq!(at(0, &earth()).body.perihelion_deg, 283.0);
+    assert!(PlanetOverrides {
+        perihelion_deg: Some(361.0),
+        ..Default::default()
+    }
+    .validate()
+    .is_err());
 }
 
 #[test]

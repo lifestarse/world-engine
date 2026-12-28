@@ -21,6 +21,19 @@ fn the_light_of_a_bare_world_is_the_light_of_its_roads() {
     assert_eq!(dark.indoors_ms, day.indoors_ms);
 }
 
+/// The place of a bare world comes from its configuration and nowhere else.
+#[test]
+fn the_place_of_a_bare_world_is_that_of_its_configuration() {
+    let e = crate::scene::fixture::bare(43, 2, |c| {
+        c.bare_place.physics.gravity_ms2 = 3.71;
+        (c.bare_place.lat, c.bare_place.lon, c.bare_place.day_min) = (-20.0, 30.0, 1480);
+    });
+    let s = e.st.sites.get(BARE_SITE).expect("the site");
+    assert_eq!((s.lat, s.lon, s.day_min), (-20.0, 30.0, 1480));
+    assert_eq!(e.or.place(&e.st, s.lat, s.lon, e.st.now), Some(e.cfg.bare_place.physics));
+    assert_eq!(e.or.bare, e.cfg.bare_place);
+}
+
 /// The laws of a world come from its configuration, and a set this build cannot run stops genesis.
 #[test]
 fn the_laws_of_a_world_are_those_of_its_configuration() {
@@ -174,7 +187,7 @@ fn a_fault_of_the_society_is_named_by_the_polity_gap() {
         let mut or = WorldOracles::bare();
         or.polity = Some(Arc::new(polity));
         let mut st = WorldState::new(seed, d.start());
-        let mut site = SiteState::new(home, 0.0, 0.0, d.start());
+        let mut site = SiteState::new(home, 0.0, 0.0, d.start(), 1440);
         site.polity = Some(country);
         st.add_site(site);
         let day = st.sites.get(home).unwrap().clock(st.epoch).local(d.start()).day;

@@ -1,22 +1,24 @@
 //! Local time per site (w1 3.1, 8.8): one `DayClock` per settlement longitude, one `LocalDay`.
 use we_core::id::WorldSeed;
-use we_core::time::{DayClock, Instant, LocalTime, Span, STD_DAY_MINUTES};
+use we_core::time::{DayClock, Instant, LocalTime, Span};
 
-/// Day length in minutes from the planet's solar day (w1 3.1): 24 h when the day is unknown,
-/// not finite, not positive, or the planet is tidally locked.
-pub fn day_minutes(solar_day_h: Option<f64>, tidally_locked: bool) -> u32 {
+/// Day length in minutes from the planet's solar day (w1 3.1). `unit_day_min` is the unit day of the world,
+/// the time unit people count by where the sun gives none: on a tidally locked planet and where the day is
+/// unknown, not finite or not positive.
+pub fn day_minutes(solar_day_h: Option<f64>, tidally_locked: bool, unit_day_min: u32) -> u32 {
     match solar_day_h {
         Some(h) if h.is_finite() && h > 0.0 && !tidally_locked => ((h * 60.0).round() as i64).clamp(1, i64::from(u32::MAX)) as u32,
-        _ => STD_DAY_MINUTES as u32,
+        _ => unit_day_min.max(1),
     }
 }
 
-/// The local clock of a site. Falls back to a 24 h day at longitude 0 if the inputs are invalid.
+/// The local clock of a site. Falls back to longitude 0 if the longitude is not usable.
 pub fn site_clock(epoch: Instant, day_min: u32, lon_deg: f64) -> DayClock {
     let lon = if lon_deg.is_finite() { lon_deg } else { 0.0 };
-    match DayClock::new(epoch, Span::minutes(i64::from(day_min.max(1))), lon) {
+    let solar_day = Span::minutes(i64::from(day_min.max(1)));
+    match DayClock::new(epoch, solar_day, lon) {
         Ok(c) => c,
-        Err(_) => DayClock { epoch, solar_day: Span::minutes(STD_DAY_MINUTES), lon_deg: 0.0 },
+        Err(_) => DayClock { epoch, solar_day, lon_deg: 0.0 },
     }
 }
 
@@ -62,10 +64,13 @@ mod tests {
 
     #[test]
     fn day_length_rules() {
-        assert_eq!(day_minutes(None, false), 1440);
-        assert_eq!(day_minutes(Some(30.0), true), 1440);
-        assert_eq!(day_minutes(Some(f64::NAN), false), 1440);
-        assert_eq!(day_minutes(Some(30.0), false), 1800);
+        // The unit day counts only where the sun gives no day.
+        for unit in [1440, 600] {
+            assert_eq!(day_minutes(None, false, unit), unit);
+            assert_eq!(day_minutes(Some(30.0), true, unit), unit);
+            assert_eq!(day_minutes(Some(f64::NAN), false, unit), unit);
+            assert_eq!(day_minutes(Some(30.0), false, unit), 1800);
+        }
     }
 
     #[test]

@@ -4,7 +4,6 @@ use crate::params::BodyParams;
 use crate::types::{Sex, SwimMode};
 use crate::util::interp;
 use serde::{Deserialize, Serialize};
-use we_checks::body_ref::G;
 use we_contracts::body::{FloatAid, SubmergedMass};
 use we_core::math;
 
@@ -73,26 +72,26 @@ pub struct Floater {
     pub sex: Option<Sex>,
 }
 
-/// buoyancy_n = ((kg/density + air/1000) rho - kg) g - gear_wet g + floats (+ floats).
-pub fn buoyancy_n(b: &Floater, gear_wet_kg: f64, floats_n: f64, lungs: Lungs, rho_water: f64) -> f64 {
+/// buoyancy_n = ((kg/density + air/1000) rho - kg) g - gear_wet g + floats (+ floats), g of the place in m/s2.
+pub fn buoyancy_n(b: &Floater, gear_wet_kg: f64, floats_n: f64, lungs: Lungs, rho_water: f64, g: f64) -> f64 {
     let dens = body_density(b.fat_frac);
     let air = lung_air_l(vital_capacity_l(b.height_m, b.age, b.sex), lungs);
-    ((b.kg / dens + air / 1000.0) * rho_water - b.kg) * G - gear_wet_kg * G + floats_n
+    ((b.kg / dens + air / 1000.0) * rho_water - b.kg) * g - gear_wet_kg * g + floats_n
 }
 
 /// Force to keep the head out: kg 0.081 head_out_share g.
-pub fn head_support_n(kg: f64, p: &BodyParams) -> f64 {
-    kg * HEAD_MASS_SHARE * p.cfg.swim_head_out_share * G
+pub fn head_support_n(kg: f64, g: f64, p: &BodyParams) -> f64 {
+    kg * HEAD_MASS_SHARE * p.cfg.swim_head_out_share * g
 }
 
 /// Lift a holder must supply to keep another's head out.
-pub fn hold_lift_n(other: &Floater, other_gear_kg: f64, other_floats: f64, rho: f64, p: &BodyParams) -> f64 {
-    (head_support_n(other.kg, p) - buoyancy_n(other, other_gear_kg, other_floats, Lungs::Normal, rho)).max(0.0)
+pub fn hold_lift_n(other: &Floater, other_gear_kg: f64, other_floats: f64, rho: f64, g: f64, p: &BodyParams) -> f64 {
+    (head_support_n(other.kg, g, p) - buoyancy_n(other, other_gear_kg, other_floats, Lungs::Normal, rho, g)).max(0.0)
 }
 
 /// can_hold_other = buoyancy(holder, Normal) - head_support(holder) >= hold_lift(other).
-pub fn can_hold_other(holder: &Floater, holder_gear: f64, holder_floats: f64, need_n: f64, rho: f64, p: &BodyParams) -> bool {
-    buoyancy_n(holder, holder_gear, holder_floats, Lungs::Normal, rho) - head_support_n(holder.kg, p) >= need_n
+pub fn can_hold_other(holder: &Floater, holder_gear: f64, holder_floats: f64, need_n: f64, rho: f64, g: f64, p: &BodyParams) -> bool {
+    buoyancy_n(holder, holder_gear, holder_floats, Lungs::Normal, rho, g) - head_support_n(holder.kg, g, p) >= need_n
 }
 
 /// economy(skill) = 2.5 - 1.5 skill/100 (Holmer 1974; Pendergast 1977).
@@ -129,6 +128,7 @@ pub fn drift(flow_ms: f64, flow_deg: f64, s: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_core::units::G0;
 
     fn man() -> Floater {
         Floater { kg: 70.0, fat_frac: 0.2, height_m: 1.75, age: 30.0, sex: Some(Sex::Male) }
@@ -137,15 +137,20 @@ mod tests {
     #[test]
     fn buoyancy() {
         let p = BodyParams::default();
-        let full = buoyancy_n(&man(), 0.0, 0.0, Lungs::Full, 1000.0);
-        let empty = buoyancy_n(&man(), 0.0, 0.0, Lungs::Empty, 1000.0);
+        let full = buoyancy_n(&man(), 0.0, 0.0, Lungs::Full, 1000.0, G0);
+        let empty = buoyancy_n(&man(), 0.0, 0.0, Lungs::Empty, 1000.0, G0);
         assert!(full > empty);
         assert!(empty < 0.0, "a lean body sinks at residual volume");
         let mail = gear_in_water_kg(&[SubmergedMass { kg: 10.0, density_kg_m3: 7850.0 }]);
         assert!((mail - 10.0 * (1.0 - 1000.0 / 7850.0)).abs() < 1e-12);
-        assert!(buoyancy_n(&man(), mail, 0.0, Lungs::Normal, 1000.0) < buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1000.0));
-        assert!(head_support_n(70.0, &p) > 0.0);
-        assert!(buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1025.0) > buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1000.0));
+        assert!(buoyancy_n(&man(), mail, 0.0, Lungs::Normal, 1000.0, G0) < buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1000.0, G0));
+        assert!(head_support_n(70.0, G0, &p) > 0.0);
+        // weight and lift go with the gravity, the lift of a float aid (N) does not
+        let at = |floats: f64, g: f64| buoyancy_n(&man(), mail, floats, Lungs::Normal, 1000.0, g) - floats;
+        assert!((2.0 * at(0.0, G0 / 2.0) - at(0.0, G0)).abs() < 1e-9);
+        assert!((2.0 * at(50.0, G0 / 2.0) - at(50.0, G0)).abs() < 1e-9);
+        assert!((2.0 * hold_lift_n(&man(), 20.0, 0.0, 1000.0, G0 / 2.0, &p) - hold_lift_n(&man(), 20.0, 0.0, 1000.0, G0, &p)).abs() < 1e-9);
+        assert!(buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1025.0, G0) > buoyancy_n(&man(), 0.0, 0.0, Lungs::Normal, 1000.0, G0));
     }
 
     #[test]

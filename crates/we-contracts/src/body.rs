@@ -271,6 +271,12 @@ pub struct BodyEnv {
     /// \[NEW\] Ground surface under the body (as `GroundAt.surface`). Missing = unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<Surface>,
+    /// \[NEW\] Gravity of the place, m/s2. Missing = unknown: the reference value is used with a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gravity_ms2: Option<f64>,
+    /// \[NEW\] Air pressure at the place, hPa. Missing = unknown: the reference value is used with a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure_hpa: Option<f64>,
 }
 
 /// Python name of the same record.
@@ -295,6 +301,12 @@ impl BodyEnv {
         if in_water && self.depth_m.is_none() {
             g.push("body_env.depth_m");
         }
+        if self.gravity_ms2.is_none() {
+            g.push("body_env.gravity");
+        }
+        if self.pressure_hpa.is_none() {
+            g.push("body_env.pressure");
+        }
         g
     }
 }
@@ -313,6 +325,8 @@ impl Record for BodyEnv {
         e.opt_positive("env.water_density", self.water_density);
         e.opt_nonneg("env.lux", self.lux);
         e.opt_range("env.slope_deg", self.slope_deg, 0.0, 90.0);
+        e.opt_positive("env.gravity_ms2", self.gravity_ms2);
+        e.opt_nonneg("env.pressure_hpa", self.pressure_hpa);
         e.finish()
     }
 }
@@ -737,7 +751,14 @@ mod tests {
     fn env_gaps() {
         let e = BodyEnv { depth_m: Some(1.0), ..BodyEnv::default() };
         assert!(e.in_water());
-        assert_eq!(e.gaps(true), vec!["body_env.water_c"]);
+        assert_eq!(e.gaps(true), vec!["body_env.water_c", "body_env.gravity", "body_env.pressure"]);
+        let placed = BodyEnv { gravity_ms2: Some(3.71), pressure_hpa: Some(6.0), ..e.clone() };
+        assert_eq!(placed.gaps(true), vec!["body_env.water_c"]);
+        assert_eq!(parse::<BodyEnv>(&to_json(&placed).unwrap()).unwrap(), placed);
+        assert!(BodyEnv { pressure_hpa: Some(0.0), ..BodyEnv::default() }.check().is_ok(), "no air is a known pressure");
+        for bad in [BodyEnv { gravity_ms2: Some(0.0), ..BodyEnv::default() }, BodyEnv { pressure_hpa: Some(-1.0), ..BodyEnv::default() }] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
         assert!(BodyEnv { rh: Some(1.5), ..BodyEnv::default() }.check().is_err());
         assert_eq!(EffortState::new(0.0, 40.0, 0.6, 70.0).frac(), 0.0);
         assert_eq!(EffortState { w_bal_j: 2.0, ..EffortState::new(1.0, 40.0, 0.6, 70.0) }.frac(), 1.0);
@@ -747,7 +768,7 @@ mod tests {
     fn env_ground_and_light() {
         // Unset new fields are not written, so an old environment serialises as before.
         let old = serde_json::to_string(&BodyEnv::default()).unwrap();
-        assert!(!old.contains("lux") && !old.contains("slope_deg") && !old.contains("surface"), "{old}");
+        assert!(!old.contains("lux") && !old.contains("slope_deg") && !old.contains("surface") && !old.contains("gravity") && !old.contains("pressure"), "{old}");
         assert_eq!(parse::<BodyEnv>(&old).unwrap(), BodyEnv::default());
         let e = BodyEnv { lux: Some(12.5), slope_deg: Some(8.0), surface: Some(Surface::Mud), ..BodyEnv::default() };
         let j = serde_json::to_string(&e).unwrap();

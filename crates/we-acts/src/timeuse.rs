@@ -182,7 +182,7 @@ pub struct BlsComparison {
     pub travel_h: f64,
     /// Hours per actor-day of acts with no code (left out of every group).
     pub uncoded_h: f64,
-    /// Hours per actor-day the log does not account for (24 minus everything logged; negative when the
+    /// Hours per actor-day the log does not account for (the length of the day minus everything logged; negative when the
     /// log overlaps itself, as simultaneous acts do).
     pub unlogged_h: f64,
     /// Sum of |diff_h| over the groups, a single realism score (0 = the BLS day).
@@ -190,9 +190,11 @@ pub struct BlsComparison {
 }
 
 /// \[NEW\] Set the simulated day beside the BLS 2023 day. 'actor_days' is the number of actor-days the log
-/// covers; when it is not positive the comparison is empty.
-pub fn compare_bls(tu: &TimeUse, actor_days: f64) -> BlsComparison {
-    if !(actor_days > 0.0) {
+/// covers and 'day_h' the hours of one of them, the local day of the planet; when either is not positive
+/// the comparison is empty. The BLS rows stay hours of the day of 24 h they were measured in: 'diff_h' and
+/// 'ratio' compare hours, not shares of a day.
+pub fn compare_bls(tu: &TimeUse, actor_days: f64, day_h: f64) -> BlsComparison {
+    if !(actor_days > 0.0 && day_h > 0.0) {
         return BlsComparison::default();
     }
     let h = tu.hours_per_day(actor_days);
@@ -200,7 +202,7 @@ pub fn compare_bls(tu: &TimeUse, actor_days: f64) -> BlsComparison {
     let group_h: Vec<f64> = BLS_2023.iter().map(|g| g.majors.iter().map(|m| h.get(m).copied().unwrap_or(0.0)).sum()).collect();
     let base: f64 = group_h.iter().sum();
     let mut out = BlsComparison { travel_h, uncoded_h: tu.uncoded_s / 3600.0 / actor_days, ..BlsComparison::default() };
-    out.unlogged_h = 24.0 - tu.total_s / 3600.0 / actor_days;
+    out.unlogged_h = day_h - tu.total_s / 3600.0 / actor_days;
     for (g, gh) in BLS_2023.iter().zip(&group_h) {
         let share = if base > 0.0 { gh / base } else { 0.0 };
         let sim_h = gh + travel_h * share;

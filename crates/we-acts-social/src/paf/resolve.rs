@@ -204,6 +204,10 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
         out.delegate = Some(d.clone());
         return out;
     }
+    // Whether today is a festival is not known without the year of the planet, and no year is guessed.
+    if x.year_missing(c) {
+        return PResult::gap(Gap::new("planet", &["year_days"]));
+    }
     let variant = variant_of(c, f, x);
     let state = state_of(c, f, x, variant.as_deref());
     let conds = conditions(c, f, x, state);

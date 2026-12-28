@@ -505,7 +505,7 @@ fn a_pot_is_filled_from_a_river_with_water_of_its_temperature() {
     let pot = give(&mut e, who, ItemKind::Container, "pot", 0.8, PersonSlot::Hand);
 
     let now = e.st.now;
-    let mut scene = we_links::scene::Scene::new(e.seed, "t.river", SceneKind::Water, bank, now, 6.0, 10.0);
+    let mut scene = we_links::scene::Scene::new(e.seed, "t.river", SceneKind::Water, bank, now, 6.0, 10.0, &e.or.bare.physics, e.or.bare.sun_w_m2);
     e.refresh_env(&mut scene, site, true, &mut crate::upkeep::EnvCache::default(), now);
     let river = scene.env.unwrap().water.unwrap_or_else(|| panic!("no water: {:?}", e.st.gaps));
     let temp_c = river.temp_c.unwrap_or_else(|| panic!("{river:?}: {:?}", e.st.gaps));

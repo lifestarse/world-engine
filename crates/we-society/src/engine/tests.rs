@@ -35,6 +35,11 @@ pub(crate) fn conditions(h: &SurfaceHandle) -> PlanetConditions {
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
         fingerprint: PlanetHandle::fingerprint(h),
+        air_gas_constant: h.card.atmosphere.gas_constant(),
+        air_cp_j_kg_k: h.card.atmosphere.heat_capacity(),
+        lapse_k_per_km: h.planet.lapse_k_per_km,
+        // The Earth's year: the polity year of the tests starts on 1 January, day 79 is the equinox.
+        calendar: Some(we_contracts::world::PlanetCalendar { months: 12, equinox_offset_s: -(card.year_days - 79.0) * 86_400.0, obliquity_deg: 23.44, tidally_locked: false }),
     }
 }
 

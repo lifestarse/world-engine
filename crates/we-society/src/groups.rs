@@ -9,7 +9,7 @@ use we_core::id::ActorId;
 /// Directed ties: a -> b -> (close, trust), both -100..100.
 pub type Ties = BTreeMap<ActorId, BTreeMap<ActorId, (i32, i32)>>;
 
-/// Half-life of the "time together" part, days \[unverified, owner's decision\].
+/// Half-life of the "time together" part, standard days of 24 h (human memory, not the planet) \[unverified, owner's decision\].
 pub const TIME_HALF_DAYS: f64 = 30.0;
 /// Half-life of the "fights together" part \[unverified, owner's decision\].
 pub const FIGHTS_HALF: f64 = 2.0;

@@ -141,7 +141,7 @@ pub fn dijkstra(n: usize, sources: &[(u32, u32)], limit: f64, edges: &dyn Fn(usi
 fn capacity(s: &Surface, sp: &Species, t: &Tech, i: usize) -> (f64, bool) {
     let y = t.yield_ * sp.density * diet_factor(&sp.diet);
     let area = s.cell_area_km2(i);
-    let ok_air = s.o2_bar >= sp.o2_min_bar && sp.p_min_bar <= s.pressure_bar && s.pressure_bar <= sp.p_max_bar;
+    let ok_air = sp.breathes(s.cell_o2_bar[i], s.cell_pressure_bar[i]);
     let tm = s.t_mean_c[i];
     match sp.habitat {
         Habitat::Water => {
@@ -559,6 +559,24 @@ pub(crate) mod tests {
         // More food per km2 means more people.
         let (_, m) = geo(TechTier::Modern);
         assert!(m.sum_ks > g.sum_ks);
+    }
+
+    /// Land is settled where its own air can be breathed: with oxygen just above the need at sea level a
+    /// heavy planet loses its highlands, a light one keeps them.
+    #[test]
+    fn thin_air_closes_the_highlands() {
+        use we_contracts::world::PlanetConditions;
+        let h = crate::engine::tests::handle();
+        let c = PlanetConditions { o2_bar: 0.105, ..crate::engine::tests::conditions(&h) };
+        let build = |gravity_g: f64| {
+            let s = Surface::from_handle(&h, &PlanetConditions { gravity_g, ..c.clone() }).unwrap();
+            let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval);
+            (s, g)
+        };
+        let ((hs, heavy), (_, light)) = (build(2.0), build(0.05));
+        let settled = |g: &PolityGeo| g.k.iter().filter(|k| **k > 0.0).count();
+        assert!(settled(&heavy) > 0 && settled(&heavy) < settled(&light), "{} vs {}", settled(&heavy), settled(&light));
+        assert!((0..hs.n).all(|i| heavy.k[i] == 0.0 || hs.cell_o2_bar[i] >= Species::human().o2_min_bar));
     }
 
     #[test]

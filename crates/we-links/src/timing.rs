@@ -93,11 +93,12 @@ impl<'a> PersonTiming<'a> {
         let pid = who.person()?;
         let body = st.people.get(pid)?.body.as_ref()?;
         let (ctx, params) = (st.step_ctx(pid, at), &or.body);
+        let g = or.gravity_ms2();
         Some(PersonTiming {
             who,
-            view: body.timing_view(we_sim::gear::gear_kg(st, pid), ground, reaction_ms, &ctx, params),
+            view: body.timing_view(we_sim::gear::gear_kg(st, pid), ground, reaction_ms, &ctx, params).with_g(g),
             conscious: body.vit.conscious(),
-            hands: body.hold_limits(&ctx, params).hands,
+            hands: body.hold_limits(g, &ctx, params).hands,
             params,
         })
     }
@@ -168,7 +169,7 @@ mod tests {
     fn town() -> (WorldState, WorldOracles, PersonId) {
         let (mut st, _) = crate::fixtures::world();
         let site = SiteId { cell: CellId(1), nth: 0 };
-        st.add_site(SiteState::new(site, 50.0, 10.0, st.now));
+        st.add_site(SiteState::new(site, 50.0, 10.0, st.now, 1440));
         let mut or = WorldOracles::bare();
         let mut init = PersonInit::new("timing.me", site);
         init.age = Some(30.0);

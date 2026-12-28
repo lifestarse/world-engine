@@ -100,6 +100,12 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// DECISIONS.md 65: the whereabouts registry keeps the movements since the last hazard pass
 /// (`WhereaboutsRegistry.trail`), a tracked wildfire knows whether it was seen from the town
 /// (`Wildfire.seen`), and hazards meet people where they were at the hour of the event.
+/// 18 (DECISIONS.md 79): the values of the Earth are gone from the state. A scene stores the gas constant and
+/// the heat capacity of its air (`Scene.r_dry`, `Scene.cp_j_kg_k`) and always its sunlight, a body
+/// environment its gravity and pressure, a fight its gravity (`FightEnv.gravity`), a population event the share
+/// of its year (`PEvent.frac`), the configuration the place of a bare world (`EngineConfig::bare_place`), and the
+/// states of the weather, the planet, the polity and the cataclysms have new numbers of their own. The log
+/// after an older snapshot would be replayed in other air, under another calendar and with other disasters.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -109,7 +115,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 17;
+pub const SNAPSHOT_FORMAT: u32 = 18;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a

@@ -75,6 +75,7 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
             }
         }
         Role::Sleep => {
+            // At most 24 h of the human body in one sleep, the bound of the verb (`person::verbs`).
             let m = ctx.to_wake.map(|w| w.clamp(30, 1440));
             out.push(step(verb::SLEEP, VerbArgs { minutes: m, ..VerbArgs::default() }, 1));
         }

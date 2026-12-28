@@ -380,10 +380,6 @@ fn light_reference_values() {
     let d = range_for(1.5, 1.7, mar);
     assert_eq!(sight_level(d, 1.7, 10_000.0, 1.0, 1.0, true, true), SightLevel::Motion);
     assert_eq!(sight_level(d, 1.7, 10_000.0, 1.0, 1.0, false, true), SightLevel::None);
-    assert!(phase_lux(DayPhase::Day, false, None) > phase_lux(DayPhase::Twilight, false, None));
-    assert!(phase_lux(DayPhase::Twilight, false, None) > phase_lux(DayPhase::Night, false, None));
-    assert_eq!(phase_lux(DayPhase::Night, false, Some(0.0)), 0.0);
-    assert!(phase_lux(DayPhase::Night, true, None) >= 10.0);
     assert_eq!(light_modifier(500.0), 0.0);
     assert_eq!(light_modifier(0.0), -60.0);
     assert!(close(light_modifier(1.0), -30.0, 1e-9));
@@ -400,7 +396,7 @@ fn light_reference_values() {
 
 #[test]
 fn sound_reference_values() {
-    assert!(close(level_at(60.0, 2.0, 0.0), 60.0 - 6.0206 - 0.005, 1e-4));
+    assert!(close(level_at(60.0, 2.0, 0.0, AIR_ABSORPTION_DB_M), 60.0 - 6.0206 - 0.005, 1e-4));
     assert!(close(energy_sum(&[60.0, 60.0]), 63.01, 0.005));
     assert_eq!(energy_sum(&[]), SILENCE);
     assert_eq!(hear_level(60.0, 30.0, 0.0, true), HearLevel::Words);
@@ -409,25 +405,48 @@ fn sound_reference_values() {
     assert_eq!(hear_level(0.0, 30.0, 0.0, true), HearLevel::None);
     assert_eq!(hear_level(40.0, 0.0, 24.0, true), HearLevel::Voice);
     assert_eq!(hear_level(40.0, 0.0, 40.0, true), HearLevel::None);
-    assert!(close(max_range(60.0, 30.0, HearLevel::Words, 0.0, 0.0, true), 38.95, 0.02));
-    assert!(close(max_range(60.0, 30.0, HearLevel::Voice, 0.0, 0.0, true), 60.96, 0.02));
-    assert!(close(max_range(78.0, 30.0, HearLevel::Words, 0.0, 0.0, true), 270.7, 0.1));
-    assert!(max_range(voice_db(Volume::Shout), 30.0, HearLevel::Words, 0.0, 0.0, true) > max_range(voice_db(Volume::Normal), 30.0, HearLevel::Words, 0.0, 0.0, true));
+    assert!(close(max_range(60.0, 30.0, HearLevel::Words, 0.0, 0.0, true, AIR_ABSORPTION_DB_M), 38.95, 0.02));
+    assert!(close(max_range(60.0, 30.0, HearLevel::Voice, 0.0, 0.0, true, AIR_ABSORPTION_DB_M), 60.96, 0.02));
+    assert!(close(max_range(78.0, 30.0, HearLevel::Words, 0.0, 0.0, true, AIR_ABSORPTION_DB_M), 270.7, 0.1));
+    assert!(max_range(voice_db(Volume::Shout), 30.0, HearLevel::Words, 0.0, 0.0, true, AIR_ABSORPTION_DB_M) > max_range(voice_db(Volume::Normal), 30.0, HearLevel::Words, 0.0, 0.0, true, AIR_ABSORPTION_DB_M));
     let at = Pos3::default();
     let none = |_: Pos3| 0.0;
-    let quiet = background_db(&[], at, None, &none);
-    let rain = background_db(&[BgKind::Rain.diffuse()], at, None, &none);
+    let quiet = background_db(&[], at, None, &none, AIR_ABSORPTION_DB_M);
+    let rain = background_db(&[BgKind::Rain.diffuse()], at, None, &none, AIR_ABSORPTION_DB_M);
     let pairs = [EngagedPair { a: Pos3::new(1.0, 0.0, 0.0), b: Pos3::new(1.5, 0.0, 0.0), reach_a: Some(1.0), reach_b: None }, EngagedPair { a: Pos3::new(9.0, 0.0, 0.0), b: Pos3::new(30.0, 0.0, 0.0), reach_a: Some(1.0), reach_b: None }];
     let mut bat = vec![BgKind::Rain.diffuse()];
     let clash = battle_bg(&pairs);
     assert_eq!(clash.len(), 1);
     bat.extend(clash);
-    let battle = background_db(&bat, at, None, &none);
+    let battle = background_db(&bat, at, None, &none, AIR_ABSORPTION_DB_M);
     assert!(rain > quiet && battle > rain);
     assert_eq!(rain_bg(1.0), Some(BgKind::LightRain));
     assert_eq!(rain_bg(20.0), Some(BgKind::Downpour));
     assert_eq!(wind_bg(12.0), Some(BgKind::StrongWind));
     assert_eq!(wind_bg(0.5), None);
+}
+
+#[test]
+fn sound_carries_as_the_air_of_the_place_lets_it() {
+    // ISO 9613-1, 1 kHz: about 5 dB/km at 20 C and 70 %, 9.14 dB/km at -20 C and 50 %
+    assert!(close(1000.0 * air_absorption_db_m(1000.0, 20.0, 0.7, 1.01325), 5.0, 0.1));
+    assert!(close(1000.0 * air_absorption_db_m(1000.0, -20.0, 0.5, 1.01325), 9.14, 0.1));
+    assert!(air_absorption_db_m(1000.0, 20.0, 0.7, 0.1) > air_absorption_db_m(1000.0, 20.0, 0.7, 1.01325));
+    assert_eq!(air_absorption_db_m(1000.0, 20.0, 0.7, 0.0), 0.0, "no air");
+    // air that absorbs more shortens every range
+    let horn = |abs: f64| max_range(105.0, 30.0, HearLevel::Noise, 0.0, 0.0, false, abs);
+    assert!(horn(0.02) < horn(AIR_ABSORPTION_DB_M) && horn(AIR_ABSORPTION_DB_M) < horn(0.001));
+    // and a pass hears by the air of its scene; an unknown one is the reference, and known as such
+    let cfg = PerceptionConfig::default();
+    let heard = |abs: Option<f64>| {
+        let e = PerceptionEnv { sound_absorption_db_m: abs, ..env(10_000.0) };
+        let ctx = SenseCtx::new(&e, &OpenField, &OpenField, &cfg);
+        let seen = perceive_one(&obs(1, 0.0, 0.0, 0.0), &[speaker(9, 0.0, 400.0, 85.0)], &ctx, None, None).unwrap();
+        (level_on(&seen, a(9), Channel::Hearing), ctx.absorption_known())
+    };
+    assert_eq!(heard(None).0, heard(Some(AIR_ABSORPTION_DB_M)).0);
+    assert!(heard(Some(0.1)).0 < heard(None).0);
+    assert!(heard(Some(0.1)).1 && !heard(None).1);
 }
 
 #[test]

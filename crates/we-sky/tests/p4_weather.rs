@@ -171,7 +171,7 @@ fn slow_and_fast_rotators() {
     assert_eq!(w.day_h(), 24);
     assert!(!w.weather_calendar().fast_day);
     let _ = w.day(MID, 3.0).unwrap();
-    let fast = WeatherEngine::new(c, PlanetParams { rotation_h: 0.5, ..Default::default() }, seed(5)).unwrap();
+    let fast = WeatherEngine::new(c, PlanetParams { rotation_h: 0.5, ..PlanetParams::earth() }, seed(5)).unwrap();
     assert!(fast.weather_calendar().fast_day, "p4 7.10 fixed: sub-hour days keep a diurnal cycle");
     let d = fast.day_h() as i64;
     let hs = fast.hours(MID, 0, d as usize).unwrap();
@@ -207,14 +207,14 @@ fn rejects_bad_input() {
     assert!(w.hour(MID, f64::INFINITY).is_err());
     assert!(w.day(MID, 1.5).is_err());
     let (c, _) = fixtures::earth_like(100);
-    assert!(WeatherEngine::new(c, PlanetParams { rotation_h: 0.0, ..Default::default() }, seed(1)).is_err());
+    assert!(WeatherEngine::new(c, PlanetParams { rotation_h: 0.0, ..PlanetParams::earth() }, seed(1)).is_err());
 }
 
 #[test]
 fn weather_agrees_with_the_sky() {
     let sys = we_sky::build_system(&we_sky::earth_spec(), seed(1)).unwrap();
     let cal = Calendar::new(&sys, CalendarConfig::default());
-    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY);
+    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY, 6.5);
     assert_eq!(p.day_h, Some(24));
     let (c, _) = fixtures::earth_like(600);
     let w = WeatherEngine::new(c, p, seed(1)).unwrap();

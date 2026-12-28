@@ -373,7 +373,10 @@ impl<S: EventStore> Engine<S> {
             (Some(_), Some(s)) => Some(we_sim::sky::slope_deg(&self.or, s.lat, s.lon).ok_or("the slope of the ground is unknown")?),
             _ => None,
         };
-        Ok(surround::outside_point(&surround::sample_hour(&w, 0.0), lux, ground, slope))
+        // The point carries no pressure: an unknown one stays not a number and nobody reads it.
+        let air = self.st.sites.get(site).and_then(|s| self.or.place(&self.st, s.lat, s.lon, now));
+        let hpa = air.map_or(f64::NAN, |x| 1000.0 * x.pressure_bar);
+        Ok(surround::outside_point(&surround::sample_hour(&w, 0.0, hpa), lux, ground, slope))
     }
 
     /// Records what is undecided of the open ground an act is judged on, as a scene does

@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn place_to_env() {
         let w = WeatherHour::calm(15.0, 40.0);
-        let sky = sky_of_sun_elevation(40.0).unwrap();
+        let sky = sky_of_sun_elevation(40.0, 1.0).unwrap();
         let cl = CellClimate::default();
         let mut forest = place(PlaceKind::Forest, Light::Outdoor);
         forest.sky_light = Some(0.1);

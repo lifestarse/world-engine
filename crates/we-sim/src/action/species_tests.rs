@@ -16,7 +16,7 @@ fn native_world() -> (WorldState, WorldOracles, PersonId) {
     let now = Instant::at_minute(10_000);
     let mut st = WorldState::new(WorldSeed(3), now);
     let site = SiteId { cell: CellId(9), nth: 1 };
-    st.add_site(SiteState::new(site, 45.0, 10.0, now));
+    st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
     let init = PersonInit { age: Some(30.0), occupation: Some("cook".into()), ..PersonInit::new("action.native", site) };
     let who = st.add_person(&or, init).unwrap().0;
     let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();

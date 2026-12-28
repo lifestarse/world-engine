@@ -360,7 +360,8 @@ pub fn cold_hand_factor(hand_c: f64, p: &BodyParams) -> f64 {
     crate::util::interp_desc(&p.cfg.cold_hand_grip, hand_c)
 }
 
-/// The kernel's effective_force_n: strength 41 kgf g (mass/70)^(1/3), times effort and hand factors.
+/// The kernel's effective_force_n: strength 41 kgf G (mass/70)^(1/3), times effort and hand factors. G turns the
+/// measured kgf into newtons: muscles are as strong on any planet.
 pub fn max_force_n(strength: f64, mass_kg: f64, effort_strength: f64, hand: Option<f64>) -> f64 {
     strength * REF_GRIP_KG * G * math::cbrt(mass_kg / REF_MASS_KG) * effort_strength * hand.unwrap_or(1.0)
 }

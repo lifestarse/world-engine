@@ -191,6 +191,8 @@ fn random_moon_systems_with_a_fundy_bay_stay_bounded() {
                 mass_earth: Some(1.0),
                 radius_earth: Some(1.0),
                 a_au: Some(1.0),
+                eccentricity: Some(0.0),
+                ocean_depth_m: Some(4000.0),
                 rotation_h: Some(6.0 + 60.0 * r.unit("rot")),
                 obliquity_deg: Some(23.0),
                 age_gyr: Some(4.5),

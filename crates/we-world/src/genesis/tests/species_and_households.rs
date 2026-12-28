@@ -371,7 +371,7 @@ pub(super) fn households_at(place: &JobPlace, want: u32) -> WorldState {
     let d = derive(seed, &spec, &cfg).unwrap();
     let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     let mut st = WorldState::new(seed, d.start());
-    st.add_site(SiteState::new(BARE_SITE, BARE_LAT, BARE_LON, d.start()));
+    st.add_site(SiteState::new(BARE_SITE, or.bare.lat, or.bare.lon, d.start(), or.bare.day_min));
     let r = Roster::plan(seed, BARE_SITE, None, place, genesis_epoch(0), want).unwrap();
     materialise_all(&mut st, &or, &r);
     st

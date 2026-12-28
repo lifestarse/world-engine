@@ -23,6 +23,7 @@ use we_core::id::WorldSeed;
 use we_core::math::{self, clamp};
 use we_core::rng::{Domain, Stream};
 use we_planet::{describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, WaterState};
+use we_sky::consts::DEFAULT_REFRACTION_DEG;
 use we_sky::system::{LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
 use we_sky::{build_system, earth_spec, PlanetSystem, SystemSpec};
 
@@ -113,6 +114,23 @@ pub struct Judged {
     pub kept_moons: Vec<usize>,
 }
 
+/// Refraction at the horizon, degrees: the reference [`DEFAULT_REFRACTION_DEG`] (given at 1.01325 bar and
+/// 283 K) scaled by the density of the planet's air; 0 without air. A denser air than the sky model
+/// takes ends at its limit.
+pub fn horizon_refraction_deg(pressure_bar: f64, t_k: f64) -> f64 {
+    if !(pressure_bar > 0.0 && t_k > 0.0) {
+        return 0.0;
+    }
+    (DEFAULT_REFRACTION_DEG * (pressure_bar / 1.01325) * (283.0 / t_k)).min(SKY_REFRACTION_MAX_DEG)
+}
+
+/// Depth of the planet's liquid water spread over the whole globe, m: all a far card knows of the sea
+/// (its basins come with the surface, [`crate::PlanetModel::sea_mean_depth_m`]).
+fn water_layer_m(far: &FarCard) -> f64 {
+    let r = far.body.radius_km;
+    far.atmosphere.surface_water_km3 / (4.0 * std::f64::consts::PI * r * r) * 1000.0
+}
+
 /// Sky spec of a planet whose body, moons and spin come from the planet model's own sampling.
 pub fn spec_from_body(far: &FarCard) -> SystemSpec {
     let (s, b) = (&far.star, &far.body);
@@ -126,7 +144,10 @@ pub fn spec_from_body(far: &FarCard) -> SystemSpec {
             obliquity_deg: Some(b.obliquity_deg),
             rotation_h: Some(b.rotation_h),
             age_gyr: Some(s.age_gyr.min(14.0)),
+            perihelion_deg: Some(b.perihelion_deg),
             lock: LockMode::Auto,
+            refraction_deg: Some(horizon_refraction_deg(far.atmosphere.pressure_bar, far.atmosphere.t_surface_k)),
+            ocean_depth_m: Some(clamp(water_layer_m(far), SKY_OCEAN_M.0, SKY_OCEAN_M.1)),
             ..PlanetSpec::default()
         },
         moons: b
@@ -146,6 +167,8 @@ pub const SKY_PLANET_RADIUS: (f64, f64) = (0.03, 4.0);
 pub const SKY_A_AU: (f64, f64) = (0.005, 100.0);
 pub const SKY_ECC: (f64, f64) = (0.0, 0.9);
 pub const SKY_ROTATION_H: (f64, f64) = (0.5, 1e7);
+pub const SKY_OCEAN_M: (f64, f64) = (1.0, 2e5);
+pub const SKY_REFRACTION_MAX_DEG: f64 = 5.0;
 /// Margin over the breakup period a sanitized spin keeps. [NEW] // [unverified]
 pub const BREAKUP_MARGIN: f64 = 1.5;
 
@@ -169,13 +192,13 @@ pub fn sanitized_spec(far: &FarCard) -> SystemSpec {
     p.eccentricity = clamp_in(p.eccentricity, SKY_ECC);
     p.obliquity_deg = clamp_in(p.obliquity_deg, (0.0, 180.0));
     // Breakup period 2 pi sqrt(r^3 / (G m)).
-    let (m, r) = (p.mass_earth.unwrap_or(1.0) * oc::MEARTH_KG, p.radius_earth.unwrap_or(1.0) * 6.371e6);
+    let (m, r) = (p.mass_earth.unwrap_or(far.body.mass_earth) * oc::MEARTH_KG, p.radius_earth.unwrap_or(far.body.radius_earth) * oc::REARTH_KM * 1000.0);
     let breakup_h = std::f64::consts::TAU * math::sqrt(r * r * r / (6.674_30e-11 * m)) / 3600.0;
     let lo = (BREAKUP_MARGIN * breakup_h).max(SKY_ROTATION_H.0);
     p.rotation_h = clamp_in(p.rotation_h, (lo, SKY_ROTATION_H.1.max(lo)));
     // Periapsis at least 3 stellar radii out (the sky model's minimum is lower). [unverified]
-    let a_m = p.a_au.unwrap_or(1.0) * 1.495_978_707e11;
-    let r_star = s.star.radius_sun.unwrap_or(1.0) * 6.957e8;
+    let a_m = p.a_au.unwrap_or(far.body.a_au) * 1.495_978_707e11;
+    let r_star = s.star.radius_sun.unwrap_or(far.star.radius_sun) * 6.957e8;
     let e_max = (1.0 - 3.0 * r_star / a_m).max(0.0);
     p.eccentricity = p.eccentricity.map(|e| e.min(e_max));
     s
@@ -212,6 +235,7 @@ pub fn judge(seed: WorldSeed, planet_id: u64, base: &PlanetOverrides, spec_of: &
         let mut ov = base.clone();
         ov.moons = Some(moons.clone());
         ov.obliquity = Some(clamp(math::to_deg(sky.planet.obliquity_rad), 0.0, 180.0));
+        ov.perihelion_deg = Some(math::to_deg(sky.orbit.varpi).rem_euclid(360.0));
         if synchronous {
             ov.tidally_locked = Some(true);
             ov.rotation_h = None;
@@ -670,6 +694,25 @@ mod tests {
             }
         }
         assert!(with_sky > 60, "{with_sky}");
+    }
+
+    #[test]
+    fn the_sky_takes_air_water_and_perihelion_of_the_planet() {
+        assert_eq!(horizon_refraction_deg(0.0, 250.0), 0.0, "no air bends no light");
+        assert!((horizon_refraction_deg(1.01325, 283.0) - DEFAULT_REFRACTION_DEG).abs() < 1e-12);
+        assert!((horizon_refraction_deg(2.0 * 1.01325, 566.0) - DEFAULT_REFRACTION_DEG).abs() < 1e-12);
+        assert_eq!(horizon_refraction_deg(92.0, 737.0), SKY_REFRACTION_MAX_DEG);
+        let seed = WorldSeed(11);
+        let mut seen = 0;
+        for i in 0..20u64 {
+            let r = resolve_generic(seed, &[i, 2, 3, i * 7, 0]).unwrap();
+            let (Some(sky), Some(spec)) = (&r.sky, &r.sky_spec) else { continue };
+            seen += 1;
+            assert!(spec.planet.ocean_depth_m.is_some() && spec.planet.refraction_deg.is_some());
+            let turn = (math::to_deg(sky.orbit.varpi) - r.far.body.perihelion_deg).rem_euclid(360.0);
+            assert!(turn.min(360.0 - turn) < 1e-9, "one perihelion for the sky and the climate");
+        }
+        assert!(seen > 10, "{seen}");
     }
 
     #[test]

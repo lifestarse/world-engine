@@ -417,8 +417,6 @@ pub const C_FOOD: f64 = (3.35 * 0.75 + 0.84) * 1000.0;
 /// Stone (c, rho) and iron (c, rho).
 pub const STONE: (f64, f64) = (790.0, 2700.0);
 pub const IRON: (f64, f64) = (450.0, 7870.0);
-/// Solar constant, W/m2.
-pub const SOLAR_W_M2: f64 = 1361.0;
 /// Cloth surface density used for the exposed area, kg/m2.
 pub const CLOTH_KG_M2: f64 = 0.25;
 
@@ -569,7 +567,7 @@ mod tests {
 
     /// What the body can hold and carry now, at place 1.
     fn hold(b: &Body) -> HoldCtx {
-        HoldCtx { place: PlaceId(1), limits: b.hold_limits(&StepCtx::default(), &BodyParams::default()) }
+        HoldCtx { place: PlaceId(1), limits: b.hold_limits(we_core::units::G0, &StepCtx::default(), &BodyParams::default()) }
     }
 
     fn timing(b: &Body) -> TimingView {
@@ -627,8 +625,10 @@ mod tests {
         let a = pot_bottom_m2(1.5);
         assert!(a > 0.01 && a < 0.02, "{a}");
         assert!((melt_j(1.0, -10.0) - (21_000.0 + 334_000.0)).abs() < 1e-9);
-        assert_eq!(solar_on_cloth_w_m2(SOLAR_W_M2, -5.0, 0.0), 0.0);
-        let s = solar_on_cloth_w_m2(SOLAR_W_M2, 90.0, 0.0);
+        // sunlight of the Earth, the reference of the test
+        assert_eq!(solar_on_cloth_w_m2(1361.0, -5.0, 0.0), 0.0);
+        assert!((solar_on_cloth_w_m2(590.0, 90.0, 0.0) - 590.0 * 0.7 * 0.7).abs() < 1e-6, "a farther sun");
+        let s = solar_on_cloth_w_m2(1361.0, 90.0, 0.0);
         assert!((s - 1361.0 * 0.7 * 0.7).abs() < 1e-6);
         assert!(snow_melt_on_clothing_kg(33.0, 1.0, 1.0, 3600.0) > 0.0);
         assert!((rain_into_kg(3600.0, 1.0, 1.0) - 1.0).abs() < 1e-12);

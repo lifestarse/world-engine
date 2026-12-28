@@ -9,8 +9,10 @@
 /// pass 3 change generated surfaces: obliquity above 90 degrees uses the effective tilt
 /// `180 - obliquity`, monthly anomalies are normalised per latitude row whatever the eccentricity,
 /// ice and boiling ground use the warmest month (s03 8.5), and a star given by radius and Teff gets
-/// `L = R^2 (Teff/5772)^4`.
-pub const MODEL_VERSION: u32 = 4;
+/// `L = R^2 (Teff/5772)^4`. 5: values of the planet instead of the Earth's: the lapse rate is g/cp of
+/// the planet's own air (wet: 2/3 of it), the perihelion is a property of the orbit (its own stream
+/// or an override) and `gravity_g` counts in the standard gravity `we_core::units::G0`.
+pub const MODEL_VERSION: u32 = 5;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.
@@ -25,7 +27,8 @@ pub const AU: f64 = 1.496e11;
 pub const M_E: f64 = 5.972e24;
 /// Earth radius, m.
 pub const R_E: f64 = 6.371e6;
-/// Surface gravity unit used for `gravity_g`, m s-2.
+/// Reference only: the Earth gravity the gas inventories of `make_atmosphere` (bar at 1 Earth
+/// gravity) are calibrated at, m s-2. The unit of `gravity_g` is `we_core::units::G0`.
 pub const G_E: f64 = 9.81;
 /// Solar constant at 1 flux_earth, W m-2.
 pub const S_E: f64 = 1361.0;
