@@ -1056,7 +1056,7 @@ pub(crate) fn sampled_economy(
         crate::work::withhold(st, or, site, from, n, Some(&now));
         // The payments of a folded day are no rows of the log (`folded_day`), so these are none either.
         out.extend(settle_periodic(st, or, site, to, |econ, pid, _| {
-            we_mind::effects::econ_day(econ, pid, last).0
+            we_mind::effects::econ_day(econ, pid, last, FoodAt::Market(site)).0
         }));
         // What each household owes its members of the block: the energy, and each of them with his meals.
         let mut tables: BTreeMap<PersonId, (f64, Vec<(PersonId, u32)>)> = BTreeMap::new();

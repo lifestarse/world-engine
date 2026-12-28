@@ -2,7 +2,7 @@
 
 use super::*;
 use std::collections::BTreeMap;
-use we_contracts::effect::{Effect, FoodAt};
+use we_contracts::effect::Effect;
 use we_contracts::keys::SpecKey;
 use we_contracts::larder::market;
 use we_contracts::lump::Sink;
@@ -1002,6 +1002,7 @@ pub(super) fn economy(
                 dice: &dice,
                 works,
                 pays_rent: !active || serves,
+                shop: FoodAt::Market(site),
                 eaten: p.ext.off.had,
                 missed,
                 cfg: &or.mind,
@@ -1033,7 +1034,7 @@ pub(super) fn economy(
             }
             fx = sum.effects;
         } else {
-            let (f, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day);
+            let (f, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day, FoodAt::Market(site));
             day_events.extend(ev.into_iter().map(SimEvent::Mind));
             fx = f;
             // Want is felt on a watched day too.

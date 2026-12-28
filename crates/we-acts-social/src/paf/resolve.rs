@@ -59,9 +59,11 @@ pub fn cost(c: &PafClass, f: &PafFrame, x: &PafFacts, variant: Option<&str>) -> 
         Some(DurationKey::WalkDestination) => x.dest_km.map(|km| km / (WALK_KMH * WALK_H_PER_DAY) * x.day_min),
         None => None,
     };
-    let minutes = match fixed {
-        Some(m) => m.clamp(lo, hi),
-        None => {
+    let minutes = match (x.work_min.filter(|m| m.is_finite() && *m > 0.0), fixed) {
+        // What the matter asks of the hands that are here: they and their tools are in it already.
+        (Some(m), _) => m,
+        (None, Some(m)) => m.clamp(lo, hi),
+        (None, None) => {
             let inst_opt = v.map(|v| &v.instrument_opt).filter(|o| !o.is_empty()).unwrap_or(&c.instrument_opt);
             let mut helpers = 0;
             if !inst_opt.is_empty() && (f.instrument.is_some() || x.has_any(inst_opt) == Some(true)) {

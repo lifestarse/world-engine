@@ -215,7 +215,8 @@ fn midnight_of(
     );
     p.ext.off.settle(at.minute().0);
     let econ0 = p.econ.clone();
-    let (fx, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day);
+    let shop = FoodAt::Market(p.core.site);
+    let (fx, ev) = we_mind::effects::econ_day(&mut p.econ, pid, day, shop);
     if fx.is_empty() {
         return out;
     }

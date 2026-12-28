@@ -26,6 +26,7 @@ impl Default for PafFacts {
             tempo: 1.0,
             step_min: 1.0,
             day_min: 1440.0,
+            work_min: None,
             dest_km: None,
             omen: None,
             sacred_ids: BTreeSet::new(),

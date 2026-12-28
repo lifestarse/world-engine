@@ -214,7 +214,12 @@ impl Body {
         }
 
         let blood_down = self.blood.keeps_down(v);
-        // compression
+        // compression, and air too thin to breathe; under water the drowning counts alone
+        let thin = if self.water.in_water && self.airway != AirwayState::Normal {
+            0.0
+        } else {
+            crate::water::thin_air(env.o2_hpa, self.profile.pop.o2_home_hpa)
+        };
         {
             let mut sink = Sink {
                 epoch: self.epoch,
@@ -222,7 +227,7 @@ impl Body {
             };
             if let Some(a) = self
                 .asph
-                .step(&mut self.vit, h, at0, blood_down, p, &mut sink)
+                .step(&mut self.vit, h, at0, blood_down, thin, p, &mut sink)
             {
                 if !self.water.in_water {
                     self.airway = a;

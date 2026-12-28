@@ -12,7 +12,7 @@ use crate::state::{ControlKind, Person, WorldState};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
-use we_contracts::effect::{Party, WoundSpec};
+use we_contracts::effect::{FoodAt, Party, WoundSpec};
 use we_contracts::scales::WoundKind;
 use we_core::id::{ActorId, PersonId, SiteId};
 use we_core::sched::Lod;

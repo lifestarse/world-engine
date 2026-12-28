@@ -203,11 +203,38 @@ pub fn essential_fat_frac(sex: Option<Sex>) -> f64 {
     by_sex(sex, 0.12, 0.03, 0.075)
 }
 
-/// Total body water, L (Watson 1980, Am J Clin Nutr 33:27).
+/// From this age on the adult formula of body water holds alone \[unverified\].
+const TBW_ADULT_Y: f64 = 16.0;
+/// Over so many years before it the formula of a child passes into it, so nobody's water jumps on a birthday
+/// \[unverified\].
+const TBW_MIX_Y: f64 = 2.0;
+/// Least and most share of the mass that is water \[unverified\].
+const TBW_SHARE: (f64, f64) = (0.3, 0.8);
+
+/// Total body water, L: of an adult by Watson 1980 (Am J Clin Nutr 33:27), of a child by Mellits and Cheek 1970
+/// \[unverified\]. The adult formula would give a baby more water than it weighs.
 pub fn tbw_l(kg: f64, cm: f64, age: f64, sex: Option<Sex>) -> f64 {
-    let m = 2.447 - 0.09516 * age + 0.1074 * cm + 0.3362 * kg;
-    let f = -2.097 + 0.1069 * cm + 0.2466 * kg;
-    by_sex(sex, f, m, (m + f) / 2.0)
+    let grown = {
+        let m = 2.447 - 0.09516 * age + 0.1074 * cm + 0.3362 * kg;
+        let f = -2.097 + 0.1069 * cm + 0.2466 * kg;
+        by_sex(sex, f, m, (m + f) / 2.0)
+    };
+    let child = {
+        let m = if cm <= 132.7 {
+            -1.927 + 0.465 * kg + 0.045 * cm
+        } else {
+            -21.993 + 0.406 * kg + 0.209 * cm
+        };
+        let f = if cm <= 110.8 {
+            0.076 + 0.507 * kg + 0.013 * cm
+        } else {
+            -10.313 + 0.252 * kg + 0.154 * cm
+        };
+        by_sex(sex, f, m, (m + f) / 2.0)
+    };
+    let adult = clamp01((age - (TBW_ADULT_Y - TBW_MIX_Y)) / TBW_MIX_Y);
+    let l = child + (grown - child) * adult;
+    l.clamp(TBW_SHARE.0 * kg, TBW_SHARE.1 * kg)
 }
 
 /// Remembered once-only reserve events.
@@ -283,7 +310,7 @@ pub struct StepLosses {
     pub insensible_ml: Option<f64>,
     /// \[NEW\] 8.10 extra energy demand, kcal/day.
     pub extra_kcal_day: f64,
-    /// \[NEW\] Water lost in a food poisoning over the step, ml.
+    /// \[NEW\] Water an adult loses in a food poisoning over the step, ml; a smaller body loses less.
     pub purge_ml: f64,
 }
 
@@ -331,6 +358,12 @@ impl Reserves {
     pub(crate) fn tbw_of(&self) -> f64 {
         let k = self.mass_k;
         k * tbw_l(self.kg0 / k, self.cm / math::cbrt(k), self.age, self.sex)
+    }
+    /// The water of this body over that of the adult the losses in a sickness are told for, at most 1: a child loses the
+    /// same share of its water as an adult does.
+    fn loss_share(&self) -> f64 {
+        let adult = self.mass_k * tbw_l(70.0, 175.0, 30.0, self.sex);
+        (self.tbw0_l / adult).min(1.0)
     }
     /// Water norm of the mass now, ml/day: that of a human of the same build (`water_norm_for`), by Kleiber's law.
     pub(crate) fn norm_of(&self) -> f64 {
@@ -662,10 +695,11 @@ impl Reserves {
         }
         let out = water
             + loss.sweat_ml
-            + p.cfg.vomit_ml * f64::from(loss.vomit)
-            + p.cfg.diarrhea_ml * f64::from(loss.diarrhea)
             + loss.diuresis_ml
-            + loss.purge_ml;
+            + self.loss_share()
+                * (p.cfg.vomit_ml * f64::from(loss.vomit)
+                    + p.cfg.diarrhea_ml * f64::from(loss.diarrhea)
+                    + loss.purge_ml);
         self.water_def_ml = (self.water_def_ml + out - ml_abs).max(0.0);
         // events
         let pct = self.dehydration_pct();
@@ -774,7 +808,8 @@ pub struct NeedsView {
 
 impl Needs {
     /// Start state (owner): woke at 07:00 local, not more than 16 h ago; S at wake = s_norm; food
-    /// store 1/3 day of BMR; water 1/4 of the daily norm (as a deficit).
+    /// store 1/3 day of BMR; water 1/4 of the daily norm (as a deficit). On a longer day than ours both are those of
+    /// ours: a body does not come into the world thirsty because its planet turns slowly.
     pub fn start(
         reserves: Reserves,
         now_min: f64,
@@ -785,9 +820,10 @@ impl Needs {
         let wake_local = START_WAKE_FRACTION * day_min;
         let ago = (local_min - wake_local).rem_euclid(day_min).min(NORM_WAKE);
         let mut r = reserves;
-        r.store_kcal = r.kcal_per_min() * day_min / 3.0;
-        let cap = r.water_cap(day_min, p);
-        r.water_def_ml = (cap - 0.25 * r.water_norm_ml_day * day_min / EARTH_DAY_MIN).max(0.0);
+        let part = day_min.min(EARTH_DAY_MIN);
+        r.store_kcal = r.kcal_per_min() * part / 3.0;
+        let cap = r.water_cap(part, p);
+        r.water_def_ml = (cap - 0.25 * r.water_norm_ml_day * part / EARTH_DAY_MIN).max(0.0);
         Needs {
             sleep: SleepAnchor::awake(now_min - ago, s_norm()),
             reserves: r,

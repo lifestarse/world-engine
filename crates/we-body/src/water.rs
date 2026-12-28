@@ -505,22 +505,64 @@ impl Asphyxia {
     }
     /// One step; returns the airway to show on land (None = leave unchanged). A compressed body whose debt has
     /// reached the faint line does not stay conscious, also when another faint ended meanwhile. `blood_down`:
-    /// the blood loss alone keeps the body unconscious, so a repaid debt does not wake it.
+    /// the blood loss alone keeps the body unconscious, so a repaid debt does not wake it. `thin` = the share of the
+    /// breath that is lost because the air holds too little oxygen (`thin_air`); the larger loss counts.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         vit: &mut Vitals,
         dt: f64,
         at0: f64,
         blood_down: bool,
+        thin: f64,
         p: &BodyParams,
         sink: &mut Sink<'_>,
     ) -> Option<AirwayState> {
-        if self.crush.is_none() && self.hypoxia_s <= 0.0 {
+        // In thin air the breath that is left repays the debt as good air does, so only a loss that outruns it adds up.
+        let drift = thin - CRUSH_REPAY_PER_S * (1.0 - thin);
+        if self.crush.is_none() && self.hypoxia_s <= 0.0 && drift <= 0.0 {
             return None;
         }
         let (vent, left) = self.crush.unwrap_or((1.0, 0.0));
         let on = dt.min(left);
-        let rate = 1.0 - vent;
+        let was = self.hypoxia_s;
+        self.owe((1.0 - vent).max(thin), on, at0, vit, p, sink);
+        let off = dt - on;
+        if off > 0.0 && vit.alive {
+            if drift > 0.0 {
+                self.owe(drift, off, at0 + on, vit, p, sink);
+            } else if drift < 0.0 {
+                let was = self.hypoxia_s;
+                self.hypoxia_s = (self.hypoxia_s + off * drift).max(0.0);
+                if was > 0.0 && self.hypoxia_s <= 0.0 && vit.loc_cause == Some(LocCause::Asphyxia) {
+                    vit.end_faint(blood_down, Cause::Breathing, sink, at0 + on - was / drift);
+                }
+            }
+        }
+        let left = left - on;
+        self.crush = if left > 0.0 { Some((vent, left)) } else { None };
+        if self.crush.is_none() && self.hypoxia_s <= 0.0 && was <= 0.0 && on <= 0.0 {
+            return None;
+        }
+        Some(if self.crush.is_some() {
+            AirwayState::Choking
+        } else if self.hypoxia_s > 0.0 {
+            AirwayState::Gasping
+        } else {
+            AirwayState::Normal
+        })
+    }
+
+    /// The debt grows by `rate` a second for `on` seconds: the faint and the death come at their own instants.
+    fn owe(
+        &mut self,
+        rate: f64,
+        on: f64,
+        at0: f64,
+        vit: &mut Vitals,
+        p: &BodyParams,
+        sink: &mut Sink<'_>,
+    ) {
         let before = self.hypoxia_s;
         self.hypoxia_s += rate * on;
         let loc = p.cfg.crush_loc_s;
@@ -538,28 +580,21 @@ impl Asphyxia {
                 vit.die(DeathCause::Asphyxia, sink, at0 + (death - before) / rate);
             }
         }
-        let off = dt - on;
-        if off > 0.0 && vit.alive {
-            let was = self.hypoxia_s;
-            self.hypoxia_s = (self.hypoxia_s - off * CRUSH_REPAY_PER_S).max(0.0);
-            if was > 0.0 && self.hypoxia_s <= 0.0 && vit.loc_cause == Some(LocCause::Asphyxia) {
-                vit.end_faint(
-                    blood_down,
-                    Cause::Breathing,
-                    sink,
-                    at0 + on + was / CRUSH_REPAY_PER_S,
-                );
-            }
+    }
+}
+
+/// Share of the oxygen of the home air under which a breath begins to fall short, and over how much less it is worth
+/// nothing \[unverified\].
+const THIN_FROM: f64 = 0.5;
+const THIN_OVER: f64 = 0.3;
+
+/// Share of the breath that is lost in air with so little oxygen. 0 where either pressure is not known.
+pub fn thin_air(o2_hpa: Option<f64>, o2_home_hpa: Option<f64>) -> f64 {
+    match (o2_hpa, o2_home_hpa) {
+        (Some(o2), Some(home)) if home > 0.0 => {
+            ((THIN_FROM - o2 / home) / THIN_OVER).clamp(0.0, 1.0)
         }
-        let left = left - on;
-        self.crush = if left > 0.0 { Some((vent, left)) } else { None };
-        Some(if self.crush.is_some() {
-            AirwayState::Choking
-        } else if self.hypoxia_s > 0.0 {
-            AirwayState::Gasping
-        } else {
-            AirwayState::Normal
-        })
+        _ => 0.0,
     }
 }
 

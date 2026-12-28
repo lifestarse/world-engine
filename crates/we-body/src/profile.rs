@@ -110,7 +110,14 @@ pub struct PopulationParams {
     pub mass_k: f64,
     /// \[NEW\] How much warmer than a human the species lives, C; 0 = human. The heat model reads air and water less this.
     pub heat_shift_c: f64,
+    /// \[NEW\] Partial pressure of oxygen in the air the species is made for, hPa; None = not known, thin air then does
+    /// nothing to it.
+    #[serde(default)]
+    pub o2_home_hpa: Option<f64>,
 }
+
+/// \[NEW\] Partial pressure of oxygen a human body is made for, hPa.
+pub const O2_HOME_HPA: f64 = 212.0;
 
 impl Default for PopulationParams {
     fn default() -> Self {
@@ -123,6 +130,7 @@ impl Default for PopulationParams {
             bmi_sd_frac: BMI_SD_FRAC,
             mass_k: 1.0,
             heat_shift_c: 0.0,
+            o2_home_hpa: Some(O2_HOME_HPA),
         }
     }
 }
@@ -157,6 +165,7 @@ pub fn population_params(
         bmi_sd_frac: BMI_SD_FRAC,
         mass_k: 1.0,
         heat_shift_c: 0.0,
+        o2_home_hpa: Some(O2_HOME_HPA),
     }
 }
 

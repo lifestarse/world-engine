@@ -70,7 +70,7 @@ pub mod prelude {
     pub use crate::genesis::*;
     pub use crate::items::*;
     pub use crate::keys::*;
-    pub use crate::larder::*;
+    pub use crate::larder::{Larder, Lot, MarketData, Ware};
     pub use crate::lump::*;
     pub use crate::perception::*;
     pub use crate::ports::*;

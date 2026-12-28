@@ -686,6 +686,18 @@ impl<S: EventStore> Engine<S> {
         run.next
     }
 
+    /// Works a lump out up to `at` and books what left it. None = nothing changed.
+    pub(crate) fn bring_lump(
+        &mut self,
+        lump: &Lump,
+        spot: Option<Spot>,
+        at: Instant,
+        about: &str,
+    ) -> Option<Lump> {
+        let run = self.become_by(lump, spot, at, about);
+        self.take_over(run)
+    }
+
     /// The lump of a thing as it lies in its place: what lies open there is in no ground and under no stones any more.
     fn bedded(&self, it: &Item) -> Option<(Lump, Option<Spot>)> {
         let mut lump = it.lump.clone()?;
@@ -864,8 +876,7 @@ impl<S: EventStore> Engine<S> {
                 bed: lump.bed,
                 wet: false,
             };
-            let run = self.become_by(&lump, Some(spot), at, "stray remains");
-            let next = self.take_over(run);
+            let next = self.bring_lump(&lump, Some(spot), at, "stray remains");
             if let (Some(next), Some(s)) = (next, self.st.strays.get_mut(i)) {
                 s.lump = next;
             }

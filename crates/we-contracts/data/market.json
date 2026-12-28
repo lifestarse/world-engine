@@ -7,6 +7,6 @@
   "groceries": {"price_x": 1.0, "share": 0.8},
   "grain": {"price_x": 0.8, "share": 0.2}
  },
- "cookshop": {"spec": "portion"},
+ "cookshop": "portion",
  "cook_way": ["boil", "bake", "roast"]
 }
