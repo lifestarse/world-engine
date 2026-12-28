@@ -184,6 +184,18 @@ impl Body {
                     return open;
                 }
             }
+            // What a dressing still does something for (`apply_bandage`), the same wounds `signs::wound_need` asks it for:
+            // the undressed and the infected nobody has cleaned, whether they bleed or not.
+            AidKind::Bandage => {
+                return self.wounds
+                    .iter()
+                    .filter(|w| (w.healed < 1.0 && w.treated == Treatment::None) || (w.infected && !w.cleaned))
+                    .max_by(|a, b| {
+                        let bare = |w: &Wound| if w.treated == Treatment::None && w.tourniquet_s.is_none() { w.bleed_ml_min } else { 0.0 };
+                        bare(a).total_cmp(&bare(b)).then(a.severity.cmp(&b.severity)).then(b.id.cmp(&a.id))
+                    })
+                    .map(|w| w.id);
+            }
             _ => {}
         }
         self.wounds

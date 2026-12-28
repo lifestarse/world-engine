@@ -731,6 +731,13 @@ pub enum VisibleSign {
     Coughing,
     Sweating,
     Clutching(BodyPart),
+    /// Of dead flesh, by its state: colder than who touches it, frozen, stiff, dried out, rotting, down to the bones.
+    Cold,
+    Frozen,
+    Stiff,
+    DriedOut,
+    Rotting,
+    Bones,
 }
 
 scale!(
@@ -757,6 +764,7 @@ impl VisibleSign {
             | VisibleSign::Still
             | VisibleSign::InWater
             | VisibleSign::StrugglingInWater
+            | VisibleSign::Bones
             | VisibleSign::Limp => ViewRange::Far,
             VisibleSign::FaceDownInWater
             | VisibleSign::HeadUnder
@@ -764,11 +772,16 @@ impl VisibleSign {
             | VisibleSign::Blood
             | VisibleSign::Wet
             | VisibleSign::BreathHeavy
+            | VisibleSign::DriedOut
+            | VisibleSign::Rotting
             | VisibleSign::Shivering => ViewRange::Mid,
             VisibleSign::BloodOn(_)
             | VisibleSign::Pale
             | VisibleSign::Coughing
             | VisibleSign::Sweating
+            | VisibleSign::Cold
+            | VisibleSign::Frozen
+            | VisibleSign::Stiff
             | VisibleSign::Clutching(_) => ViewRange::Near,
         }
     }

@@ -348,14 +348,15 @@ pub fn run(f: &XFrame, x: &XFacts, phys: &dyn Physics, roll: &RollCtx) -> XResul
                 match &f.destination {
                     Some(XEnt::OwnBag) => eff.push(item_to(i, Ent::Actor(me), "bag")),
                     Some(XEnt::Item(c)) => eff.push(item_to(i, Ent::Item(*c), "in")),
-                    _ => {}
+                    // It lies hidden here; what he had on him he lays down.
+                    _ => {
+                        let on_me = x.items.get(&i).is_some_and(|it| x.on_person(it, me));
+                        if let Some(p) = x.place.filter(|_| on_me) {
+                            eff.push(item_to(i, Ent::Place(p), "place"));
+                        }
+                    }
                 }
-                eff.push(SocEffect::State {
-                    who: Ent::Item(i),
-                    key: "hidden".into(),
-                    on: true,
-                    vals: vals(vec![("quality", Val::Int(i64::from(degree.unwrap_or(1))))]),
-                });
+                eff.push(st(Ent::Item(i), "hidden", true));
             }
             for w in &detected {
                 for i in f.items() {

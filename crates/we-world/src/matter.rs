@@ -35,6 +35,23 @@ const ID: &str = "x";
 /// Who deals with a thing finds it as it was at most this long ago.
 const NEAR_AGE: Span = Span(3_600_000);
 
+/// The gas by which rot is smelt, and how long a stretch tells how much of it comes out.
+const STENCH: &str = "ammonia";
+const STENCH_OVER: Span = Span(600_000);
+
+/// Whether a lump stands too far back for who deals with it or looks at it.
+fn is_old(lump: &Lump, at: Instant) -> bool {
+    at.since(lump.aged_to) > NEAR_AGE
+}
+
+/// What the laws make of a lump: the lump, where its matter went and what of it, None where nothing could be told; and why
+/// not all could.
+#[derive(Default)]
+struct Become {
+    next: Option<(Lump, Sink, Stuff)>,
+    gaps: Vec<(&'static str, String)>,
+}
+
 /// Where a lump lies, as far as the laws ask.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Spot {
@@ -72,13 +89,14 @@ fn tell_gravity(file: &mut Value, g: f64) -> bool {
     true
 }
 
-fn numbers(shape: &Shape) -> [(&'static str, f64); 5] {
+fn numbers(shape: &Shape) -> [(&'static str, f64); 6] {
     [
         ("skin", shape.skin_m2),
         ("size", shape.size_m),
         ("thick", shape.thick_m),
         ("inner_k", shape.inner_k),
         ("bare", shape.bare),
+        ("cover", shape.cover),
     ]
 }
 
@@ -226,8 +244,46 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Brings a lump to `at` and books what left it. It has the stamp it reached: where the air is unknown that is the first
-    /// unknown instant, and the rest is made up later. None = nothing changed; the reason is a gap.
+    /// What becomes of a lump up to `at`, without changing the world. It has the stamp it reached: where the air is
+    /// unknown that is the first unknown instant, and the rest is made up later.
+    fn become_by(&self, lump: &Lump, spot: Option<Spot>, at: Instant, about: &str) -> Become {
+        let mut out = Become::default();
+        let Some((book, thing)) = self.matter_book() else {
+            out.gaps.push((
+                "world.matter.no_book",
+                "no laws of matter are described".into(),
+            ));
+            return out;
+        };
+        let Some(spot) = spot else {
+            out.gaps
+                .push(("world.matter.air", format!("no place: {about}")));
+            return out;
+        };
+        let (cells, reached) = match self.around(&spot, lump.aged_to, at) {
+            Ok(cells) => (cells, at),
+            Err((cells, unknown)) => {
+                out.gaps
+                    .push(("world.matter.air", format!("{}: unknown", spot.site)));
+                (cells, unknown)
+            }
+        };
+        if cells.is_empty() {
+            return out;
+        }
+        match run_through(&book, &thing, lump, lump.aged_to, &cells) {
+            Ok((mut next, gained)) => {
+                next.aged_to = reached;
+                out.next = Some((next, spot.sink(), gained));
+            }
+            Err(e) => out
+                .gaps
+                .push(("world.matter.halted", format!("{about}: {e}"))),
+        }
+        out
+    }
+
+    /// Brings a lump to `at` and books what left it. None = nothing changed; the reason is a gap.
     fn bring_lump(
         &mut self,
         lump: &Lump,
@@ -235,35 +291,46 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
         about: &str,
     ) -> Option<Lump> {
-        let Some((book, thing)) = self.matter_book() else {
-            self.gap("world.matter.no_book", "no laws of matter are described");
-            return None;
-        };
-        let Some(spot) = spot else {
-            self.gap("world.matter.air", format!("no place: {about}"));
-            return None;
-        };
-        let (cells, reached) = match self.around(&spot, lump.aged_to, at) {
-            Ok(cells) => (cells, at),
-            Err((cells, unknown)) => {
-                self.gap("world.matter.air", format!("{}: unknown", spot.site));
-                (cells, unknown)
-            }
-        };
-        if cells.is_empty() {
-            return None;
+        let run = self.become_by(lump, spot, at, about);
+        for (code, about) in run.gaps {
+            self.gap(code, about);
         }
-        match run_through(&book, &thing, lump, lump.aged_to, &cells) {
-            Ok((mut next, gained)) => {
-                next.aged_to = reached;
-                self.st.matter_out.out(spot.sink(), &gained);
-                Some(next)
-            }
-            Err(e) => {
-                self.gap("world.matter.halted", format!("{about}: {e}"));
-                None
-            }
+        let (next, sink, gained) = run.next?;
+        self.st.matter_out.out(sink, &gained);
+        Some(next)
+    }
+
+    /// The lump of a thing as it lies in its place: what lies open there is in no ground any more.
+    fn bedded(&self, it: &Item) -> Option<(Lump, Option<Spot>)> {
+        let mut lump = it.lump.clone()?;
+        let spot = self.spot_of(it);
+        if spot.is_some_and(|s| s.bed == Bed::Open) {
+            lump.bed = Bed::Open;
         }
+        Some((lump, spot))
+    }
+
+    /// The matter of a thing as who looks at it now finds it. Looking is no input of the log, so nothing is stored: the
+    /// decision that follows brings it to the same instant by the same steps (`bring_near`).
+    pub(crate) fn lump_seen(&self, it: &Item) -> Option<Lump> {
+        let now = self.st.now;
+        let (lump, spot) = self.bedded(it)?;
+        if !is_old(&lump, now) {
+            return Some(lump);
+        }
+        let run = self.become_by(&lump, spot, now, it.spec.as_str());
+        Some(run.next.map_or(lump, |(next, _, _)| next))
+    }
+
+    /// The gas of rot that comes out of a thing now, kg/s: what the laws give in the next minutes. None = nobody knows.
+    pub(crate) fn stench_kg_s(&self, it: &Item, lump: &Lump) -> Option<f64> {
+        let (book, thing) = self.matter_book()?;
+        let spot = self.spot_of(it)?;
+        let now = self.st.now;
+        let cells = self.around(&spot, now, now + STENCH_OVER).ok()?;
+        let (_, gained) = run_through(&book, &thing, lump, now, &cells).ok()?;
+        let kg = gained.get(STENCH).map_or(0.0, |g| g.kg());
+        Some(kg.max(0.0) / STENCH_OVER.as_seconds_f64())
     }
 
     /// Brings one thing to `at` and stores it. What has next to nothing left is gone.
@@ -271,14 +338,10 @@ impl<S: EventStore> Engine<S> {
         let Some(it) = self.st.items.get(id) else {
             return;
         };
-        let Some(mut lump) = it.lump.clone().filter(|l| l.aged_to < at) else {
+        let Some((lump, spot)) = self.bedded(it).filter(|(l, _)| l.aged_to < at) else {
             return;
         };
-        let spot = self.spot_of(it);
         let about = it.spec.as_str().to_string();
-        if spot.is_some_and(|s| s.bed == Bed::Open) {
-            lump.bed = Bed::Open;
-        }
         let Some(next) = self.bring_lump(&lump, spot, at, &about) else {
             return;
         };
@@ -300,10 +363,7 @@ impl<S: EventStore> Engine<S> {
         let items = &self.st.items;
         let near = items
             .iter()
-            .filter(|it| {
-                let old = |l: &Lump| at.since(l.aged_to) > NEAR_AGE;
-                it.lump.as_ref().is_some_and(old)
-            })
+            .filter(|it| it.lump.as_ref().is_some_and(|l| is_old(l, at)))
             .filter(|it| match items.root(&it.at) {
                 Some(ItemAt::Person { holder, .. }) => *holder == me,
                 Some(ItemAt::Place { holder, .. }) => Some(*holder) == here,

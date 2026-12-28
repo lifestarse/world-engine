@@ -11,6 +11,7 @@ use crate::trace::{channel_of, life_of, TraceEnv};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::actions::EntityId;
+use we_contracts::acts::RoleFill;
 use we_contracts::effect::{Effect, Location, Signature, ThingSpec, TraceKind, WoundSpec};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{ActorId, PlaceId, SpecKey, StateKey, TraceKey};
@@ -569,6 +570,21 @@ fn step_effects(
     }
 }
 
+/// The work is over and nobody said where to put the tool: the worker keeps his own, and lays back one that is not his.
+fn keeps_tool(ctx: &OutcomeCtx<'_>, plan: &Plan, step: &Step) -> bool {
+    let tool = match plan.frame.roles.get(&Role::Instrument) {
+        Some(RoleFill::Entity(e)) => Some(e),
+        _ => ctx.ruling.and_then(|r| r.bind.get(&Role::Instrument)),
+    };
+    step.prim == Prim::Release
+        && step.entity(Role::Destination).is_none()
+        && tool.is_some()
+        && step.entity(Role::Patient) == tool
+        && tool
+            .and_then(|t| ctx.facts.entity(t))
+            .is_some_and(|e| e.mine || e.held)
+}
+
 /// The outcome of a plan at a degree (s11 3.9). 'degree' None = no roll = full success.
 pub fn outcome(
     ctx: &OutcomeCtx<'_>,
@@ -582,6 +598,9 @@ pub fn outcome(
     if d >= 1 {
         let stretch = need_stretch(ctx, plan, seconds);
         for (k, step) in plan.steps.iter().enumerate() {
+            if keeps_tool(ctx, plan, step) {
+                continue;
+            }
             step_effects(ctx, step, k, stretch, degree, &mut effects);
         }
     } else if d <= -2 {

@@ -26,7 +26,7 @@
   "mild": 800,
   "severe": 3000
  },
- "taste_share": 0.1,
+ "taste_kg": 0.01,
  "spit_cut": 0.5,
  "vomit_window_min": 60,
  "vomit_cut": 0.6,

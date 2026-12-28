@@ -675,6 +675,22 @@ impl SocietyEngine {
             .unwrap_or(0)
     }
 
+    /// \[NEW\] The first of the lead order that lives on land, stands at `tier` in `year` and has sites there; without
+    /// one the lead species, whose refusal says why.
+    fn lead_at(&self, w: &World, year: Year, tier: TechTier) -> usize {
+        w.civ
+            .world
+            .lead_order()
+            .into_iter()
+            .find(|i| {
+                let s = &w.species[*i];
+                s.habitat != Habitat::Water
+                    && w.civ.tech_tier(s.id, year) == tier
+                    && self.geo(w, s, tier).1.has_sites()
+            })
+            .unwrap_or_else(|| self.lead(w, year))
+    }
+
     fn hist_input(
         &self,
         w: &World,

@@ -279,7 +279,8 @@ pub struct SpoilFile {
     pub rotten_shift: f64,
     pub duration_min: BTreeMap<String, f64>,
     pub fluid_loss_ml: BTreeMap<String, f64>,
-    pub taste_share: f64,
+    /// A mouthful on the tip of the tongue, kg, whatever the thing weighs. // [unverified]
+    pub taste_kg: f64,
     pub spit_cut: f64,
     pub vomit_window_min: f64,
     pub vomit_cut: f64,

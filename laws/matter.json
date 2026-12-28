@@ -3,11 +3,13 @@
   "nodes": {
    "piece": {
     "stuff": {
-     "protein": "10.5 kg",
+     "protein": "8.7 kg",
+     "collagen": "1.8 kg",
      "water": "42 kg",
      "fat": "13 kg",
      "bone_mineral": "3.7 kg",
-     "germs": "0.04 kg"
+     "muscle_fuel": "0.35 kg",
+     "gut_germs": "0.04 kg"
     },
     "T": "310 K",
     "par": {
@@ -15,7 +17,8 @@
      "size": "0.3 m",
      "thick": "0.2 m",
      "inner_k": "0.5 W m^-1 K^-1",
-     "bare": "0.1"
+     "bare": "0.1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -64,7 +67,8 @@
      "size": "0.12 m",
      "thick": "0.08 m",
      "inner_k": "0.5 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -113,7 +117,8 @@
      "size": "0.12 m",
      "thick": "0.01 m",
      "inner_k": "0.5 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -163,7 +168,8 @@
      "size": "0.1 m",
      "thick": "0.07 m",
      "inner_k": "0.25 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -210,7 +216,8 @@
      "size": "0.15 m",
      "thick": "0.15 m",
      "inner_k": "0.15 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -256,7 +263,8 @@
      "size": "0.2 m",
      "thick": "0.2 m",
      "inner_k": "2.5 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {
@@ -302,7 +310,8 @@
      "size": "0.1 m",
      "thick": "0.1 m",
      "inner_k": "0.5 W m^-1 K^-1",
-     "bare": "1"
+     "bare": "1",
+     "cover": "0 m^2 K W^-1"
     }
    },
    "here": {

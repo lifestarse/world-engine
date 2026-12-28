@@ -501,17 +501,64 @@ impl Reserves {
         }
     }
 
-    /// Add energy to the short-term store: debts are repaid first (refeeding rebuilds fat), overflow
-    /// above the cap goes to fat.
+    /// Builds tissue out of 'kcal': the way of `burn` back, by the same partition, until the lean tissue is what this
+    /// body has when nothing is missing; the rest becomes fat. So a hunger and the meal that ends it leave the
+    /// body as it was.
+    pub fn rebuild(&mut self, kcal: f64) {
+        if !(kcal > 0.0) {
+            return;
+        }
+        let missing = (self.lean0_kg - self.lean_kg).max(0.0);
+        if missing <= 0.0 {
+            self.store_fat(kcal);
+            return;
+        }
+        let a = FORBES_C * LEAN_KCAL_PER_KG;
+        // Below the floor of `burn` lean tissue was burnt alone, and is built alone up to what the curve begins at.
+        let f0 = self.fat_kg.max(1e-3);
+        // The most the fat can be over f0 before the lean tissue is whole; the energy it takes to come there.
+        let full = missing / FORBES_C;
+        let spent = |x: f64| a * x + FAT_KCAL_PER_KG * f0 * (math::exp(x) - 1.0);
+        let x = if kcal >= spent(full) {
+            full
+        } else {
+            // Newton on spent(x) = kcal, x = ln(F1/F0): convex and increasing, so from above it comes down to the root.
+            let mut x = full.min(kcal / a);
+            for _ in 0..60 {
+                let next = x - (spent(x) - kcal) / (a + FAT_KCAL_PER_KG * f0 * math::exp(x));
+                let next = next.clamp(0.0, full);
+                let done = (next - x).abs() <= 1e-13;
+                x = next;
+                if done {
+                    break;
+                }
+            }
+            x
+        };
+        let rest = (kcal - spent(x)).max(0.0);
+        self.lean_kg = if x >= full {
+            self.lean0_kg
+        } else {
+            self.lean_kg + FORBES_C * x
+        };
+        self.fat_kg += f0 * (math::exp(x) - 1.0);
+        self.kg = self.fat_kg + self.lean_kg;
+        if x >= full {
+            self.store_fat(rest);
+        }
+    }
+
+    /// Add energy to the short-term store: debts are repaid first, and with them the tissue they burnt; overflow above
+    /// the cap rebuilds what is still missing and goes to fat.
     fn credit(&mut self, kcal: f64, cap: f64) {
         let owed_before = (-self.store_kcal).max(0.0);
         self.store_kcal += kcal;
         let owed_after = (-self.store_kcal).max(0.0);
-        self.store_fat(owed_before - owed_after);
+        self.rebuild(owed_before - owed_after);
         if self.store_kcal > cap {
             let over = self.store_kcal - cap;
             self.store_kcal = cap;
-            self.store_fat(over);
+            self.rebuild(over);
         }
     }
     /// Draw energy from the short-term store; a growing debt burns tissue.

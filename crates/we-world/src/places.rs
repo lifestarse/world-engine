@@ -20,7 +20,7 @@
 //! Doors: every dwelling and every workplace under a roof has one (`we_sim::marks::door_of`), and who lives or works
 //! there holds its key. The state in the graph is the untouched one; the present state is that of the world
 //! (`Marks::door_now`), so an opened or locked door does not make the graph differ from that of the state.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::arena::Exit;
 use we_contracts::keys::{ExitId, PropKey};
 use we_contracts::scales::{DoorKind, Light, LinkKind, PlaceKind, PlaceMedium};
@@ -285,6 +285,28 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             .push(pid);
         if let Some(job) = p.econ.job.as_ref() {
             works.entry(occupation_at(job)).or_default().push(pid);
+        }
+    }
+    // A house does not go with who lived or worked in it: while a thing lies there, a dead body too, it stands.
+    let laid: BTreeSet<PlaceId> = st
+        .items
+        .iter()
+        .filter_map(|it| match &it.at {
+            we_contracts::items::ItemAt::Place { holder, .. } => Some(*holder),
+            _ => None,
+        })
+        .collect();
+    if !laid.is_empty() {
+        for (_, p) in st.people.iter().filter(|(_, p)| p.core.site == site) {
+            let label = dwelling_key(p);
+            if !homes.contains_key(&label) && laid.contains(&home_place_id(seed, site, &label)) {
+                homes.insert(label, (p.ext.address, Vec::new()));
+            }
+        }
+        for (id, occ) in workplaces(st, site) {
+            if laid.contains(&id) {
+                works.entry(occ).or_default();
+            }
         }
     }
     // The untouched door of a place under a roof, with the keys of who lives or works there.

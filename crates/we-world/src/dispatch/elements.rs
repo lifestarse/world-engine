@@ -26,12 +26,18 @@ use crate::engine::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts_material::common::{ent_key, MatEffect};
-use we_acts_material::elements::ports::{is_key_step, key_primitive, CARRIED_COALS_KG, SMOULDER_SHARE};
-use we_acts_material::elements::{data, grade_of, judge, outcome, ElFacts, ElFrame, ElGrade, ElItem, ElementPort, PortCall, PortReply};
+use we_acts_material::elements::ports::{
+    is_key_step, key_primitive, CARRIED_COALS_KG, SMOULDER_SHARE,
+};
+use we_acts_material::elements::{
+    data, grade_of, judge, outcome, ElFacts, ElFrame, ElGrade, ElItem, ElementPort, PortCall,
+    PortReply,
+};
 use we_contracts::actions::TargetRef;
 use we_contracts::body::Clothing;
 use we_contracts::effect::Effect;
 use we_contracts::items::{Item, ItemAt};
+use we_contracts::lump::{Grain, Sink, Stuff};
 use we_contracts::scales::{ItemState, PersonSlot, PlaceSlot};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
@@ -42,8 +48,14 @@ use we_core::time::Instant;
 use we_environ::error::EnvResult;
 use we_environ::fire::fuel::WOOD_FSP_PCT;
 use we_environ::fire::sources::{FireSource, SourceKind};
-use we_links::fire::acts::{new_source, source_area_m2, water_cooling_at_w, wood_moisture_pct, DROWN_KG_M2, POT_AREA_M2, QUENCH_HOLD_S, REHEAT_C};
-use we_links::fire::{point_flux_kw_m2, FireBody, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, FLAME_CONTACT_KW_M2, RAIN_OUT_MM_H};
+use we_links::fire::acts::{
+    new_source, source_area_m2, water_cooling_at_w, wood_moisture_pct, DROWN_KG_M2, POT_AREA_M2,
+    QUENCH_HOLD_S, REHEAT_C,
+};
+use we_links::fire::{
+    point_flux_kw_m2, FireBody, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, FLAME_CONTACT_KW_M2,
+    RAIN_OUT_MM_H,
+};
 use we_links::geom;
 use we_links::registry::Feature;
 use we_links::water::{dry_kg, pot_area, rain_kg, DRY_KG, SHELTER_COVER, TAKE_COVER};
@@ -94,12 +106,40 @@ pub struct ActFire {
     pub smoulder: bool,
     /// Who lit it last (who laid it, before that).
     pub by: ActorId,
+    /// The matter of the fuel that is not burnt yet, as far as it is known (the ledger counts it to the lumps).
+    #[serde(default, skip_serializing_if = "Stuff::is_empty")]
+    pub matter: Stuff,
 }
 
 impl ActFire {
     /// An empty stack.
     fn new(by: ActorId) -> ActFire {
-        ActFire { source: new_source(SourceKind::Campfire, 0.0, 0.0, false), smoulder: false, by }
+        ActFire {
+            source: new_source(SourceKind::Campfire, 0.0, 0.0, false),
+            smoulder: false,
+            by,
+            matter: Stuff::new(),
+        }
+    }
+
+    /// Takes out the matter that lies here beyond `fuel_kg` of the source: it has burnt, or gone with the fuel.
+    fn take_spent(&mut self) -> Stuff {
+        let all: Grain = self.matter.values().copied().sum();
+        let over = all.kg() - self.source.fuel_kg.max(0.0);
+        if !(over > 0.0) {
+            return Stuff::new();
+        }
+        let share = over / all.kg();
+        let mut spent = Stuff::new();
+        self.matter.retain(|kind, g| {
+            let part = g.part(share);
+            if part > Grain::ZERO {
+                spent.insert(kind.clone(), part);
+            }
+            *g -= part;
+            *g > Grain::ZERO
+        });
+        spent
     }
 
     /// Flame or embers, with something to burn.
@@ -133,12 +173,19 @@ impl ActFire {
     /// Seconds the fuel lasts at the rate of now.
     fn lasts_s(&self) -> EnvResult<f64> {
         let kg_s = self.source.burn_kg_h()? / 3600.0 * self.burn_share();
-        Ok(if kg_s > 0.0 { self.source.fuel_kg / kg_s } else { 0.0 })
+        Ok(if kg_s > 0.0 {
+            self.source.fuel_kg / kg_s
+        } else {
+            0.0
+        })
     }
 
     fn add(&mut self, kg: f64, moisture_pct: f64) {
         let s = &mut self.source;
-        s.moisture_pct = wood_moisture_pct(&[(s.moisture_pct / 100.0, s.fuel_kg), (moisture_pct / 100.0, kg)]);
+        s.moisture_pct = wood_moisture_pct(&[
+            (s.moisture_pct / 100.0, s.fuel_kg),
+            (moisture_pct / 100.0, kg),
+        ]);
         s.fuel_kg += kg;
         s.fuel0_kg += kg;
     }
@@ -162,7 +209,8 @@ impl ActFire {
     fn burn_minute(&mut self) {
         match self.source.burn_kg_h() {
             Ok(kg_h) if self.source.can_burn() => {
-                self.source.fuel_kg = (self.source.fuel_kg - kg_h / 60.0 * self.burn_share()).max(0.0);
+                self.source.fuel_kg =
+                    (self.source.fuel_kg - kg_h / 60.0 * self.burn_share()).max(0.0);
                 if self.source.fuel_kg <= 0.0 {
                     self.put_out();
                 }
@@ -183,21 +231,37 @@ pub struct HeldWater {
 
 /// The share done of the best shelter at a place, 0 to 1; only a finished one is cover for the judge.
 pub(super) fn shelter_share(features: &BTreeMap<PlaceId, Vec<Feature>>, place: PlaceId) -> f64 {
-    features.get(&place).into_iter().flatten().filter(|f| f.kind == SHELTER).fold(0.0, |best, f| best.max(f.frac))
+    features
+        .get(&place)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.kind == SHELTER)
+        .fold(0.0, |best, f| best.max(f.frac))
 }
 
 /// Fires and water that acts left in the world. Part of the snapshot; empty maps are left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ElementStore {
     /// The act-made fire of a place, which a frame names by the place.
-    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub fires: BTreeMap<PlaceId, ActFire>,
     /// Water by the vessel that holds it.
-    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub water: BTreeMap<ItemId, HeldWater>,
     /// The minute the fires have burned to; None while none burns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burnt_to: Option<i64>,
+    /// Matter of fuel that has burnt since the ledger was last kept (`Engine::book_ash`).
+    #[serde(skip)]
+    pub(super) spent: Vec<Stuff>,
 }
 
 impl ElementStore {
@@ -236,6 +300,8 @@ impl ElementStore {
 
     /// Drops the fires without fuel and stops the clock when none burns.
     fn settle(&mut self) {
+        let spent = self.fires.values_mut().map(ActFire::take_spent);
+        self.spent.extend(spent.filter(|s| !s.is_empty()));
         self.fires.retain(|_, f| f.source.fuel_kg > 0.0);
         if !self.any_burning() {
             self.burnt_to = None;
@@ -269,7 +335,11 @@ impl ElementStore {
             None => add,
             Some(w) => {
                 let kg = w.kg + add.kg;
-                HeldWater { kg, temp_c: (w.kg * w.temp_c + add.kg * add.temp_c) / kg, boiled: w.boiled && add.boiled }
+                HeldWater {
+                    kg,
+                    temp_c: (w.kg * w.temp_c + add.kg * add.temp_c) / kg,
+                    boiled: w.boiled && add.boiled,
+                }
             }
         };
         self.water.insert(id, mixed);
@@ -330,7 +400,11 @@ pub struct PortView {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementChange {
     /// Burnt, or laid on a fire. The water soaked into that part goes with it.
-    FuelUsed { item: ItemId, kg: f64 },
+    FuelUsed {
+        item: ItemId,
+        kg: f64,
+        place: PlaceId,
+    },
     /// Snow or ice that became water in a vessel.
     Melted { item: ItemId, kg: f64 },
     /// A torch, candle or lamp was lit or put out.
@@ -377,12 +451,27 @@ struct Load {
     moisture_pct: f64,
 }
 
-fn eff(who: &TargetRef, what: &str, key: &str, delta: impl Into<String>) -> (String, String, String, String) {
-    (ent_key(who), what.to_string(), key.to_string(), delta.into())
+fn eff(
+    who: &TargetRef,
+    what: &str,
+    key: &str,
+    delta: impl Into<String>,
+) -> (String, String, String, String) {
+    (
+        ent_key(who),
+        what.to_string(),
+        key.to_string(),
+        delta.into(),
+    )
 }
 
 fn done(state: &str, effects: Vec<(String, String, String, String)>) -> PortReply {
-    PortReply { ok: true, state: Some(state.into()), effects, ..PortReply::default() }
+    PortReply {
+        ok: true,
+        state: Some(state.into()),
+        effects,
+        ..PortReply::default()
+    }
 }
 
 /// The act was done and came to nothing.
@@ -391,14 +480,20 @@ fn spoiled() -> PortReply {
 }
 
 fn fail(reason: &str) -> PortReply {
-    PortReply { ok: false, reason: Some(reason.into()), ..PortReply::default() }
+    PortReply {
+        ok: false,
+        reason: Some(reason.into()),
+        ..PortReply::default()
+    }
 }
 
 /// The grade the call carries, else the one of its degree; an act without a check succeeds.
 fn grade(c: &PortCall) -> Result<ElGrade, &'static str> {
     match (c.grade, c.degree) {
         (Some(g), _) => Ok(g),
-        (None, Some(d)) => Degree::from_value(d).and_then(|d| grade_of(d, None).ok()).ok_or(BAD_DEGREE),
+        (None, Some(d)) => Degree::from_value(d)
+            .and_then(|d| grade_of(d, None).ok())
+            .ok_or(BAD_DEGREE),
         (None, None) => Ok(ElGrade::Full),
     }
 }
@@ -416,7 +511,11 @@ fn share(g: ElGrade) -> f64 {
 /// `small_pot`.
 fn tagged(spec: &str, tag: &str) -> bool {
     let key = if spec == "pot" { "small_pot" } else { spec };
-    data().world.tags.get(key).is_some_and(|t| t.iter().any(|x| x == tag))
+    data()
+        .world
+        .tags
+        .get(key)
+        .is_some_and(|t| t.iter().any(|x| x == tag))
 }
 
 /// A torch, candle or lamp: named by its item, lit and put out in the hand.
@@ -469,7 +568,11 @@ fn place_role(c: &PortCall, roles: &[&str]) -> Option<PlaceId> {
 }
 
 /// The thing a role names; it must be within reach.
-fn named<'a>(c: &PortCall, v: &'a PortView, roles: &[&str]) -> Result<Option<(ItemId, &'a PortItem)>, &'static str> {
+fn named<'a>(
+    c: &PortCall,
+    v: &'a PortView,
+    roles: &[&str],
+) -> Result<Option<(ItemId, &'a PortItem)>, &'static str> {
     match item_role(c, roles) {
         None => Ok(None),
         Some(i) => v.items.get(&i).map(|it| Some((i, it))).ok_or(NO_ITEM),
@@ -478,7 +581,10 @@ fn named<'a>(c: &PortCall, v: &'a PortView, roles: &[&str]) -> Result<Option<(It
 
 /// The first thing within reach that fits.
 fn first(v: &PortView, fits: impl Fn(ItemId, &PortItem) -> bool) -> Option<(ItemId, &PortItem)> {
-    v.items.iter().map(|(i, it)| (*i, it)).find(|(i, it)| fits(*i, it))
+    v.items
+        .iter()
+        .map(|(i, it)| (*i, it))
+        .find(|(i, it)| fits(*i, it))
 }
 
 /// An actor and the place his calls carry; None: they carry none.
@@ -511,13 +617,24 @@ fn load_of(c: &PortCall, id: ItemId, it: &PortItem) -> Result<Load, &'static str
         return Err(NO_FUEL);
     }
     let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
-    Ok(Load { item: id, kg, moisture_pct: 100.0 * wet_kg.max(0.0) / it.kg })
+    Ok(Load {
+        item: id,
+        kg,
+        moisture_pct: 100.0 * wet_kg.max(0.0) / it.kg,
+    })
 }
 
 /// The vessel an act heats water or snow in: the one the call names (`vessel`, the instrument of the
 /// frame), else the thing heated itself. No other is taken in its place.
-fn fire_vessel<'a>(c: &PortCall, v: &'a PortView, heated: Option<(ItemId, &'a PortItem)>) -> Result<(ItemId, &'a PortItem), &'static str> {
-    named(c, v, &["vessel"])?.or(heated).filter(|(_, it)| fireproof_vessel(it)).ok_or(NO_CONTAINER)
+fn fire_vessel<'a>(
+    c: &PortCall,
+    v: &'a PortView,
+    heated: Option<(ItemId, &'a PortItem)>,
+) -> Result<(ItemId, &'a PortItem), &'static str> {
+    named(c, v, &["vessel"])?
+        .or(heated)
+        .filter(|(_, it)| fireproof_vessel(it))
+        .ok_or(NO_CONTAINER)
 }
 
 /// A thing that smothers a fire: a blanket, a cloak, a spade for earth.

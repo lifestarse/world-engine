@@ -425,9 +425,9 @@ pub(crate) fn end_clock(st: &mut WorldState, pid: PersonId, at: Instant) {
 }
 
 /// `pass_off_screen` up to `to`, the end of a slice, for everybody whose site the NPC loop does not run
-/// (Background, Statistical). It runs before the deaths of the slice are settled. Every death falls on the
+/// (Background, Statistical), and for the small children of the others, whom their household tends (`life::tended`). It runs before the deaths of the slice are settled. Every death falls on the
 /// end of a slice, however the advance is split, so the clock of the dead stops there too (w1 6.1).
-pub(super) fn pass_unwatched(st: &mut WorldState, to: Instant) {
+pub(super) fn pass_unwatched(st: &mut WorldState, or: &WorldOracles, to: Instant) {
     let ids: Vec<PersonId> = st
         .people
         .iter()
@@ -435,6 +435,8 @@ pub(super) fn pass_unwatched(st: &mut WorldState, to: Instant) {
             st.sites
                 .get(p.core.site)
                 .is_some_and(|s| s.lod < Lod::Active)
+                || (p.control == crate::state::ControlKind::Npc
+                    && crate::life::tended(or, &p.core, st.now))
         })
         .map(|(id, _)| id)
         .collect();
@@ -612,7 +614,7 @@ pub fn advance_timed(
             out.push((carry, e));
         }
         out.extend(crate::lights::burn_lights(st, t));
-        pass_unwatched(st, t);
+        pass_unwatched(st, or, t);
         // Before the deaths of `t` are settled, as in the folds: the dead leave the body of their last day. It stops at
         // every birth, so that a fold can put the child's days into its order; here every midnight is a slice anyway.
         while statistical_days(st, or, &mut living, t, &mut out).is_some() {}
@@ -767,7 +769,12 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
                     let aged = fell
                         .iter()
                         .any(|d| d.person == Some(p) && d.hunter.is_none());
-                    (p, if aged { "lifespan" } else { "predator" }.to_string())
+                    let cause = if aged {
+                        crate::life::cause_of_span(st, or, p)
+                    } else {
+                        "predator".to_string()
+                    };
+                    (p, cause)
                 })
                 .collect();
             if let (Some(f), Some(focus)) = (run.fatal, run.body.person) {

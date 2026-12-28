@@ -8,6 +8,8 @@ use we_contracts::scales::{Manner, NeedKey, Role};
 
 /// The effort of standing by, MET: what the minutes the clock adds to an act are lived at.
 const REST_MET: f64 = 1.0;
+/// \[NEW\] \[unverified\] Putting a small thing into the bag, s.
+const STOW_S: i64 = 3;
 
 impl<S: EventStore> Engine<S> {
     /// A person whose stored data make no character sheet: a gap, once per person. His act is
@@ -101,6 +103,10 @@ impl<S: EventStore> Engine<S> {
                 );
             }
         }
+        // Who speaks of the dead, buries one or cares for a body means the person.
+        let of_persons = reg
+            .route(cat, &class)
+            .is_some_and(|f| typed::OF_PERSONS.contains(&f.as_str()));
         let mut roles = BTreeMap::new();
         let mut unbound = Vec::new();
         for (role, target) in &frame.roles {
@@ -110,6 +116,14 @@ impl<S: EventStore> Engine<S> {
                 | EntityRef::Stranger(h)
                 | EntityRef::Thing(h)
                 | EntityRef::Place(h) => self.sessions.get(&c).and_then(|s| s.resolve(h.0)),
+            };
+            // Who does something to a dead person does it to what is left of him, a thing like any other.
+            let key = match key {
+                Some(HKey::Actor(ActorId::Person(dead))) if !of_persons => {
+                    let left = we_sim::remains::remains_of(&self.st, dead);
+                    Some(left.map_or(HKey::Actor(ActorId::Person(dead)), HKey::Item))
+                }
+                k => k,
             };
             let (id, kind) = match key {
                 Some(HKey::Actor(a)) => (
@@ -212,7 +226,21 @@ impl<S: EventStore> Engine<S> {
         if let (None, Ok(plan)) = (scene, &plan) {
             self.reach_along(cat, actor, plan, &mut facts);
         }
-        let hands = plan.is_ok_and(|p| takes_hands(cat, &p));
+        let hands = plan.as_ref().is_ok_and(|p| takes_hands(cat, p));
+        let mut stowing = Span::ZERO;
+        if let (None, true, Ok(plan)) = (scene, hands, &plan) {
+            let put = self.free_hands_for(person, cat, plan, &af, &facts);
+            if !put.is_empty() {
+                stowing = Span::seconds(STOW_S * put.len() as i64);
+                let own = self.own_facts(person, cat, None);
+                facts.body = own.body;
+                for id in put.into_iter().map(TargetRef::Item) {
+                    if let Some(f) = own.entities.get(&id) {
+                        facts.entities.insert(id, f.clone());
+                    }
+                }
+            }
+        }
         let fam_id = reg.route(cat, &class);
         let family = fam_id
             .as_ref()
@@ -384,6 +412,16 @@ impl<S: EventStore> Engine<S> {
             undecided = ground;
             met = pace.and_then(we_acts::walk_met);
         }
+        if stowing > Span::ZERO {
+            for fx in &mut report.contract {
+                if let we_contracts::effect::Effect::Time { who, spent } = fx {
+                    if *who == actor {
+                        *spent = *spent + stowing;
+                        seconds += stowing.as_seconds_f64();
+                    }
+                }
+            }
+        }
         if scene.is_none() {
             // In a scene the scene charges the effort of the moment. It stands in one batch with the Time effect,
             // which says what the body has already lived.
@@ -469,6 +507,80 @@ impl<S: EventStore> Engine<S> {
             degree: if going { None } else { report.ledger.degree },
             by_leave: false,
         }
+    }
+
+    /// \[NEW\] Puts away into the bag what the hands still hold from an act before and this one does not name, as many
+    /// small things as it needs hands for: the flint after the fire, the half-eaten bread. What is too large for a bag
+    /// stays, and the act is refused for want of a hand. Returns what was put away.
+    fn free_hands_for(
+        &mut self,
+        person: PersonId,
+        cat: &ActsCatalog,
+        plan: &we_acts::Plan,
+        af: &ActFrame,
+        facts: &we_acts::Facts,
+    ) -> Vec<ItemId> {
+        use we_contracts::items::ItemAt;
+        use we_contracts::scales::{ItemSize, PersonSlot};
+        let named: BTreeSet<ItemId> = af
+            .roles
+            .values()
+            .filter_map(|f| match f {
+                RoleFill::Entity(TargetRef::Item(i)) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        let asked = plan
+            .steps
+            .iter()
+            .flat_map(|s| &cat.prim(s.prim).needs)
+            .filter_map(|n| match n {
+                we_acts::Need::Hands(n) => Some(usize::from(*n)),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let want = asked
+            .max(named.len())
+            .min(usize::from(we_body::locomotion::HANDS));
+        let short = want.saturating_sub(usize::from(typed::usable_hands(af, facts)));
+        if short == 0 {
+            return Vec::new();
+        }
+        let idle: Vec<ItemId> = self
+            .st
+            .items
+            .on(ActorId::Person(person))
+            .into_iter()
+            .filter(|it| {
+                matches!(
+                    it.at,
+                    ItemAt::Person {
+                        slot: PersonSlot::Hand,
+                        ..
+                    }
+                ) && it.size == ItemSize::Small
+                    && !named.contains(&it.id)
+                    && !self.st.attached.contains(&it.id)
+            })
+            .map(|it| it.id)
+            .take(short)
+            .collect();
+        let now = self.st.now;
+        idle.into_iter()
+            .filter(|item| {
+                self.apply_one(
+                    we_contracts::effect::Effect::ItemMoved {
+                        item: *item,
+                        to: ItemAt::Person {
+                            holder: ActorId::Person(person),
+                            slot: PersonSlot::Bag,
+                        },
+                    },
+                    now,
+                )
+            })
+            .collect()
     }
 
     /// An act that was not begun: it is told as such, with its reason.

@@ -10,7 +10,7 @@ const ZERO_C_K: f64 = 273.15;
 const PEELINGS: f64 = 0.10;
 const PEELINGS_KINDS: &[(&str, f64)] = &[];
 const GUTS: f64 = 0.15;
-const GUTS_KINDS: &[(&str, f64)] = &[("germs", 0.98)];
+const GUTS_KINDS: &[(&str, f64)] = &[("germs", 0.98), ("gut_germs", 0.9999)];
 const SHELLS: f64 = 0.55;
 const SHELLS_KINDS: &[(&str, f64)] = &[("dry_wood", 1.0), ("water", 0.5)];
 /// Butter out of milk: nearly all the fat, hardly any water \[unverified\].
@@ -331,8 +331,7 @@ pub fn outcome(
             }
         }
         ("taste", Some(p), Some(s)) => {
-            let unit = s.def().map_or(mass, |d| d.unit_kg);
-            let m = mass.min(unit * data().spoil.taste_share);
+            let m = mass.min(data().spoil.taste_kg);
             o.ingest(EntityId::Actor(me), "", p, s, m);
             o.now.push(MatEffect::State {
                 entity: EntityId::Actor(me),
@@ -507,7 +506,10 @@ pub fn outcome(
     for q in &v.quals {
         o.now.push(MatEffect::Qual(q.clone()));
     }
-    if !o.later.is_empty() || v.cost.passive_s > 0.0 {
+    if v.cost.attend {
+        // He stood by until it was done: the act has the whole time (`TypedVerdict::seconds`), and here it is over.
+        o.now.append(&mut o.later);
+    } else if !o.later.is_empty() || v.cost.passive_s > 0.0 {
         let then = std::mem::take(&mut o.later);
         o.now.push(MatEffect::Process {
             left_s: v.cost.passive_s,
@@ -571,7 +573,9 @@ fn heat_op(fs: &Foodstuff, m: CookMethod, seconds: f64, burnt: bool) -> MatterOp
         CookMethod::Smoke => marks.push("smoked".into()),
         _ => {}
     }
-    if burnt {
+    // Water does not burn.
+    let water = fs.lump.of("water") >= 0.99 * fs.lump.kg();
+    if burnt && !water {
         marks.push("burnt".into());
     }
     MatterOp::Heat {

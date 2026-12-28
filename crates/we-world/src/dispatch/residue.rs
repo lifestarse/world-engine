@@ -1949,6 +1949,9 @@ impl<S: EventStore> Engine<S> {
                 }
                 // The pipeline charged the time itself.
                 ActEffect::Time { .. } | ActEffect::Wait { .. } => {}
+                // The engine of the family says itself what was found and what goes on.
+                ActEffect::Found { .. } | ActEffect::ProcessControl { .. }
+                    if FOUND_BY_FAMILY.iter().any(|f| verb.starts_with(f)) => {}
                 // Lowered by we-acts (`AttemptReport.contract`), else of an owner not wired here
                 // yet (practice, found things, process control, non-gesture signals, needs and
                 // learning of beings that are not persons): recorded, not dropped.
@@ -1961,6 +1964,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 }
+
+/// The families whose own engines tell what an act of search or of standing by came to.
+const FOUND_BY_FAMILY: [&str; 4] = ["food.", "land.", "things_exchange.", "elements."];
 
 /// \[NEW\] Mass below which what is left of a consumed thing is gone, kg (one gram).
 pub const MASS_EPS_KG: f64 = 0.001;

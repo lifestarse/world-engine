@@ -90,7 +90,7 @@ pub(crate) fn lay_down(
         return None;
     };
     let r = &b.needs.reserves;
-    let Some(lump) = Lump::of_body(
+    let Some(mut lump) = Lump::of_body(
         r.kg,
         r.fat_kg,
         r.water_def_ml / 1000.0,
@@ -101,6 +101,8 @@ pub(crate) fn lay_down(
         out.extend(st.gap("sim.remains.matter", format!("{who:?}:{} kg", r.kg)));
         return None;
     };
+    // He lies in what he wore.
+    lump.shape.cover = we_body::thermal::CLO_R * b.clothing.clo.max(0.0);
     st.matter_out.came(Sink::Body, &lump.stuff);
     let item = match place {
         Some(holder) => put(

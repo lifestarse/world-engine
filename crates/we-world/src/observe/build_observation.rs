@@ -4,9 +4,57 @@ use super::*;
 use crate::dispatch::Ask;
 
 impl<S: EventStore> Engine<S> {
-    /// What is seen of a dead body that lies at a place. The closed set of signs has no word for rot.
+    /// What a person sees of the state of a thing that was alive: its matter as it is now. A hand's breadth away he also
+    /// feels whether it is cold to him.
+    fn matter_signs(
+        &self,
+        me: PersonId,
+        it: &we_contracts::items::Item,
+    ) -> Vec<we_contracts::body::VisibleSign> {
+        let body = self.st.people.get(me).and_then(|p| p.body.as_ref());
+        let warm_k = body.map(|b| b.thermal.core_c + 273.15);
+        it.lump
+            .as_ref()
+            .filter(|l| l.was.is_some())
+            .and_then(|_| self.lump_seen(it))
+            .map_or_else(Vec::new, |l| l.signs(warm_k))
+    }
+
+    /// How strong the smell of rot is at a place, by the gas that comes out of all that lies there open and by the air
+    /// it goes into: the air of a room that changes, or the wind over the ground between.
+    fn rot_smell(&self, here: PlaceId, site: SiteId, senses: &Senses) -> Option<Band4> {
+        let g = self.graphs.get(&site)?;
+        let lies = self.st.items.at_place(here).into_iter();
+        let kg_s: f64 = lies
+            .filter(|it| !it.hidden && it.lump.is_some())
+            .filter_map(|it| self.stench_kg_s(it, &self.lump_seen(it)?))
+            .sum();
+        if !(kg_s > 0.0) {
+            return None;
+        }
+        let m3_s = if g.indoors(here) {
+            let m3 = g.place(here)?.area_m2? * ROOM_HIGH_M;
+            m3 * we_environ::stock::ach(false) / 3600.0
+        } else {
+            // The plume of a source on the ground is about a seventh as wide and as high as it is long.
+            let w = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now)?;
+            let wide = PLUME_SPREAD * g.apart_m(here)?;
+            we_core::math::PI * wide * wide * w.wind_m_s.max(CALM_M_S)
+        };
+        let times = kg_s / m3_s / SMELT_KG_M3 * senses.smell;
+        match times {
+            t if !(t >= 1.0) => None,
+            t if t < 10.0 => Some(Band4::Mild),
+            t if t < 100.0 => Some(Band4::Strong),
+            _ => Some(Band4::Severe),
+        }
+    }
+
+    /// What is seen of a dead body that lies at a place.
     fn remains_signs(
         &self,
+        me: PersonId,
+        item: ItemId,
         here: PlaceId,
         site: SiteId,
         level: SightLevel,
@@ -23,7 +71,70 @@ impl<S: EventStore> Engine<S> {
         } else {
             VisibleSign::Posture(Posture::LieUp.arena(false))
         };
-        visible_at(&[lies, VisibleSign::Still], ViewRange::of_sight(level))
+        let mut signs = vec![lies, VisibleSign::Still];
+        if let Some(it) = self.st.items.get(item) {
+            signs.extend(self.matter_signs(me, it));
+        }
+        visible_at(&signs, ViewRange::of_sight(level))
+    }
+
+    /// The things that lie open at a place of the daily mode and are seen, the largest first.
+    fn things_seen(
+        &self,
+        s: &mut Session,
+        me: PersonId,
+        here: PlaceId,
+        senses: &Senses,
+        lux: Option<f64>,
+        apart: Option<f64>,
+        shown: &[ItemId],
+    ) -> Vec<SeenEntity> {
+        use we_contracts::body::{visible_at, ViewRange};
+        let (Some(lux), Some(d)) = (lux, apart) else {
+            return Vec::new();
+        };
+        let mut lies: Vec<_> = self.st.items.at_place(here);
+        lies.retain(|it| !it.hidden && !shown.contains(&it.id));
+        lies.sort_by(|a, b| b.mass_kg.total_cmp(&a.mass_kg).then(a.id.cmp(&b.id)));
+        let mut out = Vec::new();
+        for it in lies {
+            if out.len() >= SEEN_MAX {
+                break;
+            }
+            // As long as a block of water of its mass; he goes about the place, so a thing is seen as from half way.
+            let size = we_core::math::powf(it.mass_kg.max(0.0) / 1000.0, 1.0 / 3.0);
+            let level = we_perception::senses::light::sight_level(
+                (d / 2.0).max(1.0),
+                size,
+                lux * senses.lux_factor,
+                1.0,
+                senses.sight,
+                false,
+                false,
+            );
+            if level == SightLevel::None {
+                continue;
+            }
+            let was = it.lump.as_ref().is_some_and(|l| l.was.is_some());
+            out.push(SeenEntity {
+                who: EntityRef::Thing(Handle(s.handle(HKey::Item(it.id)))),
+                kind: EntityKind::Thing,
+                level,
+                bearing: None,
+                distance: apart.map(stage::dist_band),
+                signs: visible_at(&self.matter_signs(me, it), ViewRange::of_sight(level)),
+                name: None,
+                thing: Some(if was {
+                    ThingClass::Body
+                } else {
+                    ThingClass::Item
+                }),
+                what: SpecKey::new(it.spec.as_str()).ok(),
+                side_sign: None,
+                gesture: None,
+            });
+        }
+        out
     }
 
     /// Builds the observation of a session and stores its menu in the session.
@@ -186,7 +297,12 @@ impl<S: EventStore> Engine<S> {
                                 level,
                                 bearing: Some(bearing),
                                 distance: None,
-                                signs: Vec::new(),
+                                signs: self.st.items.get(it).map_or_else(Vec::new, |x| {
+                                    we_contracts::body::visible_at(
+                                        &self.matter_signs(pid, x),
+                                        we_contracts::body::ViewRange::of_sight(level),
+                                    )
+                                }),
                                 name: None,
                                 thing: Some(ThingClass::Item),
                                 what,
@@ -316,7 +432,7 @@ impl<S: EventStore> Engine<S> {
                 let apart = self.graphs.get(&site).and_then(|g| g.apart_m(here));
                 // The living first, then the dead, by id. A dead one is seen by the remains that lie here; only
                 // who died in a scene that still runs has his body on him.
-                let mut there: Vec<(bool, PersonId, SightLevel, bool)> = Vec::new();
+                let mut there: Vec<(bool, PersonId, SightLevel, Option<ItemId>)> = Vec::new();
                 if let Some(senses) = self.waking_senses(pid) {
                     for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
                         let Some(x) = self.st.people.get(o) else {
@@ -325,7 +441,7 @@ impl<S: EventStore> Engine<S> {
                         let level = self.daily_sight(&senses, lux, apart, o);
                         if level > SightLevel::None && !self.st.hidden_from(ActorId::Person(o), me)
                         {
-                            there.push((!x.core.alive, o, level, false));
+                            there.push((!x.core.alive, o, level, None));
                         }
                     }
                     for (o, item) in we_sim::remains::dead_at(&self.st, here) {
@@ -335,7 +451,7 @@ impl<S: EventStore> Engine<S> {
                         }
                         let level = self.daily_sight(&senses, lux, apart, o);
                         if level > SightLevel::None {
-                            there.push((true, o, level, true));
+                            there.push((true, o, level, Some(item)));
                         }
                     }
                 }
@@ -344,6 +460,7 @@ impl<S: EventStore> Engine<S> {
                 // A gesture is seen while its minute lasts: a daily decision takes at least one.
                 let fresh = self.st.now.saturating_add(Span::minutes(-1));
                 let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
+                let mut bodies: Vec<ItemId> = Vec::new();
                 for (dead, o, level, laid) in there {
                     let (who, name) = self.person_ref(s, pid, o);
                     // A name needs a face, as in a scene.
@@ -351,14 +468,19 @@ impl<S: EventStore> Engine<S> {
                     if !dead {
                         shown.push((o, who));
                     }
+                    let signs = match laid {
+                        Some(item) => {
+                            bodies.push(item);
+                            self.remains_signs(pid, item, here, site, level)
+                        }
+                        None => self.signs_seen(ActorId::Person(o), level, None),
+                    };
+                    // Bones have no face to know him by.
+                    let bare = signs.contains(&we_contracts::body::VisibleSign::Bones);
+                    let name = name.filter(|_| !(laid.is_some() && bare));
                     if let (EntityRef::Known(h), Some(n)) = (&who, &name) {
                         names.insert(*h, n.clone());
                     }
-                    let signs = if laid {
-                        self.remains_signs(here, site, level)
-                    } else {
-                        self.signs_seen(ActorId::Person(o), level, None)
-                    };
                     let gesture = self
                         .st
                         .marks
@@ -380,6 +502,9 @@ impl<S: EventStore> Engine<S> {
                         side_sign: None,
                         gesture,
                     });
+                }
+                if let Some(senses) = self.waking_senses(pid) {
+                    seen.extend(self.things_seen(s, pid, here, &senses, lux, apart, &bodies));
                 }
                 let me_a = we_core::id::ActorId::Person(pid);
                 for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
@@ -580,6 +705,16 @@ impl<S: EventStore> Engine<S> {
             if pushed {
                 felt.push(touch(FeltKind::Push, None));
             }
+        }
+        let nose = self.waking_senses(pid);
+        if let Some(strength) = nose.and_then(|n| self.rot_smell(here, p.core.site, &n)) {
+            felt.push(FeltItem {
+                kind: FeltKind::Rot,
+                from: None,
+                part: None,
+                strength: Some(strength),
+                bearing: None,
+            });
         }
         let ways = if tick_mode == TickMode::Daily {
             WAYS_KEPT
@@ -806,9 +941,13 @@ impl<S: EventStore> Engine<S> {
     /// site), at a place whose size nobody knows (`world.place.area`: he sees nobody there), or without a date because the calendar of the planet cannot tell it (`world.calendar`).
     /// It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
     /// which the live run and the replay both execute; looking is not an input of the log, so
-    /// `build_observation` must not change the world.
+    /// `build_observation` must not change the world. For the same reason it stores here what he has seen: the matter
+    /// near him as the laws have it now, which the observation told him by the same steps and kept nowhere.
     pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
         let person = self.sessions.get(&c).map(|s| s.person);
+        if let Some(p) = person {
+            self.bring_near(p, self.st.now);
+        }
         let site = person
             .and_then(|p| self.st.people.get(p))
             .map(|p| p.core.site);

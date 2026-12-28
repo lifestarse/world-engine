@@ -934,6 +934,11 @@ impl<S: EventStore> Engine<S> {
             }
             None => None,
         };
+        // The way he wants it done, by its name ("cremate").
+        f.manner = match af.roles.get(&Role::Topic) {
+            Some(RoleFill::Text(t)) if class.variants.contains_key(t.as_str()) => Some(t.clone()),
+            _ => None,
+        };
         let have = abilities(&facts.species);
         let site = self
             .st
@@ -998,6 +1003,18 @@ impl<S: EventStore> Engine<S> {
                 x.owners.insert(id.clone(), o);
             }
         }
+        if let Some(e) = &f.patient {
+            let dead = person_of(e).filter(|p| !self.lives(ActorId::Person(*p)));
+            let near = match dead.map(|p| we_sim::remains::remains_of(&self.st, p)) {
+                // The dead are where what is left of them is.
+                Some(left) => left
+                    .and_then(|i| self.st.items.get(i))
+                    .is_some_and(|it| self.item_reach(me, it, None, facts.place.id)),
+                None => facts.entity(e).is_some_and(|e| e.reach || e.held),
+            };
+            x.flags.insert("patient_near".into(), near);
+        }
+        x.place = Some(self.paf_place(facts));
         // The engine takes the partners out of the audience itself (`paf::resolve`).
         x.audience = facts.place.id.map(|here| {
             let mut v = self.st.whereabouts.present_at(here, self.st.now);
@@ -1051,6 +1068,32 @@ impl<S: EventStore> Engine<S> {
             return attending.map(|v| v.iter().copied().filter(|a| a.person().is_some()).collect());
         }
         None
+    }
+
+    /// The place of an act in the words of the family: what the catalogue says of it, room to move, and a grave where
+    /// somebody lies in the ground.
+    fn paf_place(&self, facts: &Facts) -> std::collections::BTreeSet<String> {
+        let mut out: std::collections::BTreeSet<String> = facts
+            .place
+            .props
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+        if out.contains("open") || out.contains("floor") {
+            out.insert("open_space".into());
+        }
+        let lies = facts.place.id.map(|p| self.st.items.at_place(p));
+        let grave = lies.unwrap_or_default().into_iter().any(|it| {
+            it.hidden
+                && it.lump.as_ref().is_some_and(|l| {
+                    l.bed == we_contracts::lump::Bed::Ground
+                        && l.was.as_ref().is_some_and(|w| w.person.is_some())
+                })
+        });
+        if grave {
+            out.insert("grave".into());
+        }
+        out
     }
 
     /// The dead person whose matter a thing is.

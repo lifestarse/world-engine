@@ -8,7 +8,7 @@ flows stands here, not in Rust.
 | File | What it holds |
 |---|---|
 | `library.json` | 592 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
-| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, 18 kinds, 11 reactions, 30 laws, carriers and two tests on kinds |
+| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, 23 kinds, 16 reactions, 36 laws, carriers and two tests on kinds |
 | `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet. Their air and the planet are examples of Earth |
 | `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney. Its air is that of Earth, as an example |
 | `hearths.json` | the same house with three hearths: `stove` (the one of `house.json`), `range` and `open_hearth`, which send part of the heat up the chimney |
@@ -137,7 +137,7 @@ The share of an open hearth leaves out the cold air that a fire draws through th
     we laws run laws/matter.json --for 3h --at 1h
     we laws why warm_stone water.dries --file laws/matter.json
 
-A piece is one node with its kinds in kg, its temperature and a few numbers of its shape. The same ten laws cool, freeze, dry and rot a dead body, a joint, a loaf and a log. Section 15 of [GUIDE.md](GUIDE.md)
+A piece is one node with its kinds in kg, its temperature and a few numbers of its shape. The same sixteen laws cool, freeze, dry and rot a dead body, a joint, a loaf and a log. Section 15 of [GUIDE.md](GUIDE.md)
 tells the words and the known limits. By hand, `warm_stone` goes from 37 C to about 28.0 C in 1 hour and 19.7 C in 3 hours, in air of 15 C. `lump` has no numbers of the air: a host tells them, and without a host only `water.freezes` acts there.
 
 ## What travels

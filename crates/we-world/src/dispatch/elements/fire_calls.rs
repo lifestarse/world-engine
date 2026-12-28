@@ -20,7 +20,12 @@ pub(super) fn bed_in_reach(area_m2: f64) -> bool {
 }
 
 pub(super) fn bed_m2(f: &ActFire) -> f64 {
-    source_area_m2(&PlaceFire { body: FireBody::Source(f.source.clone()), at: Xy::default(), label: FireLabel::Campfire, radius_m: 0.0 })
+    source_area_m2(&PlaceFire {
+        body: FireBody::Source(f.source.clone()),
+        at: Xy::default(),
+        label: FireLabel::Campfire,
+        radius_m: 0.0,
+    })
 }
 
 /// Water that puts a fire out, kg: none for a small flame; else what drowns the bed or, if that is less,
@@ -32,14 +37,20 @@ pub(super) fn quench_kg(f: &ActFire, water_c: f64, boil_c: f64) -> Result<f64, &
     }
     let cooled = watts / water_cooling_at_w(1.0, QUENCH_HOLD_S, water_c, boil_c);
     let area = bed_m2(f);
-    Ok(if bed_in_reach(area) { cooled.min(DROWN_KG_M2 * area) } else { cooled })
+    Ok(if bed_in_reach(area) {
+        cooled.min(DROWN_KG_M2 * area)
+    } else {
+        cooled
+    })
 }
 
 impl WorldPorts {
     /// The view of a call; numbers that are not finite are facts nobody knows.
     pub(super) fn view(&self, c: &PortCall) -> Result<PortView, &'static str> {
         let v = self.views.get(&view_key(c)).ok_or(NO_ENV)?;
-        let known = [v.air_c, v.humidity, v.rain_mm_h, v.boil_c].iter().all(|x| x.is_finite());
+        let known = [v.air_c, v.humidity, v.rain_mm_h, v.boil_c]
+            .iter()
+            .all(|x| x.is_finite());
         if known {
             Ok(v.clone())
         } else {
@@ -74,7 +85,11 @@ impl WorldPorts {
     }
 
     pub(super) fn burning_at(&self, place: PlaceId) -> Result<&ActFire, &'static str> {
-        self.store.fires.get(&place).filter(|f| f.burning()).ok_or(NO_FIRE)
+        self.store
+            .fires
+            .get(&place)
+            .filter(|f| f.burning())
+            .ok_or(NO_FIRE)
     }
 
     pub(super) fn fire_reply(&self, place: PlaceId) -> PortReply {
@@ -87,7 +102,13 @@ impl WorldPorts {
         };
         let at = TargetRef::Place(place);
         let kg = f.map_or(0.0, |f| f.source.fuel_kg);
-        done(state, vec![eff(&at, "fire", "state", state), eff(&at, "fire", "fuel_kg", format!("{kg:.2}"))])
+        done(
+            state,
+            vec![
+                eff(&at, "fire", "state", state),
+                eff(&at, "fire", "fuel_kg", format!("{kg:.2}")),
+            ],
+        )
     }
 
     /// A torch, candle or lamp is lit.
@@ -98,7 +119,10 @@ impl WorldPorts {
         if !it.lit {
             self.set_lit(id, true);
         }
-        done("lit", vec![eff(&TargetRef::Item(id), "light", "lit", "true")])
+        done(
+            "lit",
+            vec![eff(&TargetRef::Item(id), "light", "lit", "true")],
+        )
     }
 
     /// fire.kindle and fire.set: a light in the hand, or a fire of the thing named. A kindle that names no
@@ -121,7 +145,9 @@ impl WorldPorts {
         let load = match what {
             Some((id, it)) => Some(load_of(c, id, it)?),
             None if set || laid.is_some() => None,
-            None => heaviest_fuel(v).map(|(id, it)| load_of(c, id, it)).transpose()?,
+            None => heaviest_fuel(v)
+                .map(|(id, it)| load_of(c, id, it))
+                .transpose()?,
         };
         let mut fire = laid.unwrap_or_else(|| ActFire::new(c.actor));
         if let Some(l) = &load {
@@ -143,7 +169,11 @@ impl WorldPorts {
             fire.by = c.actor;
         }
         self.lay(place, fire, load);
-        Ok(if share(g) > 0.0 { self.fire_reply(place) } else { spoiled() })
+        Ok(if share(g) > 0.0 {
+            self.fire_reply(place)
+        } else {
+            spoiled()
+        })
     }
 
     /// Puts a fire with the fuel that was added to it.
@@ -151,14 +181,20 @@ impl WorldPorts {
         self.store.put_fire(place, fire, self.minute);
         if let Some(l) = load {
             self.lose_mass(l.item, l.kg);
-            self.changes.push(ElementChange::FuelUsed { item: l.item, kg: l.kg });
+            self.changes.push(ElementChange::FuelUsed {
+                item: l.item,
+                kg: l.kg,
+                place,
+            });
         }
     }
 
     pub(super) fn feed(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let place = place_of(c, v, &["destination"])?;
         let mut fire = self.store.fires.get(&place).cloned().ok_or(NO_FIRE)?;
-        let (id, it) = named(c, v, &["patient"])?.or_else(|| heaviest_fuel(v)).ok_or(NO_FUEL)?;
+        let (id, it) = named(c, v, &["patient"])?
+            .or_else(|| heaviest_fuel(v))
+            .ok_or(NO_FUEL)?;
         let mut load = load_of(c, id, it)?;
         if share(g) <= 0.0 {
             return Ok(spoiled());
@@ -192,9 +228,16 @@ impl WorldPorts {
     pub(super) fn carry_fire(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let from = act_place(c, v)?;
         let source = self.burning_at(from)?;
-        let (coals, moisture) = (CARRIED_COALS_KG.min(source.source.fuel_kg), source.source.moisture_pct);
-        let carries = |it: &PortItem| is_light(&it.spec) || tagged(&it.spec, "coal_carrier") || tagged(&it.spec, "fireproof");
-        let (id, it) = named(c, v, &["patient"])?.or_else(|| first(v, |_, it| carries(it))).ok_or(NO_CONTAINER)?;
+        let (coals, moisture) = (
+            CARRIED_COALS_KG.min(source.source.fuel_kg),
+            source.source.moisture_pct,
+        );
+        let carries = |it: &PortItem| {
+            is_light(&it.spec) || tagged(&it.spec, "coal_carrier") || tagged(&it.spec, "fireproof")
+        };
+        let (id, it) = named(c, v, &["patient"])?
+            .or_else(|| first(v, |_, it| carries(it)))
+            .ok_or(NO_CONTAINER)?;
         if !carries(it) {
             return Err(NO_CONTAINER);
         }
@@ -202,24 +245,41 @@ impl WorldPorts {
             return Ok(self.light_up(id, it, g));
         }
         let to = place_role(c, &["destination"]).ok_or(NO_PLACE)?;
+        if to == from && share(g) > 0.0 {
+            return Ok(self.fire_reply(from));
+        }
+        // The coals take their matter along; what falls on the way burns out there.
+        let mut taken = Stuff::new();
+        if let Some(f) = self.store.fires.get_mut(&from) {
+            f.source.fuel_kg -= coals;
+            taken = f.take_spent();
+        }
         if share(g) > 0.0 {
-            if to == from {
-                return Ok(self.fire_reply(from));
-            }
-            let mut fire = self.store.fires.get(&to).cloned().unwrap_or_else(|| ActFire::new(c.actor));
+            let mut fire = self
+                .store
+                .fires
+                .get(&to)
+                .cloned()
+                .unwrap_or_else(|| ActFire::new(c.actor));
             fire.add(coals * share(g), moisture);
             if !fire.source.lit {
                 fire.die_down();
             }
             fire.by = c.actor;
+            for (kind, g) in std::mem::take(&mut taken) {
+                *fire.matter.entry(kind).or_default() += g;
+            }
             self.store.put_fire(to, fire, self.minute);
         }
-        // Coals dropped on the way are lost as well.
-        if let Some(f) = self.store.fires.get_mut(&from) {
-            f.source.fuel_kg -= coals;
+        if !taken.is_empty() {
+            self.store.spent.push(taken);
         }
         self.store.settle();
-        Ok(if share(g) > 0.0 { self.fire_reply(to) } else { spoiled() })
+        Ok(if share(g) > 0.0 {
+            self.fire_reply(to)
+        } else {
+            spoiled()
+        })
     }
 
     /// The water within reach and its mean temperature.
@@ -257,14 +317,22 @@ impl WorldPorts {
                 return Ok(spoiled());
             }
             self.set_lit(id, false);
-            return Ok(done("out", vec![eff(&TargetRef::Item(id), "light", "lit", "false")]));
+            return Ok(done(
+                "out",
+                vec![eff(&TargetRef::Item(id), "light", "lit", "false")],
+            ));
         }
-        if matches!(c.roles.get("patient"), Some(TargetRef::Actor(_) | TargetRef::Part(..))) {
+        if matches!(
+            c.roles.get("patient"),
+            Some(TargetRef::Actor(_) | TargetRef::Part(..))
+        ) {
             return Err(NO_FIRE);
         }
         let place = place_of(c, v, &["patient"])?;
         let fire = self.burning_at(place)?;
-        let cover = named(c, v, &["cover"])?.filter(|(_, it)| covers(it)).or_else(|| first(v, |_, it| covers(it)));
+        let cover = named(c, v, &["cover"])?
+            .filter(|(_, it)| covers(it))
+            .or_else(|| first(v, |_, it| covers(it)));
         let covered = bed_in_reach(bed_m2(fire)) && cover.is_some();
         let water = self.water_at_hand(v);
         let have = water.map_or(0.0, |(kg, _)| kg);
@@ -293,12 +361,25 @@ impl WorldPorts {
 
     pub(super) fn warm(&self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let watts = self.flame(c, v, &["source", "destination"])?.watts;
-        Ok(done("warm", vec![eff(&TargetRef::Actor(c.actor), "heat", "source_w", format!("{:.0}", watts * share(g)))]))
+        Ok(done(
+            "warm",
+            vec![eff(
+                &TargetRef::Actor(c.actor),
+                "heat",
+                "source_w",
+                format!("{:.0}", watts * share(g)),
+            )],
+        ))
     }
 
     /// The flame a role names, else the fire of the place. The burn time of a torch is not in the view, so
     /// its power is not known.
-    pub(super) fn flame(&self, c: &PortCall, v: &PortView, roles: &[&str]) -> Result<Flame, &'static str> {
+    pub(super) fn flame(
+        &self,
+        c: &PortCall,
+        v: &PortView,
+        roles: &[&str],
+    ) -> Result<Flame, &'static str> {
         if let Some((_, it)) = named(c, v, roles)? {
             if !it.lit {
                 return Err(NO_FIRE);
@@ -309,10 +390,16 @@ impl WorldPorts {
                 _ => return Err(NO_ENV),
             };
             let watts = FireSource::new(kind, it.kg).power_w().map_err(|_| NO_ENV)?;
-            return Ok(Flame { watts, lasts_s: f64::INFINITY });
+            return Ok(Flame {
+                watts,
+                lasts_s: f64::INFINITY,
+            });
         }
         let f = self.burning_at(place_of(c, v, roles)?)?;
-        Ok(Flame { watts: f.power_w().map_err(|_| NO_ENV)?, lasts_s: f.lasts_s().map_err(|_| NO_ENV)? })
+        Ok(Flame {
+            watts: f.power_w().map_err(|_| NO_ENV)?,
+            lasts_s: f.lasts_s().map_err(|_| NO_ENV)?,
+        })
     }
 
     /// fire.heat: boil, melt or warm, with the flame that touches one pot.
@@ -333,7 +420,9 @@ impl WorldPorts {
     /// lasts. The seconds of a call were so bounded when the act began (`Engine::heating_time`), and by its
     /// end they have passed: what the fire has left then does not count.
     pub(super) fn heating_s(c: &PortCall, need_j: f64, flame: &Flame) -> f64 {
-        c.seconds.unwrap_or_else(|| (need_j / flame.watts).min(flame.lasts_s)).max(0.0)
+        c.seconds
+            .unwrap_or_else(|| (need_j / flame.watts).min(flame.lasts_s))
+            .max(0.0)
     }
 
     /// Boils the water in the vessel of the work (`fire_vessel`). Water named in another vessel is poured
@@ -367,7 +456,15 @@ impl WorldPorts {
     }
 
     /// Heats the water of a vessel to a goal; past the boiling point the rest of the energy makes steam.
-    pub(super) fn heat_water(&mut self, c: &PortCall, id: ItemId, goal_c: f64, boil_c: f64, g: ElGrade, flame: &Flame) -> Done {
+    pub(super) fn heat_water(
+        &mut self,
+        c: &PortCall,
+        id: ItemId,
+        goal_c: f64,
+        boil_c: f64,
+        g: ElGrade,
+        flame: &Flame,
+    ) -> Done {
         let w = self.store.water.get_mut(&id).ok_or(NO_WATER)?;
         let j_per_c = w.kg * c.physics.water_c_j_kg_k;
         let need = (j_per_c * (goal_c - w.temp_c)).max(0.0);
@@ -392,17 +489,34 @@ impl WorldPorts {
             self.store.water.remove(&id);
         }
         let at = TargetRef::Item(id);
-        let effects = vec![eff(&at, "thing", "temp_c", format!("{temp:.1}")), eff(&at, "water", "boiled", boiled.to_string())];
-        Ok(PortReply { seconds: Some(secs), ..done(state, effects) })
+        let effects = vec![
+            eff(&at, "thing", "temp_c", format!("{temp:.1}")),
+            eff(&at, "water", "boiled", boiled.to_string()),
+        ];
+        Ok(PortReply {
+            seconds: Some(secs),
+            ..done(state, effects)
+        })
     }
 
     /// Warms the water in a vessel, or a dry thing, to the heat of warmed food. The world keeps no
     /// temperature of a dry thing: the reply names the one it reaches, taken like water (as the scenes do).
-    pub(super) fn heat_thing(&mut self, c: &PortCall, v: &PortView, g: ElGrade, flame: &Flame) -> Done {
-        if matches!(c.roles.get("patient"), Some(TargetRef::Actor(_) | TargetRef::Part(..))) {
+    pub(super) fn heat_thing(
+        &mut self,
+        c: &PortCall,
+        v: &PortView,
+        g: ElGrade,
+        flame: &Flame,
+    ) -> Done {
+        if matches!(
+            c.roles.get("patient"),
+            Some(TargetRef::Actor(_) | TargetRef::Part(..))
+        ) {
             return Err(NO_ITEM);
         }
-        let (id, it) = named(c, v, &["patient"])?.or_else(|| first(v, |i, _| self.store.water_kg(i) > 0.0)).ok_or(NO_ITEM)?;
+        let (id, it) = named(c, v, &["patient"])?
+            .or_else(|| first(v, |i, _| self.store.water_kg(i) > 0.0))
+            .ok_or(NO_ITEM)?;
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
@@ -416,9 +530,21 @@ impl WorldPorts {
         let need = (j_per_c * (REHEAT_C - v.air_c)).max(0.0);
         let secs = Self::heating_s(c, need, flame);
         let e = flame.watts * secs * share(g);
-        let state = if e >= need * (1.0 - ROUNDING) { "hot" } else { "warming" };
-        let effects = vec![eff(&TargetRef::Item(id), "thing", "temp_c", format!("{:.1}", v.air_c + e / j_per_c))];
-        Ok(PortReply { seconds: Some(secs), ..done(state, effects) })
+        let state = if e >= need * (1.0 - ROUNDING) {
+            "hot"
+        } else {
+            "warming"
+        };
+        let effects = vec![eff(
+            &TargetRef::Item(id),
+            "thing",
+            "temp_c",
+            format!("{:.1}", v.air_c + e / j_per_c),
+        )];
+        Ok(PortReply {
+            seconds: Some(secs),
+            ..done(state, effects)
+        })
     }
 
     /// Melts snow at the temperature of the air into the vessel of the work (`fire_vessel`): the amount
@@ -430,7 +556,11 @@ impl WorldPorts {
         if !(room > 0.0) {
             return Err(NO_CONTAINER);
         }
-        let want = c.amount.unwrap_or(room).min(room).min(snow.map_or(f64::INFINITY, |(_, s)| s.kg));
+        let want = c
+            .amount
+            .unwrap_or(room)
+            .min(room)
+            .min(snow.map_or(f64::INFINITY, |(_, s)| s.kg));
         if !(want > 0.0) {
             return Err(NO_ITEM);
         }
@@ -440,23 +570,49 @@ impl WorldPorts {
         let j_kg = c.physics.ice_c_j_kg_k * (0.0 - v.air_c.min(0.0)) + c.physics.fusion_j_kg;
         let secs = Self::heating_s(c, want * j_kg, flame);
         let kg = (flame.watts * secs * share(g) / j_kg).min(want);
-        self.store.add_water(id, HeldWater { kg, temp_c: 0.0, boiled: false });
+        self.store.add_water(
+            id,
+            HeldWater {
+                kg,
+                temp_c: 0.0,
+                boiled: false,
+            },
+        );
         if let Some((s, _)) = snow {
             self.lose_mass(s, kg);
             self.changes.push(ElementChange::Melted { item: s, kg });
         }
-        let state = if kg >= want * (1.0 - ROUNDING) { "melted" } else { "melting" };
-        Ok(PortReply { seconds: Some(secs), ..done(state, vec![eff(&TargetRef::Item(id), "water", "kg", format!("+{kg:.3}"))]) })
+        let state = if kg >= want * (1.0 - ROUNDING) {
+            "melted"
+        } else {
+            "melting"
+        };
+        Ok(PortReply {
+            seconds: Some(secs),
+            ..done(
+                state,
+                vec![eff(
+                    &TargetRef::Item(id),
+                    "water",
+                    "kg",
+                    format!("+{kg:.3}"),
+                )],
+            )
+        })
     }
 
     /// fire.light: a lit light is held up; a spoiled try puts it out.
     pub(super) fn light(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
-        let light = named(c, v, &["patient", "instrument"])?.or_else(|| first(v, |_, it| it.lit && is_light(&it.spec)));
+        let light = named(c, v, &["patient", "instrument"])?
+            .or_else(|| first(v, |_, it| it.lit && is_light(&it.spec)));
         let (id, _) = light.filter(|(_, it)| it.lit).ok_or(NO_FIRE)?;
         if share(g) <= 0.0 {
             self.set_lit(id, false);
             return Ok(spoiled());
         }
-        Ok(done("raised", vec![eff(&TargetRef::Item(id), "light", "raised", "true")]))
+        Ok(done(
+            "raised",
+            vec![eff(&TargetRef::Item(id), "light", "raised", "true")],
+        ))
     }
 }

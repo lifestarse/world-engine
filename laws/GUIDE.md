@@ -1154,10 +1154,16 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `comes.apart` | Event: a body that has become too wide stops; its motion goes into `held` | `a.flat` `a.held` `a.open` `a.size` `a.v0` `a.vx` `a.vz` `a.whole` | none |
 | `strikes.ground` | Event: a body that comes down to `z` = 0 stops; its motion goes into `held` | `a.held` `a.open` `a.v0` `a.vx` `a.vz` `a.z` | none |
 | `weight.fails` | Event: a planet with more heat than its weight can hold flies apart; sends `ground_leaves` | `a.apart` `a.core` `a.core_r` `a.flying` `a.radius` `a.to_motion` | none |
-| `piece.cools` | a piece takes the temperature of what lies around it, through its own inside, the film at its surface and heat rays | `a.inner_k` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `air` |
+| `piece.cools` | a piece takes the temperature of what lies around it, through its own inside, the film at its surface and heat rays | `a.cover` `a.inner_k` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `air` |
 | `water.freezes` | water turns to `frozen_water` and back, at the point that belongs to how dry the rest is | `a.kg.water` `a.skin` | none |
-| `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
-| `germs.die` | germs turn to protein again: slowly by age, at once in heat | `a.kg.germs` | none |
+| `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.cover` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
+| `water.seeps` | what lies around takes free water in through a bare surface, as earth does | `a.bare` `a.kg.water` `a.skin` `b.damp` `b.soaks` `l.touch` | `air` |
+| `germs.die` | germs turn to `germ_remains`: slowly by age, at once in heat | `a.kg.germs` | none |
+| `gut.opens` | germs of the gut come into the flesh | `a.kg.gut_germs` | none |
+| `gut.germs.die` | germs of the gut die of heat | `a.kg.gut_germs` | none |
+| `fat.turns.in.air` | fat goes rancid with the oxygen of `b` | `a.kg.fat` `b.press` | none |
+| `collagen.loosens` | the fibre of bone and hide turns to protein that germs can eat, very slowly in the cold, fast in boiling water | `a.kg.collagen` | none |
+| `muscle.stiffens` | the fuel of dead muscle turns to `lactic_acid` | `a.kg.muscle_fuel` | none |
 | `eaten.in.air` | germs eat protein with the oxygen that gets in from `b`, and grow | `a.kg.protein` `a.skin` `b.press` `l.touch` | none |
 | `eaten.without.air` | germs eat the rest of the protein without oxygen, half as fast; `methane` and `ammonia` go to `b` | `a.kg.protein` `a.kg.water` `a.skin` `b.press` `l.touch` | none |
 | `starch.eaten.in.air` | the same as `eaten.in.air` for starch, but no germs grow of it | `a.kg.starch` `a.skin` `b.press` `l.touch` | none |
@@ -1191,9 +1197,11 @@ engine runs every piece: there the host tells what lies around (16). The air of 
 |---|---|---|
 | `skin`, `size`, `thick` | piece | surface, breadth, and thickness through which heat and water must go |
 | `inner_k` | piece | how well its inside leads heat: flesh 0.5, wood 0.15, stone 2.5 W/(m K) [unverified] |
+| `cover` | piece | heat resistance of what covers it, such as clothes, in m^2 K/W; 0 for none |
 | `bare` | piece | 1 for cut meat, about 0.1 for whole hide [unverified] |
 | `wind`, `fluid_k`, `fluid_nu`, `fluid_a`, `fluid_swell`, `press` | around | speed, heat conductivity, viscosity, heat diffusivity, swelling (1/T for a gas) and pressure of air, water or ground alike |
 | `steam_D`, `falls_in` | around, only a gas | how fast water vapour spreads in it, and how fast dust settles out of it |
+| `soaks`, `damp` | around, only ground | how fast it takes free water in, and the water activity at which it takes no more |
 | `touch`, `view` | link | 1 if the whole skin touches, and sees, what lies around |
 
 * The laws hold no number of the air of Earth: work these words out of the gases, the pressure and the temperature of the place. The rates of the germs are those of germs of the Earth.
@@ -1209,7 +1217,7 @@ By hand for `warm_stone`: 10 kg of rock at 37 C in air of 15 C. Film 5.4 and ray
 
 * One node has one temperature, the mean. The resistance of the inside is in the law, the core is not: it stays warmer than the mean for hours, in a carcass of tons for days, so its rot in the first days comes out too slow.
 * `skin`, `size` and `thick` do not shrink while the piece rots. What is left at the end dries and cools a little too fast.
-* Fat ends when the germs die, so most of the fat of a body stays for ever. The slow chemistry of fat and protein over centuries is not there.
+* After the germs are gone fat is only turned by the oxygen of the air, and slowly. Without air it stays for ever.
 * Rot without air ends at methane and carbon dioxide at once. In nature acids and alcohol come first. Mass and elements close, the products are too simple. The way of protein takes up about 1.0 MJ per kg, a small difference of large numbers of which even the
   sign is not certain [unverified].
 * There is one group of germs and no moulds, which go on in drier food, so half-dry food keeps too well here. Germs eat no `dry_wood`.

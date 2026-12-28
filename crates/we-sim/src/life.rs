@@ -197,6 +197,14 @@ pub fn human_age(or: &WorldOracles, core: &PersonCore, at: Instant) -> f64 {
         .min(MAX_HUMAN_AGE_Y)
 }
 
+/// \[NEW\] \[unverified\] Age up to which a child is tended, human years: it does not shop, cook or go anywhere by itself.
+const TENDED_Y: f64 = 6.0;
+
+/// \[NEW\] A child too small to look after itself: its household feeds, waters and washes it, and it decides nothing.
+pub fn tended(or: &WorldOracles, core: &PersonCore, at: Instant) -> bool {
+    human_age(or, core, at) < TENDED_Y
+}
+
 /// \[NEW\] The food stock of the country of a site in the year of `at`, months. None = not known.
 pub fn food_stock(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let polity = st.sites.get(site)?.polity?;
@@ -332,6 +340,20 @@ impl Siler {
             + self.a2 * x
             + self.a3 / self.b3 * (math::exp(self.b3 * x) - 1.0)
     }
+    /// \[NEW\] What takes a life at age `x` by this table: `u`, one draw in 0..1, falls to one of its three hazards by
+    /// their shares at that age. Only the last one is age.
+    pub fn cause_at(self, x: f64, u: f64) -> &'static str {
+        let child = self.a1 * math::exp(-self.b1 * x);
+        let old = self.a3 * math::exp(self.b3 * x);
+        let at = u * (child + self.a2 + old);
+        if at < child {
+            "childhood_illness"
+        } else if at < child + self.a2 {
+            "illness"
+        } else {
+            "old_age"
+        }
+    }
     /// Share of the born alive at age `x`.
     pub fn survival(self, x: f64) -> f64 {
         math::exp(-self.hazard_to(x))
@@ -454,6 +476,23 @@ pub fn span_of(kind: &PersonKind, seed: WorldSeed, pid: PersonId, tech: TechTier
     .max(age)
 }
 
+/// \[NEW\] Why somebody dies at the end of the span drawn for him (`span_of`): one draw of his own over the hazards of
+/// the table at his age. Who is not known or lives nowhere dies of an illness.
+pub fn cause_of_span(st: &WorldState, or: &WorldOracles, pid: PersonId) -> String {
+    let known = st
+        .people
+        .get(pid)
+        .and_then(|p| Some((p, st.sites.get(p.core.site)?)));
+    known
+        .map_or("illness", |(p, s)| {
+            life_table(s.tech).cause_at(
+                human_age(or, &p.core, p.core.dies),
+                stream(st.seed, D_LIFE).sub(pid).unit("cause"),
+            )
+        })
+        .to_string()
+}
+
 /// Converts years to whole minutes (ceil), saturating.
 pub fn years_to_minutes(y: f64) -> i64 {
     if !y.is_finite() {
@@ -501,7 +540,7 @@ fn settle_due(
         .people
         .iter()
         .filter(|(_, p)| p.core.alive && p.core.dies <= at && here(p.core.site) && !p.on_road())
-        .map(|(id, p)| (id, "lifespan".to_string(), p.core.dies))
+        .map(|(id, p)| (id, cause_of_span(st, or, id), p.core.dies))
         .collect();
     apply_deaths_at(st, or, &due)
         .into_iter()

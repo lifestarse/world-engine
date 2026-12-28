@@ -328,6 +328,18 @@
   "inner_k": [
    "W m^-1 K^-1",
    "heat conductivity of the piece itself"
+  ],
+  "cover": [
+   "m^2 K W^-1",
+   "heat resistance of what covers the piece"
+  ],
+  "soaks": [
+   "m s^-1",
+   "speed at which what lies around takes free water in through a bare surface"
+  ],
+  "damp": [
+   "1",
+   "water activity at which what lies around takes no more water in"
   ]
  },
  "kinds": {
@@ -512,6 +524,68 @@
    "h": "-7.035e6 J kg^-1",
    "c_p": "864 J kg^-1 K^-1",
    "src": "-411.12 kJ/mol / 0.05844 kg/mol"
+  },
+  "gut_germs": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "germs shut in the gut, that have not come into the flesh; made of the same as germs [unverified]"
+  },
+  "germ_remains": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "what dead germs leave; made of the same as germs, and nothing here feeds on it [unverified]"
+  },
+  "collagen": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "the fibre of bone and hide, counted as protein; germs cannot eat it before it loosens [unverified]"
+  },
+  "muscle_fuel": {
+   "of": {
+    "C": 0.4,
+    "H": 0.0671,
+    "O": 0.5329
+   },
+   "h": "-7.07e6 J kg^-1",
+   "c_p": "1200 J kg^-1 K^-1",
+   "src": "as glucose, -1273 kJ/mol / 0.18016 kg/mol"
+  },
+  "lactic_acid": {
+   "of": {
+    "C": 0.4,
+    "H": 0.0671,
+    "O": 0.5329
+   },
+   "h": "-7.70e6 J kg^-1",
+   "c_p": "2300 J kg^-1 K^-1",
+   "src": "-694 kJ/mol / 0.09008 kg/mol"
   }
  },
  "checks": [
@@ -695,7 +769,7 @@
    "id": "germs die",
    "turn": {
     "germs": -1,
-    "protein": 1
+    "germ_remains": 1
    },
    "num": {
     "kd": "5e-7 s^-1",
@@ -708,6 +782,87 @@
     "germs.die"
    ],
    "src": "estimate: death by age and by heat, the rates and both activation energies [unverified]"
+  },
+  {
+   "id": "germs leave the gut",
+   "turn": {
+    "gut_germs": -1,
+    "germs": 1
+   },
+   "num": {
+    "k": "1e-7 s^-1",
+    "Ea": "6e4 J mol^-1",
+    "Ts": "310.15 K"
+   },
+   "by": [
+    "gut.opens"
+   ],
+   "src": "estimate: few get through the wall, and their growth does the rest; rate and activation energy [unverified]"
+  },
+  {
+   "id": "germs of the gut die of heat",
+   "turn": {
+    "gut_germs": -1,
+    "germ_remains": 1
+   },
+   "num": {
+    "k60": "0.05 s^-1",
+    "Ea": "366e3 J mol^-1"
+   },
+   "by": [
+    "gut.germs.die"
+   ],
+   "src": "as for other germs [unverified]"
+  },
+  {
+   "id": "fat turned by air",
+   "turn": {
+    "fat": -1,
+    "oxygen": -2.8939,
+    "carbon_dioxide": 2.8215,
+    "water": 1.0724
+   },
+   "num": {
+    "k": "1.5e-8 s^-1",
+    "Ea": "8e4 J mol^-1",
+    "Ts": "293.15 K"
+   },
+   "by": [
+    "fat.turns.in.air"
+   ],
+   "src": "estimate: soft fat goes rancid and is used up in a few years; rate and activation energy [unverified]"
+  },
+  {
+   "id": "collagen loosens",
+   "turn": {
+    "collagen": -1,
+    "protein": 1
+   },
+   "num": {
+    "k": "3e-13 s^-1",
+    "Ea": "1.73e5 J mol^-1",
+    "Ts": "283.15 K"
+   },
+   "by": [
+    "collagen.loosens"
+   ],
+   "src": "estimate from the loss of collagen in buried bone and from the boiling of bones, 1.73e5 J/mol [unverified]"
+  },
+  {
+   "id": "muscle uses up its fuel",
+   "turn": {
+    "muscle_fuel": -1,
+    "lactic_acid": 1
+   },
+   "num": {
+    "k": "1e-4 s^-1",
+    "Ea": "5e4 J mol^-1",
+    "Ts": "310.15 K"
+   },
+   "by": [
+    "muscle.stiffens"
+   ],
+   "src": "estimate: flesh without breath stiffens in some hours when it is warm; rate and activation energy [unverified]"
   },
   {
    "id": "water and its frozen form",
@@ -1249,7 +1404,7 @@
    },
    "do": [
     {
-     "energy": "l.touch*a.skin*(a.T-b.T)/(1/hs+a.thick/(6*a.inner_k))",
+     "energy": "l.touch*a.skin*(a.T-b.T)/(1/hs+a.cover+a.thick/(6*a.inner_k))",
      "from": "a",
      "to": "b"
     }
@@ -1298,7 +1453,7 @@
     "N": "a.bare*heat.evaporation_to_gas(A=l.touch*a.skin,h=h,cp=cp,Le=b.fluid_a/b.steam_D,ps=ps,pe=pe,p=b.press,M=r.M,Mg=b.gaskg/b.gas)",
     "I": "2*l.touch*a.skin*r.D*w.rho_w*a.kg.water/a.m/a.thick",
     "hs": "matter.surface_film(g=w.g,beta=b.fluid_swell,T=a.T,Tb=b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind,view=l.view)",
-    "Ts": "b.T+(a.T-b.T)/(1+hs*a.thick/(6*a.inner_k))",
+    "Ts": "b.T+(a.T-b.T)*(1/hs+a.cover)/(1/hs+a.cover+a.thick/(6*a.inner_k))",
     "Tb": "heat.boiling_point(p=b.press/max(0.05,aw),T0=r.T_b,p0=r.p_b,Lh=-q,M=r.M)"
    },
    "do": [
@@ -1309,6 +1464,27 @@
    ],
    "status": "model",
    "note": "lf, tz: melting of ice, for the lower vapour pressure over what is frozen; Tc: a little below the critical point, where the formula of the vapour pressure ends; kgs only gives a unit"
+  },
+  {
+   "id": "water.seeps",
+   "on": [
+    "a",
+    "b"
+   ],
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))"
+   },
+   "do": [
+    {
+     "move": "l.touch*a.skin*a.bare*b.soaks*w.rho_w*max(0,aw-b.damp)/(1-b.damp)",
+     "of": "water",
+     "from": "a",
+     "to": "b"
+    }
+   ],
+   "path": "air",
+   "status": "estimate",
+   "note": "only where what lies around soaks: earth"
   },
   {
    "id": "germs.die",
@@ -1326,6 +1502,100 @@
     "T60": "333.15 K"
    },
    "note": "T60: 60 C, the temperature at which k60 of the reaction is meant"
+  },
+  {
+   "id": "gut.opens",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "Tm": "333.15 K"
+   },
+   "do": [
+    {
+     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*a.kg.gut_germs"
+    }
+   ],
+   "status": "estimate",
+   "note": "Tm: 60 C, hotter it goes no faster"
+  },
+  {
+   "id": "gut.germs.die",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "T60": "333.15 K"
+   },
+   "do": [
+    {
+     "turn": "r.k60*chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)*a.kg.gut_germs"
+    }
+   ],
+   "status": "estimate",
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant"
+  },
+  {
+   "id": "fat.turns.in.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol",
+    "Tm": "333.15 K",
+    "half": "1e4 Pa"
+   },
+   "let": {
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)"
+   },
+   "do": [
+    {
+     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*p/(p+half)*a.kg.fat",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "when": "b.kg.oxygen>0 kg",
+   "note": "Mo: molar mass of oxygen; n1 only gives a unit; Tm: 60 C, hotter it goes no faster; half: pressure of the oxygen at which it goes half as fast as it can [unverified]"
+  },
+  {
+   "id": "collagen.loosens",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "Tm": "400 K"
+   },
+   "do": [
+    {
+     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*a.kg.collagen"
+    }
+   ],
+   "status": "estimate",
+   "note": "Tm: hotter it goes no faster"
+  },
+  {
+   "id": "muscle.stiffens",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "Tm": "333.15 K"
+   },
+   "do": [
+    {
+     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*a.kg.muscle_fuel"
+    }
+   ],
+   "status": "estimate",
+   "note": "Tm: 60 C, hotter it goes no faster"
   },
   {
    "id": "eaten.in.air",

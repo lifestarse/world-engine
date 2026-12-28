@@ -812,6 +812,15 @@ impl ActFamily for SocialFamily {
                             | ActEffect::OwnerChange { .. }
                     )
                 }),
+                // The rite itself does to the remains what is done to them.
+                Staged::Paf { f, .. }
+                    if crate::paf::class(&f.cls)
+                        .is_some_and(|c| c.patient == crate::paf::PatientKind::Corpse) =>
+                {
+                    out.retain(|e| {
+                        !matches!(e, ActEffect::MoveEntity { .. } | ActEffect::Drop { .. })
+                    })
+                }
                 _ => {}
             }
             // The world applies all rows of a things act as one batch, from the typed outcome.

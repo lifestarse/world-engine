@@ -36,48 +36,6 @@ impl<S: EventStore> Engine<S> {
         e
     }
 
-    /// Leads the roles of a frame that name a dead person to his remains, a thing like any other
-    /// (`we_sim::remains`), with the facts of that thing. One whose remains lie at no known place stays named as
-    /// he is. Err: the item state of the remains has no valid state key; that role stays as it was.
-    pub(super) fn lead_to_remains(
-        &self,
-        cat: &ActsCatalog,
-        person: PersonId,
-        af: &mut ActFrame,
-        facts: &mut we_acts::Facts,
-    ) -> Result<(), String> {
-        let actor = ActorId::Person(person);
-        for fill in af.roles.values_mut() {
-            let RoleFill::Entity(TargetRef::Actor(ActorId::Person(dead))) = &*fill else {
-                continue;
-            };
-            let dead = *dead;
-            let Some(it) =
-                we_sim::remains::remains_of(&self.st, dead).and_then(|i| self.st.items.get(i))
-            else {
-                continue;
-            };
-            let id = TargetRef::Item(it.id);
-            if !facts.entities.contains_key(&id) {
-                let seen = thing_facts(
-                    cat,
-                    it,
-                    self.open_state(&id),
-                    self.st.attached.contains(&it.id),
-                    actor,
-                    false,
-                    self.item_reach(actor, it, None, self.act_place(actor, None)),
-                )?;
-                facts.entities.insert(id.clone(), seen);
-            }
-            facts
-                .entities
-                .remove(&TargetRef::Actor(ActorId::Person(dead)));
-            *fill = RoleFill::Entity(id);
-        }
-        Ok(())
-    }
-
     /// Whether an actor lives: by the scene he is in, his record and his body. A beast without any is taken
     /// to live.
     pub(super) fn living(&self, a: ActorId, scene: Option<&crate::scene::SceneRun>) -> bool {

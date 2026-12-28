@@ -142,9 +142,16 @@ impl Staged {
         }
     }
 
-    /// \[NEW\] The typed engine is the only judge and the only result of the act.
+    /// \[NEW\] The typed engine is the only judge and the only result of the act. So it is of an act that is done in
+    /// several ways (a burial in the ground, by fire, by water): the plan of its class knows only the first of them.
     pub fn alone(&self) -> bool {
-        matches!(self, Staged::Things { .. } | Staged::Knowledge { .. })
+        match self {
+            Staged::Things { .. } | Staged::Knowledge { .. } => true,
+            Staged::Paf { f, .. } => {
+                crate::paf::class(&f.cls).is_some_and(|c| !c.variants.is_empty())
+            }
+            _ => false,
+        }
     }
 
     /// \[NEW\] The check the typed judge asks for (things: the hand of a thief).

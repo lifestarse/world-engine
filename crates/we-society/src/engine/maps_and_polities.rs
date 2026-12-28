@@ -536,7 +536,7 @@ impl SocietyEngine {
     }
 
     /// The genesis world and the index of its genesis species (`GenesisSpec::wanted_species`, else the
-    /// lead species of the maps). That one species leads the home map, the map at another year, the polity
+    /// lead one of those that live on land at the tier the spec asks for, else the lead species of the maps). That one species leads the home map, the map at another year, the polity
     /// world and the tech timeline (s04b F.4 step 1), also where another species outweighs it.
     ///
     /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every mode
@@ -562,7 +562,7 @@ impl SocietyEngine {
                 .iter()
                 .position(|s| s.id == id)
                 .ok_or(SocietyError::SpeciesMissing)?,
-            None => self.lead(&w, y),
+            None => self.lead_at(&w, y, spec.tech),
         };
         let have = w.civ.tech_tier(w.species[sp].id, y);
         if have != spec.tech {

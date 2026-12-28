@@ -97,6 +97,12 @@ pub struct BodyNeeds {
     pub hot: u16,
     pub pain: u16,
     pub ill: u16,
+    /// The water and the food he lacks, less what is on its way in the gut. A long hot shift takes more than the hours
+    /// since the last cup tell.
+    #[serde(default)]
+    pub thirst: u16,
+    #[serde(default)]
+    pub hunger: u16,
     pub wound: WoundNeed,
 }
 
@@ -269,6 +275,10 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
     }
     raise(&mut out, Role::Eat, urgency(view.food_min, LIMIT_EAT));
     raise(&mut out, Role::Drink, urgency(view.drink_min, LIMIT_DRINK));
+    if ag.body_needs {
+        raise(&mut out, Role::Eat, i32::from(view.body.hunger));
+        raise(&mut out, Role::Drink, i32::from(view.body.thirst));
+    }
     if ag.extra_needs {
         raise(&mut out, Role::Wash, urgency(view.wash_min, LIMIT_HYGIENE));
         if !view.partners.is_empty() {

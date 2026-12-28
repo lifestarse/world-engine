@@ -19,11 +19,17 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     }
     let b = &c.body;
     if a.human {
-        if b.hands > 0 && (a.hands < 1 || a.grip < 0.25) {
-            return Err(refuse("species_cannot"));
+        // A man has hands; what they cannot do now they cannot by weariness, cold or a wound.
+        if b.hands > 0 && a.hands < 1 {
+            return Err(refuse("no_hands"));
         }
-        if a.grip < b.grip || (b.fine && a.grip < we_contracts::world::FINE_GRIP) {
-            return Err(refuse("species_cannot"));
+        let least = if b.hands > 0 {
+            b.grip.max(0.25)
+        } else {
+            b.grip
+        };
+        if a.grip < least || (b.fine && a.grip < we_contracts::world::FINE_GRIP) {
+            return Err(refuse("weak_grip"));
         }
         if a.hands < b.hands {
             return Err(refuse("no_hands"));

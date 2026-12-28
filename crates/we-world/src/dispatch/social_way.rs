@@ -70,7 +70,7 @@ pub(super) const NO_OUTCOME: &[&str] = &[
 /// The exchange classes the typed engine alone judges and resolves.
 const THINGS_STAGED: &[&str] = &[
     "open", "close", "lock", "unlock", "give", "gift", "lend", "borrow", "return", "buy", "sell",
-    "pay", "steal", "share", "barter",
+    "pay", "steal", "share", "barter", "hide", "pack", "put_in",
 ];
 
 /// Classes that owe a deed: they need a person, a topic and a term.

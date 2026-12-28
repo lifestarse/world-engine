@@ -114,7 +114,16 @@ pub fn cost(f: &MFrame, x: &MFacts) -> MCost {
             };
             let metres = dist.unwrap_or(1.0);
             let env = DragEnv::land(body_ground(x.place.surface), slope_of(x), g);
-            let plan = loco::drag_plan(&[Carrier { view: mover_view(a), max_force_n: maxf }], kg, 0.0, &env, metres, body_params());
+            // He pulls with both hands (`max_force_n` is that of one), and no harder than his feet hold on the ground.
+            // What is heavier than that he takes by one end: the share he bears presses his feet down and no longer
+            // drags. One end is at most half of it.
+            let ground = body_ground(x.place.surface);
+            let (hold, rub) = (ground.cof(), ground.drag_mu());
+            let borne = if kg > 0.0 { ((rub * kg - hold * (a.mass_kg + a.load_kg)) / (kg * (rub + hold))).max(0.0) } else { 0.0 };
+            let hands = f64::from(loco::HANDS) * maxf;
+            let up_n = borne * kg * g;
+            let pull = if borne > 0.5 || up_n >= hands { 0.0 } else { (hands * hands - up_n * up_n).sqrt() };
+            let plan = loco::drag_plan(&[Carrier { view: mover_view(a), max_force_n: pull }], kg * (1.0 - borne), 0.0, &env, metres, body_params());
             if !plan.possible {
                 out.refuse = Some(MReason::CantMove);
                 out.seconds = Some(x.step_s);

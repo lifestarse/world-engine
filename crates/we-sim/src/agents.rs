@@ -388,6 +388,8 @@ pub(crate) fn body_needs(p: &Person, ctx: &StepCtx, bp: &BodyParams) -> BodyNeed
     };
     let u = urges(b, ctx, bp);
     let pm = |x: f64| (x.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let r = &b.needs.reserves;
+    let day_store = r.food_cap(ctx.day_min, bp);
     let ill = match sickness(b, ctx, bp) {
         None => 0,
         Some(false) => ILL_PM.0,
@@ -398,6 +400,14 @@ pub(crate) fn body_needs(p: &Person, ctx: &StepCtx, bp: &BodyParams) -> BodyNeed
         hot: pm(u.cool),
         pain: pm(u.pain_relief),
         ill,
+        // From the first level of thirst to the second (`Needs::view`: 1 and 2 % of the body).
+        thirst: pm(r.felt_dehydration_pct() - 1.0),
+        // Whole when he owes his body the store of a day.
+        hunger: if day_store > 0.0 {
+            pm(r.owed_kcal() / day_store)
+        } else {
+            0
+        },
         wound: wound_need(b),
     }
 }
@@ -753,7 +763,15 @@ pub fn run_npcs(
             }
         }
     }
-    let ids = actors(st, None);
+    // A small child has no turns: others tend it (`daily::pass_unwatched`).
+    let ids: Vec<PersonId> = actors(st, None)
+        .into_iter()
+        .filter(|id| {
+            st.people
+                .get(*id)
+                .is_some_and(|p| !crate::life::tended(or, &p.core, st.now))
+        })
+        .collect();
     let mut plans: BTreeMap<PersonId, Plan> = ids
         .iter()
         .filter_map(|id| st.people.get(*id).map(|p| (*id, p.plan.clone())))

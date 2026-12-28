@@ -329,6 +329,10 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
         proc.progress += used / js;
         let done = proc.progress >= 1.0 - 1e-9;
         (if done { 1.0 } else { 0.0 }, used, done)
+    } else if let Some(left_s) = cut_left_s(&r, f, store, rate) {
+        // He stops when it is cut up. A bad hand cuts as much, only badly.
+        let used = env.seconds.min(left_s);
+        (units_in(rate, used), used, false)
     } else {
         (units_in(rate, env.seconds) * gm, env.seconds, false)
     };
@@ -892,14 +896,14 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             };
             let done = store.cut_kg.entry(id.clone()).or_insert(0.0);
             *done += cx.units;
-            if *done < thing.kg {
+            if *done < thing.kg * (1.0 - 1e-9) {
                 return false;
             }
             store.cut_kg.remove(id);
             // The parts come off by their shares and what is left is the flesh. A bad cut gives bad
             // pieces, not less mass.
             let make = we_contracts::makeup::data();
-            let marks = if cx.grade == Grade::Spoil {
+            let marks = if matches!(cx.grade, Grade::Fail | Grade::Spoil | Grade::Harm) {
                 vec!["torn".to_string()]
             } else {
                 Vec::new()

@@ -5,7 +5,7 @@
  "air_germs": 1e-12,
  "falls_in_m_s": 0.003,
  "bodies": {
-  "lean": {"water": 0.732, "protein": 0.187, "bone_mineral": 0.073},
+  "lean": {"water": 0.732, "protein": 0.157, "collagen": 0.032, "muscle_fuel": 0.006, "bone_mineral": 0.073},
   "gut_germs_kg_per_kg": 6e-4,
   "beast_fat": 0.12,
   "skin_m2_kg23": 0.106, "size_m_kg13": 0.0728, "thick_m_kg13": 0.0485,
@@ -20,10 +20,10 @@
   "warm": {"around": "air", "kelvin": 323}
  },
  "parts": {
-  "hide": {"share": 0.07, "kinds": {"germs": 0.01}},
-  "offal": {"share": 0.20, "kinds": {"germs": 0.98, "bone_mineral": 0.02}},
-  "blood": {"share": 0.06, "kinds": {"germs": 0, "fat": 0, "bone_mineral": 0}},
-  "bone": {"share": 0.08, "kinds": {"germs": 0, "bone_mineral": 0.90}}
+  "hide": {"share": 0.07, "kinds": {"germs": 0.01, "gut_germs": 0, "collagen": 0.07}},
+  "offal": {"share": 0.20, "kinds": {"germs": 0.98, "gut_germs": 0.9999, "bone_mineral": 0.02, "collagen": 0.02}},
+  "blood": {"share": 0.06, "kinds": {"germs": 0, "gut_germs": 0, "fat": 0, "bone_mineral": 0, "collagen": 0}},
+  "bone": {"share": 0.08, "kinds": {"germs": 0, "gut_germs": 0, "bone_mineral": 0.90, "collagen": 0.85}}
  },
  "flesh": "meat",
  "specs": {

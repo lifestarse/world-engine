@@ -414,6 +414,12 @@ impl<S: EventStore> Engine<S> {
             if let (Some(g), Some(h)) = (self.graphs.get(&p.core.site), here) {
                 act.place.indoors = g.indoors(h);
             }
+            // What the place is made of (ground to dig, water to draw), and the fire on it.
+            let lies = here.and_then(|h| self.graphs.get(&p.core.site)?.place(h));
+            if let Some(pl) = lies {
+                let tags: Vec<&str> = pl.tags.iter().map(PropKey::as_str).collect();
+                act.place.props = cat.place_props(Some(pl.kind), Some(pl.medium), &tags, &[]);
+            }
             if self.lit_fire_at(here).is_some() {
                 act.place.props.extend(PropKey::new(FIRE_PROP).ok());
             }

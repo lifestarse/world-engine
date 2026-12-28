@@ -9,7 +9,9 @@ pub fn skill_mult(level: f64) -> f64 {
 
 /// body_mult(view, op), clamped to 0.1..1.6.
 pub fn body_mult(a: &LaActor, op: &str) -> f64 {
-    let mut m = (1.0 - 0.6 * a.pain.clamp(0.0, 1.0)) * (0.5 + 0.5 * a.effort.clamp(0.0, 1.0)) * (1.0 - 0.7 * a.cold.clamp(0.0, 1.0));
+    let mut m = (1.0 - 0.6 * a.pain.clamp(0.0, 1.0))
+        * (0.5 + 0.5 * a.effort.clamp(0.0, 1.0))
+        * (1.0 - 0.7 * a.cold.clamp(0.0, 1.0));
     if a.shivering {
         m *= 0.8;
     }
@@ -30,29 +32,69 @@ pub fn rate_per_h(c: &LaClass, r: &LaRuling, f: &LaFacts) -> f64 {
         };
     };
     let base = if c.unit == "job" {
-        60.0 / (t.alt.job_min.or(c.job_min).unwrap_or(1.0) * t.alt.job_mult.unwrap_or(1.0)).max(1e-6)
+        60.0 / (t.alt.job_min.or(c.job_min).unwrap_or(1.0) * t.alt.job_mult.unwrap_or(1.0))
+            .max(1e-6)
     } else {
         match t.alt.rate_from.as_deref() {
             Some("container") => {
-                let cap = t.item.as_ref().and_then(|i| f.item(i)).and_then(LaItem::cap_l).unwrap_or(5.0);
-                let trips = if f.place.water_near || f.place.water { 12.0 } else { 0.0 };
+                let cap = t
+                    .item
+                    .as_ref()
+                    .and_then(|i| f.item(i))
+                    .and_then(LaItem::cap_l)
+                    .unwrap_or(5.0);
+                let trips = if f.place.water_near || f.place.water {
+                    12.0
+                } else {
+                    0.0
+                };
                 cap * trips / d.crops.water.l_per_m2
             }
             Some("forage") => match &r.patient {
-                LaRef::Forage(_, k) => d.forage.kinds.get(k).map_or(0.0, |x| x.kg_h) * f.place.richness,
+                LaRef::Forage(_, k) => {
+                    d.forage.kinds.get(k).map_or(0.0, |x| x.kg_h) * f.place.richness
+                }
                 _ => 0.0,
             },
             _ => t.alt.rate,
         }
     };
-    let skill = t.alt.skill.as_ref().or(c.skill.as_ref()).and_then(|s| f.actor.skills.get(s)).copied().unwrap_or(50.0);
-    let sm = if c.skill.is_some() || t.alt.skill.is_some() { skill_mult(skill) } else { 1.0 };
+    let skill = t
+        .alt
+        .skill
+        .as_ref()
+        .or(c.skill.as_ref())
+        .and_then(|s| f.actor.skills.get(s))
+        .copied()
+        .unwrap_or(50.0);
+    let sm = if c.skill.is_some() || t.alt.skill.is_some() {
+        skill_mult(skill)
+    } else {
+        1.0
+    };
     // s12 3.6.2: rate_per_h = base * skill_mult * body_mult * (1 + q/100), jobs and hour classes
     // (hunt, fish, herd, lead) included; only tool-less beast acts run by the clock (returned above).
     let job_like = c.unit == "job";
-    let mult = if job_like { 1.0 } else { sm * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0) };
-    let job_mult = if c.unit == "job" { sm.max(0.1) * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0) } else { 1.0 };
+    let mult = if job_like {
+        1.0
+    } else {
+        sm * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0)
+    };
+    let job_mult = if c.unit == "job" {
+        sm.max(0.1) * body_mult(&f.actor, &c.op) * (1.0 + r.quality / 100.0)
+    } else {
+        1.0
+    };
     (base * mult * job_mult).max(1e-9)
+}
+
+/// How long it takes to cut up what is left of a carcass, s. None = the work is no butchering.
+pub fn cut_left_s(r: &LaRuling, f: &LaFacts, store: &LandStore, rate: f64) -> Option<f64> {
+    let ("butcher", LaRef::Carcass(id)) = (r.op.as_str(), &r.patient) else {
+        return None;
+    };
+    let begun = store.cut_kg.get(id).copied().unwrap_or(0.0);
+    Some((f.item(id)?.kg - begun).max(0.0) / rate * 3600.0)
 }
 
 /// job_seconds = 3600 / rate.
@@ -81,6 +123,14 @@ pub fn grade_of(degree: Option<Degree>) -> (Grade, f64) {
 
 /// MET of a ruling and kcal for a duration.
 pub fn met_kcal(c: &LaClass, r: &LaRuling, kg: f64, seconds: f64) -> (f64, f64) {
-    let met = r.tool.as_ref().and_then(|t| t.alt.met).or(c.met).unwrap_or(2.0);
-    (met, met * if kg > 0.0 { kg } else { 70.0 } * seconds / 3600.0)
+    let met = r
+        .tool
+        .as_ref()
+        .and_then(|t| t.alt.met)
+        .or(c.met)
+        .unwrap_or(2.0);
+    (
+        met,
+        met * if kg > 0.0 { kg } else { 70.0 } * seconds / 3600.0,
+    )
 }

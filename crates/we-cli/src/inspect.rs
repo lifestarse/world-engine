@@ -246,6 +246,7 @@ fn planet<S: EventStore>(e: &Engine<S>) -> Value {
     match e.god().oracles().model.as_ref() {
         Some(m) => json!({
             "planet": val(&m.materialized()),
+            "card": val(&we_contracts::ports::PlanetHandle::card(&*m.surface)),
             "consistency": m.consistency(),
         }),
         None => json!({

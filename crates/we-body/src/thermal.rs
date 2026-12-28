@@ -6,8 +6,9 @@ use crate::params::BodyParams;
 use crate::util::{clamp, clamp01};
 use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{bsa_m2, Body};
+pub use we_checks::cold::CLO_R;
 use we_checks::cold::{
-    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K, CLO_R,
+    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K,
     MAX_METABOLIC_FACTOR, SHIVER_MIN_C, SHIVER_RESERVE_J_M2, SUSTAINED_FACTOR, TISSUE_R,
     WATER_CLO_FACTOR, WATER_H,
 };

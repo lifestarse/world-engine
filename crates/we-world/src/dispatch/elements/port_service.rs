@@ -102,6 +102,9 @@ pub(super) fn port_item(it: &Item) -> PortItem {
     }
 }
 
+/// The kind of matter that no fire burns.
+const ASH: &str = "bone_mineral";
+
 /// The effects of a served call that no store of the world holds: heat on a body, the temperature of a
 /// dry thing, a light held up, cover taken from a hazard.
 pub(super) fn unkept(r: &PortReply) -> BTreeSet<String> {
@@ -142,11 +145,22 @@ impl<S: EventStore> Engine<S> {
             rain
         });
         self.acts_ext.elements = store;
+        self.book_ash();
         for place in unknown {
             self.gap(
                 "world.acts.weather",
                 format!("{place:?}: the rain on its fire is unknown, taken as none"),
             );
+        }
+    }
+
+    /// Books what the fires have burnt: what can burn and the water went up into the air, the mineral is ash on the
+    /// ground.
+    fn book_ash(&mut self) {
+        for mut spent in std::mem::take(&mut self.acts_ext.elements.spent) {
+            let ash: Stuff = spent.remove_entry(ASH).into_iter().collect();
+            self.st.matter_out.out(Sink::Ground, &ash);
+            self.st.matter_out.out(Sink::Air, &spent);
         }
     }
 
@@ -355,6 +369,7 @@ impl<S: EventStore> Engine<S> {
                 self.gap(code, format!("{what}: {why}"));
             }
         }
+        self.book_ash();
         for (call, r) in replies {
             let id = format!("{}:{}", call.cls, call.port);
             if !r.ok {
@@ -375,16 +390,34 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Result<(), (&'static str, &'static str)> {
         match c {
-            ElementChange::FuelUsed { item, kg } => {
+            ElementChange::FuelUsed { item, kg, place } => {
                 let it = self.st.items.get_mut(*item).ok_or(("fuel_used", GONE))?;
                 let left = (it.mass_kg - kg).max(0.0);
                 if let Some(s) = it.soak.as_mut() {
                     *s *= left / it.mass_kg;
                 }
-                // What burns goes up into the air.
-                self.use_up(*item, Some(*kg), we_contracts::lump::Sink::Air)
-                    .then_some(())
-                    .ok_or(("fuel_used", GONE))
+                // It lies in the fire now and leaves it as it burns.
+                let mut laid = it
+                    .lump
+                    .as_ref()
+                    .map(|l| l.stuff.clone())
+                    .unwrap_or_default();
+                if !self.use_up(*item, Some(*kg), Sink::Air) {
+                    return Err(("fuel_used", GONE));
+                }
+                let left = self.st.items.get(*item).and_then(|it| it.lump.as_ref());
+                for (kind, g) in left.into_iter().flat_map(|l| &l.stuff) {
+                    if let Some(x) = laid.get_mut(kind) {
+                        *x -= *g;
+                    }
+                }
+                if let Some(f) = self.acts_ext.elements.fires.get_mut(place) {
+                    self.st.matter_out.came(Sink::Air, &laid);
+                    for (kind, g) in laid.into_iter().filter(|(_, g)| *g > Grain::ZERO) {
+                        *f.matter.entry(kind).or_default() += g;
+                    }
+                }
+                Ok(())
             }
             ElementChange::Melted { item, kg } => self
                 .use_up(*item, Some(*kg), we_contracts::lump::Sink::Water)

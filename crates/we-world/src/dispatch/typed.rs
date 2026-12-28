@@ -61,7 +61,7 @@ pub(crate) const NO_HEARTH: &str =
 
 /// The families whose acts are about a person as such, also about a dead one; what they do with his remains they
 /// find themselves.
-const OF_PERSONS: [&str; 4] = [
+pub(super) const OF_PERSONS: [&str; 4] = [
     "talk_society",
     "knowledge",
     "play_art_faith",
@@ -330,12 +330,6 @@ impl<S: EventStore> Engine<S> {
         terms: &super::ActTerms,
         stage: bool,
     ) -> Staged {
-        // Who speaks of the dead or cares for a body means him; any other act is done to what is left of him.
-        if !family.is_some_and(|f| OF_PERSONS.contains(&f.as_str())) {
-            if let Err(why) = self.lead_to_remains(cat, person, af, facts) {
-                self.gap("world.dispatch.thing", why);
-            }
-        }
         let Some(fid) = family else {
             if amount.is_some() {
                 self.gap("world.acts.typed", format!("{}: takes no amount", af.cls));
@@ -1664,7 +1658,8 @@ impl<S: EventStore> Engine<S> {
             li.in_hand = held;
             li.owner = it.owner;
             li.broken = it.state == ItemState::Broken;
-            if held {
+            // What he wears on his belt or carries is at his hand: the plan draws it first.
+            if it.at.holder_actor() == Some(me) {
                 f.held.push(li);
             } else {
                 f.near.push(li);

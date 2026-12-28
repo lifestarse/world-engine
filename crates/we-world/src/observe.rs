@@ -36,6 +36,15 @@ use we_space::whereabouts::Spot;
 /// not a list).
 pub const SEEN_MAX: usize = 12;
 
+/// Height of a room, m, for the air that a smell spreads in. // [unverified]
+const ROOM_HIGH_M: f64 = 2.5;
+/// Half the width of a plume over open ground by its length, and the slowest wind that carries it. // [unverified]
+const PLUME_SPREAD: f64 = 0.15;
+const CALM_M_S: f64 = 0.3;
+/// The ammonia of rot in the air at which its smell is first noticed, kg/m3: the amines that go with it are smelt long
+/// before the ammonia itself. // [unverified]
+const SMELT_KG_M3: f64 = 1e-6;
+
 /// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
 const WAYS_KEPT: usize = 3;
 

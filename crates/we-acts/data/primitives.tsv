@@ -7,7 +7,7 @@ posture	body	manner	awake	posture	figure	quiet		1.5	timing:stand_up	stand
 grasp	body	patient,source	awake hands:1 grip reach:patient lift:patient	hold:patient	figure	quiet		1.0	timing:take	stand				
 release	body	patient,destination	awake held:patient	drop:patient	figure	quiet		0.3	MTM-1:RL1+M	stand				
 carry	body	patient,destination	awake hands:1 grip held:patient lift:patient	at:patient:actor	figure	quiet		1.0	timing:step	carry			strain	footprint
-exert_force	body	patient,destination,manner	awake reach:patient	state:patient:moved	figure	noise		2.0	est	lift	athletics	easy	strain	
+exert_force	body	patient,destination,manner	awake reach:patient	state:patient:moved at:patient:destination	figure	noise		2.0	est	lift	athletics	easy	strain	
 throw	body	patient,destination	awake hands:1 held:patient	at:patient:destination	figure	noise		1.0	est	stand	athletics	easy		
 strike	body	patient,instrument	awake reach:patient	state:patient:struck	figure	noise		0.6	timing:strike	fight	melee	easy	hurt	
 place	thing	patient,destination	awake hands:1 held:patient	at:patient:destination	figure	quiet		0.8	MTM-1:M+P	stand				

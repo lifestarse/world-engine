@@ -408,10 +408,6 @@
    },
    "steps": [
     [
-     "pour",
-     "patient"
-    ],
-    [
      "place",
      "instrument"
     ],
@@ -485,6 +481,10 @@
     [
      "keep_doing",
      "patient"
+    ],
+    [
+     "grasp",
+     "patient"
     ]
    ],
    "work": {
@@ -530,7 +530,7 @@
      "instrument"
     ],
     [
-     "attach",
+     "place",
      "patient"
     ],
     [
@@ -539,6 +539,10 @@
     ],
     [
      "keep_doing",
+     "patient"
+    ],
+    [
+     "grasp",
      "patient"
     ]
    ],
@@ -635,7 +639,7 @@
    },
    "steps": [
     [
-     "attach",
+     "place",
      "patient"
     ],
     [
@@ -652,6 +656,10 @@
     ],
     [
      "wait",
+     "patient"
+    ],
+    [
+     "grasp",
      "patient"
     ]
    ],

@@ -84,11 +84,8 @@ pub fn settle(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(In
         };
         if p.core.dies <= t {
             let dies = p.core.dies;
-            out.extend(apply_deaths_at(
-                st,
-                or,
-                &[(pid, "lifespan".to_string(), dies)],
-            ));
+            let cause = crate::life::cause_of_span(st, or, pid);
+            out.extend(apply_deaths_at(st, or, &[(pid, cause, dies)]));
         } else if p.ext.journey.as_ref().is_some_and(|j| j.arrive <= t) {
             out.extend(arrive(st, or, pid));
         } else {

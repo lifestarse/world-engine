@@ -5,6 +5,7 @@
 //! the law kernel: every split and every join closes to the grain. Fresh, stale and rotten, frozen and dry are read from
 //! the substances and never stored; the marks are notes of people and no law reads them.
 
+use crate::body::VisibleSign;
 use crate::error::{ContractError, ContractResult};
 use crate::keys::PersonId;
 use crate::makeup;
@@ -17,6 +18,15 @@ use we_core::time::Instant;
 /// Substances that this module has to know by name; the names are those of laws/book.json.
 pub(crate) const WATER: &str = "water";
 pub(crate) const GERMS: &str = "germs";
+/// Germs that are still shut in the gut: they spoil nothing before they get out.
+const GUT_GERMS: &str = "gut_germs";
+/// What dead germs leave.
+const GERM_REMAINS: &str = "germ_remains";
+const BONE_MINERAL: &str = "bone_mineral";
+const COLLAGEN: &str = "collagen";
+/// What the muscles of the dead use up, and what it turns into.
+const MUSCLE_FUEL: &str = "muscle_fuel";
+const LACTIC_ACID: &str = "lactic_acid";
 const FROZEN_WATER: &str = "frozen_water";
 const FAT: &str = "fat";
 const PROTEIN: &str = "protein";
@@ -34,6 +44,12 @@ const HEAT_OF_OTHERS: f64 = 1700.0;
 const SHARES_EPS: f64 = 1e-9;
 /// The mark that a mixture keeps only when both had it.
 const COOKED: &str = "cooked";
+/// Flesh is stiff when less than this share of the fuel of its muscles is left \[unverified\].
+const STIFF_BELOW: f64 = 0.1;
+/// Flesh with less water than this over its dry matter without the fat is dried out \[unverified\].
+const DRY_BELOW: f64 = 0.35;
+/// A hand feels cold what is so much colder than the body of who touches it, K \[unverified\].
+const COLD_BY_K: f64 = 10.0;
 
 /// Mass in grains of 2^-100 kg, the grain of the law kernel. As text (serde, Display, FromStr): a plain decimal number.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -172,6 +188,9 @@ pub struct Shape {
     pub inner_k: f64,
     /// Share of the drying of a wet bare surface that its surface lets through, 0..=1.
     pub bare: f64,
+    /// Heat resistance of what covers it (the clothes of a dead person), m2 K/W.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub cover: f64,
 }
 
 impl Shape {
@@ -185,6 +204,7 @@ impl Shape {
             thick_m: thick,
             inner_k,
             bare,
+            cover: 0.0,
         }
     }
 
@@ -198,6 +218,7 @@ impl Shape {
             thick_m: b.thick_m_kg13 * c,
             inner_k: b.inner_k,
             bare: b.bare,
+            cover: 0.0,
         }
     }
 
@@ -252,7 +273,7 @@ pub struct Lump {
 }
 
 scale!(
-    /// How people call matter by the germs in it. Read, never stored.
+    /// How people call matter by the germs that have grown in it. Read, never stored.
     Rot { Fresh => "fresh", Stale => "stale", Spoiled => "spoiled", Rotten => "rotten" });
 
 impl Lump {
@@ -303,7 +324,7 @@ impl Lump {
         let dry = Grain::from_kg(dry_kg)?.clamp(Grain::ZERO, water);
         add(&mut stuff, WATER, -dry);
         add(&mut stuff, FAT, fat);
-        add(&mut stuff, GERMS, germs);
+        add(&mut stuff, GUT_GERMS, germs);
         Some(Lump {
             shape: Shape::body((all - dry).kg()),
             stuff,
@@ -344,17 +365,24 @@ impl Lump {
         self.of(WATER) + self.of(FROZEN_WATER)
     }
 
+    /// Living germs, those of a gut too: who eats of it swallows them.
     pub fn germs_per_kg(&self) -> f64 {
+        self.share_of(self.of(GERMS) + self.of(GUT_GERMS))
+    }
+
+    fn share_of(&self, part_kg: f64) -> f64 {
         let kg = self.kg();
         if kg > 0.0 {
-            self.of(GERMS) / kg
+            part_kg / kg
         } else {
             0.0
         }
     }
 
+    /// By all germs that ever grew in it, living and dead: what is spoiled does not get fresh by drying or by the fire.
+    /// Those shut in a gut have not touched it yet.
     pub fn rot(&self) -> Rot {
-        let germs = self.germs_per_kg();
+        let germs = self.share_of(self.of(GERMS) + self.of(GERM_REMAINS));
         let level = makeup::data()
             .levels
             .iter()
@@ -371,6 +399,50 @@ impl Lump {
 
     pub fn has(&self, mark: &str) -> bool {
         self.marks.contains(mark)
+    }
+
+    /// Whether the bones are most of what is left.
+    fn bare_bones(&self) -> bool {
+        let bones = self.of(BONE_MINERAL) + self.of(COLLAGEN);
+        bones > 0.5 * self.kg()
+    }
+
+    /// Whether flesh has lost its water.
+    fn dried_out(&self) -> bool {
+        let water = self.water_kg();
+        water < DRY_BELOW * (self.kg() - water - self.of(FAT))
+    }
+
+    /// Whether the muscles have used up their fuel and are not softened by rot yet.
+    fn stiff(&self) -> bool {
+        let left = self.of(MUSCLE_FUEL);
+        let was = left + self.of(LACTIC_ACID);
+        was > 0.0 && left < STIFF_BELOW * was && self.rot() < Rot::Rotten
+    }
+
+    /// What is seen of flesh by its state now, and felt by a hand of a body of `warm_k` kelvin.
+    pub fn signs(&self, warm_k: Option<f64>) -> Vec<VisibleSign> {
+        let mut out = Vec::new();
+        let cold = |t: f64| warm_k.is_some_and(|w| t < w - COLD_BY_K);
+        if self.kelvin.is_some_and(cold) {
+            out.push(VisibleSign::Cold);
+        }
+        if self.bare_bones() {
+            out.push(VisibleSign::Bones);
+            return out;
+        }
+        if self.frozen() {
+            out.push(VisibleSign::Frozen);
+        }
+        if self.dried_out() {
+            out.push(VisibleSign::DriedOut);
+        } else if self.rot() == Rot::Rotten {
+            out.push(VisibleSign::Rotting);
+        }
+        if self.stiff() || self.frozen() {
+            out.push(VisibleSign::Stiff);
+        }
+        out
     }
 
     /// A lump of this stuff with all else as here.
@@ -534,6 +606,11 @@ impl Lump {
             e.positive(field, x);
         }
         e.share(field, self.shape.bare);
+        e.rule(
+            !(self.shape.cover >= 0.0 && self.shape.cover.is_finite()),
+            field,
+            "a cover has a heat resistance of 0 or more",
+        );
         e.rule(self.born > self.aged_to, field, "older than its birth");
         e.finish()
     }
@@ -552,8 +629,8 @@ pub enum Sink {
     Body,
 }
 
-/// The ledger of what left the lumps: positive went out, negative came in. All lumps and this ledger together weigh the
-/// same for ever, to the grain. By substance they do not (reactions), by element they do.
+/// The ledger of what left the lumps: positive went out, negative came in. All lumps, the fuel that lies in fires, and
+/// this ledger together weigh the same for ever, to the grain. By substance they do not (reactions), by element they do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MatterBook(pub BTreeMap<Sink, Stuff>);

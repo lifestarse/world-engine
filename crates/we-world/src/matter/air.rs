@@ -222,13 +222,40 @@ fn water_around(kelvin: f64, place: &PlacePhysics) -> Around {
     }
 }
 
-/// Earth over a thing: heat goes slowly, and no oxygen comes \[unverified\].
+/// Of the oxygen of the air above, so much is in the air of the earth a grave deep \[unverified\].
+const EARTH_OXYGEN: f64 = 0.5;
+/// How fast damp earth takes free water in, m/s, and the water activity at which it takes no more: the earth that plants
+/// wilt in \[unverified\].
+const EARTH_SOAKS_M_S: f64 = 1e-9;
+const EARTH_DAMP: f64 = 0.989;
+
+/// Earth over a thing: heat goes slowly, the air in its pores has less oxygen than that above it, and it takes in what
+/// water runs free. The air in it is full of vapour, so nothing dries there.
 fn ground_around(kelvin: f64, place: &PlacePhysics) -> Around {
     let mut told = words(1.0, 1e-6, 5e-7, 0.0, 0.0);
     word(&mut told, "press", place.pressure_bar * 1e5, "Pa");
+    word(&mut told, "soaks", EARTH_SOAKS_M_S, "m s^-1");
+    word(&mut told, "damp", EARTH_DAMP, "1");
     let mut stuff = BTreeMap::new();
-    word(&mut stuff, NITROGEN.kind, AROUND_KG, "kg");
-    word(&mut stuff, OXYGEN.kind, 0.0, "kg");
+    let oxygen = if place.pressure_bar > 0.0 {
+        EARTH_OXYGEN * dry_shares(place)[1]
+    } else {
+        0.0
+    };
+    let rest = 1.0 - oxygen;
+    let molar = oxygen * OXYGEN.molar + rest * NITROGEN.molar;
+    word(
+        &mut stuff,
+        NITROGEN.kind,
+        AROUND_KG * rest * NITROGEN.molar / molar,
+        "kg",
+    );
+    word(
+        &mut stuff,
+        OXYGEN.kind,
+        AROUND_KG * oxygen * OXYGEN.molar / molar,
+        "kg",
+    );
     Around {
         kelvin,
         stuff,
