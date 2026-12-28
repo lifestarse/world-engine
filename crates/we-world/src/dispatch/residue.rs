@@ -65,6 +65,85 @@ use we_mind::EffectSource;
 /// The mark `craft.sharpen` leaves on a blade (s12 3.3.2), as the craft engine names it.
 const MARK_SHARP: &str = "mark:sharp";
 
+/// Multiplier of a harm care row (`torn_more`, `widened`) on the wound's bleeding rate [unverified].
+pub const CARE_HARM_BLEED_MULT: f64 = 1.5;
+
+/// Wound a care row treats on `b`: the body's `aid_target` of the kind restricted to `part` when given.
+fn choose_care_wound(
+    b: &we_body::body::Body,
+    kind: we_contracts::scales::AidKind,
+    part: Option<we_core::scale::BodyPart>,
+) -> Option<we_contracts::keys::WoundId> {
+    use we_contracts::scales::AidKind;
+    let in_part = |w: &we_body::types::Wound| part.is_none_or(|p| w.part == p);
+    match kind {
+        AidKind::ReleaseTourniquet => b
+            .wounds
+            .iter()
+            .filter(|w| in_part(w) && w.tourniquet_s.is_some())
+            .max_by(|a, b| {
+                a.tourniquet_s
+                    .unwrap_or(0.0)
+                    .total_cmp(&b.tourniquet_s.unwrap_or(0.0))
+            })
+            .map(|w| w.id),
+        AidKind::Debride => b
+            .wounds
+            .iter()
+            .filter(|w| in_part(w) && w.infected)
+            .max_by(|a, b| {
+                (a.sepsis, a.severity)
+                    .cmp(&(b.sepsis, b.severity))
+                    .then(b.id.cmp(&a.id))
+            })
+            .map(|w| w.id)
+            .or_else(|| {
+                b.wounds
+                    .iter()
+                    .filter(|w| {
+                        in_part(w)
+                            && w.treated < we_contracts::scales::Treatment::Surgical
+                            && w.bleed_ml_min > 0.0
+                            && w.tourniquet_s.is_none()
+                    })
+                    .max_by(|a, b| {
+                        a.bleed_ml_min
+                            .total_cmp(&b.bleed_ml_min)
+                            .then(b.id.cmp(&a.id))
+                    })
+                    .map(|w| w.id)
+            }),
+        AidKind::Clean => b
+            .wounds
+            .iter()
+            .filter(|w| in_part(w) && (w.infected || w.dirty_water))
+            .max_by(|a, b| (a.infected, a.severity).cmp(&(b.infected, b.severity)))
+            .map(|w| w.id)
+            .or_else(|| {
+                b.wounds
+                    .iter()
+                    .filter(|w| in_part(w) && w.bleed_ml_min > 0.0)
+                    .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min))
+                    .map(|w| w.id)
+            }),
+        _ => b
+            .wounds
+            .iter()
+            .filter(|w| {
+                in_part(w)
+                    && (kind != AidKind::Tourniquet || w.on_limb())
+                    && w.bleed_ml_min > 0.0
+                    && w.tourniquet_s.is_none()
+            })
+            .max_by(|a, b| {
+                a.bleed_ml_min
+                    .total_cmp(&b.bleed_ml_min)
+                    .then(b.id.cmp(&a.id))
+            })
+            .map(|w| w.id),
+    }
+}
+
 /// \[NEW\] World-side state of the act families that the contract records cannot carry
 /// (requests/we-acts-material.md 5: `Item` and `EntityFacts` have no food fields). Part of
 /// the snapshot; absent from it while empty.
@@ -1081,14 +1160,210 @@ impl<S: EventStore> Engine<S> {
         true
     }
 
-    /// The rows of one act but its moods. The offences come first: the thing is still the victim's then.
-    fn apply_act_rows(&mut self, act: &[Row], at: Instant) {
-        let is_qual = |r: &&Row| matches!(r.effect, MatEffect::Qual(_));
-        let ordered = act
+    /// Route the wound-care and dosing symbolic rows of one body-care act to the patient's body: one
+    /// care path through `Effect::Aid` / `Effect::Dose` / `Effect::Antidote` with the act's rolled degree,
+    /// material found and used up, and harm rows worsening the wound directly. Returns the indices of
+    /// the rows handled here so `apply_act_rows` does not report them as residue gaps. Rows with no
+    /// body owner (and bandages with no cloth at hand) are left unhandled so their gap stays honest.
+    fn apply_body_care_rows(&mut self, act: &[Row], at: Instant) -> BTreeSet<usize> {
+        let mut done = BTreeSet::new();
+        let Some(first) = act.first() else {
+            return done;
+        };
+        let degree = self
+            .st
+            .acts
+            .log
             .iter()
-            .filter(is_qual)
-            .chain(act.iter().filter(|r| !is_qual(r)));
-        for row in ordered.filter(|r| mood_of(&r.effect).is_none()) {
+            .rev()
+            .find(|l| l.n == first.seq && l.actor == first.actor)
+            .and_then(|l| l.degree)
+            .unwrap_or(we_core::scale::Degree::Success);
+        let mut fx: Vec<Effect> = Vec::new();
+        for (idx, row) in act.iter().enumerate() {
+            let MatEffect::Symbolic {
+                who,
+                what,
+                key,
+                delta,
+                ..
+            } = &row.effect
+            else {
+                continue;
+            };
+            if key == "body.dose" {
+                let target = match who {
+                    Some(TargetRef::Actor(a)) | Some(TargetRef::Part(a, _)) => *a,
+                    _ => row.actor,
+                };
+                let item_id = delta
+                    .strip_prefix("add:")
+                    .and_then(|s| s.strip_prefix('t'))
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .map(ItemId)
+                    .or_else(|| {
+                        act.iter().find_map(|r| match &r.effect {
+                            MatEffect::Consumed { thing, .. } => item_of(thing),
+                            _ => None,
+                        })
+                    });
+                let Some(iid) = item_id else { continue };
+                let Some(spec) = self
+                    .st
+                    .items
+                    .get(iid)
+                    .map(|it| it.spec.as_str().to_string())
+                else {
+                    continue;
+                };
+                let table = self.or.body.cfg.substances.as_ref();
+                let use_row = table.and_then(|t| t.get(&spec)).cloned();
+                let Some(use_row) = use_row else { continue };
+                match use_row {
+                    we_contracts::substances::SubstanceUse::Drug {
+                        substance, dose_mg, ..
+                    } => {
+                        fx.push(Effect::Dose {
+                            who: target,
+                            substance,
+                            mg: dose_mg,
+                        });
+                    }
+                    we_contracts::substances::SubstanceUse::Antidote { substance } => {
+                        let block = table
+                            .and_then(|t| t.spec_of(&substance))
+                            .and_then(|sp| sp.antidote.as_ref())
+                            .map(|a| a.block);
+                        let Some(block) = block else { continue };
+                        fx.push(Effect::Antidote {
+                            who: target,
+                            substance,
+                            block,
+                        });
+                    }
+                    we_contracts::substances::SubstanceUse::Drink { .. } => continue,
+                }
+                let already_consumed = act.iter().any(|r| matches!(&r.effect, MatEffect::Consumed { thing, .. } if item_of(thing) == Some(iid)));
+                if !already_consumed {
+                    fx.push(Effect::ConsumeItem {
+                        item: iid,
+                        kg: None,
+                    });
+                }
+                done.insert(idx);
+                continue;
+            }
+            if what != "wound" {
+                continue;
+            }
+            let part = match who {
+                Some(TargetRef::Part(_, p)) => Some(*p),
+                _ => None,
+            };
+            let target = match who {
+                Some(TargetRef::Actor(a)) | Some(TargetRef::Part(a, _)) => *a,
+                _ => continue,
+            };
+            let Some(pid) = target.person().filter(|p| self.body_at(*p, at)) else {
+                continue;
+            };
+            use we_contracts::scales::{AidKind, Treatment};
+            if matches!(delta.as_str(), "dirtied" | "torn_more" | "widened") {
+                let wid = self
+                    .st
+                    .people
+                    .get(pid)
+                    .and_then(|p| p.body.as_ref())
+                    .and_then(|b| choose_care_wound(b, AidKind::Bandage, part));
+                if let (Some(wid), Some(p)) = (wid, self.st.people.get_mut(pid)) {
+                    if let Some(b) = p.body.as_mut() {
+                        if let Some(w) = b.wounds.iter_mut().find(|w| w.id == wid) {
+                            if delta == "dirtied" {
+                                w.dirty_water = true;
+                                w.cleaned = false;
+                            } else {
+                                w.treated = Treatment::None;
+                                w.bleed_ml_min *= CARE_HARM_BLEED_MULT;
+                            }
+                            done.insert(idx);
+                        }
+                    }
+                }
+                continue;
+            }
+            let (kind, row_deg, needs_bandage) = match delta.as_str() {
+                "bandaged" => (AidKind::Bandage, degree, true),
+                "tourniquet" => (AidKind::Tourniquet, we_core::scale::Degree::Success, false),
+                "pressed" => (AidKind::Press, we_core::scale::Degree::Success, false),
+                "clean" => (AidKind::Clean, degree, false),
+                "clean_partly" => (AidKind::Clean, we_core::scale::Degree::Failure, false),
+                "closed" => (AidKind::Debride, degree, false),
+                "closed_partly" => (AidKind::Bandage, degree, true),
+                _ => continue,
+            };
+            let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
+                continue;
+            };
+            let Some(wid) = choose_care_wound(b, kind, part) else {
+                continue;
+            };
+            if needs_bandage {
+                // The cloth the act itself uses up, else one at hand; one cloth serves the whole act.
+                let own = act.iter().find_map(|r| match &r.effect {
+                    MatEffect::Consumed { thing, .. } => item_of(thing).filter(|id| {
+                        self.st.items.get(*id).is_some_and(|it| {
+                            we_sim::ports::BANDAGE_SPECS.contains(&it.spec.as_str())
+                        })
+                    }),
+                    _ => None,
+                });
+                let near = || we_sim::ports::bandage_item_in_reach(&self.st, row.actor, target);
+                let Some(bid) = own.or_else(near) else {
+                    continue;
+                };
+                let taken = fx
+                    .iter()
+                    .any(|e| matches!(e, Effect::ConsumeItem { item, .. } if *item == bid));
+                if own.is_none() && !taken {
+                    fx.push(Effect::ConsumeItem {
+                        item: bid,
+                        kg: None,
+                    });
+                }
+            }
+            fx.push(Effect::Aid {
+                who: target,
+                wound: wid,
+                kind,
+                degree: row_deg,
+            });
+            done.insert(idx);
+        }
+        if !fx.is_empty() {
+            self.apply_all("body_care", &fx, None, at);
+        }
+        done
+    }
+
+    /// The rows of one act but its moods. The offences come first: the thing is still the victim's then. The care of a
+    /// body follows them, before the rows that use its things up.
+    fn apply_act_rows(&mut self, act: &[Row], at: Instant) {
+        let is_qual = |r: &Row| matches!(r.effect, MatEffect::Qual(_));
+        let ordered = (act.iter().enumerate().filter(|(_, r)| is_qual(r)))
+            .chain(act.iter().enumerate().filter(|(_, r)| !is_qual(r)));
+        let mut cared: Option<BTreeSet<usize>> = None;
+        for (i, row) in ordered {
+            if !is_qual(row) {
+                if cared.is_none() {
+                    cared = Some(self.apply_body_care_rows(act, at));
+                }
+                if cared.as_ref().is_some_and(|c| c.contains(&i)) {
+                    continue;
+                }
+            }
+            if mood_of(&row.effect).is_some() {
+                continue;
+            }
             let unrouted = |e: &MatEffect| match e {
                 MatEffect::Symbolic { what, key, .. } => {
                     format!("{:?}:{}:{what}:{key}", row.owner, mat_kind(e)).to_lowercase()

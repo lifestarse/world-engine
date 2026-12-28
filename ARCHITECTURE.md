@@ -151,7 +151,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 18 | `we-sim` | 4 | `WorldState` and the `Person` aggregate, world-level action pipeline, NPC queue, daily upkeep pipeline, guests, origin, homes, gear, polity and law bridges, work, languages, sky and weather glue, wide hazards, the wild patch simulation, state snapshot and fingerprint | w1 (all but 3.3 master loop, 3.32 save points, 3.33, 3.34), s10 (2.7, 4.2-4.8, 6.2) | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards | 11 500 |
 | 19 | `we-acts-material` | 4 | Families food, body care, craft, trades, elements, land and animals; land store and its daily tick | s12 | core, contracts, checks, sky, cosmos, body, environ, acts, space | 11 000 |
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
-| 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
+| 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, acts-material, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links, laws | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
 | 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
@@ -243,7 +243,7 @@ we-sim           -> contracts, checks, names, planet, sky, cosmos, body, percept
 we-acts-material -> contracts, checks, sky, cosmos, body, environ, acts, space
 we-acts-social   -> contracts, checks, names, body, perception, fight, acts, society, mind, space
 we-links         -> contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts,
-                    society, mind, space, hazards, sim
+                    acts-material, society, mind, space, hazards, sim
 we-world         -> contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts,
                     society, mind, space, hazards, sim, acts-material, acts-social, links, laws
 we-cli           -> contracts, laws, world
@@ -1961,7 +1961,8 @@ myworld/
   `Captive.until`, `SiteState.polity_lost` and `SocietyScene.left_fled`, and drops `LinkConfig.draw_s`.
   `SNAPSHOT_FORMAT` 18 (DECISIONS.md 79) takes the values of the Earth out of the state: the air of a scene, the
   gravity and pressure of a body environment and a fight, the share of the year of a population event, the place of a
-  bare world (`EngineConfig::bare_place`). `SNAPSHOT_FORMAT` covers everything the snapshot
+  bare world (`EngineConfig::bare_place`). `SNAPSHOT_FORMAT` 20 (DECISIONS.md 105, 107) stands for the described
+  book of laws, for illnesses that run in standard days and for the care of the body. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it

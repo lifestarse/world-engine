@@ -494,8 +494,17 @@ pub(super) fn facts_of(
         }
     }
     if let (Some(skill), Some(difficulty), Some(sh)) = (f.skill, f.difficulty, sheet.as_ref()) {
+        let tool = if skill == SkillId::SURGERY {
+            Some(we_checks::Tool::new(
+                we_checks::resolve::IMPROVISED_QUALITY,
+                &[SkillId::SURGERY],
+            ))
+        } else {
+            None
+        };
         let ctx = CheckCtx {
             difficulty,
+            tool,
             ..CheckCtx::default()
         };
         f.impossible = or

@@ -1086,3 +1086,11 @@ The owner, 2026-12-28: the parts of the engine must act on each other, and every
     - **`describe` is refused while anything is placed.**
     - **Tolerance 0.05** instead of the kernel's 0.1: at 0.1 the steps alone leave 1 kg of iron 0.012 K off after an hour of cooling.
     - Tests: `crates/we-world/tests/described.rs` and those in `described.rs`.
+
+107. **Care of a body is done with real things and by real hands [NEW].** Joined from the branch of the care of the body. Not built and not tested yet.
+    - **A bandage and a tourniquet are things** and are used up (`Effect::ConsumeItem`): who has none at hand is refused with `thing.none`. Healers start with a few. The hand that dresses rolls.
+    - **On a day off screen** a healer dresses and cleans the wounds of his settlement (`healers_treat_day`). On a watched day the bleeding wounds are dressed by the acts of care themselves (`seek_care`, `bandage`), and that rule treats the infected ones only, so nobody is cared for twice.
+    - **In shallow water** a body loses heat to the water by the share of it that is under, and to the air by the rest. The heat shift of its species holds for both; frost, vapour and drying go by the real temperature of the air.
+    - **A lost limb stays lost** after its wounds have healed (`Body.lost_parts`): no work, no grip, no strength of it.
+    - **Numbers of formats.** `SNAPSHOT_FORMAT` goes 19 -> 20 once for the three merges of this branch (planet, hearth and placing, care). Older saves are refused and not converted.
+    - **Open.** `we-sim` reads the food table of `we-acts-material`, a crate of its own layer, which rule 1 of ARCHITECTURE.md 4 forbids (test `crates_depend_only_downwards`). Where that table belongs is not decided.

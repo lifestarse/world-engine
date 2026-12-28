@@ -1564,3 +1564,89 @@ fn spoiled_or_eaten_food_leaves_no_open_state() {
     assert!(!e.acts_ext.food.contains_key(&bread));
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 }
+
+
+#[test]
+fn care_bandage_closed_and_press_rows_reach_the_body() {
+    let (mut e, who) = bare(141);
+    let helper = who;
+    let patient = e.st.people.keys().find(|p| *p != who && e.st.people.get(*p).is_some_and(|p| p.body.is_some())).expect("second person");
+    let h_a = ActorId::Person(helper);
+    let p_a = ActorId::Person(patient);
+    let at_bag = ItemAt::Person { slot: PersonSlot::Bag, holder: h_a };
+
+    // bandaged row: wound gets Dressing, bandage item used up, and no symbolic residue gap for the row.
+    let bw = we_body::types::Wound::new(we_checks::ids::WoundId(881), we_core::scale::BodyPart::LeftArm, we_contracts::scales::WoundKind::Cut, 3, 80.0, e.st.now);
+    e.st.people.get_mut(patient).unwrap().body.as_mut().unwrap().add_wound(bw, &mut Vec::new());
+    e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("bandage").unwrap(), 0.1, ItemSize::Small, at_bag.clone(), Some(h_a));
+    let cloth_count = |e: &Engine<MemStore>| e.st.items.iter().filter(|it| matches!(it.spec.as_str(), "bandage" | "rag" | "cloth")).count();
+    let cloth0 = cloth_count(&e);
+    let gaps0 = gaps(&e).len();
+    apply(&mut e, helper, "body_care.bandage", care_rows("bandage", helper, Some(patient)));
+    let w = e.st.people.get(patient).unwrap().body.as_ref().unwrap().wounds.iter().find(|w| w.id.0 == 881).unwrap().clone();
+    assert_eq!(w.treated, we_contracts::scales::Treatment::Dressing, "free act bandage reached body wound");
+    assert!(w.bleed_ml_min < 80.0, "bleeding factor of degree applied: {}", w.bleed_ml_min);
+    assert_eq!(cloth_count(&e), cloth0 - 1, "one bandage item in reach consumed by the bandage");
+    assert_eq!(gaps(&e).len(), gaps0, "bandaged row is not a residue gap: {:?}", gaps(&e));
+
+    // Second bandage on already-dressed wound gives no further bleed reduction even with cloth.
+    let bid2 = e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("cloth").unwrap(), 0.2, ItemSize::Small, at_bag.clone(), Some(h_a));
+    apply(&mut e, helper, "body_care.bandage", care_rows("bandage", helper, Some(patient)));
+    assert_eq!(e.st.people.get(patient).unwrap().body.as_ref().unwrap().wounds.iter().find(|w| w.id.0 == 881).unwrap().bleed_ml_min, w.bleed_ml_min, "repeat bandaging no further gain");
+    assert!(e.st.items.get(bid2).is_none(), "second bandage still uses cloth item");
+
+    // stitch_wound closed row -> Surgical treatment (sepsis owner reached).
+    let closed_rows = care_rows("stitch_wound", helper, Some(patient));
+    apply(&mut e, helper, "body_care.stitch_wound", closed_rows);
+    assert_eq!(e.st.people.get(patient).unwrap().body.as_ref().unwrap().wounds.iter().find(|w| w.id.0 == 881).unwrap().treated, we_contracts::scales::Treatment::Surgical, "stitch_wound closed row sets Surgical");
+
+    // press_wound row (new fx row in body_care_care.json) -> press on body until its next body step.
+    let pw = we_body::types::Wound::new(we_checks::ids::WoundId(882), we_core::scale::BodyPart::LeftLeg, we_contracts::scales::WoundKind::Cut, 4, 120.0, e.st.now);
+    e.st.people.get_mut(patient).unwrap().body.as_mut().unwrap().add_wound(pw, &mut Vec::new());
+    apply(&mut e, helper, "body_care.press_wound", care_rows("press_wound", helper, Some(patient)));
+    assert!(e.st.people.get(patient).unwrap().body.as_ref().unwrap().press.values().any(|f| (*f - 0.2).abs() < 1e-12), "press_wound reached Body.press");
+
+    // harm row torn_more -> worse bleed and treatment removed, no residue gap.
+    let g_before_harm = gaps(&e).len();
+    let harm = MatEffect::Symbolic { who: Some(TargetRef::Actor(p_a)), role: "patient".into(), what: "wound".into(), key: "wound".into(), delta: "torn_more".into() };
+    let b4 = e.st.people.get(patient).unwrap().body.as_ref().unwrap().wounds.iter().find(|w| w.id.0 == 882).unwrap().bleed_ml_min;
+    apply(&mut e, helper, "body_care.stitch_wound", vec![harm]);
+    let b_after = e.st.people.get(patient).unwrap().body.as_ref().unwrap().wounds.iter().find(|w| w.id.0 == 882).unwrap().bleed_ml_min;
+    assert!((b_after - b4 * CARE_HARM_BLEED_MULT).abs() < 1e-9, "harm row worsened bleeding: {b4} -> {b_after}");
+    assert_eq!(gaps(&e).len(), g_before_harm, "harm row is handled, not a residue gap");
+    let _ = (p_a, h_a);
+}
+
+#[test]
+fn medicine_rows_dose_patient_and_consume_item() {
+    let (mut e, who) = bare(142);
+    let me = ActorId::Person(who);
+    let bark = e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("willow_bark").unwrap(), 0.02, ItemSize::Tiny, ItemAt::Person { slot: PersonSlot::Bag, holder: me }, Some(me));
+    let mut roles = BTreeMap::new();
+    roles.insert("material".to_string(), TargetRef::Item(bark));
+    roles.insert("patient".to_string(), TargetRef::Actor(me));
+    let cls = &body_care::data().classes["body_care.take_medicine"];
+    let mut rows = body_care::effects_of(&cls.fx["full"], &roles, me);
+    // Without Consumed row passed to apply, our pre-pass emits ConsumeItem itself.
+    rows.retain(|r| !matches!(r, MatEffect::Consumed { .. }));
+    let g0 = gaps(&e).len();
+    apply(&mut e, who, "body_care.take_medicine", rows);
+    let b = e.st.people.get(who).unwrap().body.as_ref().unwrap();
+    assert!(b.pharma.doses.iter().any(|d| d.substance == "salicin" && (d.mg - 240.0).abs() < 1e-9), "willow_bark 240 mg dose reached Body::dose: {:?}", b.pharma.doses);
+    assert!(e.st.items.get(bark).is_none(), "medicine item consumed");
+    assert_eq!(gaps(&e).len(), g0, "body.dose row no longer a residue gap");
+
+    // give_medicine doses the patient, not the giver: roles patient -> other person, material item.
+    let other = e.st.people.keys().find(|p| *p != who && e.st.people.get(*p).is_some_and(|p| p.body.is_some())).unwrap();
+    let bark2 = e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("willow_bark").unwrap(), 0.02, ItemSize::Tiny, ItemAt::Person { slot: PersonSlot::Bag, holder: me }, Some(me));
+    let mut r2 = BTreeMap::new();
+    r2.insert("material".into(), TargetRef::Item(bark2));
+    r2.insert("patient".into(), TargetRef::Actor(ActorId::Person(other)));
+    let gcls = &body_care::data().classes["body_care.give_medicine"];
+    let rows2: Vec<MatEffect> = body_care::effects_of(&gcls.fx["full"], &r2, me).into_iter().filter(|r| matches!(r, MatEffect::Symbolic { key, .. } if key == "body.dose")).collect();
+    apply(&mut e, who, "body_care.give_medicine", rows2);
+    assert!(e.st.people.get(other).unwrap().body.as_ref().unwrap().pharma.doses.iter().any(|d| d.substance == "salicin"), "give_medicine dosed patient");
+    assert_eq!(e.st.people.get(who).unwrap().body.as_ref().unwrap().pharma.doses.len(), 1, "giver dose unchanged by give_medicine (only his earlier dose)");
+
+    // Without drug/antidote at hand `body_care_typed` have refuses take_medicine with no_material (tested via BcFacts shape directly).
+}

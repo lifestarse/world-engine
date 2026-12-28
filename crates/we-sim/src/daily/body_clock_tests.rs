@@ -51,8 +51,8 @@ fn a_sleep_begins_when_he_goes_to_bed() {
 fn a_drink_enters_the_blood_when_it_is_drunk() {
     let or = oracles(true);
     let (mut st, me) = evening(&or);
-    let mut drink = req(me, "drink_alcohol");
-    drink.args = we_contracts::simple::SimpleValue::of(&serde_json::json!({"ethanol_g": 60.0})).expect("args");
+    st.items.create(&mut st.ids, we_contracts::scales::ItemKind::Food, we_contracts::keys::SpecKey::new("mead").expect("spec"), 1.0, we_contracts::scales::ItemSize::Medium, we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: ActorId::Person(me) }, Some(ActorId::Person(me)));
+    let drink = req(me, "drink_alcohol");
     let at = st.now;
     let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &drink, None);
     assert!(out.done, "{:?}", out.verdict);

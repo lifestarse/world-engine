@@ -494,7 +494,7 @@ pub(super) fn drink_and_remedies_need_the_substance_table() {
     let mut s = scene("drink");
     let a = add(&mut s, 1, 1.0, 1.0);
     let wine = give(&mut s, 1, "wine", ItemKind::Food, 0.5, a);
-    s.items.get_mut(&wine).unwrap().substance = Some("wine".into());
+    s.items.get_mut(&wine).unwrap().substance = Some("unknown_wine".into());
     assert!(
         offered(&s, a, ActionId::Drink).is_empty(),
         "unknown substance: nothing offered"
@@ -502,7 +502,7 @@ pub(super) fn drink_and_remedies_need_the_substance_table() {
     let g = crate::config::ethanol_g(150.0, 0.12);
     assert!((g - 150.0 * 0.12 * 0.789).abs() < 1e-12);
     s.config.substances.insert(
-        "wine".into(),
+        "unknown_wine".into(),
         crate::config::Substance::Drink {
             ethanol_g: g,
             fed: false,
@@ -513,6 +513,7 @@ pub(super) fn drink_and_remedies_need_the_substance_table() {
         crate::config::Substance::Drug {
             substance: "salicin".into(),
             dose_mg: 240.0,
+            spec: None,
         },
     );
     assert_eq!(offered(&s, a, ActionId::Drink), vec![Target::Item(wine)]);
@@ -523,7 +524,10 @@ pub(super) fn drink_and_remedies_need_the_substance_table() {
             .unwrap()
             .done
     );
-    assert!((s.actors[&a].bac_g_l - g / (0.68 * 70.0)).abs() < 1e-9);
+    assert_eq!(
+        s.actors[&a].bac_g_l, 0.0,
+        "no instant scene BAC: the body absorbs through Effect::Intox"
+    );
     assert!(s.effects.iter().any(|e| matches!(e, we_contracts::effect::Effect::Intox { ethanol_g, .. } if (*ethanol_g - g).abs() < 1e-12)));
     let bark = give(&mut s, 2, "bark", ItemKind::Misc, 0.01, a);
     s.items.get_mut(&bark).unwrap().substance = Some("bark".into());

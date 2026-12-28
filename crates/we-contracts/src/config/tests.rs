@@ -7,9 +7,13 @@ fn defaults_valid_and_pending() {
     let c = WorldConfig::default();
     assert_eq!(c.validate(), vec![]);
     let keys: Vec<&str> = c.pending().iter().map(|p| p.key).collect();
-    for k in ["body.substances", "fire.crackle_db_1m", "hazards.grain_demand_elasticity", "law.death_penalty", "law.fine_share"] {
+    for k in ["fire.crackle_db_1m", "hazards.grain_demand_elasticity", "law.death_penalty", "law.fine_share"] {
         assert!(keys.contains(&k), "{k}");
     }
+    // The body substance table has the shared default now; a world that sets it to None still reports the pending key.
+    assert!(c.body.substances.as_ref().is_some_and(|t| t.errors().is_empty()));
+    let unset = WorldConfig { body: crate::config::BodyConfig { substances: None, ..WorldConfig::default().body }, ..WorldConfig::default() };
+    assert!(unset.pending().iter().any(|p| p.key == "body.substances"));
     // s01 3.9 owner decision: no mud-from-rain threshold until a world sets one.
     assert_eq!(c.env.mud_rain_mm, None);
     assert!(keys.contains(&"env.mud_rain_mm"), "env.mud_rain_mm is an unset owner value");

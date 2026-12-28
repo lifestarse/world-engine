@@ -133,13 +133,8 @@ impl Body {
         let secs = seconds.unwrap_or(DEBRIDE_S);
         let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
         if secs > 0.0 {
-            let prev = self.press.get(&id).copied();
-            self.press.insert(id, PRESS_FACTOR.min(prev.unwrap_or(1.0)));
+            self.press.insert(id, PRESS_FACTOR);
             self.step(secs, env, &BodyAction::default(), ctx, p, out);
-            match prev {
-                Some(f) => self.press.insert(id, f),
-                None => self.press.remove(&id),
-            };
         }
         let died = !self.vit.alive;
         if died || !self.wounds.iter().any(|w| w.id == id) {
@@ -163,8 +158,34 @@ impl Body {
         AidResult { possible: true, ok, died: false, wound: Some(id), degree: Some(degree), seconds: secs }
     }
 
-    /// The wound a fight aid targets: the highest bleed_ml_min (limbs only for a tourniquet); ties by id.
+    /// The wound a care targets, by kind: tourniquet -> worst bleeding un-tourniquetted limb wound;
+    /// release_tourniquet -> longest-tourniquetted wound (ties by id); debride -> worst infected;
+    /// clean -> infected or dirty; bandage / press -> highest bleed_ml_min; legs_up -> None. Ties by id.
     pub fn aid_target(&self, kind: AidKind) -> Option<WoundId> {
+        match kind {
+            AidKind::LegsUp => return None,
+            AidKind::ReleaseTourniquet => {
+                return self.wounds
+                    .iter()
+                    .filter(|w| w.tourniquet_s.is_some())
+                    .max_by(|a, b| a.tourniquet_s.unwrap_or(0.0).total_cmp(&b.tourniquet_s.unwrap_or(0.0)).then(b.id.cmp(&a.id)))
+                    .map(|w| w.id);
+            }
+            AidKind::Debride => {
+                return self.wounds
+                    .iter()
+                    .filter(|w| w.infected)
+                    .max_by(|a, b| (a.sepsis, a.severity).cmp(&(b.sepsis, b.severity)).then(b.id.cmp(&a.id)))
+                    .map(|w| w.id);
+            }
+            AidKind::Clean => {
+                let open = self.wounds.iter().filter(|w| w.infected || w.dirty_water).max_by(|a, b| (a.infected, a.severity).cmp(&(b.infected, b.severity)).then(b.id.cmp(&a.id))).map(|w| w.id);
+                if open.is_some() {
+                    return open;
+                }
+            }
+            _ => {}
+        }
         self.wounds
             .iter()
             .filter(|w| kind != AidKind::Tourniquet || w.on_limb())
@@ -181,6 +202,9 @@ impl Body {
     /// legs_up. No wound given -> the fight rule: the wound with the highest bleeding.
     #[allow(clippy::too_many_arguments)]
     pub fn aid_by(&mut self, kind: AidKind, wound: Option<WoundId>, helper: &Actor, item: Option<&Tool>, seconds: Option<f64>, env: &BodyEnv, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) -> AidResult {
+        if kind == AidKind::Debride {
+            return self.debride_by(wound, helper, item, seconds, env, ctx, p, out);
+        }
         if !can_act(helper) || !self.vit.alive {
             return AidResult::impossible();
         }
@@ -195,24 +219,17 @@ impl Body {
             return AidResult::impossible();
         }
         let secs = seconds.unwrap_or(match kind {
-            AidKind::Bandage => p.cfg.action_s.pressure_bandage,
-            AidKind::Tourniquet => p.cfg.action_s.tourniquet,
+            AidKind::Bandage | AidKind::Clean => p.cfg.action_s.pressure_bandage,
+            AidKind::Tourniquet | AidKind::ReleaseTourniquet => p.cfg.action_s.tourniquet,
             _ => 0.0,
         });
         let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
-        // the wound is pressed while the helper works
+        // the wound is pressed while the helper works; the press ends with that step
         if secs > 0.0 {
-            let prev = target.and_then(|id| self.press.get(&id).copied());
             if let Some(id) = target {
-                self.press.insert(id, PRESS_FACTOR.min(prev.unwrap_or(1.0)));
+                self.press.insert(id, PRESS_FACTOR);
             }
             self.step(secs, env, &BodyAction::default(), ctx, p, out);
-            if let Some(id) = target {
-                match prev {
-                    Some(f) => self.press.insert(id, f),
-                    None => self.press.remove(&id),
-                };
-            }
         }
         let died = !self.vit.alive;
         let mut res = AidResult { possible: true, ok: !died, died, wound: target, degree: None, seconds: secs };
@@ -234,6 +251,20 @@ impl Body {
                     self.apply_bandage(id, degree);
                 }
             }
+            AidKind::Clean => {
+                let tool = item.filter(|t| t.for_skills.contains(&SkillId::SURGERY)).cloned().unwrap_or_else(|| Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let cctx = CheckCtx { tool: Some(tool), ..CheckCtx::default() };
+                let key = self.key().sub(("clean", self.ms_key(), target.map_or(0, |w| w.0)));
+                let degree = match Judge::standard().check(helper, SkillId::SURGERY, &self.dice(), &key, &cctx) {
+                    Ok(r) => r.degree(),
+                    Err(_) => Degree::Impossible,
+                };
+                res.degree = Some(degree);
+                res.ok = degree.is_success();
+                if let Some(id) = target {
+                    self.clean_wound(id, degree);
+                }
+            }
             _ => {
                 res.ok = self.aid(kind, target, Degree::Success);
             }
@@ -242,12 +273,43 @@ impl Body {
     }
 
     /// Bandage a wound with a check degree already rolled (severity-5 floor, treated >= dressing).
+    /// Re-bandaging an already dressed (or surgical) wound gives no further bleeding reduction.
+    /// `cleaned` is set only on an infected wound with a successful degree.
     pub(crate) fn apply_bandage(&mut self, id: WoundId, degree: Degree) -> bool {
         let Some(w) = self.wounds.iter_mut().find(|w| w.id == id) else { return false };
-        w.bleed_ml_min *= bandage_bleed_factor(w.severity, degree);
-        w.treated = w.treated.max(Treatment::Dressing);
-        w.cleaned = true;
+        if w.treated < Treatment::Dressing {
+            w.bleed_ml_min *= bandage_bleed_factor(w.severity, degree);
+            w.treated = w.treated.max(Treatment::Dressing);
+        }
+        w.cleaned = w.infected && degree.is_success();
         self.press.remove(&id);
+        true
+    }
+
+    /// Clean a wound with a check degree already rolled: removes dirty water, and on an infected
+    /// wound with a successful degree marks it cleaned (dressed after infection).
+    pub(crate) fn clean_wound(&mut self, id: WoundId, degree: Degree) -> bool {
+        let Some(w) = self.wounds.iter_mut().find(|w| w.id == id) else { return false };
+        w.dirty_water = false;
+        if w.infected && degree.is_success() {
+            w.cleaned = true;
+        }
+        true
+    }
+
+    /// Surgical debridement outcome for a check degree already rolled (sepsis stops on success; a fumble
+    /// adds DEBRIDE_FUMBLE_BLEED bleeding). The helper's time is accounted by the caller's act.
+    pub(crate) fn apply_debride(&mut self, id: WoundId, degree: Degree) -> bool {
+        if !self.wounds.iter().any(|w| w.id == id) {
+            return false;
+        }
+        if degree.is_success() {
+            self.surgery(id);
+        } else if degree == Degree::Fumble {
+            if let Some(w) = self.wounds.iter_mut().find(|w| w.id == id) {
+                w.bleed_ml_min += DEBRIDE_FUMBLE_BLEED;
+            }
+        }
         true
     }
 
@@ -566,6 +628,7 @@ mod tests {
             .collect(),
         );
         let mut p = BodyParams::default();
+        p.cfg.substances = None;
         let mut b = body(11, 1);
         assert!(!b.give_antidote("charcoal", &p));
         p.cfg.substances = Some(table);

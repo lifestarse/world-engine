@@ -212,9 +212,9 @@ pub fn refuse_reason(v: &Verdict) -> Result<Option<RefuseReason>, String> {
         "body.exhausted" => R::BodyTired,
         "travelling" => R::BodyPosture,
         "target.unknown" | "no_such" | "item.no_such" | "text.no_item" | "door.no_such"
-        | "obligation.none" | "aid.no_patient" | "aid.no_wound" | "contest.none"
+        | "obligation.none" | "aid.no_patient" | "aid.no_wound" | "thing.none" | "contest.none"
         | "versus.none" | "care.no_healer" => R::ThingNone,
-        "not_here" | "item.not_here" | "target.away" => R::ThingNoReach,
+        "not_here" | "item.not_here" | "target.away" | "aid.no_reach" => R::ThingNoReach,
         "item.not_held" => R::ThingNotHeld,
         "item.too_heavy" | "item.too_big" | "item.cannot_hold" => R::ThingUnfit,
         "door.no_key" => R::ThingNoTool,
@@ -486,7 +486,10 @@ pub static CATALOG: &[CatalogEntry] = &[
     port("pursue", "pursuit.chase", "", 0, P, None),
     port("climb_over", "arena.move", "climb", 2, None, None),
     port("break_door", "door_act", "break", 0, D, None),
-    port(BANDAGE, "aid", "bandage", 1, None, Some("bandage")),
+    CatalogEntry {
+        skill: SkillSpec::Fixed(SkillId::SURGERY),
+        ..port(BANDAGE, "aid", "bandage", 1, None, Some("bandage"))
+    },
     port(
         "tourniquet",
         "aid",
@@ -501,6 +504,14 @@ pub static CATALOG: &[CatalogEntry] = &[
     },
     // Lays the legs of an unconscious person up and stays with him.
     port(TEND, "aid", "legs_up", 0, P, None),
+    port(
+        "release_tourniquet",
+        "aid",
+        "release_tourniquet",
+        1,
+        None,
+        Some("tourniquet"),
+    ),
     port("drink_alcohol", "intox.drink", "", 1, None, None),
     port("surrender", "fight.resolve", "surrender", 0, None, None),
     port("read", "text.read", "", 0, None, None),

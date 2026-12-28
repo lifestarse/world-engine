@@ -679,3 +679,57 @@ fn who_is_held_at_the_exit_stays_and_is_told() {
 mod refused_acts;
 
 mod timing_and_speeds;
+
+#[test]
+fn co_fed_scene_faint_survives_follow_body_and_comes_to_below_one() {
+    let (mut e, mut run, me) = rainy_scene(true);
+    let pid = me.person().unwrap();
+    let id = run.id;
+    let step_s = run.scene.step_s;
+    let at = run.next_time();
+    e.st.people.get_mut(pid).unwrap().cursor = at;
+    run.scene.fire.fed.insert(me, 1.3);
+    e.body_tick(&mut run, id, at, at + we_core::time::Span::seconds(step_s as i64), &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
+    let b = e.st.people.get(pid).unwrap().body.as_ref().unwrap();
+    assert_eq!(b.vit.loc_cause, Some(we_body::types::LocCause::Co), "body fainted from CO");
+    assert!(run.scene.actors[&me].unconscious, "follow_body keeps the CO faint in the scene copy");
+
+    let t1 = at + we_core::time::Span::seconds(step_s as i64);
+    run.scene.fire.fed.insert(me, 0.4);
+    e.body_tick(&mut run, id, t1, t1 + we_core::time::Span::seconds(step_s as i64), &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
+    assert!(e.st.people.get(pid).unwrap().body.as_ref().unwrap().vit.conscious(), "body came to below FED 1");
+    assert!(!run.scene.actors[&me].unconscious);
+}
+
+#[test]
+fn scene_body_tick_has_no_second_doze_roll() {
+    let (mut e, mut run, me) = rainy_scene(true);
+    let pid = me.person().unwrap();
+    let id = run.id;
+    let step_s = run.scene.step_s;
+    let at = run.next_time();
+    // Tired awake body so a doze chance exists; the manual body step is the reference of one roll.
+    for p in [e.st.people.get_mut(pid).unwrap()] {
+        let b = p.body.as_mut().unwrap();
+        b.needs.sleep.s0 = 9.0 * 3600.0;
+        b.needs.sleep.since = 9.0 * 3600.0 / 60.0;
+        b.posture = Posture::Sit;
+    }
+    e.st.people.get_mut(pid).unwrap().cursor = at;
+    let mut manual = e.st.people.get(pid).unwrap().body.clone().unwrap();
+    let t_end = at + we_core::time::Span::seconds(step_s as i64);
+    let ctx = e.st.step_ctx(pid, t_end);
+    manual.step(step_s as f64, &crate::scene::body_env_in(&run.scene, &manual, || we_contracts::body::BodyEnv::default()), &we_body::body::BodyAction { posture: Some(Posture::Sit), ..Default::default() }, &ctx, &e.or.body, &mut Vec::new());
+
+    e.body_tick(&mut run, id, at, t_end, &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
+    let after = &e.st.people.get(pid).unwrap().body.as_ref().unwrap().needs.sleep;
+    assert_eq!(after, &manual.needs.sleep, "body_tick adds no second doze roll beside Body::step");
+}
+
+#[test]
+fn comes_to_cues_cover_shock_substance_and_asphyxia() {
+    for c in ["shock", "substance", "asphyxia", "heatstroke", "blood_loss", "alcohol"] {
+        assert_eq!(crate::moment::body_cue("woke", Some(c)), Some(crate::moment::BodyCue::ComesTo), "{c}");
+    }
+    assert_eq!(crate::moment::body_cue("woke", Some("rested")), Some(crate::moment::BodyCue::WokeSleep));
+}

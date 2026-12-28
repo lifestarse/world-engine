@@ -23,6 +23,9 @@ use we_mind::{Econ, EffectSource, MindState, MindStores};
 use we_perception::knowledge::{HeardUtterance, PersonRef, TellerRef, Value};
 use we_space::items::ItemRegistry;
 
+/// Mass left above which a partly consumed item still stands in the registry (kg). [unverified]
+const CONSUME_EPS_KG: f64 = 1e-6;
+
 fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
     let mut s = BTreeSet::new();
     let party = |p: &Party, s: &mut BTreeSet<PersonId>| {
@@ -320,6 +323,20 @@ impl<'a> Things<'a> {
                     self.items.insert(*used, None);
                 }
             }
+            Effect::ConsumeItem { item, kg } => match kg {
+                Some(kg) if !used_up(self.item(*item), *kg) => {
+                    self.change(*item, |it| it.mass_kg -= kg.max(0.0));
+                }
+                _ => {
+                    // What lay in it is left where it was.
+                    if let Some(at) = self.item(*item).map(|it| it.at.clone()) {
+                        for held in self.inside(*item) {
+                            self.change(held, |it| it.at = at.clone());
+                        }
+                    }
+                    self.items.insert(*item, None);
+                }
+            },
             _ => {}
         }
     }
@@ -336,6 +353,7 @@ fn things_of(e: &Effect) -> &[ItemId] {
         | Effect::ItemMoved { item, .. }
         | Effect::ItemHidden { item, .. }
         | Effect::ItemOwner { item, .. }
+        | Effect::ConsumeItem { item, .. }
         | Effect::Text { item, .. } => std::slice::from_ref(item),
         Effect::ItemMade { spec, .. } => &spec.from,
         _ => &[],
@@ -372,6 +390,19 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     };
     for e in effects {
         match e {
+            Effect::ConsumeItem { item, .. } if things.item(*item).is_none() => {
+                return fail(format!("no item {item:?}"))
+            }
+            Effect::Dose {
+                who: ActorId::Person(p),
+                ..
+            }
+            | Effect::Antidote {
+                who: ActorId::Person(p),
+                ..
+            } if !st.people.contains(*p) => {
+                return Err(SimError::UnknownPerson(format!("{p:?}")));
+            }
             Effect::ItemState { item, from, to } => match things.item(*item) {
                 None => return fail(format!("no item {item:?}")),
                 Some(it) if from.is_some_and(|f| f != it.state) => {
@@ -655,7 +686,7 @@ fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
     at.saturating_add(we_core::time::Span(-spent.unwrap_or(0)))
 }
 
-/// Whose body this effect starts a course in (a sleep, a drink), which runs from the moment of the act.
+/// Whose body this effect starts a course in (a sleep, a drink, a drug), which runs from the moment of the act.
 fn starts_a_course(e: &Effect) -> Option<PersonId> {
     match e {
         Effect::Need {
@@ -664,6 +695,14 @@ fn starts_a_course(e: &Effect) -> Option<PersonId> {
             delta,
         } if *delta > 0 => Some(*who),
         Effect::Intox {
+            who: ActorId::Person(p),
+            ..
+        }
+        | Effect::Dose {
+            who: ActorId::Person(p),
+            ..
+        }
+        | Effect::Antidote {
             who: ActorId::Person(p),
             ..
         } => Some(*p),
@@ -766,6 +805,23 @@ fn hands_of(st: &WorldState, pid: PersonId) -> Option<[bool; 2]> {
         .get(pid)
         .and_then(|p| p.body.as_ref())
         .map(|b| b.hands_work())
+}
+
+/// Whether taking `kg` of a thing leaves nothing of it worth keeping.
+fn used_up(it: Option<&Item>, kg: f64) -> bool {
+    !it.is_some_and(|it| it.mass_kg - kg.max(0.0) > CONSUME_EPS_KG)
+}
+
+/// Uses up `kg` of a thing, None = the whole. A thing used up leaves the registry with all that is kept beside it, and
+/// the counter of its holder follows (`WorldState::remove_item`). False when there is no such thing.
+pub(crate) fn consume_item_now(st: &mut WorldState, item: ItemId, kg: Option<f64>) -> bool {
+    if let Some(kg) = kg.filter(|kg| !used_up(st.items.get(item), *kg)) {
+        if let Some(it) = st.items.get_mut(item) {
+            it.mass_kg -= kg.max(0.0);
+        }
+        return true;
+    }
+    st.remove_item(item).is_some()
 }
 
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
@@ -998,6 +1054,50 @@ pub fn apply_effects(
             } => {
                 if let Some(b) = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()) {
                     b.alcohol(*ethanol_g, true);
+                }
+            }
+            Effect::Dose {
+                who: ActorId::Person(pid),
+                substance,
+                mg,
+            } => {
+                let done = st
+                    .people
+                    .get_mut(*pid)
+                    .and_then(|p| p.body.as_mut())
+                    .map(|b| b.dose(substance, *mg));
+                match done {
+                    Some(()) => out.push(SimEvent::Applied {
+                        owner: "body".to_string(),
+                        effect: Box::new(e.clone()),
+                    }),
+                    None => out.extend(st.gap("sim.effects.dose", format!("{pid:?}"))),
+                }
+            }
+            Effect::Antidote {
+                who: ActorId::Person(pid),
+                substance,
+                block,
+            } => {
+                let done = st
+                    .people
+                    .get_mut(*pid)
+                    .and_then(|p| p.body.as_mut())
+                    .map(|b| b.antidote(substance, *block));
+                match done {
+                    Some(()) => out.push(SimEvent::Applied {
+                        owner: "body".to_string(),
+                        effect: Box::new(e.clone()),
+                    }),
+                    None => out.extend(st.gap("sim.effects.antidote", format!("{pid:?}"))),
+                }
+            }
+            Effect::ConsumeItem { item, kg } => {
+                if consume_item_now(st, *item, *kg) {
+                    out.push(SimEvent::Applied {
+                        owner: "space".to_string(),
+                        effect: Box::new(e.clone()),
+                    });
                 }
             }
             Effect::Wound {

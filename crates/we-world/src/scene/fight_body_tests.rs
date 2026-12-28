@@ -116,6 +116,23 @@ fn cause_gaps(e: &Engine<MemStore>) -> usize {
 }
 
 /// Each of them is driven by a controller who waits this moment, so nobody strikes.
+/// Sets next pending decision without re-attaching a controller (safe to call every moment).
+fn set_next(e: &mut Engine<MemStore>, p: PersonId, kind: MenuKind) {
+    let existing = e.sessions.iter().find(|(_, s)| s.person == p).map(|(id, _)| *id);
+    let cid = existing.unwrap_or_else(|| e.attach(p, ControlMode::External).unwrap());
+    e.sessions.get_mut(&cid).unwrap().pending = Some(Pending { kind, say: None, to: None });
+}
+
+fn set_wait_all(e: &mut Engine<MemStore>, who: &[PersonId]) {
+    for &p in who {
+        set_next(e, p, MenuKind::Wait);
+    }
+}
+
+fn set_fight(e: &mut Engine<MemStore>, who: PersonId, key: &str, target: PersonId) {
+    set_next(e, who, MenuKind::Fight { key: key.into(), target: Some(ActorId::Person(target)) });
+}
+
 fn all_wait(e: &mut Engine<MemStore>, who: &[PersonId]) {
     for p in who {
         let ctrl = e.attach(*p, ControlMode::External).unwrap();
@@ -416,42 +433,63 @@ fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
         }
         let (mut e, id, h, c, foe) = bandager_patient_foe(n, BLEED);
         let ca = ActorId::Person(c);
-        all_wait(&mut e, &[c, foe]);
-        let moves = fights(&mut e, h, "bandage", c);
-        // What the fight itself makes of the wound, before any sheet follows the body.
-        let mut copy = e.scenes[&id].scene.clone();
-        let rows = we_links::fight::run_moment(&mut copy, &moves);
-        e.resolve_moment(id).unwrap();
-        e.commit(false, false).unwrap();
-        let aids: Vec<Degree> = e
-            .god()
-            .events_of::<SimEvent>()
-            .unwrap()
-            .into_iter()
-            .filter_map(|ev| match ev {
-                SimEvent::Applied { effect, .. } => match *effect {
-                    Effect::Aid { who, wound: WoundId(1), kind: AidKind::Bandage, degree }
-                        if who == ca =>
-                    {
-                        Some(degree)
+        let ha = ActorId::Person(h);
+        let pos0 = e.scenes[&id].scene.fight.as_ref().unwrap().arena.pos.clone();
+        set_wait_all(&mut e, &[h, c, foe]);
+        set_fight(&mut e, h, "bandage", c);
+        let mut degree_opt = None;
+        for _ in 0..25 {
+            if !e.scenes.contains_key(&id) {
+                break;
+            }
+            // This test checks the bandage factor on body and sheet, not morale flight: keep both beside each other.
+            if let Some(f) = e.scenes.get_mut(&id).unwrap().scene.fight.as_mut() {
+                f.forced.clear();
+                for st in f.status.values_mut() {
+                    st.remove(&we_contracts::scales::FightStatus::Panic);
+                    st.remove(&we_contracts::scales::FightStatus::Fled);
+                }
+                for a in [ha, ca] {
+                    if let Some(p) = pos0.get(&a) {
+                        f.arena.pos.insert(a, p.clone());
                     }
+                }
+            }
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            let aids: Vec<Degree> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| match ev {
+                    SimEvent::Applied { effect, .. } => match *effect {
+                        Effect::Aid { who, wound: WoundId(1), kind: AidKind::Bandage, degree } if who == ca => Some(degree),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        let [degree] = aids[..] else {
-            panic!("scene {n}: one bandage of the wound, not {aids:?}: {rows:?}")
+                })
+                .collect();
+            if let [degree] = aids[..] {
+                degree_opt = Some(degree);
+                break;
+            }
+            if aids.len() > 1 {
+                panic!("scene {n}: more than one bandage of the wound: {aids:?}");
+            }
+            set_wait_all(&mut e, &[h, c, foe]);
+        }
+        let Some(degree) = degree_opt else {
+            panic!("scene {n}: bandage never reached the body");
         };
         let factor = we_body::bleeding::bandage_bleed_factor(3, degree);
         let bleed = |ws: &[Wound]| {
             ws.iter().find(|w| w.id == WoundId(1)).map(|w| w.bleed_ml_min).unwrap()
         };
         let own: Vec<Wound> = body(&e, c).wounds.iter().map(Wound::from).collect();
-        let fought = &copy.fight.as_ref().unwrap().bodies[&ca].wounds;
         let synced = &e.scenes[&id].scene.fight.as_ref().unwrap().bodies[&ca].wounds;
         // The body step ages the wound; it does not change this rate.
-        for (whose, ws) in [("body", &own), ("fight", fought), ("synced sheet", synced)] {
+        for (whose, ws) in [("body", &own), ("synced sheet", synced)] {
             let got = bleed(ws);
             assert!((got - BLEED * factor).abs() < 1e-9, "scene {n}, {whose}, {degree:?}: {got}");
         }

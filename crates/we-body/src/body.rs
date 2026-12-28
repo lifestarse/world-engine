@@ -75,6 +75,14 @@ pub struct BodyAction {
     /// body holds its breath and comes up before that runs out.
     #[serde(default)]
     pub head_under: bool,
+    /// Carbon monoxide dose FED in the air around the body this step (0 = none). >= CO_FED_FAINT faints
+    /// the body with `LocCause::Co` and holds it while FED stays >= 1; >= CO_FED_LETHAL kills.
+    #[serde(default)]
+    pub co_fed: f64,
+    /// Heat pain of the scene fire, 0..1 (`SceneActor.heat_pain`). Counted with the body's own radiant
+    /// heat pain by max, never summed, so the fire's heat does not count twice.
+    #[serde(default)]
+    pub fire_heat_pain: f64,
 }
 
 impl Default for BodyAction {
@@ -89,6 +97,8 @@ impl Default for BodyAction {
             bare_ground: false,
             extra_heat_w: 0.0,
             head_under: false,
+            co_fed: 0.0,
+            fire_heat_pain: 0.0,
         }
     }
 }
@@ -166,7 +176,15 @@ pub struct Body {
     /// \[NEW\] 8.10 extra energy demand (pregnancy 300, lactation 500 kcal/day; set by the life subsystem).
     #[serde(default)]
     pub extra_kcal_day: f64,
+    /// Body parts permanently lost (ischaemia `LimbLost`, `TQ_LOSS_S`): their capacity factor is 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost_parts: Vec<BodyPart>,
 }
+
+/// FED of carbon monoxide at which a body faints (ISO 13571 FED 1) and below which it comes to.
+pub const CO_FED_FAINT: f64 = 1.0;
+/// FED of carbon monoxide lethal to the body. [unverified]
+pub const CO_FED_LETHAL: f64 = 3.0;
 
 /// Unconscious seconds a fight faint starts with (unconscious, not yet counting).
 pub const FIGHT_FAINT_ON_S: f64 = 1e-6;
@@ -233,6 +251,7 @@ impl Body {
             diarrhea_pending: 0,
             ill_day: BTreeMap::new(),
             extra_kcal_day: 0.0,
+            lost_parts: Vec::new(),
             profile,
         })
     }
@@ -330,10 +349,9 @@ impl Body {
             || self.hold_other.is_some()
             || self.arousal.level > 0.05
             || self.effort.frac() < 0.999
-            || self
-                .vit
-                .loc_cause
-                .is_some_and(|c| c != LocCause::Alcohol && c != LocCause::Substance)
+            || self.vit.loc_cause.is_some_and(|c| {
+                c != LocCause::Alcohol && c != LocCause::Substance && c != LocCause::Co
+            })
     }
 
     /// State multipliers of the capacities (everything but wounds and blood-loss shock).
@@ -456,6 +474,7 @@ impl Body {
             &self.phys,
             &self.wounds,
             &self.profile.old_wounds,
+            &self.lost_parts,
             self.blood.lost_l,
             &self.state_mult(ctx, p),
         )
@@ -469,6 +488,7 @@ impl Body {
             &self.phys,
             &self.wounds,
             &self.profile.old_wounds,
+            &self.lost_parts,
             self.blood.lost_l,
             &m,
         )
@@ -593,17 +613,25 @@ impl Body {
             self.gaps.insert(DataGap::Depth);
         }
         // posture
+        let depth = env.depth_m.unwrap_or(0.0);
+        let height_m = self.profile.cm / 100.0;
+        let wade = we_contracts::env::wade_level(depth, height_m, p.cfg.swim_depth_frac);
+        // Ankle-deep water wets the feet only: no immersion state, posture is free, air and fire still act.
+        let in_immersion = env.in_water() && wade != Some(we_contracts::scales::WadeLevel::Ankle);
         if let Some(want) = act.posture {
             self.take_posture(want);
         }
         // water entry / exit
-        if env.in_water() && !self.water.in_water {
+        if in_immersion && !self.water.in_water {
             self.water.enter(env.water_c);
-            if env.depth_m.unwrap_or(0.0) > p.cfg.swim_depth_frac * self.profile.cm / 100.0 {
+            if depth > p.cfg.swim_depth_frac * height_m {
                 self.posture = Posture::Swim;
             }
-            thermal::soak(&mut self.clothing);
-        } else if !env.in_water() && self.water.in_water {
+            thermal::soak_share(
+                &mut self.clothing,
+                thermal::clothing_wet_share(depth, height_m, self.posture, p.cfg.swim_depth_frac),
+            );
+        } else if !in_immersion && self.water.in_water {
             let mut sink = Sink {
                 epoch: self.epoch,
                 out,
@@ -618,6 +646,13 @@ impl Body {
                 };
             }
         }
+        if !in_immersion {
+            // Ankle-deep water still wets the feet of a body already standing on land.
+            thermal::soak_share(
+                &mut self.clothing,
+                thermal::clothing_wet_share(depth, height_m, self.posture, p.cfg.swim_depth_frac),
+            );
+        }
         self.water.diving = act.head_under && self.water.in_water;
         if self.water.in_water && env.water_clean != Some(true) {
             // s06 3.26 step 2: wounds in water not known to be clean get dirty_water.
@@ -625,17 +660,35 @@ impl Body {
                 w.dirty_water = true;
             }
         }
+        // A tourniquet already past its safe window is taken off before this step.
+        for w in self.wounds.iter_mut().filter(|w| {
+            w.tourniquet_s
+                .is_some_and(|t| t >= crate::bleeding::TQ_SAFE_S)
+        }) {
+            w.tourniquet_s = None;
+        }
         let acute = self.is_acute(env);
         let mut done = 0.0;
         let mut sweat_ml = 0.0;
         let mut insensible: Option<f64> = None;
         let mut met_s = 0.0;
         while done < dt - 1e-9 {
-            let h = if acute {
+            let mut h = if acute {
                 ACUTE_DT_S.min(dt - done)
             } else {
                 dt - done
             };
+            // Split the step at a tourniquet's safe-window end (TQ_SAFE_S, 2 h) so no closed-form step
+            // jumps a tourniquet timer past the safe window into limb loss, and take it off at the boundary
+            // (live and folded days, catch-ups and scene steps alike). Wound bleeding resumes after release.
+            for t in self.wounds.iter().filter_map(|w| w.tourniquet_s) {
+                if t < crate::bleeding::TQ_SAFE_S {
+                    let to_safe = (crate::bleeding::TQ_SAFE_S - t).max(1e-6);
+                    if to_safe < h {
+                        h = to_safe;
+                    }
+                }
+            }
             let at0 = start_s + done;
             let met = self.step_met(act);
             met_s += met * h;
@@ -652,6 +705,12 @@ impl Body {
                 &mut insensible,
             );
             self.check_hold(at0 + h, out);
+            for w in self.wounds.iter_mut().filter(|w| {
+                w.tourniquet_s
+                    .is_some_and(|t| t >= crate::bleeding::TQ_SAFE_S - 1e-6)
+            }) {
+                w.tourniquet_s = None;
+            }
             done += h;
             if self.vit.death_reported {
                 break;
@@ -666,6 +725,10 @@ impl Body {
         // a hold is valid for one step (s06 3.10): it lapses for both sides at the step end
         self.hold_other = None;
         self.water.held_by = None;
+        // press and legs-up are given for the body step they were given for: none survives into the next
+        // (scene, catch-up or daily) step
+        self.press.clear();
+        self.blood.legs_up = false;
         out.sort_by_key(|e| e.at);
     }
 }
@@ -679,6 +742,10 @@ pub struct StrikeResult {
     pub striker_wound: Option<WoundId>,
 }
 
+#[cfg(test)]
+mod care_state_tests;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;
 

@@ -506,7 +506,7 @@ pub enum BodyCue {
 }
 
 /// Causes of a "woke" that mean coming to (w3 3.12.6).
-pub const COMES_TO_CAUSES: [&str; 7] = [
+pub const COMES_TO_CAUSES: [&str; 10] = [
     "recovered",
     "breathing",
     "blood_loss",
@@ -514,6 +514,9 @@ pub const COMES_TO_CAUSES: [&str; 7] = [
     "drowning",
     "hypothermia",
     "heatstroke",
+    "shock",
+    "substance",
+    "asphyxia",
 ];
 
 /// Cue of a body event kind code (with the cause code for "woke").

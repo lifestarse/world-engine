@@ -18,6 +18,7 @@ we-body = { workspace = true }
 we-perception = { workspace = true }
 we-environ = { workspace = true }
 we-acts = { workspace = true }
+we-acts-material = { workspace = true }
 we-society = { workspace = true }
 we-mind = { workspace = true }
 we-space = { workspace = true }

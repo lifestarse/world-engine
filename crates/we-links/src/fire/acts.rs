@@ -722,6 +722,9 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
                 }
             }
             out.push(SceneEvent::new(SceneEventKind::CoDown, Some(a), s.moment));
+        } else if f < 1.0 && !s.fire.down.is_empty() {
+            // The CO faint of a body that came below FED 1 is over: a later smoke episode can fell him again.
+            s.fire.down.remove(&a);
         }
     }
     out

@@ -221,14 +221,23 @@ pub fn local_port(
         "aid" => {
             let kind = match call.fixed {
                 "tourniquet" => AidKind::Tourniquet,
+                "release_tourniquet" => AidKind::ReleaseTourniquet,
                 "press" => AidKind::Press,
                 "legs_up" => AidKind::LegsUp,
+                "clean" => AidKind::Clean,
+                "debride" => AidKind::Debride,
                 _ => AidKind::Bandage,
             };
             let who = target_actor(call).unwrap_or(me);
             let Some(patient) = who.person() else {
                 return Some(fail("aid.no_patient"));
             };
+            if !alive(st, who) {
+                return Some(fail("aid.no_patient"));
+            }
+            if !same_place_or_self(st, me, who) {
+                return Some(fail("aid.no_reach"));
+            }
             // He lays the legs of the unconscious up and stays with him: no wound is needed for that.
             if kind == AidKind::LegsUp {
                 let laid = Effect::Aid {
@@ -242,44 +251,122 @@ pub fn local_port(
                     ..ok(vec![laid])
                 });
             }
+            let Some(b) = st.people.get(patient).and_then(|p| p.body.as_ref()) else {
+                return Some(fail("aid.no_patient"));
+            };
             let named = arg(call, "wound").and_then(|v| v.as_u64());
-            // [NEW] Without a named wound the worst bleeder is treated.
-            let wound = named.or_else(|| {
-                let b = st.people.get(patient)?.body.as_ref()?;
-                b.wounds
-                    .iter()
-                    .filter(|w| w.healed < 1.0)
-                    .max_by(|a, b| {
-                        a.bleed_ml_min
-                            .total_cmp(&b.bleed_ml_min)
-                            .then(a.severity.cmp(&b.severity))
-                            .then(b.id.0.cmp(&a.id.0))
-                    })
-                    .map(|w| w.id.0)
-            });
+            if let Some(w) = named {
+                if !b.wounds.iter().any(|bw| bw.id.0 == w) {
+                    return Some(fail("aid.no_wound"));
+                }
+            }
+            let wound = named
+                .map(we_contracts::keys::WoundId)
+                .or_else(|| b.aid_target(kind));
             let Some(w) = wound else {
                 return Some(fail("aid.no_wound"));
             };
-            // No roll = a plain success, as in `rolled_fail`.
+            // The degree of the rolled check (`SkillSpec::Fixed(SURGERY)` on the bandage verb); a direct call
+            // without a check keeps the plain-success degree, the factor table still scales by it.
             let degree = call.degree.unwrap_or(we_core::scale::Degree::Success);
-            ok(vec![Effect::Aid {
+            let mut fx = vec![Effect::Aid {
                 who,
-                wound: we_contracts::keys::WoundId(w),
+                wound: w,
                 kind,
                 degree,
-            }])
+            }];
+            match kind {
+                AidKind::Bandage => {
+                    let Some(bid) = bandage_item_in_reach(st, me, who) else {
+                        return Some(fail("thing.none"));
+                    };
+                    fx.push(Effect::ConsumeItem {
+                        item: bid,
+                        kg: None,
+                    });
+                }
+                AidKind::Tourniquet => {
+                    let Some(tid) = tourniquet_item_in_reach(st, me) else {
+                        return Some(fail("thing.none"));
+                    };
+                    fx.push(Effect::ConsumeItem {
+                        item: tid,
+                        kg: None,
+                    });
+                }
+                _ => {}
+            }
+            let mut r = ok(fx);
+            if kind == AidKind::Debride {
+                r.time = Span::from_seconds_f64(we_body::care::DEBRIDE_S).ok();
+            }
+            r
         }
         "intox.drink" => {
-            let g = arg(call, "ethanol_g")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(DRINK_ETHANOL_G);
-            if !(g.is_finite() && g >= 0.0) {
-                return Some(fail("args.ethanol_g"));
+            let Some(did) = alcoholic_drink_item(st, or, me) else {
+                return Some(fail("thing.none"));
+            };
+            let Some(it) = st.items.get(did) else {
+                return Some(fail("thing.none"));
+            };
+            let spec = it.spec.as_str().to_string();
+            let mass = it.mass_kg;
+            let mut fx = Vec::new();
+            if we_acts_material::food::data()
+                .foods
+                .get(&spec)
+                .is_some_and(|d| d.ethanol_g_per_kg > 0.0)
+            {
+                let Some(pid) = pid else {
+                    return Some(fail("thing.none"));
+                };
+                let fs = we_acts_material::food::new_state(&spec, &[], 0.0);
+                let m = mass.min(ALCOHOL_PORTION_KG);
+                if m <= 0.0 {
+                    return Some(fail("thing.none"));
+                }
+                let (kcal, ml) = we_acts_material::food::nutrition(&fs, m);
+                let eth = we_acts_material::food::ethanol_g(&fs, m);
+                if eth <= 0.0 {
+                    return Some(fail("thing.none"));
+                }
+                if (kcal.round() as i32) != 0 {
+                    fx.push(Effect::Need {
+                        who: pid,
+                        need: we_contracts::scales::NeedKey::Hunger,
+                        delta: kcal.round() as i32,
+                    });
+                }
+                if (ml.round() as i32) != 0 {
+                    fx.push(Effect::Need {
+                        who: pid,
+                        need: we_contracts::scales::NeedKey::Thirst,
+                        delta: ml.round() as i32,
+                    });
+                }
+                fx.push(Effect::Intox {
+                    who: me,
+                    ethanol_g: eth,
+                });
+                fx.push(Effect::ConsumeItem {
+                    item: did,
+                    kg: if m >= mass - 1e-6 { None } else { Some(m) },
+                });
+            } else {
+                let g = table_drink_ethanol(st, or, &spec);
+                let Some(g) = g.filter(|g| *g > 0.0) else {
+                    return Some(fail("thing.none"));
+                };
+                fx.push(Effect::Intox {
+                    who: me,
+                    ethanol_g: g,
+                });
+                fx.push(Effect::ConsumeItem {
+                    item: did,
+                    kg: None,
+                });
             }
-            ok(vec![Effect::Intox {
-                who: me,
-                ethanol_g: g,
-            }])
+            ok(fx)
         }
         "text.read" | "text.write" => {
             let Some(item) = thing_of(call.req) else {
@@ -516,6 +603,99 @@ pub fn local_port(
     Some(r)
 }
 
+/// Item specs that serve as a bandage in world verbs and in fight gear (same list as `ports_and_opening`).
+pub const BANDAGE_SPECS: &[&str] = &["bandage", "rag", "cloth"];
+/// Item specs that serve as a tourniquet in world verbs and in fight gear.
+pub const TOURNIQUET_SPECS: &[&str] = &["tourniquet"];
+/// Portion of an alcoholic drink item drunk at once, kg (the food engine's default drink mass). [unverified: food rule]
+pub const ALCOHOL_PORTION_KG: f64 = 0.25;
+
+fn item_near(st: &WorldState, a: ActorId) -> Vec<we_core::id::ItemId> {
+    let mut ids: Vec<we_core::id::ItemId> = st.items.on(a).iter().map(|it| it.id).collect();
+    if let Some(p) = st.whereabouts.place_of(a) {
+        for it in st.items.at_place(p) {
+            if !ids.contains(&it.id) {
+                ids.push(it.id);
+            }
+        }
+    }
+    ids.sort();
+    ids
+}
+
+fn same_place_or_self(st: &WorldState, me: ActorId, who: ActorId) -> bool {
+    if me == who {
+        return true;
+    }
+    match (st.whereabouts.place_of(me), st.whereabouts.place_of(who)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A bandage item (spec in `BANDAGE_SPECS`, not broken) of the helper or lying at his place.
+pub fn bandage_item_in_reach(
+    st: &WorldState,
+    helper: ActorId,
+    _patient: ActorId,
+) -> Option<we_core::id::ItemId> {
+    item_near(st, helper).into_iter().find(|id| {
+        st.items.get(*id).is_some_and(|it| {
+            it.state != we_contracts::scales::ItemState::Broken
+                && BANDAGE_SPECS.contains(&it.spec.as_str())
+        })
+    })
+}
+
+/// Whether `me` has a bandage in reach (menu filter of the bandage verb).
+pub fn has_bandage_in_reach(st: &WorldState, me: ActorId) -> bool {
+    bandage_item_in_reach(st, me, me).is_some()
+}
+
+fn tourniquet_item_in_reach(st: &WorldState, me: ActorId) -> Option<we_core::id::ItemId> {
+    item_near(st, me).into_iter().find(|id| {
+        st.items.get(*id).is_some_and(|it| {
+            it.state != we_contracts::scales::ItemState::Broken
+                && TOURNIQUET_SPECS.contains(&it.spec.as_str())
+        })
+    })
+}
+
+fn table_drink_ethanol(_st: &WorldState, or: &WorldOracles, spec: &str) -> Option<f64> {
+    match or.body.cfg.substances.as_ref().and_then(|t| t.get(spec)) {
+        Some(we_contracts::substances::SubstanceUse::Drink { ethanol_g, .. }) => Some(*ethanol_g),
+        _ => None,
+    }
+}
+
+/// An alcoholic item held by `me` or lying at his place: a food-table drink with ethanol or a `Drink` row
+/// of the world's substance table.
+pub fn alcoholic_drink_item(
+    st: &WorldState,
+    or: &WorldOracles,
+    me: ActorId,
+) -> Option<we_core::id::ItemId> {
+    item_near(st, me).into_iter().find(|id| {
+        let Some(it) = st.items.get(*id) else {
+            return false;
+        };
+        if it.state == we_contracts::scales::ItemState::Broken || !(it.mass_kg > 0.0) {
+            return false;
+        }
+        let spec = it.spec.as_str();
+        we_acts_material::food::data()
+            .foods
+            .get(spec)
+            .is_some_and(|d| d.ethanol_g_per_kg > 0.0)
+            || table_drink_ethanol(st, or, spec).is_some_and(|g| g > 0.0)
+    })
+}
+
+/// Whether `me` has an alcoholic item in reach (menu filter of `drink_alcohol`).
+pub fn has_alcoholic_drink(st: &WorldState, or: &WorldOracles, me: ActorId) -> bool {
+    alcoholic_drink_item(st, or, me).is_some()
+}
+
 /// Executes the ports `local_port` knows; everything else has no engine.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct LocalExecutor;
@@ -668,12 +848,56 @@ mod tests {
     fn the_aid_hook_passes_on_the_rolled_degree() {
         let or = WorldOracles::bare();
         let start = Instant::at_minute(10_000);
+        let site = SiteId {
+            cell: CellId(9),
+            nth: 0,
+        };
         let mut st = WorldState::new(WorldSeed(22), start);
-        let patient = ActorId::Person(PersonId(2));
-        let mut req = ActionRequest::new(
-            ActorId::Person(PersonId(1)),
-            VerbKey::new("bandage").expect("verb"),
+        st.add_site(SiteState::new(site, 45.0, 10.0, start, 1440));
+        let me_pid = {
+            let mut init = PersonInit::new("helper", site);
+            init.age = Some(30.0);
+            st.add_person(&or, init).expect("helper").0
+        };
+        let patient_pid = {
+            let mut init = PersonInit::new("patient", site);
+            init.age = Some(30.0);
+            st.add_person(&or, init).expect("patient").0
+        };
+        let me_a = ActorId::Person(me_pid);
+        let patient = ActorId::Person(patient_pid);
+        st.whereabouts
+            .relocate(me_a, we_core::id::PlaceId(1), None, start);
+        st.whereabouts
+            .relocate(patient, we_core::id::PlaceId(1), None, start);
+        let w = we_body::types::Wound::new(
+            we_checks::ids::WoundId(7),
+            we_core::scale::BodyPart::LeftArm,
+            we_contracts::scales::WoundKind::Cut,
+            3,
+            40.0,
+            start,
         );
+        st.people
+            .get_mut(patient_pid)
+            .unwrap()
+            .body
+            .as_mut()
+            .unwrap()
+            .add_wound(w, &mut Vec::new());
+        let bid = st.items.create(
+            &mut st.ids,
+            ItemKind::Misc,
+            SpecKey::new("bandage").expect("spec"),
+            0.1,
+            ItemSize::Small,
+            ItemAt::Person {
+                slot: PersonSlot::Bag,
+                holder: me_a,
+            },
+            Some(me_a),
+        );
+        let mut req = ActionRequest::new(me_a, VerbKey::new("bandage").expect("verb"));
         req.target = Some(TargetRef::Actor(patient));
         req.args = SimpleValue::of(&serde_json::json!({"wound": 7})).expect("args");
         let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
@@ -695,12 +919,18 @@ mod tests {
             assert!(done.ok);
             assert_eq!(
                 done.effects,
-                vec![Effect::Aid {
-                    who: patient,
-                    wound: WoundId(7),
-                    kind: AidKind::Bandage,
-                    degree
-                }]
+                vec![
+                    Effect::Aid {
+                        who: patient,
+                        wound: WoundId(7),
+                        kind: AidKind::Bandage,
+                        degree
+                    },
+                    Effect::ConsumeItem {
+                        item: bid,
+                        kg: None
+                    }
+                ]
             );
         }
     }

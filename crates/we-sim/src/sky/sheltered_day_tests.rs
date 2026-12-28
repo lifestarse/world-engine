@@ -115,6 +115,7 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
     );
     let inp = ThermalIn {
         in_water: false,
+        water_share: 0.0,
         air_c: env.air_c,
         water_c: None,
         wind: env.wind_m_s.unwrap_or(0.0),

@@ -189,6 +189,7 @@ pub fn fight_state(rows: &[(ActorId, Xy, SideId)]) -> FightState {
         rear: BTreeMap::new(),
         carried: vec![],
         moment: 0,
+        aid_work: BTreeMap::new(),
         time_s: 0.0,
     };
     for (a, at, side) in rows {

@@ -546,9 +546,23 @@ pub fn start_econ_in(
             Money::ZERO
         }),
     };
+    let mut stock = Stock::start();
+    // Healers (SURGERY occupations) stock bandages and tourniquets as their working kit [unverified counts].
+    if crate::mind::occupations::occupation_skills(s.occupation)
+        .contains(&we_core::scale::SkillId::SURGERY)
+    {
+        stock.0.insert(
+            crate::person::money::good(crate::person::money::goods::BANDAGE),
+            5,
+        );
+        stock.0.insert(
+            crate::person::money::good(crate::person::money::goods::TOURNIQUET),
+            2,
+        );
+    }
     Ok(Econ {
         wallet: Wallet { cash },
-        stock: Stock::start(),
+        stock,
         home: Some(home),
         job,
         dues: Vec::<Due>::new(),

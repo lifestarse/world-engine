@@ -672,9 +672,21 @@ fn a_drink_is_used_up() {
             .unwrap()
             .done
     );
-    assert!(
-        (s.actors[&a].bac_g_l - 14.0 / (0.68 * 70.0)).abs() < 1e-9,
-        "one drink only"
+    let ints: Vec<f64> = s
+        .effects
+        .iter()
+        .filter_map(|e| {
+            if let we_contracts::effect::Effect::Intox { ethanol_g, .. } = e {
+                Some(*ethanol_g)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        ints,
+        vec![14.0],
+        "one drink only, ethanol passed to the body once"
     );
 }
 

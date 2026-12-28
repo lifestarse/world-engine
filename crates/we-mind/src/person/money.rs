@@ -66,6 +66,8 @@ pub mod goods {
     pub const PORTION: &str = "portion";
     pub const SOAP: &str = "soap";
     pub const WATER: &str = "water";
+    pub const BANDAGE: &str = "bandage";
+    pub const TOURNIQUET: &str = "tourniquet";
 }
 
 /// A good id from a static key.
@@ -130,7 +132,8 @@ pub struct Wallet {
 pub struct Stock(pub BTreeMap<GoodId, u32>);
 
 impl Stock {
-    /// Start stock {groceries 2, portion 2}.
+    /// Start stock {groceries 2, portion 2} (bandages are stocked by healers in `start_econ_in`, not
+    /// in every person's pack, so ordinary packs and scene menus are unchanged).
     pub fn start() -> Stock {
         let mut s = Stock::default();
         s.0.insert(good(goods::GROCERIES), 2);

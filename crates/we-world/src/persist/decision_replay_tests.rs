@@ -130,7 +130,12 @@ impl Controller for Script {
                 .menu
                 .iter()
                 .find(|m| safe(m.verb.as_str()))
-                .expect("a safe verb");
+                .unwrap_or_else(|| {
+                    panic!(
+                        "a safe verb, menu: {:?}",
+                        obs.menu.iter().map(|m| m.verb.as_str()).collect::<Vec<_>>()
+                    )
+                });
             return Decision::Act(Intent::pick(row.id));
         }
         self.then.clone()

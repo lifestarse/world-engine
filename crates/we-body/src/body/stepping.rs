@@ -63,7 +63,14 @@ impl Body {
             }
             exertion::step_hold(&mut self.grip, 0.0, h, &[], p);
         }
-        // thermal
+        // thermal: water and air heat loss weighted by the immersed share at this depth and posture
+        let depth = env.depth_m.unwrap_or(0.0);
+        let water_share = thermal::immersed_share(
+            depth,
+            self.profile.cm / 100.0,
+            self.posture,
+            p.cfg.swim_depth_frac,
+        );
         let in_water = self.water.in_water;
         let bm = bac_mods(self.intox.bac_g_l);
         let fever = fever_c(&self.wounds, p) + self.illness_fever(p);
@@ -78,16 +85,13 @@ impl Body {
             }
         };
         let inp = ThermalIn {
-            in_water,
+            in_water: water_share >= 1.0,
+            water_share,
             air_c: env.air_c,
             water_c: env.water_c,
             wind: env.wind_m_s.unwrap_or(0.0),
             rh: env.rh,
-            heat_w_m2: if in_water {
-                0.0
-            } else {
-                env.heat_w_m2.unwrap_or(0.0)
-            },
+            heat_w_m2: env.heat_w_m2.unwrap_or(0.0),
             met,
             extra_heat_w: act.extra_heat_w,
             t_set: 37.0 + fever,
@@ -96,6 +100,7 @@ impl Body {
                 &self.phys,
                 &self.wounds,
                 &self.profile.old_wounds,
+                &self.lost_parts,
                 self.blood.lost_l,
                 &self.state_mult_x(ctx, p, false, &exertion::effort_mods(self.effort.frac(), p)),
             )
@@ -112,11 +117,15 @@ impl Body {
             p,
         );
         if th.gap_air {
-            self.gaps.insert(if in_water {
-                DataGap::WaterTemp
-            } else {
-                DataGap::AirTemp
-            });
+            if water_share < 1.0 && env.air_c.is_none() {
+                self.gaps.insert(DataGap::AirTemp);
+            }
+            if water_share > 0.0 && env.water_c.is_none() {
+                self.gaps.insert(DataGap::WaterTemp);
+            }
+        }
+        if act.fire_heat_pain > self.thermal.heat_pain {
+            self.thermal.heat_pain = act.fire_heat_pain.clamp(0.0, 1.0);
         }
         if th.gap_rh {
             self.gaps.insert(DataGap::Humidity);
@@ -171,6 +180,7 @@ impl Body {
         // bleeding (wounds outside the schema do not bleed, w1 3.15 c)
         let v = self.blood_volume_l();
         let valid = self.valid_wounds_first();
+        let ev0 = out.len();
         {
             let mut sink = Sink {
                 epoch: self.epoch,
@@ -186,6 +196,23 @@ impl Body {
                 &mut sink,
             );
         }
+        // A limb lost to ischaemia is a lasting loss of the part, and its wounds close of it.
+        let mut lost_now: Vec<BodyPart> = Vec::new();
+        for e in &out[ev0..] {
+            if let BodyEventKind::LimbLost { part } = e.kind {
+                lost_now.push(part);
+            }
+        }
+        for part in lost_now {
+            if !self.lost_parts.contains(&part) {
+                self.lost_parts.push(part);
+            }
+            for w in self.wounds.iter_mut().filter(|w| w.part == part) {
+                w.tourniquet_s = None;
+                w.bleed_ml_min = 0.0;
+            }
+        }
+
         let blood_down = self.blood.keeps_down(v);
         // compression
         {
@@ -202,36 +229,60 @@ impl Body {
                 }
             }
         }
+        // carbon monoxide of smoke: held while FED >= CO_FED_FAINT, lethal at CO_FED_LETHAL
+        if self.vit.alive && act.co_fed.is_finite() {
+            if act.co_fed >= super::CO_FED_LETHAL {
+                self.vit.die(
+                    DeathCause::Asphyxia,
+                    &mut Sink {
+                        epoch: self.epoch,
+                        out,
+                    },
+                    at1,
+                );
+            } else if act.co_fed >= super::CO_FED_FAINT {
+                self.vit.faint(
+                    LocCause::Co,
+                    &mut Sink {
+                        epoch: self.epoch,
+                        out,
+                    },
+                    at1,
+                );
+            }
+        }
         // arousal
         self.arousal.step(act.threat, h, at1, p);
         // s06 3.26 step 6: on land, alive, unconscious: unconscious_s += dt (every cause)
         if !self.water.in_water && self.vit.alive && self.vit.unconscious() {
             self.vit.unconscious_s += h;
         }
+        let wake_loc = |vit: &mut Vitals, sink: &mut Sink<'_>| {
+            let c = vit.loc_cause.map_or(Cause::Rested, cause_of_loc);
+            vit.wake(c, sink, at1);
+        };
         // waking from shock after shock_wake_s with the class back below 3 and status not Unconscious/Dead
         if self.vit.loc_cause == Some(LocCause::Shock)
             && crate::bleeding::shock_class_of(self.blood.lost_l, v) < 3
             && !blood_down
             && self.vit.unconscious_s >= p.shock_wake_s
         {
-            self.vit.wake(
-                Cause::Rested,
+            wake_loc(
+                &mut self.vit,
                 &mut Sink {
                     epoch: self.epoch,
                     out,
                 },
-                at1,
             );
         }
         // waking from blood loss when below the faint threshold again (transfusion/restoration)
         if self.vit.loc_cause == Some(LocCause::BloodLoss) && self.vit.alive && !blood_down {
-            self.vit.wake(
-                Cause::Rested,
+            wake_loc(
+                &mut self.vit,
                 &mut Sink {
                     epoch: self.epoch,
                     out,
                 },
-                at1,
             );
         }
         // heat/cold faints lift when the core is back in range
@@ -243,13 +294,26 @@ impl Body {
                 && core >= thermal::UNCONSCIOUS_C)
                 || (self.vit.loc_cause == Some(LocCause::Heatstroke) && core < 39.0))
         {
-            self.vit.wake(
-                Cause::Rested,
+            wake_loc(
+                &mut self.vit,
                 &mut Sink {
                     epoch: self.epoch,
                     out,
                 },
-                at1,
+            );
+        }
+        // CO faint lifts once the smoke dose falls below the faint line
+        if self.vit.loc_cause == Some(LocCause::Co)
+            && self.vit.alive
+            && !blood_down
+            && (!act.co_fed.is_finite() || act.co_fed < super::CO_FED_FAINT)
+        {
+            wake_loc(
+                &mut self.vit,
+                &mut Sink {
+                    epoch: self.epoch,
+                    out,
+                },
             );
         }
         if !self.vit.conscious() && !self.water.in_water && !self.posture.is_lying() {
@@ -361,11 +425,20 @@ impl Body {
             ThermalSignal::Frostbite(part, sev) => {
                 sink.push(BodyEventKind::Frostbite { part }, Some(Cause::Frost), at);
                 let since = sink.instant(at);
-                let id = WoundId::derived(("frost", self.id, part, sev));
-                self.wounds
-                    .retain(|w| !(w.part == part && w.kind == WoundKind::Frost));
-                self.wounds
-                    .push(Wound::new(id, part, WoundKind::Frost, sev, 0.0, since));
+                let id = WoundId::derived(("frost", self.id, part, sev, since.total_ms()));
+                // Replace a lighter or equal frost wound of the part by this new episode (fresh id and
+                // dice); keep a worse open one rather than stacking a lighter bite on it.
+                let worse_open = self
+                    .wounds
+                    .iter()
+                    .any(|w| w.part == part && w.kind == WoundKind::Frost && w.severity > sev);
+                self.wounds.retain(|w| {
+                    !(w.part == part && w.kind == WoundKind::Frost && w.severity <= sev)
+                });
+                if !worse_open {
+                    self.wounds
+                        .push(Wound::new(id, part, WoundKind::Frost, sev, 0.0, since));
+                }
             }
         }
     }
@@ -427,7 +500,7 @@ impl Body {
             && !self.blood.keeps_down(self.blood_volume_l())
         {
             self.vit.wake(
-                Cause::Rested,
+                cause_of_loc(LocCause::Alcohol),
                 &mut Sink {
                     epoch: self.epoch,
                     out,
@@ -506,6 +579,7 @@ impl Body {
                 minutes,
                 &hc,
                 &mut self.vit,
+                &mut self.profile.old_wounds,
                 &|m| (m - ep) * 60.0,
                 &mut sink,
             );
@@ -636,7 +710,7 @@ impl Body {
             && !self.blood.keeps_down(self.blood_volume_l())
         {
             self.vit.wake(
-                Cause::Rested,
+                cause_of_loc(LocCause::Substance),
                 &mut Sink {
                     epoch: self.epoch,
                     out,

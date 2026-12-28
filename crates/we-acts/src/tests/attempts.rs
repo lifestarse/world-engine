@@ -1237,7 +1237,8 @@ pub(super) fn same_seed_same_outcome() {
             skill: SkillId::CRAFT,
             difficulty: Difficulty::Easy,
             family: FamilyId::core(),
-            n: 1
+            n: 1,
+            tool: None
         }),
         Rolled::NoSheet
     );
@@ -1248,6 +1249,7 @@ pub(super) fn same_seed_same_outcome() {
             difficulty: Difficulty::Easy,
             family: FamilyId::core(),
             n: 1,
+            tool: None,
         })
         .unwrap();
     assert!(p > 0.0 && p < 1.0);

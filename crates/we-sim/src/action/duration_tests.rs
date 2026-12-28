@@ -67,6 +67,10 @@ fn cold_hands_bandage_and_draw_slower() {
         let [warm, cold] = [0.0, 1.0].map(|exposure| {
             let (mut st, me) = postman(&or, exposure);
             wounded(&mut st, me, 2);
+            if verb == "bandage" {
+                let me_a = ActorId::Person(me);
+                st.items.create(&mut st.ids, ItemKind::Misc, SpecKey::new("bandage").expect("key"), 0.1, ItemSize::Small, ItemAt::Person { slot: PersonSlot::Bag, holder: me_a }, Some(me_a));
+            }
             let knife = thing_in(&mut st, me, PersonSlot::Belt);
             let r = if verb == "draw" {
                 with_args(req(me, verb), serde_json::json!({ "item": knife }))

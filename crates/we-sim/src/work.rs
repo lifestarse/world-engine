@@ -47,7 +47,10 @@ pub fn unfit(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
         return false;
     };
     let away = p.econ.job.as_ref().is_some_and(|j| j.place.is_some());
-    let f = we_body::injury::part_factors(&b.wounds);
+    let mut f = we_body::injury::part_factors(&b.wounds);
+    for lost in &b.lost_parts {
+        f[*lost as usize] = 0.0;
+    }
     let part = |x: BodyPart| f[x as usize];
     let legs = part(BodyPart::LeftLeg).min(part(BodyPart::RightLeg));
     let arms = part(BodyPart::LeftArm).max(part(BodyPart::RightArm));

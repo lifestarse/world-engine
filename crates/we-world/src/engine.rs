@@ -145,7 +145,11 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 19;
+/// 19 -> 20: the care of the body. New are the aid kinds clean, debride and release of a tourniquet, `Body.lost_parts`,
+/// `LocCause::Co`, the smoke and the heat of a fire in `BodyAction`, `FightState.aid_work`, the effects of a dose, an
+/// antidote and a used up thing, and the substance table of a world. The number also stands for the described book of
+/// laws in the save (DECISIONS.md 105) and for the illnesses that run in standard days.
+pub const SNAPSHOT_FORMAT: u32 = 20;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a

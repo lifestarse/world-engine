@@ -1346,7 +1346,7 @@ impl ContestRoll {
 /// The p6 check context of a verdict's CheckSpec, through the bridge type of we-checks (p6 2.8). The
 /// contracts record carries the tool as simple data: a value that is no `Tool` is an error.
 pub(super) fn check_ctx(spec: &CheckSpec) -> SimResult<CheckCtx> {
-    let tool = if spec.tool.is_null() {
+    let mut tool = if spec.tool.is_null() {
         None
     } else {
         Some(
@@ -1354,6 +1354,12 @@ pub(super) fn check_ctx(spec: &CheckSpec) -> SimResult<CheckCtx> {
                 .map_err(|e| bad("check.tool", e.to_string()))?,
         )
     };
+    if tool.is_none() && spec.skill == SkillId::SURGERY {
+        tool = Some(Tool::new(
+            we_checks::resolve::IMPROVISED_QUALITY,
+            &[SkillId::SURGERY],
+        ));
+    }
     let bridge = we_checks::CheckSpec {
         skill: spec.skill,
         difficulty: spec.difficulty,

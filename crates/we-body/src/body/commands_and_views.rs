@@ -93,6 +93,12 @@ impl Body {
                     }
                     AidKind::Bandage => self.apply_bandage(id, degree),
                     AidKind::Tourniquet => on_limb && self.tourniquet_part(part),
+                    AidKind::Clean => self.clean_wound(id, degree),
+                    AidKind::Debride => self.apply_debride(id, degree),
+                    AidKind::ReleaseTourniquet => {
+                        self.release_tourniquet_part(part);
+                        true
+                    }
                     AidKind::LegsUp => true,
                 }
             }
@@ -466,6 +472,7 @@ impl Body {
             &self.phys,
             &self.wounds,
             &self.profile.old_wounds,
+            &self.lost_parts,
             self.blood.lost_l,
             &self.state_mult_x(ctx, p, true, &effort),
         );
@@ -494,14 +501,27 @@ impl Body {
         ctx: &StepCtx,
         p: &BodyParams,
     ) -> we_contracts::body::SpeechBudget {
+        // Effective severity of the volume cap eases with healing of each wound on the part.
         let sev = |part: BodyPart| {
             self.wounds
                 .iter()
                 .filter(|w| w.part == part)
-                .map(|w| w.severity)
+                .map(|w| (f64::from(w.severity) * (1.0 - w.healed.clamp(0.0, 1.0))).ceil() as u8)
                 .max()
                 .unwrap_or(0)
         };
+        // Blended factor of each wound on the part (full factor + healed share toward 1); worst one wins.
+        let mult = |part: BodyPart, table: &[f64; 4]| -> f64 {
+            self.wounds
+                .iter()
+                .filter(|w| w.part == part)
+                .map(|w| {
+                    let full = crate::speech::sev_mult(table, w.severity);
+                    full + (1.0 - full) * w.healed.clamp(0.0, 1.0)
+                })
+                .fold(1.0, f64::min)
+        };
+        let m = &p.cfg.speech_mults;
         let silenced = !self.vit.alive
             || !self.vit.conscious()
             || self.asleep()
@@ -522,6 +542,9 @@ impl Body {
             chest_sev: sev(BodyPart::Chest),
             neck_sev: sev(BodyPart::Neck),
             head_sev: sev(BodyPart::Head),
+            chest_mult: Some(mult(BodyPart::Chest, &m.chest_wound)),
+            neck_mult: Some(mult(BodyPart::Neck, &m.neck)),
+            head_mult: Some(mult(BodyPart::Head, &m.head)),
             shock_class: crate::bleeding::shock_class_of(self.blood.lost_l, self.blood_volume_l()),
             arousal: self.arousal.level,
             shiver: self.thermal.shiver,
@@ -692,7 +715,8 @@ impl Body {
     /// \[NEW\] [right, left]: the hand can hold and work. An arm wound of severity 5, a tourniquet or a lost limb takes it
     /// away.
     pub fn hands_work(&self) -> [bool; 2] {
-        [BodyPart::RightArm, BodyPart::LeftArm].map(|a| crate::injury::arm_works(&self.wounds, a))
+        [BodyPart::RightArm, BodyPart::LeftArm]
+            .map(|a| !self.lost_parts.contains(&a) && crate::injury::arm_works(&self.wounds, a))
     }
 
     /// \[NEW\] Takes a posture by his own will. False: unconscious or in water, nothing changed.
@@ -725,6 +749,9 @@ impl Body {
         let mut arms = crate::injury::part_factors(&self.wounds);
         for o in &self.profile.old_wounds {
             arms[o.part as usize] *= crate::profile::old_wound_factor(o.severity);
+        }
+        for part in &self.lost_parts {
+            arms[*part as usize] = 0.0;
         }
         let arms = [BodyPart::RightArm, BodyPart::LeftArm].map(|a| arms[a as usize]);
         let mean = (arms[0] + arms[1]) / 2.0;
@@ -960,9 +987,11 @@ impl Body {
             .find(|&id| self.catch(id, 1, 1.0, day_min, p, &dice, &key))
     }
 
-    /// Alcohol: grams of ethanol, fed or fasted.
-    pub fn alcohol(&mut self, g: f64, fed: bool) {
+    /// Alcohol: grams of ethanol. Whether the stomach is fed is read from the body's own gut energy
+    /// (`gut_kcal` above `FED_GUT_KCAL_MIN`) after its catch-up, so live and scene drinks share one rule.
+    pub fn alcohol(&mut self, g: f64, _fed: bool) {
         let m = self.now_min();
+        let fed = self.needs.reserves.gut_kcal > crate::intox::FED_GUT_KCAL_MIN;
         self.intox.drink(g, fed, m);
     }
 

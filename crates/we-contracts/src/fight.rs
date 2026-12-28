@@ -529,6 +529,16 @@ pub struct RearInfo {
     pub facing: BTreeMap<ActorId, Compass>,
 }
 
+/// One aid in progress in a fight (`FightState::aid_work`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AidWork {
+    pub patient: ActorId,
+    pub kind: AidKind,
+    /// Seconds of the helper's work still left (from the body's action seconds).
+    pub left_s: f64,
+}
+
 /// The typed fight state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -573,6 +583,11 @@ pub struct FightState {
     /// (carrier, carried).
     #[serde(default)]
     pub carried: Vec<(ActorId, ActorId)>,
+    /// Aid in progress by helper: the wound aid is pressed while its seconds run, the degree is applied
+    /// and the item used up only when `left_s` reaches 0. While an entry stands the helper's hands are busy.
+    #[serde(default)]
+    #[serde(with = "crate::validate::pairs")]
+    pub aid_work: BTreeMap<ActorId, AidWork>,
     pub moment: u32,
     pub time_s: f64,
 }

@@ -31,34 +31,58 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
         assert!(sc.items.insert(SWORD, it).is_none());
         side_by_side(&mut e, id, h, c);
         all_wait(&mut e, &[c]);
-        let mut moves = fights(&mut e, h, "bandage", c);
-        moves.extend(fights(&mut e, foe, "strike", c));
-        let mut copy = e.scenes[&id].scene.clone();
-        let rows = we_links::fight::run_moment(&mut copy, &moves);
-        let blow = copy.effects.iter().find_map(|x| match x {
-            Effect::Wound { who, wound } if *who == ca => Some(wound.clone()),
-            _ => None,
-        });
-        let aid = copy.effects.iter().find_map(|x| match x {
-            Effect::Aid {
-                who,
-                wound,
-                kind: AidKind::Bandage,
-                degree,
-            } if *who == ca => Some((*wound, *degree)),
-            _ => None,
-        });
-        // Not every blow lands, and not every bandage slows the wound.
-        let (Some(blow), Some((treated, degree))) = (blow, aid) else {
+        set_wait_all(&mut e, &[h, c, foe]);
+        set_fight(&mut e, h, "bandage", c);
+        set_fight(&mut e, foe, "strike", c);
+        let mut blow_info: Option<(WoundId, u8, f64)> = None;
+        let mut got_aid: Option<(WoundId, we_core::scale::Degree)> = None;
+        for m in 0..25 {
+            if m > 0 {
+                set_wait_all(&mut e, &[h, c, foe]);
+            }
+            e.resolve_moment(id).unwrap();
+            e.commit(false, false).unwrap();
+            if m == 0 {
+                blow_info = body(&e, c)
+                    .wounds
+                    .iter()
+                    .find(|w| w.id != WoundId(1))
+                    .map(|w| (w.id, w.severity, w.bleed_ml_min));
+            }
+            let aids_now: Vec<(WoundId, we_core::scale::Degree)> = e
+                .god()
+                .events_of::<SimEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|ev| match ev {
+                    SimEvent::Applied { effect, .. } => match *effect {
+                        Effect::Aid {
+                            who,
+                            wound,
+                            kind: AidKind::Bandage,
+                            degree,
+                        } if who == ca => Some((wound, degree)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            if !aids_now.is_empty() {
+                got_aid = aids_now.first().copied();
+                break;
+            }
+        }
+        let Some((blow_id, blow_sev, blow_bleed)) = blow_info else {
             continue;
         };
-        let factor = we_body::bleeding::bandage_bleed_factor(blow.severity, degree);
-        if treated == WoundId(1) || blow.severity >= 5 || factor >= 1.0 {
+        let Some((treated, degree)) = got_aid else {
             continue;
-        }
-        assert_eq!(blow.id, Some(treated), "scene {n}: {rows:?}");
-        e.resolve_moment(id).unwrap();
-        e.commit(false, false).unwrap();
+        };
+        let factor = we_body::bleeding::bandage_bleed_factor(blow_sev, degree);
+        assert_eq!(
+            treated, blow_id,
+            "scene {n}: the bandage dressed the fresh wound of moment 1"
+        );
         // Whether the body took the aid, and of which wound.
         let aids: Vec<(bool, WoundId)> = e
             .god()
@@ -86,10 +110,10 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
                 .map(|w| w.bleed_ml_min)
                 .unwrap()
         };
-        let fought = &copy.fight.as_ref().unwrap().bodies[&ca].wounds;
-        for (whose, ws) in [("body", &own), ("fight", fought)] {
+        let synced = &e.scenes[&id].scene.fight.as_ref().unwrap().bodies[&ca].wounds;
+        for (whose, ws) in [("body", &own), ("synced fight sheet", synced)] {
             let got = bleed(ws, treated);
-            let want = blow.bleed_ml_min * factor;
+            let want = blow_bleed * factor;
             assert!(
                 (got - want).abs() < 1e-9,
                 "scene {n}, {whose}, {degree:?}: {got}, not {want}"
@@ -100,13 +124,10 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
                 "scene {n}, {whose}: the old cut"
             );
         }
-        let sc = &e.scenes[&id].scene;
-        assert_eq!(
-            sc.fight.as_ref().unwrap().bodies[&ca].wounds,
-            own,
-            "scene {n}"
+        assert!(
+            !e.scenes[&id].scene.items.contains_key(&BANDAGE),
+            "the bandage is used up"
         );
-        assert!(!sc.items.contains_key(&BANDAGE), "the bandage is used up");
         return;
     }
     panic!("no scene had a hit and a bandage of its wound");

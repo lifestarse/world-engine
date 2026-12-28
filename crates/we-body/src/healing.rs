@@ -101,9 +101,19 @@ fn x10(c: f64) -> u8 {
     (c * 10.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// Severity at or above which a healed wound leaves an OldWound scar (1..=2 residual scale). [unverified]
+pub const SCAR_SEV_MIN: u8 = 3;
+
+/// Residual severity 1..=2 of an OldWound left by a healed wound of `sev` (the scale make_profile writes).
+pub fn scar_severity(sev: u8) -> u8 {
+    if sev >= 4 { 2 } else { 1 }
+}
+
 /// step_healing over world minutes [t0, t0 + minutes): day boundaries rolled once each.
-/// 'at_s_of' converts a world minute to body-clock seconds for event times.
-pub fn step_healing(wounds: &mut Vec<Wound>, t0: f64, minutes: f64, ctx: &HealCtx<'_>, vit: &mut Vitals, at_s_of: &dyn Fn(f64) -> f64, sink: &mut Sink<'_>) {
+/// 'at_s_of' converts a world minute to body-clock seconds for event times. Healed severe wounds
+/// (`sev >= SCAR_SEV_MIN`) leave an `OldWound` of their part in `old_wounds`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_healing(wounds: &mut Vec<Wound>, t0: f64, minutes: f64, ctx: &HealCtx<'_>, vit: &mut Vitals, old_wounds: &mut Vec<crate::profile::OldWound>, at_s_of: &dyn Fn(f64) -> f64, sink: &mut Sink<'_>) {
     if minutes <= 0.0 {
         return;
     }
@@ -139,6 +149,7 @@ pub fn step_healing(wounds: &mut Vec<Wound>, t0: f64, minutes: f64, ctx: &HealCt
                 let roll = ctx.dice.roll(&ctx.key.sub(("inf", w.id, d)), 10_000);
                 if f64::from(roll) <= (10_000.0 * pd).round() {
                     w.infected = true;
+                    w.cleaned = false;
                     w.infected_day = Some(du);
                     sink.push(BodyEventKind::Infected { id: w.id }, Some(Cause::Infection), at);
                     sink.push(BodyEventKind::Fever { id: w.id, add_c_x10: x10(p.cfg.fever_c.infected) }, Some(Cause::Infection), at);
@@ -155,6 +166,7 @@ pub fn step_healing(wounds: &mut Vec<Wound>, t0: f64, minutes: f64, ctx: &HealCt
                 if f64::from(roll) <= (10_000.0 * pc.min(1.0)).round() {
                     w.infected = false;
                     w.sepsis = false;
+                    w.cleaned = false;
                     w.infected_day = None;
                     sink.push(BodyEventKind::InfectionCleared { id: w.id }, Some(Cause::Infection), at);
                     continue;
@@ -179,6 +191,11 @@ pub fn step_healing(wounds: &mut Vec<Wound>, t0: f64, minutes: f64, ctx: &HealCt
     }
     let at = at_s_of(t1);
     for id in healed_ids {
+        if let Some(w) = wounds.iter().find(|w| w.id == id).cloned() {
+            if w.severity >= SCAR_SEV_MIN {
+                old_wounds.push(crate::profile::OldWound { part: w.part, severity: scar_severity(w.severity) });
+            }
+        }
         wounds.retain(|w| w.id != id);
         sink.push(BodyEventKind::Healed { id }, None, at);
     }
@@ -221,7 +238,7 @@ mod tests {
         let mut t = 0.0;
         while t < total_days * 1440.0 {
             let mut sink = Sink { epoch: Instant::ZERO, out: &mut out };
-            step_healing(&mut ws, t, step_min, &ctx, &mut vit, &|m| m * 60.0, &mut sink);
+            step_healing(&mut ws, t, step_min, &ctx, &mut vit, &mut Vec::new(), &|m| m * 60.0, &mut sink);
             t += step_min;
         }
         (ws, out)

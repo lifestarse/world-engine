@@ -1724,13 +1724,16 @@ fn a_used_bandage_or_tourniquet_treats_nothing_in_a_later_scene() {
         )]
         .into_iter()
         .collect();
-        crate::fight::run_moment(&mut s, &moves);
-        assert_eq!(
-            s.effects.iter().any(|e| matches!(e, Effect::Aid { .. })),
-            treats,
-            "{spec} {state:?}: {:?}",
-            s.effects
-        );
+        let empty: Moves = Moves::new();
+        for m in 0..40 {
+            crate::fight::run_moment(&mut s, if m == 0 { &moves } else { &empty });
+            let has_aid = s.effects.iter().any(|e| matches!(e, Effect::Aid { kind, .. } if *kind != we_contracts::scales::AidKind::Press));
+            if has_aid || (m > 0 && s.fight.as_ref().is_none_or(|f| f.aid_work.is_empty())) {
+                break;
+            }
+            s.moment += 1;
+        }
+        assert_eq!(s.effects.iter().any(|e| matches!(e, Effect::Aid { kind, .. } if *kind != we_contracts::scales::AidKind::Press)), treats, "{spec} {state:?}: {:?}", s.effects);
     }
 }
 
@@ -1774,14 +1777,19 @@ fn bandage_moment(key: &str) -> we_core::scale::Degree {
     )]
     .into_iter()
     .collect();
-    let ev = crate::fight::run_moment(&mut s, &moves);
-    let codes: Vec<String> = ev
-        .iter()
-        .filter_map(|e| match &e.kind {
+    let mut codes: Vec<String> = Vec::new();
+    let empty: Moves = Moves::new();
+    for m in 0..40 {
+        let ev = crate::fight::run_moment(&mut s, if m == 0 { &moves } else { &empty });
+        codes.extend(ev.iter().filter_map(|e| match &e.kind {
             SceneEventKind::Fight { code, .. } => Some(code.clone()),
             _ => None,
-        })
-        .collect();
+        }));
+        if codes.iter().any(|c| c == "aided" || c == "aid_failed") {
+            break;
+        }
+        s.moment += 1;
+    }
     assert!(
         codes.iter().any(|c| c == "aided" || c == "aid_failed"),
         "{codes:?}"
@@ -1791,7 +1799,10 @@ fn bandage_moment(key: &str) -> we_core::scale::Degree {
         .iter()
         .filter_map(|e| match e {
             Effect::Aid {
-                who, wound, degree, ..
+                who,
+                wound,
+                kind: we_contracts::scales::AidKind::Bandage,
+                degree,
             } => Some((*who, wound.0, *degree)),
             _ => None,
         })
