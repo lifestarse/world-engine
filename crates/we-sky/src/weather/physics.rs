@@ -8,13 +8,14 @@ pub use crate::astro::{
 use we_core::math::{self, PI};
 
 /// Standard gravity, m/s^2.
-pub const G0: f64 = 9.806_65;
-/// Specific gas constant of dry air, J/(kg K).
+pub const G0: f64 = we_core::units::G0;
+/// Hectopascals in one bar: the one conversion between the planet's `pressure_bar` and the weather's hPa.
+pub const HPA_PER_BAR: f64 = 1000.0;
+/// Pascals in one bar.
+pub const PA_PER_BAR: f64 = 1.0e5;
+/// Reference only: specific gas constant of the Earth's dry air, J/(kg K). A planet passes its own
+/// (`PlanetParams::r_dry`).
 pub const R_DRY: f64 = 287.05;
-/// Earth's sidereal rotation rate, rad/s.
-pub const OMEGA_EARTH: f64 = 7.2921e-5;
-/// Solar constant, W/m^2 (Kopp & Lean 2011).
-pub const SOLAR_CONSTANT: f64 = 1361.0;
 /// Water triple-point vapour pressure, hPa.
 pub const TRIPLE_HPA: f64 = 6.112;
 
@@ -126,26 +127,10 @@ pub fn feels_like_c(tc: f64, rh_pct: f64, wind_ms: f64) -> f64 {
     chill + (tc - 10.0) / 5.0 * (hot - chill)
 }
 
-/// Barometric pressure at height (ISA by default: T0 288.15 K, lapse 0.0065 K/m), hPa; isothermal
-/// above the level where the temperature reaches `t_top_k`.
+/// Barometric pressure at height, hPa, under a gravity in standard gravities; isothermal above the
+/// level where the temperature reaches `t_top_k` (`we_core::air::pressure_at_height`).
 pub fn pressure_at_height_hpa(p0_hpa: f64, h_m: f64, gravity_g: f64, t0_k: f64, lapse_k_m: f64, t_top_k: Option<f64>, r_dry: f64) -> f64 {
-    let g = G0 * gravity_g;
-    if lapse_k_m <= 1e-6 {
-        return p0_hpa * math::exp(-g * h_m / (r_dry * t0_k));
-    }
-    let ex = g / (r_dry * lapse_k_m);
-    if let Some(tt) = t_top_k {
-        if t0_k - lapse_k_m * h_m < tt {
-            let h_top = (t0_k - tt) / lapse_k_m;
-            return p0_hpa * math::powf(tt / t0_k, ex) * math::exp(-g * (h_m - h_top) / (r_dry * tt));
-        }
-    }
-    p0_hpa * math::powf((1.0 - lapse_k_m * h_m / t0_k).max(0.01), ex)
-}
-
-/// ISA pressure at a height on Earth, hPa.
-pub fn isa_pressure_hpa(h_m: f64) -> f64 {
-    pressure_at_height_hpa(1013.25, h_m, 1.0, 288.15, 0.0065, None, R_DRY)
+    we_core::air::pressure_at_height(p0_hpa, h_m, gravity_g * G0, t0_k, lapse_k_m, t_top_k, r_dry)
 }
 
 /// Temperature at which water saturates at pressure p (boiling or sublimation), K (48 bisections).
@@ -212,6 +197,11 @@ pub fn insolation_toa(s: f64, lat_deg: f64, decl_rad: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ISA pressure at a height on Earth, hPa.
+    fn isa_pressure_hpa(h_m: f64) -> f64 {
+        pressure_at_height_hpa(1013.25, h_m, 1.0, 288.15, 0.0065, None, R_DRY)
+    }
 
     #[test]
     fn p4_physics_values() {

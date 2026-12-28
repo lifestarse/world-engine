@@ -88,9 +88,13 @@ fn grapples_end_out_of_reach_and_the_fight_env_follows_the_scene() {
 }
 
 #[test]
-fn the_fight_body_env_takes_light_slope_and_surface_only() {
+fn the_fight_body_env_takes_the_place_the_light_and_the_ground_only() {
     use we_contracts::body::BodyEnv;
     let mut s = scene("fight-ground");
+    // another planet: the fight stands in its gravity and air
+    s.gravity = 3.71;
+    s.air_bar = Some(0.7);
+    let place = BodyEnv { gravity_ms2: Some(3.71), pressure_hpa: Some(700.0), ..BodyEnv::default() };
     add_side(&mut s, 1, 5.0, 5.0, 1);
     add_side(&mut s, 2, 8.0, 5.0, 2);
     let e = s.env.as_mut().unwrap();
@@ -100,18 +104,18 @@ fn the_fight_body_env_takes_light_slope_and_surface_only() {
     assert!(crate::fight::open_fight(&mut s));
     let body = s.fight.as_ref().unwrap().env.body.clone();
     assert_eq!(body.air_c, None, "the scene's air stays with the world's body tick");
-    assert_eq!(body, BodyEnv { lux: Some(50.0), slope_deg: Some(12.0), surface: Some(Surface::Mud), ..BodyEnv::default() });
+    assert_eq!(body, BodyEnv { lux: Some(50.0), slope_deg: Some(12.0), surface: Some(Surface::Mud), ..place.clone() });
     // the scene's light and ground change during the fight: the next moment sees them
     let e = s.env.as_mut().unwrap();
     e.lux = 3.0;
     e.ground.slope_deg = 20.0;
     e.ground.surface = Surface::Ice;
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
-    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv { lux: Some(3.0), slope_deg: Some(20.0), surface: Some(Surface::Ice), ..BodyEnv::default() });
+    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv { lux: Some(3.0), slope_deg: Some(20.0), surface: Some(Surface::Ice), ..place.clone() });
     // no env: nothing invented
     s.env = None;
     assert!(crate::fight::open_fight(&mut s));
-    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv::default(), "light, slope and surface unknown");
+    assert_eq!(s.fight.as_ref().unwrap().env.body, place, "light, slope and surface unknown");
 }
 
 #[test]
@@ -281,14 +285,62 @@ fn one_unit_of_water_does_not_kill_a_big_campfire_a_bucket_does() {
 #[test]
 fn thin_air_boils_water_cooler() {
     let mut s = scene("boil");
-    assert!((crate::fire::acts::boil_c(&mut s) - 100.0).abs() < 0.2);
+    assert!((crate::fire::acts::boil_c(&mut s).unwrap() - 100.0).abs() < 0.2);
     s.air_bar = Some(0.6);
-    let b = crate::fire::acts::boil_c(&mut s);
+    let b = crate::fire::acts::boil_c(&mut s).unwrap();
     assert!(b < 90.0 && b > 80.0, "0.6 bar boils near 86 C: {b}");
     s.air_bar = None;
-    assert_eq!(crate::fire::acts::boil_c(&mut s), 100.0);
+    assert_eq!(crate::fire::acts::boil_c(&mut s), None, "no pressure, no boiling point");
     assert!(s.has_gap("fire.no_air_pressure"));
-    assert!(crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 86.0) < crate::fire::acts::water_cooling_w(1.0, 6.0, 15.0));
+    assert!(crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 86.0) < crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 100.0));
+}
+
+/// An unknown pressure is no standard pressure: a big fire is not judged against a made-up boiling point.
+#[test]
+fn without_a_pressure_a_big_fire_is_not_quenched() {
+    let mut s = scene("quench-no-air");
+    let a = add(&mut s, 1, 5.0, 5.0);
+    let f = campfire(&mut s, 1, 5.5, 5.0, 40.0);
+    let w = flask(&mut s, 1, 10, a);
+    s.air_bar = None;
+    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    assert!(!r.done && s.has_gap("fire.no_air_pressure"));
+    assert_eq!(s.items[&w].water_units, 10);
+}
+
+/// The flame of the same power is another one on another planet: height by the scene's own air and gravity.
+#[test]
+fn the_flame_height_follows_the_air_and_the_gravity_of_the_place() {
+    let mut s = scene("flame-place");
+    let here = fire::flame_size_m(&s, 50_000.0, 0.5);
+    s.air_bar = Some(0.5);
+    s.o2_bar = Some(0.10);
+    let thin = fire::flame_size_m(&s, 50_000.0, 0.5);
+    assert!(thin > here, "thin air: the flame reaches higher for its oxygen: {here} {thin}");
+    s.air_bar = None;
+    assert_eq!(fire::flame_size_m(&s, 50_000.0, 0.5), 0.5, "unknown air: only the floor of the bed");
+    campfire(&mut s, 1, 5.0, 5.0, 2.0);
+    fire::sources(&mut s);
+    assert!(s.has_gap("fire.flame_no_air"));
+}
+
+/// Oxygen is a share of the air that is there, not of a standard atmosphere.
+#[test]
+fn a_scene_takes_all_its_physics_from_the_place() {
+    let air = we_contracts::env::PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.5, o2_bar: 0.15, r_dry: 260.0, cp_j_kg_k: 920.0 };
+    let mut s = Scene::new(SEED, "place", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 6.0, 20.0, &air, 590.0);
+    assert_eq!((s.physics(), s.sun_w_m2), (Some(air), 590.0));
+    assert!((s.physics().unwrap().o2_pct().unwrap() - 30.0).abs() < 1e-9);
+    s.o2_bar = None;
+    assert_eq!(s.physics(), None);
+    // a saved scene without these values is refused, not filled with those of the Earth
+    let mut j = serde_json::to_value(&s).unwrap();
+    for key in ["gravity", "r_dry", "cp_j_kg_k", "sun_w_m2"] {
+        let kept = j.as_object_mut().unwrap().remove(key).expect(key);
+        assert!(serde_json::from_value::<Scene>(j.clone()).is_err(), "{key}");
+        j[key] = kept;
+    }
+    assert!(serde_json::from_value::<Scene>(j).is_ok());
 }
 
 #[test]
@@ -644,7 +696,7 @@ fn same_seed_same_moments_with_the_new_wiring() {
 
 #[test]
 fn scene_clock_is_moment_times_step_without_drift() {
-    let mut s = Scene::new(SEED, "clock", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 0.1, 20.0);
+    let mut s = Scene::new(SEED, "clock", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 0.1, 20.0, &crate::fixtures::place().0, crate::fixtures::place().1);
     for _ in 0..600 {
         s.advance_clock();
     }

@@ -60,7 +60,10 @@ impl WeatherOracle for EngineWeather {
         if !(m.precip_mm.is_finite() && m.norm_precip_mm.is_finite() && m.spi3.is_finite()) {
             return None;
         }
-        Some(MonthClimate { precip_mm: m.precip_mm, norm_precip_mm: m.norm_precip_mm, spi3: m.spi3 })
+        Some(MonthClimate { precip_mm: m.precip_mm, norm_precip_mm: m.norm_precip_mm, spi3: m.spi3, months_per_year: f64::from(self.engine.planet().months_per_year) })
+    }
+    fn pressure_hpa(&self, lat: f64, lon: f64, at: Instant) -> Option<f64> {
+        Some(self.hour(lat, lon, at)?.pressure_hpa).filter(|p| p.is_finite() && *p >= 0.0)
     }
 }
 
@@ -94,5 +97,7 @@ mod tests {
         assert_eq!(rows[0].temp_c, h.temp_c);
         let m = w.month_climate(45.0, 10.0, at).expect("month");
         assert!(m.norm_precip_mm >= 0.0);
+        assert_eq!(m.months_per_year, f64::from(w.engine.planet().months_per_year), "the year of the planet");
+        assert_eq!(w.pressure_hpa(45.0, 10.0, at), Some(h.pressure_hpa), "the air of the hour");
     }
 }

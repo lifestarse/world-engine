@@ -554,9 +554,9 @@ fn upkeep_runs_once_a_day() {
     let mut l = led();
     l.learn(a(1), Learn::new(f("x"), Value::Int(1), y(0.0)).with_imp(0.0)).unwrap();
     let mut u = Upkeep::default();
-    let r = u.daily_tick(&mut [&mut l], y(100.0), None);
+    let r = u.daily_tick(&mut [&mut l], y(100.0), 1440);
     assert_eq!(r.gone, vec![(a(1), f("x"))]);
-    let again = u.daily_tick(&mut [&mut l], y(100.0), None);
+    let again = u.daily_tick(&mut [&mut l], y(100.0), 1440);
     assert!(again.gone.is_empty() && again.day == r.day);
     l.learn(a(1), Learn::new(f("y"), Value::Int(1), y(100.0)).with_imp(1.0)).unwrap();
     assert!(on_recall(&mut l, a(1), &f("y"), y(100.5)));
@@ -818,6 +818,18 @@ fn logged_writers_emit_events() {
 }
 
 #[test]
+fn upkeep_follows_the_day_of_the_planet() {
+    // ten hours apart: the same day of 24 h, two days of 8 h
+    let ticks = |day_min: i64| {
+        let mut l = led();
+        let mut u = Upkeep::default();
+        [60, 660].map(|m| u.daily_tick(&mut [&mut l], Instant::at_minute(m), day_min).day)
+    };
+    assert_eq!(ticks(1440), [0, 0]);
+    assert_eq!(ticks(480), [0, 1]);
+}
+
+#[test]
 fn minds_per_actor_are_lazy_and_seeded() {
     use crate::glue::Minds;
     let mut m = Minds::per_actor(WorldSeed(9), KnowledgeConfig::default());
@@ -828,9 +840,9 @@ fn minds_per_actor_are_lazy_and_seeded() {
     assert_eq!(m.ledger(a(1)).unwrap().seed(), Minds::actor_seed(WorldSeed(9), a(1)));
     assert_ne!(Minds::actor_seed(WorldSeed(9), a(1)), Minds::actor_seed(WorldSeed(9), a(2)));
     let mut up = Upkeep::default();
-    let r = m.daily_tick(&mut up, y(150.0), None);
+    let r = m.daily_tick(&mut up, y(150.0), 1440);
     assert_eq!(r.gone, vec![(a(1), f("x")), (a(2), f("x"))]);
-    assert!(m.daily_tick(&mut up, y(150.0), None).gone.is_empty());
+    assert!(m.daily_tick(&mut up, y(150.0), 1440).gone.is_empty());
     let mut s = Minds::shared(WorldSeed(9), KnowledgeConfig::default());
     s.ledger_mut(a(1));
     assert_eq!(s.len(), 1);

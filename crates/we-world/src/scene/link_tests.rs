@@ -455,6 +455,24 @@ fn a_scene_has_the_check_rules_of_its_world() {
     }
 }
 
+/// A scene stands in the gravity, the air and the sunlight of its world.
+#[test]
+fn a_scene_has_the_physics_of_its_place() {
+    let mut g: GenesisSpec = serde_json::from_str("{}").unwrap();
+    g.persons = 4;
+    let mut cfg = EngineConfig::bare();
+    cfg.bare_place.physics.gravity_ms2 = 3.71;
+    cfg.bare_place.physics = cfg.bare_place.physics.at_pressure(0.6);
+    cfg.bare_place.sun_w_m2 = 590.0;
+    let place = cfg.bare_place;
+    let mut e = Engine::genesis(WorldSeed(61), &g, cfg, MemStore::new()).unwrap();
+    let who = e.candidates(&BodyFilter::default())[0].person;
+    let sp = spec(&e, SceneKind::Daily, &[(who, None)]);
+    let id = e.open_scene(sp).unwrap();
+    let s = &e.scenes[&id].scene;
+    assert_eq!((s.physics(), s.sun_w_m2), (Some(place.physics), 590.0));
+}
+
 /// A link that starts with a missing input and cannot be rolled back.
 struct Stuck;
 impl we_links::Link for Stuck {

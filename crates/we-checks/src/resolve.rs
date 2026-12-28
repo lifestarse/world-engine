@@ -788,7 +788,8 @@ pub fn practice_gain(level: u8, degree: Degree, hours: f64) -> Result<f64, Check
     Ok(PRACTICE_RATE_PER_H * h * room * room * practice_weight(degree))
 }
 
-/// \[NEW\] Levels lost after `days_unused` days without use (0 inside the grace period).
+/// \[NEW\] Levels lost after `days_unused` days of 24 h without use (0 inside the grace period). The rate is one of
+/// human memory, per 365 such days: a reference, not the planet's year.
 pub fn disuse_decay(level: u8, days_unused: f64) -> Result<f64, CheckError> {
     let d = non_negative(days_unused, "days_unused")?;
     let over = (d - DECAY_GRACE_DAYS).max(0.0);

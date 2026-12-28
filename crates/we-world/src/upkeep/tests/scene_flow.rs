@@ -178,7 +178,7 @@ pub(super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() 
     let start = e.st.now;
     for h in 0..24 {
         let at = start + Span::hours(h);
-        let mut sc = Scene::new(e.seed, "t.day", SceneKind::Daily, street, at, 6.0, 10.0);
+        let mut sc = Scene::new(e.seed, "t.day", SceneKind::Daily, street, at, 6.0, 10.0, &e.or.bare.physics, e.or.bare.sun_w_m2);
         e.refresh_env(&mut sc, site, false, &mut EnvCache::default(), at);
         let scene = sc.outside.as_ref().unwrap().lux;
         assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");

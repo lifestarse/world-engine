@@ -128,8 +128,8 @@ proptest! {
 
     /// Sound falls with distance; energy sum lies between the loudest and loudest + 10 log10 n.
     #[test]
-    fn sound_monotone_and_energy_bounded(db in 0.0f64..130.0, d in 1.0f64..5000.0, k in 1.0f64..10.0, xs in prop::collection::vec(0.0f64..120.0, 1..8)) {
-        prop_assert!(level_at(db, d * k, 0.0) <= level_at(db, d, 0.0) + 1e-9);
+    fn sound_monotone_and_energy_bounded(db in 0.0f64..130.0, d in 1.0f64..5000.0, k in 1.0f64..10.0, air in 0.0f64..0.1, xs in prop::collection::vec(0.0f64..120.0, 1..8)) {
+        prop_assert!(level_at(db, d * k, 0.0, air) <= level_at(db, d, 0.0, air) + 1e-9);
         let m = xs.iter().cloned().fold(f64::MIN, f64::max);
         let s = energy_sum(&xs);
         prop_assert!(s >= m - 1e-9);

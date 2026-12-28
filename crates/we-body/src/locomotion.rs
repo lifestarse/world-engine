@@ -5,7 +5,6 @@ use crate::params::BodyParams;
 use crate::swim::SWIM_EFF;
 use crate::util::interp;
 use serde::{Deserialize, Serialize};
-use we_checks::body_ref::G;
 use we_contracts::body::{BodyEnv, DragPlan};
 use we_contracts::scales::Surface;
 use we_core::math;
@@ -376,24 +375,23 @@ pub struct DragEnv {
     pub medium: DragMedium,
     pub ground: Ground,
     pub slope: f64,
-    /// Surface gravity of the planet, m/s2; None = the reference g (`we_checks::body_ref::G`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub g_m_s2: Option<f64>,
+    /// Surface gravity of the planet, m/s2.
+    pub g_m_s2: f64,
 }
 
 impl DragEnv {
-    /// Land, given ground and slope, reference g.
-    pub fn land(ground: Ground, slope: f64) -> DragEnv {
-        DragEnv { medium: DragMedium::Land, ground, slope, g_m_s2: None }
+    /// Land, given ground, slope and gravity (m/s2).
+    pub fn land(ground: Ground, slope: f64, g: f64) -> DragEnv {
+        DragEnv { medium: DragMedium::Land, ground, slope, g_m_s2: g }
     }
     /// The same environment on a planet of surface gravity `g` (m/s2).
     pub fn with_g(mut self, g: f64) -> DragEnv {
-        self.g_m_s2 = Some(g);
+        self.g_m_s2 = g;
         self
     }
     /// The gravity the drag uses.
     pub fn g(&self) -> f64 {
-        self.g_m_s2.filter(|g| g.is_finite() && *g > 0.0).unwrap_or(G)
+        self.g_m_s2
     }
 }
 
@@ -516,8 +514,8 @@ pub struct CarryPlan {
 }
 
 /// Heaviest load a body carries, kg: carry_max_of_force x max_force / g (s06 3.7).
-pub fn carry_limit_kg(max_force_n: f64, p: &BodyParams) -> f64 {
-    p.cfg.carry_max_of_force * max_force_n / G
+pub fn carry_limit_kg(max_force_n: f64, g: f64, p: &BodyParams) -> f64 {
+    p.cfg.carry_max_of_force * max_force_n / g
 }
 
 /// Hands of a human body.
@@ -536,21 +534,21 @@ pub struct HoldLimits {
 }
 
 impl HoldLimits {
-    /// Limits of a body with this maximal force and this many usable hands.
+    /// Limits of a body with this maximal force and this many usable hands under gravity 'g', m/s2.
     ///
     /// `max_force_n` is the force of one hand as the mean over both arms (the arm wounds enter the
     /// strength as (left + right)/2, s06), so an arm that is out halves it. The hand that is left is as
     /// strong as before: the force is shared by the usable hands only. \[NEW\] \[unverified\]
-    pub fn of(max_force_n: f64, hands: u8, p: &BodyParams) -> HoldLimits {
-        let one_hand_kg = if hands == 0 { 0.0 } else { max_force_n / G * f64::from(HANDS) / f64::from(hands) };
-        HoldLimits { carry_kg: carry_limit_kg(max_force_n, p), one_hand_kg, hands }
+    pub fn of(max_force_n: f64, hands: u8, g: f64, p: &BodyParams) -> HoldLimits {
+        let one_hand_kg = if hands == 0 { 0.0 } else { max_force_n / g * f64::from(HANDS) / f64::from(hands) };
+        HoldLimits { carry_kg: carry_limit_kg(max_force_n, g, p), one_hand_kg, hands }
     }
 
     /// Can the body take a thing of `kg` into its hands, with `held_kg` in them already and `hands_used`
     /// of them taken? False, in the order of s03 3.34: a mass that is not finite or not above 0; no usable
     /// hand; no free hand; too heavy, for the free hands \[NEW\] \[unverified\] or, together with what is
     /// held, for the body. Only the order is that of s03 3.34: the mass limit is the carry limit of s06 3.5 and
-    /// 3.7, and gravity is not counted yet (DECISIONS 62). Sleep is not checked here: the caller refuses who is
+    /// 3.7 at the gravity the limits were made for. Sleep is not checked here: the caller refuses who is
     /// asleep (s13 6.3.1).
     pub fn can_hold(&self, kg: f64, held_kg: f64, hands_used: u8) -> bool {
         if !kg.is_finite() || kg <= 0.0 {
@@ -567,8 +565,8 @@ impl HoldLimits {
 }
 
 /// carry_plan(view, load): limit = 2 max_force/g; speed with the load; MET from Pandolf.
-pub fn carry_plan(v: &MoverView, max_force_n: f64, load_kg: f64, env: &MoveEnv, dist_m: f64, p: &BodyParams) -> CarryPlan {
-    let limit = carry_limit_kg(max_force_n, p);
+pub fn carry_plan(v: &MoverView, max_force_n: f64, load_kg: f64, env: &MoveEnv, dist_m: f64, g: f64, p: &BodyParams) -> CarryPlan {
+    let limit = carry_limit_kg(max_force_n, g, p);
     if load_kg > limit {
         return CarryPlan { possible: false, limit_kg: limit, speed_ms: 0.0, seconds: None, met: 1.0 };
     }
@@ -583,7 +581,7 @@ pub fn carry_plan(v: &MoverView, max_force_n: f64, load_kg: f64, env: &MoveEnv, 
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use we_checks::body_ref::G;
     fn adult() -> MoverView {
         MoverView { age: 30.0, height_m: 1.75, mass_kg: 70.0, speed_cap: 0.97, healthy_speed_cap: 0.97, effort_speed: 1.0, lying: false, agility: 1.0, strength: 1.0, swim_skill: 45.0, load_frac: 0.0 }
     }
@@ -701,7 +699,7 @@ mod tests {
     fn drag_and_carry() {
         let p = BodyParams::default();
         let c = Carrier { view: adult(), max_force_n: crate::exertion::max_force_n(1.0, 70.0, 1.0, None) };
-        let env = DragEnv::land(Ground::Grass, 0.0);
+        let env = DragEnv::land(Ground::Grass, 0.0, G);
         let one = drag_plan(std::slice::from_ref(&c), 70.0, 0.0, &env, 10.0, &p);
         assert!(one.possible, "{one:?}");
         let two = drag_plan(&[c.clone(), c.clone()], 70.0, 0.0, &env, 10.0, &p);
@@ -718,11 +716,11 @@ mod tests {
         assert_eq!(env.g(), G);
         let light = MoverView::light(30.0, 1.75, 70.0);
         assert!(speed_ms(&light, Gait::Walk, &MoveEnv::default(), &p) > 0.5);
-        let water = DragEnv { medium: DragMedium::Water, ground: Ground::Riverbed, slope: 0.0, g_m_s2: None };
+        let water = DragEnv { medium: DragMedium::Water, ground: Ground::Riverbed, slope: 0.0, g_m_s2: G };
         assert!(drag_plan(std::slice::from_ref(&c), 70.0, 0.0, &water, 10.0, &p).possible);
-        let cp = carry_plan(&adult(), c.max_force_n, 20.0, &MoveEnv::default(), 100.0, &p);
+        let cp = carry_plan(&adult(), c.max_force_n, 20.0, &MoveEnv::default(), 100.0, G, &p);
         assert!(cp.possible && cp.met > 1.0);
-        assert!(!carry_plan(&adult(), c.max_force_n, 200.0, &MoveEnv::default(), 100.0, &p).possible);
+        assert!(!carry_plan(&adult(), c.max_force_n, 200.0, &MoveEnv::default(), 100.0, G, &p).possible);
     }
 
     #[test]
@@ -730,8 +728,8 @@ mod tests {
         let p = BodyParams::default();
         // the reference adult: 41 kgf in each hand, twice that carried
         let force = crate::exertion::max_force_n(1.0, 70.0, 1.0, None);
-        let two = HoldLimits::of(force, HANDS, &p);
-        assert_eq!(two.carry_kg, carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, &p).limit_kg);
+        let two = HoldLimits::of(force, HANDS, G, &p);
+        assert_eq!(two.carry_kg, carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, G, &p).limit_kg);
         assert!((two.one_hand_kg - 41.0).abs() < 1e-9 && (two.carry_kg - 82.0).abs() < 1e-9, "{two:?}");
 
         assert!(two.can_hold(50.0, 0.0, 0), "with both hands");
@@ -750,9 +748,13 @@ mod tests {
         assert!(!two.load_ok(two.carry_kg + 0.01) && !two.load_ok(f64::NAN) && !two.load_ok(-1.0));
 
         // one arm out: half the mean force, the other hand as strong as before
-        let one = HoldLimits::of(force / 2.0, 1, &p);
+        let one = HoldLimits::of(force / 2.0, 1, G, &p);
         assert!((one.one_hand_kg - two.one_hand_kg).abs() < 1e-9 && (one.carry_kg - two.carry_kg / 2.0).abs() < 1e-9, "{one:?}");
-        let none = HoldLimits::of(force, 0, &p);
+        // half the gravity: the same force lifts twice the mass
+        let light = HoldLimits::of(force, HANDS, G / 2.0, &p);
+        assert!((light.carry_kg - 2.0 * two.carry_kg).abs() < 1e-9 && (light.one_hand_kg - 2.0 * two.one_hand_kg).abs() < 1e-9, "{light:?}");
+        assert!(carry_plan(&adult(), force, 120.0, &MoveEnv::default(), 1.0, G / 2.0, &p).limit_kg > 120.0);
+        let none = HoldLimits::of(force, 0, G, &p);
         assert!(none.one_hand_kg == 0.0 && !none.can_hold(0.1, 0.0, 0), "no usable hand");
     }
 }

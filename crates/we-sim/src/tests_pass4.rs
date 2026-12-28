@@ -25,7 +25,7 @@ fn site() -> SiteId {
 fn small_world(seed: u64, or: &WorldOracles, n: usize) -> (WorldState, Vec<PersonId>) {
     let now = Instant::at_minute(10_000);
     let mut st = WorldState::new(WorldSeed(seed), now);
-    let mut a = SiteState::new(site(), 45.0, 10.0, now);
+    let mut a = SiteState::new(site(), 45.0, 10.0, now, 1440);
     a.lod = Lod::Active;
     a.population = 1200;
     st.add_site(a);

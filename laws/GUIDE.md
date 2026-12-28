@@ -26,6 +26,7 @@ used. Look there first whether something is there already. `calc` with a formula
 
 * A row that is there already may be repeated word for word. Another row with the same name is refused: choose another name.
 * Only `world`, `cycles` and `law_of_heat` may be changed by a later file, and the answer says so under `changed`.
+* The shipped `world` and `cycles` are the **Earth preset**. For another planet give its own (8, "Another world").
 * The order of files, rows and keys means nothing.
 * A reader tells the first fault of a row. When it is mended, check again.
 
@@ -66,7 +67,7 @@ The keys of a book. All may be left out:
 | Key | Form | What it holds |
 |---|---|---|
 | `units` | `{"apple": "one apple"}` | units of your own, with their meaning; letters only |
-| `world` | `{"g": "9.80665 m s^-2"}` | constants, read as `w.g`. `T_air` is the temperature of every node that gives none. A constant takes the place of a constant with the same name and unit inside formulas |
+| `world` | `{"g": "9.80665 m s^-2"}` | constants (the shipped ones are those of Earth), read as `w.g`. `T_air` is the temperature of every node that gives none. A constant takes the place of a constant with the same name and unit inside formulas |
 | `cycles` | `{"day": "86400 s"}` | lengths of things that come round; `w.day` is a plain number that goes from 0 to 1 in each round and starts at 0 with the world |
 | `words` | `{"lid": ["m^2", "surface that sends heat rays"]}` | every word that a node or link has, with unit and meaning |
 | `fields` | `["height"]` | names of energies that hang on a place, such as height; in J. No name may be both a field and a word |
@@ -721,6 +722,53 @@ A stone falls 10 m and gets warm where it lands. Water falls 2 m through a wheel
 
 A name of a thing or node has no blanks and none of `. # ~ / > @`. A word stands in one place only: `par`, `state` or `energy`. No word may be called
 `T m C heat gas gaskg age far count aboard`, because the kernel works these out.
+
+### Another world
+
+`world` and `cycles` of `book.json` are the Earth preset: the air and the gravity of Earth at sea level, its radius, its day and its year. The laws read them as `w.g`,
+`w.p_air` and so on, and hold no number of a planet themselves. A scenario on another planet names the numbers of that planet in its own file. Give all that belong to a planet: `T_air`, `p_air`, `g`,
+`rho_air`, `H_air`, `c_air`, `R_planet`, `day`, `year`. **What you do not name stays that of Earth**, and `changed` lists only what you did name. `c` and `G` are the same everywhere; `rho_w` is water.
+
+This is Mars, with a stone let go at 10 m. By hand: carbon dioxide of 610 Pa and 210 K has 610 / (188.9 x 210) = 0.0154 kg/m^3 and thins e-fold in 188.9 x 210 / 3.71 = 10 700 m.
+
+<!-- file: mars.json -->
+```json
+{
+  "book": {
+    "world": {
+      "T_air": "210 K",
+      "p_air": "610 Pa",
+      "g": "3.71 m s^-2",
+      "rho_air": "0.0154 kg m^-3",
+      "H_air": "10700 m",
+      "c_air": "227 m s^-1",
+      "R_planet": "3.3895e6 m"
+    },
+    "cycles": {"day": "88775 s", "year": "59355072 s"}
+  },
+  "things": {
+    "guide_mars_stone": {
+      "nodes": {
+        "stone": {"stuff": {"rock": "1 kg"}, "energy": {"height": "37.1 J"}, "state": {"z": "10 m", "vz": "0 m s^-1"}}
+      }
+    }
+  }
+}
+```
+
+After 1 s it has fallen 3.71 / 2 = 1.855 m, where on Earth it would be 4.903 m.
+
+<!-- numbers: mars.json -->
+| At | Node | Word | Value | Within |
+|---|---|---|---|---|
+| 1 s | `guide_mars_stone.stone` | `z` | 8.145 m | 0.02 |
+| 1 s | `guide_mars_stone.stone` | `vz` | -3.71 m s^-1 | 0.01 |
+| 2 s | `guide_mars_stone.stone` | `z` | 2.58 m | 0.02 |
+| 2 s | `guide_mars_stone.stone` | `T` | 210 K | 0.002 |
+
+Two things a file must say itself. The air of a place is a node with kinds in it: the nodes `here` of the shipped things hold the air of Earth, 77 % nitrogen and 23 % oxygen, as an example, and so
+does the `yard` of section 4. Write the gases of your planet there; without oxygen nothing burns. And a formula takes what belongs to a planet as an input (`g`, the turning `W`, `cp` and `Md`
+of the air): hand it `w.g` or a word of the thing. Where a formula was only measured on Earth, its `valid` says so.
 
 ## 9. A full example
 

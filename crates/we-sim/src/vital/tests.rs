@@ -589,7 +589,7 @@ fn the_wettest_sample_decides_between_rain_and_snow_not_the_mean_air() {
         let at = start.saturating_add(Span::minutes(1440));
         let site = SiteId { cell: CellId(7), nth: 0 };
         let mut st = WorldState::new(WorldSeed(1), at);
-        st.add_site(SiteState::new(site, 45.0, 10.0, at));
+        st.add_site(SiteState::new(site, 45.0, 10.0, at, 1440));
         let mut or = WorldOracles::bare();
         or.weather = Some(Arc::new(Quarters { start, rows }));
         let ev = weather_day(&mut st, &or, site, LocalDay(6), at);

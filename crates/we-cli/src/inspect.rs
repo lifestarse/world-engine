@@ -11,6 +11,7 @@ use we_contracts::keys::PolityId;
 use we_core::id::{ActorId, EventSeq, PersonId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span, MINUTES_PER_YEAR};
+use we_world::stage::LocalDate;
 use we_world::Engine;
 
 /// \[NEW\] Most hours one `weather` query returns (two standard weeks).
@@ -219,19 +220,27 @@ fn planet<S: EventStore>(e: &Engine<S>) -> Value {
     }
 }
 
-/// The sky at a point now: season and calendar (`we_world::stage::calendar_view` with a kept
-/// calendar) and the facade's sky query `GodView::sky_at` (the sun from the planet's ephemeris,
+/// The sky at a point now: season and calendar by the year of the world (`we_world::stage::calendar_view` with a
+/// kept calendar) and the facade's sky query `GodView::sky_at` (the sun from the planet's ephemeris,
 /// moons and eclipses, the weather oracle's cloud, and the engine's outdoor light `lux` from sun,
 /// moons and stars under cloud and fog). A bare world has no sun; it reports its constant light.
 fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
     let now = e.now();
-    let (season, doy, year) = we_world::stage::calendar_view(now, Some(lat), true);
+    let g = e.god();
+    let date = match g.oracles().model.as_ref() {
+        Some(m) => LocalDate::of_planet(m, g.state().epoch, lon, now).ok(),
+        None => Some(LocalDate::of_bare(&g.oracles().bare, now)),
+    };
+    let (season, doy, year) = we_world::stage::calendar_view(date.as_ref(), lat, true);
     let Some(s) = e.god().sky_at(lat, lon, now) else {
         return json!({"lat": lat, "lon": lon, "at": val(&now), "gap": "cli.sky.point: no sky for this point"});
     };
     let mut gaps: Vec<&str> = Vec::new();
     if s.lux.is_none() {
         gaps.push(if s.sun.is_some() { "cli.sky.cloud: no weather sample, so no outdoor light" } else { "cli.sky.bare: no light configured" });
+    }
+    if date.is_none() {
+        gaps.push("cli.sky.calendar: the calendar of the planet cannot tell this date");
     }
     let mut out = json!({
         "lat": lat,

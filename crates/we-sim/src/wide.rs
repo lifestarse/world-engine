@@ -22,7 +22,8 @@ use we_core::time::{Instant, LocalDay, Span};
 pub const HOUSE_FIRE_LEVEL: u8 = 4;
 /// Remembered rumour keys (w1 3.28: last 512).
 pub const KEEP_TOLD: usize = 512;
-/// Hours of cooking over a flame per day \[unverified\].
+/// Hours of cooking over a flame per 24 h, as people eat by the clock of their body \[unverified\]; a longer or
+/// shorter local day has its share (`cook_h`).
 pub const COOK_H: f64 = 2.0;
 /// Chance that a resident who is inside the burning home dies in the fire \[NEW\] \[unverified\].
 pub const FIRE_DEATH_P: f64 = 0.03;
@@ -56,13 +57,18 @@ pub struct WideState {
     pub told: Vec<String>,
 }
 
+/// Hours of cooking over a flame in a local day of `day_min` minutes.
+fn cook_h(day_min: u32) -> f64 {
+    COOK_H * f64::from(day_min) / we_core::time::STD_DAY_MINUTES as f64
+}
+
 /// Daily house-fire probability of one dwelling from the hourly temperatures and darkness of the
 /// day (we-hazards `human_fire`); None when weather or sky is unknown (a gap, never a guess).
 pub fn fire_p_day(st: &WorldState, or: &WorldOracles, site: SiteId, day_start: Instant) -> Option<f64> {
-    let tech = st.sites.get(site)?.tech;
+    let (tech, day_min) = st.sites.get(site).map(|s| (s.tech, s.day_min))?;
     let (temps, sun) = crate::sky::day_profile(st, or, site, day_start)?;
     let dark = we_hazards::local::human_fire::dark_awake_hours(&sun);
-    Some(we_hazards::local::human_fire::house_fire_p_day(tech, &temps, dark, COOK_H))
+    Some(we_hazards::local::human_fire::house_fire_p_day(tech, &temps, dark, cook_h(day_min)))
 }
 
 /// Eyewitness knowledge for everybody at the site (w1 3.28 `rumor`): each fact told once. A fact
@@ -285,6 +291,11 @@ mod tests {
         let survivors = st.residents(site_a());
         assert!(!survivors.is_empty());
         assert_eq!(rumor_gaps(&ev).len(), survivors.len(), "{ev:?}");
+    }
+
+    #[test]
+    fn cooking_goes_by_the_length_of_the_local_day() {
+        assert_eq!([1440, 2880, 360].map(cook_h), [COOK_H, 2.0 * COOK_H, COOK_H / 4.0]);
     }
 
     const HOUSE: PlaceId = PlaceId(301);

@@ -20,7 +20,7 @@ fn world_with(events: Vec<HazardEvent>) -> (WorldState, LinkWorldData) {
     // site's local days since the epoch, so the site stands on the prime meridian of a world whose
     // epoch is minute 0: there both clocks agree.
     st.epoch = we_core::time::Epoch::new(we_core::time::Instant::at_minute(0));
-    let mut ss = SiteState::new(site(), 45.0, 0.0, start());
+    let mut ss = SiteState::new(site(), 45.0, 0.0, start(), 1440);
     ss.hazards.events = events;
     ss.hazard_site = Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
     st.sites.insert(site(), ss);
@@ -844,8 +844,11 @@ fn a_host_set_site_without_settlement_figures_is_a_gap() {
     let reg = begin(&mut s, &mut st, &mut data);
     assert!(s.hazards.settle.is_some());
     s.hazards.settle = None;
-    reg.resolve(&mut s, &Moves::new()).unwrap();
+    let evs = reg.resolve(&mut s, &Moves::new()).unwrap();
     assert!(s.diag.iter().any(|d| d.code == "hazards.no_settle"));
+    // no settlement disc and no day length are invented: announced, nobody harmed, the ledger is back
+    assert!(evs.iter().any(|e| matches!(e.kind, SceneEventKind::Hazard { .. })));
+    assert!(s.hazards.ledger.is_some() && s.hazards.applied.is_empty());
 }
 
 #[test]

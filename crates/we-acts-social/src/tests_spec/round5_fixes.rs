@@ -18,7 +18,7 @@ fn drag_frame() -> MFrame {
 }
 fn plan_of(x: &MFacts, kg: f64) -> we_contracts::body::DragPlan {
     let a = &x.actor;
-    let env = loco::DragEnv::land(body_ground(x.place.surface), 0.0).with_g(x.g.unwrap());
+    let env = loco::DragEnv::land(body_ground(x.place.surface), 0.0, x.g.unwrap());
     loco::drag_plan(&[loco::Carrier { view: mover_view(a), max_force_n: a.max_force_n.unwrap() }], kg, 0.0, &env, 10.0, &BodyParams::default())
 }
 

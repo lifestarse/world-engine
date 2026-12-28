@@ -3,9 +3,9 @@
 use super::*;
 
 impl Body {
-    /// Fall from height onto a surface.
-    pub fn fall(&mut self, height_m: f64, surface: crate::injury::FallSurface, out: &mut Vec<BodyEvent>) -> crate::injury::FallResult {
-        let r = crate::injury::fall(&self.phys, height_m, surface, we_checks::body_ref::G, None, &self.dice(), &self.key().sub(("fall", self.ms_key())), self.now());
+    /// Fall from height onto a surface under gravity 'g', m/s2.
+    pub fn fall(&mut self, height_m: f64, surface: crate::injury::FallSurface, g: f64, out: &mut Vec<BodyEvent>) -> crate::injury::FallResult {
+        let r = crate::injury::fall(&self.phys, height_m, surface, g, None, &self.dice(), &self.key().sub(("fall", self.ms_key())), self.now());
         if let Some(w) = r.wound.clone() {
             self.add_wound(w, out);
         }
@@ -174,20 +174,28 @@ impl Body {
         Some(r)
     }
 
-    /// Contact with the sick: one disease save per illness with n contacts (s06 3.15).
+    /// `expose_on` in a day of 24 h (`StepCtx::default`).
     pub fn expose(&mut self, id: IllnessId, contacts: u32, mult: f64, p: &BodyParams) -> bool {
-        let dice = self.dice();
-        let key = self.key().sub(("expose", self.ms_key()));
-        self.catch(id, contacts, mult, p, &dice, &key)
+        self.expose_on(id, contacts, mult, StepCtx::default().day_min, p)
     }
 
-    pub(super) fn catch(&mut self, id: IllnessId, n: u32, mult: f64, p: &BodyParams, dice: &DiceSource, key: &RollKey) -> bool {
+    /// Contact with the sick: one disease save per illness with n contacts (s06 3.15), on a planet whose day has
+    /// 'day_min' minutes.
+    pub fn expose_on(&mut self, id: IllnessId, contacts: u32, mult: f64, day_min: f64, p: &BodyParams) -> bool {
+        let dice = self.dice();
+        let key = self.key().sub(("expose", self.ms_key()));
+        self.catch(id, contacts, mult, day_min, p, &dice, &key)
+    }
+
+    /// The save is made with the strength the body has at noon.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn catch(&mut self, id: IllnessId, n: u32, mult: f64, day_min: f64, p: &BodyParams, dice: &DiceSource, key: &RollKey) -> bool {
         let Some(spec) = p.illnesses.get(&id) else { return false };
         if self.illnesses.iter().any(|i| i.id == id) || self.immune.contains_key(&id) || n == 0 {
             return false;
         }
         let v = crate::illness::effective_virulence(spec.virulence, n, mult);
-        let ctx = StepCtx::default();
+        let ctx = StepCtx { day_min, local_min: 0.5 * day_min };
         let sheet = self.actor_sheet(&ctx, p);
         let Ok(res) = Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id))) else { return false };
         if res.success {
@@ -353,18 +361,18 @@ impl Body {
         exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
     }
 
-    /// \[NEW\] What the body can take into its hands and carry now (s09 3.18 hold check), from the same
-    /// maximal force as `timing_view`. A hand is usable while its arm bears anything: an arm wound of
+    /// \[NEW\] What the body can take into its hands and carry now under gravity 'g', m/s2 (s09 3.18 hold check),
+    /// from the same maximal force as `timing_view`. A hand is usable while its arm bears anything: an arm wound of
     /// severity 5 or a tourniquet takes it away. Who is unconscious or dead has no usable hand and no
     /// strength.
-    pub fn hold_limits(&self, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::HoldLimits {
+    pub fn hold_limits(&self, g: f64, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::HoldLimits {
         let arms = crate::injury::part_factors(&self.wounds);
         let hands = if self.vit.conscious() {
             [BodyPart::LeftArm, BodyPart::RightArm].into_iter().filter(|&a| arms[a as usize] > 0.0).count() as u8
         } else {
             0
         };
-        crate::locomotion::HoldLimits::of(self.force_of(&self.caps(ctx, p)), hands, p)
+        crate::locomotion::HoldLimits::of(self.force_of(&self.caps(ctx, p)), hands, g, p)
     }
 
     /// \[NEW\] Timing view of the body now (s06 3.23): mover view with `load_kg`, walk speed on the
@@ -376,7 +384,8 @@ impl Body {
     /// `load_kg` is the whole load the body carries (it becomes `MoverView::load_frac`);
     /// `env.load_kg` is extra and `speed_ms` adds it on top, so a load belongs in one of the two,
     /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the sprint speed with the effort left
-    /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`.
+    /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`. The view does
+    /// not know its planet: `TimingView::with_g` tells it.
     pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
         let caps = self.caps(ctx, p);
@@ -387,6 +396,7 @@ impl Body {
             fine_hands: caps.fine,
             max_force_n: self.force_of(&caps),
             reaction_ms,
+            g_ms2: None,
             mover,
         }
     }
@@ -470,8 +480,14 @@ impl Body {
         self.needs.reserves.eat(kcal, water_ml);
     }
 
-    /// Drink water; dirty water may carry a waterborne illness (rolled with the body's dice).
+    /// `drink_on` in a day of 24 h (`StepCtx::default`); the day counts for dirty water only.
     pub fn drink(&mut self, ml: f64, sea: bool, dirty: bool, p: &BodyParams) -> Option<IllnessId> {
+        self.drink_on(ml, sea, dirty, StepCtx::default().day_min, p)
+    }
+
+    /// Drink water; dirty water may carry a waterborne illness (rolled with the body's dice). 'day_min' = minutes in
+    /// a day of the planet.
+    pub fn drink_on(&mut self, ml: f64, sea: bool, dirty: bool, day_min: f64, p: &BodyParams) -> Option<IllnessId> {
         self.needs.reserves.drink(ml, sea);
         self.blood.drank_ml += ml;
         if !dirty {
@@ -480,7 +496,7 @@ impl Body {
         let dice = self.dice();
         let key = self.key().sub(("dirty", self.ms_key()));
         let waterborne: Vec<IllnessId> = p.illnesses.iter().filter(|(_, s)| s.waterborne).map(|(k, _)| *k).collect();
-        waterborne.into_iter().find(|&id| self.catch(id, 1, 1.0, p, &dice, &key))
+        waterborne.into_iter().find(|&id| self.catch(id, 1, 1.0, day_min, p, &dice, &key))
     }
 
     /// Alcohol: grams of ethanol, fed or fasted.

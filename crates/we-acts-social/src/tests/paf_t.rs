@@ -35,26 +35,26 @@ fn catalogue_sound() {
 #[test]
 fn customs_every_kind_has_festivals_and_burial() {
     for k in FaithKind::ALL {
-        let c = customs_of("f1", k.key(), 7, None).unwrap();
+        let c = customs_of("f1", k.key(), 7, None, 365.0).unwrap();
         assert!(!c.festivals.is_empty(), "{}", k.key());
         assert!(!c.burial.is_empty(), "{}", k.key());
     }
-    assert!(customs_of("f1", "no_such", 7, None).is_none());
+    assert!(customs_of("f1", "no_such", 7, None, 365.0).is_none());
 }
 
 #[test]
 fn customs_deterministic_and_seed_dependent() {
-    assert_eq!(customs_of("f1", "earth_cult", 3, None), customs_of("f1", "earth_cult", 3, None));
-    let lists: BTreeSet<Vec<String>> = (0..12).map(|s| customs_of("f1", "earth_cult", s, None).unwrap().festivals.iter().map(|f| f.key.clone()).collect()).collect();
+    assert_eq!(customs_of("f1", "earth_cult", 3, None, 365.0), customs_of("f1", "earth_cult", 3, None, 365.0));
+    let lists: BTreeSet<Vec<String>> = (0..12).map(|s| customs_of("f1", "earth_cult", s, None, 365.0).unwrap().festivals.iter().map(|f| f.key.clone()).collect()).collect();
     assert!(lists.len() > 1);
-    let mut o = customs_of("f1", "earth_cult", 3, None).unwrap();
+    let mut o = customs_of("f1", "earth_cult", 3, None, 365.0).unwrap();
     o.fast_days = 99;
-    assert_eq!(customs_of("f1", "earth_cult", 3, Some(&o)).unwrap().fast_days, 99);
+    assert_eq!(customs_of("f1", "earth_cult", 3, Some(&o), 365.0).unwrap().fast_days, 99);
 }
 
 #[test]
 fn festival_on_and_omen() {
-    let c = customs_of("f1", "sky_cult", 1, None).unwrap();
+    let c = customs_of("f1", "sky_cult", 1, None, 365.0).unwrap();
     let f0 = &c.festivals[0];
     assert_eq!(festival_on(&c, f0.at, 360.0).map(|f| f.key.clone()), Some(f0.key.clone()));
     assert_eq!(omen_of(4, -1), "unclear");
@@ -110,7 +110,7 @@ fn bury_living_and_corpse() {
 #[test]
 fn offering_under_philosophy_strange() {
     let mut x = PafFacts::default();
-    x.customs = customs_of("f", "philosophy", 1, None);
+    x.customs = customs_of("f", "philosophy", 1, None, 365.0);
     let mut fr = f("offering");
     fr.material = Some(Ent::Item(ItemId(1)));
     assert_eq!(judge(&fr, &x), None);
@@ -122,7 +122,7 @@ fn offering_under_philosophy_strange() {
 #[test]
 fn pilgrimage_destination_known() {
     let mut x = PafFacts::default();
-    x.customs = customs_of("f", "earth_cult", 1, None);
+    x.customs = customs_of("f", "earth_cult", 1, None, 365.0);
     x.flags.insert("destination_known".into(), false);
     assert_eq!(judge(&f("pilgrimage"), &x), Some(PReason::DestinationKnown));
     let mut fr = f("pilgrimage");
@@ -133,7 +133,7 @@ fn pilgrimage_destination_known() {
 
 #[test]
 fn bury_variant_by_custom_and_strange_manner() {
-    let mut cu = customs_of("f", "earth_cult", 1, None).unwrap();
+    let mut cu = customs_of("f", "earth_cult", 1, None, 365.0).unwrap();
     cu.burial = vec!["cremate".into(), "inhume".into()];
     let mut x = PafFacts::default();
     x.customs = Some(cu.clone());
@@ -153,17 +153,49 @@ fn bury_variant_by_custom_and_strange_manner() {
 #[test]
 fn festival_adds_steps() {
     let mut x = PafFacts::default();
-    let cu = customs_of("f", "earth_cult", 2, None).unwrap();
+    let cu = customs_of("f", "earth_cult", 2, None, 365.0).unwrap();
     x.year_frac = Some(cu.festivals[0].at);
+    x.year_days = Some(365.0);
     x.customs = Some(cu);
     let c = class("celebrate").unwrap();
     let base = c.plan.len();
     assert!(plan_of(c, &f("celebrate"), &x).len() > base);
 }
 
+/// The year of the planet is no guess: without it the act that asks for the festival of the day is a gap.
+#[test]
+fn a_festival_needs_the_year_of_the_planet() {
+    let mut x = PafFacts::default();
+    let cu = customs_of("f", "earth_cult", 2, None, 365.0).unwrap();
+    x.year_frac = Some(cu.festivals[0].at);
+    x.customs = Some(cu);
+    let play = |x: &PafFacts| resolve(&f("celebrate"), x, &FixedPhysics::degree(Degree::Great), &rc(FAMILY, "celebrate"));
+    assert_eq!(play(&x).gaps, vec![Gap::new("planet", &["year_days"])]);
+    x.year_days = Some(200.0);
+    assert!(play(&x).gaps.is_empty());
+    // A faith nobody knows asks for no festival, so nothing is missing.
+    assert!(play(&PafFacts::default()).gaps.is_empty());
+}
+
+/// Festivals are shares of the year of the planet: the same days of shift are a larger share of a short year.
+#[test]
+fn festivals_follow_the_year_of_the_planet() {
+    let of = |year_days: f64| customs_of("f1", "earth_cult", 3, None, year_days).unwrap().festivals;
+    let share = |a: f64, b: f64| (a - b + 0.5).rem_euclid(1.0) - 0.5;
+    // In a year without end no shift is left: the place of the kind itself.
+    let (long, short, base) = (of(400.0), of(100.0), of(1.0e12));
+    assert!(!base.is_empty());
+    for ((l, s), b) in long.iter().zip(&short).zip(&base) {
+        assert_eq!((&l.key, &s.key), (&b.key, &b.key));
+        assert!((share(s.at, b.at) - 4.0 * share(l.at, b.at)).abs() < 1e-9, "{}", b.key);
+        assert!((share(l.at, b.at) * 400.0).abs() <= 10.0 + 1e-6, "{}", b.key);
+    }
+    assert!([0.0, -1.0, f64::NAN].iter().all(|y| customs_of("f1", "earth_cult", 3, None, *y).is_none()));
+}
+
 #[test]
 fn fast_and_pilgrimage_durations() {
-    let mut cu = customs_of("f", "one_god", 1, None).unwrap();
+    let mut cu = customs_of("f", "one_god", 1, None, 365.0).unwrap();
     cu.fast_days = 3;
     let mut x = PafFacts::default();
     x.customs = Some(cu);
@@ -280,7 +312,7 @@ fn resolve_delegate_and_refusal_cost() {
 #[test]
 fn divine_omen_seeded() {
     let mut x = PafFacts::default();
-    x.customs = customs_of("f", "sky_cult", 1, None);
+    x.customs = customs_of("f", "sky_cult", 1, None, 365.0);
     let r = resolve(&f("divine"), &x, &FixedPhysics::degree(Degree::Great), &rc(FAMILY, "divine"));
     assert!(matches!(r.omen.as_deref(), Some("good") | Some("bad")));
     let r = resolve(&f("divine"), &x, &FixedPhysics::degree(Degree::Failure), &rc(FAMILY, "divine"));

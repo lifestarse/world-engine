@@ -180,8 +180,10 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 return Err(refuse("not_lactating"));
             }
             if n.wool == Some(true) {
-                let regrow = sp.and_then(|s| s.wool_regrow_days).unwrap_or(365.0);
-                if sp.is_none_or(|s| s.wool_kg_per_kg <= 0.0) || rec.wool_day.is_some_and(|w| ((f.day - w) as f64) < regrow) {
+                // How long the fleece grows is the biology of the species, in standard days; a species without
+                // that value gives no second fleece.
+                let regrow = sp.and_then(|s| s.wool_regrow_days);
+                if sp.is_none_or(|s| s.wool_kg_per_kg <= 0.0) || rec.wool_day.is_some_and(|w| regrow.is_none_or(|r| ((f.day - w) as f64) < r)) {
                     return Err(refuse("no_wool"));
                 }
             }

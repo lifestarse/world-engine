@@ -19,7 +19,7 @@ use we_sim::{PersonInit, SiteState, WorldOracles, WorldState};
 
 fn site(st: &mut WorldState, n: u64, polity: Option<u64>) -> SiteId {
     let id = SiteId { cell: we_core::id::CellId(n as u32), nth: 0 };
-    let mut s = SiteState::new(id, 50.0, 10.0, st.now);
+    let mut s = SiteState::new(id, 50.0, 10.0, st.now, 1440);
     s.polity = polity.map(|p| PolityId(p as u32));
     st.add_site(s);
     id
@@ -573,19 +573,31 @@ fn install_rebuilds_world_data_and_daily_takes_new_cases() {
 fn daily_trims_by_the_world_clock_not_by_the_day_index() {
     // spec-world:WSPEC-12: the day handed to the links daily is a settlement's local day, counted
     // from the epoch on its solar clock; ages of features and queued law cases are world minutes.
+    // The year is that of the world: a ditch of 400 standard days is old where the year has 365 of them
+    // and young where it has 500.
     let (mut st, mut data) = world();
     site(&mut st, 1, None);
     st.now = Instant::at_minute(1_000_000);
     let now = st.now.minute().0;
-    let keep = crate::knowledge::FEATURE_KEEP_DAYS * 1440;
+    let mut or = WorldOracles::bare();
+    let keep = (or.bare.year_s / 60.0) as i64;
+    let old = now - 400 * 1440;
     let feature = |minute: i64| crate::registry::Feature { kind: "ditch".into(), by: ActorId::Person(PersonId(1)), frac: 0.5, minute };
-    data.features.insert(PlaceId(1), vec![feature(now - keep - 1), feature(now - 10)]);
+    data.features.insert(PlaceId(1), vec![feature(old), feature(now - keep - 1), feature(now - 10)]);
     let case = |minute: i64| crate::registry::LawCase { minute, offence: "stole".into(), actor: ActorId::Person(PersonId(1)), victim: None, witnesses: vec![], self_defence: false };
-    data.law_queue = vec![case(now - crate::knowledge::LAW_KEEP_DAYS * 1440 - 1), case(now - 10)];
+    data.law_queue = vec![case(old), case(now - keep - 1), case(now - 10)];
     let reg = crate::registry::standard();
-    let mut w = LinkWorld::new(&mut st, &mut data);
-    // local day 3 of the settlement: far from `now / 1440`
-    reg.daily(&mut w, 3).unwrap();
+    let mut unknown = LinkWorld::new(&mut st, &mut data);
+    reg.daily(&mut unknown, 3).unwrap();
+    assert_eq!(unknown.data.law_queue.len(), 3, "no year known: nothing lapses");
+    let standard = std::mem::replace(&mut or.bare.year_s, 500.0 * 86_400.0);
+    let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
+    reg.daily(&mut w, 4).unwrap();
+    assert_eq!((w.data.features[&PlaceId(1)].len(), w.data.law_queue.len()), (3, 3), "all younger than a long year");
+    or.bare.year_s = standard;
+    let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
+    // local day 5 of the settlement: far from `now / 1440` (a day already run is not run again)
+    reg.daily(&mut w, 5).unwrap();
     let kept: Vec<i64> = w.data.features[&PlaceId(1)].iter().map(|f| f.minute).collect();
     assert_eq!(kept, vec![now - 10], "the silted-up ditch is dropped, the fresh one stays");
     let queued: Vec<i64> = w.data.law_queue.iter().map(|c| c.minute).collect();

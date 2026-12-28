@@ -39,13 +39,12 @@ use we_society::civ::space::TargetProvider;
 use we_society::engine::{polity_seed, SocietyEngine};
 use we_society::household::{works_with_head, CountryMoney};
 
-/// The site of a `Bare` world: cell 1, 45 N 10 E (\[NEW\], arbitrary but fixed).
+/// The site of a `Bare` world: cell 1 (\[NEW\], arbitrary but fixed), at the coordinates of
+/// `EngineConfig::bare_place`.
 pub const BARE_SITE: SiteId = SiteId {
     cell: we_core::id::CellId(1),
     nth: 0,
 };
-pub const BARE_LAT: f64 = 45.0;
-pub const BARE_LON: f64 = 10.0;
 
 /// Everything derived from the inputs (ARCHITECTURE.md 8.1 "derived oracles").
 pub struct Derived {
@@ -231,13 +230,15 @@ fn first_home(
 /// next, and so may a lead species with the requested sex when the spec names no species. A spec
 /// that every candidate year refuses for one of the two is a wrong spec.
 fn first_home_with(
-    mut model: PlanetModel,
+    model: PlanetModel,
     life: &LifeService,
     society: SocietyEngine,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
     populate_year: impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
 ) -> Result<Derived, GenesisError> {
+    // Shared with the oracles of the livability test, which end with each candidate year.
+    let mut model = Arc::new(model);
     let snapshot = model.window.snapshot;
     let base = first_year(snapshot, cfg.block_years, cfg.first_block_year);
     let mut last = String::from("no attempt");
@@ -247,7 +248,8 @@ fn first_home_with(
     let mut sexless: Option<Biosphere> = None;
     for attempt in 0..cfg.first_tries {
         let year = base + f64::from(attempt) * cfg.block_years as f64;
-        match populate_year(&mut model, year) {
+        let own = Arc::get_mut(&mut model).ok_or_else(|| GenesisError::Cosmos("the planet model is still read by another year".into()))?;
+        match populate_year(own, year) {
             Ok(()) => {}
             Err(e @ CosmosError::MissingSpecies(_)) => {
                 absent += 1;
@@ -270,8 +272,10 @@ fn first_home_with(
         // live in places that pass the same test. If no tried settlement passes, the untested choice
         // stands, for the relatives too, and the world records a gap.
         let start = Minute::from_years_ceil(year).map(Instant::from_minute).unwrap_or(Instant::ZERO);
-        let day_min = we_sim::time::day_minutes(model.sky.spin.solar_day_s.map(|s| s / 3600.0), model.sky.spin.star_locked);
+        let day_min = we_sim::time::day_minutes(model.sky.spin.solar_day_s.map(|s| s / 3600.0), model.sky.spin.star_locked, cfg.bare_place.day_min);
+        // The bodies of the test live in the gravity and the air of this planet.
         let mut probe = WorldOracles::bare();
+        probe.model = Some(Arc::clone(&model));
         probe.cfg = cfg.sim.clone();
         probe.weather = Some(Arc::new(we_sim::EngineWeather::from_model(&model, Epoch::new(start))));
         let year_days = (model.calendar.year_s / 60.0 / f64::from(day_min.max(1))).ceil();
@@ -306,7 +310,7 @@ fn first_home_with(
                     let species = Some(profile.species_id);
                     return Ok(Derived {
                         names: society.names().clone(),
-                        model: Some(Arc::new(model)),
+                        model: Some(Arc::clone(&model)),
                         society: Some(Arc::new(society)),
                         map: Some(Arc::new(map)),
                         home: Some(home),

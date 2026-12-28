@@ -20,7 +20,7 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
-use we_planet::{Boundary, Planet};
+use we_planet::{Boundary, Gas, Planet};
 use we_sky::calendar::{Calendar, CalendarConfig};
 use we_sky::weather::climate::ClimateColumns;
 use we_sky::weather::engine::WeatherEngine;
@@ -114,7 +114,7 @@ pub fn climate_columns(planet: &Planet) -> ClimateColumns {
 
 /// Build the weather engine of a planet under its sky system and calendar.
 pub fn weather_engine(seed: WorldSeed, planet: &Planet, sky: &PlanetSystem, calendar: &Calendar) -> CosmosResult<WeatherEngine> {
-    let params = PlanetParams::from_system(sky, calendar, planet.atmosphere.pressure_bar, planet.atmosphere.gas_constant());
+    let params = PlanetParams::from_system(sky, calendar, planet.atmosphere.pressure_bar, planet.atmosphere.gas_constant(), planet.lapse_k_per_km);
     let stream = Stream::root(seed).domain(WEATHER_DOMAIN).sub(planet.planet_id);
     Ok(WeatherEngine::new(climate_columns(planet), params, stream)?)
 }
@@ -171,7 +171,7 @@ pub fn mirror_system(seed: WorldSeed, res: &Resolved, sky: &PlanetSystem) -> Sta
         .collect();
     let rotation_h = sky.spin.sidereal_s / 3600.0;
     let obliquity = math::to_deg(sky.planet.obliquity_rad);
-    let ellipticity = 0.0033 * (24.0 / rotation_h) * (24.0 / rotation_h);
+    let ellipticity = orbits::spin_ellipticity(mass_kg, b.radius_km, rotation_h);
     let moon_rows: Vec<(f64, f64, f64)> = moons.iter().map(|m| (m.mass_kg, m.a_km, m.e)).collect();
     let alpha = orbits::secular::precession_constant(star_mass, b.a_au, rotation_h, ellipticity, &moon_rows, mass_kg);
     let hz = math::sqrt(res.far.star.luminosity_sun.max(1e-12));
@@ -326,7 +326,20 @@ pub struct CataclysmPlanet {
     pub ocean_fraction: f64,
     pub ocean_depth_m: f64,
     pub star: CataclysmStar,
+    /// 1 for the Earth, whose ice-age record the glacial model is fitted to; 0 where no such record exists.
     pub glacial_sensitivity: f64,
+    /// Surface pressure and partial pressures of the air, bar.
+    pub pressure_bar: f64,
+    pub o2_bar: f64,
+    pub co2_bar: f64,
+    /// Gas constant and specific heat (constant pressure) of the air, J/(kg K).
+    pub r_dry: f64,
+    pub cp_j_kg_k: f64,
+    /// Mean orbital speed, km/s, and semi-major axis, AU.
+    pub orbital_speed_kms: f64,
+    pub a_au: f64,
+    /// Volcanism index of the interior (Earth about 1).
+    pub volcanism_index: f64,
     pub boundaries: Vec<CataclysmBoundary>,
     pub volcanoes: Vec<CataclysmVolcano>,
     /// At least one, unique ids (p5 2.2).
@@ -375,6 +388,12 @@ impl CataclysmPlanet {
         num("star.flux_w_m2".into(), self.star.flux_w_m2, self.star.flux_w_m2 >= 0.0);
         num("star.albedo".into(), self.star.albedo, (0.0..=1.0).contains(&self.star.albedo));
         num("glacial_sensitivity".into(), self.glacial_sensitivity, self.glacial_sensitivity >= 0.0);
+        for (k, v) in [("pressure_bar", self.pressure_bar), ("o2_bar", self.o2_bar), ("co2_bar", self.co2_bar), ("volcanism_index", self.volcanism_index)] {
+            num(k.into(), v, v >= 0.0);
+        }
+        for (k, v) in [("r_dry", self.r_dry), ("cp_j_kg_k", self.cp_j_kg_k), ("orbital_speed_kms", self.orbital_speed_kms), ("a_au", self.a_au)] {
+            num(k.into(), v, v > 0.0);
+        }
         for b in &self.boundaries {
             for (k, v, ok) in [("a.lat", b.a.0, b.a.0.abs() <= 90.0), ("a.lon", b.a.1, true), ("b.lat", b.b.0, b.b.0.abs() <= 90.0), ("b.lon", b.b.1, true), ("rate_mm_yr", b.rate_mm_yr, b.rate_mm_yr >= 0.0)] {
                 num(format!("boundaries.{}.{k}", b.id), v, ok);
@@ -507,37 +526,6 @@ pub const MAX_VOLCANOES: usize = 64;
 pub const VOLCANO_LISTED: f64 = 0.5;
 pub const VOLCANO_CALDERA: f64 = 0.9;
 
-/// Typical slip or convergence rate by boundary kind, mm/yr. \[unverified\] [NEW]: the planet model
-/// stores boundary kinds but no plate velocities.
-pub fn boundary_rate_mm_yr(k: CataclysmBoundaryKind) -> f64 {
-    match k {
-        CataclysmBoundaryKind::Subduction => 60.0,
-        CataclysmBoundaryKind::Collision => 40.0,
-        CataclysmBoundaryKind::Transform => 30.0,
-        CataclysmBoundaryKind::Ridge => 40.0,
-    }
-}
-
-/// Seeded Euler poles of the plates of a planet.
-pub const PLATE_DOMAIN: Domain = Domain("cosmos.plates");
-/// Range of plate angular speeds, degrees per million years (Earth's plates move 0.1..1.3 deg/Myr). \[unverified\]
-pub const PLATE_SPEED_DEG_MYR: (f64, f64) = (0.2, 1.2);
-/// Clamp of a derived boundary rate, mm/yr. \[unverified\]
-pub const BOUNDARY_RATE_RANGE: (f64, f64) = (1.0, 200.0);
-
-/// [NEW] The Euler rotation vector of a plate, rad/yr: a uniform random axis and a speed drawn in
-/// `PLATE_SPEED_DEG_MYR`, keyed by the planet and the plate index (the planet model stores plate
-/// membership but no motion).
-pub fn plate_euler(seed: WorldSeed, planet_id: u64, plate: u32) -> [f64; 3] {
-    let s = Stream::root(seed).domain(PLATE_DOMAIN).sub(planet_id).sub(u64::from(plate));
-    let z = 2.0 * s.unit("z") - 1.0;
-    let phi = std::f64::consts::TAU * s.unit("phi");
-    let rho = math::sqrt((1.0 - z * z).max(0.0));
-    let (lo, hi) = PLATE_SPEED_DEG_MYR;
-    let w = math::to_rad(lo + (hi - lo) * s.unit("speed")) / 1.0e6;
-    [w * rho * math::cos(phi), w * rho * math::sin(phi), w * z]
-}
-
 /// [NEW] Relative speed of two plates at the unit point `r` of a planet of radius `radius_km`,
 /// mm/yr: |(w_a - w_b) x r| R.
 pub fn relative_rate_mm_yr(wa: [f64; 3], wb: [f64; 3], r: [f64; 3], radius_km: f64) -> f64 {
@@ -628,6 +616,8 @@ impl PlanetModel {
             (s, h) => out.push(format!("lock state: sky day {s:?}, planet day {h:?}")),
         }
         near(&mut out, "obliquity (sky, planet)", math::to_deg(self.sky.planet.obliquity_rad) + 1.0, body.obliquity_deg + 1.0, 1e-6);
+        let turn = (math::to_deg(self.sky.orbit.varpi) - body.perihelion_deg).rem_euclid(360.0);
+        near(&mut out, "perihelion (sky, planet)", 1.0 + turn.min(360.0 - turn), 1.0, 1e-6);
         let home_moons = self.system.moons.iter().filter(|m| m.parent == self.system.home).count();
         if body.moons.len() > self.sky.moons.len() || (self.origin != Origin::Earth && home_moons < body.moons.len()) {
             out.push(format!("moons: planet {}, sky {}, orbits {home_moons}", body.moons.len(), self.sky.moons.len()));
@@ -650,6 +640,25 @@ impl PlanetModel {
         out
     }
 
+    /// Impacts a year on the whole planet of bodies larger than `d_km` km, by the orbits of its own system
+    /// (`we_astro::orbits::impacts`), at a world year offset from the snapshot.
+    pub fn impacts_per_year(&self, d_km: f64, years_since_snapshot: f64) -> CosmosResult<f64> {
+        Ok(orbits::impacts::total_impact_rate(&self.system, &self.system.home, d_km, self.cosmic_year(years_since_snapshot))?)
+    }
+
+    /// Area-weighted mean depth of the sea below the sea level, m; None on a planet without a sea.
+    pub fn sea_mean_depth_m(&self) -> Option<f64> {
+        let c = &self.planet.columns;
+        let (mut sea_w, mut depth_w) = (0.0, 0.0);
+        for ((frac, sea), elev) in self.planet.grid().frac.iter().zip(c.sea.as_slice()).zip(c.elev_m.as_slice()) {
+            if *sea {
+                sea_w += frac;
+                depth_w += frac * (-elev).max(0.0);
+            }
+        }
+        (sea_w > 0.0).then(|| depth_w / sea_w)
+    }
+
     /// Planet -> cataclysm planet input (critic C1). `years_since_snapshot` picks the star's
     /// activity epoch.
     pub fn cataclysm_planet(&self, years_since_snapshot: f64) -> CataclysmPlanet {
@@ -657,13 +666,7 @@ impl PlanetModel {
         let g = p.grid();
         let c = &p.columns;
         let n = g.n;
-        let (mut sea_w, mut depth_w) = (0.0, 0.0);
-        for ((frac, sea), elev) in g.frac.iter().zip(c.sea.as_slice()).zip(c.elev_m.as_slice()).take(n) {
-            if *sea {
-                sea_w += frac;
-                depth_w += frac * (-elev).max(0.0);
-            }
-        }
+        let sea_w: f64 = g.frac.iter().zip(c.sea.as_slice()).take(n).filter(|(_, sea)| **sea).map(|(frac, _)| *frac).sum();
         let t = self.cosmic_year(years_since_snapshot);
         let sun_rate = HostStar::sun().flare_rate_per_yr(t_now()).unwrap_or(0.0);
         let rate = self.host.flare_rate_per_yr(t.max(self.host.birth_yr)).unwrap_or(0.0);
@@ -673,16 +676,12 @@ impl PlanetModel {
             let Some(kind) = boundary_kind(c.boundary.as_slice()[i]) else { continue };
             // One segment per boundary cell: to its first higher-indexed neighbour of the same kind.
             let Some(j) = p.neighbors(i as u32).iter().copied().find(|j| *j as usize > i && boundary_kind(c.boundary.as_slice()[*j as usize]) == Some(kind)) else { continue };
-            // The rate from the Euler poles of this cell's plate and a neighbouring other plate;
-            // the per-kind typical rate when no other plate touches the cell.
+            // The rate from the Euler poles of this cell's plate and a neighbouring other plate. A cell no
+            // other plate touches (or a planet without plates) has no such speed: no segment.
             let plates = c.plate.as_slice();
-            let rate = match p.neighbors(i as u32).iter().map(|k| plates[*k as usize]).find(|q| *q != plates[i]) {
-                Some(other) => {
-                    let (wa, wb) = (plate_euler(self.refs.seed, self.refs.planet_id.0, plates[i]), plate_euler(self.refs.seed, self.refs.planet_id.0, other));
-                    relative_rate_mm_yr(wa, wb, g.xyz[i], p.body.radius_km).clamp(BOUNDARY_RATE_RANGE.0, BOUNDARY_RATE_RANGE.1)
-                }
-                None => boundary_rate_mm_yr(kind),
-            };
+            let Some(other) = p.neighbors(i as u32).iter().map(|k| plates[*k as usize]).find(|q| *q != plates[i]) else { continue };
+            let (Some(wa), Some(wb)) = (p.plate_euler(plates[i]), p.plate_euler(other)) else { continue };
+            let rate = relative_rate_mm_yr(wa, wb, g.xyz[i], p.body.radius_km);
             boundaries.push(CataclysmBoundary { id: format!("b{i}"), kind, a: (g.lat[i], g.lon[i]), b: (g.lat[j as usize], g.lon[j as usize]), rate_mm_yr: rate });
         }
         let mut hot: Vec<(f64, usize)> = (0..n).map(|i| (c.volcano.as_slice()[i], i)).filter(|(v, _)| *v >= VOLCANO_LISTED).collect();
@@ -693,9 +692,17 @@ impl PlanetModel {
             radius_km: p.body.radius_km,
             g: p.body.gravity_ms2,
             ocean_fraction: sea_w.clamp(0.0, 1.0),
-            ocean_depth_m: if sea_w > 0.0 { depth_w / sea_w } else { 0.0 },
+            ocean_depth_m: self.sea_mean_depth_m().unwrap_or(0.0),
             star: CataclysmStar { activity, flux_w_m2: self.sky.mean_flux_w_m2(), albedo: p.atmosphere.albedo },
-            glacial_sensitivity: 1.0,
+            glacial_sensitivity: if self.origin == Origin::Earth { 1.0 } else { 0.0 },
+            pressure_bar: p.atmosphere.pressure_bar,
+            o2_bar: p.atmosphere.partial(Gas::O2).min(p.atmosphere.pressure_bar),
+            co2_bar: p.atmosphere.partial(Gas::CO2).min(p.atmosphere.pressure_bar),
+            r_dry: p.atmosphere.gas_constant(),
+            cp_j_kg_k: p.atmosphere.heat_capacity(),
+            orbital_speed_kms: std::f64::consts::TAU * self.sky.orbit.a_m / self.sky.orbit.period_s / 1000.0,
+            a_au: p.body.a_au,
+            volcanism_index: p.interior.volcanism_index,
             boundaries,
             volcanoes,
             regions: landmass_regions(p),
@@ -764,15 +771,32 @@ mod tests {
     }
 
     #[test]
-    fn plate_poles_are_keyed_and_in_range() {
-        let seed = WorldSeed(5);
-        for plate in 0..20u32 {
-            let w = plate_euler(seed, 77, plate);
-            assert_eq!(w, plate_euler(seed, 77, plate));
-            let deg_myr = math::to_deg(math::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2])) * 1.0e6;
-            assert!(deg_myr >= PLATE_SPEED_DEG_MYR.0 - 1e-9 && deg_myr <= PLATE_SPEED_DEG_MYR.1 + 1e-9, "{deg_myr}");
-            assert_ne!(w, plate_euler(seed, 78, plate));
+    fn the_cataclysm_planet_takes_its_numbers_from_the_planet() {
+        let cosmos = svc();
+        let earth = GenesisSpec { planet_preset: PlanetPreset::Earth, ..GenesisSpec::default() };
+        let (_, e) = first_model(&cosmos, &earth, false);
+        let (_, o) = first_model(&cosmos, &GenesisSpec::default(), false);
+        for m in [&e, &o] {
+            let (c, p) = (m.cataclysm_planet(0.0), &m.planet);
+            assert_eq!((c.pressure_bar, c.r_dry, c.cp_j_kg_k), (p.atmosphere.pressure_bar, p.atmosphere.gas_constant(), p.atmosphere.heat_capacity()));
+            assert_eq!((c.co2_bar, c.a_au, c.volcanism_index), (p.atmosphere.partial(Gas::CO2), p.body.a_au, p.interior.volcanism_index));
+            assert_eq!(c.ocean_depth_m, m.sea_mean_depth_m().unwrap_or(0.0));
+            // Every segment moves at the speed of the planet's own plates.
+            let g = p.grid();
+            let plates = p.columns.plate.as_slice();
+            for b in &c.boundaries {
+                let i: usize = b.id[1..].parse().unwrap();
+                let other = p.neighbors(i as u32).iter().map(|k| plates[*k as usize]).find(|q| *q != plates[i]).expect("a second plate");
+                let want = relative_rate_mm_yr(p.plate_euler(plates[i]).unwrap(), p.plate_euler(other).unwrap(), g.xyz[i], p.body.radius_km);
+                assert_eq!(b.rate_mm_yr, want, "{}", b.id);
+            }
         }
+        let (ce, co) = (e.cataclysm_planet(0.0), o.cataclysm_planet(0.0));
+        assert!(!ce.boundaries.is_empty(), "an Earth has moving plates");
+        assert!((ce.orbital_speed_kms - 29.78).abs() < 0.05, "{}", ce.orbital_speed_kms);
+        assert_eq!((ce.glacial_sensitivity, co.glacial_sensitivity), (1.0, 0.0), "the glacial record is the Earth's");
+        assert_ne!(ce.pressure_bar, co.pressure_bar);
+        assert_ne!(e.weather.planet().lapse_k_per_km, o.weather.planet().lapse_k_per_km);
     }
 
     #[test]
@@ -785,6 +809,14 @@ mod tests {
             ocean_depth_m: 3700.0,
             star: CataclysmStar { activity: 1.0, flux_w_m2: 1361.0, albedo: 0.3 },
             glacial_sensitivity: 1.0,
+            pressure_bar: 1.0,
+            o2_bar: 0.2095,
+            co2_bar: 0.0004,
+            r_dry: 287.0,
+            cp_j_kg_k: 1004.0,
+            orbital_speed_kms: 29.78,
+            a_au: 1.0,
+            volcanism_index: 1.0,
             boundaries: vec![],
             volcanoes: vec![],
             regions: vec![r("a"), r("b")],
@@ -796,6 +828,9 @@ mod tests {
         let bad = CataclysmPlanet { ocean_fraction: f64::NAN, regions: vec![CataclysmRegion { population: -1.0, ..r("a") }], ..ok.clone() };
         let e = bad.validate();
         assert!(e.iter().any(|e| e.starts_with("ocean_fraction")) && e.iter().any(|e| e.starts_with("regions.a.population")), "{e:?}");
+        let airless = CataclysmPlanet { pressure_bar: 0.0, o2_bar: 0.0, co2_bar: 0.0, ..ok.clone() };
+        assert!(airless.validate().is_empty(), "a planet without air is a planet");
+        assert!(CataclysmPlanet { a_au: 0.0, ..ok.clone() }.validate().iter().any(|e| e.starts_with("a_au")));
         let mut m = ok.clone();
         let mut pop = std::collections::BTreeMap::new();
         pop.insert("a".to_string(), 100.0);

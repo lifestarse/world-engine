@@ -257,12 +257,13 @@ pub fn sustains(model: &BurnModel, o2_pct: Option<f64>) -> bool {
     }
 }
 
-/// Heat to boil off one kg of water held in an item at t0, J/kg (ice warmed and melted below 0 deg C).
-pub fn water_heat_j_kg(t0_c: f64) -> f64 {
+/// Heat to boil off one kg of water held in an item at t0, J/kg (ice warmed and melted below 0 deg C). The water
+/// boils at 't_boil_c' (we_planet::atmosphere::boiling_k of the place's pressure).
+pub fn water_heat_j_kg(t0_c: f64, t_boil_c: f64) -> f64 {
     if t0_c < 0.0 {
-        ICE_C_J_KG_K * (-t0_c) + L_FUSION_J_KG + WATER_C_J_KG_K * 100.0 + WATER_LV_J_KG
+        ICE_C_J_KG_K * (-t0_c) + L_FUSION_J_KG + WATER_C_J_KG_K * t_boil_c.max(0.0) + WATER_LV_J_KG
     } else {
-        WATER_C_J_KG_K * (100.0 - t0_c).max(0.0) + WATER_LV_J_KG
+        WATER_C_J_KG_K * (t_boil_c - t0_c).max(0.0) + WATER_LV_J_KG
     }
 }
 
@@ -288,8 +289,8 @@ pub fn wood_cx_j_kg_k(t_c: f64, x_pct: f64) -> f64 {
 
 /// Time to ignite an item under a flame, s (Quintiere 2006 ch. 7): thin t = (rho delta c dT + rho delta w q_w)/q'';
 /// thick t = pi/4 k rho c (dT/q'')^2 (1 + E_add/(c0 dT)). None if the material does not burn; 0 if the air is
-/// already above the ignition temperature.
-pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m2: f64) -> Option<f64> {
+/// already above the ignition temperature. Water in the item boils off at 't_boil_c' first.
+pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m2: f64, t_boil_c: f64) -> Option<f64> {
     let w = water_per_kg.max(0.0);
     match *model {
         BurnModel::Inert => None,
@@ -301,12 +302,12 @@ pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m
             let mut t = math::PI / 4.0 * krc_kw2_s * math::powi(dt / flux_kw_m2, 2);
             if w > 0.0 {
                 let c0 = wood_c0_j_kg_k((air_c + t_ig_c) / 2.0);
-                let (t1, dt1) = ((air_c + 100.0) / 2.0, (100.0 - air_c).max(0.0));
+                let (t1, dt1) = ((air_c + t_boil_c) / 2.0, (t_boil_c - air_c).max(0.0));
                 let cx = wood_cx_j_kg_k(t1, 100.0 * w);
                 let mut e_add = ((1.0 + w) * cx - wood_c0_j_kg_k(t1)) * dt1 + w * WATER_LV_J_KG;
                 if air_c < 0.0 {
                     let free = (w - WOOD_FSP_PCT / 100.0).max(0.0);
-                    e_add += free * (water_heat_j_kg(air_c) - (WATER_C_J_KG_K * (100.0 - air_c) + WATER_LV_J_KG));
+                    e_add += free * (water_heat_j_kg(air_c, t_boil_c) - (WATER_C_J_KG_K * (t_boil_c - air_c).max(0.0) + WATER_LV_J_KG));
                 }
                 t *= 1.0 + e_add / (c0 * dt);
             }
@@ -317,14 +318,14 @@ pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m
             if dt <= 0.0 {
                 return Some(0.0);
             }
-            Some((areal_kg_m2 * c_j_kg_k * dt + areal_kg_m2 * w * water_heat_j_kg(air_c)) / (flux_kw_m2 * 1000.0))
+            Some((areal_kg_m2 * c_j_kg_k * dt + areal_kg_m2 * w * water_heat_j_kg(air_c, t_boil_c)) / (flux_kw_m2 * 1000.0))
         }
     }
 }
 
 /// Whether an item catches and keeps burning when a flame is held to it for hold_s.
-pub fn catches(model: &BurnModel, hold_s: f64, o2_pct: Option<f64>, air_c: f64, water_per_kg: f64) -> bool {
-    ignite_time_s(model, air_c, water_per_kg, FLAME_CONTACT_KW_M2).is_some_and(|t| hold_s >= t) && sustains(model, o2_pct)
+pub fn catches(model: &BurnModel, hold_s: f64, o2_pct: Option<f64>, air_c: f64, water_per_kg: f64, t_boil_c: f64) -> bool {
+    ignite_time_s(model, air_c, water_per_kg, FLAME_CONTACT_KW_M2, t_boil_c).is_some_and(|t| hold_s >= t) && sustains(model, o2_pct)
 }
 
 /// Time for a flame to run up a garment, s: 0.288 stature / (0.127/3.5) (16 CFR 1610 class 1).
@@ -397,16 +398,20 @@ mod tests {
     fn items_ignite() {
         let t = materials::table();
         let wood = burn_model(t, "wood").expect("wood row has t_ig_c and krc");
-        let dry = ignite_time_s(&wood, 20.0, 0.0, FLAME_CONTACT_KW_M2).unwrap();
-        let wet = ignite_time_s(&wood, 20.0, 0.3, FLAME_CONTACT_KW_M2).unwrap();
+        let dry = ignite_time_s(&wood, 20.0, 0.0, FLAME_CONTACT_KW_M2, 100.0).unwrap();
+        let wet = ignite_time_s(&wood, 20.0, 0.3, FLAME_CONTACT_KW_M2, 100.0).unwrap();
         assert!(dry > 0.0 && wet > dry, "{dry} {wet}");
+        // under a thin air water boils at 60 C: wet wood catches sooner, dry wood does not care
+        let at = |w: f64, boil: f64| ignite_time_s(&wood, 20.0, w, FLAME_CONTACT_KW_M2, boil).unwrap();
+        assert!(at(0.3, 60.0) < wet && at(0.0, 60.0) == dry);
+        assert!((water_heat_j_kg(20.0, 100.0) - water_heat_j_kg(20.0, 60.0) - 40.0 * WATER_C_J_KG_K).abs() < 1e-6);
         let paper = burn_model(t, "paper").expect("paper row");
-        assert!(ignite_time_s(&paper, 20.0, 0.0, FLAME_CONTACT_KW_M2).unwrap() < dry);
-        assert!(burn_model(t, "iron").map(|m| ignite_time_s(&m, 20.0, 0.0, 50.0)).unwrap().is_none());
+        assert!(ignite_time_s(&paper, 20.0, 0.0, FLAME_CONTACT_KW_M2, 100.0).unwrap() < dry);
+        assert!(burn_model(t, "iron").map(|m| ignite_time_s(&m, 20.0, 0.0, 50.0, 100.0)).unwrap().is_none());
         let wool = burn_model(t, "wool").expect("wool row");
         assert!(!sustains(&wool, Some(21.0)) || sustains(&wool, Some(30.0)));
         assert!(!sustains(&wool, Some(5.0)));
         assert!((garment_burn_s(1.71) - 0.288 * 1.71 / (0.127 / 3.5)).abs() < 1e-12);
-        assert!(catches(&paper, 60.0, Some(21.0), 20.0, 0.0));
+        assert!(catches(&paper, 60.0, Some(21.0), 20.0, 0.0, 100.0));
     }
 }

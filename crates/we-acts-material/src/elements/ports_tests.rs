@@ -72,7 +72,7 @@ fn fire_burns_down_feeds_fans_and_quenches() {
 
 #[test]
 fn boiling_a_litre_takes_the_physics_time() {
-    let mut p = LocalPorts::new(20.0);
+    let mut p = LocalPorts::new(20.0, 100.0);
     p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
     p.call(&call("water.draw", "el.draw_water", "place", &[("destination", item(2))]));
     assert!((p.water_l["t2"] - 1.0).abs() < 1e-9);
@@ -82,21 +82,43 @@ fn boiling_a_litre_takes_the_physics_time() {
     let r = p.call(&h);
     assert!(r.ok, "{r:?}");
     let ph = &data().world.physics;
-    let want = ph.water_c_j_kg_k * (ph.boil_c_sea_level - 20.0) / (FIRE_POWER_W * HEAT_EFFICIENCY);
+    let want = ph.water_c_j_kg_k * (100.0 - 20.0) / (FIRE_POWER_W * HEAT_EFFICIENCY);
     assert!((r.seconds.unwrap() - want).abs() < 1e-6);
     assert_eq!(r.state.as_deref(), Some("boiling"));
     assert!(p.boiled.contains("t2"));
     // cooling relaxes toward the air
     p.tick(3600.0);
-    assert!(p.temp("t2") < ph.boil_c_sea_level && p.temp("t2") > 20.0);
+    assert!(p.temp("t2") < 100.0 && p.temp("t2") > 20.0);
     // no fire, no heat
     let mut q = LocalPorts::default();
     assert_eq!(q.call(&h).reason.as_deref(), Some("no_fire"));
 }
 
+/// Water boils sooner and cooler in thin air; where the world does not tell the boiling point nothing is guessed.
+#[test]
+fn boiling_follows_the_air_of_the_place() {
+    let boil = |ports: LocalPorts| {
+        let mut p = ports;
+        p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
+        p.call(&call("water.draw", "el.draw_water", "place", &[("destination", item(2))]));
+        let mut h = call("fire.heat", "el.boil", "heat", &[("patient", item(2)), ("instrument", item(5))]);
+        h.manner = Some("to_boil".into());
+        h.open = true;
+        let r = p.call(&h);
+        (r, p.temp("t2"))
+    };
+    let (sea, hot) = boil(LocalPorts::new(20.0, 100.0));
+    let (thin, warm) = boil(LocalPorts::new(20.0, 70.0));
+    assert_eq!((hot, warm), (100.0, 70.0));
+    let (a, b) = (sea.seconds.unwrap(), thin.seconds.unwrap());
+    assert!((b / a - 50.0 / 80.0).abs() < 1e-9, "{a} {b}");
+    let (unknown, cold) = boil(LocalPorts { air_c: 20.0, ..LocalPorts::default() });
+    assert_eq!((unknown.ok, unknown.reason.as_deref(), cold), (false, Some("boil_unknown"), 20.0));
+}
+
 #[test]
 fn melt_snow_gives_water_and_pour_wets_or_quenches() {
-    let mut p = LocalPorts::new(-5.0);
+    let mut p = LocalPorts::new(-5.0, 100.0);
     p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(5))]));
     let r = p.call(&call("fire.heat", "el.melt_snow", "heat", &[("patient", item(2)), ("instrument", item(5))]));
     assert!(r.ok);
@@ -189,7 +211,7 @@ fn a_kettle_named_by_nobody_boils_on_the_fire_of_the_facts() {
     let fr = ElFrame::new("boil");
     let r = judge(&fr, &f).unwrap();
     let o = outcome(&fr, &r, Some(Degree::Success), &f).unwrap();
-    let mut p = LocalPorts::new(20.0);
+    let mut p = LocalPorts::new(20.0, 100.0);
     // Two fires burn: only the bound roles tell which one heats the kettle.
     for n in [5, 6] {
         p.call(&call("fire.kindle", "el.kindle", "ignite", &[("patient", item(n))]));

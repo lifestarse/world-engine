@@ -300,9 +300,8 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
             p.cursor = start;
         }
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
-        let wx = or.weather.clone().expect("wx");
         let s = st.sites.get(site_a()).expect("a");
-        let slices = crate::sky::shelter_slices(wx.as_ref(), s.lat, s.lon, day_min, at).expect("slices");
+        let slices = crate::sky::shelter_slices(&or, s.lat, s.lon, day_min, at).expect("slices");
         let b = st.people.get(ids[0]).and_then(|p| p.body.clone()).expect("body");
         (b, slices)
     };
@@ -321,8 +320,9 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
     assert!(air(hot_slices.last().expect("last")) < peak);
     // Same quarter-day samples, so the day's mean room is the same: only the slices differ.
     let mean = |hot: f64| {
-        let w = HotHours { base: 16.0, hot, from, to };
-        crate::sky::shelter_at(&w, 45.0, 10.0, day_min, at).and_then(|e| e.air_c)
+        let mut or = oracles(false);
+        or.weather = Some(Arc::new(HotHours { base: 16.0, hot, from, to }));
+        crate::sky::shelter_at(&or, 45.0, 10.0, day_min, at).and_then(|e| e.air_c)
     };
     assert_eq!(mean(16.0), mean(40.0));
     // The body lived the hot hours: at the end of the day the room is still warmer than on the
@@ -331,7 +331,7 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
     let end = air(hot_slices.last().expect("last"));
     assert!(end > 16.5, "the house still holds the heat: {end}");
     let (cc, ch) = (calm.clothing.clo, hot.clothing.clo);
-    assert!((cc - crate::sky::dress_clo(16.0, 1.0, crate::sky::INDOOR_WIND_M_S)).abs() < 1e-9, "calm {cc}");
+    assert!((cc - crate::sky::dress_clo(16.0, 1.0, crate::sky::INDOOR_WIND_M_S, 1.0)).abs() < 1e-9, "calm {cc}");
     assert!(ch < cc - 0.01, "clothing calm {cc:.3} clo, after the hot hours {ch:.3} clo");
 }
 

@@ -395,6 +395,8 @@ fn observation_and_eclipses() {
     assert!(moon.distance_au * AU_KM > 350_000.0 && moon.distance_au * AU_KM < 410_000.0);
     let jup = apparent_position(&sys, "Earth", 0.0, 0.0, 0.0, &Target::Body("Jupiter")).unwrap();
     assert!(jup.magnitude < -1.0 && jup.magnitude > -3.5, "{}", jup.magnitude);
+    // Only the planet whose axis and day are known has a horizon.
+    assert!(matches!(apparent_position(&sys, "Mars", 0.0, 0.0, 0.0, &Target::Star), Err(crate::error::AstroError::BadParam(_))));
     let ec = find_eclipses(&sys, None, 0.0, 3.0).unwrap();
     let solar_n = ec.iter().filter(|e| matches!(e.kind, EclipseKind::SolarTotal | EclipseKind::SolarAnnular | EclipseKind::SolarPartial)).count();
     let lunar_n = ec.len() - solar_n;

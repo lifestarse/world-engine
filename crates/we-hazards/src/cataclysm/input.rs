@@ -2,7 +2,7 @@
 
 use crate::physics::geo::{along_arc, arc_length_km};
 use crate::physics::quake::{BoundaryKind, EARTH_BOUNDARY_WEIGHT};
-use crate::physics::R_EARTH_KM;
+use crate::physics::{EARTH_CO2_BASE_PPM, EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_ORBITAL_SPEED_KMS, EARTH_PRESSURE_BAR, EARTH_R_DRY, G0, R_EARTH_KM};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_core::math::{asin, cos, exp, mod_floor, round_to, sin, sqrt, to_deg, to_rad, PI, TAU};
@@ -51,16 +51,17 @@ fn nonneg(x: f64, field: &str) -> Result<f64, InputError> {
     Ok(x)
 }
 
-/// Host star as the cataclysms see it.
+/// Host star as the cataclysms see it. Every number is required: a missing one is an error, not the Sun's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct StarInput {
     pub activity: f64,
     pub flux_w_m2: f64,
     pub albedo: f64,
 }
-impl Default for StarInput {
-    fn default() -> StarInput {
+impl StarInput {
+    /// The Sun at the Earth: the named preset of [`PlanetInput::earthlike`] and of fixtures.
+    pub fn earth() -> StarInput {
         StarInput { activity: 1.0, flux_w_m2: 1361.0, albedo: 0.3 }
     }
 }
@@ -136,54 +137,59 @@ impl Region {
     }
 }
 
-/// The planet as the cataclysms see it.
+/// The planet as the cataclysms see it. Every number of the planet is required: a missing one is an error, not
+/// the Earth's ([`PlanetInput::earthlike`] is the named Earth).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanetInput {
-    #[serde(default = "d6371")]
     pub radius_km: f64,
-    #[serde(default = "dg")]
+    /// Surface gravity, m/s2.
     pub g: f64,
-    #[serde(default = "d071")]
     pub ocean_fraction: f64,
-    #[serde(default = "d3700")]
     pub ocean_depth_m: f64,
-    #[serde(default)]
     pub star: StarInput,
-    #[serde(default = "d1")]
+    /// 1 = the Earth's glacial cycle; 0 = a planet whose cycle is not known has none.
     pub glacial_sensitivity: f64,
+    /// Surface pressure of the whole air, of its oxygen and of its CO2, bar; 0 = none.
+    pub pressure_bar: f64,
+    pub o2_bar: f64,
+    pub co2_bar: f64,
+    /// Gas constant and heat capacity of the air, J/(kg K).
+    pub r_dry: f64,
+    pub cp_j_kg_k: f64,
+    /// Mean orbital speed, km/s, and distance from the star, AU.
+    pub orbital_speed_kms: f64,
+    pub a_au: f64,
+    /// Volcanism relative to the Earth's (rate of eruptions).
+    pub volcanism_index: f64,
     #[serde(default)]
     pub boundaries: Vec<PlateBoundary>,
     #[serde(default)]
     pub volcanoes: Vec<VolcanoInput>,
     pub regions: Vec<Region>,
 }
-fn d6371() -> f64 {
-    R_EARTH_KM
-}
-fn dg() -> f64 {
-    crate::physics::G0
-}
-fn d071() -> f64 {
-    0.71
-}
-fn d3700() -> f64 {
-    3700.0
-}
-fn d1() -> f64 {
-    1.0
-}
+/// Ocean share of the Earth's surface (reference of [`PlanetInput::land`]).
+const EARTH_OCEAN_FRACTION: f64 = 0.71;
 
 impl PlanetInput {
-    /// An Earth-like planet with the given regions and no tectonics.
+    /// The named Earth preset, with the given regions and no tectonics: the only place of this crate where a
+    /// planet gets the Earth's numbers.
     pub fn earthlike(regions: Vec<Region>) -> PlanetInput {
         PlanetInput {
             radius_km: R_EARTH_KM,
-            g: crate::physics::G0,
-            ocean_fraction: 0.71,
+            g: G0,
+            ocean_fraction: EARTH_OCEAN_FRACTION,
             ocean_depth_m: 3700.0,
-            star: StarInput::default(),
+            star: StarInput::earth(),
             glacial_sensitivity: 1.0,
+            pressure_bar: EARTH_PRESSURE_BAR,
+            o2_bar: EARTH_O2_BAR,
+            co2_bar: EARTH_CO2_BASE_PPM * 1e-6 * EARTH_PRESSURE_BAR,
+            r_dry: EARTH_R_DRY,
+            cp_j_kg_k: EARTH_CP_J_KG_K,
+            orbital_speed_kms: EARTH_ORBITAL_SPEED_KMS,
+            a_au: 1.0,
+            volcanism_index: 1.0,
             boundaries: Vec::new(),
             volcanoes: Vec::new(),
             regions,
@@ -199,6 +205,14 @@ impl PlanetInput {
         positive(self.star.flux_w_m2, "planet.star.flux_w_m2")?;
         range(self.star.albedo, 0.0, 1.0, "planet.star.albedo")?;
         nonneg(self.glacial_sensitivity, "planet.glacial_sensitivity")?;
+        nonneg(self.pressure_bar, "planet.pressure_bar")?;
+        nonneg(self.o2_bar, "planet.o2_bar")?;
+        nonneg(self.co2_bar, "planet.co2_bar")?;
+        positive(self.r_dry, "planet.r_dry")?;
+        positive(self.cp_j_kg_k, "planet.cp_j_kg_k")?;
+        positive(self.orbital_speed_kms, "planet.orbital_speed_kms")?;
+        positive(self.a_au, "planet.a_au")?;
+        nonneg(self.volcanism_index, "planet.volcanism_index")?;
         for (i, b) in self.boundaries.iter_mut().enumerate() {
             let f = |n: &str| format!("planet.boundaries[{i}].{n}");
             range(b.a.0, -90.0, 90.0, &f("a.lat"))?;
@@ -253,7 +267,19 @@ impl PlanetInput {
     }
     /// Land area relative to Earth's: area (1 - ocean) / (1 - 0.71).
     pub fn land(&self) -> f64 {
-        self.area() * (1.0 - self.ocean_fraction) / (1.0 - 0.71)
+        self.area() * (1.0 - self.ocean_fraction) / (1.0 - EARTH_OCEAN_FRACTION)
+    }
+    /// The planet has air: a blast wave, an airburst and a veil of dust, soot or sulfate need it.
+    pub fn has_air(&self) -> bool {
+        self.pressure_bar > 0.0
+    }
+    /// CO2 of the air, ppm by pressure; None without CO2 (the logarithmic forcing has no base).
+    pub fn co2_base_ppm(&self) -> Option<f64> {
+        (self.has_air() && self.co2_bar > 0.0).then(|| self.co2_bar / self.pressure_bar * 1e6)
+    }
+    /// Carbon that makes one ppm of CO2 in this air, GtC.
+    pub fn gtc_per_ppm(&self) -> f64 {
+        crate::physics::gtc_per_ppm(self.area(), self.pressure_bar, self.g, self.r_dry)
     }
 }
 
@@ -366,7 +392,7 @@ pub struct RateInjection {
     pub impact: Option<PowerLaw>,
     /// Multiplier of the flare rate (distance to the star, stellar activity model).
     pub flare_factor: Option<f64>,
-    /// Multiplier of the volcano rate (interior volcanism).
+    /// Multiplier of the volcano rate, in place of the planet's `volcanism_index`.
     pub volcano_factor: Option<f64>,
     /// Multiplier of the pandemic rate (population density, livestock).
     pub pandemic_factor: Option<f64>,
@@ -422,7 +448,8 @@ pub struct WorldOptions {
     pub aftershocks: Option<bool>,
 }
 
-/// Example planet generator (p5 3.13), a fixture for tests and tools.
+/// Example planet generator (p5 3.13), a fixture for tests and tools: [`PlanetInput::earthlike`] with drawn
+/// regions, plate boundaries and volcanoes.
 pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInput {
     let root = we_core::rng::Stream::root(we_core::id::WorldSeed(seed)).domain(super::DOMAIN).sub("example_planet");
     let mut rng: SeqRng = root.seq();
@@ -485,17 +512,7 @@ pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInp
         let kind = if i % 12 == 5 { VolcanoKind::Caldera } else { VolcanoKind::Arc };
         volcanoes.push(VolcanoInput { id: format!("v{i:02}"), kind, lat, lon });
     }
-    PlanetInput {
-        radius_km: radius,
-        g: crate::physics::G0,
-        ocean_fraction: 0.71,
-        ocean_depth_m: 3700.0,
-        star: StarInput::default(),
-        glacial_sensitivity: 1.0,
-        boundaries,
-        volcanoes,
-        regions,
-    }
+    PlanetInput { boundaries, volcanoes, ..PlanetInput::earthlike(regions) }
 }
 
 
@@ -531,6 +548,14 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
             ocean_depth_m: p.ocean_depth_m,
             star: StarInput { activity: p.star.activity, flux_w_m2: p.star.flux_w_m2, albedo: p.star.albedo },
             glacial_sensitivity: p.glacial_sensitivity,
+            pressure_bar: p.pressure_bar,
+            o2_bar: p.o2_bar,
+            co2_bar: p.co2_bar,
+            r_dry: p.r_dry,
+            cp_j_kg_k: p.cp_j_kg_k,
+            orbital_speed_kms: p.orbital_speed_kms,
+            a_au: p.a_au,
+            volcanism_index: p.volcanism_index,
             boundaries: p.boundaries.iter().map(|b| PlateBoundary { id: b.id.clone(), kind: b.kind.into(), a: b.a, b: b.b, rate_mm_yr: b.rate_mm_yr, weight: 0.0 }).collect(),
             volcanoes: p.volcanoes.iter().map(|v| VolcanoInput { id: v.id.clone(), kind: if v.caldera { VolcanoKind::Caldera } else { VolcanoKind::Arc }, lat: v.lat, lon: v.lon }).collect(),
             regions: p.regions.iter().map(Region::from).collect(),
@@ -558,12 +583,22 @@ mod adapter_tests {
             ocean_depth_m: 3000.0,
             star: CataclysmStar { activity: 1.2, flux_w_m2: 1300.0, albedo: 0.31 },
             glacial_sensitivity: 0.9,
+            pressure_bar: 0.6,
+            o2_bar: 0.1,
+            co2_bar: 0.02,
+            r_dry: 250.0,
+            cp_j_kg_k: 950.0,
+            orbital_speed_kms: 35.0,
+            a_au: 0.7,
+            volcanism_index: 1.4,
             boundaries: vec![CataclysmBoundary { id: "b1".into(), kind: CataclysmBoundaryKind::Ridge, a: (0.0, 0.0), b: (5.0, 5.0), rate_mm_yr: 30.0 }],
             volcanoes: vec![CataclysmVolcano { id: "v1".into(), caldera: true, lat: 1.0, lon: 2.0 }, CataclysmVolcano { id: "v2".into(), caldera: false, lat: 3.0, lon: 4.0 }],
             regions: vec![CataclysmRegion { id: "r1".into(), lat: 10.0, lon: 20.0, population: 1e6, radius_km: 400.0, elev_m: 50.0, coast_km: 100.0, storage_years: 0.5 }],
         };
         let p = PlanetInput::from(&c);
         assert_eq!((p.radius_km, p.g, p.ocean_fraction, p.ocean_depth_m, p.glacial_sensitivity), (6000.0, 9.0, 0.6, 3000.0, 0.9));
+        assert_eq!((p.pressure_bar, p.o2_bar, p.co2_bar, p.r_dry, p.cp_j_kg_k), (0.6, 0.1, 0.02, 250.0, 950.0));
+        assert_eq!((p.orbital_speed_kms, p.a_au, p.volcanism_index), (35.0, 0.7, 1.4));
         assert_eq!(p.star, StarInput { activity: 1.2, flux_w_m2: 1300.0, albedo: 0.31 });
         assert_eq!(p.boundaries[0].kind, BoundaryKind::Ridge);
         assert_eq!(p.volcanoes[0].kind, VolcanoKind::Caldera);
@@ -572,5 +607,34 @@ mod adapter_tests {
         // The old serde re-read refused this record (`caldera` is no field of VolcanoInput).
         assert!(serde_json::from_value::<PlanetInput>(serde_json::to_value(&c).unwrap()).is_err());
         assert!(p.validated().is_ok());
+    }
+
+    #[test]
+    fn a_missing_number_of_the_planet_is_an_error() {
+        let whole = serde_json::to_value(PlanetInput::earthlike(vec![Region::new("r", 0.0, 0.0, 1.0)])).unwrap();
+        assert!(serde_json::from_value::<PlanetInput>(whole.clone()).is_ok());
+        for key in ["radius_km", "g", "ocean_fraction", "ocean_depth_m", "star", "glacial_sensitivity", "pressure_bar", "o2_bar", "co2_bar", "r_dry", "cp_j_kg_k", "orbital_speed_kms", "a_au", "volcanism_index"] {
+            let mut v = whole.clone();
+            v.as_object_mut().unwrap().remove(key).unwrap();
+            let e = serde_json::from_value::<PlanetInput>(v).unwrap_err().to_string();
+            assert!(e.contains(key), "{key}: {e}");
+        }
+        let mut v = whole;
+        v["star"].as_object_mut().unwrap().remove("flux_w_m2").unwrap();
+        assert!(serde_json::from_value::<PlanetInput>(v).is_err());
+    }
+
+    #[test]
+    fn the_air_of_the_planet_is_checked_and_gives_its_co2() {
+        let earth = PlanetInput::earthlike(vec![Region::new("r", 0.0, 0.0, 1.0)]);
+        assert!((earth.co2_base_ppm().unwrap() - EARTH_CO2_BASE_PPM).abs() < 1e-9);
+        assert_eq!(earth.gtc_per_ppm(), crate::physics::EARTH_GTC_PER_PPM);
+        let thin = PlanetInput { pressure_bar: 0.5, co2_bar: 0.01, ..earth.clone() };
+        assert!((thin.co2_base_ppm().unwrap() - 20_000.0).abs() < 1e-6);
+        assert_eq!(PlanetInput { co2_bar: 0.0, ..earth.clone() }.co2_base_ppm(), None);
+        let e = PlanetInput { volcanism_index: f64::NAN, ..earth.clone() }.validated().unwrap_err();
+        assert_eq!(e.field, "planet.volcanism_index");
+        let e = PlanetInput { pressure_bar: -1.0, ..earth }.validated().unwrap_err();
+        assert_eq!(e.field, "planet.pressure_bar");
     }
 }

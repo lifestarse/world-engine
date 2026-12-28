@@ -3,7 +3,7 @@
 //! Incremental hourly state: integrating in chunks equals integrating the whole series (I10).
 
 use crate::error::{positive, EnvResult};
-use crate::weather::WeatherHour;
+use crate::weather::{WeatherHour, P0_HPA};
 use serde::{Deserialize, Serialize};
 use we_core::math;
 
@@ -14,7 +14,7 @@ pub const K_BASE: f64 = 4.5;
 pub const K_SLOPE: f64 = 0.05;
 /// beta = 0.35 + 0.015 T_m + 0.0012 T_m^2.
 pub const BETA: [f64; 3] = [0.35, 0.015, 0.0012];
-/// Bowen constant, mmHg/C (QUAL2K).
+/// Bowen constant at the reference pressure P0_HPA, mmHg/C (QUAL2K); it is proportional to the pressure.
 pub const BOWEN: f64 = 0.47;
 /// f = 9.2 + 0.46 W2^2 (CE-QUAL-W2 v3.1 A-205), W at 2 m.
 pub const WIND_F: [f64; 2] = [9.2, 0.46];
@@ -34,20 +34,31 @@ fn beta(t_m: f64) -> f64 {
     BETA[0] + BETA[1] * t_m + BETA[2] * t_m * t_m
 }
 
-/// Exchange coefficient K, W/m2K.
-pub fn exchange_w_m2_k(t_w: f64, t_d: f64, w2: f64) -> f64 {
+/// Bowen term at a pressure, mmHg/C.
+fn bowen(pressure_hpa: f64) -> f64 {
+    BOWEN * (pressure_hpa / P0_HPA)
+}
+
+/// Exchange coefficient K, W/m2K, under the air pressure of the place.
+pub fn exchange_w_m2_k(t_w: f64, t_d: f64, w2: f64, pressure_hpa: f64) -> f64 {
     let f = WIND_F[0] + WIND_F[1] * w2 * w2;
-    K_BASE + K_SLOPE * t_w + (beta((t_d + t_w) / 2.0) + BOWEN) * f
+    K_BASE + K_SLOPE * t_w + (beta((t_d + t_w) / 2.0) + bowen(pressure_hpa)) * f
 }
 
-/// Smallest K: T_w = 0, W = 0, beta at its vertex T_m = -6.25.
-pub fn k_min() -> f64 {
-    K_BASE + (beta(-BETA[1] / (2.0 * BETA[2])) + BOWEN) * WIND_F[0]
+/// Smallest K at a pressure: T_w = 0, W = 0, beta at its vertex T_m = -6.25.
+pub fn k_min(pressure_hpa: f64) -> f64 {
+    K_BASE + (beta(-BETA[1] / (2.0 * BETA[2])) + bowen(pressure_hpa)) * WIND_F[0]
 }
 
-/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)).
+/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)), at the reference
+/// pressure P0_HPA. Under a thinner air the exchange is slower and the window longer: `hours_needed_at`.
 pub fn hours_needed(depth_m: f64) -> u32 {
-    (FULL_TAUS * RHO_C * depth_m / (k_min() * DT_S)).ceil() as u32
+    hours_needed_at(depth_m, P0_HPA)
+}
+
+/// `hours_needed` under the air pressure of the place.
+pub fn hours_needed_at(depth_m: f64, pressure_hpa: f64) -> u32 {
+    (FULL_TAUS * RHO_C * depth_m / (k_min(pressure_hpa) * DT_S)).ceil() as u32
 }
 
 /// Fresnel reflectance of unpolarised light on water (1 at or below the horizon).
@@ -89,7 +100,7 @@ impl WaterTempState {
         let h = positive(depth_m, "water.depth_m")?;
         let t = self.t_c.unwrap_or_else(|| w.temp_c.max(0.0));
         let t_d = w.dew_point_c();
-        let k = exchange_w_m2_k(t, t_d, wind_2m(w.wind_ms));
+        let k = exchange_w_m2_k(t, t_d, wind_2m(w.wind_ms), w.pressure_hpa);
         let s = net_shortwave_w_m2(w, flux_ratio)?;
         let t_e = t_d + s / k;
         let tau = RHO_C * h / k;
@@ -148,6 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn thin_air_slows_the_exchange() {
+        // only the Bowen term follows the pressure: K falls by 0.47 (1 - p/p0) f
+        let (full, thin) = (exchange_w_m2_k(15.0, 10.0, 2.0, P0_HPA), exchange_w_m2_k(15.0, 10.0, 2.0, 0.25 * P0_HPA));
+        let f = WIND_F[0] + WIND_F[1] * 4.0;
+        assert!((full - thin - 0.75 * BOWEN * f).abs() < 1e-12, "{full} {thin}");
+        let need = hours_needed_at(0.5, 0.25 * P0_HPA);
+        assert!(need > hours_needed(0.5));
+        let mut a = WaterTempState::default();
+        let mut w = WeatherHour::calm(1.0, -10.0);
+        w.pressure_hpa = 0.25 * P0_HPA;
+        for _ in 0..need {
+            a.step_hour(&w, 0.5, 1.0).unwrap();
+        }
+        assert!(a.full(), "the window of the thin air fills in its own hours");
+    }
+
+    #[test]
     fn window() {
         let s = series(10);
         let mut a = WaterTempState::default();
@@ -163,7 +191,7 @@ mod tests {
         }
         assert!(b.full());
         assert!(b.valid_c().unwrap() >= 0.0);
-        assert!((k_min() - 11.61).abs() < 0.01, "{}", k_min());
+        assert!((k_min(P0_HPA) - 11.61).abs() < 0.01, "{}", k_min(P0_HPA));
         assert_eq!(water_albedo(-1.0), 1.0);
         assert!((water_albedo(90.0) - 0.0201).abs() < 1e-3);
         assert!(a.clone().step_hour(&s[0], 0.0, 1.0).is_err());

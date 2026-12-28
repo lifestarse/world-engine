@@ -468,6 +468,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let sp = d.beasts.species.get(&cr.sp);
             let rec = store.herd.entry(id.clone()).or_default();
             let hrs = rec.last_milk_min.map_or(12.0, |m| (now - m) as f64 / 60.0);
+            // The yield is that of 24 h of the animal's body, whatever the day of the planet.
             let mut kg = sp.map_or(0.0, |s| s.milk_kg_per_kg_day) * cr.kg * (hrs / 24.0).min(1.0);
             if let Some(cap) = r.tool.as_ref().and_then(|t| t.item.as_ref()).and_then(|i| f.item(i)).and_then(LaItem::cap_l) {
                 kg = kg.min(cap);

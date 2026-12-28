@@ -649,8 +649,10 @@ pub struct BuiltFacts {
     pub price_unit: Option<f64>,
     /// None = modern heating (a value, not a gap).
     pub hearth: Option<HearthKind>,
-    /// Planet year in s = year_days * 86400; None = yearly terms dropped.
+    /// Planet year in s = year_days (standard days) * 86400; None = yearly terms dropped.
     pub year_s: Option<f64>,
+    /// Gravity of the place, m/s2; None = a gap.
+    pub gravity_ms2: Option<f64>,
 }
 
 impl BuiltFacts {
@@ -681,6 +683,7 @@ impl Record for BuiltFacts {
         }
         e.opt_positive("built.price_unit", self.price_unit);
         e.opt_positive("built.year_s", self.year_s);
+        e.opt_positive("built.gravity_ms2", self.gravity_ms2);
         if let Some(x) = &self.econ {
             e.opt_positive("built.econ.income_h", x.income_h);
             e.opt_nonneg("built.econ.cash", x.cash);

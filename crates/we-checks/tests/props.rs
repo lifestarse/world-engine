@@ -68,14 +68,17 @@ proptest! {
     }
 
     #[test]
-    fn cooling_composes(air in -40.0f64..10.0, wind in 0.0f64..15.0, clo in 0.0f64..2.0, h1 in 0.0f64..20.0, h2 in 0.0f64..20.0, water in any::<bool>(), rewarming in any::<bool>()) {
+    fn cooling_composes(air in -40.0f64..10.0, wind in 0.0f64..15.0, clo in 0.0f64..2.0, h1 in 0.0f64..20.0, h2 in 0.0f64..20.0, water in any::<bool>(), rewarming in any::<bool>(), p_rel in 0.05f64..5.0) {
         let b = make_body(30.0, 0.0, &[], &BodyOverrides::new()).unwrap();
-        let mk = |h| ColdExposure { in_water: water, ..ColdExposure::air(air, wind, clo, h) };
+        let mk = |h| ColdExposure { in_water: water, ..ColdExposure::air(air, wind, clo, h) }.with_pressure(p_rel);
         let whole = cold_state(&b, &mk(h1 + h2), rewarming).unwrap();
         let first = cold_state(&b, &mk(h1), rewarming).unwrap();
         let second = cold_state(&b, &mk(h2).from_state(&first), rewarming).unwrap();
         prop_assert!((whole.core_c - second.core_c).abs() < 1e-6);
         prop_assert!(whole.core_c <= 37.0 + 1e-9);
+        // thinner air never cools more
+        let thin = cold_state(&b, &mk(h1 + h2).with_pressure(p_rel / 2.0), rewarming).unwrap();
+        prop_assert!(thin.core_c >= whole.core_c - 1e-9);
     }
 
     #[test]

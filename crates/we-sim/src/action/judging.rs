@@ -63,7 +63,8 @@ pub(super) fn person_seconds(st: &WorldState, or: &WorldOracles, pid: PersonId, 
             b.timing_view(crate::gear::gear_kg(st, pid), &MoveEnv::default(), reaction_ms, &ctx, p)
         }
         None => TimingView::reference(p),
-    };
+    }
+    .with_g(or.gravity_ms2());
     // An act that laid him down is not told to the body (`PersonExt.posture`).
     view.mover.lying |= person.and_then(|x| x.ext.posture).is_some_and(|to| to.is_lying());
     let slot = thing_of(req).and_then(|i| st.items.get(i)).and_then(|it| match &it.at {

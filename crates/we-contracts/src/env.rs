@@ -5,7 +5,70 @@ use crate::keys::*;
 use crate::scales::*;
 use crate::validate::{Errs, Record};
 use serde::{Deserialize, Serialize};
-use we_core::units::Compass;
+use we_core::units::{Compass, R_GAS, ZERO_CELSIUS_K};
+
+/// Molar mass of O2, kg/mol (a material constant).
+const O2_KG_MOL: f64 = 0.031_998_8;
+/// Pa in one bar.
+const PA_PER_BAR: f64 = 1.0e5;
+
+/// The air and the gravity of one place: what every formula of motion, heat and fire takes from the planet.
+/// It has no default: a world with a planet reads it from the planet, a bare one from `config::BarePlace`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacePhysics {
+    /// Gravity, m/s2.
+    pub gravity_ms2: f64,
+    /// Air pressure at the place, bar (0 = no air).
+    pub pressure_bar: f64,
+    /// Partial pressure of oxygen at the place, bar.
+    pub o2_bar: f64,
+    /// Specific gas constant of the dry air, J/(kg K).
+    pub r_dry: f64,
+    /// Heat capacity of the air at constant pressure, J/(kg K).
+    pub cp_j_kg_k: f64,
+}
+
+impl PlacePhysics {
+    /// Air density p / (r_dry T), kg/m3.
+    pub fn density(&self, air_c: f64) -> f64 {
+        self.pressure_bar * PA_PER_BAR / (self.r_dry * (air_c + ZERO_CELSIUS_K))
+    }
+    /// Volumetric heat capacity of the air, J/(m3 K).
+    pub fn rho_cp(&self, air_c: f64) -> f64 {
+        self.density(air_c) * self.cp_j_kg_k
+    }
+    /// Mass share of oxygen in the air: the mole share times M(O2) / M(air), M(air) = R / r_dry. 0 without air.
+    pub fn o2_mass_fraction(&self) -> f64 {
+        if self.pressure_bar > 0.0 {
+            (self.o2_bar / self.pressure_bar * O2_KG_MOL * self.r_dry / R_GAS).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+    /// Volume percent of oxygen; None without air.
+    pub fn o2_pct(&self) -> Option<f64> {
+        (self.pressure_bar > 0.0).then(|| 100.0 * self.o2_bar / self.pressure_bar)
+    }
+    /// The same air at another pressure (another height or weather): the oxygen keeps its share.
+    pub fn at_pressure(&self, pressure_bar: f64) -> PlacePhysics {
+        let share = if self.pressure_bar > 0.0 { self.o2_bar / self.pressure_bar } else { 0.0 };
+        PlacePhysics { pressure_bar, o2_bar: share * pressure_bar, ..*self }
+    }
+}
+
+impl Record for PlacePhysics {
+    fn errors(&self) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        e.positive("place.gravity_ms2", self.gravity_ms2);
+        e.nonneg("place.pressure_bar", self.pressure_bar);
+        e.nonneg("place.o2_bar", self.o2_bar);
+        e.rule(self.o2_bar > self.pressure_bar, "place.o2_bar", "partial pressure above total");
+        e.positive("place.r_dry", self.r_dry);
+        e.positive("place.cp_j_kg_k", self.cp_j_kg_k);
+        e.finish()
+    }
+}
 
 /// Heights of body landmarks as a share of standing height. Source: Drillis R., Contini R. (1966) Body
 /// segment parameters, NYU TR 1166.03 (used by Winter, Biomechanics of Human Movement).
@@ -164,7 +227,8 @@ impl EnvPoint {
     /// model's own estimate): HeatSource.heat_w is total watts absorbed by a body, BodyEnv.heat_w_m2
     /// is per m2 of body surface (s01 3.7), so the summed watts are divided by it. With heat sources
     /// present but no valid area, heat_w_m2 stays None (a gap) rather than a guessed figure. Light,
-    /// ground slope and surface are carried over too (requests/we-body.md 2).
+    /// ground slope and surface are carried over too (requests/we-body.md 2). The point does not know its
+    /// gravity and air pressure: both stay None until the caller fills them from its `PlacePhysics`.
     pub fn body_env(&self, skin_area_m2: Option<f64>) -> crate::body::BodyEnv {
         let heat: f64 = we_core::math::sum_neumaier(self.heat_sources.iter().map(|h| h.heat_w));
         let area = skin_area_m2.filter(|a| a.is_finite() && *a > 0.0);
@@ -183,6 +247,8 @@ impl EnvPoint {
             lux: Some(self.lux),
             slope_deg: Some(self.ground.slope_deg),
             surface: Some(self.ground.surface),
+            gravity_ms2: None,
+            pressure_hpa: None,
         }
     }
 }
@@ -250,6 +316,42 @@ mod tests {
     use we_core::config::Validate;
 
     #[test]
+    fn place_physics_follows_the_planet() {
+        // Named reference: the sea level of the Earth at 15 C (ISA density 1.225 kg/m3); 0.2095 bar of oxygen is 22.8 % of the mass.
+        let earth = crate::config::BarePlace::default().physics;
+        assert!((earth.density(15.0) - 1.225).abs() < 1e-3, "{}", earth.density(15.0));
+        assert!((earth.o2_mass_fraction() - 0.2284).abs() < 1e-3, "{}", earth.o2_mass_fraction());
+        assert!((earth.o2_pct().unwrap() - 20.68).abs() < 0.01);
+        // A thin cold CO2 air: density and heat capacity are those of that air.
+        let mars = PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.006, o2_bar: 0.0, r_dry: 188.9, cp_j_kg_k: 770.0 };
+        assert!((mars.density(-63.0) - 600.0 / (188.9 * 210.15)).abs() < 1e-12);
+        assert!((mars.rho_cp(-63.0) - 770.0 * mars.density(-63.0)).abs() < 1e-12);
+        assert_eq!((mars.o2_mass_fraction(), mars.o2_pct()), (0.0, Some(0.0)));
+        // At half the pressure there is half the oxygen in the same share.
+        let high = earth.at_pressure(earth.pressure_bar / 2.0);
+        assert!((high.o2_bar - earth.o2_bar / 2.0).abs() < 1e-12);
+        assert!((high.o2_pct().unwrap() - earth.o2_pct().unwrap()).abs() < 1e-9);
+        assert_eq!((high.gravity_ms2, high.r_dry, high.cp_j_kg_k), (earth.gravity_ms2, earth.r_dry, earth.cp_j_kg_k));
+        // No air.
+        let moon = PlacePhysics { gravity_ms2: 1.62, pressure_bar: 0.0, o2_bar: 0.0, ..earth };
+        assert_eq!((moon.density(0.0), moon.o2_mass_fraction(), moon.o2_pct()), (0.0, 0.0, None));
+        assert_eq!(moon.at_pressure(1.0).o2_bar, 0.0);
+        for p in [earth, mars, high, moon] {
+            assert_eq!(crate::validate::parse::<PlacePhysics>(&crate::validate::to_json(&p).unwrap()).unwrap(), p);
+        }
+        for bad in [
+            PlacePhysics { gravity_ms2: 0.0, ..earth },
+            PlacePhysics { pressure_bar: -1.0, o2_bar: -1.0, ..earth },
+            PlacePhysics { o2_bar: 2.0, ..earth },
+            PlacePhysics { r_dry: f64::NAN, ..earth },
+            PlacePhysics { cp_j_kg_k: 0.0, ..earth },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        assert!(crate::validate::parse::<PlacePhysics>("{}").is_err(), "no default place");
+    }
+
+    #[test]
     fn wade_levels() {
         let h = 1.7;
         assert_eq!(wade_level(0.0, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Dry));
@@ -307,6 +409,7 @@ mod tests {
         p.ground.surface = Surface::Snow;
         let e = p.body_env(Some(1.8));
         assert_eq!((e.lux, e.slope_deg, e.surface), (Some(100.0), Some(12.0), Some(Surface::Snow)));
+        assert_eq!((e.gravity_ms2, e.pressure_hpa), (None, None), "a point does not know its planet");
         assert!(e.check().is_ok());
     }
 

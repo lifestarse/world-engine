@@ -8,11 +8,28 @@ flows stands here, not in Rust.
 | File | What it holds |
 |---|---|
 | `library.json` | 587 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
-| `book.json` | the constants of the world, cycles, words, kinds, reactions, 20 laws, carriers and tests on kinds |
-| `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet |
-| `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney |
+| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, kinds, reactions, 20 laws, carriers and tests on kinds |
+| `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet. Their air and the planet are examples of Earth |
+| `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney. Its air is that of Earth, as an example |
 
 A charge is only an amount of energy in joules.
+
+## Whose numbers these are
+
+`world` and `cycles` in `book.json` are the **Earth preset**: gravity, air, radius, day and year of Earth. They stand only there. A scenario
+on another planet gives its own in a file of its own, which takes the place of the preset number by number:
+
+    {"world": {"g": "3.71 m s^-2", "T_air": "210 K", "p_air": "610 Pa"}, "cycles": {"day": "88775 s"}}
+
+What it does not name stays that of Earth, so name all that belong to the planet; section 8 of [GUIDE.md](GUIDE.md) lists them and shows
+a whole file. The answer says under `changed` what was replaced.
+
+In `things.json` every node `here` holds the air of Earth (77 % nitrogen, 23 % oxygen by mass), and the planet of `breaker` has the mass and
+the radius of Earth. They are examples, not rules: a thing on another planet names the gases of that planet.
+
+A formula in `library.json` takes what belongs to a planet as an input: gravity, rotation, molar mass and heat capacity of the air.
+Constants that are left are constants of nature, units, or the reference at which something was measured. A formula that was only measured
+on Earth says so under `valid`.
 
 ## Where they come from
 

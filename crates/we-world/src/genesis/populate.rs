@@ -339,11 +339,11 @@ pub(super) fn learn(st: &mut WorldState, who: PersonId, key: &str, value: String
     }
 }
 
-/// Radius of the planet in km (Earth's in a bare world), for the gravity model of origins.
-pub(super) fn radius_km(d: &Derived) -> f64 {
+/// Radius of the planet in km (that of the bare place without a planet), for the gravity model of origins.
+pub(super) fn radius_km(d: &Derived, or: &WorldOracles) -> f64 {
     d.model
         .as_ref()
-        .map_or(we_core::units::R_EARTH_M / 1000.0, |m| {
+        .map_or(or.bare.radius_m / 1000.0, |m| {
             we_contracts::ports::PlanetHandle::card(&*m.surface).radius_m / 1000.0
         })
 }
@@ -390,7 +390,7 @@ pub fn settle_new(st: &mut WorldState, or: &WorldOracles, d: &Derived, new: &BTr
     let now = st.now;
     name_people(st, or, new, events);
     events.extend(we_sim::homes::assign_new(st, new));
-    origins_and_gear(st, new, radius_km(d));
+    origins_and_gear(st, new, radius_km(d, or));
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
             continue;
@@ -423,6 +423,7 @@ pub fn populate(
             let day_min = we_sim::time::day_minutes(
                 model.sky.spin.solar_day_s.map(|s| s / 3600.0),
                 model.sky.spin.star_locked,
+                cfg.bare_place.day_min,
             );
             // [NEW] w1 8.9: the reference income of a settlement. The home income is the only local figure; it
             // holds in every settlement of the home country, and in another country as much of that
@@ -433,10 +434,9 @@ pub fn populate(
             let home_money = money_of(map.settlement(home.city_id).and_then(|s| s.country_id));
             let site_of = |id: SiteId, lod: Lod| -> Option<SiteState> {
                 let s = map.settlements.iter().find(|s| s.settlement_id == id)?;
-                let mut site = SiteState::new(id, s.lat, s.lon, now);
+                let mut site = SiteState::new(id, s.lat, s.lon, now, day_min);
                 site.name = Some(s.name.clone());
                 site.lod = lod;
-                site.day_min = day_min;
                 site.population = s.population;
                 site.tech = map.tech;
                 site.polity = s.country_id;
@@ -530,7 +530,7 @@ pub fn populate(
             (home.city_id, head)
         }
         _ => {
-            let mut site = SiteState::new(BARE_SITE, BARE_LAT, BARE_LON, now);
+            let mut site = SiteState::new(BARE_SITE, or.bare.lat, or.bare.lon, now, or.bare.day_min);
             site.lod = Lod::Active;
             site.population = cfg.bare_population;
             site.tech = spec.tech;
@@ -555,7 +555,7 @@ pub fn populate(
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids, &mut events);
     events.extend(we_sim::homes::assign(&mut st));
-    origins_and_gear(&mut st, &ids, radius_km(d));
+    origins_and_gear(&mut st, &ids, radius_km(d, or));
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {
         we_sim::langs::refresh(&mut st, s, now);

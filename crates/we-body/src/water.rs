@@ -6,7 +6,6 @@ use crate::thermal::cold_shock;
 use crate::types::{AirwayState, BodyEventKind, Cause, DeathCause, HeadPos, LocCause, Posture, Sink, Vitals};
 use crate::util::interp;
 use serde::{Deserialize, Serialize};
-use we_checks::body_ref::G;
 use we_checks::{DiceSource, RollKey};
 use we_core::id::ActorId;
 
@@ -62,14 +61,15 @@ fn deep(conscious: bool, skill: f64, wave: f64, buoyant: bool) -> HeadPos {
     }
 }
 
-/// head_position(depth, cm, posture, conscious, skill, wave, flow, buoyant).
+/// head_position(depth, cm, posture, conscious, skill, wave, flow, buoyant, g): a current of 'flow' piles up
+/// flow^2 / 2g against the body.
 #[allow(clippy::too_many_arguments)]
-pub fn head_position(depth: f64, cm: f64, posture: Posture, conscious: bool, skill: f64, wave: f64, flow: f64, buoyant: bool) -> HeadPos {
+pub fn head_position(depth: f64, cm: f64, posture: Posture, conscious: bool, skill: f64, wave: f64, flow: f64, buoyant: bool, g: f64) -> HeadPos {
     if depth <= 0.0 {
         return HeadPos::Above;
     }
     let h = cm / 100.0;
-    let level = depth + wave / 2.0 + flow * flow / (2.0 * G);
+    let level = depth + wave / 2.0 + flow * flow / (2.0 * g);
     let lie_unconscious = |level: f64| -> HeadPos {
         if buoyant && level > HEAD_DEPTH * h {
             HeadPos::Above
@@ -250,6 +250,8 @@ pub struct WaterIn {
     pub hand_exposure: f64,
     pub w_frac: f64,
     pub water_c: Option<f64>,
+    /// Gravity of the place, m/s2.
+    pub g_ms2: f64,
     /// The blood loss alone keeps the body unconscious.
     pub blood_down: bool,
 }
@@ -291,8 +293,8 @@ impl Immersion {
         }
         let conscious = vit.conscious();
         let mut head = match inp.depth_m {
-            Some(d) => head_position(d, inp.cm, inp.posture, conscious, inp.skill, inp.wave_m, inp.flow_ms, inp.buoyant),
-            None if inp.posture == Posture::Swim => head_position(10.0, inp.cm, inp.posture, conscious, inp.skill, inp.wave_m, inp.flow_ms, inp.buoyant),
+            Some(d) => head_position(d, inp.cm, inp.posture, conscious, inp.skill, inp.wave_m, inp.flow_ms, inp.buoyant, inp.g_ms2),
+            None if inp.posture == Posture::Swim => head_position(10.0, inp.cm, inp.posture, conscious, inp.skill, inp.wave_m, inp.flow_ms, inp.buoyant, inp.g_ms2),
             None => self.head,
         };
         if conscious && head == HeadPos::MouthIn && inp.skill < 10.0 && !inp.buoyant {
@@ -440,16 +442,20 @@ mod tests {
     use crate::types::BodyEvent;
     use we_core::id::WorldSeed;
     use we_core::time::Instant;
+    use we_core::units::G0;
 
     #[test]
     fn head_positions() {
-        assert_eq!(head_position(0.15, 175.0, Posture::LieDown, false, 0.0, 0.0, 0.0, false), HeadPos::Under);
-        assert_eq!(head_position(0.05, 175.0, Posture::LieDown, false, 0.0, 0.0, 0.0, false), HeadPos::Above);
-        assert_eq!(head_position(1.0, 175.0, Posture::Stand, true, 0.0, 0.0, 0.0, false), HeadPos::Above);
-        assert_eq!(head_position(3.0, 175.0, Posture::Swim, true, 0.0, 0.0, 0.0, false), HeadPos::MouthIn);
-        assert_eq!(head_position(3.0, 175.0, Posture::Swim, true, 60.0, 0.0, 0.0, false), HeadPos::Above);
-        assert_eq!(head_position(3.0, 175.0, Posture::Swim, false, 60.0, 0.0, 0.0, false), HeadPos::Under);
-        assert_eq!(head_position(3.0, 175.0, Posture::Swim, false, 60.0, 0.0, 0.0, true), HeadPos::Above);
+        assert_eq!(head_position(0.15, 175.0, Posture::LieDown, false, 0.0, 0.0, 0.0, false, G0), HeadPos::Under);
+        assert_eq!(head_position(0.05, 175.0, Posture::LieDown, false, 0.0, 0.0, 0.0, false, G0), HeadPos::Above);
+        assert_eq!(head_position(1.0, 175.0, Posture::Stand, true, 0.0, 0.0, 0.0, false, G0), HeadPos::Above);
+        assert_eq!(head_position(3.0, 175.0, Posture::Swim, true, 0.0, 0.0, 0.0, false, G0), HeadPos::MouthIn);
+        assert_eq!(head_position(3.0, 175.0, Posture::Swim, true, 60.0, 0.0, 0.0, false, G0), HeadPos::Above);
+        assert_eq!(head_position(3.0, 175.0, Posture::Swim, false, 60.0, 0.0, 0.0, false, G0), HeadPos::Under);
+        assert_eq!(head_position(3.0, 175.0, Posture::Swim, false, 60.0, 0.0, 0.0, true, G0), HeadPos::Above);
+        // 2 m/s piles up 0.20 m of water here and 1.25 m under a gravity of 1.6
+        let knee = |g: f64| head_position(0.5, 175.0, Posture::Stand, true, 0.0, 0.0, 2.0, false, g);
+        assert_eq!((knee(G0), knee(1.6)), (HeadPos::Above, HeadPos::MouthIn));
     }
 
     #[test]
@@ -469,7 +475,7 @@ mod tests {
         imm.enter(Some(28.0));
         let mut vit = Vitals::default();
         let mut out: Vec<BodyEvent> = Vec::new();
-        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down: false };
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), g_ms2: G0, blood_down: false };
         let mut t = 0.0;
         for _ in 0..4000 {
             t += 1.0;
@@ -489,7 +495,7 @@ mod tests {
     fn a_diver_comes_up_before_his_breath_runs_out() {
         let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
         let key = RollKey::new("dive");
-        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down: false };
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), g_ms2: G0, blood_down: false };
         let start = |water_c: f64| {
             let mut imm = Immersion::default();
             imm.enter(Some(water_c));
@@ -530,7 +536,7 @@ mod tests {
     fn a_diver_who_gasps_in_cold_water_comes_up_at_once() {
         let dice = DiceSource::new(WorldSeed(1), we_checks::DiceScope::Test);
         let key = RollKey::new("dive");
-        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(10.0), blood_down: false };
+        let inp = WaterIn { posture: Posture::Swim, depth_m: Some(3.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 60.0, buoyant: false, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(10.0), g_ms2: G0, blood_down: false };
         let mut imm = Immersion::default();
         imm.enter(inp.water_c);
         imm.diving = true;
@@ -608,7 +614,7 @@ mod tests {
             assert_eq!((vit.loc_cause, woke(&out), a.hypoxia_s), (after, !blood_down, 0.0));
             // the head of a drowning man is held up long enough
             let (mut vit, mut out) = faint(LocCause::Drowning);
-            let inp = WaterIn { posture: Posture::Stand, depth_m: Some(1.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: true, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), blood_down };
+            let inp = WaterIn { posture: Posture::Stand, depth_m: Some(1.0), wave_m: 0.0, flow_ms: 0.0, cm: 175.0, skill: 0.0, buoyant: true, met: 1.0, trained: 0.0, hand_exposure: 0.0, w_frac: 1.0, water_c: Some(28.0), g_ms2: G0, blood_down };
             let mut imm = Immersion::default();
             imm.enter(inp.water_c);
             imm.hypoxic_s = 10.0;

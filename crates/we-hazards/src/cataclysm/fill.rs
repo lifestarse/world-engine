@@ -153,6 +153,9 @@ pub fn validate_forced(i: usize, s: &ForcedEventSpec, planet: &PlanetInput) -> R
             return Err(InputError::new(f("scale"), "must be 1..=5"));
         }
     }
+    if s.kind == Kind::Greenhouse && planet.co2_base_ppm().is_none() {
+        return Err(InputError::new(f("kind"), "a greenhouse needs CO2 in the planet's air"));
+    }
     let main = main_param(s.kind);
     if !matches!(s.params.get(main), Some(ForcedValue::Num(_))) {
         return Err(InputError::new(f(&format!("params.{main}")), "main parameter required"));
@@ -322,7 +325,8 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
             let d = fix.n("diameter_km").unwrap_or(x);
             let draw = rng.unit();
             let vu = rng.unit();
-            let (mut body, mut rho, mut v) = if draw < 0.07 {
+            // Speeds at which these bodies hit the Earth (escape speed included).
+            let (mut body, mut rho, v_earth) = if draw < 0.07 {
                 (Impactor::Comet, 600.0, 30.0 + 30.0 * vu)
             } else if draw < 0.12 {
                 (Impactor::Iron, 7800.0, 13.0 + 9.0 * vu)
@@ -338,7 +342,7 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
                 };
             }
             rho = fix.n("density").unwrap_or(rho);
-            v = fix.n("velocity_km_s").unwrap_or(v);
+            let v = fix.n("velocity_km_s").unwrap_or_else(|| physics::entry_speed_kms(v_earth, planet.g, planet.radius_km, planet.orbital_speed_kms));
             let angle = fix.n("angle_deg").unwrap_or(physics::entry_angle_deg(rng.unit()));
             let (u1, u2) = (rng.unit(), rng.unit());
             (lat, lon) = geo::sphere_point(u1, u2);
@@ -346,7 +350,7 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
             let ocean = fix.b("ocean").unwrap_or(ou < planet.ocean_fraction) && wet;
             let d_m = d * 1000.0;
             let energy_j = physics::impact_energy_j(d_m, v * 1000.0, rho);
-            let airburst = physics::is_airburst(d_m, rho);
+            let airburst = physics::is_airburst(d_m, rho, planet.pressure_bar);
             let transient_m = if airburst { 0.0 } else { physics::transient_crater_m(d_m, v * 1000.0, rho, physics::impact::TARGET_RHO, planet.g, angle) };
             source = body.name().into();
             EventParams::Impact {
@@ -361,7 +365,7 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
                 energy_mt: energy_j / physics::J_PER_MT,
                 transient_km: transient_m / 1000.0,
                 burst_km: if airburst { physics::airburst_height_km(d_m) } else { 0.0 },
-                crater_km: if airburst { 0.0 } else { physics::final_crater_km(transient_m) },
+                crater_km: if airburst { 0.0 } else { physics::final_crater_km(transient_m, planet.g) },
             }
         }
         Kind::Flare => {
@@ -373,7 +377,8 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
             source = "sky".into();
             EventParams::Supernova {
                 distance_pc: pc,
-                ozone_loss: physics::supernova_ozone_loss(pc),
+                // No oxygen, no ozone column to lose.
+                ozone_loss: if planet.o2_bar > 0.0 { physics::supernova_ozone_loss(pc) } else { 0.0 },
                 dose_gy: physics::supernova_dose_gy(pc),
                 radiation_death: physics::supernova_radiation_death(pc),
             }
@@ -403,8 +408,11 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
         }
         Kind::Greenhouse => {
             let gtc = fix.n("gtc").unwrap_or(x);
-            let warming = physics::carbon_pulse_warming_k(gtc);
-            let forcing = physics::co2_forcing_w_m2(physics::CO2_BASE_PPM + physics::carbon_pulse_ppm(gtc), physics::CO2_BASE_PPM);
+            // The base and the moles of air are the planet's; without CO2 there is neither the tier nor a forced one.
+            let (warming, forcing) = planet.co2_base_ppm().map_or((0.0, 0.0), |base| {
+                let k = planet.gtc_per_ppm();
+                (physics::carbon_pulse_warming_k(gtc, base, k), physics::co2_forcing_w_m2(base + physics::carbon_pulse_ppm(gtc, k), base))
+            });
             let margin = physics::runaway_margin(planet.star.flux_w_m2, planet.star.albedo, forcing);
             let duration = fix.n("duration_years").unwrap_or(1e5);
             let runaway = margin <= 0.0;
@@ -493,7 +501,7 @@ pub(crate) fn fill_event(id: super::types::EventId, kind: Kind, tier: super::typ
             lat = to_deg(asin(sin(to_rad(52.0)) * sin(TAU * u)));
             lon = rng.range_f64(-180.0, 180.0);
             source = "orbit".into();
-            EventParams::StationFall { severity: sev, mass_t: mass, energy_j: physics::reentry_energy_j(mass * 1000.0), surviving_t: mass * (0.1 + 0.3 * sev), footprint_km: 30.0 + 70.0 * sev }
+            EventParams::StationFall { severity: sev, mass_t: mass, energy_j: physics::reentry_energy_j(mass * 1000.0, planet.g, planet.radius_km), surviving_t: mass * (0.1 + 0.3 * sev), footprint_km: 30.0 + 70.0 * sev }
         }
     };
     if let Some(la) = fix.lat {

@@ -33,7 +33,7 @@ pub const MEAN_DEPTH_K: f64 = 0.233;
 pub const STATION_WIDTH_EXP: f64 = 0.26;
 pub const STATION_DEPTH_EXP: f64 = 0.40;
 pub const STATION_SPEED_EXP: f64 = 1.0 - 0.26 - 0.40;
-/// Earth year in days for the default law.
+/// Earth year in days, of the reference law [`ChannelLaw::earth`] only.
 pub const EARTH_YEAR_DAYS: f64 = 365.25;
 
 /// Same recurrence on the partial-duration series (Poisson exceedances:
@@ -78,7 +78,8 @@ impl ChannelLaw {
         let depth_k = MEAN_DEPTH_K * powf(r, STATION_DEPTH_EXP - DEPTH_EXP);
         ChannelLaw { ratio: r, width_k, depth_k, speed_k: 1.0 / (width_k * depth_k) }
     }
-    /// The Earth-calibrated law (365.25 days).
+    /// Reference only (tests and fixtures): the law of a 365.25-day year. A planet has its own,
+    /// `Planet::channel_law`.
     pub fn earth() -> ChannelLaw {
         ChannelLaw::for_year(EARTH_YEAR_DAYS)
     }
@@ -113,17 +114,6 @@ impl ChannelLaw {
     }
 }
 
-/// Earth-law geometry: `depth = q^0.4/(WIDTH_K*SPEED_K)`, `width = WIDTH_K*q^0.5`;
-/// e.g. q = 100 -> (1.4701306, 67.499984).
-pub fn channel_geometry(q_bankfull_m3s: f64) -> ChannelGeometry {
-    ChannelLaw::earth().geometry(q_bankfull_m3s)
-}
-
-/// Earth-law inverse of the width law.
-pub fn channel_discharge(width_m: f64) -> f64 {
-    ChannelLaw::earth().discharge(width_m)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,7 +129,7 @@ mod tests {
         assert!(rel(law.width_k, 6.749998419102937) < 1e-9);
         assert!(rel(law.speed_k, 0.6358291109248305) < 1e-9);
         assert!(rel(partial_years(), 0.9102392266268375) < 1e-12);
-        let g = channel_geometry(100.0);
+        let g = ChannelLaw::earth().geometry(100.0);
         assert!(rel(g.depth_m, 1.4701306126388503) < 1e-9);
         assert!(rel(g.width_m, 67.49998419102937) < 1e-9);
         assert_eq!(we_core::math::round_to(law.ratio, 2), 4.71);
@@ -167,12 +157,17 @@ mod tests {
 
     #[test]
     fn guards_and_inverse() {
-        assert_eq!(channel_geometry(0.0), ChannelGeometry { depth_m: 0.0, width_m: 0.0 });
-        assert_eq!(channel_geometry(-5.0), ChannelGeometry { depth_m: 0.0, width_m: 0.0 });
-        assert_eq!(channel_discharge(0.0), 0.0);
-        assert_eq!(channel_discharge(-1.0), 0.0);
+        assert_eq!(ChannelLaw::earth().geometry(0.0), ChannelGeometry { depth_m: 0.0, width_m: 0.0 });
+        assert_eq!(ChannelLaw::earth().geometry(-5.0), ChannelGeometry { depth_m: 0.0, width_m: 0.0 });
+        assert_eq!(ChannelLaw::earth().discharge(0.0), 0.0);
+        assert_eq!(ChannelLaw::earth().discharge(-1.0), 0.0);
         for q in [0.5, 3.0, 1234.0] {
-            assert!(rel(channel_discharge(channel_geometry(q).width_m), q) < 1e-12);
+            assert!(
+                rel(
+                    ChannelLaw::earth().discharge(ChannelLaw::earth().geometry(q).width_m),
+                    q
+                ) < 1e-12
+            );
         }
         assert_eq!(bankfull_ratio(0.1), math::ln(1.0001));
         assert!((KM3Y_TO_M3S * crate::consts::YEAR_S - 1e9).abs() < 1e-3);

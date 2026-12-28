@@ -405,11 +405,17 @@ pub fn held_since(st: &WorldState, pid: PersonId) -> Option<Instant> {
     st.society.captives.get(&pid).filter(|c| is_held(c)).map(|c| c.since)
 }
 
+/// Local days of a term given in standard days (we-society `local_days`): a term is a share of a human life.
+fn custody_days(std_days: i64, day_min: u32) -> i64 {
+    we_society::law::local_days(u32::try_from(std_days).unwrap_or(u32::MAX), day_min)
+}
+
 /// Advances the open cases of one site (w1 3.24 `step`) at `at`, an instant of local day `day`: at the start of
 /// the day (daily pipeline) and at the end of every scene of the site.
 pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let code = code_of(st, site);
+    let day_min = st.sites.get(site).map_or(or.bare.day_min, |s| s.day_min);
     for i in 0..st.society.cases.len() {
         let mut case = st.society.cases[i].clone();
         if case.closed || case.site != site {
@@ -484,10 +490,10 @@ pub fn step(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay,
                     }
                     _ => {
                         out.extend(st.gap("sim.law.death_undecided", "world.law.death"));
-                        case.release_day = Some(LocalDay(day.0 + or.cfg.prison_days.max(1) * 10));
+                        case.release_day = Some(LocalDay(day.0 + custody_days(or.cfg.prison_days.max(1) * 10, day_min)));
                     }
                 },
-                Sentence::Prison => case.release_day = Some(LocalDay(day.0 + or.cfg.prison_days.max(1))),
+                Sentence::Prison => case.release_day = Some(LocalDay(day.0 + custody_days(or.cfg.prison_days.max(1), day_min))),
             }
         }
         // Custody has a duration [NEW].
@@ -655,6 +661,13 @@ mod tests {
             assert_eq!(released, [freed], "{deeds:?}");
             assert!(st.society.cases.iter().all(|c| c.closed), "{deeds:?}");
         }
+    }
+
+    /// A term is given in standard days: a planet with half the day keeps a prisoner twice as many of its days.
+    #[test]
+    fn a_term_of_custody_is_counted_in_the_days_of_the_place() {
+        assert_eq!([720, 1440, 2880].map(|day_min| custody_days(30, day_min)), [60, 30, 15]);
+        assert_eq!(custody_days(1, 2880), 1, "a begun day counts");
     }
 
     /// hazards-places#13, #14: who comes out of prison on an Active site was fed and slept there. He goes on

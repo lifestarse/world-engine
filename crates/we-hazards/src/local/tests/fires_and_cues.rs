@@ -45,12 +45,12 @@ pub(super) fn drought_prices() {
     let (places, people, hearths) = town();
     let d = dice(3);
     let params = HazardParams::default();
-    let dry = FixedWeather(hour(25.0, 30.0), MonthClimate { precip_mm: 10.0, norm_precip_mm: 80.0, spi3: -2.0 });
+    let dry = FixedWeather(hour(25.0, 30.0), MonthClimate { precip_mm: 10.0, norm_precip_mm: 80.0, spi3: -2.0, months_per_year: 12.0 });
     let ctx = SettlementCtx { site: &site, tables: &t, weather: &dry, day_min: 1440, settle_km: 1.0, tech: TechTier::Modern, places: &places, people: &people, hearths: &hearths, dice: &d, params: &params };
     let mut l = HazardLedger::new();
     daily(&mut l, &ctx, 0);
     assert!(price_factor(&l, Good::Grain) > 1.0);
-    let wet = FixedWeather(hour(25.0, 30.0), MonthClimate { precip_mm: 80.0, norm_precip_mm: 80.0, spi3: 0.5 });
+    let wet = FixedWeather(hour(25.0, 30.0), MonthClimate { precip_mm: 80.0, norm_precip_mm: 80.0, spi3: 0.5, months_per_year: 12.0 });
     let ctx = SettlementCtx { weather: &wet, ..ctx };
     daily(&mut l, &ctx, 1);
     assert_eq!(price_factor(&l, Good::Grain), 1.0);
@@ -60,6 +60,7 @@ pub(super) fn drought_prices() {
 pub(super) fn scene_resolve_then_daily_skips() {
     let mut site = Site::flat(Biome::Grassland);
     site.coast_km = Some(1.0);
+    site.sea_depth_m = Some(4000.0);
     site.elev_m = 1.0;
     let t = HazardTables { quakes: vec![QuakeRow { mw: 9.2, dist_km: 60.0, kind: BoundaryKind::Subduction, sea: true, rate: 1e6 }], ..no_tables() };
     let (places, people, hearths) = town();

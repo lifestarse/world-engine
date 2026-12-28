@@ -14,7 +14,7 @@ use we_sim::{PersonInit, Relation, SiteState, WorldOracles, WorldState};
 
 fn site(st: &mut WorldState, n: u32, polity: Option<u32>) -> SiteId {
     let id = SiteId { cell: we_core::id::CellId(n), nth: 0 };
-    let mut s = SiteState::new(id, 50.0, 10.0, st.now);
+    let mut s = SiteState::new(id, 50.0, 10.0, st.now, 1440);
     s.polity = polity.map(PolityId);
     st.add_site(s);
     id

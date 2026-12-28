@@ -15,7 +15,8 @@ use std::collections::BTreeSet;
 use we_checks::actor::Capacities;
 use we_core::math;
 
-/// Earth day, minutes: physiological rates use it (s06 3.0).
+/// 24 h in minutes, the unit of the measured physiological rates (s06 3.0): a reference of the human body, not the
+/// planet's day.
 pub const EARTH_DAY_MIN: f64 = 1440.0;
 
 // ---------------------------------------------------------------- two-process sleep model

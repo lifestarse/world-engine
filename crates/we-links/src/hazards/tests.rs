@@ -21,8 +21,7 @@ fn the_scene_reads_the_ledger_on_the_local_clock_of_the_site() {
         let run = |until: i64| {
             let mut st = WorldState::new(SEED, Instant::at_minute(origin));
             st.now = at;
-            let mut ss = SiteState::new(site, 45.0, lon, at);
-            ss.day_min = day_min;
+            let mut ss = SiteState::new(site, 45.0, lon, at, day_min);
             let mut s = scene("local_clock");
             s.start = at;
             s.minute = at.minute().0;
@@ -58,7 +57,7 @@ const SITE: SiteId = SiteId { cell: CellId(0), nth: 0 };
 /// starts at ledger minute 0.
 fn world_at_site(events: Vec<HazardEvent>) -> (WorldState, crate::registry::LinkWorldData) {
     let (mut st, link) = world();
-    let mut ss = SiteState::new(SITE, 45.0, 0.0, start());
+    let mut ss = SiteState::new(SITE, 45.0, 0.0, start(), 1440);
     ss.hazard_site = Some(hz::Site::flat(we_planet::Biome::Grassland));
     ss.hazards.events = events;
     st.sites.insert(SITE, ss);

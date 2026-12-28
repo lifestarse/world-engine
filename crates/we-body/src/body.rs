@@ -80,13 +80,14 @@ impl Default for BodyAction {
 /// World context of a step.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepCtx {
-    /// Minutes in a world day (EARTH 1440).
+    /// Minutes in a day of the planet.
     pub day_min: f64,
     /// Local time of day at the step start, minutes.
     pub local_min: f64,
 }
 
 impl Default for StepCtx {
+    /// Noon of a day of 24 h: a fixture for tests. A world passes the day of its planet.
     fn default() -> Self {
         StepCtx { day_min: 1440.0, local_min: 12.0 * 60.0 }
     }
@@ -363,10 +364,11 @@ impl Body {
         Floater { kg: self.profile.kg, fat_frac: self.profile.fat_frac, height_m: self.profile.cm / 100.0, age: self.profile.age, sex: self.profile.sex }
     }
 
-    /// Floats with head out (own buoyancy, gear, aids or someone holding).
-    pub fn buoyant(&self, rho: f64, p: &BodyParams) -> bool {
-        let n = buoyancy_n(&self.floater(), gear_in_water_kg(&self.clothing.armor), float_share(&self.clothing.floats), Lungs::Normal, rho);
-        self.water.held_by.is_some() || n >= head_support_n(self.profile.kg, p)
+    /// Floats with head out (own buoyancy, gear, aids or someone holding) in water of density 'rho' under gravity
+    /// 'g', m/s2.
+    pub fn buoyant(&self, rho: f64, g: f64, p: &BodyParams) -> bool {
+        let n = buoyancy_n(&self.floater(), gear_in_water_kg(&self.clothing.armor), float_share(&self.clothing.floats), Lungs::Normal, rho, g);
+        self.water.held_by.is_some() || n >= head_support_n(self.profile.kg, g, p)
     }
 
     fn step_met(&self, act: &BodyAction) -> f64 {
@@ -387,7 +389,8 @@ impl Body {
         act.met.unwrap_or(1.0).max(1.0)
     }
 
-    /// Advance the body by dt seconds; events appended to 'out'.
+    /// Advance the body by dt seconds; events appended to 'out'. Gravity and air pressure come from 'env'; where it
+    /// has none the reference value stands in and `gaps` says so (gravity counts in water, pressure in air).
     pub fn step(&mut self, dt: f64, env: &we_contracts::body::BodyEnv, act: &BodyAction, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) {
         if !(dt > 0.0) {
             return;

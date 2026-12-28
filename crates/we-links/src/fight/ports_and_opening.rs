@@ -52,8 +52,8 @@ impl FightPorts for ScenePorts {
     fn aid(&self, helper: &ActorSheet, patient: &ActorSheet, kind: AidKind, rng: Stream) -> Known<AidResult> {
         self.kernel.aid(helper, patient, kind, rng)
     }
-    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
-        self.kernel.fall_wound(sheet, height_m, surface, rng)
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, gravity_ms2: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
+        self.kernel.fall_wound(sheet, height_m, gravity_ms2, surface, rng)
     }
     /// C5: the scene's moment, never a constant.
     fn step_seconds(&self, _kind: SceneKind) -> f64 {
@@ -196,12 +196,13 @@ impl FightPorts for ScenePorts {
 }
 
 /// \[NEW\] The body environment of the scene's fight: the light, slope and surface of the scene's
-/// point (requests/we-body.md 2); without an env they stay unknown. Air, water, wind and radiant heat
+/// point (requests/we-body.md 2), with the gravity and the air pressure of the place; without an env
+/// light and ground stay unknown. Air temperature, water, wind and radiant heat
 /// are left out on purpose: they would switch on the fight kernel's thermal model next to the world's
 /// own body tick.
 pub(super) fn fight_body_env(s: &Scene) -> BodyEnv {
     let ground = s.env.as_ref().map(|e| &e.ground);
-    BodyEnv { lux: s.lux(), slope_deg: ground.map(|g| g.slope_deg), surface: ground.map(|g| g.surface), ..BodyEnv::default() }
+    BodyEnv { lux: s.lux(), slope_deg: ground.map(|g| g.slope_deg), surface: ground.map(|g| g.surface), gravity_ms2: Some(s.gravity), pressure_hpa: s.air_bar.map(|p| 1000.0 * p), ..BodyEnv::default() }
 }
 
 /// The ground and light the fighters move on (w2 3.11 "locomotion env"): the slope, surface and light of

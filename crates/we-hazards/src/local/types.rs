@@ -37,7 +37,7 @@ pub struct HazardHour {
 }
 
 impl HazardHour {
-    /// A calm dry hour (tests and fixtures).
+    /// A calm dry hour at the Earth's sea level (tests and fixtures).
     pub fn calm(temp_c: f64, rh_pct: f64) -> HazardHour {
         HazardHour { temp_c, rh_pct, vapor_hpa: 8.0, pressure_hpa: 1013.25, ..HazardHour::default() }
     }
@@ -53,7 +53,8 @@ impl HazardHour {
         we_environ::weather::WeatherHour {
             temp_c: fin(self.temp_c),
             vapor_hpa: pos(self.vapor_hpa),
-            pressure_hpa: if self.pressure_hpa > 0.0 { self.pressure_hpa } else { 1013.25 },
+            // As it is: 0 is no air, and a pressure that is no number stops the step of the hour.
+            pressure_hpa: self.pressure_hpa,
             wind_ms: pos(self.wind_ms),
             wind_from_deg: fin(self.wind_dir_deg),
             gust_ms: pos(self.gust_ms),
@@ -97,6 +98,8 @@ pub struct MonthClimate {
     pub precip_mm: f64,
     pub norm_precip_mm: f64,
     pub spi3: f64,
+    /// Months of the planet's year (its calendar); 0 = not known.
+    pub months_per_year: f64,
 }
 
 /// One tracked wildfire.
@@ -160,10 +163,10 @@ pub struct HazardState {
     /// stepped, or a day or an hour was missed since. Backward compatible: absent reads as None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snow_unseen_mm: Option<f64>,
-    /// New snow depth cm, last 3 days (oldest first).
-    pub hn: [f64; 3],
-    /// Water input mm, last 3 days (oldest first).
-    pub in3: [f64; 3],
+    /// New snow depth cm, one value per world day (oldest first), as many as 3 days of 24 h need, at least 3.
+    pub hn: Vec<f64>,
+    /// Water input mm, world days as in `hn`.
+    pub in3: Vec<f64>,
     /// Hourly water input, last 72 hours (s10 9.18: bounded ring).
     pub rain72: VecDeque<f64>,
     pub stage: f64,
@@ -185,8 +188,8 @@ impl Default for HazardState {
             swe_mm: 0.0,
             snow_melted: false,
             snow_unseen_mm: None,
-            hn: [0.0; 3],
-            in3: [0.0; 3],
+            hn: vec![0.0; 3],
+            in3: vec![0.0; 3],
             rain72: VecDeque::new(),
             stage: 0.0,
             fires: Vec::new(),
@@ -228,6 +231,8 @@ pub enum HazardKind {
     Landslide { n: u32, roll: f64 },
     Mudflow { n: u32, roll: f64 },
     Avalanche { n: u32, roll: f64 },
+    /// `gust_ms` is the gust in air of the reference density of the damage curves that presses as hard as the
+    /// strongest gust of the day did (`physics::sky::equal_pressure_gust`); the raw one is `DaySummary::gust_max`.
     Storm { gust_ms: f64, level: u8, trees: f64, cover: f64 },
     Flood { depth_m: f64, rise_m_h: f64, fast: bool, onset: bool, flow_ms: f64 },
     Thunder { hours: u32, ng: f64 },

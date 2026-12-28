@@ -30,8 +30,15 @@ use we_core::math;
 
 pub type Year = i64;
 
-/// s04 B.1 POLITY_VERSION (2) + 1 for the continuous Rust variant.
-pub const POLITY_VERSION: u32 = 3;
+/// s04 B.1 POLITY_VERSION (2) + 1 for the continuous Rust variant + 1 for the days, months and seasons of
+/// the planet (`SimConfig`) and events stamped with a share of the year.
+pub const POLITY_VERSION: u32 = 4;
+/// The polity year (C4) is an accounting unit of 365 standard days on every planet, like its 12 accounting
+/// months where the sky gives no calendar. The planet's days, months and seasons are laid over it.
+pub const POLITY_YEAR_STD_DAYS: f64 = 365.0;
+pub const ACCOUNT_MONTHS: u32 = 12;
+/// Tilt above which a planet has seasons, degrees (the rule of the weather model).
+pub const SEASON_MIN_TILT_DEG: f64 = 3.0;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -307,23 +314,67 @@ pub struct SimConfig {
     /// saves written before it existed (read as 0).
     #[serde(default)]
     pub res_more: Vec<[f64; 3]>,
+    /// Local days of the planet in one polity year (standard days where the sun stands still).
+    pub days_per_year: f64,
+    /// Years of the planet in one polity year.
+    pub planet_years_per_year: f64,
+    /// The polity year whose start is the epoch of the sky.
+    pub season_origin: Year,
+    /// Last northern spring equinox at or before the epoch, in years of the planet (<= 0).
+    pub equinox_offset_years: f64,
+    /// Months in one polity year: the calendar months of the planet that fit into it.
+    pub months: u32,
+    /// The planet has seasons: a sky, a tilt and a sun that is not locked.
+    pub seasons: bool,
 }
 
 impl SimConfig {
-    pub fn new(geo: &PolityGeo, s: &Surface, sp: &Species, seed: u64) -> SimConfig {
+    /// `origin_year`: the polity year that starts at the epoch of the planet's sky (the year the world starts in).
+    pub fn new(geo: &PolityGeo, s: &Surface, sp: &Species, seed: u64, origin_year: Year) -> SimConfig {
+        let cal = s.calendar;
+        let locked = cal.is_some_and(|c| c.tidally_locked);
+        let planet_years_per_year = POLITY_YEAR_STD_DAYS / s.year_days;
         SimConfig {
             seed,
             tier: geo.tier,
             lifespan_y: sp.lifespan_y.max(2.0),
             maturity_y: sp.maturity_y.clamp(0.5, sp.lifespan_y.max(2.0) - 0.5),
             comm: comm_factor(sp.communication),
-            fire: sp.fire_possible(0.21),
+            fire: sp.fire_possible(s.o2_bar),
             radius_km: s.radius_km,
             pos: geo.sites.iter().map(|x| s.xyz[x.cell as usize]).collect(),
             lat: geo.sites.iter().map(|x| s.lat[x.cell as usize]).collect(),
             res: geo.sites.iter().map(|x| { let c = x.cell as usize; [s.salt[c], s.iron[c], s.coal[c], s.copper[c]] }).collect(),
             res_more: geo.sites.iter().map(|x| { let c = x.cell as usize; [s.tin[c], s.fertile[c], s.fresh[c]] }).collect(),
+            days_per_year: if locked { POLITY_YEAR_STD_DAYS } else { POLITY_YEAR_STD_DAYS * 24.0 / s.solar_day_h },
+            planet_years_per_year,
+            season_origin: origin_year,
+            equinox_offset_years: cal.map_or(0.0, |c| c.equinox_offset_s / (s.year_days * 86_400.0)),
+            months: cal.map_or(ACCOUNT_MONTHS, |c| (math::round_half_even(f64::from(c.months) * planet_years_per_year) as u32).max(1)),
+            // A tilt above 90 degrees is a backward spin with the same seasons as its supplement.
+            seasons: cal.is_some_and(|c| !c.tidally_locked && c.obliquity_deg.min(180.0 - c.obliquity_deg) > SEASON_MIN_TILT_DEG),
         }
+    }
+
+    /// Local days that begin in one polity year, the last one cut by its end.
+    pub fn local_days(&self) -> u32 {
+        ((self.days_per_year - 1e-9).ceil() as u32).max(1)
+    }
+
+    /// Share of the planet's year since its northern spring equinox, 0..1, at the share 'frac' of a polity
+    /// year; None on a planet without seasons.
+    pub fn season_phase(&self, year: Year, frac: f64) -> Option<f64> {
+        self.seasons.then(|| (((year - self.season_origin) as f64 + frac) * self.planet_years_per_year - self.equinox_offset_years).rem_euclid(1.0))
+    }
+
+    /// Months of one year of the planet.
+    pub fn season_months(&self) -> f64 {
+        f64::from(self.months) / self.planet_years_per_year
+    }
+
+    /// Months from the start of a polity year to its first harvest; None on a planet without seasons.
+    pub fn harvest_month(&self, year: Year, north: bool) -> Option<f64> {
+        self.season_phase(year, 0.0).map(|p| (crate::card::harvest_phase(north) - p).rem_euclid(1.0) * self.season_months())
     }
 }
 

@@ -4,7 +4,7 @@
 use super::collision::{giant_radius_km, rocky_radius_km};
 use super::consts::{AU_KM, DEG, MEARTH_KG, MJUP_KG, MSUN_KG, MU_SUN, RSUN_KM};
 use super::kepler::period_years;
-use super::secular::{precession_constant, SecularModel, Spin};
+use super::secular::{precession_constant, spin_ellipticity, SecularModel, Spin};
 use super::system::*;
 use crate::domains;
 use crate::error::{AstroError, AstroResult};
@@ -231,8 +231,8 @@ fn draw_system(stream: Stream, star: &Star, attempt: u32) -> StarSystem {
     let mut sr = stream.domain(domains::ORBITS_SPIN).sub(attempt).seq();
     let rotation = sr.range_f64(18.0, 32.0);
     let obliquity = sr.range_f64(12.0, 34.0);
-    let ellipticity = 0.0033 * (24.0 / rotation) * (24.0 / rotation);
     let home = &planets[home_idx];
+    let ellipticity = spin_ellipticity(home.mass_kg, home.radius_km, rotation);
     let home_moons: Vec<(f64, f64, f64)> = moons.iter().filter(|m| m.parent == home.name).map(|m| (m.mass_kg, m.a_km, m.e)).collect();
     let alpha = precession_constant(star_mass, home.a_au, rotation, ellipticity, &home_moons, home.mass_kg);
     let pole_longitude = sr.range_f64(0.0, 360.0);

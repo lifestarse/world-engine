@@ -5,8 +5,27 @@ use crate::geo::tests::geo;
 
 pub(crate) fn sim(tier: TechTier) -> PolitySim {
     let (s, g) = geo(tier);
-    let cfg = SimConfig::new(&g, &s, &Species::human(), 5);
+    let cfg = SimConfig::new(&g, &s, &Species::human(), 5, 1000);
     PolitySim::genesis(Arc::new(g), cfg, 1000)
+}
+
+/// The medieval simulator on the test planet with other conditions.
+pub(crate) fn sim_on(change: impl FnOnce(&mut we_contracts::world::PlanetConditions)) -> PolitySim {
+    let h = crate::engine::tests::handle();
+    let mut c = crate::engine::tests::conditions(&h);
+    change(&mut c);
+    let s = Surface::from_handle(&h, &c).unwrap();
+    let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval);
+    let cfg = SimConfig::new(&g, &s, &Species::human(), 5, 1000);
+    PolitySim::genesis(Arc::new(g), cfg, 1000)
+}
+
+/// Fire needs the oxygen of the planet the polity stands on.
+#[test]
+fn fire_follows_the_oxygen_of_the_planet() {
+    let (s, g) = geo(TechTier::Medieval);
+    let fire = |o2_bar: f64| SimConfig::new(&g, &Surface { o2_bar, ..s.clone() }, &Species::cave(), 5, 0).fire;
+    assert!(fire(0.21) && fire(0.10) && !fire(0.09) && !fire(0.0));
 }
 
 #[test]
@@ -35,7 +54,7 @@ fn three_centuries_keep_the_invariants_and_things_happen() {
     assert_ne!(f0, s.fingerprint());
     for e in &s.log.events {
         *kinds.entry(e.kind).or_default() += 1;
-        assert!(e.day < 365);
+        assert!((0.0..1.0).contains(&e.frac) && e.t().floor() as Year == e.year);
     }
     for k in [PKind::WarDeclared, PKind::Peace, PKind::Succession, PKind::ProvinceLost, PKind::Alliance, PKind::TradeTreaty, PKind::Epidemic] {
         assert!(kinds.get(&k).copied().unwrap_or(0) > 0, "no {k:?}: {kinds:?}");
@@ -168,7 +187,7 @@ fn py_new_capital_grows_gradually() {
 #[test]
 fn from_owners_splits_exclaves_and_keeps_people() {
     let (sf, g) = geo(TechTier::Medieval);
-    let cfg = SimConfig::new(&g, &sf, &Species::human(), 5);
+    let cfg = SimConfig::new(&g, &sf, &Species::human(), 5, 500);
     let n = g.provs.len();
     // two labels in a checker pattern: almost every label is disconnected.
     let owners: Vec<Option<u32>> = (0..n).map(|p| Some((p % 2) as u32)).collect();
@@ -235,7 +254,7 @@ fn five_centuries_at_three_tiers_keep_the_polity_invariants() {
         let mut kinds: BTreeMap<PKind, usize> = BTreeMap::new();
         for e in &s.log.events {
             *kinds.entry(e.kind).or_default() += 1;
-            assert!(e.year <= 1500 && e.day < 365, "{tier:?}: {e:?}");
+            assert!(e.year <= 1500 && (0.0..1.0).contains(&e.frac), "{tier:?}: {e:?}");
         }
         assert!(kinds.values().sum::<usize>() > 0, "{tier:?}: nothing happened in 500 years");
         assert!(kinds.get(&PKind::WarDeclared).copied().unwrap_or(0) > 0, "{tier:?}: no war in 500 years: {kinds:?}");

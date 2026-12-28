@@ -336,7 +336,7 @@ mod tests {
     fn a_way_of_no_length_takes_the_least_minute_and_a_walker() {
         let (mut st, _) = crate::fixtures::world();
         let site = SiteId { cell: CellId(1), nth: 0 };
-        st.add_site(SiteState::new(site, 50.0, 10.0, st.now));
+        st.add_site(SiteState::new(site, 50.0, 10.0, st.now, 1440));
         let mut or = WorldOracles::bare();
         or.weather = Some(Arc::new(Still { air_c: 10.0, snow_mm_h: 0.0 }));
         let mut init = PersonInit::new("hook.door", site);
@@ -365,7 +365,7 @@ mod tests {
     fn a_world_move_takes_the_road_minutes_of_the_settlement() {
         let (mut st, _) = crate::fixtures::world();
         let site = SiteId { cell: CellId(1), nth: 0 };
-        st.add_site(SiteState::new(site, 50.0, 10.0, st.now));
+        st.add_site(SiteState::new(site, 50.0, 10.0, st.now, 1440));
         let mut or = WorldOracles::bare();
         let mut init = PersonInit::new("hook.pace", site);
         init.age = Some(30.0);

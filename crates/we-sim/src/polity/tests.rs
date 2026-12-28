@@ -440,9 +440,22 @@ fn the_loss_of_many_days_is_the_loss_of_each() {
     for _ in 0..365 {
         left *= 1.0 - 0.0005;
     }
-    assert!((loss_over(0.0005, 365) - (1.0 - left)).abs() < 1e-12);
-    assert!((loss_over(0.0005, 1) - 0.0005).abs() < 1e-15);
-    assert_eq!([loss_over(1.0, 0), loss_over(1.0, 9), loss_over(2.0, 9), loss_over(0.0, 9), loss_over(f64::NAN, 9)], [0.0, 1.0, 1.0, 0.0, 0.0]);
+    assert!((loss_over(0.0005, 365.0) - (1.0 - left)).abs() < 1e-12);
+    assert_eq!(loss_over(0.0005, 1.0), 0.0005);
+    assert_eq!([loss_over(1.0, 0.0), loss_over(1.0, 9.0), loss_over(2.0, 9.0), loss_over(0.0, 9.0), loss_over(f64::NAN, 9.0)], [0.0, 1.0, 1.0, 0.0, 0.0]);
+}
+
+/// A war takes its share of the time, not of the sunrises: ten days of 36 h are fifteen of 24 h.
+#[test]
+fn the_loss_of_a_day_goes_by_the_length_of_the_local_day() {
+    let site = crate::tests::site_a();
+    let (mut st, _) = men();
+    assert_eq!(std_days(&st, site, 365), 365.0);
+    st.sites.get_mut(site).expect("a").day_min = 2160;
+    assert_eq!(std_days(&st, site, 10), 15.0);
+    assert!((loss_over(0.0005, std_days(&st, site, 1)) - (1.0 - 0.9995f64.powf(1.5))).abs() < 1e-12);
+    st.sites.get_mut(site).expect("a").day_min = 720;
+    assert!(loss_over(0.0005, std_days(&st, site, 1)) < 0.0005);
 }
 
 /// Soldiers fall in the year of their muster already, at the step, and nobody else does.

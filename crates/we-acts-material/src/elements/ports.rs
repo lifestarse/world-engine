@@ -103,6 +103,10 @@ pub struct LocalPorts {
     /// Shelter quality at a place (0..1).
     pub shelters: BTreeMap<String, f64>,
     pub air_c: f64,
+    /// [NEW] Boiling point of water at the air pressure of the place, deg C. None = the world has not told it:
+    /// then no water is heated (`boil_unknown`), for nobody knows where it would boil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boil_c: Option<f64>,
 }
 
 impl Default for LocalPorts {
@@ -119,6 +123,7 @@ impl Default for LocalPorts {
             ice_holes: BTreeSet::new(),
             shelters: BTreeMap::new(),
             air_c: DEFAULT_AIR_C,
+            boil_c: None,
         }
     }
 }
@@ -186,8 +191,9 @@ fn share(c: &PortCall) -> f64 {
 }
 
 impl LocalPorts {
-    pub fn new(air_c: f64) -> LocalPorts {
-        LocalPorts { air_c, ..LocalPorts::default() }
+    /// Ports of a place with air of 'air_c' deg C where water boils at 'boil_c' deg C.
+    pub fn new(air_c: f64, boil_c: f64) -> LocalPorts {
+        LocalPorts { air_c, boil_c: Some(boil_c), ..LocalPorts::default() }
     }
 
     fn role(c: &PortCall, names: &[&str]) -> Option<String> {
@@ -247,7 +253,6 @@ impl LocalPorts {
         let p_w = fire.power_w() * HEAT_EFFICIENCY;
         let target = Self::role(c, &["patient"]).unwrap_or_else(|| format!("{}.pot", here(c)));
         let t0 = self.temp(&target);
-        let boil = ph.boil_c_sea_level;
         let water_kg = self.water_l.get(&target).copied().map(|l| l * ph.water_kg_l);
         let mut out = Vec::new();
         if c.cls == "el.melt_snow" {
@@ -269,6 +274,12 @@ impl LocalPorts {
         }
         let m = water_kg.or(c.amount).unwrap_or(1.0).max(1e-6);
         let to_boil = c.manner.as_deref() == Some("to_boil");
+        // Only a dry thing gets hot without water that could boil.
+        let boil = match self.boil_c.filter(|b| b.is_finite()) {
+            Some(b) => b,
+            None if water_kg.is_none() && !to_boil => t0,
+            None => return fail("boil_unknown"),
+        };
         let need_boil = (m * ph.water_c_j_kg_k * (boil - t0)).max(0.0);
         // A partial grade delivers half the heat in the same time.
         let p_eff = p_w * g;

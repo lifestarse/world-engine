@@ -20,7 +20,7 @@ use we_core::units::Money;
 
 /// Ethanol of one drink when the request names none \[NEW\] \[unverified\]: 14 g (a US standard drink).
 pub const DRINK_ETHANOL_G: f64 = 14.0;
-/// Days to repay a loan when the request names none \[NEW\] \[unverified\].
+/// Local days to repay a loan when the request names none \[NEW\] \[unverified\].
 pub const LOAN_DAYS: i64 = 30;
 
 fn ok(effects: Vec<Effect>) -> HookResult {
@@ -173,7 +173,9 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 return Some(fail("args.amount"));
             }
             let days = arg(call, "due_days").and_then(|v| v.as_i64()).unwrap_or(LOAN_DAYS).max(0);
-            let due = Some(call.start.saturating_add(Span::minutes(days.saturating_mul(1440))));
+            // The term is counted in the days of the place where the loan is made.
+            let day = i64::from(st.clock_of(me_p).day_minutes());
+            let due = Some(call.start.saturating_add(Span::minutes(days.saturating_mul(day))));
             let id = we_contracts::keys::ObligationId(st.obligations.next.max(1));
             match call.fixed {
                 "debt" => ok(vec![
@@ -293,7 +295,7 @@ mod tests {
         let now = Instant::at_minute(10_000);
         let site = SiteId { cell: CellId(7), nth: 0 };
         let mut st = WorldState::new(WorldSeed(8), now);
-        st.add_site(SiteState::new(site, 45.0, 10.0, now));
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
         let [me, you, third] = ["a", "b", "c"].map(|name| {
             let mut init = PersonInit::new(name, site);
             init.age = Some(30.0);
@@ -309,6 +311,34 @@ mod tests {
             assert!(out.done, "owner {owner:?}: {:?}", out.verdict);
             let it = st.items.get(item).expect("item");
             assert_eq!((&it.at, it.owner), (&in_hand(you), after), "owner before: {owner:?}");
+        }
+    }
+
+    /// A loan of ten days is due after ten sunrises of the place, however long its day is.
+    #[test]
+    fn a_loan_runs_in_local_days() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId { cell: CellId(7), nth: 0 };
+        for day_min in [1440, 2160] {
+            let mut st = WorldState::new(WorldSeed(8), now);
+            st.add_site(SiteState::new(site, 45.0, 10.0, now, day_min));
+            let [me, you] = ["a", "b"].map(|name| {
+                let mut init = PersonInit::new(name, site);
+                init.age = Some(30.0);
+                ActorId::Person(st.add_person(&or, init).expect("person").0)
+            });
+            let mut req = ActionRequest::new(me, VerbKey::new("lend").expect("verb"));
+            req.target = Some(TargetRef::Actor(you));
+            req.args = SimpleValue::of(&serde_json::json!({ "amount": 5, "due_days": 10 })).expect("args");
+            let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
+            let call = PortCall { req: &req, entry, port: "obligations.add", fixed: "debt", degree: None, start: now };
+            let done = local_port(&mut st, &or, &call).expect("a local port");
+            let due = done.effects.iter().find_map(|e| match e {
+                Effect::Obligation { op: ObligationOp::Create { due, .. } } => Some(*due),
+                _ => None,
+            });
+            assert_eq!(due, Some(Some(now.saturating_add(Span::minutes(10 * i64::from(day_min))))), "{day_min}");
         }
     }
 

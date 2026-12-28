@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_contracts::body::BodyEnv;
+use we_contracts::config::BarePlace;
+use we_contracts::env::PlacePhysics;
 use we_contracts::keys::PolityId;
 use we_contracts::laws::{LawSet, Laws};
 use we_contracts::polity::SocietyFault;
@@ -13,6 +15,9 @@ use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
+
+/// Hectopascals in a bar (a unit).
+pub(crate) const HPA_PER_BAR: f64 = 1000.0;
 
 /// What daily life needs to know about a country in one year (w1 3.22.1). The future is never exposed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +115,10 @@ pub trait WeatherOracle {
     /// Monthly precipitation against its normal and SPI-3 of the month containing `at` (drought, s10 2.4).
     /// None = unknown (the hazards day is a gap).
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_hazards::local::MonthClimate> {
+        None
+    }
+    /// \[NEW\] Air pressure at the ground of a point, hPa. None = this oracle does not know it.
+    fn pressure_hpa(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<f64> {
         None
     }
 }
@@ -262,7 +271,7 @@ pub struct SimConfig {
     pub fine_permille: Option<u16>,
     /// `world.law.death`: executions are carried out. None = undecided (gap).
     pub death_penalty: Option<bool>,
-    /// Custody length of a prison sentence in local days \[NEW\] (w1 8.10) \[unverified\].
+    /// Custody length of a prison sentence in standard days of 24 h, as in we-society \[NEW\] (w1 8.10) \[unverified\].
     pub prison_days: i64,
     /// Days of one site simulated in detail per catch-up; older days are folded into a Rollup.
     pub max_catchup_days: u32,
@@ -272,7 +281,8 @@ pub struct SimConfig {
     pub offscreen_kcal_per_kg: f64,
     /// Off-screen daily water, ml per kg of body mass \[NEW\] \[unverified\].
     pub offscreen_ml_per_kg: f64,
-    /// Share of drafted soldiers lost per day of an open war \[NEW\] (w1 8.10) \[unverified\].
+    /// Share of drafted soldiers lost per standard day (24 h) of an open war \[NEW\] (w1 8.10)
+    /// \[unverified\]; a longer or shorter local day takes its share (`polity::loss_over`).
     pub war_loss_per_day: f64,
     /// `env.mud_rain_mm` (s01 3.9): rain over the last `MOIST_H` hours that makes earth mud, mm.
     /// None = no owner value (DECISIONS.md 22): rain never makes mud, and the gap `sky::MUD_GAP` says so.
@@ -328,6 +338,9 @@ pub struct WorldOracles {
     /// \[NEW\] Constant outdoor light of a world without a planet model, lx (`EngineConfig::bare_lux`).
     /// None = no owner value: the light is unknown. Not read when `model` is set (`sky::lux_at`).
     pub bare_lux: Option<f64>,
+    /// \[NEW\] The place of a world without a planet model (gravity, air, sun, radius, day and year): the one
+    /// source of these values there. Not read when `model` is set (`place`).
+    pub bare: BarePlace,
     /// Settlement roads (commute lead); None = unknown, no lead.
     pub roads: Option<Arc<dyn RoadOracle>>,
     /// The names generator (person names of the newborn and of materialised residents) \[NEW\].
@@ -343,7 +356,28 @@ pub struct WorldOracles {
 impl WorldOracles {
     /// No planet model, no polity, no weather: every dependent read yields a gap.
     pub fn bare() -> WorldOracles {
-        WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default(), laws: Arc::new(LawSet::default()) }
+        WorldOracles { model: None, cataclysm: None, polity: None, weather: None, bare_lux: None, bare: BarePlace::default(), roads: None, names: Arc::new(we_names::NameService::default_service()), judge: we_checks::Judge::standard(), mind: we_mind::MindConfig::default(), body: we_body::params::BodyParams::default(), cfg: SimConfig::default(), laws: Arc::new(LawSet::default()) }
+    }
+
+    /// \[NEW\] Gravity and air at a point of the world at `at`. With a planet model: its sea-level air at the
+    /// local pressure of the hour; None when no weather tells that pressure (a gap of whoever needs it, never
+    /// a standard air). Without a model: the place of the bare world (`bare`).
+    pub fn place(&self, _st: &WorldState, lat: f64, lon: f64, at: Instant) -> Option<PlacePhysics> {
+        self.place_at(lat, lon, at)
+    }
+
+    /// \[NEW\] Gravity at the surface of the world, m/s2: of the planet, or of the bare place.
+    pub fn gravity_ms2(&self) -> f64 {
+        self.model.as_ref().map_or(self.bare.physics.gravity_ms2, |m| m.conditions.gravity_g * we_core::units::G0)
+    }
+
+    /// `place`, which needs nothing of the state.
+    pub(crate) fn place_at(&self, lat: f64, lon: f64, at: Instant) -> Option<PlacePhysics> {
+        let Some(m) = self.model.as_ref() else {
+            return Some(self.bare.physics);
+        };
+        let hpa = self.weather.as_ref()?.pressure_hpa(lat, lon, at).filter(|p| p.is_finite() && *p >= 0.0)?;
+        Some(m.conditions.sea_level().at_pressure(hpa / HPA_PER_BAR))
     }
 
     /// \[NEW\] What a physical law reads in this world: its numbers and the material table (DECISIONS.md 70).

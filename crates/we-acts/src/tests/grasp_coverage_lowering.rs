@@ -208,7 +208,7 @@ pub(super) fn bls_comparison() {
     t.by_major.insert(5, 4.0 * 3600.0);
     t.by_major.insert(18, 1.4 * 3600.0);
     t.total_s = 15.4 * 3600.0;
-    let c = compare_bls(&t, 1.0);
+    let c = compare_bls(&t, 1.0, 24.0);
     assert_eq!(c.rows.len(), BLS_2023.len());
     let row = |k: &str| c.rows.iter().find(|r| r.key == k).unwrap().clone();
     // travel 1.4 h spread 10:4 over personal care and work
@@ -220,10 +220,15 @@ pub(super) fn bls_comparison() {
     let spread: f64 = c.rows.iter().map(|r| r.sim_h).sum();
     assert!((spread - 15.4).abs() < 1e-9);
     // two actor-days halve the hours
-    assert!((compare_bls(&t, 2.0).rows[0].sim_h - 5.5).abs() < 1e-9);
-    assert_eq!(compare_bls(&t, 0.0), BlsComparison::default());
-    assert_eq!(compare_bls(&t, f64::NAN), BlsComparison::default());
-    assert_eq!(compare_bls(&t, 1.0), c);
+    assert!((compare_bls(&t, 2.0, 24.0).rows[0].sim_h - 5.5).abs() < 1e-9);
+    assert_eq!(compare_bls(&t, 0.0, 24.0), BlsComparison::default());
+    assert_eq!(compare_bls(&t, f64::NAN, 24.0), BlsComparison::default());
+    assert_eq!(compare_bls(&t, 1.0, f64::NAN), BlsComparison::default());
+    // A day of 30 h leaves six hours more without an act; what was done is the same.
+    let long = compare_bls(&t, 1.0, 30.0);
+    assert!((long.unlogged_h - c.unlogged_h - 6.0).abs() < 1e-9, "{long:?}");
+    assert_eq!(long.rows, c.rows);
+    assert_eq!(compare_bls(&t, 1.0, 24.0), c);
 }
 
 #[test]

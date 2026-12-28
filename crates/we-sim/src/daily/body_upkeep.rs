@@ -114,10 +114,10 @@ pub(super) fn dwelling(st: &mut WorldState, or: &WorldOracles, site: SiteId, at:
         Some(e) => e,
         None => {
             out.extend(st.gap("sim.daily.no_weather", format!("{site:?}")));
-            BodyEnv::default()
+            crate::sky::place_env(or.place_at(lat, lon, at))
         }
     };
-    let slices = or.weather.as_ref().and_then(|wx| crate::sky::shelter_slices(wx.as_ref(), lat, lon, day_min, at)).unwrap_or_default();
+    let slices = crate::sky::shelter_slices(or, lat, lon, day_min, at).unwrap_or_default();
     Some(Dwelling { env, slices, ctx: StepCtx { day_min: f64::from(day_min), local_min: 0.0 }, active, since, midnight })
 }
 
@@ -283,7 +283,7 @@ pub(super) fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: I
         }
         if let (Some(b), Some(rows)) = (p.body.as_mut(), exposure.get(&pid)) {
             for (ill, n) in rows {
-                if b.expose(*ill, *n, 1.0, &or.body) {
+                if b.expose_on(*ill, *n, 1.0, d.ctx.day_min, &or.body) {
                     out.push(SimEvent::FellIll { who: pid, illness: format!("{ill:?}") });
                 }
             }
@@ -324,7 +324,8 @@ pub(super) fn creatures(st: &mut WorldState, or: &WorldOracles, site: SiteId, at
     if ids.is_empty() {
         return;
     }
-    let env = crate::sky::outside_weather(st, or, site, at).map(|w| crate::sky::body_env(&w, None, None, None)).unwrap_or_default();
+    let place = st.sites.get(site).and_then(|s| or.place(st, s.lat, s.lon, at));
+    let env = crate::sky::outside_weather(st, or, site, at).map(|w| crate::sky::body_env(&w, place, None, None, None)).unwrap_or_else(|| crate::sky::place_env(place));
     for id in ids {
         let Some(c) = st.creatures.get_mut(id) else { continue };
         let Some(cursor) = c.cursor else {

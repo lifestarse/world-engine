@@ -621,6 +621,10 @@ pub enum DataGap {
     Depth,
     HeatFlux,
     Substance,
+    /// \[NEW\] Air pressure of the place: the reference pressure was used.
+    Pressure,
+    /// \[NEW\] Gravity of the place: the reference gravity was used.
+    Gravity,
     /// \[NEW\] A wound outside the wound schema (`Wound::fits_schema`, w1 3.15 c): it neither bleeds
     /// nor heals and stays after the valid wounds.
     WoundRow,

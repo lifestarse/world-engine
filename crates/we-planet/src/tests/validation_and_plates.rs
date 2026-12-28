@@ -197,6 +197,7 @@ pub(super) fn random_overrides_over_accepted_ranges_generate() {
                 "water_fraction" => ov.water_fraction = Some(v),
                 "rotation_h" => ov.rotation_h = Some(v),
                 "obliquity" => ov.obliquity = Some(v),
+                "perihelion_deg" => ov.perihelion_deg = Some(v),
                 "o2_bar" => ov.o2_bar = Some(v),
                 "n2_factor" => ov.n2_factor = Some(v),
                 "co2_factor" => ov.co2_factor = Some(v),

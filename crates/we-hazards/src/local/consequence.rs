@@ -382,7 +382,7 @@ fn pick_places(ev: &HazardEvent, places: &[PlaceInfo], n: u32, dice: &DiceSource
 
 /// Collapse share of an event for a building of a class and roof (s10 9.8). The event carries the
 /// share of light timber (walls and roof); another class is computed from the
-/// event's intensity, ash load or gust. The intensity shift of a class never moves the floor of the
+/// event's intensity, ash load or gust (already that of the reference air density). The intensity shift of a class never moves the floor of the
 /// curve: shaking in which the unshifted curve has no collapse (below MMI VI, s10 3.6) brings down no
 /// building of any class. `g` is the site's surface gravity (ash load).
 fn collapse_share_of(ev: &HazardEvent, class: BuildingClass, roof: RoofClass, g: f64, params: &HazardParams) -> f64 {

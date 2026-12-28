@@ -27,9 +27,9 @@ pub fn supernova_radiation_death(pc: f64) -> f64 {
     let d4 = powf(d, 4.0);
     0.95 * d4 / (d4 + powf(4.0, 4.0))
 }
-/// Re-entry kinetic energy, J: (1/2) m v^2, v = 7800 m/s.
-pub fn reentry_energy_j(mass_kg: f64) -> f64 {
-    0.5 * mass_kg * 7800.0 * 7800.0
+/// Re-entry kinetic energy, J: (1/2) m v^2 at the speed of a low orbit, v^2 = g R (7.9 km/s at the Earth).
+pub fn reentry_energy_j(mass_kg: f64, g: f64, radius_km: f64) -> f64 {
+    0.5 * mass_kg * g * radius_km * 1000.0
 }
 
 #[cfg(test)]
@@ -44,7 +44,10 @@ mod tests {
         assert!(supernova_ozone_loss(50.0) < 0.05);
         let r = supernova_rate_within(8.0) * 1e9;
         assert!((1.0..=2.0).contains(&r));
-        let e = reentry_energy_j(420_000.0);
+        let e = reentry_energy_j(420_000.0, crate::physics::G0, crate::physics::R_EARTH_KM);
         assert!((1e13..=1.6e13).contains(&e));
+        // the Moon: 1.68 km/s
+        let m = reentry_energy_j(420_000.0, 1.625, 1737.4);
+        assert!((m / (0.5 * 420_000.0 * 1680.0 * 1680.0) - 1.0).abs() < 0.01, "{m}");
     }
 }

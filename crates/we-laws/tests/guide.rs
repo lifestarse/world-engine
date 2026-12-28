@@ -96,6 +96,7 @@ fn every_file_of_the_guide_is_accepted_and_its_things_can_be_placed() {
             "cart.json",
             "slope.json",
             "water.json",
+            "mars.json",
             "cup.json"
         ]
     );
@@ -291,6 +292,11 @@ fn dry_friction_slows_and_holds_as_the_guide_says() {
 #[test]
 fn what_falls_pays_with_its_height_as_the_guide_says() {
     numbers_come_out("water.json", "numbers: water.json");
+}
+
+#[test]
+fn a_stone_falls_on_another_world_as_the_guide_says() {
+    numbers_come_out("mars.json", "numbers: mars.json");
 }
 
 /// Three nodes with nothing in them lack every word that a law needs.

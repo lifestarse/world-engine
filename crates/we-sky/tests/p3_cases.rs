@@ -21,6 +21,8 @@ fn spec(moons: Vec<MoonSpec>, f: impl FnOnce(&mut PlanetSpec)) -> SystemSpec {
         mass_earth: Some(1.0),
         radius_earth: Some(1.0),
         a_au: Some(1.0),
+        eccentricity: Some(0.0),
+        ocean_depth_m: Some(4000.0),
         rotation_h: Some(24.0),
         obliquity_deg: Some(23.0),
         age_gyr: Some(4.5),
@@ -71,6 +73,7 @@ fn pluto_charon() -> SystemSpec {
             age_gyr: Some(4.5),
             lock: LockMode::Disabled,
             k2_over_q: Some(0.003),
+            ocean_depth_m: Some(4000.0),
             ..PlanetSpec::default()
         },
         moons: vec![MoonSpec {
@@ -98,6 +101,7 @@ fn phobos() -> SystemSpec {
             lock: LockMode::Disabled,
             k2_over_q: Some(0.0009),
             k2_over_q_long: Some(0.0009),
+            ocean_depth_m: Some(4000.0),
             ..PlanetSpec::default()
         },
         moons: vec![MoonSpec {
@@ -260,6 +264,9 @@ fn locked_star_world_has_static_tide_and_fixed_sun() {
     let s = SystemSpec {
         star: StarSpec { mass_sun: Some(0.3), luminosity_sun: Some(0.012), radius_sun: None },
         planet: PlanetSpec {
+            mass_earth: Some(1.0),
+            rotation_h: Some(24.0),
+            ocean_depth_m: Some(4000.0),
             a_au: Some(0.1),
             eccentricity: Some(0.0),
             obliquity_deg: Some(20.0),
@@ -305,20 +312,27 @@ fn surge_wind_setup_and_current_helpers() {
         assert_eq!(height_with_surge(&sys, &c, t, 1e6).unwrap(), c.cap_m, "the cap binds");
     }
     assert!(height_with_surge(&sys, &c, 0.0, f64::NAN).is_err());
-    // Inverse barometer: 1 cm per hPa.
-    assert!((inverse_barometer_m(990.0, 1013.0) - 0.23).abs() < 1e-12);
-    assert_eq!(inverse_barometer_m(1013.0, 1013.0), 0.0);
-    assert!(inverse_barometer_m(1030.0, 1013.0) < 0.0);
-    // Wind set-up: quadratic in wind, linear in fetch, inverse in depth, signed by direction.
+    // Inverse barometer: the weight of the missing air as a column of sea water, 1 cm per hPa here.
     let g = sys.planet.gravity;
-    let w1 = wind_setup_m(10.0, 100.0, 20.0, g);
-    let w2 = wind_setup_m(20.0, 100.0, 20.0, g);
+    assert!((inverse_barometer_m(990.0, 1013.0, g) - 2300.0 / (SEA_WATER_DENSITY * g)).abs() < 1e-12);
+    assert!((inverse_barometer_m(990.0, 1013.0, g) - 0.23).abs() < 0.003);
+    assert_eq!(inverse_barometer_m(1013.0, 1013.0, g), 0.0);
+    assert!(inverse_barometer_m(1030.0, 1013.0, g) < 0.0);
+    assert!((inverse_barometer_m(990.0, 1013.0, 0.5 * g) / inverse_barometer_m(990.0, 1013.0, g) - 2.0).abs() < 1e-9, "a weaker gravity lifts more water");
+    // Wind set-up: quadratic in wind, linear in fetch and air density, inverse in depth and gravity,
+    // signed by direction.
+    let air = 1.2;
+    let w1 = wind_setup_m(10.0, 100.0, 20.0, g, air);
+    let w2 = wind_setup_m(20.0, 100.0, 20.0, g, air);
     assert!(w1 > 0.0 && (w2 / w1 - 4.0).abs() < 1e-9);
-    assert!((wind_setup_m(10.0, 200.0, 20.0, g) / w1 - 2.0).abs() < 1e-9);
-    assert!((wind_setup_m(10.0, 100.0, 40.0, g) / w1 - 0.5).abs() < 1e-9);
-    assert!((wind_setup_m(-10.0, 100.0, 20.0, g) + w1).abs() < 1e-12, "offshore wind draws the water down");
+    assert!((wind_setup_m(10.0, 200.0, 20.0, g, air) / w1 - 2.0).abs() < 1e-9);
+    assert!((wind_setup_m(10.0, 100.0, 40.0, g, air) / w1 - 0.5).abs() < 1e-9);
+    assert!((wind_setup_m(10.0, 100.0, 20.0, 2.0 * g, air) / w1 - 0.5).abs() < 1e-9);
+    assert!((wind_setup_m(10.0, 100.0, 20.0, g, 3.0 * air) / w1 - 3.0).abs() < 1e-9);
+    assert_eq!(wind_setup_m(10.0, 100.0, 20.0, g, 0.0), 0.0, "no air, no push");
+    assert!((wind_setup_m(-10.0, 100.0, 20.0, g, air) + w1).abs() < 1e-12, "offshore wind draws the water down");
     // A hurricane over a shallow shelf gives metres of set-up.
-    let hurricane = wind_setup_m(50.0, 100.0, 10.0, g);
+    let hurricane = wind_setup_m(50.0, 100.0, 10.0, g, air);
     assert!(hurricane > 1.0 && hurricane < 20.0, "{hurricane}");
     // Tidal current: flood while rising, ebb while falling.
     let mut floods = 0;
@@ -366,4 +380,25 @@ fn time_skip_is_exact_and_queries_are_order_free() {
     let back = system_from_json(&json).unwrap();
     let cb = coast_response(&back, &coast(10.0, 20.0)).unwrap();
     assert_eq!(height_m(&back, &cb, far).to_bits(), a.to_bits(), "JSON round trip keeps heights bit-identical");
+}
+
+#[test]
+fn a_planet_without_its_own_numbers_is_refused() {
+    type Cut = fn(&mut SystemSpec);
+    let cuts: [(&str, Cut); 8] = [
+        ("star.mass_sun", |s| s.star.mass_sun = None),
+        ("planet.mass_earth", |s| s.planet.mass_earth = None),
+        ("planet.a_au", |s| s.planet.a_au = None),
+        ("planet.eccentricity", |s| s.planet.eccentricity = None),
+        ("planet.obliquity_deg", |s| s.planet.obliquity_deg = None),
+        ("planet.rotation_h", |s| s.planet.rotation_h = None),
+        ("planet.age_gyr", |s| s.planet.age_gyr = None),
+        ("planet.ocean_depth_m", |s| s.planet.ocean_depth_m = None),
+    ];
+    for (field, cut) in cuts {
+        let mut s = earth_spec();
+        cut(&mut s);
+        let e = build_system(&s, seed(1)).unwrap_err();
+        assert!(format!("{e:?}").contains(field), "{field}: {e:?}");
+    }
 }

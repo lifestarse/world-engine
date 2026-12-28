@@ -10,7 +10,7 @@ use we_contracts::keys::SideId;
 use we_contracts::scales::{CaptiveState, HearLevel};
 use we_contracts::social::{CaptiveStatus, LegalCode};
 use we_core::id::ActorId;
-use we_core::time::Instant;
+use we_core::time::{Instant, STD_DAY_MINUTES};
 
 /// Comfortable adult walking speed, m/s (Bohannon 1997).
 pub const WALK_M_S: f64 = 1.4;
@@ -267,7 +267,8 @@ pub enum Sentence {
     Fine { cut: u64 },
     /// The execution is to be carried out (the death itself is applied by the caller).
     Execution,
-    /// \[NEW\] (w1 8.10) custody with a duration in days.
+    /// \[NEW\] (w1 8.10) custody with a duration in standard days of 24 h; `LawCase::step` turns it into
+    /// local days of the planet.
     Custody { days: u32 },
     /// The law is undecided (a gap): the person stays held.
     Undecided { gap: String },
@@ -306,8 +307,14 @@ pub struct LawCase {
     pub closed: bool,
 }
 
-/// \[NEW\] custody days by severity for prison-like punishments \[unverified\].
+/// \[NEW\] custody by severity for prison-like punishments, in standard days of 24 h: a term is a share of a
+/// human life, so it does not depend on the planet \[unverified\].
 pub const CUSTODY_DAYS: [u32; 3] = [30, 365, 3650];
+
+/// Local days of 'day_min' minutes that hold a term of standard days (the last one may be cut).
+pub fn local_days(std_days: u32, day_min: u32) -> i64 {
+    (i64::from(std_days) * STD_DAY_MINUTES + i64::from(day_min.max(1)) - 1) / i64::from(day_min.max(1))
+}
 
 /// What a punishment key of the culture pack means for the court (s04b D.3 PUNISH rows; w1 3.24 court:
 /// a fine word without a custody word is a fine; prison, penal labour and outlawry are custody; an
@@ -396,8 +403,9 @@ impl LawCase {
     }
     /// Advance to 'now_minute' on local day 'day'. 'in_settlement' = the offender is alive and still
     /// there; 'cash' = the offender's cash; 'code' = the polity's legal code (a Gap leaves the sentence
-    /// undecided). Each timed step fires once.
-    pub fn step(&mut self, now_minute: i64, day: i64, in_settlement: bool, cash: u64, code: &we_core::gap::Known<LegalCode>, pack: &CulturePack) -> Vec<CaseEvent> {
+    /// undecided); 'day_min' = the length of the local day, minutes. Each timed step fires once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(&mut self, now_minute: i64, day: i64, in_settlement: bool, cash: u64, code: &we_core::gap::Known<LegalCode>, pack: &CulturePack, day_min: u32) -> Vec<CaseEvent> {
         let mut out = Vec::new();
         if self.closed {
             return out;
@@ -442,7 +450,7 @@ impl LawCase {
                     out.push(CaseEvent::Sentenced(sentence.clone()));
                 }
                 Sentence::Custody { days } => {
-                    self.release_day = Some(day + i64::from(*days));
+                    self.release_day = Some(day + local_days(*days, day_min));
                     out.push(CaseEvent::Sentenced(sentence.clone()));
                 }
                 Sentence::Undecided { .. } => out.push(CaseEvent::Sentenced(sentence.clone())),
@@ -573,9 +581,27 @@ mod tests {
             let d = deed(kind);
             let steps = consequences(&d, &[a(3)], None, &town, lc, false, false, pack());
             let mut c = LawCase::open(1, 0, d, steps);
-            c.step(60, 0, true, 400, &code, pack());
-            let ev = c.step(3000, 1, true, 400, &code, pack());
+            c.step(60, 0, true, 400, &code, pack(), 1440);
+            let ev = c.step(3000, 1, true, 400, &code, pack(), 1440);
             assert_eq!(ev, vec![CaseEvent::Sentenced(Sentence::Fine { cut: 200 }), CaseEvent::Released], "{kind:?} under {lc:?}");
+        }
+    }
+
+    /// A term is as long on every planet: with days of 12 h it takes twice as many of them.
+    #[test]
+    fn custody_is_counted_in_the_days_of_the_planet() {
+        assert_eq!([1440, 720, 2880, 1000].map(|m| local_days(30, m)), [30, 60, 15, 44]);
+        let prison = LawStep { step: StepKind::Punishment, who: vec![], after_min: None, what: "prison".into() };
+        let code = Known::Value(LegalCode { death_penalty: false, fine_share: 0.5 });
+        // Theft is of severity 1: 30 standard days, counted from the day of the court.
+        for (day_min, release) in [(1440, 31), (720, 61)] {
+            let mut c = LawCase::open(1, 0, deed(DeedKind::Stole), vec![prison.clone()]);
+            (c.held, c.held_day) = (true, Some(0));
+            let ev = c.step(i64::from(day_min), 1, true, 0, &code, pack(), day_min);
+            assert_eq!(ev, vec![CaseEvent::Sentenced(Sentence::Custody { days: CUSTODY_DAYS[0] })]);
+            assert_eq!(c.release_day, Some(release));
+            assert!(c.step(i64::from(day_min) * (release - 1), release - 1, true, 0, &code, pack(), day_min).is_empty());
+            assert_eq!(c.step(i64::from(day_min) * release, release, true, 0, &code, pack(), day_min), vec![CaseEvent::Released]);
         }
     }
 
@@ -586,22 +612,22 @@ mod tests {
         let steps = consequences(&d, &[a(3)], None, &town, LawCode::Written, false, true, pack());
         let code = Known::Value(LegalCode { death_penalty: false, fine_share: 0.25 });
         let mut c = LawCase::open(1, 1000, d.clone(), steps.clone());
-        assert!(c.step(1000, 0, true, 400, &code, pack()).is_empty());
-        let ev = c.step(1010, 0, true, 400, &code, pack());
+        assert!(c.step(1000, 0, true, 400, &code, pack(), 1440).is_empty());
+        let ev = c.step(1010, 0, true, 400, &code, pack(), 1440);
         assert!(ev.iter().any(|e| matches!(e, CaseEvent::Reported { .. })) && ev.contains(&CaseEvent::Detained { actor: a(1) }));
-        assert!(c.step(1020, 0, true, 400, &code, pack()).is_empty(), "court sits the next day; steps fire once");
-        let ev = c.step(2500, 1, true, 400, &code, pack());
+        assert!(c.step(1020, 0, true, 400, &code, pack(), 1440).is_empty(), "court sits the next day; steps fire once");
+        let ev = c.step(2500, 1, true, 400, &code, pack(), 1440);
         assert_eq!(ev, vec![CaseEvent::Sentenced(Sentence::Fine { cut: 100 }), CaseEvent::Released]);
         assert!(c.closed && !c.held);
         // A fugitive: the guard finds nobody, the search runs, the case closes.
         let mut f = LawCase::open(2, 0, d.clone(), steps.clone());
-        let ev = f.step(60, 0, false, 0, &code, pack());
+        let ev = f.step(60, 0, false, 0, &code, pack(), 1440);
         assert!(ev.contains(&CaseEvent::GuardFoundNobody) && ev.contains(&CaseEvent::FugitiveClosed));
         // An undecided law is a gap, the person stays held.
         let gap: Known<LegalCode> = Known::Gap(we_core::gap::Gap::new("contracts.law.fine_share"));
         let mut g = LawCase::open(3, 0, d, steps);
-        g.step(60, 0, true, 10, &gap, pack());
-        let ev = g.step(3000, 2, true, 10, &gap, pack());
+        g.step(60, 0, true, 10, &gap, pack(), 1440);
+        let ev = g.step(3000, 2, true, 10, &gap, pack(), 1440);
         assert!(matches!(ev.as_slice(), [CaseEvent::Sentenced(Sentence::Undecided { .. })]));
         assert!(g.held && !g.closed);
     }

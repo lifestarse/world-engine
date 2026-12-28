@@ -375,24 +375,24 @@ fn calc_uses_the_constants_of_the_world_and_says_so() {
     let dir = tmp("world");
     std::fs::copy(shipped().join("library.json"), dir.join("library.json")).unwrap();
     let book = std::fs::read_to_string(shipped().join("book.json")).unwrap();
-    let other = book.replace("\"9.80665 m s^-2\"", "\"3.71 m s^-2\"");
+    let other = book.replace("\"6.6743e-11 m^3 kg^-1 s^-2\"", "\"1e-10 m^3 kg^-1 s^-2\"");
     assert_ne!(book, other);
     std::fs::write(dir.join("book.json"), other).unwrap();
     let place = s(&dir);
     let args = [
         "calc",
-        "power.falling_water",
-        "eta=1",
-        "rho=1000 kg m^-3",
-        "Q=1 m^3 s^-1",
-        "H=1 m",
+        // Gravity is an input of the formulas; what they still read from the world are constants of nature.
+        "gravity.pair_force",
+        "m1=1e6 kg",
+        "m2=1e6 kg",
+        "r=10 m",
         "--laws-dir",
         place.as_str(),
     ];
     let (code, v) = laws(&args);
     assert_eq!(code, 0, "{v}");
-    assert!((v["value"].as_f64().unwrap() - 3710.0).abs() < 1e-6, "{v}");
-    assert_eq!(v["world"], json!(["g = 3.71"]));
+    assert!((v["value"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{v}");
+    assert_eq!(v["world"], json!(["G = 1e-10"]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

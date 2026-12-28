@@ -4,7 +4,8 @@ use super::types::Baseline;
 use we_core::math::{sin, TAU};
 use we_core::rng::Stream;
 
-/// Orbital periods (eccentricity, obliquity, precession) and weights.
+/// Orbital periods of the Earth (eccentricity, obliquity, precession), years, and weights. Used only where
+/// `Glacial::sensitivity` > 0: a planet whose orbital cycles are not known has no glacial cycle.
 pub const GLACIAL_PERIODS: [(f64, f64); 3] = [(100_000.0, 0.5), (41_000.0, 0.3), (23_000.0, 0.2)];
 /// Full-glacial cooling, K.
 pub const GLACIAL_MAX_K: f64 = 6.5;
@@ -27,8 +28,12 @@ impl Glacial {
         let mut r = root.sub("glacial").seq();
         Glacial { phases: [r.range_f64(0.0, TAU), r.range_f64(0.0, TAU), r.range_f64(0.0, TAU)], sensitivity }
     }
-    /// 0.5 + 0.5 sum w_k sin(2 pi t / P_k + phi_k), in [0, 1], high = cold.
+    /// 0.5 + 0.5 sum w_k sin(2 pi t / P_k + phi_k), in [0, 1], high = cold; 0 (no cycle, no
+    /// ice ages) at sensitivity 0.
     pub fn index(&self, t: f64) -> f64 {
+        if !(self.sensitivity > 0.0) {
+            return 0.0;
+        }
         let mut s = 0.0;
         for (k, (p, w)) in GLACIAL_PERIODS.iter().enumerate() {
             s += w * sin(TAU * t / p + self.phases[k]);

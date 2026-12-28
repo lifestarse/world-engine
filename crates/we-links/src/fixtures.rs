@@ -4,7 +4,8 @@
 use crate::ids::{ActionId, Target};
 use crate::registry::{LinkRegistry, LinkWorld, LinkWorldData};
 use crate::scene::{Intent, Scene, SceneActor, SceneItem};
-use we_contracts::env::{EnvPoint, GroundAt};
+use we_contracts::config::BarePlace;
+use we_contracts::env::{EnvPoint, GroundAt, PlacePhysics};
 use we_contracts::keys::{ItemId, PlaceId, SideId};
 use we_contracts::scales::{Footing, ItemKind, ItemState, PersonSlot, SceneKind, Surface};
 use we_core::geo::Xy;
@@ -53,9 +54,16 @@ pub fn env() -> EnvPoint {
     }
 }
 
+/// The physics and the sunlight (W/m2) of the fixtures: those of a world without a planet.
+pub fn place() -> (PlacePhysics, f64) {
+    let bare = BarePlace::default();
+    (bare.physics, bare.sun_w_m2)
+}
+
 /// An outdoor 20 m scene with moments of 6 s and the standard env.
 pub fn scene(key: &str) -> Scene {
-    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 20.0);
+    let (air, sun) = place();
+    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 20.0, &air, sun);
     s.env = Some(env());
     s.outside = Some(env());
     s
@@ -63,7 +71,8 @@ pub fn scene(key: &str) -> Scene {
 
 /// The same indoors (a 6 m room).
 pub fn room(key: &str) -> Scene {
-    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 6.0);
+    let (air, sun) = place();
+    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 6.0, &air, sun);
     let mut e = env();
     e.indoors = true;
     e.wind_ms = 0.0;

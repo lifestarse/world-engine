@@ -2011,7 +2011,7 @@
     "unit": "W"
    },
    "error": "several-fold differences between species of the same mass (Halsey & White 2019); in the classic set of 62 species 90% lay within 25% of their line at middle speeds (Taylor 1982)",
-   "valid": "legged animals, level firm ground, speeds that the lungs can sustain. The cost per distance hardly depends on speed, so haste costs little extra per path. People walking spend less than when running. Slope, load, snow and sand are not included. Newer exponent of the cost per distance 0.72, the same.",
+   "valid": "legged animals, level firm ground, speeds that the lungs can sustain. The cost per distance hardly depends on speed, so haste costs little extra per path. People walking spend less than when running. Slope, load, snow and sand are not included. Newer exponent of the cost per distance 0.72, the same. Measured under the gravity of Earth.",
    "source": [
     {
      "title": "A mechanistic approach to animal dispersal - quantifying energetics and maximum distances, Ecology Letters 28:e70085, Table 1",
@@ -2657,6 +2657,16 @@
      "desc": "saturation mixing ratio of water, kg per kg dry air; 0 = unsaturated air",
      "min": 0,
      "max": 0.1
+    },
+    "cp": {
+     "unit": "J kg^-1 K^-1",
+     "desc": "heat capacity of the dry air at constant pressure; Earth's air 1004.7, carbon dioxide near 215 K about 740",
+     "min": 100
+    },
+    "Md": {
+     "unit": "kg mol^-1",
+     "desc": "molar mass of the dry air; Earth's air 0.02896546, carbon dioxide 0.04401",
+     "min": 0.001
     }
    },
    "const": {
@@ -2665,20 +2675,10 @@
      "unit": "J mol^-1 K^-1",
      "source": "CODATA 2022 (exact)"
     },
-    "Md": {
-     "value": 0.02896546,
-     "unit": "kg mol^-1",
-     "source": "MetPy constants"
-    },
     "Mw": {
      "value": 0.018015268,
      "unit": "kg mol^-1",
      "source": "MetPy constants"
-    },
-    "cp": {
-     "value": 1004.7,
-     "unit": "J kg^-1 K^-1",
-     "source": "MetPy: heat capacity ratio 1.4 with Rd = R/Md"
     },
     "L0": {
      "value": 2500840,
@@ -2700,7 +2700,7 @@
     "name": "G",
     "unit": "K m^-1"
    },
-   "valid": "first law of thermodynamics with hydrostatic pressure; condensate falls out at once, no freezing, no mixing with the surroundings. Condensation to liquid; over ice the latent heat is about 13 % larger. Air is unstable where the real lapse is larger. Another gas needs its own cp and molar mass; other vapours their own latent heat",
+   "valid": "first law of thermodynamics with hydrostatic pressure; condensate falls out at once, no freezing, no mixing with the surroundings. Condensation to liquid; over ice the latent heat is about 13 % larger. Air is unstable where the real lapse is larger. cp and Md are those of the air of the world; the vapour is water, other vapours need their own latent heat",
    "error": "within 0.5 % of a stepwise calculation at constant moist entropy from 253 to 303 K, about 1 % at 310 K",
    "source": [
     {
@@ -2719,7 +2719,9 @@
      "in": {
       "g": 9.80665,
       "T": 288,
-      "r": 0
+      "r": 0,
+      "cp": 1004.7,
+      "Md": 0.02896546
      },
      "out": 0.00976,
      "rel_tol": 0.002,
@@ -2729,7 +2731,9 @@
      "in": {
       "g": 9.80665,
       "T": 293.15,
-      "r": 0.0149
+      "r": 0.0149,
+      "cp": 1004.7,
+      "Md": 0.02896546
      },
      "out": 0.00431,
      "rel_tol": 0.01,
@@ -2739,7 +2743,9 @@
      "in": {
       "g": 9.80665,
       "T": 303.15,
-      "r": 0.02759
+      "r": 0.02759,
+      "cp": 1004.7,
+      "Md": 0.02896546
      },
      "out": 0.00356,
      "rel_tol": 0.01,
@@ -2749,11 +2755,25 @@
      "in": {
       "g": 9.80665,
       "T": 273.15,
-      "r": 0.00548
+      "r": 0.00548,
+      "cp": 1004.7,
+      "Md": 0.02896546
      },
      "out": 0.00577,
      "rel_tol": 0.01,
      "source": "the same at 700 hPa and 0 C"
+    },
+    {
+     "in": {
+      "g": 3.71,
+      "T": 215,
+      "r": 0,
+      "cp": 740,
+      "Md": 0.04401
+     },
+     "out": 0.00501351,
+     "rel_tol": 0.001,
+     "source": "by hand, g/cp: dry carbon dioxide under the gravity of Mars"
     }
    ],
    "used_for": "temperature on mountains, foehn, stability, cloud growth, storms",
@@ -2782,6 +2802,11 @@
      "unit": "m s^-2",
      "desc": "gravity",
      "min": 0.1
+    },
+    "cp": {
+     "unit": "J kg^-1 K^-1",
+     "desc": "heat capacity of the dry air at constant pressure; Earth's air 1004.7, carbon dioxide near 215 K about 740",
+     "min": 100
     }
    },
    "const": {
@@ -2794,18 +2819,13 @@
      "value": 100,
      "unit": "Pa",
      "source": "the fit takes e in hPa"
-    },
-    "cp": {
-     "value": 1004.7,
-     "unit": "J kg^-1 K^-1",
-     "source": "MetPy: heat capacity ratio 1.4 with Rd = R/Md"
     }
    },
    "out": {
     "name": "zb",
     "unit": "m"
    },
-   "valid": "unmixed lifting of unsaturated air at pressures of the lower atmosphere of Earth. An exact solution exists (Romps 2017, Lambert W), too heavy for this language; it takes over when below 1 % is needed. Layer clouds and fog can form by cooling without lifting",
+   "valid": "unmixed lifting of unsaturated air at pressures of the lower atmosphere of Earth. The fit holds for air whose gas constant over cp is that of Earth (0.286), because the exponent 3.5 is its inverse; g and cp set only the height. An exact solution exists (Romps 2017, Lambert W), too heavy for this language; it takes over when below 1 % is needed. Layer clouds and fog can form by cooling without lifting",
    "error": "up to about 1.5 % (some 20 m) low against the exact solution of Romps 2017 in five cases from 273 to 325 K, mostly because the vapour adds to the heat capacity. Romps gives 40 m as the greatest error of the closely related Bolton formula with humidity, and 5 m for the exact expression",
    "source": [
     {
@@ -2830,7 +2850,8 @@
      "in": {
       "T": 293.15,
       "e": 1754.4,
-      "g": 9.80665
+      "g": 9.80665,
+      "cp": 1004.7
      },
      "out": 574.7,
      "rel_tol": 0.02,
@@ -2840,11 +2861,23 @@
      "in": {
       "T": 300,
       "e": 1769.5,
-      "g": 9.81
+      "g": 9.81,
+      "cp": 1004.7
      },
      "out": 1433.8,
      "rel_tol": 0.015,
      "source": "independent: exact expression of Romps 2017 evaluated here for 1000 hPa, 300 K, 50 % humidity"
+    },
+    {
+     "in": {
+      "T": 293.15,
+      "e": 1754.4,
+      "g": 4.903325,
+      "cp": 1004.7
+     },
+     "out": 1148.45,
+     "rel_tol": 0.001,
+     "source": "the first case under half the gravity: twice as high"
     }
    ],
    "used_for": "cloud base, mist on slopes, plume and fire clouds, start of storms",
@@ -3033,7 +3066,7 @@
     "name": "fs",
     "unit": "1"
    },
-   "valid": "linear ramp of a land model for most ground; on glaciers the ends are -2 and 0 C. In dry air snow survives at higher temperatures, so wet-bulb or humidity methods are better there. Hail and freezing rain are not covered. Melting or freezing must move the latent heat",
+   "valid": "linear ramp of a land model for most ground; on glaciers the ends are -2 and 0 C. In dry air snow survives at higher temperatures, so wet-bulb or humidity methods are better there. Hail and freezing rain are not covered. Melting or freezing must move the latent heat. Tuned to the air of Earth near 1 bar",
    "error": "observed temperature of equal rain and snow: 1.0 C on average over 6883 northern stations, -0.4 to 2.4 C for 95 % of them; higher in dry air. Best simple rule in 17.8 million weather reports: wet-bulb temperature 0.5 C, right in 93.1 % of cases (rain or snow only; mixed falls are harder); machine learning gains only 0.6 points, so surface data alone hardly allow more (Jennings et al. 2025)",
    "source": [
     {
@@ -3091,7 +3124,7 @@
     "rho": {
      "unit": "kg m^-3",
      "desc": "air density",
-     "min": 1e-05
+     "min": 0.00001
     },
     "r": {
      "unit": "m",
@@ -3104,13 +3137,11 @@
      "desc": "latitude",
      "min": -1.5708,
      "max": 1.5708
-    }
-   },
-   "const": {
+    },
     "W": {
-     "value": 7.292115e-05,
      "unit": "s^-1",
-     "source": "MetPy constants; Earth, replace for another planet"
+     "desc": "turning rate of the world against the stars, 2 pi over the sidereal day; Earth 0.00007292115",
+     "min": 0
     }
    },
    "out": {
@@ -3136,7 +3167,8 @@
       "G": 0.001,
       "rho": 1.2,
       "r": 1000000000,
-      "lat": 0.7853982
+      "lat": 0.7853982,
+      "W": 0.00007292115
      },
      "out": 8.081,
      "rel_tol": 0.002,
@@ -3147,7 +3179,8 @@
       "G": 0.002,
       "rho": 1.2,
       "r": 500000,
-      "lat": 0.7853982
+      "lat": 0.7853982,
+      "W": 0.00007292115
      },
      "out": 12.923,
      "rel_tol": 0.002,
@@ -3158,7 +3191,8 @@
       "G": -0.0005,
       "rho": 1.2,
       "r": 1000000,
-      "lat": 0.7853982
+      "lat": 0.7853982,
+      "W": 0.00007292115
      },
      "out": -4.2124,
      "rel_tol": 0.002,
@@ -3169,11 +3203,24 @@
       "G": 2,
       "rho": 1.1,
       "r": 100,
-      "lat": 0.7
+      "lat": 0.7,
+      "W": 0.00007292115
      },
      "out": 13.48,
      "rel_tol": 0.002,
      "source": "small vortex, sqrt(r G / rho) by hand"
+    },
+    {
+     "in": {
+      "G": 0.001,
+      "rho": 1.2,
+      "r": 1000000000,
+      "lat": 0.7853982,
+      "W": 0.00002
+     },
+     "out": 29.4322,
+     "rel_tol": 0.001,
+     "source": "by hand: the same gradient on a world that turns slower; geostrophic limit G/(rho 2 W sin lat)"
     }
    ],
    "used_for": "everyday wind, cyclones, tornadoes, dust devils, wind on other planets",
@@ -3195,7 +3242,7 @@
     "rho": {
      "unit": "kg m^-3",
      "desc": "air density",
-     "min": 1e-05
+     "min": 0.00001
     },
     "Rm": {
      "unit": "m",
@@ -3218,20 +3265,18 @@
      "desc": "latitude",
      "min": -1.5708,
      "max": 1.5708
-    }
-   },
-   "const": {
+    },
     "W": {
-     "value": 7.292115e-05,
      "unit": "s^-1",
-     "source": "MetPy constants; Earth, replace for another planet"
+     "desc": "turning rate of the world against the stars, 2 pi over the sidereal day; Earth 0.00007292115",
+     "min": 0
     }
    },
    "out": {
     "name": "V",
     "unit": "m s^-1"
    },
-   "valid": "gradient-level wind of a steady round tropical cyclone; surface wind is 0.8 to 0.9 of it over sea (dropsondes: 0.90 of the 700 hPa wind in the eyewall, 0.78 outside), about 0.6 over land. The balance is a law, the pressure shape is empirical. Translation, asymmetry and double eyewalls are not covered",
+   "valid": "gradient-level wind of a steady round tropical cyclone; surface wind is 0.8 to 0.9 of it over sea (dropsondes: 0.90 of the 700 hPa wind in the eyewall, 0.78 outside), about 0.6 over land. The balance is a law, the pressure shape is empirical. Translation, asymmetry and double eyewalls are not covered. The shape B and the ratios to the surface wind come from storms of Earth",
    "error": "depends on B and Rm, which vary from storm to storm",
    "source": [
     {
@@ -3253,7 +3298,8 @@
       "Rm": 40000,
       "r": 40000,
       "B": 1.5,
-      "lat": 0.349066
+      "lat": 0.349066,
+      "W": 0.00007292115
      },
      "out": 47.994,
      "rel_tol": 0.003,
@@ -3266,11 +3312,26 @@
       "Rm": 40000,
       "r": 100000,
       "B": 1.5,
-      "lat": 0.349066
+      "lat": 0.349066,
+      "W": 0.00007292115
      },
      "out": 33.385,
      "rel_tol": 0.002,
      "source": "independent: the same numerical method at 100 km"
+    },
+    {
+     "in": {
+      "dp": 5000,
+      "rho": 1.15,
+      "Rm": 40000,
+      "r": 100000,
+      "B": 1.5,
+      "lat": 0.349066,
+      "W": 0.00002
+     },
+     "out": 35.115,
+     "rel_tol": 0.001,
+     "source": "by hand: the same storm on a world that turns slower blows harder far from its centre"
     }
    ],
    "used_for": "damage swath, surge and waves, sailing, flight",
@@ -3844,7 +3905,7 @@
     "name": "F",
     "unit": "W m^-2"
    },
-   "valid": "fit to line-by-line results made for CO2 180 to 2000 ppm, CH4 340 to 3500 ppb, N2O 200 to 525 ppb; the later fit extends CO2 above 2000 ppm. Outside these ranges it is extrapolation and a radiative transfer code takes over; not for Mars or Venus. The factors 1.05, 0.86 and 1.07 are the assessed quick adjustments of AR6. Doubling CO2 gives 3.93. Zero is at 277.15 ppm, 731.41 ppb, 273.87 ppb; the AR6 values for 1750 (278.3, 729.2, 270.1) lie 0.007 W/m2 higher. Other gases (halocarbons 0.41, ozone 0.48 W/m2 in 2025) and aerosols (-0.96) are not included",
+   "valid": "fit to line-by-line results made for CO2 180 to 2000 ppm, CH4 340 to 3500 ppb, N2O 200 to 525 ppb; the later fit extends CO2 above 2000 ppm. Outside these ranges it is extrapolation and a radiative transfer code takes over; not for Mars or Venus. The factors 1.05, 0.86 and 1.07 are the assessed quick adjustments of AR6. Doubling CO2 gives 3.93. Zero is at 277.15 ppm, 731.41 ppb, 273.87 ppb; the AR6 values for 1750 (278.3, 729.2, 270.1) lie 0.007 W/m2 higher. Other gases (halocarbons 0.41, ozone 0.48 W/m2 in 2025) and aerosols (-0.96) are not included. The air of Earth is assumed: about 1 bar of nitrogen and oxygen",
    "error": "fit within 0.11 % (CO2), 0.55 % (CH4), 1.5 % (N2O); the physics and adjustments about 12 % (CO2) and 20 % (CH4), 5 to 95 % range",
    "as_of": 2025,
    "source": [
@@ -3972,7 +4033,7 @@
     "name": "dTdt",
     "unit": "K s^-1"
    },
-   "valid": "global mean, years to a few millennia, changes of a few kelvin. Land reacts faster and stronger than the mean. For very large sudden cooling or heating the feedback is not constant, ice sheets and carbon join in, and a general circulation model takes over",
+   "valid": "global mean, years to a few millennia, changes of a few kelvin. Land reacts faster and stronger than the mean. For very large sudden cooling or heating the feedback is not constant, ice sheets and carbon join in, and a general circulation model takes over. Cs, gam and ef are those of Earth with its ocean of today; another world needs its own",
    "error": "climate sensitivity very likely 2 to 5 K (AR6). Myhre et al. 2025: models below 2.5 K fail to reproduce the observed trend of the energy imbalance; Bimpiri et al. 2026: models of 3 to 5 K best match the mean imbalance of 2001 to 2025; Cooper et al. 2026 from past climates: 2.8 K (66 % range 2.4 to 3.4). They differ, and no new full assessment was found by December 2026, so AR6 stays",
    "as_of": 2025,
    "source": [
@@ -4084,7 +4145,7 @@
     "name": "dTddt",
     "unit": "K s^-1"
    },
-   "valid": "partner of climate.surface_temperature_rate; run both. The surface loses ef times more than the deep gains; the difference leaves to space (changed cloud pattern), it is not lost. A world without an ocean needs Cd near zero",
+   "valid": "partner of climate.surface_temperature_rate; run both. The surface loses ef times more than the deep gains; the difference leaves to space (changed cloud pattern), it is not lost. A world without an ocean needs Cd near zero. gam and Cd are those of the ocean of Earth",
    "error": "deep heat capacity uncertain by more than half; with sensitivity 3 K the pair gives a warming of 1.82 K for 70 years of 1 % per year CO2 growth, AR6 assesses 1.8",
    "source": [
     {
@@ -4143,7 +4204,7 @@
     "name": "fa",
     "unit": "1"
    },
-   "valid": "mean of many carbon models for a pulse of 100 GtC on an air with about 389 ppm, 0 to 1000 years. Releases add up by convolution. Much larger releases leave a larger share; after millennia carbonate and rock weathering take over and the constant 0.2173 falls. The rest goes to ocean and land, no carbon is lost",
+   "valid": "mean of many carbon models for a pulse of 100 GtC on an air with about 389 ppm, 0 to 1000 years. Releases add up by convolution. Much larger releases leave a larger share; after millennia carbonate and rock weathering take over and the constant 0.2173 falls. The rest goes to ocean and land, no carbon is lost. Only for Earth, with its ocean and living land",
    "error": "fit 0.6 %; models differ: 100-year integral 52.4 yr with 5 to 95 % range 39.5 to 65.2",
    "as_of": 2010,
    "source": [
@@ -4385,7 +4446,7 @@
     "name": "F",
     "unit": "W m^-2"
    },
-   "valid": "sulphate from volcanoes, spread over the globe, yearly means. Proportional only below optical depth of about 1; above it the particles grow and the efficiency falls, with only single-model values, and the result is capped at 65 W/m2. Not for black smoke, which heats its own layer and cools the ground by shading: use the transmitted light there. Not for dust or smoke in the lower air",
+   "valid": "sulphate from volcanoes, spread over the globe, yearly means. Proportional only below optical depth of about 1; above it the particles grow and the efficiency falls, with only single-model values, and the result is capped at 65 W/m2. Not for black smoke, which heats its own layer and cools the ground by shading: use the transmitted light there. Not for dust or smoke in the lower air. k and the ceiling were found for the stratosphere and the sunlight of Earth",
    "error": "20 +/- 5 W/m2 per unit (AR6, medium confidence); single studies 15 to 25; the cap rests on models only (confirmed as the bound near -65 W/m2 in the reviewed paper Enger et al. 2025). The CMIP7 volcanic data paper (Aubry et al. 2026) converts with -20.7 (1 - exp(-tau)), after Marshall et al. 2020: nearly the same slope for small tau, 19 % less than k = 20 at tau 0.5; it levels off at -20.7, so it cannot stand for super-eruptions, which some models put near -60",
    "source": [
     {
@@ -4766,6 +4827,11 @@
      "desc": "air temperature near the sea",
      "min": 200,
      "max": 330
+    },
+    "c": {
+     "unit": "J kg^-1 K^-1",
+     "desc": "heat capacity of the dry air at constant pressure; Earth's air 1004.7, carbon dioxide near 215 K about 740",
+     "min": 100
     }
    },
    "const": {
@@ -4773,18 +4839,13 @@
      "value": 2500840,
      "unit": "J kg^-1",
      "source": "MetPy constants (0 C); falls to 2.45e6 near 20 C (FAO-56)"
-    },
-    "c": {
-     "value": 1004.7,
-     "unit": "J kg^-1 K^-1",
-     "source": "MetPy: heat capacity ratio 1.4 with Rd = R/Md"
     }
    },
    "out": {
     "name": "V",
     "unit": "m s^-1"
    },
-   "valid": "gradient wind of a steady round storm over open warm sea; without dissipative heating (with it divide by To instead of Ts inside the efficiency). An upper scale, not a forecast: shear, dry air, cold water stirred up and land keep most storms well below it",
+   "valid": "gradient wind of a steady round storm over open warm sea; without dissipative heating (with it divide by To instead of Ts inside the efficiency). An upper scale, not a forecast: shear, dry air, cold water stirred up and land keep most storms well below it. The vapour is water; ck was measured in storms of Earth",
    "error": "disputed: measured ck of 0.32 to 0.5 lowers the limit by 30 to 45 %, yet storms are seen at the classic values; a 2026 critique questions the steady-state theory itself. An indirect estimate (Lee et al. 2022) finds the ratio rising with wind above 40 m/s, but it assumes that storms reach this very limit, so it is no independent test; no new flux measurement of 2025 or 2026 was found",
    "source": [
     {
@@ -4812,7 +4873,8 @@
       "To": 213.15,
       "qs": 0.0239,
       "qa": 0.01912,
-      "Ta": 301.15
+      "Ta": 301.15,
+      "c": 1004.7
      },
      "out": 60,
      "rel_tol": 0.04,
@@ -4825,11 +4887,26 @@
       "To": 213.15,
       "qs": 0.0239,
       "qa": 0.01912,
-      "Ta": 301.15
+      "Ta": 301.15,
+      "c": 1004.7
      },
      "out": 34,
      "rel_tol": 0.04,
      "source": "source: the same with ratio 0.32 gives approximately 34 m/s"
+    },
+    {
+     "in": {
+      "ck": 1,
+      "Ts": 301.15,
+      "To": 213.15,
+      "qs": 0.0239,
+      "qa": 0.01912,
+      "Ta": 299.15,
+      "c": 1300
+     },
+     "out": 65.2141,
+     "rel_tol": 0.001,
+     "source": "by hand: sqrt(88/301.15*(2500840*0.00478+1300*2)), air of a larger heat capacity"
     }
    ],
    "used_for": "coasts, seas of warmer or colder worlds, worst case winds",
@@ -5968,7 +6045,7 @@
     "name": "share",
     "unit": "1"
    },
-   "valid": "gusts of seconds without warning, about a fifth of people outdoors and ordinary present-day houses; built from tornado classes EF0 to EF5 with the authors' own assumptions. Half-kill speed 99 m/s in weak and 129 m/s in strong shelter. Below about 60 m/s the curve lies above the values it was fitted to: 3 times at 54 m/s, 15 times at 43 m/s, 300 times at 33 m/s; there take 0.013, 0.0015 and 0.00004 instead. Long storms with warning kill far fewer. No newer curve was found, so for 2026 it stays an estimate. The first tornado rated EF5 since 2013 (Enderlin, 20 June 2025, above 94 m/s) killed 3 in open country, too few to test the curve. Radar finds stronger near-ground wind than the damage rating, most so in strong tornadoes (105 tornadoes rated EF0 to EF4), so the speeds behind the curve may be too low; the new ASCE standard for tornado wind was still in work in early 2026.",
+   "valid": "gusts of seconds without warning, about a fifth of people outdoors and ordinary present-day houses; built from tornado classes EF0 to EF5 with the authors' own assumptions. Half-kill speed 99 m/s in weak and 129 m/s in strong shelter. Below about 60 m/s the curve lies above the values it was fitted to: 3 times at 54 m/s, 15 times at 43 m/s, 300 times at 33 m/s; there take 0.013, 0.0015 and 0.00004 instead. Long storms with warning kill far fewer. No newer curve was found, so for 2026 it stays an estimate. The first tornado rated EF5 since 2013 (Enderlin, 20 June 2025, above 94 m/s) killed 3 in open country, too few to test the curve. Radar finds stronger near-ground wind than the damage rating, most so in strong tornadoes (105 tornadoes rated EF0 to EF4), so the speeds behind the curve may be too low; the new ASCE standard for tornado wind was still in work in early 2026. For air of the density of Earth near the sea, 1.225 kg/m^3; elsewhere put in the wind of equal push, u*sqrt(rho/1.225 kg/m^3).",
    "error": "estimated factor 2 to 3; the source gives only best and worst curves",
    "source": [
     {
@@ -10620,7 +10697,7 @@
     "name": "mf",
     "unit": "kg s^-1"
    },
-   "valid": "Dry wood in stacks of crossed sticks. In a room also not more than 0.12 kg s^-1 m^-5/2 times opening area times root of its height. A single thick log outside a fire goes out: its char shields it (wood.char_depth). Wet wood: chemistry and crafts give the water loss.",
+   "valid": "Dry wood in stacks of crossed sticks. In a room also not more than 0.12 kg s^-1 m^-5/2 times opening area times root of its height. A single thick log outside a fire goes out: its char shields it (wood.char_depth). Wet wood: chemistry and crafts give the water loss. Fire in the air of Earth.",
    "error": "30 percent or more; checked only against runs of the same program, no measured pile was found. The report text gives 1.7e-6 m/s (eq. 17 / surface-control text at 1 m) for the surface regression speed while its subroutine CRIB listing computes REGREN = 1.24e-3/RHOCR (i.e. 2.48e-6 m/s at D = 1 m with hardcoded RHOCR = 500 kg/m3); the program value is used because its printed runs follow it. Division by input density rw (not only fixed 500 kg/m3) is an extension by the author of this file. Outside these dry crossed-stick conditions (wetting, packing unlike a regular crib, or very large log charring) measured pile burning rates or wood.char_depth shielding take over.",
    "changes": [
     {
@@ -11206,7 +11283,7 @@
     "name": "IR",
     "unit": "W m^-2"
    },
-   "valid": "Dead fine fuel under about 6 mm in an even bed. 0.4174 is the mineral factor 0.174*0.01^-0.19. Large logs burn behind the front and are not in it.",
+   "valid": "Dead fine fuel under about 6 mm in an even bed. 0.4174 is the mineral factor 0.174*0.01^-0.19. Large logs burn behind the front and are not in it. Fitted in the air of Earth, with 21 % oxygen near 1 bar.",
    "error": "30 to 50 percent, as for the spread",
    "source": [
     {
@@ -11335,7 +11412,7 @@
     "name": "R",
     "unit": "m s^-1"
    },
-   "valid": "Steady front in fine surface fuel, wind and slope in the same direction. Against the wind: R*exp(-0.012*U in m/min). Not for crown fires, flying embers, fire storms or fuel wetter than Mx. In very strong wind the power law overshoots.",
+   "valid": "Steady front in fine surface fuel, wind and slope in the same direction. Against the wind: R*exp(-0.012*U in m/min). Not for crown fires, flying embers, fire storms or fuel wetter than Mx. In very strong wind the power law overshoots. Fitted in the air and under the gravity of Earth.",
    "error": "often a factor of 2 in the field; in tall loose grass at 4.8 m/s wind 3 to 4 times too fast (test F19: 1.5 m/s measured)",
    "source": [
     {
@@ -11542,7 +11619,7 @@
     "name": "x",
     "unit": "m"
    },
-   "valid": "One flat face of a beam or wall thicker than about 50 mm in the standard furnace fire. The wood 6 mm inside the char line is near 180 C, about 33 mm inside it is cool; the char line is at 300 C. Corners round off. Milder steady heat of 18 kW/m2: 0.55 to 0.8 of this.",
+   "valid": "One flat face of a beam or wall thicker than about 50 mm in the standard furnace fire. The wood 6 mm inside the char line is near 180 C, about 33 mm inside it is cool; the char line is at 300 C. Corners round off. Milder steady heat of 18 kW/m2: 0.55 to 0.8 of this. Fire in the air of Earth.",
    "error": "10 to 15 percent in the furnace test",
    "source": [
     {
@@ -28911,7 +28988,7 @@
     "name": "P",
     "unit": "W"
    },
-   "valid": "Fitted for 0.45 to 1.97 m/s and backpacks up to 0.66 of body mass on a level treadmill (30 adults plus seven older data sets; bias 0.01, scatter 0.63 W/kg). Slope and terrain terms are joined in by the source from earlier work and are less tested with heavy loads. Loads on the feet, in the hands or on the head are outside the data. Faster than move.walk_run_speed use move.run_power. Slopes from -0.40 to 0.45 were fitted without heavy loads (95 people, standard error 0.42 W/kg). Against the 2024 Compendium the level result is within 6% up to 1.7 m/s and about 15% high at 1.9 to 2.1 m/s. A slope across the hill or stairs is not covered. In light clothing at 0 C the model without load read 10 to 16% too low (14 adults, 2025); at 10 and 20 C it held. Weighted vests have their own load term (2024), whose coefficients were not read.",
+   "valid": "Fitted for 0.45 to 1.97 m/s and backpacks up to 0.66 of body mass on a level treadmill (30 adults plus seven older data sets; bias 0.01, scatter 0.63 W/kg). Slope and terrain terms are joined in by the source from earlier work and are less tested with heavy loads. Loads on the feet, in the hands or on the head are outside the data. Faster than move.walk_run_speed use move.run_power. Slopes from -0.40 to 0.45 were fitted without heavy loads (95 people, standard error 0.42 W/kg). Against the 2024 Compendium the level result is within 6% up to 1.7 m/s and about 15% high at 1.9 to 2.1 m/s. A slope across the hill or stairs is not covered. In light clothing at 0 C the model without load read 10 to 16% too low (14 adults, 2025); at 10 and 20 C it held. Weighted vests have their own load term (2024), whose coefficients were not read. Measured under the gravity of Earth.",
    "changes": [
     {
      "store": "chemical energy of the body",
@@ -29053,7 +29130,7 @@
     "name": "P",
     "unit": "W"
    },
-   "valid": "The polynomial is the cost above rest (net); resting power is added. That the source is net was inferred here: with rest added the 2024 Compendium is met within 5% from 2.7 to 4.5 m/s, without it the result is 7 to 11% low. Steady aerobic running on a treadmill, -0.45 to +0.45, 10 trained runners; cost per distance does not depend on speed. Untrained people: downhill cost was reported about 40% higher. The proportional cost of a carried load is an assumption added here. Air drag is not included and matters in strong wind or sprinting (new 2026 wind tunnel work, not yet replicated). Above critical power the effort ends by effort.time_to_exhaustion. A 2026 pooling of 62 people with data of 38 studies found this polynomial 0.5 W/kg low on the level, 0.7 low uphill and 0.4 low downhill. Its own equation, gross power per kg = 4.43 + 1.51*v + 0.37*v^2 + 30.43*v*i*(1 - 1.133^(1 - 1.056^(100*i + 43))), scatters less uphill (1.41 against 2.18 W/kg) and hardly less elsewhere; the numbers are from its preprint. It is not used here because a correction of the published paper (May 2026) could not be read. Outdoor running on a track cost 3.87 to 4.60 J/kg/m against 3.65 to 4.10 on a treadmill at 1% (12 runners, 2026, one study).",
+   "valid": "The polynomial is the cost above rest (net); resting power is added. That the source is net was inferred here: with rest added the 2024 Compendium is met within 5% from 2.7 to 4.5 m/s, without it the result is 7 to 11% low. Steady aerobic running on a treadmill, -0.45 to +0.45, 10 trained runners; cost per distance does not depend on speed. Untrained people: downhill cost was reported about 40% higher. The proportional cost of a carried load is an assumption added here. Air drag is not included and matters in strong wind or sprinting (new 2026 wind tunnel work, not yet replicated). Above critical power the effort ends by effort.time_to_exhaustion. A 2026 pooling of 62 people with data of 38 studies found this polynomial 0.5 W/kg low on the level, 0.7 low uphill and 0.4 low downhill. Its own equation, gross power per kg = 4.43 + 1.51*v + 0.37*v^2 + 30.43*v*i*(1 - 1.133^(1 - 1.056^(100*i + 43))), scatters less uphill (1.41 against 2.18 W/kg) and hardly less elsewhere; the numbers are from its preprint. It is not used here because a correction of the published paper (May 2026) could not be read. Outdoor running on a track cost 3.87 to 4.60 J/kg/m against 3.65 to 4.10 on a treadmill at 1% (12 runners, 2026, one study). Measured under the gravity of Earth.",
    "changes": [
     {
      "store": "chemical energy of the body",
@@ -29321,7 +29398,7 @@
     "name": "v",
     "unit": "m s^-1"
    },
-   "valid": "Hikers in Great Britain with ordinary packs, 50 m sections, fair weather; one section is predicted poorly (R2 0.09, RMSE 1.1 km/h), averages well. The older Tobler function was worse on the same data (R2 -0.16). For heavy loads, long days or sick people reduce the speed so that move.walk_power stays under the sustainable power. The size of slope cannot exceed hill. About 98% of the data have slopes in the direction of travel under 0.17 rad; steeper is thin. Paths unpaved but made: the source gives -0.00389, -0.00965, -0.00248 for the three slope terms; use road = 1 as the nearest.",
+   "valid": "Hikers in Great Britain with ordinary packs, 50 m sections, fair weather; one section is predicted poorly (R2 0.09, RMSE 1.1 km/h), averages well. The older Tobler function was worse on the same data (R2 -0.16). For heavy loads, long days or sick people reduce the speed so that move.walk_power stays under the sustainable power. The size of slope cannot exceed hill. About 98% of the data have slopes in the direction of travel under 0.17 rad; steeper is thin. Paths unpaved but made: the source gives -0.00389, -0.00965, -0.00248 for the three slope terms; use road = 1 as the nearest. Measured under the gravity of Earth.",
    "source": [
     {
      "title": "Improved prediction of hiking speeds using a data driven approach, PLoS ONE",
@@ -31050,7 +31127,7 @@
     "name": "Twc",
     "unit": "K"
    },
-   "valid": "Face of a walking adult, from trials with volunteers; an index, not a real temperature: skin never gets colder than the air. Time to freezing of bare skin by index (Canada): above -27 C low risk, -28 to -39 C 10 to 30 min, -40 to -47 C 5 to 10 min, -48 to -54 C 2 to 5 min, -55 C or colder under 2 min. Below 5 km/h use the air temperature. For clothed bodies use heat.dry_loss. In steady wind over 50 km/h skin can freeze faster than these times (Canada, page of December 2025).",
+   "valid": "Face of a walking adult, from trials with volunteers; an index, not a real temperature: skin never gets colder than the air. Time to freezing of bare skin by index (Canada): above -27 C low risk, -28 to -39 C 10 to 30 min, -40 to -47 C 5 to 10 min, -48 to -54 C 2 to 5 min, -55 C or colder under 2 min. Below 5 km/h use the air temperature. For clothed bodies use heat.dry_loss. In steady wind over 50 km/h skin can freeze faster than these times (Canada, page of December 2025). Air of Earth near sea level only.",
    "source": [
     {
      "title": "Canada's Wind Chill Index, Environment Canada (archived copy with formula and chart)",
@@ -54857,20 +54934,18 @@
      "desc": "working speed: ox 0.5-0.7, horse 0.8-1.4, mule 0.8-1.0, donkey 0.6-0.8",
      "min": 0,
      "max": 3
-    }
-   },
-   "const": {
+    },
     "g": {
-     "value": 9.80665,
      "unit": "m s^-2",
-     "source": "standard gravity, conventional value; on another world use its own g"
+     "desc": "gravity of the world; Earth's standard value is 9.80665",
+     "min": 0
     }
    },
    "out": {
     "name": "P",
     "unit": "W"
    },
-   "valid": "Work held for hours: shifts of about 3 h with a rest between, about 5 h a day for an ox, 10 to 12 h at need. Short pulls reach several times more. Teams: combine with work.crew_force only as an estimate. Sources differ on f by a factor of two or more, depending on harness and schedule.",
+   "valid": "Work held for hours: shifts of about 3 h with a rest between, about 5 h a day for an ox, 10 to 12 h at need. Short pulls reach several times more. Teams: combine with work.crew_force only as an estimate. Sources differ on f by a factor of two or more, depending on harness and schedule. The shares f were measured under the gravity of Earth; under another one f*m*g is an estimate.",
    "source": [
     {
      "title": "FAO Irrigation and Drainage Paper 43: Water lifting devices, ch. 4",
@@ -54888,7 +54963,8 @@
      "in": {
       "f": 0.1,
       "m": 700,
-      "v": 0.6
+      "v": 0.6,
+      "g": 9.80665
      },
      "out": 400,
      "rel_tol": 0.05,
@@ -54898,7 +54974,8 @@
      "in": {
       "f": 0.13,
       "m": 225,
-      "v": 0.7
+      "v": 0.7,
+      "g": 9.80665
      },
      "out": 200,
      "rel_tol": 0.02,
@@ -54908,11 +54985,23 @@
      "in": {
       "f": 0.08,
       "m": 950,
-      "v": 1
+      "v": 1,
+      "g": 9.80665
      },
      "out": 746,
      "rel_tol": 0.03,
      "source": "independent: about 1 horsepower per horse in sustained farm work; inputs are the middle of the FAO row for a heavy horse"
+    },
+    {
+     "in": {
+      "f": 0.1,
+      "m": 700,
+      "v": 0.6,
+      "g": 3.71
+     },
+     "out": 155.82,
+     "rel_tol": 0.001,
+     "source": "by hand: 0.1*700*3.71*0.6, gravity of Mars"
     }
    ],
    "used_for": "ploughing, hauling, mills and pumps driven by animals",
@@ -55181,13 +55270,11 @@
      "unit": "m",
      "desc": "fall",
      "min": 0
-    }
-   },
-   "const": {
+    },
     "g": {
-     "value": 9.80665,
      "unit": "m s^-2",
-     "source": "standard gravity, conventional value; on another world use its own g"
+     "desc": "gravity of the world; Earth's standard value is 9.80665",
+     "min": 0
     }
    },
    "out": {
@@ -55218,7 +55305,8 @@
       "eta": 0.6,
       "rho": 1000,
       "Q": 0.2,
-      "H": 4
+      "H": 4,
+      "g": 9.80665
      },
      "out": 4707,
      "rel_tol": 0.001,
@@ -55229,11 +55317,24 @@
       "eta": 0.5,
       "rho": 1000,
       "Q": 1,
-      "H": 1
+      "H": 1,
+      "g": 9.80665
      },
      "out": 4900,
      "rel_tol": 0.002,
      "source": "FAO: 9.8 kW available for 1 m^3/s per metre of drop, a device of 50 percent converts half"
+    },
+    {
+     "in": {
+      "eta": 0.6,
+      "rho": 1000,
+      "Q": 0.2,
+      "H": 4,
+      "g": 3.71
+     },
+     "out": 1780.8,
+     "rel_tol": 0.001,
+     "source": "by hand: 0.6*1000*3.71*0.2*4, gravity of Mars"
     }
    ],
    "used_for": "mills, hammers, bellows, hydroelectric plants",
@@ -55273,13 +55374,11 @@
      "unit": "m",
      "desc": "height of the lift",
      "min": 0.01
-    }
-   },
-   "const": {
+    },
     "g": {
-     "value": 9.80665,
      "unit": "m s^-2",
-     "source": "standard gravity, conventional value; on another world use its own g"
+     "desc": "gravity of the world; Earth's standard value is 9.80665",
+     "min": 0.001
     }
    },
    "out": {
@@ -55304,7 +55403,8 @@
      "in": {
       "eta": 0.6,
       "P": 60,
-      "H": 5
+      "H": 5,
+      "g": 9.80665
      },
      "out": 0.8333,
      "rel_tol": 0.15,
@@ -55314,11 +55414,23 @@
      "in": {
       "eta": 1,
       "P": 745.7,
-      "H": 0.3048
+      "H": 0.3048,
+      "g": 9.80665
      },
      "out": 249.48,
      "rel_tol": 0.001,
      "source": "independent: definition of the horsepower, 33000 lb raised 1 ft in a minute (14968.5 kg / 60 s)"
+    },
+    {
+     "in": {
+      "eta": 0.6,
+      "P": 60,
+      "H": 5,
+      "g": 3.71
+     },
+     "out": 1.9407,
+     "rel_tol": 0.001,
+     "source": "by hand: 0.6*60/(3.71*5), gravity of Mars"
     }
    ],
    "used_for": "water supply, cranes, mines, stairs, building upward",
@@ -55469,13 +55581,11 @@
      "unit": "m s^-1",
      "desc": "speed",
      "min": 0
-    }
-   },
-   "const": {
+    },
     "g": {
-     "value": 9.80665,
      "unit": "m s^-2",
-     "source": "standard gravity, conventional value; on another world use its own g"
+     "desc": "gravity of the world; Earth's standard value is 9.80665",
+     "min": 0
     }
    },
    "out": {
@@ -55503,7 +55613,8 @@
       "s": 0,
       "rho": 1.2,
       "CdA": 0,
-      "v": 1
+      "v": 1,
+      "g": 9.80665
      },
      "out": 98.1,
      "rel_tol": 0.001,
@@ -55516,11 +55627,26 @@
       "s": 0.1,
       "rho": 1.2,
       "CdA": 0.7,
-      "v": 10
+      "v": 10,
+      "g": 9.80665
      },
      "out": 10178,
      "rel_tol": 0.002,
      "source": "by hand: sin(atan 0.1)=0.099504, 975.80 N; drag 42 N; times 10"
+    },
+    {
+     "in": {
+      "m": 1000,
+      "c": 0.01,
+      "s": 0,
+      "rho": 0.02,
+      "CdA": 0,
+      "v": 1,
+      "g": 3.71
+     },
+     "out": 37.1,
+     "rel_tol": 0.001,
+     "source": "by hand: 1000*3.71*0.01, gravity of Mars"
     }
    ],
    "used_for": "carts, sledges, trains, trucks, moving great stones",
@@ -61098,7 +61224,7 @@
     "name": "ETo",
     "unit": "kg m^-2 s^-1"
    },
-   "valid": "The hypothetical reference surface: 0.12 m grass, albedo 0.23, surface resistance 70 s m^-1, well watered. 1 kg m^-2 s^-1 = 86400 mm per day. This SI form reproduces the FAO56 daily equation (rs/ra = 70*u2/208 = 0.336*u2, printed there as 0.34*u2); FAO56 Rev.1 (2025) keeps it as the sole definition of reference ET and extends it to hourly steps (rs 50 s m^-1 by day and 200 by night in the ASCE hourly form). Actual crop ET follows as Kc*ETo. For any other surface (open water, bare soil, forest) or with known resistances use the general Penman-Monteith equation atm.evaporation; this formula is kept only because Kc and WP* are defined against it. A negative result at night means dew. Lv and cp vary by about 1 percent over 0-40 C.",
+   "valid": "The hypothetical reference surface: 0.12 m grass, albedo 0.23, surface resistance 70 s m^-1, well watered. 1 kg m^-2 s^-1 = 86400 mm per day. This SI form reproduces the FAO56 daily equation (rs/ra = 70*u2/208 = 0.336*u2, printed there as 0.34*u2); FAO56 Rev.1 (2025) keeps it as the sole definition of reference ET and extends it to hourly steps (rs 50 s m^-1 by day and 200 by night in the ASCE hourly form). Actual crop ET follows as Kc*ETo. For any other surface (open water, bare soil, forest) or with known resistances use the general Penman-Monteith equation atm.evaporation; this formula is kept only because Kc and WP* are defined against it. A negative result at night means dew. Lv and cp vary by about 1 percent over 0-40 C. cp and Rdry are those of the air of Earth; for another air use atm.evaporation.",
    "changes": [
     {
      "store": "liquid water of the soil",
@@ -61247,7 +61373,7 @@
     "name": "E",
     "unit": "kg m^-2 s^-1"
    },
-   "valid": "Penman-Monteith equation (slope of the vapour curve by Clausius-Clapeyron, 1.01 for moist air). Surface temperature is not needed. Water vapour over wide, even surfaces in Earth-like air; hours to a month. rs carries plants, drought and carbon dioxide. Dry soil: limit by the water present and use drying.two_stage_rate.",
+   "valid": "Penman-Monteith equation (slope of the vapour curve by Clausius-Clapeyron, 1.01 for moist air). Surface temperature is not needed. Water vapour over wide, even surfaces in Earth-like air; hours to a month. rs carries plants, drought and carbon dioxide. Dry soil: limit by the water present and use drying.two_stage_rate. cp and Ra are those of the air of Earth; for another air use atm.evaporation.",
    "error": "the source gives no single figure; its two examples are met within 2 %. In dispute: with rs fixed the narrowing of leaf pores with more CO2 is missing (HESS 29, 5645, 2025: rs rises about 0.11 % per ppm in climate models), so future demand comes out too high (one study for India, 2025: by 13 % with low and 29 % with high emissions in 2091 to 2100); a 2026 preprint denying the derivation for plants (EGUsphere 2026-4783) was advised for rejection by one referee; the other calls its premises false and its conclusion partly correct, and himself doubts the physical reading of the equation's two terms; one comment supports it in part (no decision shown on 26 December 2026). It does not replace the method",
    "changes": [
     {

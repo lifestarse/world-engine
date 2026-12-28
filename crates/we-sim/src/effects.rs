@@ -396,14 +396,21 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
         let ids = persons_of(effects);
         let mut minds: BTreeMap<PersonId, MindState> = BTreeMap::new();
         let mut econs: BTreeMap<PersonId, Econ> = BTreeMap::new();
-        let mut day_min = 1440;
+        // Only the decay of ties reads it. Without a person whose site is known there is no local day: then the
+        // day of the bare world counts, with a gap.
+        let mut day_min = None;
+        let mut no_site: Vec<PersonId> = Vec::new();
         for id in &ids {
             if let Some(p) = st.people.get(*id) {
                 minds.insert(*id, p.mind.clone());
                 econs.insert(*id, p.econ.clone());
-                day_min = st.sites.get(p.core.site).map(|s| s.day_min).unwrap_or(1440);
+                match st.sites.get(p.core.site) {
+                    Some(s) => day_min = Some(s.day_min),
+                    None => no_site.push(*id),
+                }
             }
         }
+        let day_min = day_min.unwrap_or(or.bare.day_min);
         // A tie touched for the first time between kin starts from its kin base (s07 ties, w1
         // 3.18; integration v2, F12), not from a stranger's 0.
         let tied: Vec<PersonId> = effects.iter().flat_map(|e| match e {
@@ -426,6 +433,9 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             }
         }
         out.extend(events.into_iter().map(SimEvent::Mind));
+        for id in no_site {
+            out.extend(st.gap(crate::state::UNKNOWN_SITE_GAP, format!("{id:?}")));
+        }
     }
     // [NEW] A body is stepped once a day, so between two steps its clock stands at the last midnight. A
     // sleep and a drink run from the start of their act: the body is first brought there, or a sleep

@@ -44,8 +44,6 @@ pub const DEFAULT_HEIGHT_M: f64 = 1.7;
 /// the seating range (\[NEW\] \[unverified\]: normal acuity).
 pub const SEAT_SIGHT: f64 = 1.0;
 
-/// Sun elevation the constant light of a bare world stands for, degrees (\[NEW\] \[unverified\]).
-const BARE_SUN_DEG: f64 = 30.0;
 /// Subject of the gap `we_sim::sky::MUD_GAP` of a scene: one for the world, so it is reported once.
 pub(crate) const MUD_ABOUT: &str = "rain on the ground of a scene";
 /// Subject of the gap `we_sim::sky::SNOW_GAP` of a scene: one for the world, so it is reported once.
@@ -119,7 +117,7 @@ impl<S: EventStore> Engine<S> {
             };
             // No sky: the constant light of a bare world reads as a sun above the horizon. No
             // terrain: the slope is None, level ground.
-            let hour = surround::sample_hour(&w, BARE_SUN_DEG);
+            let hour = surround::sample_hour(&w, self.or.bare.sun_elev_deg, 1000.0 * self.or.bare.physics.pressure_bar);
             let out = surround::outside_point(&hour, lux, ground, None);
             s.env = Some(surround::inside_point(&out, s.light, None));
             s.outside = Some(out);

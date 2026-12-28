@@ -3,13 +3,14 @@
 use crate::dwelling::{AreaKey, Build, HousingClass, HEATING_BASE_C, ROOM_MIN_M2};
 use crate::error::{EnvResult, EnvironError};
 use serde::{Deserialize, Serialize};
+use we_contracts::env::PlacePhysics;
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::{PersonId, SpecKey};
 use we_contracts::scales::{HearthKind, ItemKind, ItemSize};
 use we_core::math;
 
-/// Seconds of a day (SI).
-pub const DAY_S: f64 = 86_400.0;
+/// Seconds of 24 h, the unit of the human daily needs below (reference, not the planet's day).
+pub const NEEDS_DAY_S: f64 = 86_400.0;
 /// Heat of dry firewood at 20 % MC, MJ/kg (USDA Wood Handbook) [unverified].
 pub const WOOD_MJ_KG: f64 = 15.0;
 /// Upper bound of open-hearth heating efficiency (AP-42 1.9 draft: fireplace without door ~7 %).
@@ -18,20 +19,17 @@ pub const HEARTH_EFF_MAX: f64 = 0.07;
 pub const CHI_R: f64 = 0.3;
 /// Heat released per kg of O2 consumed, J/kg (Huggett 1980) [unverified].
 pub const HUGGETT_J_KG_O2: f64 = 13.1e6;
-/// O2 mass fraction of air.
-pub const O2_MASS_FRACTION: f64 = 0.232;
-/// Specific heat of air, J/kgK.
-pub const AIR_CP_J_KGK: f64 = 1005.0;
+/// Air drawn by an open hearth over the air its fuel needs: 1 + excess air, the middle of 1..4 for open fires
+/// (laws/library.json furnace.available_heat) [unverified].
+pub const OPEN_HEARTH_AIR_RATIO: f64 = 3.5;
 /// Stove and range heating efficiency [unverified].
 pub const STOVE_EFF: f64 = 0.70;
 pub const RANGE_EFF: f64 = 0.40;
 /// Cooking efficiency low end of a three-stone fire (Jetter et al. 2012, ES&T: 14-15 %).
 pub const HEARTH_COOK_EFF: f64 = 0.14;
-/// Heat capacity of air per volume, Wh/m3K.
-pub const AIR_WH_M3K: f64 = 0.33;
 /// Single glass U, W/m2K (CIBSE).
 pub const U_GLASS: f64 = 5.8;
-/// Cooking heat per person and day, J: 2 x 3 L water heated by 80 K.
+/// Cooking heat per person and 24 h (human need, NEEDS_DAY_S), J: 2 x 3 L water heated by 80 K.
 pub const COOK_J_PERSON_DAY: f64 = 2.0 * 3.0 * 4186.0 * 80.0;
 /// Water store per person and day, L (Sphere Handbook 2018, water standard 1).
 pub const WATER_L_PERSON_DAY: f64 = 15.0;
@@ -71,8 +69,9 @@ pub fn ach(glazed: bool) -> f64 {
     }
 }
 
-/// Heat-loss coefficient UA of a dwelling, W/K (s09 3.3).
-pub fn heat_loss_ua(b: &Build) -> f64 {
+/// Heat-loss coefficient UA of a dwelling, W/K (s09 3.3): walls, windows, roof and the air change, whose heat
+/// is that of the place's air at the indoor temperature 'air_c'.
+pub fn heat_loss_ua(b: &Build, air: &PlacePhysics, air_c: f64) -> f64 {
     let floor = if b.class == HousingClass::Dorm {
         b.area(AreaKey::DormRoom).unwrap_or(0.0)
     } else {
@@ -88,23 +87,28 @@ pub fn heat_loss_ua(b: &Build) -> f64 {
     let u_win = if b.glazed { U_GLASS } else { crate::dwelling::shutter_u(crate::materials::table()) };
     let roof = if b.class.in_building() { 0.0 } else { floor / math::cos(math::to_rad(b.roof.pitch_deg)) };
     let u = b.walls.u_w_m2k;
-    u * (walls - win).max(0.0) + u_win * win + u * roof + AIR_WH_M3K * ach(b.glazed) * floor * h
+    u * (walls - win).max(0.0) + u_win * win + u * roof + air.rho_cp(air_c) / 3600.0 * ach(b.glazed) * floor * h
 }
 
-/// Open-hearth heating efficiency: min(0.07, 0.3 - a 1005 max(0, t_in - t_out) / (13.1e6 0.232)); a >= 1 finite.
-/// May be <= 0 (the hearth does not heat).
-pub fn hearth_heat_eff(t_in_c: f64, t_out_c: f64, air_ratio: f64) -> EnvResult<f64> {
+/// Open-hearth heating efficiency: min(0.07, 0.3 - a cp max(0, t_in - t_out) / (13.1e6 w_O2)) with the heat
+/// capacity and the oxygen mass fraction of the place's air; a >= 1 finite. May be <= 0 (the hearth does not heat).
+/// An error without oxygen: nothing burns.
+pub fn hearth_heat_eff(t_in_c: f64, t_out_c: f64, air_ratio: f64, air: &PlacePhysics) -> EnvResult<f64> {
     if !(air_ratio.is_finite() && air_ratio >= 1.0) {
         return Err(EnvironError::Invalid { field: "air_ratio", why: "must be finite and >= 1" });
     }
-    let loss = air_ratio * AIR_CP_J_KGK * (t_in_c - t_out_c).max(0.0) / (HUGGETT_J_KG_O2 * O2_MASS_FRACTION);
+    let o2 = air.o2_mass_fraction();
+    if !(o2.is_finite() && o2 > 0.0) {
+        return Err(EnvironError::Invalid { field: "air.o2_bar", why: "no oxygen, no fire" });
+    }
+    let loss = air_ratio * air.cp_j_kg_k * (t_in_c - t_out_c).max(0.0) / (HUGGETT_J_KG_O2 * o2);
     Ok(HEARTH_EFF_MAX.min(CHI_R - loss))
 }
 
 /// Heating efficiency of a hearth kind (the open hearth through hearth_heat_eff).
-pub fn heat_eff(h: HearthKind, t_out_c: f64, air_ratio: f64) -> EnvResult<f64> {
+pub fn heat_eff(h: HearthKind, t_out_c: f64, air_ratio: f64, air: &PlacePhysics) -> EnvResult<f64> {
     match h {
-        HearthKind::Hearth => hearth_heat_eff(HEATING_BASE_C, t_out_c, air_ratio),
+        HearthKind::Hearth => hearth_heat_eff(HEATING_BASE_C, t_out_c, air_ratio, air),
         HearthKind::Stove => Ok(STOVE_EFF),
         HearthKind::Range => Ok(RANGE_EFF),
     }
@@ -119,14 +123,16 @@ pub fn cook_eff(h: HearthKind) -> f64 {
     }
 }
 
-/// Firewood per day, kg, rounded to 0.1: (heat/eff_heat + cook/eff_cook) / 15 MJ. No hearth (gas) -> 0.
-pub fn firewood_kg_day(b: &Build, t_out_c: f64, residents: u32, hearth: Option<HearthKind>, air_ratio: f64) -> EnvResult<f64> {
+/// Firewood per local day of 'day_s' seconds, kg, rounded to 0.1: (heat/eff_heat + cook/eff_cook) / 15 MJ. The
+/// cooking need is per 24 h, so a longer day takes more of it. No hearth (gas) -> 0.
+pub fn firewood_kg_day(b: &Build, t_out_c: f64, residents: u32, hearth: Option<HearthKind>, air_ratio: f64, air: &PlacePhysics, day_s: f64) -> EnvResult<f64> {
     let Some(h) = hearth else { return Ok(0.0) };
     let t = crate::error::fin(t_out_c, "t_out_c")?;
-    let eff = heat_eff(h, t, air_ratio)?;
-    let heat = heat_loss_ua(b) * (HEATING_BASE_C - t).max(0.0) * DAY_S;
+    let day_s = crate::error::positive(day_s, "day_s")?;
+    let eff = heat_eff(h, t, air_ratio, air)?;
+    let heat = heat_loss_ua(b, air, HEATING_BASE_C) * (HEATING_BASE_C - t).max(0.0) * day_s;
     let heat_fuel = if eff > 0.0 { heat / eff } else { 0.0 };
-    let cook_fuel = COOK_J_PERSON_DAY * f64::from(residents.max(1)) / cook_eff(h);
+    let cook_fuel = COOK_J_PERSON_DAY * (day_s / NEEDS_DAY_S) * f64::from(residents.max(1)) / cook_eff(h);
     Ok(math::round_to((heat_fuel + cook_fuel) / (WOOD_MJ_KG * 1e6), 1))
 }
 
@@ -174,8 +180,9 @@ pub fn piped(b: &Build) -> bool {
     b.tech >= TechTier::Modern || (b.tech == TechTier::Industrial && b.class.in_building())
 }
 
-/// The household stock (s09 3.3). t_out None = the heating base (no heating needed).
-pub fn household_stock(b: &Build, residents: u32, t_out_c: Option<f64>, owner: Option<PersonId>) -> EnvResult<Vec<StockItem>> {
+/// The household stock (s09 3.3) for one local day of 'day_s' seconds in the place's air. t_out None = the heating
+/// base (no heating needed). The water store is what the household keeps, per person (Sphere).
+pub fn household_stock(b: &Build, residents: u32, t_out_c: Option<f64>, owner: Option<PersonId>, air: &PlacePhysics, day_s: f64) -> EnvResult<Vec<StockItem>> {
     let n = residents.max(1);
     let room = if b.class == HousingClass::Dorm { AreaKey::DormRoom } else { AreaKey::Kitchen };
     let mut out = Vec::new();
@@ -192,7 +199,7 @@ pub fn household_stock(b: &Build, residents: u32, t_out_c: Option<f64>, owner: O
         }
         Some(h) => {
             let t = t_out_c.unwrap_or(HEATING_BASE_C);
-            let kg = firewood_kg_day(b, t, n, Some(h), 1.0)?;
+            let kg = firewood_kg_day(b, t, n, Some(h), OPEN_HEARTH_AIR_RATIO, air, day_s)?;
             if kg > 0.0 {
                 let mut s = item("firewood", ItemKind::Misc, kg, if kg >= 20.0 { ItemSize::Huge } else { ItemSize::Large }, room, owner)?;
                 s.fuel_kg = Some(kg);
@@ -238,25 +245,50 @@ mod tests {
         build_dwelling(HousingClass::House, TechTier::Medieval, &c, 5, Some(500), 1.71)
     }
 
+    /// The Earth preset of the tests.
+    const AIR: PlacePhysics = PlacePhysics { gravity_ms2: we_core::units::G0, pressure_bar: 1.01325, o2_bar: 0.2095 * 1.01325, r_dry: 287.05, cp_j_kg_k: 1005.0 };
+
+    #[test]
+    fn another_planet_burns_another_amount() {
+        let b = medieval();
+        let kg = |air: &PlacePhysics, day_s: f64, t: f64| firewood_kg_day(&b, t, 5, Some(HearthKind::Stove), 1.0, air, day_s).unwrap();
+        // the air change carries less heat in thin air
+        let thin = AIR.at_pressure(0.3);
+        assert!(heat_loss_ua(&b, &thin, 15.0) < heat_loss_ua(&b, &AIR, 15.0));
+        assert!(kg(&thin, NEEDS_DAY_S, -20.0) < kg(&AIR, NEEDS_DAY_S, -20.0));
+        // a day twice as long takes twice the wood, for heat and for cooking
+        for t in [-20.0, 30.0] {
+            assert!((kg(&AIR, 2.0 * NEEDS_DAY_S, t) - 2.0 * kg(&AIR, NEEDS_DAY_S, t)).abs() < 0.151);
+        }
+        assert!(firewood_kg_day(&b, 0.0, 5, Some(HearthKind::Stove), 1.0, &AIR, 0.0).is_err());
+        // less oxygen: more air has to be warmed for the same heat
+        let poor = PlacePhysics { o2_bar: 0.1, ..AIR };
+        let eff = |air: &PlacePhysics| hearth_heat_eff(15.5, -40.0, 15.0, air).unwrap();
+        assert!(eff(&poor) < eff(&AIR));
+        assert!(hearth_heat_eff(15.5, 0.0, 1.0, &PlacePhysics { o2_bar: 0.0, ..AIR }).is_err(), "no oxygen, no fire");
+    }
+
     #[test]
     fn firewood_worked_example() {
+        // the example is worked with air of 0.33 Wh/(m3 K)
+        let example = AIR.at_pressure(AIR.pressure_bar * 0.33 * 3600.0 / AIR.rho_cp(HEATING_BASE_C));
         let b = medieval();
-        let kg = firewood_kg_day(&b, 0.0, 5, Some(HearthKind::Stove), 1.0).unwrap();
+        let kg = firewood_kg_day(&b, 0.0, 5, Some(HearthKind::Stove), 1.0, &example, NEEDS_DAY_S).unwrap();
         assert!((kg - 10.3).abs() < 0.051, "{kg}");
-        assert_eq!(firewood_kg_day(&b, 0.0, 5, None, 1.0).unwrap(), 0.0);
-        assert!(firewood_kg_day(&b, 0.0, 5, Some(HearthKind::Hearth), 0.5).is_err());
+        assert_eq!(firewood_kg_day(&b, 0.0, 5, None, 1.0, &AIR, NEEDS_DAY_S).unwrap(), 0.0);
+        assert!(firewood_kg_day(&b, 0.0, 5, Some(HearthKind::Hearth), 0.5, &AIR, NEEDS_DAY_S).is_err());
         // warm day: only cooking
-        let warm = firewood_kg_day(&b, 30.0, 5, Some(HearthKind::Stove), 1.0).unwrap();
+        let warm = firewood_kg_day(&b, 30.0, 5, Some(HearthKind::Stove), 1.0, &AIR, NEEDS_DAY_S).unwrap();
         assert!((warm - math::round_to(COOK_J_PERSON_DAY * 5.0 / 0.7 / 15e6, 1)).abs() < 1e-12);
     }
 
     #[test]
     fn hearth_efficiency() {
-        assert!((hearth_heat_eff(15.5, 15.5, 1.0).unwrap() - 0.07).abs() < 1e-12);
+        assert!((hearth_heat_eff(15.5, 15.5, 1.0, &AIR).unwrap() - 0.07).abs() < 1e-12);
         // a strongly over-ventilated hearth in deep cold heats nothing
-        let cold = hearth_heat_eff(15.5, -40.0, 20.0).unwrap();
+        let cold = hearth_heat_eff(15.5, -40.0, 20.0, &AIR).unwrap();
         assert!(cold < 0.0, "{cold}");
-        assert!(hearth_heat_eff(15.5, 0.0, f64::NAN).is_err());
+        assert!(hearth_heat_eff(15.5, 0.0, f64::NAN, &AIR).is_err());
         assert_eq!(hearth_kind(TechTier::Iron), Some(HearthKind::Hearth));
         assert_eq!(hearth_kind(TechTier::EarlyModern), Some(HearthKind::Stove));
         assert_eq!(hearth_kind(TechTier::Industrial), Some(HearthKind::Range));
@@ -265,20 +297,20 @@ mod tests {
 
     #[test]
     fn stock_rules() {
-        let s = household_stock(&medieval(), 5, Some(0.0), None).unwrap();
+        let s = household_stock(&medieval(), 5, Some(0.0), None, &AIR, NEEDS_DAY_S).unwrap();
         assert!(s.iter().any(|i| i.spec.as_str() == "flint_steel"));
         assert!(s.iter().any(|i| i.spec.as_str() == "tub" && i.volume_l == Some(75.0)));
         assert!(s.iter().all(|i| i.room == AreaKey::Kitchen));
         let ind = build_dwelling(HousingClass::Flat, TechTier::Industrial, &DwellingClimate::default(), 2, Some(50_000), 1.71);
-        let s = household_stock(&ind, 2, Some(0.0), None).unwrap();
+        let s = household_stock(&ind, 2, Some(0.0), None, &AIR, NEEDS_DAY_S).unwrap();
         assert!(s.iter().any(|i| i.spec.as_str() == "matches"));
         assert!(s.iter().any(|i| i.spec.as_str() == "kettle"), "piped water in an industrial flat");
         let neo = build_dwelling(HousingClass::House, TechTier::Bronze, &DwellingClimate::default(), 3, Some(80), 1.71);
-        let s = household_stock(&neo, 3, None, None).unwrap();
+        let s = household_stock(&neo, 3, None, None, &AIR, NEEDS_DAY_S).unwrap();
         let jar = s.iter().find(|i| i.spec.as_str() == "jar").unwrap();
         assert_eq!(jar.count, (15.0f64 * 3.0 / 20.0).ceil() as u32);
         let modern = build_dwelling(HousingClass::Flat, TechTier::Modern, &DwellingClimate::default(), 1, Some(20_000), 1.71);
-        let s = household_stock(&modern, 1, Some(-5.0), None).unwrap();
+        let s = household_stock(&modern, 1, Some(-5.0), None, &AIR, NEEDS_DAY_S).unwrap();
         assert!(s.iter().any(|i| i.spec.as_str() == "gas_cooker" && i.power_kw == Some(1.75)));
         assert!(!s.iter().any(|i| i.spec.as_str() == "firewood"));
     }

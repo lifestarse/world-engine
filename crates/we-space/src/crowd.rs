@@ -36,8 +36,6 @@ pub const ADULT_MASS_KG: f64 = 65.0;
 pub const CHEST_HEIGHT_SHARE: f64 = 0.2;
 /// Radius of the local density disc, m (Still).
 pub const LOCAL_R_M: f64 = 1.0;
-/// Standard gravity used when no planet gravity is passed (we_core::units::G0).
-const G: f64 = we_core::units::G0;
 
 /// Level of a crowd density.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -99,13 +97,7 @@ pub fn transmission(rho: f64) -> f64 {
     }
 }
 
-/// Crush force, N = max(1, depth sqrt(rho)) mu m g transmission(rho), at standard gravity G0
-/// (crush_force_g for a planet's own g).
-pub fn crush_force(rho: f64, depth_m: f64) -> f64 {
-    crush_force_g(rho, depth_m, G)
-}
-
-/// crush_force at surface gravity g_m_s2 (planet gravity_g * G0).
+/// Crush force, N = max(1, depth sqrt(rho)) mu m g transmission(rho), at the surface gravity g_m_s2 of the place.
 pub fn crush_force_g(rho: f64, depth_m: f64, g_m_s2: f64) -> f64 {
     (depth_m * rho.max(0.0).sqrt()).max(1.0) * SHOE_MU * ADULT_MASS_KG * g_m_s2 * transmission(rho)
 }
@@ -126,13 +118,7 @@ pub enum CrowdEvent {
 
 /// Events of 'seconds' at density rho with 'depth_m' of crowd behind: chest compression while ventilation <
 /// 1; knocked down when F > mu m g, at an instant drawn U(0, seconds) from the keyed stream (the only draw).
-/// Standard gravity G0; crush_events_g for a planet's own g.
-pub fn crush_events(rho: f64, seconds: f64, depth_m: f64, rng: Stream, h: f64) -> Vec<CrowdEvent> {
-    crush_events_g(rho, seconds, depth_m, rng, h, G)
-}
-
-/// crush_events at surface gravity g_m_s2: both the pushing force and the shoe-friction hold mu m g scale
-/// with g (planet gravity_g * G0).
+/// Both the pushing force and the shoe-friction hold mu m g scale with g_m_s2, the surface gravity of the place.
 pub fn crush_events_g(rho: f64, seconds: f64, depth_m: f64, rng: Stream, h: f64, g_m_s2: f64) -> Vec<CrowdEvent> {
     let f = crush_force_g(rho, depth_m, g_m_s2);
     let mut out = Vec::new();
@@ -231,6 +217,7 @@ pub fn adult_radius() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use we_core::units::G0;
 
     #[test]
     fn levels_and_flow() {
@@ -242,26 +229,23 @@ mod tests {
         assert_eq!(flow_speed(0.0, WEIDMANN_V0), WEIDMANN_V0);
         assert!(flow_speed(2.0, WEIDMANN_V0) < WEIDMANN_V0);
         assert!((packing_density(1.71) - 11.594).abs() < 1e-3, "{}", packing_density(1.71));
-        assert_eq!(crush_force(2.0, 10.0), 0.0);
-        assert!(crush_force(7.0, 6.0) > 1000.0);
+        assert_eq!(crush_force_g(2.0, 10.0, G0), 0.0);
+        assert!(crush_force_g(7.0, 6.0, G0) > 1000.0);
         let s = Stream::root(we_core::id::WorldSeed(1));
-        assert!(crush_events(1.0, 10.0, 5.0, s, 1.71).is_empty());
-        let ev = crush_events(9.0, 10.0, 6.0, s, 1.71);
+        assert!(crush_events_g(1.0, 10.0, 5.0, s, 1.71, G0).is_empty());
+        let ev = crush_events_g(9.0, 10.0, 6.0, s, 1.71, G0);
         assert!(ev.iter().any(|e| matches!(e, CrowdEvent::KnockedDown { .. })));
-        assert_eq!(ev, crush_events(9.0, 10.0, 6.0, s, 1.71), "same seed same output");
+        assert_eq!(ev, crush_events_g(9.0, 10.0, 6.0, s, 1.71, G0), "same seed same output");
     }
 
-    /// SPEC5-07: crowd forces use the workspace G0 by default and scale with a planet's own gravity.
+    /// SPEC5-07: crowd forces scale with a planet's own gravity.
     #[test]
     fn crowd_forces_follow_planet_gravity() {
-        let g0 = we_core::units::G0;
-        assert_eq!(crush_force(7.0, 6.0), crush_force_g(7.0, 6.0, g0));
-        let expect = (6.0 * 7.0f64.sqrt()) * SHOE_MU * ADULT_MASS_KG * g0 * transmission(7.0);
-        assert!((crush_force(7.0, 6.0) - expect).abs() < 1e-9, "default gravity is G0, not 9.81");
-        let mars = 0.3794 * g0;
-        assert!((crush_force_g(7.0, 6.0, mars) / crush_force(7.0, 6.0) - 0.3794).abs() < 1e-12);
+        let expect = (6.0 * 7.0f64.sqrt()) * SHOE_MU * ADULT_MASS_KG * G0 * transmission(7.0);
+        assert!((crush_force_g(7.0, 6.0, G0) - expect).abs() < 1e-9);
+        let mars = 0.3794 * G0;
+        assert!((crush_force_g(7.0, 6.0, mars) / crush_force_g(7.0, 6.0, G0) - 0.3794).abs() < 1e-12);
         let s = Stream::root(we_core::id::WorldSeed(1));
-        assert_eq!(crush_events(9.0, 10.0, 6.0, s, 1.71), crush_events_g(9.0, 10.0, 6.0, s, 1.71, g0));
         let ev = crush_events_g(9.0, 10.0, 6.0, s, 1.71, mars);
         match ev.iter().find(|e| matches!(e, CrowdEvent::ChestCompression { .. })) {
             Some(CrowdEvent::ChestCompression { force_n, .. }) => assert!((*force_n - crush_force_g(9.0, 6.0, mars)).abs() < 1e-9),

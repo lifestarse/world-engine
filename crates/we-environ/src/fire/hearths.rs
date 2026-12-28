@@ -12,13 +12,13 @@ use crate::dwelling::Build;
 use crate::error::{positive, EnvResult};
 use crate::stock::firewood_kg_day;
 use crate::water::pk;
-use we_contracts::env::HeatSource;
+use we_contracts::env::{HeatSource, PlacePhysics};
 use we_contracts::scales::HearthKind;
 
-/// \[NEW\] Hours a day a hearth burns when heating and cooking at the design cold (morning and evening fires
+/// \[NEW\] Hours per 24 h a hearth burns when heating and cooking at the design cold (morning and evening fires
 /// plus banked heating) [unverified]; the floor of burn_h_day.
 pub const BURN_H_DAY: f64 = 8.0;
-/// \[NEW\] Cooking-only fire hours a day when no heating is needed [unverified].
+/// \[NEW\] Cooking-only fire hours per 24 h when no heating is needed [unverified].
 pub const COOK_H_DAY: f64 = 3.0;
 /// \[NEW\] Outside temperature at which the hearth burns all day, deg C [unverified].
 pub const ALL_DAY_C: f64 = -15.0;
@@ -41,20 +41,22 @@ pub fn open_flame(k: HearthKind) -> bool {
     k == HearthKind::Hearth
 }
 
-/// \[NEW\] Burning hours a day from the outside temperature: COOK_H_DAY at or above the heating base (no
-/// heating), rising linearly to BURN_H_DAY at the base minus a quarter of the span and to 24 h at ALL_DAY_C.
-pub fn burn_h_day(t_out_c: f64) -> f64 {
+/// \[NEW\] Burning hours in a local day of 'day_h' hours from the outside temperature: COOK_H_DAY at or above the
+/// heating base (no heating), rising linearly to BURN_H_DAY at the base minus a quarter of the span and to the
+/// whole day at ALL_DAY_C. The two constants are per 24 h and stand for the same share of any day.
+pub fn burn_h_day(t_out_c: f64, day_h: f64) -> f64 {
     use crate::dwelling::HEATING_BASE_C;
+    let (cook, burn) = (COOK_H_DAY * (day_h / 24.0), BURN_H_DAY * (day_h / 24.0));
     if !t_out_c.is_finite() {
-        return BURN_H_DAY;
+        return burn;
     }
     let span = HEATING_BASE_C - ALL_DAY_C;
     let x = ((HEATING_BASE_C - t_out_c) / span).clamp(0.0, 1.0);
-    // piecewise: 0 -> cook, 0.25 -> BURN_H_DAY, 1 -> 24
+    // piecewise: 0 -> cook, 0.25 -> burn, 1 -> the whole day
     if x <= 0.25 {
-        COOK_H_DAY + (BURN_H_DAY - COOK_H_DAY) * x / 0.25
+        cook + (burn - cook) * x / 0.25
     } else {
-        BURN_H_DAY + (24.0 - BURN_H_DAY) * (x - 0.25) / 0.75
+        burn + (day_h - burn) * (x - 0.25) / 0.75
     }
 }
 
@@ -64,11 +66,13 @@ pub fn hearth_power_w(kg_day: f64, burn_h: f64) -> EnvResult<f64> {
     Ok(kg_day.max(0.0) * wood_ncv_dry_j_kg(FIREWOOD_MC_PCT) / (h * 3600.0))
 }
 
-/// The hearth of a house as a heat source for a body at a distance; None without a hearth.
-pub fn hearth_source(b: &Build, t_out_c: f64, residents: u32, kind: Option<HearthKind>, air_ratio: f64, dist_m: f64, bsa_m2: f64) -> EnvResult<Option<HeatSource>> {
+/// The hearth of a house as a heat source for a body at a distance; None without a hearth. 'air' is
+/// the air of the place, 'day_s' its local day.
+#[allow(clippy::too_many_arguments)]
+pub fn hearth_source(b: &Build, t_out_c: f64, residents: u32, kind: Option<HearthKind>, air_ratio: f64, dist_m: f64, bsa_m2: f64, air: &PlacePhysics, day_s: f64) -> EnvResult<Option<HeatSource>> {
     let Some(k) = kind else { return Ok(None) };
-    let kg = firewood_kg_day(b, t_out_c, residents, Some(k), air_ratio)?;
-    let p = hearth_power_w(kg, burn_h_day(t_out_c))?;
+    let kg = firewood_kg_day(b, t_out_c, residents, Some(k), air_ratio, air, day_s)?;
+    let p = hearth_power_w(kg, burn_h_day(t_out_c, day_s / 3600.0))?;
     let mut s = source_effect(pk(hearth_key(k)), p, dist_m, bsa_m2)?;
     if !open_flame(k) {
         s.lux *= STOVE_LIGHT_SHARE;
@@ -267,17 +271,20 @@ mod tests {
 
     #[test]
     fn burn_hours_follow_the_cold() {
-        assert_eq!(burn_h_day(30.0), COOK_H_DAY);
-        assert_eq!(burn_h_day(ALL_DAY_C - 10.0), 24.0);
+        assert_eq!(burn_h_day(30.0, 24.0), COOK_H_DAY);
+        assert_eq!(burn_h_day(ALL_DAY_C - 10.0, 24.0), 24.0);
+        // another day length: the same shares of it
+        assert_eq!(burn_h_day(ALL_DAY_C - 10.0, 30.0), 30.0);
+        assert!((burn_h_day(5.0, 48.0) - 2.0 * burn_h_day(5.0, 24.0)).abs() < 1e-9);
         let base = crate::dwelling::HEATING_BASE_C;
         let q = base - 0.25 * (base - ALL_DAY_C);
-        assert!((burn_h_day(q) - BURN_H_DAY).abs() < 1e-9);
+        assert!((burn_h_day(q, 24.0) - BURN_H_DAY).abs() < 1e-9);
         let mut last = 0.0;
         for t in (-30..30).rev() {
-            let h = burn_h_day(f64::from(t));
+            let h = burn_h_day(f64::from(t), 24.0);
             assert!(h >= last && (COOK_H_DAY..=24.0).contains(&h));
             last = h;
         }
-        assert_eq!(burn_h_day(f64::NAN), BURN_H_DAY);
+        assert_eq!(burn_h_day(f64::NAN, 24.0), BURN_H_DAY);
     }
 }

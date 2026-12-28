@@ -182,7 +182,7 @@ impl StarSystem {
         let p = self.planet(&self.spin.planet)?;
         let s = match solar_constant {
             Some(s) => crate::error::positive("solar_constant", s)?,
-            None => 1361.0 * self.luminosity_at(t) / (p.a_au * p.a_au),
+            None => super::super::consts::SOLAR_CONSTANT_W_M2 * self.luminosity_at(t) / (p.a_au * p.a_au),
         };
         let model = self.secular_at(t);
         let idx = model.names.iter().position(|n| *n == p.name).ok_or(AstroError::BadParam("spin planet destroyed"))?;

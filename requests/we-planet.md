@@ -14,7 +14,7 @@ Notes for the architecture / downstream crates (no action needed from we-core):
 3. **Explicit moons that cannot exist are an error** (s03 7.7): `PlanetError::ImpossibleMoon`. we-cosmos
    must pass only moons that survive the sky fate judge, inside 1.05 Roche .. 0.45 Hill radii.
 4. **C4**: all "per year" rates (lock time, km3/yr discharge, KM3Y_TO_M3S) use `JULIAN_YEAR_S`.
-5. **MODEL_VERSION = 4** (was 3 (7.3 fix: closed basins below sea level keep their elevation; monthly
+5. **MODEL_VERSION = 5** (5: perihelion, lapse rate and heat capacity from the planet, DECISIONS.md 79; before 3 (7.3 fix: closed basins below sea level keep their elevation; monthly
    climatology, NPP, soil and endorheic columns; 4: pass-3 review fixes, see item 9).
 6. ARCHITECTURE.md section 3 could list the [NEW] columns of `Columns` (`t_month_c`, `precip_share`,
    `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`) and the renamed solstice columns
@@ -72,7 +72,7 @@ Notes for the architecture / downstream crates (no action needed from we-core):
   `Relief` gains a `poles` field. Tests: `plate_euler_is_the_relief_models_pole`,
   `plate_euler_reproduces_the_boundary_column`, `plate_euler_without_tectonics_and_after_reload`,
   `volcano_list_follows_the_column`.
-- REQUEST to we-cosmos: in `assembly.rs` `cataclysm_planet`, use `p.plate_euler(..)` instead of
+- DONE 2026-12-28 (DECISIONS.md 79). REQUEST to we-cosmos: in `assembly.rs` `cataclysm_planet`, use `p.plate_euler(..)` instead of
   `plate_euler(seed, planet_id, plate)` / `PLATE_DOMAIN`, and `p.volcanoes()` instead of the column scan
   (then truncate to `MAX_VOLCANOES`). This changes cataclysm boundary rates, so the related goldens need
   re-blessing with a BLESS_LOG.md entry, and a DECISIONS.md note.

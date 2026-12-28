@@ -57,9 +57,18 @@ impl<'a> SenseCtx<'a> {
         }
         v
     }
+    /// Absorption of sound by the air of the place, dB/m. An unknown one is the reference air: a gap, which
+    /// `absorption_known` tells to whoever reports gaps.
+    pub fn absorption_db_m(&self) -> f64 {
+        self.env.sound_absorption_db_m.unwrap_or(sound::AIR_ABSORPTION_DB_M)
+    }
+    /// False = `absorption_db_m` is the reference, not the air of the place.
+    pub fn absorption_known(&self) -> bool {
+        self.env.sound_absorption_db_m.is_some()
+    }
     fn base_bg(&self, at: Pos3) -> f64 {
         let bgs = self.backgrounds();
-        background_db(&bgs, at, None, &|p| self.barrier(p, at).map_or(0.0, |b| b.sound_loss_db))
+        background_db(&bgs, at, None, &|p| self.barrier(p, at).map_or(0.0, |b| b.sound_loss_db), self.absorption_db_m())
     }
 }
 
@@ -96,7 +105,7 @@ pub fn perceive_one(obs: &Observer, srcs: &[Source], ctx: &SenseCtx<'_>, near_m:
             let snd = s.sound.as_ref()?;
             let d = ctx.geo.dist(obs.pos, s.pos);
             let loss = ctx.barrier(obs.pos, s.pos).map_or(0.0, |b| b.sound_loss_db) + medium_loss(hm, s.medium);
-            Some((i, level_at(snd.db_1m, d, loss)))
+            Some((i, level_at(snd.db_1m, d, loss, ctx.absorption_db_m())))
         })
         .collect();
     let base_bg = ctx.base_bg(obs.pos);
@@ -145,7 +154,7 @@ pub fn perceive_one(obs: &Observer, srcs: &[Source], ctx: &SenseCtx<'_>, near_m:
         if let (Some(snd), true) = (&s.sound, obs.senses.hearing > 0.0) {
             if let Some(loss) = obs.senses.hearing_loss_db {
                 let path = barrier.as_ref().map_or(0.0, |x| x.sound_loss_db) + medium_loss(hm, s.medium);
-                let sig = level_at(snd.db_1m, d, path);
+                let sig = level_at(snd.db_1m, d, path, ctx.absorption_db_m());
                 let mut masks = vec![base_bg];
                 masks.extend(sounding.iter().filter(|(j, _)| *j != i).map(|(_, l)| *l));
                 let bg = energy_sum(&masks);
@@ -243,7 +252,7 @@ pub fn who_hears(u: &Utterance, obs: &[Observer], ctx: &SenseCtx<'_>, others: &[
         let hm = head_medium(o);
         let lvl_of = |x: &Utterance| {
             let path = ctx.barrier(o.pos, x.pos).map_or(0.0, |b| b.sound_loss_db) + medium_loss(hm, x.medium);
-            level_at(x.db_1m, ctx.geo.dist(o.pos, x.pos), path)
+            level_at(x.db_1m, ctx.geo.dist(o.pos, x.pos), path, ctx.absorption_db_m())
         };
         let mut masks = vec![ctx.base_bg(o.pos)];
         masks.extend(rivals.iter().filter(|r| r.speaker != o.id).map(|r| lvl_of(r)));
@@ -283,7 +292,7 @@ fn reach_mask(obs: &Observer, srcs: &[Source], ctx: &SenseCtx<'_>, lights: &[(Po
             let lux = lux_at(s.pos, ctx.env.lux, lights) * obs.senses.lux_factor;
             let sight_r = light::acuity(lux, obs.senses.sight, 1.0).map_or(0.0, |mar| light::range_for(light::N_MOTION, s.size_m, mar));
             let hear_r = match (&s.sound, obs.senses.hearing_loss_db) {
-                (Some(snd), Some(loss)) if obs.senses.hearing > 0.0 => sound::max_range(snd.db_1m, quiet_bg, HearLevel::Noise, loss, 0.0, false).max(sound::max_range(snd.db_1m, 0.0, HearLevel::Noise, loss, 0.0, false)).max(1.0),
+                (Some(snd), Some(loss)) if obs.senses.hearing > 0.0 => sound::max_range(snd.db_1m, quiet_bg, HearLevel::Noise, loss, 0.0, false, ctx.absorption_db_m()).max(sound::max_range(snd.db_1m, 0.0, HearLevel::Noise, loss, 0.0, false, ctx.absorption_db_m())).max(1.0),
                 _ => 0.0,
             };
             let smell_r = match &s.smell {

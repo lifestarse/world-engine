@@ -13,7 +13,7 @@ fn world_at(lat: f64, lon: f64) -> (WorldState, SiteId) {
     let now = Instant::at_minute(10_000);
     let site = SiteId { cell: CellId(7), nth: 0 };
     let mut st = WorldState::new(WorldSeed(1), now);
-    st.add_site(SiteState::new(site, lat, lon, now));
+    st.add_site(SiteState::new(site, lat, lon, now, 1440));
     (st, site)
 }
 
@@ -70,7 +70,7 @@ impl crate::oracles::WeatherOracle for Rows {
     }
     /// A dry climate: 10 mm a month.
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
-        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
+        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0, months_per_year: 12.0 })
     }
 }
 
@@ -110,7 +110,7 @@ impl<F: Fn(Instant) -> HazardHour> crate::oracles::WeatherOracle for ByHour<F> {
     }
     /// A dry climate: 10 mm a month.
     fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<MonthClimate> {
-        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0 })
+        Some(MonthClimate { precip_mm: 10.0, norm_precip_mm: 10.0, spi3: 0.0, months_per_year: 12.0 })
     }
 }
 
@@ -137,15 +137,63 @@ fn lay_snow(st: &mut WorldState, site: SiteId, swe_mm: f64, days_ago: i64) {
     s.hazards.state.day = Some(s.clock(epoch).local(now).day.0 - days_ago);
     s.hazards.state.swe_mm = swe_mm;
     s.hazards.state.snow_unseen_mm = Some(0.0);
+    s.hazard_site.get_or_insert_with(|| we_hazards::local::Site::flat(we_planet::Biome::Grassland));
 }
 
 #[test]
 fn body_env_carries_light_slope_and_surface_and_keeps_the_unknown() {
     let w = sample(10.0, 2.0, 0.0);
-    let e = body_env(&w, Some(123.0), Some(7.5), Some(Surface::Ice));
+    let place = PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.5, ..WorldOracles::bare().bare.physics };
+    let e = body_env(&w, Some(place), Some(123.0), Some(7.5), Some(Surface::Ice));
     assert_eq!((e.lux, e.slope_deg, e.surface), (Some(123.0), Some(7.5), Some(Surface::Ice)));
-    let e = body_env(&w, None, None, None);
+    assert_eq!((e.gravity_ms2, e.pressure_hpa), (Some(3.71), Some(500.0)));
+    let e = body_env(&w, None, None, None, None);
     assert_eq!((e.lux, e.slope_deg, e.surface), (None, None, None));
+    assert_eq!((e.gravity_ms2, e.pressure_hpa), (None, None), "an unknown place is no Earth");
+}
+
+/// Every environment of a bare world, outside and in a dwelling, has the gravity and the air of the one place
+/// in its configuration.
+#[test]
+fn a_bare_world_has_its_configured_place_everywhere() {
+    let (st, site) = world_at(45.0, 10.0);
+    let mut or = WorldOracles::bare();
+    or.bare.physics = PlacePhysics { gravity_ms2: 5.0, ..or.bare.physics.at_pressure(0.6) };
+    assert_eq!(or.place(&st, 45.0, 10.0, st.now), Some(or.bare.physics));
+    let known = |e: &BodyEnv| (e.gravity_ms2, e.pressure_hpa) == (Some(5.0), Some(600.0));
+    assert!(known(&outside_body_env(&st, &or, site, st.now)), "without weather");
+    or.weather = Some(Arc::new(Const(sample(10.0, 0.0, 0.0))));
+    assert!(known(&outside_body_env(&st, &or, site, st.now)));
+    assert!(known(&shelter_at(&or, 45.0, 10.0, 1440, st.now).expect("env")));
+    assert!(shelter_slices(&or, 45.0, 10.0, 1440, st.now).expect("slices").iter().all(|s| known(&s.env)));
+}
+
+/// With a planet: its gravity and the pressure of the hour at the point; a weather that knows no pressure
+/// leaves both unknown.
+#[test]
+fn the_place_of_a_planet_is_its_own() {
+    let model = small_model();
+    let (lat, lon) = sloping_land(&model.planet);
+    let (st, site) = world_at(lat, lon);
+    let mut or = WorldOracles::bare();
+    or.model = Some(model.clone());
+    assert_eq!(or.place(&st, lat, lon, st.now), None);
+    or.weather = Some(Arc::new(Const(sample(10.0, 0.0, 0.0))));
+    assert_eq!(or.place(&st, lat, lon, st.now), None);
+    let e = outside_body_env(&st, &or, site, st.now);
+    assert_eq!((e.gravity_ms2, e.pressure_hpa), (None, None));
+
+    let wx = crate::EngineWeather::from_model(&model, st.epoch);
+    let hpa = wx.hour(lat, lon, st.now).expect("weather").pressure_hpa;
+    or.weather = Some(Arc::new(wx));
+    let place = or.place(&st, lat, lon, st.now).expect("place");
+    let sea = model.conditions.sea_level();
+    assert_eq!((place.gravity_ms2, place.r_dry, place.cp_j_kg_k), (sea.gravity_ms2, sea.r_dry, sea.cp_j_kg_k));
+    assert!((place.pressure_bar - hpa / 1000.0).abs() < 1e-12);
+    let e = outside_body_env(&st, &or, site, st.now);
+    assert_eq!(e.gravity_ms2, Some(sea.gravity_ms2));
+    assert!(e.pressure_hpa.is_some_and(|p| (p - hpa).abs() < 1e-9), "{e:?}");
+    assert_eq!(horizon_deg(&or), Some(we_sky::sky::horizon_deg(&model.sky)));
 }
 
 #[test]
@@ -368,7 +416,7 @@ fn the_snowpack_of_the_last_hour_is_the_one_the_stepper_leaves() {
         lay_snow(&mut st, site, 2000.0, days_ago);
         let s = st.sites.get_mut(site).expect("site");
         s.hazards.state.snow_melted = melted;
-        s.hazard_site = Some(we_hazards::local::Site { flux_ratio: Some(flux), ..we_hazards::local::Site::flat(we_planet::Biome::Grassland) });
+        s.hazard_site = Some(we_hazards::local::Site { flux_ratio: flux, ..we_hazards::local::Site::flat(we_planet::Biome::Grassland) });
         let last_hour = next.saturating_add(we_core::time::Span::minutes(-1));
         let seen = outside_ground(&st, &or, site, last_hour).expect("weather").snow_we_mm;
         crate::hazards::local_day(&mut st, &or, site, today, next);
@@ -516,7 +564,9 @@ fn old_snow_and_the_decided_darkness_of_a_bare_world_slow_the_walk_outside() {
 fn the_outside_of_a_bare_world_reads_the_ground_but_not_the_light_or_the_slope() {
     let mut or = WorldOracles::bare();
     let (st, site) = world_at(45.0, 10.0);
-    assert_eq!(outside_body_env_ground(&st, &or, site, st.now), (BodyEnv::default(), None), "no weather, no environment");
+    // The gravity and the pressure of a bare world are those of its configured place and need no weather.
+    let place = BodyEnv { gravity_ms2: Some(or.bare.physics.gravity_ms2), pressure_hpa: Some(or.bare.physics.pressure_bar * 1000.0), ..BodyEnv::default() };
+    assert_eq!(outside_body_env_ground(&st, &or, site, st.now), (place, None), "no weather, no more environment");
     assert!(outside_weather(&st, &or, site, st.now).is_none() && outside_ground(&st, &or, site, st.now).is_none());
     let w = sample(10.0, 2.0, 0.0);
     or.weather = Some(Arc::new(Const(w)));
@@ -605,9 +655,9 @@ fn the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour
 fn a_dwelling_floor_is_level_and_dry_in_any_weather() {
     let at = Instant::at_minute(1_000_000);
     for w in [sample(10.0, 5.0, 0.0), sample(-10.0, 5.0, 5.0), sample(30.0, 0.0, 0.0)] {
-        let wx = Const(w);
-        let day = shelter_at(&wx, 50.0, 10.0, 1440, at).expect("env");
-        let slices = shelter_slices(&wx, 50.0, 10.0, 1440, at).expect("slices");
+        let or = WorldOracles { weather: Some(Arc::new(Const(w))), ..WorldOracles::bare() };
+        let day = shelter_at(&or, 50.0, 10.0, 1440, at).expect("env");
+        let slices = shelter_slices(&or, 50.0, 10.0, 1440, at).expect("slices");
         assert_eq!(slices.len(), 24);
         for e in std::iter::once(&day).chain(slices.iter().map(|s| &s.env)) {
             assert_eq!((e.lux, e.slope_deg, e.surface), (None, Some(0.0), Some(Surface::Dry)), "{w:?}");

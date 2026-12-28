@@ -424,7 +424,7 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
     let mass = r1(low * math::powf(high / low, unit("mass")) / g.max(0.6)); // heavier gravity -> lighter bodies
     let cold = 1.0 + (5.0 - card.temperature_c).max(0.0) / 80.0;
     let life = clamp(r1(30.0 * math::powf(mass, 0.2) * row.life * cold * (0.7 + 0.6 * unit("life"))), 6.0, 1200.0);
-    let season = clamp(math::powf(card.year_days / 365.0, 0.12), 0.8, 1.4); // long year -> rarer growth seasons
+    let season = clamp(math::powf(card.year_days / 365.0, 0.12), 0.8, 1.4); // long year -> rarer growth seasons (reference: a year of 365 days)
     let adult = round_to((0.34 * life).min(life * (0.12 + 0.2 * unit("mature")) * season), 2);
     let teen = round_to(adult * TEEN, 3);
     let old = round_to(0.8 * life, 2);
@@ -520,7 +520,7 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
 pub(crate) mod tests {
     use super::*;
     use we_contracts::validate::Record;
-    use we_contracts::world::{CosmicYear, TECH_CAP_MAX};
+    use we_contracts::world::{CosmicYear, PlanetCalendar, TECH_CAP_MAX};
     use we_core::canon::Hash128;
     use we_core::id::PlanetId;
 
@@ -548,6 +548,10 @@ pub(crate) mod tests {
             minds_from: Some(CosmicYear(4.0e9)),
             life_until: Some(CosmicYear(9.0e9)),
             fingerprint: Hash128([i as u8; 16]),
+            air_gas_constant: 287.05,
+            air_cp_j_kg_k: 1004.0,
+            lapse_k_per_km: 6.5,
+            calendar: Some(PlanetCalendar { months: 12, equinox_offset_s: 0.0, obliquity_deg: 23.44, tidally_locked: false }),
         }
     }
 

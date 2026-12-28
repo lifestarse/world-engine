@@ -4,7 +4,7 @@
 //! Variables: z = k + i h = e exp(i varpi), zeta = q + i p = sin(I/2) exp(i node). The solution is
 //! closed form, so a value at any instant costs O(modes).
 
-use super::consts::{ARCSEC, C_AU_YR, DEG, G_SI, MU_SUN, TWO_PI, YEAR_S};
+use super::consts::{ARCSEC, C_AU_YR, DEG, G_SI, MEARTH_KG, MU_SUN, REARTH_KM, TWO_PI, YEAR_S};
 use crate::util::{wrap_2pi, Complex};
 use serde::{Deserialize, Serialize};
 use we_core::math;
@@ -280,6 +280,19 @@ pub struct Spin {
     pub rotation_h: f64,
 }
 
+/// Reference: dynamical ellipticity (C - A)/C of an Earth turning once in [`REFERENCE_SPIN_H`].
+pub const REFERENCE_ELLIPTICITY: f64 = 0.0033;
+/// Rotation period, h, [`REFERENCE_ELLIPTICITY`] is given at.
+pub const REFERENCE_SPIN_H: f64 = 24.0;
+
+/// Dynamical ellipticity of a planet in hydrostatic balance: the Earth reference scaled by the ratio of
+/// centrifugal to gravitational acceleration w^2 R^3 / (G M).
+pub fn spin_ellipticity(mass_kg: f64, radius_km: f64, rotation_h: f64) -> f64 {
+    let r = radius_km / REARTH_KM;
+    let w = REFERENCE_SPIN_H / rotation_h;
+    REFERENCE_ELLIPTICITY * w * w * r * r * r / (mass_kg / MEARTH_KG)
+}
+
 /// Precession constant alpha, "/yr (psi = alpha cos obliquity). Moons as (mass kg, a km, e).
 pub fn precession_constant(star_mass: f64, a_au: f64, rotation_h: f64, ellipticity: f64, moons: &[(f64, f64, f64)], planet_mass_kg: f64) -> f64 {
     let n = math::sqrt(MU_SUN * star_mass / (a_au * a_au * a_au)) / YEAR_S;
@@ -458,6 +471,18 @@ pub fn cycle_periods(sec: &SecularModel, index: usize, spin: &Spin, top: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ellipticity_follows_spin_size_and_mass() {
+        let earth = spin_ellipticity(MEARTH_KG, REARTH_KM, REFERENCE_SPIN_H);
+        assert!((earth - REFERENCE_ELLIPTICITY).abs() < 1e-15);
+        assert!((spin_ellipticity(MEARTH_KG, REARTH_KM, 12.0) / earth - 4.0).abs() < 1e-12);
+        assert!((spin_ellipticity(MEARTH_KG, 2.0 * REARTH_KM, 24.0) / earth - 8.0).abs() < 1e-12);
+        assert!((spin_ellipticity(2.0 * MEARTH_KG, REARTH_KM, 24.0) / earth - 0.5).abs() < 1e-12);
+        // Mars (0.1074 Earth masses, 3389.5 km, 24.62 h) is flatter than the Earth: 0.0054 observed.
+        let mars = spin_ellipticity(6.4171e23, 3389.5, 24.62);
+        assert!(mars > 0.004 && mars < 0.006, "{mars}");
+    }
 
     #[test]
     fn laplace_coefficients() {

@@ -205,7 +205,7 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
 /// computed so that they do not depend on the split either. The bodies of a Statistical site age at the same
 /// midnights as in slices, those of a simulated site also at the horizon.
 pub fn fold_timed(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(Instant, SimEvent)> {
-    let longest = st.sites.values().map(|s| i64::from(s.day_min)).max().unwrap_or(1440);
+    let longest = st.sites.values().map(|s| i64::from(s.day_min)).max().unwrap_or_else(|| i64::from(or.bare.day_min));
     let block = longest.saturating_mul(i64::from(or.cfg.max_catchup_days));
     let horizon = if block > 0 {
         let origin = st.epoch.origin.minute().0;
@@ -301,6 +301,9 @@ impl crate::patch::PatchSky for SiteSky<'_> {
     fn sun_elev_deg(&self, world_minute: i64) -> Option<f64> {
         let s = self.st.sites.get(self.site)?;
         crate::sky::sun_elevation(self.st, self.or, s.lat, s.lon, Instant::from_minute(we_core::time::Minute(world_minute)))
+    }
+    fn horizon_deg(&self) -> Option<f64> {
+        crate::sky::horizon_deg(self.or)
     }
     fn lux(&self, world_minute: i64) -> Option<f64> {
         crate::sky::lux_at(self.st, self.or, self.site, Instant::from_minute(we_core::time::Minute(world_minute)))
@@ -431,7 +434,8 @@ pub fn open_patch(st: &mut WorldState, or: &WorldOracles, site: SiteId, mut req:
     let r = planet.refine(lat, lon, we_planet::records::RefineLevel::Street, crate::patch::GRID as u32).map_err(|e| bad("ground.refine", e.to_string()))?;
     let ground = PatchGround::from_refined(&r, Some(day_h))?;
     if req.eco.is_none() {
-        req.eco = planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t));
+        let light = we_planet::surface::star_light_factor(planet.card().star.spectral_class);
+        req.eco = planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t, light));
     }
     let run = PatchRun::open(&req, ground, None)?;
     if let Some(s) = st.sites.get_mut(site) {

@@ -72,11 +72,14 @@ pub struct PerceptionEnv {
     /// extinction come from `rain_mm_h` / `snow_mm_h` and are combined with it by the senses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility_m: Option<f64>,
+    /// \[NEW\] Absorption of sound by the air of the place, dB/m; None = a gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound_absorption_db_m: Option<f64>,
 }
 
 impl Default for PerceptionEnv {
     fn default() -> PerceptionEnv {
-        PerceptionEnv { lux: DEFAULT_LUX, bg_sources: Vec::new(), medium: Medium::Air, sight_path_m: None, wind_ms: None, wind_to: None, rain_mm_h: None, snow_mm_h: None, visibility_m: None }
+        PerceptionEnv { lux: DEFAULT_LUX, bg_sources: Vec::new(), medium: Medium::Air, sight_path_m: None, wind_ms: None, wind_to: None, rain_mm_h: None, snow_mm_h: None, visibility_m: None, sound_absorption_db_m: None }
     }
 }
 
@@ -89,6 +92,7 @@ impl Record for PerceptionEnv {
         e.opt_nonneg("perception.rain_mm_h", self.rain_mm_h);
         e.opt_nonneg("perception.snow_mm_h", self.snow_mm_h);
         e.opt_positive("perception.visibility_m", self.visibility_m);
+        e.opt_nonneg("perception.sound_absorption_db_m", self.sound_absorption_db_m);
         for b in &self.bg_sources {
             match b {
                 BgSound::Diffuse { db, .. } => e.finite("perception.bg.db", *db),
@@ -646,6 +650,10 @@ mod tests {
         let a = PerceptionEnv { rain_mm_h: Some(0.0), ..PerceptionEnv::default() };
         assert_ne!(a, PerceptionEnv::default(), "rain 0.0 is measured, None is a gap");
         assert_eq!(parse::<PerceptionEnv>("{}").unwrap().lux, 500.0);
+        assert!(!to_json(&PerceptionEnv::default()).unwrap().contains("sound_absorption"), "an unknown absorption is not written");
+        let b = PerceptionEnv { sound_absorption_db_m: Some(0.02), ..PerceptionEnv::default() };
+        assert_eq!(parse::<PerceptionEnv>(&to_json(&b).unwrap()).unwrap(), b);
+        assert!(PerceptionEnv { sound_absorption_db_m: Some(-0.1), ..b }.check().is_err());
     }
 
     #[test]

@@ -91,7 +91,7 @@ mod paf_names_spec {
     fn customs_names_are_words_deterministic_and_complete() {
         let svc = NameService::default_service();
         let lang = LanguageId::base(WorldSeed(11), 0);
-        let c = customs_of("f1", "earth_cult", 3, None).unwrap();
+        let c = customs_of("f1", "earth_cult", 3, None, 365.0).unwrap();
         let a = name_customs(&c, &svc, lang);
         let b = name_customs(&c, &NameService::default_service(), lang);
         assert_eq!(a, b, "same language and customs give the same words");

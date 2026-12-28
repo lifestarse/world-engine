@@ -15,8 +15,8 @@ use we_core::id::WorldSeed;
 use we_core::rng::Stream;
 use we_core::time::CosmicTime;
 
-/// Saved-state version.
-pub const STATE_VERSION: u32 = 2;
+/// Saved-state version. 3: the planet shield carries the specific heat of its air and has no defaults.
+pub const STATE_VERSION: u32 = 3;
 /// Severe records kept in the state (the full record goes to the world event log).
 pub const HISTORY_MAX: usize = 200;
 
@@ -163,7 +163,7 @@ impl StarsState {
         serde_json::to_string(self).map_err(|e| AstroError::Schema(e.to_string()))
     }
 
-    /// Parse and validate a saved state (version must be 2; config re-validated).
+    /// Parse and validate a saved state (version must be [`STATE_VERSION`]; config re-validated).
     pub fn from_json(text: &str) -> AstroResult<StarsState> {
         let s: StarsState = serde_json::from_str(text).map_err(|e| AstroError::Schema(e.to_string()))?;
         if s.version != STATE_VERSION {
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn split_invariance_and_tiny_steps() {
         let g = Galaxy::new(StarsConfig::default()).unwrap();
-        let s = StarsState::new(WorldSeed(3), Some(1e10), StarsConfig::default(), Observer::default(), PlanetShield::default()).unwrap();
+        let s = StarsState::new(WorldSeed(3), Some(1e10), StarsConfig::default(), Observer::default(), PlanetShield::earth()).unwrap();
         let (a, ra) = s.advance(&g, 2e9, 300.0, 2000).unwrap();
         let (b1, _) = s.advance(&g, 1e9, 300.0, 2000).unwrap();
         let (b, _) = b1.advance(&g, 1e9, 300.0, 2000).unwrap();
@@ -202,7 +202,7 @@ mod tests {
         // Save / load round trip; bad versions rejected.
         let text = a.to_json().unwrap();
         assert_eq!(StarsState::from_json(&text).unwrap(), a);
-        let bad = text.replacen("\"version\":2", "\"version\":1", 1);
+        let bad = text.replacen("\"version\":3", "\"version\":1", 1);
         assert!(matches!(StarsState::from_json(&bad), Err(AstroError::UnsupportedVersion(1))));
         assert!(s.advance(&g, -1.0, 300.0, 10).is_err());
     }

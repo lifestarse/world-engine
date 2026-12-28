@@ -287,6 +287,19 @@ impl Gas {
             Gas::CH4 => 0.016_042_5,
         }
     }
+
+    /// Molar heat capacity at constant pressure near 298 K, J/(mol K): NIST Chemistry WebBook values
+    /// of the ideal gases. \[unverified\]
+    pub fn cp_j_mol_k(self) -> f64 {
+        match self {
+            Gas::N2 => 29.12,
+            Gas::O2 => 29.38,
+            Gas::Ar => 20.79,
+            Gas::CO2 => 37.13,
+            Gas::H2O => 33.59,
+            Gas::CH4 => 35.7,
+        }
+    }
 }
 
 /// Gas -> bar (or fraction). Only entries > 0 are present.
@@ -352,6 +365,9 @@ pub struct Body {
     pub a_au: f64,
     pub eccentricity: f64,
     pub obliquity_deg: f64,
+    /// Solar longitude of perihelion, deg: 0 at the northern spring equinox, 270 at the southern
+    /// summer solstice.
+    pub perihelion_deg: f64,
     /// Sidereal rotation period, h.
     pub rotation_h: f64,
     /// None when synchronous (|1/sidereal_d - 1/year_d| < 1e-9).
@@ -423,6 +439,18 @@ impl Atmosphere {
     pub fn gas_constant(&self) -> f64 {
         let (n, m) = self.partial_bar.iter().fold((0.0, 0.0), |(n, m), (g, p)| (n + p, m + p * g.molar_mass()));
         8.314_462_618 / if n > 0.0 { m / n } else { Gas::N2.molar_mass() }
+    }
+    /// Specific heat of the air as mixed on this planet at constant pressure, J/(kg K): mole-weighted
+    /// heat capacity over mole-weighted mass. Without any gas: that of N2.
+    pub fn heat_capacity(&self) -> f64 {
+        let (cp, m) = self.partial_bar.iter().fold((0.0, 0.0), |(c, m), (g, p)| {
+            (c + p * g.cp_j_mol_k(), m + p * g.molar_mass())
+        });
+        if m > 0.0 {
+            cp / m
+        } else {
+            Gas::N2.cp_j_mol_k() / Gas::N2.molar_mass()
+        }
     }
 }
 

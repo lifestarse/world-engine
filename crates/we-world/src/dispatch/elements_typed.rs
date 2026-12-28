@@ -32,9 +32,6 @@ use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_links::fire::acts::FIRE_MIN_O2_BAR;
 
-/// Oxygen of a world without a planet model, bar: the air of the Earth, as in the scenes (`we_links::scene`).
-const BARE_O2_BAR: f64 = 0.2095;
-
 /// What a broken thing still is: stuff to burn, eat, heat or dry. It is no tool, no vessel and no cover.
 const BROKEN_KEEPS: [&str; 8] = ["fuel", "tinder", "food", "heatable", "fabric", "dryable", "water", "pourable"];
 
@@ -344,8 +341,9 @@ impl<S: EventStore> Engine<S> {
                 flow = false;
             }
         }
-        // In a world without a planet model the air is that of the scenes.
-        f.o2_ok = self.or.model.as_ref().map_or(BARE_O2_BAR, |m| m.conditions.o2_bar) >= FIRE_MIN_O2_BAR;
+        // The air of the place, as in the scenes (`WorldOracles::place`).
+        let air = self.st.sites.get(site).and_then(|s| self.or.place(&self.st, s.lat, s.lon, self.st.now)).ok_or_else(|| err("the air pressure is unknown"))?;
+        f.o2_ok = air.o2_bar >= FIRE_MIN_O2_BAR;
         // The home of the people who live there: his own when he is one of them, else the first of them by id.
         // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs`
         // still has those who died since it was built. Water houses nobody.

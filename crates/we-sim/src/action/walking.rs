@@ -125,10 +125,10 @@ pub(super) fn go_there(st: &mut WorldState, or: &WorldOracles, pid: PersonId, re
     Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place, pos: None } }], time)
 }
 
-/// Distance between two sites in km on the planet (Earth radius only when no model is attached).
+/// Distance between two sites in km on the planet (the radius of the bare world without a model).
 pub(super) fn site_km(st: &WorldState, or: &WorldOracles, a: SiteId, b: SiteId) -> Option<f64> {
     let (x, y) = (st.sites.get(a)?, st.sites.get(b)?);
-    let r = or.model.as_ref().map(|m| m.planet.card().body.radius_km * 1000.0).unwrap_or(we_core::units::R_EARTH_M);
+    let r = or.model.as_ref().map(|m| m.planet.card().body.radius_km * 1000.0).unwrap_or(or.bare.radius_m);
     let (p, q) = (we_core::geo::GeoPoint::new(x.lat, x.lon).ok()?, we_core::geo::GeoPoint::new(y.lat, y.lon).ok()?);
     Some(p.distance_m(q, r) / 1000.0)
 }

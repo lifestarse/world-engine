@@ -274,7 +274,7 @@ impl<S: EventStore> Engine<S> {
                     let (hp, tp) = (holder.person()?, target.person()?);
                     let mut other = self.st.people.get_mut(tp)?.body.take()?;
                     let r = match self.st.people.get_mut(hp).and_then(|p| p.body.as_mut()) {
-                        Some(hb) => we_body::care::hold_in_water(hb, &mut other, 0.0, 1000.0, &params),
+                        Some(hb) => we_body::care::hold_in_water(hb, &mut other, 0.0, 1000.0, run.scene.gravity, &params),
                         None => we_body::care::HoldResult { held: false, mode: None, fail: Some(we_body::care::HoldFail::HolderCannotAct), need_n: 0.0 },
                     };
                     if let Some(p) = self.st.people.get_mut(tp) {

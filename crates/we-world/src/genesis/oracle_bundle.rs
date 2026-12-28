@@ -241,6 +241,46 @@ pub fn region_population(
     (by_id, off_land)
 }
 
+/// Diameters the impact law of a planet is fitted at, km: they lie inside the bands of the impact tiers
+/// (0.02 to 30 km), where the counts of the small bodies are close to one power law.
+pub(super) const IMPACT_FIT_KM: (f64, f64) = (0.1, 10.0);
+
+/// The impacts on this planet by the orbits of its own system (`PlanetModel::impacts_per_year`), as the power law
+/// N(>D) per year of the impact tiers. The tiers multiply by the area of the planet over that of the Earth
+/// (`RateInjection::impact`), and the rate is already that of the whole planet, so `area` is taken out here.
+pub(super) fn impact_law(model: &we_cosmos::PlanetModel, area: f64) -> Result<we_hazards::cataclysm::PowerLaw, String> {
+    let at = |d_km: f64| model.impacts_per_year(d_km, 0.0).map_err(|e| e.to_string());
+    let (small, big) = IMPACT_FIT_KM;
+    let (n, m) = (at(small)?, at(big)?);
+    if !(n.is_finite() && n > m && m > 0.0 && area > 0.0) {
+        return Err(format!("no power law through {n} and {m} impacts a year"));
+    }
+    let slope = we_core::math::ln(n / m) / we_core::math::ln(big / small);
+    Ok(we_hazards::cataclysm::PowerLaw { coeff: n * we_core::math::powf(small, slope) / area, slope })
+}
+
+/// What the cataclysm tiers do not know of this planet: its volcanism, the distance to its star (flares
+/// thin out with the square; the activity of the star is in the input already) and the impacts of its
+/// system at the snapshot. What is unknown is a gap.
+pub(super) fn cataclysm_rates(
+    model: &we_cosmos::PlanetModel,
+    input: &we_hazards::cataclysm::PlanetInput,
+    gaps: &mut Vec<String>,
+) -> we_hazards::cataclysm::RateInjection {
+    let impact = impact_law(model, input.area()).map_err(|e| gaps.push(format!("world.cataclysm.impact:{e}"))).ok();
+    let mut known = |x: f64, ok: bool, code: &str| {
+        if !ok {
+            gaps.push(format!("world.cataclysm.{code}:{x}"));
+        }
+        ok.then_some(x)
+    };
+    let volcano = input.volcanism_index;
+    let volcano_factor = known(volcano, volcano.is_finite() && volcano >= 0.0, "volcanism");
+    let a = input.a_au;
+    let flare_factor = known(a, a.is_finite() && a > 0.0, "distance").map(|a| 1.0 / (a * a));
+    we_hazards::cataclysm::RateInjection { impact, flare_factor, volcano_factor, ..Default::default() }
+}
+
 /// The cataclysm schedule of a planet world (ARCHITECTURE.md C1): the plain-number planet input
 /// through the typed adapter of we-hazards (requests/we-world.md 8), its regions peopled from the
 /// genesis map (REQ-COSMOS-10), and the tech epochs of the society's timeline under `world_tech`,
@@ -293,7 +333,13 @@ pub(super) fn cataclysm_world(
         }
     };
     let input = we_hazards::cataclysm::PlanetInput::from(&planet);
-    match we_hazards::cataclysm::CataclysmWorld::new(seed.0, input, tech, Vec::new()) {
+    if model.origin != we_cosmos::Origin::Earth {
+        // How far the ice of a planet answers its orbit is known for the Earth only: no ice ages elsewhere.
+        gaps.push("world.cataclysm.glacial:the response of the ice to the orbit is known for the Earth only".to_string());
+    }
+    let rates = cataclysm_rates(model, &input, gaps);
+    let options = we_hazards::cataclysm::WorldOptions { rates, ..Default::default() };
+    match we_hazards::cataclysm::CataclysmWorld::with_options(seed.0, input, tech, Vec::new(), options) {
         Ok(w) => Some(w),
         Err(e) => {
             gaps.push(format!("world.cataclysm.input:{e}"));
@@ -326,6 +372,7 @@ pub fn oracles(
     let mut or = WorldOracles::bare();
     or.names = d.names.clone();
     or.cfg = cfg.sim.clone();
+    or.bare = cfg.bare_place;
     or.laws = Arc::new(cfg.world_laws.clone());
     or.judge = if cfg.python_parity {
         we_checks::Judge::python_parity()

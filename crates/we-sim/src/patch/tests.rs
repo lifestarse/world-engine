@@ -117,6 +117,16 @@ fn slice_hides_what_is_behind_a_wall_and_step_limit_holds() {
     assert!((water_rel(15.0) - 1.0).abs() < 1e-12);
 }
 
+/// Under the dimmer red light of another star the same climate feeds fewer animals on land.
+#[test]
+fn the_life_of_the_land_goes_by_the_light_of_the_star() {
+    let under = |light: f64| Eco::of(900.0, 14.0, 1000.0, 15.0, 1.0, light);
+    let sun = under(1.0);
+    let red = under(we_planet::surface::star_light_factor(we_planet::SpectralClass::M));
+    assert!((red.rich_land / sun.rich_land - 0.6).abs() < 1e-12, "{red:?} {sun:?}");
+    assert_eq!(red.rich_water, sun.rich_water);
+}
+
 #[test]
 fn advance_steps_an_open_patch_with_the_world_clock_split_free() {
     use crate::state::{SiteState, WorldState};
@@ -126,7 +136,7 @@ fn advance_steps_an_open_patch_with_the_world_clock_split_free() {
     let make = || {
         let now = Instant::from_minute(Minute(1000));
         let mut st = WorldState::new(WorldSeed(7), now);
-        let mut s = SiteState::new(site, 45.0, 10.0, now);
+        let mut s = SiteState::new(site, 45.0, 10.0, now, 1440);
         let r = req(0, body(30.0, 3));
         s.patch = Some(PatchRun::open(&r, open_land(), None).expect("open"));
         st.add_site(s);
@@ -156,7 +166,7 @@ fn patch_observations_are_reported_per_day_whatever_the_split() {
     let make = || {
         let now = Instant::from_minute(Minute(1000));
         let mut st = WorldState::new(WorldSeed(8), now);
-        let mut s = SiteState::new(site, 45.0, 10.0, now);
+        let mut s = SiteState::new(site, 45.0, 10.0, now, 1440);
         s.patch = Some(PatchRun::open(&req(0, body(30.0, 3)), open_land(), None).expect("open"));
         st.add_site(s);
         st

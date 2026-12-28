@@ -52,7 +52,7 @@ fn started(mut s: Scene, dur_min: i64) -> (bool, bool) {
     let site = SiteId { cell: CellId(0), nth: 0 };
     let (mut st, mut data) = world();
     st.epoch = Epoch::new(Instant::at_minute(EPOCH_MIN));
-    let mut ss = SiteState::new(site, 45.0, 120.0, start);
+    let mut ss = SiteState::new(site, 45.0, 120.0, start, 1440);
     ss.hazards = burnt_at_night(s.place, s.indoors, dur_min);
     st.sites.insert(site, ss);
     s.site = Some(site);

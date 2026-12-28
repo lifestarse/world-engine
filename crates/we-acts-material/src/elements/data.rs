@@ -186,14 +186,14 @@ fn one() -> f64 {
     1.0
 }
 
-/// Physical constants for the ports.
+/// Physical constants of water for the ports. The boiling point is none of them: it goes by the air pressure
+/// of the place (`ports::LocalPorts::boil_c`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Physics {
     pub water_c_j_kg_k: f64,
     pub ice_c_j_kg_k: f64,
     pub fusion_j_kg: f64,
     pub vaporization_j_kg: f64,
-    pub boil_c_sea_level: f64,
     pub new_snow_kg_m3: f64,
     pub water_kg_l: f64,
 }

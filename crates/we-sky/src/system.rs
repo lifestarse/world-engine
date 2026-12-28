@@ -24,11 +24,11 @@ pub enum LockMode {
     Disabled,
 }
 
-/// Star of the system, solar units. Defaults: mass 1, L = M^3.5, R = M^0.8.
+/// Star of the system, solar units. The mass is required; without the others L = M^3.5, R = M^0.8.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StarSpec {
-    /// [0.08, 20] solar masses.
+    /// Required, [0.08, 20] solar masses.
     pub mass_sun: Option<f64>,
     /// [1e-5, 1e6] solar luminosities.
     pub luminosity_sun: Option<f64>,
@@ -36,38 +36,39 @@ pub struct StarSpec {
     pub radius_sun: Option<f64>,
 }
 
-/// The planet (p3 2.2), Earth units. `None` means the documented default.
+/// The planet (p3 2.2), Earth units. A field marked required is an error when absent; any other `None`
+/// means the documented default.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlanetSpec {
-    /// 1.0, [1e-4, 30].
+    /// Required, [1e-4, 30].
     pub mass_earth: Option<f64>,
     /// mass^0.27, [0.03, 4].
     pub radius_earth: Option<f64>,
-    /// 1.0, [0.005, 100].
+    /// Required, [0.005, 100].
     pub a_au: Option<f64>,
-    /// 0.0, [0, 0.9].
+    /// Required, [0, 0.9].
     pub eccentricity: Option<f64>,
-    /// 0.0, [0, 180] (above 90 = retrograde spin).
+    /// Required, [0, 180] (above 90 = retrograde spin).
     pub obliquity_deg: Option<f64>,
-    /// Sidereal rotation period, hours; 24.0, [0.5, 1e7].
+    /// Sidereal rotation period, hours; required, [0.5, 1e7].
     pub rotation_h: Option<f64>,
-    /// 4.5, [0, 14].
+    /// Required, [0, 14].
     pub age_gyr: Option<f64>,
     /// Longitude of periapsis, degrees; seeded 2 pi u("perihelion") when absent; [-360, 720].
     pub perihelion_deg: Option<f64>,
     pub lock: LockMode,
-    /// Present k2/Q: 0.024, [1e-5, 0.3].
+    /// Present k2/Q: Earth reference 0.024, [1e-5, 0.3].
     pub k2_over_q: Option<f64>,
     /// Geological-mean k2/Q: k2q/3, [1e-6, 0.3].
     pub k2_over_q_long: Option<f64>,
-    /// 0.69, [0.1, 1.0].
+    /// Earth reference 0.69, [0.1, 1.0].
     pub love_gamma: Option<f64>,
-    /// 0.33, [0.05, 0.4].
+    /// Earth reference 0.33, [0.05, 0.4].
     pub moi_factor: Option<f64>,
-    /// 0.567, [0, 5].
+    /// Earth reference 0.567, [0, 5]; 0 without air.
     pub refraction_deg: Option<f64>,
-    /// 4000, [1, 2e5].
+    /// Mean depth of the ocean, m; required (at least 1 on a dry planet), [1, 2e5].
     pub ocean_depth_m: Option<f64>,
     /// [NEW] (p3 8): moons migrate secularly with t (a(t) closed form); off keeps them frozen.
     #[serde(skip_serializing_if = "core::ops::Not::not")]
@@ -109,7 +110,7 @@ pub struct SystemSpec {
     pub moons: Vec<MoonSpec>,
 }
 
-/// The Sun/Earth/Moon reference system of p3 6.
+/// The Sun/Earth/Moon reference system of p3 6: the one named Earth preset of the sky.
 pub fn earth_spec() -> SystemSpec {
     SystemSpec {
         star: StarSpec { mass_sun: Some(1.0), luminosity_sun: Some(1.0), radius_sun: Some(1.0) },
@@ -123,6 +124,8 @@ pub fn earth_spec() -> SystemSpec {
             age_gyr: Some(4.54),
             perihelion_deg: Some(283.0),
             lock: LockMode::Disabled,
+            refraction_deg: Some(DEFAULT_REFRACTION_DEG),
+            ocean_depth_m: Some(4000.0),
             ..PlanetSpec::default()
         },
         moons: vec![MoonSpec {
@@ -725,28 +728,33 @@ fn opt_within(x: Option<f64>, default: f64, lo: f64, hi: f64, field: &'static st
     }
 }
 
+/// A value only the planet knows: a spec without it is an error, not an Earth.
+fn required(x: Option<f64>, lo: f64, hi: f64, field: &'static str) -> SkyResult<f64> {
+    within(x.ok_or_else(|| invalid(field, "required"))?, lo, hi, field)
+}
+
 /// Build the system (p3 3.3; order matters). `seed` is the system stream; seeded defaults draw from
 /// `seed.domain(SYSTEM_DOMAIN)` keyed by content (q, a), so moon input order never matters.
 pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> {
     let rng = seed.domain(SYSTEM_DOMAIN);
     let st = &spec.star;
-    let mass_sun = opt_within(st.mass_sun, 1.0, 0.08, 20.0, "star.mass_sun")?;
+    let mass_sun = required(st.mass_sun, 0.08, 20.0, "star.mass_sun")?;
     let lum_sun = opt_within(st.luminosity_sun, math::powf(mass_sun, 3.5), 1e-5, 1e6, "star.luminosity_sun")?;
     let rad_sun = opt_within(st.radius_sun, math::powf(mass_sun, 0.8), 0.05, 30.0, "star.radius_sun")?;
     let p = &spec.planet;
-    let mass_e = opt_within(p.mass_earth, 1.0, 1e-4, 30.0, "planet.mass_earth")?;
+    let mass_e = required(p.mass_earth, 1e-4, 30.0, "planet.mass_earth")?;
     let rad_e = opt_within(p.radius_earth, math::powf(mass_e, 0.27), 0.03, 4.0, "planet.radius_earth")?;
-    let a_au = opt_within(p.a_au, 1.0, 0.005, 100.0, "planet.a_au")?;
-    let e = opt_within(p.eccentricity, 0.0, 0.0, 0.9, "planet.eccentricity")?;
-    let mut obliquity_deg = opt_within(p.obliquity_deg, 0.0, 0.0, 180.0, "planet.obliquity_deg")?;
-    let rotation_h = opt_within(p.rotation_h, 24.0, 0.5, 1e7, "planet.rotation_h")?;
-    let age_gyr = opt_within(p.age_gyr, 4.5, 0.0, 14.0, "planet.age_gyr")?;
+    let a_au = required(p.a_au, 0.005, 100.0, "planet.a_au")?;
+    let e = required(p.eccentricity, 0.0, 0.9, "planet.eccentricity")?;
+    let mut obliquity_deg = required(p.obliquity_deg, 0.0, 180.0, "planet.obliquity_deg")?;
+    let rotation_h = required(p.rotation_h, 0.5, 1e7, "planet.rotation_h")?;
+    let age_gyr = required(p.age_gyr, 0.0, 14.0, "planet.age_gyr")?;
     let k2q = opt_within(p.k2_over_q, DEFAULT_K2_OVER_Q, 1e-5, 0.3, "planet.k2_over_q")?;
     let k2q_long = opt_within(p.k2_over_q_long, k2q * LONG_TERM_FACTOR, 1e-6, 0.3, "planet.k2_over_q_long")?;
     let gamma = opt_within(p.love_gamma, LOVE_GAMMA, 0.1, 1.0, "planet.love_gamma")?;
     let moi = opt_within(p.moi_factor, MOI_FACTOR, 0.05, 0.4, "planet.moi_factor")?;
     let refraction = opt_within(p.refraction_deg, DEFAULT_REFRACTION_DEG, 0.0, 5.0, "planet.refraction_deg")?;
-    let ocean = opt_within(p.ocean_depth_m, 4000.0, 1.0, 2e5, "planet.ocean_depth_m")?;
+    let ocean = required(p.ocean_depth_m, 1.0, 2e5, "planet.ocean_depth_m")?;
     let star_kg = mass_sun * M_SUN;
     let m = mass_e * M_EARTH;
     let r = rad_e * R_EARTH;

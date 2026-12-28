@@ -4,9 +4,11 @@
 //! hands down (`SimConfig`, `LinkConfig`, `TechConfig`) and adds the pacing knobs of the scene
 //! loop (w3 8.11 `SceneConfig`) and of the master loop (ARCHITECTURE.md 7.2).
 use serde::{Deserialize, Serialize};
+use we_contracts::config::BarePlace;
 use we_contracts::control::ObservationDetail;
 use we_contracts::genesis::TechConfig;
 use we_contracts::laws::LawSet;
+use we_contracts::validate::Record;
 use we_sim::{SimConfig, WeatherSample};
 
 /// How genesis builds the world.
@@ -138,6 +140,10 @@ impl Default for UrgeWeights {
     }
 }
 
+fn is_default_place(p: &BarePlace) -> bool {
+    *p == BarePlace::default()
+}
+
 /// The engine configuration (ARCHITECTURE.md 10.1 "Tunables"). Stored in the manifest of a save.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -175,6 +181,11 @@ pub struct EngineConfig {
     /// sky 5 000-20 000 lx) [unverified].
     #[serde(default)]
     pub bare_lux: Option<f64>,
+    /// \[NEW\] The place of a `Bare` world (gravity, air, sunlight, radius, coordinates, day, year): the only
+    /// source of these values there (DECISIONS.md 79). A world with a planet never reads it. The default
+    /// leaves no byte in a save.
+    #[serde(skip_serializing_if = "is_default_place")]
+    pub bare_place: BarePlace,
     /// \[NEW\] Population of the settlement of a `Bare` world.
     pub bare_population: u64,
     /// Genesis year search (w1 3.2): years into a block, block length, attempts.
@@ -209,6 +220,7 @@ impl Default for EngineConfig {
             detail: ObservationDetail::Coarse,
             bare_weather: None,
             bare_lux: None,
+            bare_place: BarePlace::default(),
             bare_population: 900,
             first_block_year: 1400,
             block_years: 2000,
@@ -232,6 +244,7 @@ impl EngineConfig {
         "tech",
         "bare_weather",
         "bare_lux",
+        "bare_place",
         "bare_population",
         "first_block_year",
         "block_years",
@@ -317,6 +330,9 @@ impl EngineConfig {
             } else if w.precip_mm_h >= 0.0 && w.snow_mm_h > w.precip_mm_h {
                 e.push("bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow".to_string());
             }
+        }
+        for x in self.bare_place.errors() {
+            e.push(format!("bare_place: {x}"));
         }
         for t in self.tech.errors() {
             e.push(format!("tech: {t}"));
@@ -525,6 +541,25 @@ mod tests {
         assert!(serde_json::from_str::<EngineConfig>(r#"{"no_such_key":1}"#).is_err());
         assert!(serde_json::from_str::<SceneConfig>(r#"{"idle_moments":7}"#)
             .is_ok_and(|s| s.idle_moments == 7 && s.min_moments == 3));
+    }
+
+    /// The place of a bare world is a world key; the default one leaves no byte, an impossible one is refused.
+    #[test]
+    fn the_bare_place_is_one_record_of_the_configuration() {
+        let c = EngineConfig::bare();
+        assert!(serde_json::to_value(&c).unwrap().get("bare_place").is_none());
+        let mut low = c.clone();
+        low.bare_place.physics.gravity_ms2 = 3.71;
+        low.bare_place.day_min = 1480;
+        assert!(low.errors().is_empty(), "{:?}", low.errors());
+        assert_eq!(c.world_key_changes(&low), vec!["bare_place"]);
+        let text = serde_json::to_string(&low).unwrap();
+        assert_eq!(serde_json::from_str::<EngineConfig>(&text).unwrap(), low);
+        assert!(serde_json::from_str::<EngineConfig>(r#"{"bare_place":{"moons":1}}"#).is_err());
+        low.bare_place.physics.gravity_ms2 = 0.0;
+        low.bare_place.lat = 95.0;
+        let e = low.errors();
+        assert!(e.len() == 2 && e.iter().all(|x| x.starts_with("bare_place: ")), "{e:?}");
     }
 
     /// The ordinary laws leave no byte, and any other set is refused with the reason, not ignored.

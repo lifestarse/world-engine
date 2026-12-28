@@ -66,8 +66,6 @@ const CLOTH_SOAK: f64 = 1.0;
 const SURFACE_SOAK: f64 = 0.05;
 /// Water below this is none, kg.
 const WATER_EPS_KG: f64 = 1e-9;
-/// Air pressure of a world without a planet model, bar: one standard atmosphere, as in the scenes.
-const BARE_PRESSURE_BAR: f64 = 1.01325;
 /// Share by which a sum of energies may miss its goal through rounding alone.
 const ROUNDING: f64 = 1e-9;
 

@@ -52,7 +52,6 @@ pub const DOMAINS: &[Domain] = &[
     chain::CHART_DOMAIN,
     assembly::WEATHER_DOMAIN,
     assembly::ORBIT_DOMAIN,
-    assembly::PLATE_DOMAIN,
     life::species::LIFE_WORLD_DOMAIN,
     life::species::LIFE_MIND_DOMAIN,
     life::species::LIFE_COUNT_DOMAIN,

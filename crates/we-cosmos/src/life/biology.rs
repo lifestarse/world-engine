@@ -245,8 +245,9 @@ pub struct HoldRequest {
 }
 
 impl HoldRequest {
-    pub fn new(kg: f64) -> HoldRequest {
-        HoldRequest { kg, gravity_g: 1.0, fine: false, age: None, held_kg: 0.0, items: 0 }
+    /// Coarse work of an adult with empty hands, under the gravity of the place.
+    pub fn new(kg: f64, gravity_g: f64) -> HoldRequest {
+        HoldRequest { kg, gravity_g, fine: false, age: None, held_kg: 0.0, items: 0 }
     }
 }
 
@@ -384,23 +385,24 @@ mod tests {
             assert_eq!(can(&b, *c, Some(pupa_age)), Err(Unable::Dormant));
         }
         assert_eq!(speed_at(&b, Some(pupa_age)), 0.0);
-        assert_eq!(can_hold(&b, HoldRequest { age: Some(pupa_age), ..HoldRequest::new(0.1) }), Err(Unable::Dormant));
+        assert_eq!(can_hold(&b, HoldRequest { age: Some(pupa_age), ..HoldRequest::new(0.1, 1.0) }), Err(Unable::Dormant));
     }
 
     #[test]
     fn holding() {
         let h = human();
         assert!((hold_limit_kg(&h, None, 1.0) - 28.0).abs() < 1e-9);
-        assert!(can_hold(&h, HoldRequest::new(20.0)).is_ok());
-        assert_eq!(can_hold(&h, HoldRequest::new(30.0)), Err(Unable::TooHeavy));
-        assert_eq!(can_hold(&h, HoldRequest { held_kg: 15.0, ..HoldRequest::new(20.0) }), Err(Unable::TooHeavy));
-        assert!(can_hold(&h, HoldRequest { gravity_g: 0.5, ..HoldRequest::new(50.0) }).is_ok());
-        assert_eq!(can_hold(&h, HoldRequest { items: 2, ..HoldRequest::new(1.0) }), Err(Unable::HandsFull));
-        assert_eq!(can_hold(&h, HoldRequest::new(0.0)), Err(Unable::BadRequest));
-        assert_eq!(can_hold(&h, HoldRequest::new(f64::NAN)), Err(Unable::BadRequest));
-        assert_eq!(can_hold(&h, HoldRequest { fine: true, age: Some(3.0), ..HoldRequest::new(0.1) }), Err(Unable::Immature));
+        assert!(can_hold(&h, HoldRequest::new(20.0, 1.0)).is_ok());
+        assert_eq!(can_hold(&h, HoldRequest::new(30.0, 1.0)), Err(Unable::TooHeavy));
+        assert_eq!(can_hold(&h, HoldRequest::new(20.0, 2.0)), Err(Unable::TooHeavy), "the same load on a heavier planet");
+        assert_eq!(can_hold(&h, HoldRequest { held_kg: 15.0, ..HoldRequest::new(20.0, 1.0) }), Err(Unable::TooHeavy));
+        assert!(can_hold(&h, HoldRequest::new(50.0, 0.5)).is_ok());
+        assert_eq!(can_hold(&h, HoldRequest { items: 2, ..HoldRequest::new(1.0, 1.0) }), Err(Unable::HandsFull));
+        assert_eq!(can_hold(&h, HoldRequest::new(0.0, 1.0)), Err(Unable::BadRequest));
+        assert_eq!(can_hold(&h, HoldRequest::new(f64::NAN, 1.0)), Err(Unable::BadRequest));
+        assert_eq!(can_hold(&h, HoldRequest { fine: true, age: Some(3.0), ..HoldRequest::new(0.1, 1.0) }), Err(Unable::Immature));
         let whale = make_species(WorldSeed(1), 9, 0, 0, plan_row(BodyPlan::Cetacean), &biocard(&earthlike(1, 1)), false);
-        assert_eq!(can_hold(&whale, HoldRequest::new(1.0)), Err(Unable::BodyUnable));
+        assert_eq!(can_hold(&whale, HoldRequest::new(1.0, 1.0)), Err(Unable::BodyUnable));
         assert!(inflow_per_hour(&h) == 0.0005);
         let own = own_body(&h);
         assert_eq!(own.senses, vec![Sense::Sight, Sense::Hearing, Sense::Smell]);

@@ -4,6 +4,7 @@ use super::*;
 use crate::profile::{make_profile, Occupation, PopulationParams};
 use we_contracts::body::BodyEnv;
 use we_core::id::PersonId;
+use we_core::units::G0;
 
 fn body(seed: u64) -> Body {
     let p = BodyParams::default();
@@ -12,7 +13,37 @@ fn body(seed: u64) -> Body {
 }
 
 fn land() -> BodyEnv {
-    BodyEnv { air_c: Some(20.0), rh: Some(0.5), wind_m_s: Some(1.0), depth_m: Some(0.0), ..BodyEnv::default() }
+    BodyEnv { air_c: Some(20.0), rh: Some(0.5), wind_m_s: Some(1.0), depth_m: Some(0.0), gravity_ms2: Some(G0), pressure_hpa: Some(1013.25), ..BodyEnv::default() }
+}
+
+#[test]
+fn a_body_lives_by_the_gravity_and_the_air_of_its_place() {
+    let p = BodyParams::default();
+    let ctx = StepCtx::default();
+    // the same frost and wind take less heat in thin air
+    let core = |hpa: f64| {
+        let mut b = body(2);
+        let env = BodyEnv { air_c: Some(-15.0), wind_m_s: Some(8.0), pressure_hpa: Some(hpa), ..land() };
+        b.step(3.0 * 3600.0, &env, &BodyAction::default(), &ctx, &p, &mut Vec::new());
+        b.thermal.core_c
+    };
+    // the shivering reserve tells nothing here: a body too cold to shiver keeps what it has left of it
+    let (thin, sea) = (core(300.0), core(1013.25));
+    assert!(thin > sea, "{thin} {sea}");
+    // the reference values and unknown ones give the same body, only the gap differs
+    let run = |env: &BodyEnv| {
+        let mut b = body(2);
+        b.step(600.0, env, &BodyAction::default(), &ctx, &p, &mut Vec::new());
+        (b.thermal.clone(), b.gaps.contains(&DataGap::Pressure))
+    };
+    let (known, unknown) = (run(&land()), run(&BodyEnv { gravity_ms2: None, pressure_hpa: None, ..land() }));
+    assert_eq!(known.0, unknown.0);
+    assert_eq!((known.1, unknown.1), (false, true));
+    // a body lifts and falls by the gravity of the place
+    let b = body(2);
+    assert!((b.hold_limits(G0 / 2.0, &ctx, &p).carry_kg - 2.0 * b.hold_limits(G0, &ctx, &p).carry_kg).abs() < 1e-9);
+    let fall = |g: f64| body(2).fall(6.0, crate::injury::FallSurface::Soil, g, &mut Vec::new()).energy_j;
+    assert!((fall(G0 / 2.0) * 2.0 - fall(G0)).abs() < 1e-9);
 }
 
 #[test]
@@ -785,20 +816,20 @@ fn hold_limits_are_those_of_the_carry_plan() {
     spent.effort.w_bal_j = 0.0;
     let env = MoveEnv::default();
     for b in [&rested, &hurt, &spent] {
-        let lim = b.hold_limits(&ctx, &p);
+        let lim = b.hold_limits(G0, &ctx, &p);
         let v = b.timing_view(0.0, &env, 240.0, &ctx, &p);
         assert_eq!(lim.hands, 2);
         for kg in [0.5, 10.0, 0.99 * lim.carry_kg, 1.01 * lim.carry_kg, 500.0] {
-            let plan = carry_plan(&v.mover, v.max_force_n, kg, &env, 10.0, &p);
+            let plan = carry_plan(&v.mover, v.max_force_n, kg, &env, 10.0, G0, &p);
             assert_eq!(plan.limit_kg, lim.carry_kg);
             assert_eq!(plan.possible, lim.load_ok(kg), "{kg} kg of {lim:?}");
             assert_eq!(plan.possible, lim.can_hold(kg, 0.0, 0), "{kg} kg in both hands of {lim:?}");
         }
     }
-    let full = rested.hold_limits(&ctx, &p);
+    let full = rested.hold_limits(G0, &ctx, &p);
     assert!(full.can_hold(5.0, 0.0, 1) && !full.can_hold(5.0, 0.0, 2));
     for (what, b) in [("wounded", &hurt), ("spent", &spent)] {
-        let less = b.hold_limits(&ctx, &p);
+        let less = b.hold_limits(G0, &ctx, &p);
         assert!(less.carry_kg < full.carry_kg && less.one_hand_kg < full.one_hand_kg, "{what}: {less:?} of {full:?}");
         let kg = 0.99 * full.carry_kg;
         assert!(full.can_hold(kg, 0.0, 0) && !less.can_hold(kg, 0.0, 0), "{what}");
@@ -811,31 +842,31 @@ fn an_arm_that_is_out_has_no_hand_and_the_senseless_hold_nothing() {
     let ctx = StepCtx::default();
     let mut sound = body(13);
     sound.profile.old_wounds.clear();
-    let full = sound.hold_limits(&ctx, &p);
+    let full = sound.hold_limits(G0, &ctx, &p);
     let cut = |part: BodyPart, id: u64, severity: u8| Wound::new(WoundId(id), part, WoundKind::Cut, severity, 0.0, sound.now());
     let mut tied = cut(BodyPart::LeftArm, 1, 1);
     tied.tourniquet_s = Some(0.0);
     for w in [cut(BodyPart::LeftArm, 1, 5), tied] {
         let mut b = sound.clone();
         b.wounds = vec![w];
-        let one = b.hold_limits(&ctx, &p);
+        let one = b.hold_limits(G0, &ctx, &p);
         assert_eq!(one.hands, 1);
         assert!((one.one_hand_kg - full.one_hand_kg).abs() < 1e-9, "the sound hand is as strong: {one:?} of {full:?}");
         assert!(one.can_hold(5.0, 0.0, 0) && !one.can_hold(5.0, 0.0, 1));
         b.wounds.push(cut(BodyPart::RightArm, 2, 5));
-        assert!(!b.hold_limits(&ctx, &p).can_hold(0.1, 0.0, 0), "both arms out");
+        assert!(!b.hold_limits(G0, &ctx, &p).can_hold(0.1, 0.0, 0), "both arms out");
     }
     // a leg is not a hand
     let mut lame = sound.clone();
     lame.wounds = vec![cut(BodyPart::LeftLeg, 1, 5)];
-    assert_eq!(lame.hold_limits(&ctx, &p), full);
+    assert_eq!(lame.hold_limits(G0, &ctx, &p), full);
 
     let mut out = sound.clone();
     out.vit.loc_cause = Some(LocCause::Shock);
     let mut dead = sound.clone();
     dead.vit.alive = false;
     for b in [&out, &dead] {
-        let lim = b.hold_limits(&ctx, &p);
+        let lim = b.hold_limits(G0, &ctx, &p);
         assert_eq!(lim.hands, 0);
         assert!(!lim.can_hold(0.1, 0.0, 0) && !lim.load_ok(0.1), "{lim:?}");
     }

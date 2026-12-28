@@ -15,6 +15,8 @@ pub const YEAR_S: f64 = we_core::time::JULIAN_YEAR_S;
 pub const GM_SUN_SI: f64 = 1.327_124_400_18e20;
 /// Solar mass implied by GM_sun / G, kg (~1.98841e30).
 pub const MSUN_KG: f64 = GM_SUN_SI / G_SI;
+/// Reference: solar constant, W/m^2 at 1 AU from 1 solar luminosity (Kopp & Lean 2011).
+pub const SOLAR_CONSTANT_W_M2: f64 = 1361.0;
 pub const MEARTH_KG: f64 = 5.9722e24;
 pub const REARTH_KM: f64 = 6371.0;
 pub const MMOON_KG: f64 = 7.342e22;

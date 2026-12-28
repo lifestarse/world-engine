@@ -300,7 +300,7 @@ fn the_first_land_act_dates_the_store() {
     plow("plow", Some(crate::land::LaItem::new(we_contracts::actions::TargetRef::Item(we_core::id::ItemId(1)), "spade", 2.0)));
     assert_eq!(fam.land_store().last_day, Some(5));
     let weather = |_: &we_contracts::actions::TargetRef, _: i64| Some(crate::land::DayWeather { t_c: 15.0, rain_mm: 1.0, density: BTreeMap::new() });
-    assert_eq!(fam.daily_to(105, &weather, 2520.0), 100);
+    assert_eq!(fam.daily_to(105, &weather, 2520.0, 24.0), 100);
     assert_eq!(fam.land_store().last_day, Some(105));
 }
 

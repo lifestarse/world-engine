@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use we_contracts::keys::FactId;
 use we_core::id::ActorId;
 use we_core::math::div_floor;
-use we_core::time::{Instant, STD_DAY_MINUTES};
+use we_core::time::Instant;
 
 /// Upkeep state: the last day a forgetting pass ran.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -25,11 +25,10 @@ pub struct TickReport {
 }
 
 impl Upkeep {
-    /// One forgetting pass per distinct day (day length `day_min` minutes, default 1440) over each
+    /// One forgetting pass per distinct day (`day_min` = minutes in a day of the planet) over each
     /// ledger (exclusive borrows: a ledger can appear only once).
-    pub fn daily_tick(&mut self, ledgers: &mut [&mut Ledger], now: Instant, day_min: Option<i64>) -> TickReport {
-        let dm = day_min.filter(|d| *d > 0).unwrap_or(STD_DAY_MINUTES);
-        let day = div_floor(now.minute().0, dm);
+    pub fn daily_tick(&mut self, ledgers: &mut [&mut Ledger], now: Instant, day_min: i64) -> TickReport {
+        let day = div_floor(now.minute().0, day_min.max(1));
         if let Some(last) = self.last_day {
             if last >= day {
                 return TickReport { day: last, gone: Vec::new() };

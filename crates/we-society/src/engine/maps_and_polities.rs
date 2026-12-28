@@ -25,14 +25,13 @@ impl SocietyEngine {
             pop.min(math::round_half_even((pop as f64 * f).min(t.max_city as f64)) as u64)
         }).collect();
         // Species.
-        let air_ok = |sp: &Species| s.o2_bar >= sp.o2_min_bar && sp.p_min_bar <= s.pressure_bar && s.pressure_bar <= sp.p_max_bar;
         let aff = |sp: &Species, cell: usize| -> u128 {
             let tm = s.t_mean_c[cell];
             let medium = match sp.habitat {
                 Habitat::Water => s.sea[cell] || s.lake[cell] || s.nbr[cell].iter().any(|j| s.sea[*j as usize]),
                 _ => !s.sea[cell],
             };
-            if air_ok(sp) && medium && sp.t_min_c <= tm && tm <= sp.t_max_c { SCALE } else { 0 }
+            if sp.breathes(s.cell_o2_bar[cell], s.cell_pressure_bar[cell]) && medium && sp.t_min_c <= tm && tm <= sp.t_max_c { SCALE } else { 0 }
         };
         let affinity: Vec<Vec<u128>> = geo.sites.iter().map(|st| w.species.iter().enumerate().map(|(j, sp)| if j == lead { SCALE } else { aff(sp, st.cell as usize) }).collect()).collect();
         let targets = largest_remainder(total, &to_weights(&w.shares));
@@ -276,7 +275,7 @@ impl SocietyEngine {
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
         let owners: Vec<Option<u32>> = hist.prov.iter().map(|p| Some(p.owner).filter(|o| hist.states.get(*o as usize).is_some_and(|s| s.alive))).collect();
         let caps: BTreeMap<u32, u32> = hist.alive().map(|s| (s, hist.states[s as usize].cap)).collect();
-        let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed);
+        let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed, y);
         let people = people.filter(|p| p.len() == geo.sites.len()).unwrap_or_else(|| hist.settlement_people());
         let sim = crate::polity::PolitySim::from_owners(geo.clone(), cfg, y, &owners, &caps, Some(&people));
         Ok(crate::world::PolityWorld::new(sim))

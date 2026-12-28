@@ -11,7 +11,7 @@ impl WeatherEngine {
         let press = pl.pressure_bar.max(1e-4);
         let mut h = c.h;
         let mut tm = c.tm;
-        let lapse = 6.5 * pl.gravity_g * (press / 0.1).min(1.0);
+        let lapse = pl.lapse_k_per_km;
         if let Some(e) = elev {
             tm = (tm - lapse * (e - h) / 1000.0).max(tm.min(0.72 * c.tm));
             h = e;
@@ -28,6 +28,7 @@ impl WeatherEngine {
         let mut sigma_t = (0.45 + 2.6 * sinl * sinl) * if sea { 0.55 } else { 1.0 } * math::powf(press, -0.25).clamp(0.3, 1.6);
         sigma_t = sigma_t.min(0.2 * tm / ANOMALY_BOUND);
         let sigma_p = 0.30 + 0.45 * math::exp(-p / 500.0);
+        // Reference: the tropical cell of a 24 h day reaches 30 degrees; the planet's own rotation scales it.
         let hadley = (30.0 * math::powf(pl.rotation_h.abs() / 24.0, 0.33)).clamp(20.0, 85.0);
         let (mut mon, mut med) = (0.0, 0.0);
         if !locked && pl.obliquity_deg > 3.0 {
@@ -46,6 +47,7 @@ impl WeatherEngine {
         } else {
             (0.32 + 0.42 * (1.0 - math::exp(-p / 700.0)) + if sea { 0.14 } else { 0.0 }).clamp(0.08, 0.92)
         };
+        // Reference: day-night amplitudes are given for a 24 h day. Without a solar day (locked) a_d is 0 below.
         let rot_f = math::sqrt(self.cal.solar_h.unwrap_or(24.0) / 24.0).clamp(0.4, 5.0);
         let mut a_d = if sea { 0.6 } else { 6.0 } * rot_f * math::powf(press, -0.37).clamp(0.05, 25.0);
         if locked {
@@ -56,7 +58,7 @@ impl WeatherEngine {
         let (u, v) = self.prevailing(&c, lat, lon, hadley);
         let lapse_m = (lapse * 1e-3).max(1e-5);
         let t_sea = (c.tm + lapse_m * c.h).max(30.0);
-        let p_s = ph::pressure_at_height_hpa(1013.25 * pl.pressure_bar, h, pl.gravity_g, t_sea, lapse_m, Some(0.72 * t_sea), pl.r_dry);
+        let p_s = ph::pressure_at_height_hpa(ph::HPA_PER_BAR * pl.pressure_bar, h, pl.gravity_g, t_sea, lapse_m, Some(0.72 * t_sea), pl.r_dry);
         let t_limit = ph::saturation_temp_k(p_s);
         let ecc_k = if locked { 0.0 } else { tm * pl.eccentricity / 2.0 * if sea { ECC_SEA_DAMPING } else { 1.0 } };
         let t_top = tm + a.abs() + b.abs() + ecc_k.abs() + ANOMALY_BOUND * sigma_t + a_slow;
@@ -184,7 +186,7 @@ impl WeatherEngine {
         let half = 0.5 * (t1 - t0);
         let w = TAU / self.cal.year_h;
         let cosv = sinc(w * half) * math::cos(self.theta(mid, s.lag_rad));
-        s.precip_y / EARTH_YEAR_H * (t1 - t0) * (1.0 + s.a_p * cosv)
+        s.precip_y / JULIAN_YEAR_H * (t1 - t0) * (1.0 + s.a_p * cosv)
     }
 
     pub(super) fn precip_month(&self, s: &Site, t0: f64, t1: f64) -> f64 {
@@ -315,7 +317,7 @@ impl WeatherEngine {
         let p_norm = self.precip_norm(s, t0, t1);
         let ratio = if p_norm > 0.0 { total / p_norm } else { 0.0 };
         let pw = if p_norm > 0.0 {
-            (s.p_wet * math::sqrt(ratio.max(0.0)) * (p_norm / (s.precip_y / EARTH_YEAR_H * (t1 - t0)).max(1e-12))).clamp(0.005, 0.92)
+            (s.p_wet * math::sqrt(ratio.max(0.0)) * (p_norm / (s.precip_y / JULIAN_YEAR_H * (t1 - t0)).max(1e-12))).clamp(0.005, 0.92)
         } else {
             0.0
         };

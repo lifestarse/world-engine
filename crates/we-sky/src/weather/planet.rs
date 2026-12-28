@@ -8,30 +8,33 @@ use crate::system::PlanetSystem;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI};
 
-/// Body block of the planet (plain numbers).
+/// Body block of the planet (plain numbers). Every value is the planet's: there is no default, and a
+/// missing key of a saved block is an error. [`PlanetParams::earth`] is the named Earth preset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(deny_unknown_fields)]
 pub struct PlanetParams {
-    /// 6371, > 0.
+    /// > 0.
     pub radius_km: f64,
-    /// In g0, 1.0, > 0.
+    /// In g0, > 0.
     pub gravity_g: f64,
-    /// Sidereal rotation, h; negative = retrograde; != 0. Default 23.9345.
+    /// Sidereal rotation, h; negative = retrograde; != 0.
     pub rotation_h: f64,
-    /// Orbital period, h (default 365.2422 d).
+    /// Orbital period, h.
     pub year_h: f64,
-    /// |x| <= 180, default 23.44.
+    /// |x| <= 180.
     pub obliquity_deg: f64,
     pub tidally_locked: bool,
     /// Sea-level surface pressure, bar, >= 0.
     pub pressure_bar: f64,
     /// Gas constant of this planet's dry air, J/(kg K): 8.314 over its mean molar mass.
     pub r_dry: f64,
+    /// Fall of the air temperature with height, K/km, >= 0: the planet's own (`we_planet::PlanetData::lapse_k_per_km`).
+    pub lapse_k_per_km: f64,
     /// Only used when locked.
     pub substellar_lon_deg: f64,
     /// Override of the solar day (sign = direction of sun motion).
     pub solar_day_h: Option<f64>,
-    /// [NEW] months per year (from the Calendar); default 12.
+    /// [NEW] months per year (from the Calendar).
     pub months_per_year: u32,
     /// [NEW] weather day in whole hours (from the Calendar); None = p4 rule.
     pub day_h: Option<u32>,
@@ -43,8 +46,9 @@ pub struct PlanetParams {
     pub perihelion_deg: f64,
 }
 
-impl Default for PlanetParams {
-    fn default() -> Self {
+impl PlanetParams {
+    /// The Earth preset of tests and fixtures. Never a fallback for a planet with missing data.
+    pub fn earth() -> PlanetParams {
         PlanetParams {
             radius_km: 6371.0,
             gravity_g: 1.0,
@@ -54,6 +58,7 @@ impl Default for PlanetParams {
             tidally_locked: false,
             pressure_bar: 1.0,
             r_dry: crate::weather::physics::R_DRY,
+            lapse_k_per_km: 6.5,
             substellar_lon_deg: 0.0,
             solar_day_h: None,
             months_per_year: 12,
@@ -63,11 +68,9 @@ impl Default for PlanetParams {
             perihelion_deg: 0.0,
         }
     }
-}
 
-impl PlanetParams {
-    /// Validate (p4 2.1): finite, year > 0, rotation != 0, radius > 0, gravity > 0, pressure >= 0,
-    /// |obliquity| <= 180.
+    /// Validate (p4 2.1): finite, year > 0, rotation != 0, radius > 0, gravity > 0, gas constant > 0,
+    /// pressure >= 0, lapse >= 0, |obliquity| <= 180.
     pub fn validate(&self) -> SkyResult<()> {
         let pos = |x: f64, f: &'static str| -> SkyResult<()> {
             let x = within(x, f64::MIN, f64::MAX, f)?;
@@ -79,6 +82,8 @@ impl PlanetParams {
         pos(self.radius_km, "planet.radius_km")?;
         pos(self.gravity_g, "planet.gravity_g")?;
         pos(self.year_h, "planet.year_h")?;
+        pos(self.r_dry, "planet.r_dry")?;
+        within(self.lapse_k_per_km, 0.0, f64::MAX, "planet.lapse_k_per_km")?;
         within(self.rotation_h, f64::MIN, f64::MAX, "planet.rotation_h")?;
         if self.rotation_h == 0.0 {
             return Err(crate::error::invalid("planet.rotation_h", "zero"));
@@ -101,9 +106,9 @@ impl PlanetParams {
         Ok(())
     }
 
-    /// The adapter from the built system and its calendar. Pressure and gravity are not known to the
-    /// sky system: `pressure_bar` is passed in; gravity comes from the planet.
-    pub fn from_system(sys: &PlanetSystem, cal: &Calendar, pressure_bar: f64, r_dry: f64) -> PlanetParams {
+    /// The adapter from the built system and its calendar. The air is not known to the sky system:
+    /// its pressure, gas constant and lapse rate are passed in; gravity comes from the planet.
+    pub fn from_system(sys: &PlanetSystem, cal: &Calendar, pressure_bar: f64, r_dry: f64, lapse_k_per_km: f64) -> PlanetParams {
         let year_h = sys.orbit.period_s / 3600.0;
         let solar_day_h = sys.spin.solar_day_s.map(|s| cal.sign * s / 3600.0);
         // Local solar phase must be 0 (midnight) at lon 0 at sky t = 0, i.e. at weather hour -offset/3600.
@@ -125,6 +130,7 @@ impl PlanetParams {
             tidally_locked: sys.spin.solar_day_s.is_none(),
             pressure_bar,
             r_dry,
+            lapse_k_per_km,
             substellar_lon_deg: 0.0,
             solar_day_h,
             months_per_year: cal.months,
@@ -278,26 +284,47 @@ mod tests {
 
     #[test]
     fn p4_calendar_rules() {
-        let c = WeatherCalendar::new(&PlanetParams::default());
+        let c = WeatherCalendar::new(&PlanetParams::earth());
         assert_eq!(c.day_h, 24);
         assert!((c.solar_h.unwrap() - 24.0).abs() < 1e-3);
-        let fast = WeatherCalendar::new(&PlanetParams { rotation_h: 1.4, ..Default::default() });
+        let fast = WeatherCalendar::new(&PlanetParams { rotation_h: 1.4, ..PlanetParams::earth() });
         assert_eq!(fast.solar_cycles, 5);
         assert_eq!(fast.day_h, 7);
-        let slow = WeatherCalendar::new(&PlanetParams { rotation_h: 600.0, year_h: 200.0 * 24.0, ..Default::default() });
+        let slow = WeatherCalendar::new(&PlanetParams { rotation_h: 600.0, year_h: 200.0 * 24.0, ..PlanetParams::earth() });
         assert!((slow.solar_h.unwrap() - 685.7).abs() < 0.1);
         assert!(!slow.fast_day);
         assert_eq!(slow.day_h, 24);
-        let sub = WeatherCalendar::new(&PlanetParams { rotation_h: 0.5, ..Default::default() });
+        let sub = WeatherCalendar::new(&PlanetParams { rotation_h: 0.5, ..PlanetParams::earth() });
         assert!(sub.fast_day && sub.day_h >= 6, "sub-hour rotators keep a diurnal cycle");
-        let sync = WeatherCalendar::new(&PlanetParams { rotation_h: 2400.0, year_h: 2400.0, ..Default::default() });
+        let sync = WeatherCalendar::new(&PlanetParams { rotation_h: 2400.0, year_h: 2400.0, ..PlanetParams::earth() });
         assert!(sync.locked);
         // Months: contiguous integer days.
         for d in -50..400 {
             let m = c.month_of_day(d);
             assert!(c.month_start(m) <= d && d < c.month_start(m + 1));
         }
-        let three = WeatherCalendar::new(&PlanetParams { year_h: 72.0, ..Default::default() });
+        let three = WeatherCalendar::new(&PlanetParams { year_h: 72.0, ..PlanetParams::earth() });
         assert_eq!(three.month_start(1) - three.month_start(0), 1, "3-day year: months of one day");
+    }
+
+    #[test]
+    fn a_planet_block_has_no_silent_values() {
+        let e = PlanetParams::earth();
+        assert!(e.validate().is_ok());
+        for bad in [
+            PlanetParams { lapse_k_per_km: -1.0, ..e.clone() },
+            PlanetParams { lapse_k_per_km: f64::NAN, ..e.clone() },
+            PlanetParams { r_dry: 0.0, ..e.clone() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        // A saved block without one of its values is refused, not completed with the Earth's.
+        let full = serde_json::to_value(&e).unwrap();
+        assert_eq!(serde_json::from_value::<PlanetParams>(full.clone()).unwrap(), e);
+        for key in ["gravity_g", "lapse_k_per_km", "r_dry", "pressure_bar", "rotation_h"] {
+            let mut cut = full.clone();
+            cut.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<PlanetParams>(cut).is_err(), "{key}");
+        }
     }
 }

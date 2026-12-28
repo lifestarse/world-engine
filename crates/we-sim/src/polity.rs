@@ -278,23 +278,33 @@ fn change_owner(st: &mut WorldState, site: SiteId, owner: PolityId, at: Instant)
     wars.into_iter().map(|e| end_war(st, site, e, at)).collect()
 }
 
-/// Share of the soldiers lost in `days` days at a daily loss of `p_day`: 1 - (1 - p_day)^days.
-fn loss_over(p_day: f64, days: u32) -> f64 {
-    if !(p_day > 0.0) || days == 0 {
+/// Share of the soldiers lost in `std_days` standard days (24 h) at a loss of `p_day` per standard day:
+/// 1 - (1 - p_day)^std_days.
+fn loss_over(p_day: f64, std_days: f64) -> f64 {
+    if !(p_day > 0.0) || !(std_days > 0.0) {
         return 0.0;
     }
     if p_day >= 1.0 {
         return 1.0;
     }
-    -we_core::math::exp_m1(f64::from(days) * we_core::math::ln_1p(-p_day))
+    if std_days == 1.0 {
+        return p_day;
+    }
+    -we_core::math::exp_m1(std_days * we_core::math::ln_1p(-p_day))
 }
 
-/// \[NEW\] War casualties of `days` days of a timeline year among the drafted of a site: one keyed roll
+/// Standard days in `days` local days of a site; 0 for an unknown site, where nobody serves.
+fn std_days(st: &WorldState, site: SiteId, days: u32) -> f64 {
+    let day_min = st.sites.get(site).map_or(0, |s| s.day_min);
+    f64::from(days) * f64::from(day_min) / we_core::time::STD_DAY_MINUTES as f64
+}
+
+/// \[NEW\] War casualties of `days` local days of a timeline year among the drafted of a site: one keyed roll
 /// per soldier and year. Unlike `casualties` it does not ask for a squad: the step stands at the end of
 /// its days, so who is drafted in it has served in them. Squads form on the first simulated day
 /// (`enlist`).
 fn casualties_of_year(st: &WorldState, or: &WorldOracles, site: SiteId, year: i64, days: u32) -> Vec<(PersonId, String)> {
-    let p = loss_over(or.cfg.war_loss_per_day, days);
+    let p = loss_over(or.cfg.war_loss_per_day, std_days(st, site, days));
     let s = stream(st.seed, D_LAW).sub("war_loss_year").sub(year);
     st.society
         .drafted
@@ -306,9 +316,9 @@ fn casualties_of_year(st: &WorldState, or: &WorldOracles, site: SiteId, year: i6
         .collect()
 }
 
-/// War casualties among the drafted of a site \[NEW\] (w1 8.10): one keyed roll per soldier and day.
+/// War casualties among the drafted of a site \[NEW\] (w1 8.10): one keyed roll per soldier and local day.
 pub fn casualties(st: &WorldState, or: &WorldOracles, site: SiteId, day: LocalDay) -> Vec<(PersonId, String)> {
-    let p_day = or.cfg.war_loss_per_day;
+    let p_day = loss_over(or.cfg.war_loss_per_day, std_days(st, site, 1));
     if !(p_day > 0.0) {
         return Vec::new();
     }

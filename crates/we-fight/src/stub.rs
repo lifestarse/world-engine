@@ -15,7 +15,7 @@ use we_core::rng::Stream;
 use we_core::time::Instant;
 use we_core::units::Compass;
 
-/// Standard gravity, m/s2.
+/// Standard gravity, m/s2: turns a grip in kgf into newtons.
 pub const G: f64 = 9.80665;
 
 /// Configurable fake ports.
@@ -260,7 +260,8 @@ impl FightPorts for StubPorts {
         }
         Known::Value(AidResult { done, sheet: s, reason: None, degree })
     }
-    fn fall_wound(&self, _sheet: &ActorSheet, height_m: f64, _surface: Surface, rng: Stream) -> Known<Option<Wound>> {
+    fn fall_wound(&self, _sheet: &ActorSheet, height_m: f64, gravity_ms2: f64, _surface: Surface, rng: Stream) -> Known<Option<Wound>> {
+        let height_m = height_m * (gravity_ms2 / G);
         if height_m <= 0.5 {
             return Known::Value(None);
         }

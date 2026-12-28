@@ -87,9 +87,14 @@ impl Link for KnowledgeLink {
 }
 
 /// \[NEW\] Years after which unfinished earthworks silt up and are dropped (finished ones stay) // [unverified]
-pub const FEATURE_KEEP_DAYS: i64 = 366;
-/// Days a queued law case waits for the society law step before it lapses // [unverified]
-pub const LAW_KEEP_DAYS: i64 = 366;
+pub const FEATURE_KEEP_YEARS: f64 = 1.0;
+/// Years a queued law case waits for the society law step before it lapses // [unverified]
+pub const LAW_KEEP_YEARS: f64 = 1.0;
+
+/// The year of the world, minutes: that of the planet, or that of the bare place (`EngineConfig::bare_place`).
+pub fn year_minutes(or: &we_sim::WorldOracles) -> f64 {
+    or.model.as_ref().map_or(or.bare.year_s, |m| m.calendar.year_s) / 60.0
+}
 
 /// War score of an engagement for one side \[NEW\]: enemy losses minus own losses, where a loss is
 /// a dead (1.0), captured (1.0), wounded (0.3) or fled (0.2) member // [unverified] weights
@@ -173,16 +178,22 @@ impl Link for WorldDataLink {
     /// world clock instead (on catch-up every crossed day trims against the same, latest clock,
     /// which is what the last of them would keep anyway).
     fn daily(&self, w: &mut LinkWorld<'_>, _day: i64) -> LinkResult<()> {
-        // the planet's day length, from the settlements' clocks (all on one planet); none: 1440
-        let day_min = w.state.sites.iter().map(|(_, x)| i64::from(x.day_min)).find(|d| *d > 0).unwrap_or(1440);
         let now = w.state.now.minute().0;
         // a draw or stow never spans a day: the hands are settled
         w.data.hand_moves.clear();
-        for list in w.data.features.values_mut() {
-            list.retain(|f| f.frac >= 1.0 || now - f.minute <= FEATURE_KEEP_DAYS * day_min);
+        match w.oracles.map(year_minutes) {
+            Some(year) => {
+                for list in w.data.features.values_mut() {
+                    list.retain(|f| f.frac >= 1.0 || (now - f.minute) as f64 <= FEATURE_KEEP_YEARS * year);
+                }
+                w.data.features.retain(|_, l| !l.is_empty());
+                w.data.law_queue.retain(|c| (now - c.minute) as f64 <= LAW_KEEP_YEARS * year);
+            }
+            // without the oracles the year is unknown: nothing grows old
+            None => {
+                w.state.gap("links.year_no_oracles", "daily");
+            }
         }
-        w.data.features.retain(|_, l| !l.is_empty());
-        w.data.law_queue.retain(|c| now - c.minute <= LAW_KEEP_DAYS * day_min);
         // law: new raw cases become cases (idempotent cursor). Work attendance of the previous
         // day and the law step of every site run in we-sim's daily pipeline (`Attendance`, `Law`),
         // which owns the obligation and court rules; running them here too would count twice.

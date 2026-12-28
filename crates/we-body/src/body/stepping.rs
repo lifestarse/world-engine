@@ -1,6 +1,8 @@
 //! The fast, slow and daily steps of a body: effort, heat, water, blood, needs, drugs, healing, illness, sleep, pain, and wound sorting.
 
 use super::*;
+use we_checks::cold::P_REF_HPA;
+use we_core::units::G0;
 
 impl Body {
     #[allow(clippy::too_many_arguments)]
@@ -36,6 +38,16 @@ impl Body {
         let in_water = self.water.in_water;
         let bm = bac_mods(self.intox.bac_g_l);
         let fever = fever_c(&self.wounds, p) + self.illness_fever(ctx, p);
+        // the reference pressure stands in for an unknown one, with a gap
+        let p_rel = match env.pressure_hpa {
+            Some(hpa) => hpa / P_REF_HPA,
+            None => {
+                if !in_water {
+                    self.gaps.insert(DataGap::Pressure);
+                }
+                1.0
+            }
+        };
         let inp = ThermalIn {
             in_water,
             air_c: env.air_c,
@@ -48,6 +60,7 @@ impl Body {
             t_set: 37.0 + fever,
             heat_loss: bm.heat_loss,
             endurance: full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, false, &exertion::effort_mods(self.effort.frac(), p))).endurance,
+            p_rel,
         };
         let th = step_thermal(&mut self.thermal, &mut self.clothing, &self.phys, h, &inp, p);
         if th.gap_air {
@@ -68,6 +81,11 @@ impl Body {
             self.water.carry_s += h;
             let dice = self.dice();
             let key = self.key();
+            // the reference gravity stands in for an unknown one, with a gap
+            let g = env.gravity_ms2.unwrap_or_else(|| {
+                self.gaps.insert(DataGap::Gravity);
+                G0
+            });
             let wi = WaterIn {
                 posture: self.posture,
                 depth_m: env.depth_m,
@@ -75,12 +93,13 @@ impl Body {
                 flow_ms: env.flow_ms.unwrap_or(0.0),
                 cm: self.profile.cm,
                 skill: self.profile.swim,
-                buoyant: self.buoyant(env.water_density.unwrap_or(1000.0), p),
+                buoyant: self.buoyant(env.water_density.unwrap_or(1000.0), g, p),
                 met,
                 trained: self.profile.apnea_trained,
                 hand_exposure: self.thermal.hand_exposure,
                 w_frac: self.effort.frac(),
                 water_c: env.water_c,
+                g_ms2: g,
                 blood_down: self.blood.keeps_down(self.blood_volume_l()),
             };
             let mut k: f64 = 0.0;
@@ -398,7 +417,7 @@ impl Body {
     pub fn step_daily(&mut self, contacts_ill: &[(IllnessId, u32)], env: &we_contracts::body::BodyEnv, act: &BodyAction, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) {
         let mut caught = Vec::new();
         for &(id, n) in contacts_ill {
-            if self.expose(id, n, 1.0, p) {
+            if self.expose_on(id, n, 1.0, ctx.day_min, p) {
                 caught.push(id);
             }
         }

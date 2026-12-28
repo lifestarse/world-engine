@@ -266,10 +266,18 @@ pub fn name_customs(c: &Customs, svc: &we_names::NameService, lang: we_names::La
     out
 }
 
-/// Customs of a world faith: None for an unknown kind; an override (the world stores customs) wins.
-pub fn customs_of(faith: &str, kind: &str, lang_seed: u64, over: Option<&Customs>) -> Option<Customs> {
+/// How far a festival lies from the usual place of its kind in the year, local days at most. \[NEW\]
+const FESTIVAL_SHIFT_DAYS: u64 = 10;
+
+/// Customs of a world faith: None for an unknown kind or a year without a length; an override (the world
+/// stores customs) wins. `year_days` is the year of the planet in local days: a festival keeps its place as a
+/// share of that year, moved by up to `FESTIVAL_SHIFT_DAYS` days of it.
+pub fn customs_of(faith: &str, kind: &str, lang_seed: u64, over: Option<&Customs>, year_days: f64) -> Option<Customs> {
     if let Some(o) = over {
         return Some(o.clone());
+    }
+    if !(year_days.is_finite() && year_days > 0.0) {
+        return None;
     }
     let fk = FaithKind::from_key(kind)?;
     let fs = forms()?;
@@ -294,7 +302,7 @@ pub fn customs_of(faith: &str, kind: &str, lang_seed: u64, over: Option<&Customs
         .into_iter()
         .take(n)
         .map(|(key, f)| {
-            let shift = ((k.h(&["festival_at", key]) % 21) as f64 - 10.0) / 365.0;
+            let shift = ((k.h(&["festival_at", key]) % (2 * FESTIVAL_SHIFT_DAYS + 1)) as f64 - FESTIVAL_SHIFT_DAYS as f64) / year_days;
             let at = (f.at + shift).rem_euclid(1.0);
             Festival { key: key.clone(), name_seed: k.h(&["name", key]), at, days: k.span(f.days, &format!("festival_days.{key}")).max(1), acts: f.acts.clone() }
         })
@@ -364,10 +372,6 @@ pub fn omen_of(h: u64, degree: i8) -> &'static str {
     } else {
         "bad"
     }
-}
-
-pub(super) fn year_days() -> f64 {
-    360.0
 }
 
 pub(super) fn onef() -> f64 {

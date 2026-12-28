@@ -15,7 +15,7 @@ pub struct Tech {
     /// Urban share.
     pub urban: f64,
     pub max_city: u64,
-    /// Km per travel day.
+    /// Km per travel day (a standard day of 24 h with 8 h of marching: human endurance, not the planet).
     pub kmd: f64,
     /// Seafaring skill 0..1.
     pub sea: f64,
@@ -150,6 +150,10 @@ impl Species {
     /// Preset "longlived".
     pub fn longlived() -> Species {
         Species::preset(4, Habitat::Land, "herbivore", true, 0.35, Communication::Chemical, 300.0, 45.0, 0.05, (-5.0, 42.0), (0.3, 3.0))
+    }
+    /// The species can live in air of this oxygen and total pressure, bar.
+    pub fn breathes(&self, o2_bar: f64, pressure_bar: f64) -> bool {
+        o2_bar >= self.o2_min_bar && self.p_min_bar <= pressure_bar && pressure_bar <= self.p_max_bar
     }
     /// fire_possible(species, planet) = species.fire && habitat != water && pO2 >= 0.10.
     pub fn fire_possible(&self, o2_bar: f64) -> bool {

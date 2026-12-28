@@ -178,7 +178,7 @@ impl Inventory {
 /// then u_life, u_photo, gauss(2.4, 0.6) for the oxidation time, u_f (always drawn).
 pub fn make_atmosphere(rng: &mut SeqRng, star: &Star, body: &Body, inner: &Interior, ov: &PlanetOverrides) -> Atmosphere {
     let s = body.flux_earth;
-    let g_rel = body.gravity_g;
+    let g_rel = body.gravity_ms2 / crate::consts::G_E; // the inventories are given at the reference gravity
     let age = star.age_gyr;
     let v_rel = body.escape_kms / 11.186;
     let xuv = if star.mass_sun < 0.6 { powf(0.6 / star.mass_sun, 2.0) } else { 1.0 }; // active M dwarfs

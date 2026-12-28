@@ -267,32 +267,86 @@ pub fn speech_urge(i: &UrgeIn, w: &UrgeWeights) -> f64 {
 
 // ---- calendar view (w3 8.9) -------------------------------------------------------------------
 
+/// \[NEW\] The date of a place by the year of its own world (DECISIONS.md 79).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LocalDate {
+    /// Day of the year, from 1.
+    pub day_of_year: u32,
+    pub year: i64,
+    /// Share of the seasons gone since the northern spring equinox, 0..1: on a planet the solar longitude
+    /// over the full circle.
+    pub spring_frac: f64,
+    /// The year has seasons: the axis is tilted and the sun rises and sets.
+    pub seasons: bool,
+}
+
+impl LocalDate {
+    /// The date on a planet by its own calendar and orbit (`we_sky`). No seasons where the tilt is within
+    /// 3 degrees of none (`we_sky::sky::season_at`) or one side always faces the star.
+    pub fn of_planet(model: &we_cosmos::PlanetModel, epoch: we_core::time::Epoch, lon_deg: f64, now: we_core::time::Instant) -> we_sky::SkyResult<LocalDate> {
+        let t_s = epoch.seconds(now);
+        let date = model.calendar.date_at(t_s, lon_deg)?;
+        let sun = we_sky::sky::season_at(&model.sky, 0.0, t_s)?;
+        Ok(LocalDate {
+            day_of_year: date.day_of_year + 1,
+            year: epoch.origin.year() + date.year,
+            spring_frac: sun.year_fraction_of_seasons,
+            seasons: sun.season != we_sky::sky::Season::None && !model.sky.spin.star_locked,
+        })
+    }
+
+    /// The date of a bare world by the day, year and equinox of its place, counted from minute 0.
+    pub fn of_bare(place: &we_contracts::config::BarePlace, now: we_core::time::Instant) -> LocalDate {
+        let (year, into_s) = bare_year(place, now);
+        let day_s = f64::from(place.day_min) * 60.0;
+        let days = place.year_s / day_s;
+        let day = (into_s / day_s).floor();
+        LocalDate {
+            day_of_year: day as u32 + 1,
+            year,
+            spring_frac: (day - place.spring_equinox_day).rem_euclid(days) / days,
+            seasons: true,
+        }
+    }
+}
+
+/// The year of a bare world and the seconds gone in it.
+fn bare_year(place: &we_contracts::config::BarePlace, now: we_core::time::Instant) -> (i64, f64) {
+    let t_s = now.minute().0 as f64 * 60.0;
+    ((t_s / place.year_s).floor() as i64, t_s.rem_euclid(place.year_s))
+}
+
+/// \[NEW\] The year of a place: its length in local days and the share of it gone since its first day. None
+/// when the calendar of the planet cannot tell it.
+pub fn year_at(or: &we_sim::WorldOracles, epoch: we_core::time::Epoch, lon_deg: f64, now: we_core::time::Instant) -> Option<(f64, f64)> {
+    let Some(m) = or.model.as_ref() else {
+        let place = &or.bare;
+        return Some((place.year_s / (f64::from(place.day_min) * 60.0), bare_year(place, now).1 / place.year_s));
+    };
+    let d = m.calendar.date_at(epoch.seconds(now), lon_deg).ok()?;
+    Some((m.calendar.days_per_year, (f64::from(d.day_of_year) + d.day_fraction) / f64::from(d.days_in_year.max(1))))
+}
+
 /// What a person can tell of the calendar (w3 8.9 "fill the declared perception gaps"; \[NEW\]):
-/// everybody feels the season, by quarters of the standard year from the northern spring
-/// equinox (day 79), flipped south of the equator, unknown at the equator band (|lat| < 10 deg:
-/// no seasons to feel); someone who reads (literacy > 0) keeps a calendar and knows the day of the
-/// year (1..=365) and the timeline year. \[unverified\]: the standard year stands in for the
-/// planet's year.
+/// everybody feels the season, by quarters of the year of his world from the northern spring equinox
+/// ([`LocalDate::spring_frac`]), flipped south of the equator, unknown at the equator band (|lat| < 10 deg:
+/// no seasons to feel) and on a world without seasons; someone who reads (literacy > 0) keeps a calendar
+/// and knows the day of the year (from 1) and the year. Without a date nobody knows any of them.
 pub fn calendar_view(
-    now: we_core::time::Instant,
-    lat_deg: Option<f64>,
+    date: Option<&LocalDate>,
+    lat_deg: f64,
     keeps_calendar: bool,
 ) -> (
     Option<we_contracts::scales::Season>,
-    Option<u16>,
+    Option<u32>,
     Option<i64>,
 ) {
     use we_contracts::scales::Season;
-    let per_year = we_core::time::MINUTES_PER_YEAR;
-    let m = now.minute().0.rem_euclid(per_year);
-    let frac = m as f64 / per_year as f64;
-    let doy = ((frac * 365.0).floor() as i64).clamp(0, 364) as u16 + 1;
-    let season = lat_deg
-        .filter(|l| l.is_finite() && l.abs() >= 10.0)
+    let Some(date) = date else { return (None, None, None) };
+    let season = Some(lat_deg)
+        .filter(|l| date.seasons && l.is_finite() && l.abs() >= 10.0)
         .map(|lat| {
-            // Quarter since the northern spring equinox (day 79 of 365).
-            let q = (((f64::from(doy) - 79.0).rem_euclid(365.0)) / 91.25).floor() as u8;
-            let north = match q {
+            let north = match (4.0 * date.spring_frac).floor() as u8 {
                 0 => Season::Spring,
                 1 => Season::Summer,
                 2 => Season::Autumn,
@@ -310,7 +364,7 @@ pub fn calendar_view(
             }
         });
     if keeps_calendar {
-        (season, Some(doy), Some(now.year()))
+        (season, Some(date.day_of_year), Some(date.year))
     } else {
         (season, None, None)
     }

@@ -6,6 +6,7 @@
 use super::*;
 use super::sky::Fuel;
 use super::volcano::RoofClass;
+use we_planet::ChannelLaw;
 
 fn close(bad: &mut Vec<String>, got: f64, want: f64, what: &str) {
     let tol = 1e-9 * want.abs().max(1e-300);
@@ -121,23 +122,23 @@ fn physics_matches_python_reference() {
     close(&mut bad, impact::impact_rate_above(10.0), 9.911240981377932e-9, "impact_rate_above[10]");
     close(&mut bad, impact::impact_energy_j(100.0, 20000.0, 3000.0), 314159265358979260.0, "impact_energy_j[100,20000,3000]");
     close(&mut bad, impact::transient_crater_m(1000.0, 20000.0, 3000.0, 2700.0, 9.80665, 45.0), 11072.143354954622, "transient_crater_m[1000,20000,3000]");
-    close(&mut bad, impact::final_crater_km(1000.0), 1.25, "final_crater_km[1000]");
-    close(&mut bad, impact::final_crater_km(5000.0), 6.1994401189944615, "final_crater_km[5000]");
-    close(&mut bad, impact::final_crater_km(50000.0), 83.62814613373111, "final_crater_km[50000]");
-    if !impact::is_airburst(30.0, 3000.0) { bad.push(format!("{}: bool mismatch", "is_airburst[30,3000]")); }
-    if !impact::is_airburst(100.0, 3000.0) { bad.push(format!("{}: bool mismatch", "is_airburst[100,3000]")); }
-    if impact::is_airburst(100.0, 7800.0) { bad.push(format!("{}: bool mismatch", "is_airburst[100,7800]")); }
+    close(&mut bad, impact::final_crater_km(1000.0, super::G0), 1.25, "final_crater_km[1000]");
+    close(&mut bad, impact::final_crater_km(5000.0, super::G0), 6.1994401189944615, "final_crater_km[5000]");
+    close(&mut bad, impact::final_crater_km(50000.0, super::G0), 83.62814613373111, "final_crater_km[50000]");
+    if !impact::is_airburst(30.0, 3000.0, super::EARTH_PRESSURE_BAR) { bad.push(format!("{}: bool mismatch", "is_airburst[30,3000]")); }
+    if !impact::is_airburst(100.0, 3000.0, super::EARTH_PRESSURE_BAR) { bad.push(format!("{}: bool mismatch", "is_airburst[100,3000]")); }
+    if impact::is_airburst(100.0, 7800.0, super::EARTH_PRESSURE_BAR) { bad.push(format!("{}: bool mismatch", "is_airburst[100,7800]")); }
     close(&mut bad, impact::airburst_height_km(50.0), 10.0, "airburst_height_km[50]");
-    close(&mut bad, blast::blast_radius_km(15.0, 5.0), 1.553713606828196, "blast_radius_km[15,5]");
-    close(&mut bad, blast::overpressure_psi(15.0, 2.0), 3.0175324650538524, "overpressure_psi[15,2]");
-    close(&mut bad, blast::blast_lethal_area_km2(15.0), 11.710412757952765, "blast_lethal_area_km2[15]");
+    close(&mut bad, blast::blast_radius_km(15.0, 5.0, super::EARTH_PRESSURE_BAR), 1.553713606828196, "blast_radius_km[15,5]");
+    close(&mut bad, blast::overpressure_psi(15.0, 2.0, super::EARTH_PRESSURE_BAR), 3.0175324650538524, "overpressure_psi[15,2]");
+    close(&mut bad, blast::blast_lethal_area_km2(15.0, super::EARTH_PRESSURE_BAR), 11.710412757952765, "blast_lethal_area_km2[15]");
     close(&mut bad, blast::thermal_radius_km(15.0), 2.185394836616946, "thermal_radius_km[15]");
-    close(&mut bad, blast::city_death_share(15.0, 3, 20.0), 0.02756938311597379, "city_death_share[15,3,20]");
-    close(&mut bad, blast::blast_radius_km(1000.0, 5.0), 6.299999999999999, "blast_radius_km[1000,5]");
-    close(&mut bad, blast::overpressure_psi(1000.0, 2.0), 49.61249999999998, "overpressure_psi[1000,2]");
-    close(&mut bad, blast::blast_lethal_area_km2(1000.0), 192.5357422603779, "blast_lethal_area_km2[1000]");
+    close(&mut bad, blast::city_death_share(15.0, 3, 20.0, super::EARTH_PRESSURE_BAR), 0.02756938311597379, "city_death_share[15,3,20]");
+    close(&mut bad, blast::blast_radius_km(1000.0, 5.0, super::EARTH_PRESSURE_BAR), 6.299999999999999, "blast_radius_km[1000,5]");
+    close(&mut bad, blast::overpressure_psi(1000.0, 2.0, super::EARTH_PRESSURE_BAR), 49.61249999999998, "overpressure_psi[1000,2]");
+    close(&mut bad, blast::blast_lethal_area_km2(1000.0, super::EARTH_PRESSURE_BAR), 192.5357422603779, "blast_lethal_area_km2[1000]");
     close(&mut bad, blast::thermal_radius_km(1000.0), 12.227354297724556, "thermal_radius_km[1000]");
-    close(&mut bad, blast::city_death_share(1000.0, 3, 20.0), 0.36849235207663744, "city_death_share[1000,3,20]");
+    close(&mut bad, blast::city_death_share(1000.0, 3, 20.0, super::EARTH_PRESSURE_BAR), 0.36849235207663744, "city_death_share[1000,3,20]");
     close(&mut bad, blast::blast_death_share(1.0), 0.07247796636776957, "blast_death_share[1]");
     close(&mut bad, blast::blast_death_share(5.0), 0.5, "blast_death_share[5]");
     close(&mut bad, blast::blast_death_share(20.0), 0.98, "blast_death_share[20]");
@@ -150,8 +151,8 @@ fn physics_matches_python_reference() {
     close(&mut bad, climate::war_soot_tg(100.0), 62.13198788652252, "war_soot_tg[100]");
     close(&mut bad, climate::impact_dust_soot_eq_tg(1000000.0), 30.0, "impact_dust_soot_eq_tg[1000000]");
     close(&mut bad, climate::co2_forcing_w_m2(560.0, 280.0), 3.708337415995707, "co2_forcing_w_m2[560,280]");
-    close(&mut bad, climate::carbon_pulse_ppm(1000.0), 211.26760563380282, "carbon_pulse_ppm[1000]");
-    close(&mut bad, climate::carbon_pulse_warming_k(1000.0), 2.4062134226368617, "carbon_pulse_warming_k[1000]");
+    close(&mut bad, climate::carbon_pulse_ppm(1000.0, climate::EARTH_GTC_PER_PPM), 211.26760563380282, "carbon_pulse_ppm[1000]");
+    close(&mut bad, climate::carbon_pulse_warming_k(1000.0, climate::EARTH_CO2_BASE_PPM, climate::EARTH_GTC_PER_PPM), 2.4062134226368617, "carbon_pulse_warming_k[1000]");
     close(&mut bad, climate::absorbed_flux(1361.0, 0.3), 238.17499999999998, "absorbed_flux_w_m2[1361,0.3]");
     close(&mut bad, climate::runaway_margin(1361.0, 0.3, 0.0), 43.82500000000002, "runaway_margin_w_m2[1361,0.3,0]");
     close(&mut bad, climate::runaway_margin(2000.0, 0.3, 5.0), -73.0, "runaway_margin_w_m2[2000,0.3,5]");
@@ -223,16 +224,16 @@ fn local_physics_matches_python_reference() {
     close(&mut bad, sky::tree_down_share(60.0, sky::TreeProfile::Legacy), 1.0, "tree_down_share[60]");
     if sky::wind_damage(70.0) != 4 { bad.push("wind_damage 70".into()); }
     close(&mut bad, sky::tree_down_share(70.0, sky::TreeProfile::Legacy), 1.0, "tree_down_share[70]");
-    close(&mut bad, sky::river_speed_ms(0.0, 100.0), 0.0, "river_speed_ms[0,100]");
-    close(&mut bad, sky::river_speed_ms(50.0, 100.0), 0.7961414021257136, "river_speed_ms[50,100]");
-    close(&mut bad, sky::river_speed_ms(300.0, 100.0), 1.4640693014649286, "river_speed_ms[300,100]");
-    { let (s, r) = sky::flood_stage(10.0, 800.0, 365.25); close(&mut bad, s, 0.3232583337666178, "flood_stage.0 10"); close(&mut bad, r, 4.707921934346, "flood_stage.1 10"); }
-    { let (s, r) = sky::flood_stage(100.0, 800.0, 365.25); close(&mut bad, s, 3.2325833376661777, "flood_stage.0 100"); close(&mut bad, r, 4.707921934346, "flood_stage.1 100"); }
-    { let (s, r) = sky::flood_stage(300.0, 800.0, 365.25); close(&mut bad, s, 9.697750012998533, "flood_stage.0 300"); close(&mut bad, r, 4.707921934346, "flood_stage.1 300"); }
-    close(&mut bad, sky::overbank_depth_m(Some(100.0), 1.0, 1.2), 0.0, "overbank_depth_m[100,1,1.2]");
-    close(&mut bad, sky::overbank_depth_m(Some(100.0), 3.0, 1.2), 0.8726618352767823, "overbank_depth_m[100,3,1.2]");
-    close(&mut bad, sky::overbank_depth_m(None, 3.0, 1.2), 0.0, "overbank_depth_m[null,3,1.2]");
-    close(&mut bad, sky::overbank_depth_m(Some(5.0), 8.0, 1.5), 0.6767888866553644, "overbank_depth_m[5,8,1.5]");
+    close(&mut bad, sky::river_speed_ms(0.0, 100.0, &ChannelLaw::earth()), 0.0, "river_speed_ms[0,100]");
+    close(&mut bad, sky::river_speed_ms(50.0, 100.0, &ChannelLaw::earth()), 0.7961414021257136, "river_speed_ms[50,100]");
+    close(&mut bad, sky::river_speed_ms(300.0, 100.0, &ChannelLaw::earth()), 1.4640693014649286, "river_speed_ms[300,100]");
+    { let (s, r) = sky::flood_stage(10.0, 800.0, 365.25, &ChannelLaw::earth()); close(&mut bad, s, 0.3232583337666178, "flood_stage.0 10"); close(&mut bad, r, 4.707921934346, "flood_stage.1 10"); }
+    { let (s, r) = sky::flood_stage(100.0, 800.0, 365.25, &ChannelLaw::earth()); close(&mut bad, s, 3.2325833376661777, "flood_stage.0 100"); close(&mut bad, r, 4.707921934346, "flood_stage.1 100"); }
+    { let (s, r) = sky::flood_stage(300.0, 800.0, 365.25, &ChannelLaw::earth()); close(&mut bad, s, 9.697750012998533, "flood_stage.0 300"); close(&mut bad, r, 4.707921934346, "flood_stage.1 300"); }
+    close(&mut bad, sky::overbank_depth_m(Some(100.0), 1.0, 1.2, &ChannelLaw::earth()), 0.0, "overbank_depth_m[100,1,1.2]");
+    close(&mut bad, sky::overbank_depth_m(Some(100.0), 3.0, 1.2, &ChannelLaw::earth()), 0.8726618352767823, "overbank_depth_m[100,3,1.2]");
+    close(&mut bad, sky::overbank_depth_m(None, 3.0, 1.2, &ChannelLaw::earth()), 0.0, "overbank_depth_m[null,3,1.2]");
+    close(&mut bad, sky::overbank_depth_m(Some(5.0), 8.0, 1.5, &ChannelLaw::earth()), 0.6767888866553644, "overbank_depth_m[5,8,1.5]");
     if !sky::flood_fast(0.6, 2.5) { bad.push("flood_fast 0.6,2.5".into()); }
     if sky::flood_fast(0.6, 1.0) { bad.push("flood_fast 0.6,1".into()); }
     if sky::flood_fast(0.1, 3.0) { bad.push("flood_fast 0.1,3".into()); }

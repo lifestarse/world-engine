@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use we_contracts::perception::{BgSound, Pos3};
 use we_contracts::scales::{HearLevel, Medium, SoundKind, Volume};
 use we_core::math;
+use we_core::units::ZERO_CELSIUS_K;
 
 /// Silence, dB.
 pub const SILENCE: f64 = -100.0;
@@ -18,7 +19,8 @@ pub const SNR_WORDS_DB: f64 = -2.0;
 pub const SNR_VOICE_DB: f64 = -6.0;
 /// \[REG\]
 pub const SNR_NOISE_DB: f64 = -12.0;
-/// Air absorption, dB per m (ISO 9613-1, ~1 kHz, 20 C, 70 % RH: 5 dB/km).
+/// Air absorption of the reference air, dB per m (ISO 9613-1, ~1 kHz, 20 C, 70 % RH, 1.01325 bar: 5 dB/km). It stands
+/// in, as a gap, where the air of the place is unknown; a known one goes through `air_absorption_db_m`.
 pub const AIR_ABSORPTION_DB_M: f64 = 0.005;
 /// Loss across the water surface, dB (Urick).
 pub const WATER_SURFACE_LOSS_DB: f64 = 30.0;
@@ -179,12 +181,33 @@ pub fn wind_bg(wind_ms: f64) -> Option<BgKind> {
     }
 }
 
-/// Level at a distance: spherical spreading, air absorption and path losses.
-pub fn level_at(db_1m: f64, d: f64, losses: f64) -> f64 {
+/// Absorption of sound in air, dB per m (ISO 9613-1; laws/library.json sound.air_absorption): 'rh' is 0..1. The
+/// relaxation terms of N2 and O2 are those of the standard air composition. 0 without air: no sound goes through, and
+/// the caller has nothing to attenuate.
+pub fn air_absorption_db_m(freq_hz: f64, air_c: f64, rh: f64, pressure_bar: f64) -> f64 {
+    const T0_K: f64 = 293.15;
+    const T_TRIPLE_K: f64 = 273.16;
+    const P0_BAR: f64 = 1.01325;
+    let t = air_c + ZERO_CELSIUS_K;
+    if !(t > 0.0 && pressure_bar > 0.0 && freq_hz > 0.0) {
+        return 0.0;
+    }
+    let (p, tr) = (pressure_bar / P0_BAR, t / T0_K);
+    // molar concentration of water vapour, %
+    let h = 100.0 * rh.clamp(0.0, 1.0) * math::powf(10.0, -6.8346 * math::powf(T_TRIPLE_K / t, 1.261) + 4.6151) / p;
+    let fr_o = p * (24.0 + 4.04e4 * h * (0.02 + h) / (0.391 + h));
+    let fr_n = p * math::powf(tr, -0.5) * (9.0 + 280.0 * h * math::exp(-4.170 * (math::powf(tr, -1.0 / 3.0) - 1.0)));
+    let f2 = freq_hz * freq_hz;
+    let relax = 0.01275 * math::exp(-2239.1 / t) / (fr_o + f2 / fr_o) + 0.1068 * math::exp(-3352.0 / t) / (fr_n + f2 / fr_n);
+    8.686 * f2 * (1.84e-11 / p * math::sqrt(tr) + math::powf(tr, -2.5) * relax)
+}
+
+/// Level at a distance: spherical spreading, absorption by the air of the place and path losses.
+pub fn level_at(db_1m: f64, d: f64, losses: f64, absorption_db_m: f64) -> f64 {
     if !db_1m.is_finite() {
         return SILENCE;
     }
-    db_1m - 20.0 * math::log10(d.max(0.01)) - AIR_ABSORPTION_DB_M * (d - 1.0).max(0.0) - losses.max(0.0)
+    db_1m - 20.0 * math::log10(d.max(0.01)) - absorption_db_m * (d - 1.0).max(0.0) - losses.max(0.0)
 }
 
 /// Energy sum of levels above silence; empty -> silence.
@@ -199,12 +222,12 @@ pub fn energy_sum(levels: &[f64]) -> f64 {
 
 /// Background level at a position: the ambient floor plus every background source (point sources
 /// attenuated by distance and their path loss `loss(pos_of_source)`).
-pub fn background_db(bg: &[BgSound], at: Pos3, floor: Option<f64>, loss: &dyn Fn(Pos3) -> f64) -> f64 {
+pub fn background_db(bg: &[BgSound], at: Pos3, floor: Option<f64>, loss: &dyn Fn(Pos3) -> f64, absorption_db_m: f64) -> f64 {
     let mut levels = vec![floor.unwrap_or(AMBIENT_DEFAULT_DB)];
     for b in bg {
         match b {
             BgSound::Diffuse { db, .. } => levels.push(*db),
-            BgSound::Point { db_1m, pos, .. } => levels.push(level_at(*db_1m, at.dist(*pos), loss(*pos))),
+            BgSound::Point { db_1m, pos, .. } => levels.push(level_at(*db_1m, at.dist(*pos), loss(*pos), absorption_db_m)),
         }
     }
     energy_sum(&levels)
@@ -258,9 +281,9 @@ pub fn medium_loss(a: Medium, b: Medium) -> f64 {
 }
 
 /// Largest distance at which a source of `db_1m` is heard at `need` (doubling then 40 bisections).
-/// Bg 30: normal voice 60 dB -> words to 38.95 m, voice to 60.96 m; 78 dB -> words to 270.7 m.
-pub fn max_range(db_1m: f64, bg: f64, need: HearLevel, loss: f64, losses: f64, speech: bool) -> f64 {
-    let reached = |d: f64| hear_level(level_at(db_1m, d, losses), bg, loss, speech) >= need;
+/// Bg 30, reference air: normal voice 60 dB -> words to 38.95 m, voice to 60.96 m; 78 dB -> words to 270.7 m.
+pub fn max_range(db_1m: f64, bg: f64, need: HearLevel, loss: f64, losses: f64, speech: bool, absorption_db_m: f64) -> f64 {
+    let reached = |d: f64| hear_level(level_at(db_1m, d, losses, absorption_db_m), bg, loss, speech) >= need;
     if !reached(1.0) {
         return 0.0;
     }

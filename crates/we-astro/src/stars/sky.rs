@@ -740,7 +740,7 @@ mod tests {
     fn sky_today_and_ageing() {
         let gal = g(StarsConfig::default());
         let obs = Observer::default();
-        let p = PlanetShield::default();
+        let p = PlanetShield::earth();
         let now = gal.night_sky(root(0), t_now(), &obs, &p, 6.0, 15.0).unwrap();
         assert!(now.naked_eye_stars > 1500 && now.naked_eye_stars < 9000, "{}", now.naked_eye_stars);
         assert!(now.galaxy_band_visible);
@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn python_parity_slab_sky() {
         let gal = g(StarsConfig::python_parity());
-        let n = gal.night_sky(root(0), t_now(), &Observer::default(), &PlanetShield::default(), 6.0, 0.0).unwrap();
+        let n = gal.night_sky(root(0), t_now(), &Observer::default(), &PlanetShield::earth(), 6.0, 0.0).unwrap();
         // Python reference (seed 0): 4036 naked-eye stars.
         assert!((n.naked_eye_stars as f64 / 4036.0 - 1.0).abs() < 0.03, "{}", n.naked_eye_stars);
     }
@@ -776,7 +776,7 @@ mod tests {
     fn perception_hides_internals_and_respects_conditions() {
         let gal = g(StarsConfig::default());
         let obs = Observer::default();
-        let p = PlanetShield::default();
+        let p = PlanetShield::earth();
         let clear = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView::default()).unwrap();
         let cloudy = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView { cloud_cover: 1.0, ..SkyView::default() }).unwrap();
         let day = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView { sun_altitude_deg: 30.0, ..SkyView::default() }).unwrap();

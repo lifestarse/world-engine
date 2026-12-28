@@ -1941,7 +1941,10 @@ myworld/
   draw key, `("job", person)`, for the occupations of the known people of the genesis home. `FORMAT_VERSION` stays
   1 here too. `SNAPSHOT_FORMAT` 15 (DECISIONS.md 60) adds the field `roster`. `SNAPSHOT_FORMAT` 17
   (DECISIONS.md 65, 66, 67, 69) adds `WhereaboutsRegistry.trail`, `Wildfire.seen`, `PlanExt.acts_from`,
-  `Captive.until`, `SiteState.polity_lost` and `SocietyScene.left_fled`, and drops `LinkConfig.draw_s`. `SNAPSHOT_FORMAT` covers everything the snapshot
+  `Captive.until`, `SiteState.polity_lost` and `SocietyScene.left_fled`, and drops `LinkConfig.draw_s`.
+  `SNAPSHOT_FORMAT` 18 (DECISIONS.md 79) takes the values of the Earth out of the state: the air of a scene, the
+  gravity and pressure of a body environment and a fight, the share of the year of a population event, the place of a
+  bare world (`EngineConfig::bare_place`). `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it

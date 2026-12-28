@@ -37,7 +37,8 @@ pub fn fallen(events: &[FightEvent]) -> BTreeSet<ActorId> {
     events.iter().filter(|e| FELL_CODES.contains(&e.code.as_str())).filter_map(|e| e.actor).collect()
 }
 
-/// Standard gravity, m/s2.
+/// Standard gravity, m/s2: turns a grip measured in kgf into newtons. The weight of a load takes the gravity of the
+/// place from `FightEnv.gravity`.
 pub const G: f64 = 9.80665;
 /// \[NEW\] Sliding friction share of a dragged body's weight on ground. // [unverified]
 pub const DRAG_FRICTION: f64 = 0.5;
@@ -87,7 +88,7 @@ pub const W_M2_PER_MET: f64 = 58.2;
 pub const H_RAD: f64 = 4.7;
 /// Thermal resistance of 1 clo, m2K/W.
 pub const CLO_M2K_W: f64 = 0.155;
-/// Lewis relation, K/kPa.
+/// Lewis relation at the reference pressure (`we_checks::cold::P_REF_HPA`), K/kPa; it goes with 1 / pressure.
 pub const LEWIS_K_KPA: f64 = 16.5;
 /// Moisture permeability index of ordinary clothing (Woodcock i_m). // [unverified]
 pub const PERMEABILITY_IM: f64 = 0.45;
@@ -123,19 +124,24 @@ pub fn sat_vapour_kpa(t: f64) -> f64 {
 }
 
 /// \[NEW\] Heat balance of a body at 'met' MET in air of 'air_c' C, relative humidity 'rh', wind 'wind'
-/// m/s, absorbed radiant heat 'radiant' W/m2, clothing 'clo', skin area 'bsa' m2. None on non-finite input.
-pub fn heat_balance(met: f64, air_c: f64, rh: f64, wind: f64, radiant: f64, clo: f64, bsa: f64) -> Option<HeatBalance> {
-    if ![met, air_c, rh, wind, radiant, clo, bsa].iter().all(|v| v.is_finite()) || bsa <= 0.0 {
+/// m/s, absorbed radiant heat 'radiant' W/m2, clothing 'clo', skin area 'bsa' m2,
+/// air pressure 'p_rel' (share of 1013.25 hPa). In thin air the wind carries less heat (it counts with the density,
+/// as in the Reynolds number) and sweat dries faster. None on non-finite input.
+#[allow(clippy::too_many_arguments)]
+pub fn heat_balance(met: f64, air_c: f64, rh: f64, wind: f64, radiant: f64, clo: f64, bsa: f64, p_rel: f64) -> Option<HeatBalance> {
+    if ![met, air_c, rh, wind, radiant, clo, bsa, p_rel].iter().all(|v| v.is_finite()) || bsa <= 0.0 || p_rel < 0.0 {
         return None;
     }
     let metabolic = met.max(0.0) * W_M2_PER_MET;
-    let hc = (8.3 * we_core::math::sqrt(wind.max(0.0))).max(3.1);
+    let hc = (8.3 * we_core::math::sqrt(wind.max(0.0) * p_rel)).max(3.1);
+    // under the vapour pressure of the triple point the relation says nothing: it stops growing there
+    let lewis = LEWIS_K_KPA / p_rel.max(6.11 / we_checks::cold::P_REF_HPA);
     let r_cl = CLO_M2K_W * clo.max(0.0);
     let dry = (SKIN_C - air_c) / (r_cl + 1.0 / (hc + H_RAD));
     let respiratory = RESP_SHARE * metabolic;
     let p_air = rh.clamp(0.0, 1.0) * sat_vapour_kpa(air_c);
-    let re_cl = r_cl / (LEWIS_K_KPA * PERMEABILITY_IM);
-    let e_max = ((SKIN_VAPOUR_KPA - p_air) / (re_cl + 1.0 / (LEWIS_K_KPA * hc))).max(0.0);
+    let re_cl = r_cl / (lewis * PERMEABILITY_IM);
+    let e_max = ((SKIN_VAPOUR_KPA - p_air) / (re_cl + 1.0 / (lewis * hc))).max(0.0);
     let sweat_cap = SWEAT_MAX_L_H * SWEAT_LATENT_KJ_L * 1000.0 / 3600.0 / bsa;
     let need = (metabolic + radiant - dry - respiratory).max(0.0);
     let evap = need.min(e_max).min(sweat_cap);
@@ -580,8 +586,10 @@ impl FightPorts for KernelPorts {
         let done = degree.is_none_or(Degree::is_success);
         Known::Value(AidResult { done, sheet, reason: if done { None } else { code("aid.failed") }, degree })
     }
-    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
+    fn fall_wound(&self, sheet: &ActorSheet, height_m: f64, gravity_ms2: f64, surface: Surface, rng: Stream) -> Known<Option<Wound>> {
         // \[NEW\] severity by drop height, one step softer on snow/mud/water. // [unverified]
+        // The steps are heights at standard gravity G: elsewhere the height of the same energy m g h counts.
+        let height_m = height_m * (gravity_ms2 / G);
         let soft = matches!(surface, Surface::Snow | Surface::Mud | Surface::ShallowWater);
         let base: u8 = if height_m < 1.0 { 0 } else if height_m < 3.0 { 1 } else if height_m < 6.0 { 2 } else if height_m < 10.0 { 3 } else if height_m < 15.0 { 4 } else { 5 };
         let sev = if soft { base.saturating_sub(1) } else { base };
@@ -773,6 +781,8 @@ impl FightPorts for KernelPorts {
             out.body.breath_held_s = Some(held);
         }
 
+        // The air pressure of the place; unknown = the reference (`BodyEnv::gaps` names it, "body_env.pressure").
+        let p_rel = env.pressure_hpa.map_or(1.0, |hpa| hpa / we_checks::cold::P_REF_HPA);
         // ---- \[NEW\] heat load on land: needs air temperature and humidity (no rh = no warm-core branch).
         let normal = we_checks::cold::NORMAL_CORE_C;
         let core_in = body0.core_c.unwrap_or(normal);
@@ -781,7 +791,7 @@ impl FightPorts for KernelPorts {
             let wind = env.wind_m_s.unwrap_or(0.0);
             let radiant = env.heat_w_m2.unwrap_or(0.0);
             let bsa = we_checks::body_ref::bsa_m2(&a.body);
-            if let Some(hb) = heat_balance(effort_met, t, rh, wind, radiant, LAND_CLO, bsa) {
+            if let Some(hb) = heat_balance(effort_met, t, rh, wind, radiant, LAND_CLO, bsa, p_rel) {
                 if hb.storage > 0.0 || core_in > normal + 1e-6 {
                     heat_done = true;
                     let mass = a.body.mass_kg.max(1.0);
@@ -814,7 +824,7 @@ impl FightPorts for KernelPorts {
             let mut e = if wet {
                 we_checks::cold::ColdExposure::water(t, clo, hours)
             } else {
-                we_checks::cold::ColdExposure::air(t, env.wind_m_s.unwrap_or(0.0), clo, hours)
+                we_checks::cold::ColdExposure::air(t, env.wind_m_s.unwrap_or(0.0), clo, hours).with_pressure(p_rel)
             };
             e.start_c = core0;
             e.reserve = reserve0;

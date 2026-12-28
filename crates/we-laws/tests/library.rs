@@ -112,7 +112,7 @@ fn all_worked_examples_hold() {
         gaps,
         ["insolation.daily_mean: example 2 was not run: climate.sunlight_daily: lat = 1.571 is outside -1.5707..1.5707"]
     );
-    assert_eq!((n, ran), (1732, 1732 - NOT_REACHED.len()));
+    assert_eq!((n, ran), (1741, 1741 - NOT_REACHED.len()));
 
     let places: Vec<_> = lib
         .formulas()
@@ -319,19 +319,29 @@ fn the_told_ranges_agree_with_the_narrowed_ones_of_the_file() {
 #[test]
 fn the_world_replaces_a_constant_of_the_same_name_and_unit() {
     let u = Units::default();
-    let world = World::from([("g".to_string(), Quantity::parse(&u, "3.71 m s^-2").unwrap())]);
+    let world = World::from([
+        ("g".to_string(), Quantity::parse(&u, "3.71 m s^-2").unwrap()),
+        (
+            "G".to_string(),
+            Quantity::parse(&u, "1 m^3 kg^-1 s^-2").unwrap(),
+        ),
+    ]);
     let (earth, mars) = (whole(&World::new()), whole(&world));
     let first = |lib: &Library, id: &str| {
         let f = lib.find(id).unwrap().1;
         lib.calc(&u, id, &first_example(f)).unwrap()
     };
     let same = |a: &Answer, b: &Answer| a.value.to_bits() == b.value.to_bits();
-    let fall = "power.falling_water";
-    let (a, b) = (first(&earth, fall), first(&mars, fall));
-    assert!((b.value / a.value - 3.71 / 9.80665).abs() < 1e-12);
-    assert_eq!((a.world, b.world), (vec![], vec!["g = 3.71".to_string()]));
-    // g0 is another constant, and this g is a plain number.
-    for id in ["fluids.channel_discharge", "risk.probability_weight"] {
+    let pull = "gravity.pair_force";
+    let (a, b) = (first(&earth, pull), first(&mars, pull));
+    assert!((b.value / a.value * 6.6743e-11 - 1.0).abs() < 1e-12);
+    assert_eq!((a.world, b.world), (vec![], vec!["G = 1".to_string()]));
+    // Here g is an input, g0 is another constant, and the last g is a plain number.
+    for id in [
+        "power.falling_water",
+        "fluids.channel_discharge",
+        "risk.probability_weight",
+    ] {
         let (a, b) = (first(&earth, id), first(&mars, id));
         assert!(same(&a, &b), "{id}");
         assert_eq!(b.world, Vec::<String>::new());
@@ -358,6 +368,54 @@ fn the_world_replaces_a_constant_of_the_same_name_and_unit() {
     // 3.71 m s^-2 for 3 s.
     assert!((b.value - 11.13).abs() < 1e-12, "{}", b.value);
     assert_eq!(b.world, ["g = 3.71 in t.inner"]);
+}
+
+/// What belongs to a planet is asked for, not hidden: its gravity, its turning, the heat capacity and molar mass of its air.
+#[test]
+fn the_numbers_of_a_planet_are_inputs_and_change_the_answer() {
+    let lib = whole(&World::new());
+    for (id, names) in [
+        ("atm.wind_balanced", &["W"][..]),
+        ("atm.storm_wind_profile", &["W"]),
+        ("power.animal_draught", &["g"]),
+        ("power.falling_water", &["g"]),
+        ("work.lifting_flow", &["g"]),
+        ("transport.haul_power", &["g"]),
+        ("atm.lapse_rate_adiabatic", &["g", "cp", "Md"]),
+        ("atm.cloud_base_height", &["g", "cp"]),
+        ("storm.cyclone_limit", &["c"]),
+    ] {
+        let f = lib.find(id).unwrap().1;
+        // The last example is that of another world, and it is warm and moist enough for each of these to count.
+        let x = f.row.examples.last().unwrap();
+        for name in names {
+            let at = f.row.inputs.iter().position(|i| i.name == *name);
+            let at = at.unwrap_or_else(|| panic!("{id} has no input {name}"));
+            if *name == "Md" {
+                continue; // It only counts with vapour in the air; see below.
+            }
+            let mut other = x.inputs.clone();
+            other[at] *= 1.5;
+            let (a, b) = (run(&lib, id, &x.inputs), run(&lib, id, &other));
+            assert_ne!(a.unwrap(), b.unwrap(), "{id} does not hear {name}");
+        }
+    }
+    // Moist air of a lighter gas.
+    let id = "atm.lapse_rate_adiabatic";
+    let f = lib.find(id).unwrap().1;
+    let moist = |md: f64| {
+        let given = [
+            ("g", 9.80665),
+            ("T", 293.15),
+            ("r", 0.0149),
+            ("cp", 1004.7),
+            ("Md", md),
+        ];
+        let named = |name: &str| given.iter().find(|x| x.0 == name).unwrap().1;
+        let args: Vec<f64> = f.row.inputs.iter().map(|i| named(&i.name)).collect();
+        run(&lib, id, &args).unwrap()
+    };
+    assert!(moist(0.02) < moist(0.02896546));
 }
 
 /// A small sound row; the tests change one thing in it.

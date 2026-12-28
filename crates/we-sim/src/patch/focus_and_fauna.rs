@@ -157,7 +157,7 @@ impl PatchRun {
         }
     }
 
-    /// Advances the patch by whole minutes (s10 4.4): at most 1440; a dead body only allows 0.
+    /// Advances the patch by whole minutes (s10 4.4): at most `MAX_STEP`; a dead body only allows 0.
     pub fn step(&mut self, minutes: u32, sky: &dyn PatchSky) -> SimResult<Vec<Observation>> {
         if minutes > MAX_STEP {
             return Err(bad("minutes", "0..=1440: close and reopen for longer gaps"));
@@ -210,8 +210,8 @@ impl PatchRun {
     /// Day phase: from the sky port's sun elevation, else the day-fraction fallback (configurable defaults, no source).
     pub fn day_phase(&self, sky: &dyn PatchSky) -> Option<DayPhase> {
         let wm = self.origin + self.minute;
-        if let Some(e) = sky.sun_elev_deg(wm) {
-            return Some(phase_of(e));
+        if let (Some(e), Some(horizon)) = (sky.sun_elev_deg(wm), sky.horizon_deg()) {
+            return Some(phase_of(e, horizon));
         }
         let day = self.ground.day_h? * 60.0;
         if !(day > 0.0) {

@@ -383,11 +383,30 @@ fn a_cold_core_warms_from_where_it_is() {
     let mild = BodyEnv { air_c: Some(25.0), rh: Some(0.5), depth_m: Some(0.0), ..BodyEnv::default() };
     let mut s = sheet(p(1));
     let bsa = we_checks::body_ref::bsa_m2(&actor_of(&s).unwrap().body);
-    assert!(heat_balance(3.0, 25.0, 0.5, 0.0, 0.0, LAND_CLO, bsa).unwrap().storage > 0.0, "the heat branch runs");
+    assert!(heat_balance(3.0, 25.0, 0.5, 0.0, 0.0, LAND_CLO, bsa, 1.0).unwrap().storage > 0.0, "the heat branch runs");
     s.body.core_c = Some(30.0);
     let pl = place(mild, &[], Posture::Stand, Airway::Open);
     let core = k.env_advance(&s, &pl, 3.0, rng(), 3.0).value().expect("a value").sheet.body.core_c.expect("still cold");
     assert!(core > 30.0 && core < 30.01, "{core}");
+}
+
+#[test]
+fn the_air_of_the_place_sets_the_heat_of_a_fight() {
+    // a wind hotter than the skin: thin air carries less of its heat
+    let hot = |p_rel: f64| heat_balance(8.0, 45.0, 0.6, 5.0, 0.0, LAND_CLO, 1.8, p_rel).unwrap();
+    assert!(hot(0.4).dry > hot(1.0).dry && hot(0.4).storage < hot(1.0).storage, "{:?} {:?}", hot(0.4), hot(1.0));
+    assert!(heat_balance(8.0, 45.0, 0.6, 5.0, 0.0, LAND_CLO, 1.8, -1.0).is_none());
+    // frost and wind: thin air cools a fighter less; an unknown pressure is the reference
+    let k = KernelPorts::new();
+    let mut s = sheet(p(1));
+    s.body.core_c = Some(34.0);
+    s.body.shiver_reserve = Some(0.0);
+    let core = |hpa: Option<f64>| {
+        let pl = place(BodyEnv { pressure_hpa: hpa, ..arctic() }, &[], Posture::Stand, Airway::Open);
+        k.env_advance(&s, &pl, 60.0, rng(), 1.0).value().expect("a value").sheet.body.core_c.expect("cold")
+    };
+    assert!(core(Some(300.0)) > core(Some(1013.25)));
+    assert_eq!(core(None), core(Some(1013.25)));
 }
 
 /// Air that takes heat fast; no humidity, so only the cold branch runs.

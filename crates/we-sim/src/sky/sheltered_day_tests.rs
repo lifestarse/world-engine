@@ -80,7 +80,7 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
     b.clothing.clo = clo;
     b.clothing.worn = clo > 0.0;
     let (mut th, mut cl) = (ThermalState::default(), Clothing { clo, worn: clo > 0.0, ..Clothing::default() });
-    let inp = ThermalIn { in_water: false, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0 };
+    let inp = ThermalIn { in_water: false, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: env.pressure_hpa.map_or(1.0, |p| p / we_checks::cold::P_REF_HPA) };
     let mut sweat_ml = 0.0;
     for _ in 0..days {
         let mut sink = Vec::new();
@@ -125,7 +125,7 @@ fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat(
     let mut iso_sweat = Vec::new();
     for (air, rh) in [(HEARTH_C, 0.2), (HEARTH_C, 0.5), (HEARTH_C, 0.8), (21.0, 0.5)] {
         let env = room_env(air, rh);
-        let ours = dress_clo(air, 1.0, INDOOR_WIND_M_S);
+        let ours = dress_clo(air, 1.0, INDOOR_WIND_M_S, 1.0);
         let a = live(&env, ours, 3);
         assert!(a.alive && (a.core_c - 37.0).abs() < 1e-6 && a.sweat_l_day == 0.0, "dress_clo {ours} clo at {air} C rh {rh}: {a:?}");
         let iso = iso7730_clo(air, INDOOR_WIND_M_S, rh, 1.0);
@@ -154,6 +154,6 @@ fn the_literal_outside_sample_kills_in_winter_and_the_sheltered_day_does_not() {
     assert!(!m10.alive, "outside at -10 C in 2 clo: {m10:?}");
     let m40 = live(&outside_env(-40.0, 4.0), CLO_MAX, 3);
     assert!(!m40.alive, "outside at -40 C in {CLO_MAX} clo: {m40:?}");
-    let room = live(&room_env(HEARTH_C, 0.2), dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S), 3);
+    let room = live(&room_env(HEARTH_C, 0.2), dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S, 1.0), 3);
     assert!(room.alive && (room.core_c - 37.0).abs() < 1e-6 && room.sweat_l_day == 0.0, "sheltered: {room:?}");
 }

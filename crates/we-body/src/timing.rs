@@ -91,6 +91,9 @@ pub struct TimingView {
     pub fine_hands: f64,
     pub max_force_n: f64,
     pub reaction_ms: f64,
+    /// Gravity of the place, m/s2 (`with_g`): dragging needs it. None = unknown, the reference gravity stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub g_ms2: Option<f64>,
 }
 
 impl TimingView {
@@ -105,8 +108,15 @@ impl TimingView {
             fine_hands: 1.0,
             max_force_n: crate::exertion::max_force_n(mover.strength, mover.mass_kg, 1.0, None),
             reaction_ms: REF_REACTION_MS,
+            g_ms2: None,
             mover,
         }
+    }
+    /// The same body at a place of gravity 'g', m/s2.
+    #[must_use]
+    pub fn with_g(mut self, g: f64) -> TimingView {
+        self.g_ms2 = Some(g);
+        self
     }
 }
 
@@ -161,7 +171,7 @@ pub fn action_seconds(kind: &ActionKind, v: &TimingView, p: &BodyParams) -> f64 
         ActionKind::Syllables { n } => f64::from(*n) / p.cfg.syl_per_s,
         ActionKind::Drag1m => {
             let c = Carrier { view: v.mover.clone(), max_force_n: v.max_force_n };
-            let plan = drag_plan(&[c], 70.0, 0.0, &DragEnv::land(Ground::Grass, 0.0), 1.0, p);
+            let plan = drag_plan(&[c], 70.0, 0.0, &DragEnv::land(Ground::Grass, 0.0, v.g_ms2.unwrap_or(we_core::units::G0)), 1.0, p);
             plan.seconds.unwrap_or(f64::INFINITY)
         }
         ActionKind::Draw { slot } => p.cfg.draw_s.get(slot).copied().unwrap_or(1.0),
@@ -281,7 +291,7 @@ mod tests {
 
     fn view() -> TimingView {
         let mover = MoverView { age: 30.0, height_m: 1.75, mass_kg: 70.0, speed_cap: 1.0, healthy_speed_cap: 1.0, effort_speed: 1.0, lying: false, agility: 1.0, strength: 1.0, swim_skill: 45.0, load_frac: 0.0 };
-        TimingView { mover, walk_ms: 1.4, sprint_ms: 7.5, rise_s: 1.5, fine_hands: 1.0, max_force_n: 402.0, reaction_ms: 240.0 }
+        TimingView { mover, walk_ms: 1.4, sprint_ms: 7.5, rise_s: 1.5, fine_hands: 1.0, max_force_n: 402.0, reaction_ms: 240.0, g_ms2: None }
     }
 
     /// Every cost key of the item verbs (s09 3.18).
@@ -365,6 +375,7 @@ mod tests {
         assert_eq!(action_seconds(&ActionKind::Take, &clumsy, &p), 2.0);
         assert_eq!(action_seconds(&ActionKind::Syllables { n: 10 }, &v, &p), 2.0);
         assert!(action_seconds(&ActionKind::Drag1m, &v, &p).is_finite());
+        assert!(action_seconds(&ActionKind::Drag1m, &v.clone().with_g(30.0), &p) > action_seconds(&ActionKind::Drag1m, &v.clone().with_g(1.6), &p), "a heavy planet makes a heavy drag");
         let s = spend_actions(&[ActionKind::Take, ActionKind::Strike, ActionKind::Take], 3.0, &v, &p);
         assert_eq!(s.done, 1);
         assert_eq!(s.reactions, 1);

@@ -130,12 +130,15 @@ pub struct CalendarDate {
     pub days_in_month: u32,
 }
 
+/// Calendar convention: months of a year that no moon divides.
+pub const MONTHS_WITHOUT_MOON: u32 = 12;
+
 impl Calendar {
     pub fn new(sys: &PlanetSystem, cfg: CalendarConfig) -> Calendar {
         let cd = calendar_day(sys);
         let year = sys.orbit.period_s;
         let days_per_year = year / cd.day_s;
-        let mut months = 12u32;
+        let mut months = MONTHS_WITHOUT_MOON;
         let mut synodic = None;
         let mut new_moon0 = None;
         if let Some(main) = sys.main_moon() {

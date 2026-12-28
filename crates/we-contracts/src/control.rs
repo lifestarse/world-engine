@@ -64,9 +64,9 @@ pub struct PerceivedTime {
     pub part: DayPart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season: Option<Season>,
-    /// Calendar day of the year if the person keeps a calendar.
+    /// Calendar day of the planet's year if the person keeps a calendar (a long year can pass 65535 days).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub day_of_year: Option<u16>,
+    pub day_of_year: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<i64>,
 }
