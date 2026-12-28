@@ -301,6 +301,7 @@ pub(super) fn a_river_of_unknown_direction_is_a_gap_and_carries_nobody() {
             1.7,
             we_contracts::env::SWIM_DEPTH_FRAC,
             &we_planet::ChannelLaw::earth(),
+            we_environ::weather::P0_HPA,
         )
         .unwrap()
     };

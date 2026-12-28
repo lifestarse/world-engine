@@ -570,7 +570,7 @@ pub(super) fn facts_of(
             .as_ref()
             .and_then(|j| j.place)
             .is_some_and(|w| crate::hazards::place_ruined(st, person.core.site, w));
-        f.impossible |= crate::work::unfit(st, or, pid, start);
+        f.impossible |= crate::work::unfit(st, or, pid);
     }
     // Who cannot walk to his healer dresses the wound himself (the next step of the same turn).
     if entry.handler == Handler::SeekCare {

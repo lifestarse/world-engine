@@ -422,7 +422,7 @@ pub fn wound_need(b: &Body) -> WoundNeed {
 }
 
 /// \[NEW\] Is he ill: an illness in its sick stage or an infected wound; Some(true) with a severe illness or sepsis.
-pub fn sickness(b: &Body, ctx: &StepCtx, p: &BodyParams) -> Option<bool> {
+pub fn sickness(b: &Body, _ctx: &StepCtx, p: &BodyParams) -> Option<bool> {
     let t = b.now_min();
     let ill = b
         .illnesses
@@ -430,7 +430,7 @@ pub fn sickness(b: &Body, ctx: &StepCtx, p: &BodyParams) -> Option<bool> {
         .filter(|i| {
             p.illnesses
                 .get(&i.id)
-                .is_some_and(|s| i.stage(s, t, ctx.day_min) == Stage::Sick)
+                .is_some_and(|s| i.stage(s, t) == Stage::Sick)
         })
         .map(|i| i.severe);
     ill.chain(b.wounds.iter().filter(|w| w.infected).map(|w| w.sepsis))

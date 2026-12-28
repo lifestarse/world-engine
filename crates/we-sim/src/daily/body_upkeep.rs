@@ -23,9 +23,7 @@ pub(crate) fn settle_unwell(
     {
         out.extend(age_folded(st, or, site, t));
         for pid in st.residents(site) {
-            if st.people.get(pid).is_some_and(|p| p.cursor < t)
-                && crate::work::unfit(st, or, pid, t)
-            {
+            if st.people.get(pid).is_some_and(|p| p.cursor < t) && crate::work::unfit(st, or, pid) {
                 *unfit.entry(pid).or_insert(0) += 1;
             }
         }

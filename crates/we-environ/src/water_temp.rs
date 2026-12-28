@@ -50,14 +50,9 @@ pub fn k_min(pressure_hpa: f64) -> f64 {
     K_BASE + (beta(-BETA[1] / (2.0 * BETA[2])) + bowen(pressure_hpa)) * WIND_F[0]
 }
 
-/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)), at the reference
-/// pressure P0_HPA. Under a thinner air the exchange is slower and the window longer: `hours_needed_at`.
-pub fn hours_needed(depth_m: f64) -> u32 {
-    hours_needed_at(depth_m, P0_HPA)
-}
-
-/// `hours_needed` under the air pressure of the place.
-pub fn hours_needed_at(depth_m: f64, pressure_hpa: f64) -> u32 {
+/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)), under the air pressure
+/// of the place. Under a thinner air the exchange is slower and the window longer.
+pub fn hours_needed(depth_m: f64, pressure_hpa: f64) -> u32 {
     (FULL_TAUS * RHO_C * depth_m / (k_min(pressure_hpa) * DT_S)).ceil() as u32
 }
 
@@ -80,7 +75,8 @@ pub fn net_shortwave_w_m2(w: &WeatherHour, flux_ratio: f64) -> EnvResult<f64> {
     if w.sun_elev_deg <= 0.0 {
         return Ok(0.0);
     }
-    Ok((1.0 - water_albedo(w.sun_elev_deg)) * we_sky::light::shortwave_w_m2(w.sun_elev_deg, w.cloud, w.fog, flux_ratio)?)
+    Ok((1.0 - water_albedo(w.sun_elev_deg))
+        * we_sky::light::shortwave_w_m2(w.sun_elev_deg, w.cloud, w.fog, flux_ratio)?)
 }
 
 /// Temperature state of one water body (or one cell of it).
@@ -130,7 +126,10 @@ mod tests {
     fn series(n: usize) -> Vec<WeatherHour> {
         (0..n)
             .map(|i| {
-                let mut w = WeatherHour::calm(10.0 + 8.0 * math::sin(i as f64 * 0.26), 40.0 * math::sin(i as f64 * 0.26));
+                let mut w = WeatherHour::calm(
+                    10.0 + 8.0 * math::sin(i as f64 * 0.26),
+                    40.0 * math::sin(i as f64 * 0.26),
+                );
                 w.wind_ms = 2.0 + (i % 5) as f64;
                 w.vapor_hpa = 9.0;
                 w
@@ -150,7 +149,8 @@ mod tests {
             b.step_hour(w, 2.0, 1.0).unwrap();
         }
         // the state survives a save in the middle
-        let mut c: WaterTempState = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        let mut c: WaterTempState =
+            serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         for w in &s[123..] {
             c.step_hour(w, 2.0, 1.0).unwrap();
         }
@@ -161,18 +161,27 @@ mod tests {
     #[test]
     fn thin_air_slows_the_exchange() {
         // only the Bowen term follows the pressure: K falls by 0.47 (1 - p/p0) f
-        let (full, thin) = (exchange_w_m2_k(15.0, 10.0, 2.0, P0_HPA), exchange_w_m2_k(15.0, 10.0, 2.0, 0.25 * P0_HPA));
+        let (full, thin) = (
+            exchange_w_m2_k(15.0, 10.0, 2.0, P0_HPA),
+            exchange_w_m2_k(15.0, 10.0, 2.0, 0.25 * P0_HPA),
+        );
         let f = WIND_F[0] + WIND_F[1] * 4.0;
-        assert!((full - thin - 0.75 * BOWEN * f).abs() < 1e-12, "{full} {thin}");
-        let need = hours_needed_at(0.5, 0.25 * P0_HPA);
-        assert!(need > hours_needed(0.5));
+        assert!(
+            (full - thin - 0.75 * BOWEN * f).abs() < 1e-12,
+            "{full} {thin}"
+        );
+        let need = hours_needed(0.5, 0.25 * P0_HPA);
+        assert!(need > hours_needed(0.5, P0_HPA));
         let mut a = WaterTempState::default();
         let mut w = WeatherHour::calm(1.0, -10.0);
         w.pressure_hpa = 0.25 * P0_HPA;
         for _ in 0..need {
             a.step_hour(&w, 0.5, 1.0).unwrap();
         }
-        assert!(a.full(), "the window of the thin air fills in its own hours");
+        assert!(
+            a.full(),
+            "the window of the thin air fills in its own hours"
+        );
     }
 
     #[test]
@@ -184,9 +193,9 @@ mod tests {
         }
         assert!(!a.full(), "invalid before 3 tau");
         assert_eq!(a.valid_c(), None);
-        assert!(hours_needed(10.0) > 10);
+        assert!(hours_needed(10.0, P0_HPA) > 10);
         let mut b = WaterTempState::default();
-        for w in &series(hours_needed(0.5) as usize) {
+        for w in &series(hours_needed(0.5, P0_HPA) as usize) {
             b.step_hour(w, 0.5, 1.0).unwrap();
         }
         assert!(b.full());

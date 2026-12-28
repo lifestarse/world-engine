@@ -38,7 +38,7 @@ const WORK_LIMB_MIN: f64 = 0.5;
 
 /// \[NEW\] Whether the body of a person cannot do a shift now: unconscious, a leg that does not carry him to a workplace,
 /// no arm to work with, or gravely ill. False without a body.
-pub fn unfit(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> bool {
+pub fn unfit(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
     use we_core::scale::BodyPart;
     let Some(p) = st.people.get(pid) else {
         return false;
@@ -51,14 +51,14 @@ pub fn unfit(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> 
     let part = |x: BodyPart| f[x as usize];
     let legs = part(BodyPart::LeftLeg).min(part(BodyPart::RightLeg));
     let arms = part(BodyPart::LeftArm).max(part(BodyPart::RightArm));
-    let day_min = st.step_ctx(pid, at).day_min;
-    let grave =
-        b.illnesses.iter().any(|i| {
-            i.severe
-                && or.body.illnesses.get(&i.id).is_some_and(|s| {
-                    i.stage(s, b.now_min(), day_min) == we_body::illness::Stage::Sick
-                })
-        });
+    let grave = b.illnesses.iter().any(|i| {
+        i.severe
+            && or
+                .body
+                .illnesses
+                .get(&i.id)
+                .is_some_and(|s| i.stage(s, b.now_min()) == we_body::illness::Stage::Sick)
+    });
     !b.vit.conscious() || (away && legs < WORK_LIMB_MIN) || arms < WORK_LIMB_MIN || grave
 }
 
@@ -97,7 +97,6 @@ pub(crate) fn withhold(
     let Some(clock) = st.sites.get(site).map(|s| s.clock(st.epoch)) else {
         return;
     };
-    let end = clock.day_start(LocalDay(first.0 + i64::from(days)));
     for pid in st.residents(site) {
         let Some(p) = st.people.get(pid) else {
             continue;
@@ -119,7 +118,7 @@ pub(crate) fn withhold(
             why = kept(st, pid, d, shift_begins(clock, d, shift))
                 .or((k < closed).then_some(NoWork::Closed));
             // Who came to work before he was hurt has worked that day.
-            if why.is_none() && unfit_days.is_none() && !came(d) && unfit(st, or, pid, end) {
+            if why.is_none() && unfit_days.is_none() && !came(d) && unfit(st, or, pid) {
                 why = Some(NoWork::Unfit);
             }
             lost += i64::from(why.is_some());

@@ -309,7 +309,12 @@ impl<S: EventStore> Engine<S> {
             .map(|b| b.profile.cm / 100.0)
             .filter(|h| h.is_finite() && *h > 0.0)
             .unwrap_or(crate::upkeep::DEFAULT_HEIGHT_M);
-        let w = surround::water_here(&hydro, None, height_m, &model.planet.channel_law())?;
+        let hpa = model
+            .weather
+            .site(we_sky::weather::engine::WeatherPoint::new(s.lat, s.lon))
+            .ok()?
+            .p_s_hpa;
+        let w = surround::water_here(&hydro, None, height_m, &model.planet.channel_law(), hpa)?;
         Some(ElWater {
             depth_m: w.depth_m,
             flow_ms: w.flow_ms,

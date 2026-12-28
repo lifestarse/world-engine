@@ -23,8 +23,13 @@ pub enum Survivor {
     Quake,
     Vei,
     /// coeff x^-slope (default 1.4e-6, 2.15).
-    Impact { coeff: f64, slope: f64 },
-    Flare { activity: f64 },
+    Impact {
+        coeff: f64,
+        slope: f64,
+    },
+    Flare {
+        activity: f64,
+    },
     /// x = 1/pc.
     SupernovaInv,
     /// 1.5 exp(-(d - 0.2)/0.1).
@@ -80,11 +85,36 @@ pub struct Tier {
 
 impl Tier {
     #[allow(clippy::too_many_arguments)]
-    fn new(key: TierKey, lo: f64, hi: f64, scale: u8, survivor: Survivor, factor: f64, lookback: Option<f64>, window: Option<(f64, f64)>) -> Tier {
+    fn new(
+        key: TierKey,
+        lo: f64,
+        hi: f64,
+        scale: u8,
+        survivor: Survivor,
+        factor: f64,
+        lookback: Option<f64>,
+        window: Option<(f64, f64)>,
+    ) -> Tier {
         let rate = (survivor.survivor(lo) - survivor.survivor(hi)) * factor;
-        let bucket_years = if rate > 0.0 { powf(10.0, log10(1.0 / rate).ceil().max(0.0)) } else { 1.0 };
+        let bucket_years = if rate > 0.0 {
+            powf(10.0, log10(1.0 / rate).ceil().max(0.0))
+        } else {
+            1.0
+        };
         let lb = lookback.unwrap_or(LOOKBACK_BY_SCALE[usize::from(scale.min(5))]);
-        Tier { key, kind: key.kind, lo, hi, scale, survivor, factor, rate, bucket_years, lookback: lb.max(CHAIN_TAIL_YEARS), tech_window: window }
+        Tier {
+            key,
+            kind: key.kind,
+            lo,
+            hi,
+            scale,
+            survivor,
+            factor,
+            rate,
+            bucket_years,
+            lookback: lb.max(CHAIN_TAIL_YEARS),
+            tech_window: window,
+        }
     }
     pub fn is_tech(&self) -> bool {
         self.tech_window.is_some()
@@ -155,55 +185,207 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
     };
     let n = TierKey::natural;
     if !planet.boundaries.is_empty() {
-        let f = planet.boundaries.iter().map(|b| b.weight).sum::<f64>() / quake::EARTH_BOUNDARY_WEIGHT;
-        for (i, (lo, hi, s)) in [(6.5, 7.5, 1), (7.5, 8.5, 2), (8.5, 9.6, 3)].into_iter().enumerate() {
-            push(Tier::new(n(Kind::Earthquake, i as u8), lo, hi, s, Survivor::Quake, f, None, None));
+        let f =
+            planet.boundaries.iter().map(|b| b.weight).sum::<f64>() / quake::EARTH_BOUNDARY_WEIGHT;
+        for (i, (lo, hi, s)) in [(6.5, 7.5, 1), (7.5, 8.5, 2), (8.5, 9.6, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            push(Tier::new(
+                n(Kind::Earthquake, i as u8),
+                lo,
+                hi,
+                s,
+                Survivor::Quake,
+                f,
+                None,
+                None,
+            ));
         }
     }
     if !planet.volcanoes.is_empty() {
-        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index);
-        for (i, (lo, hi, s)) in [(4.0, 5.0, 1), (5.0, 6.0, 2), (6.0, 7.0, 3), (7.0, 8.0, 4), (8.0, 8.8, 5)].into_iter().enumerate() {
-            push(Tier::new(n(Kind::Volcano, i as u8), lo, hi, s, Survivor::Vei, f, None, None));
+        // `vei_rate_above` counts the whole Earth, the volcanism is per unit of surface.
+        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index) * planet.area();
+        for (i, (lo, hi, s)) in [
+            (4.0, 5.0, 1),
+            (5.0, 6.0, 2),
+            (6.0, 7.0, 3),
+            (7.0, 8.0, 4),
+            (8.0, 8.8, 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push(Tier::new(
+                n(Kind::Volcano, i as u8),
+                lo,
+                hi,
+                s,
+                Survivor::Vei,
+                f,
+                None,
+                None,
+            ));
         }
     }
     let imp = match rates.impact {
-        Some(p) => Survivor::Impact { coeff: p.coeff, slope: p.slope },
-        None => Survivor::Impact { coeff: 1.4e-6, slope: 2.15 },
+        Some(p) => Survivor::Impact {
+            coeff: p.coeff,
+            slope: p.slope,
+        },
+        None => Survivor::Impact {
+            coeff: 1.4e-6,
+            slope: 2.15,
+        },
     };
-    for (i, (lo, hi, s)) in [(0.02, 0.1, 1), (0.1, 0.5, 2), (0.5, 2.0, 3), (2.0, 8.0, 4), (8.0, 30.0, 5)].into_iter().enumerate() {
-        push(Tier::new(n(Kind::Impact, i as u8), lo, hi, s, imp, planet.area(), None, None));
+    for (i, (lo, hi, s)) in [
+        (0.02, 0.1, 1),
+        (0.1, 0.5, 2),
+        (0.5, 2.0, 3),
+        (2.0, 8.0, 4),
+        (8.0, 30.0, 5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        push(Tier::new(
+            n(Kind::Impact, i as u8),
+            lo,
+            hi,
+            s,
+            imp,
+            planet.area(),
+            None,
+            None,
+        ));
     }
     let ff = rates.flare_factor.unwrap_or(1.0);
-    for (i, (lo, hi, s)) in [(1e25, 1e26, 2), (1e26, 1e27, 3), (1e27, 1e29, 4)].into_iter().enumerate() {
-        push(Tier::new(n(Kind::Flare, i as u8), lo, hi, s, Survivor::Flare { activity: planet.star.activity }, ff, None, None));
+    for (i, (lo, hi, s)) in [(1e25, 1e26, 2), (1e26, 1e27, 3), (1e27, 1e29, 4)]
+        .into_iter()
+        .enumerate()
+    {
+        push(Tier::new(
+            n(Kind::Flare, i as u8),
+            lo,
+            hi,
+            s,
+            Survivor::Flare {
+                activity: planet.star.activity,
+            },
+            ff,
+            None,
+            None,
+        ));
     }
     if rates.stellar.is_none() {
-        for (i, (lo, hi, s)) in [(1.0 / 50.0, 1.0 / 30.0, 2), (1.0 / 30.0, 1.0 / 15.0, 3), (1.0 / 15.0, 1.0 / 8.0, 4), (1.0 / 8.0, 1.0, 5)].into_iter().enumerate() {
-            push(Tier::new(n(Kind::Supernova, i as u8), lo, hi, s, Survivor::SupernovaInv, 1.0, None, None));
+        for (i, (lo, hi, s)) in [
+            (1.0 / 50.0, 1.0 / 30.0, 2),
+            (1.0 / 30.0, 1.0 / 15.0, 3),
+            (1.0 / 15.0, 1.0 / 8.0, 4),
+            (1.0 / 8.0, 1.0, 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push(Tier::new(
+                n(Kind::Supernova, i as u8),
+                lo,
+                hi,
+                s,
+                Survivor::SupernovaInv,
+                1.0,
+                None,
+                None,
+            ));
         }
     }
     let land = planet.land();
-    push(Tier::new(n(Kind::Drought, 0), 0.2, 0.4, 1, Survivor::Drought, land, Some(40.0), None));
-    push(Tier::new(n(Kind::Drought, 1), 0.4, 0.9, 2, Survivor::Drought, land, Some(60.0), None));
-    push(Tier::new(n(Kind::CropBlight, 0), 0.2, 0.45, 1, Survivor::Blight, land, Some(6.0), None));
-    push(Tier::new(n(Kind::CropBlight, 1), 0.45, 0.95, 2, Survivor::Blight, land, None, None));
+    push(Tier::new(
+        n(Kind::Drought, 0),
+        0.2,
+        0.4,
+        1,
+        Survivor::Drought,
+        land,
+        Some(40.0),
+        None,
+    ));
+    push(Tier::new(
+        n(Kind::Drought, 1),
+        0.4,
+        0.9,
+        2,
+        Survivor::Drought,
+        land,
+        Some(60.0),
+        None,
+    ));
+    push(Tier::new(
+        n(Kind::CropBlight, 0),
+        0.2,
+        0.45,
+        1,
+        Survivor::Blight,
+        land,
+        Some(6.0),
+        None,
+    ));
+    push(Tier::new(
+        n(Kind::CropBlight, 1),
+        0.45,
+        0.95,
+        2,
+        Survivor::Blight,
+        land,
+        None,
+        None,
+    ));
     // A carbon pulse forces the CO2 already in the air; an air without CO2 has no such event.
     if planet.co2_base_ppm().is_some() {
-        push(Tier::new(n(Kind::Greenhouse, 0), 1000.0, 20000.0, 5, Survivor::Greenhouse, 1.0, Some(200_000.0), None));
+        push(Tier::new(
+            n(Kind::Greenhouse, 0),
+            1000.0,
+            20000.0,
+            5,
+            Survivor::Greenhouse,
+            1.0,
+            Some(200_000.0),
+            None,
+        ));
     }
     let pf = rates.pandemic_factor.unwrap_or(1.0);
-    for (i, (lo, hi, s)) in [(0.001, 0.01, 2), (0.01, 0.1, 3), (0.1, 0.6, 4)].into_iter().enumerate() {
+    for (i, (lo, hi, s)) in [(0.001, 0.01, 2), (0.01, 0.1, 3), (0.1, 0.6, 4)]
+        .into_iter()
+        .enumerate()
+    {
         let lb = LOOKBACK_BY_SCALE[s as usize].max(80.0);
-        push(Tier::new(n(Kind::Pandemic, i as u8), lo, hi, s, Survivor::Pandemic, pf, Some(lb), None));
+        push(Tier::new(
+            n(Kind::Pandemic, i as u8),
+            lo,
+            hi,
+            s,
+            Survivor::Pandemic,
+            pf,
+            Some(lb),
+            None,
+        ));
     }
     for e in tech {
         let window = Some((e.t0, e.t1));
-        let tk = |kind, band| TierKey { kind, band, epoch_t0: Some(e.t0) };
+        let tk = |kind, band| TierKey {
+            kind,
+            band,
+            epoch_t0: Some(e.t0),
+        };
         type Band<'b> = (Kind, &'b [(f64, f64, u8)], Option<f64>);
         let bands: [Band; 4] = [
             (Kind::NuclearWar, &[(0.0, 0.7, 3), (0.7, 1.0, 5)], None),
             (Kind::ReactorAccident, &[(0.0, 0.9, 1), (0.9, 1.0, 2)], None),
-            (Kind::EngineeredEpidemic, &[(0.0, 0.7, 3), (0.7, 1.0, 4)], Some(80.0)),
+            (
+                Kind::EngineeredEpidemic,
+                &[(0.0, 0.7, 3), (0.7, 1.0, 4)],
+                Some(80.0),
+            ),
             (Kind::StationFall, &[(0.0, 1.0, 1)], None),
         ];
         for (kind, list, lb) in bands {
@@ -212,7 +394,16 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
                 continue;
             }
             for (i, &(lo, hi, s)) in list.iter().enumerate() {
-                push(Tier::new(tk(kind, i as u8), lo, hi, s, Survivor::Linear, r, lb, window));
+                push(Tier::new(
+                    tk(kind, i as u8),
+                    lo,
+                    hi,
+                    s,
+                    Survivor::Linear,
+                    r,
+                    lb,
+                    window,
+                ));
             }
         }
     }

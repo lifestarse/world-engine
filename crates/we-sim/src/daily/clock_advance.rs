@@ -128,7 +128,7 @@ pub(super) fn sampled_days(
         }
         // Who is well and still unfit at the end, for a lost limb say, was so all the time.
         for pid in st.residents(site) {
-            if crate::work::unfit(st, or, pid, end) {
+            if crate::work::unfit(st, or, pid) {
                 unfit.insert(pid, days);
             }
         }

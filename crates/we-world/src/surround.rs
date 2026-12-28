@@ -4,7 +4,7 @@
 //! through cloud and fog); the inside point keeps the outside air and lets daylight in through the
 //! daylight factor of the place. A water place adds the water at the point: the hydrology of the
 //! nearest wet planet sample and the temperature integrated over a weather window that depends
-//! only on the hour and the depth, so call order cannot change it.
+//! only on the hour, the depth and the mean air pressure of the point, so call order cannot change it.
 use we_contracts::env::{EnvPoint, GroundAt, WaterAt};
 use we_contracts::scales::{Footing, Light, Surface, WadeLevel};
 use we_core::units::Compass;
@@ -189,10 +189,11 @@ pub fn flood_point(e: &mut EnvPoint, flood: WaterAt) {
 
 /// The weather window of the water temperature (w3 3.16 `temp_of`): hours needed `W`, chunk
 /// `q = max(1, ceil(W / 8))`, first hour `start = (hour div q) * q - W`; the series runs from
-/// `start` to `hour` inclusive, so it has between W+1 and W+q rows and depends only on the hour
-/// and the depth.
-pub fn temp_window(hour: i64, depth_m: f64) -> (i64, u32) {
-    let w = hours_needed(depth_m);
+/// `start` to `hour` inclusive, so it has between W+1 and W+q rows and depends only on the hour,
+/// the depth and `pressure_hpa`. That is the mean pressure of the point (`Site::p_s_hpa` of the weather),
+/// not that of an hour: in thin air the water follows the weather more slowly and `W` is longer.
+pub fn temp_window(hour: i64, depth_m: f64, pressure_hpa: f64) -> (i64, u32) {
+    let w = hours_needed(depth_m, pressure_hpa);
     let q = i64::from(w.div_ceil(8).max(1));
     ((hour.div_euclid(q)) * q - i64::from(w), w)
 }
@@ -286,12 +287,13 @@ pub fn hydro_of(planet: &we_planet::Planet, lat: f64, lon: f64) -> Option<Hydro>
 
 /// The water at a water place (w3 3.16 `with_temp`): depth and flow of the hydrology, the
 /// temperature from the integrated window (None with a gap code when the window or the depth is
-/// missing).
+/// missing). `pressure_hpa` is the one of `temp_window`: the hours a gap names are those of that window.
 pub fn water_here(
     h: &Hydro,
     temp: Option<&WaterTempState>,
     height_m: f64,
     law: &we_planet::ChannelLaw,
+    pressure_hpa: f64,
 ) -> Option<WaterAt> {
     let cell = WaterCell::default();
     we_environ::water::water_at(
@@ -301,6 +303,7 @@ pub fn water_here(
         height_m,
         we_contracts::env::SWIM_DEPTH_FRAC,
         law,
+        pressure_hpa,
     )
 }
 
@@ -565,23 +568,51 @@ mod tests {
     }
 
     #[test]
-    fn the_window_depends_only_on_hour_and_depth() {
-        for depth in [0.5, 2.0, 8.0] {
-            let w = i64::from(hours_needed(depth));
+    fn the_window_depends_only_on_hour_depth_and_pressure() {
+        for (depth, hpa) in [(0.5, 1013.25), (2.0, 1013.25), (8.0, 1013.25), (2.0, 300.0)] {
+            let w = i64::from(hours_needed(depth, hpa));
             let q = (w + 7) / 8;
             let q = q.max(1);
             for hour in [0i64, 1, 17, 1000, 1001] {
-                let (start, ww) = temp_window(hour, depth);
+                let (start, ww) = temp_window(hour, depth, hpa);
                 assert_eq!(i64::from(ww), w);
                 let len = hour - start + 1;
                 assert!(len > w && len <= w + q, "len {len} w {w} q {q}");
                 // The next hour inside the same chunk keeps the start: one more row.
-                let (s2, _) = temp_window(hour + 1, depth);
+                let (s2, _) = temp_window(hour + 1, depth, hpa);
                 if (hour + 1).div_euclid(q) == hour.div_euclid(q) {
                     assert_eq!(s2, start);
                 }
             }
         }
+    }
+
+    /// In thin air the water follows the weather more slowly: the window of that air fills, the one of the
+    /// reference air does not, and a gap names the hours of the place.
+    #[test]
+    fn the_window_of_a_place_with_thin_air_fills() {
+        let (depth, thin, reference) = (0.5, 253.0, we_environ::weather::P0_HPA);
+        let mut row = WeatherHour::calm(5.0, -10.0);
+        row.vapor_hpa = 6.1;
+        row.wind_ms = 1.3;
+        row.pressure_hpa = thin;
+        for hour in 0..60 {
+            let over = |hpa: f64| {
+                let (start, _) = temp_window(hour, depth, hpa);
+                water_temp_of(&vec![row.clone(); (hour - start + 1) as usize], depth, 1.0).unwrap()
+            };
+            assert!(over(thin).valid_c().is_some(), "hour {hour}");
+            assert_eq!(over(reference).valid_c(), None, "hour {hour}");
+        }
+        let lake = Hydro {
+            kind: Some(we_environ::water::WaterKind::Lake),
+            lake_depth_m: Some(depth),
+            depth_m: Some(depth),
+            ..Hydro::default()
+        };
+        let law = we_planet::ChannelLaw::earth();
+        let w = water_here(&lake, None, 1.7, &law, thin).unwrap();
+        assert_eq!(w.temp_hours_needed, Some(hours_needed(depth, thin)));
     }
 
     #[test]

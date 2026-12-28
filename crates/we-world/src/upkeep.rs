@@ -194,7 +194,14 @@ impl<S: EventStore> Engine<S> {
             None => {
                 // Water that came down the valley: it has lived in the weather of the hours before
                 // like any water of its depth.
-                let temp = sky.and_then(|(wx, p)| self.water_temp(wx, p, hour, f.depth_m));
+                // The air it lies under: that of the point, or of the bare place in a world without a planet.
+                let hpa = match sky {
+                    Some((wx, p)) => self.mean_hpa(wx, p),
+                    None => Some(1000.0 * self.or.bare.physics.pressure_bar),
+                };
+                let temp = sky
+                    .zip(hpa)
+                    .and_then(|((wx, p), hpa)| self.water_temp(wx, p, hour, f.depth_m, hpa));
                 let t = temp.as_ref().and_then(|x| x.valid_c());
                 let (Ok(bottom), Ok(kind)) = (PropKey::new("unknown"), PropKey::new("flood"))
                 else {
@@ -215,9 +222,9 @@ impl<S: EventStore> Engine<S> {
                     } else {
                         None
                     },
-                    temp_hours_needed: t
-                        .is_none()
-                        .then(|| we_environ::water_temp::hours_needed(f.depth_m)),
+                    temp_hours_needed: hpa
+                        .filter(|_| t.is_none())
+                        .map(|hpa| we_environ::water_temp::hours_needed(f.depth_m, hpa)),
                     bottom,
                     kind,
                     wade: we_contracts::env::wade_level(
@@ -330,14 +337,18 @@ impl<S: EventStore> Engine<S> {
             return None;
         };
         let law = model.planet.channel_law();
+        let Some(hpa) = self.mean_hpa(wx, (lat, lon)) else {
+            c.water = None;
+            return None;
+        };
         let temp = match we_environ::water::body_depth(&h, &law) {
-            Ok(depth) => self.water_temp(wx, (lat, lon), hour, depth),
+            Ok(depth) => self.water_temp(wx, (lat, lon), hour, depth, hpa),
             Err(code) => {
                 self.gap("water.temp", code);
                 None
             }
         };
-        let w = surround::water_here(&h, temp.as_ref(), height, &law);
+        let w = surround::water_here(&h, temp.as_ref(), height, &law, hpa);
         if w.is_none() {
             self.gap("water.hydro", "no water at the point");
         }
@@ -345,16 +356,31 @@ impl<S: EventStore> Engine<S> {
         w
     }
 
-    /// Temperature state of a water body of this mean depth at weather hour `hour`: the weather of the
-    /// hours before, each with the starlight of its own hour. None with the gap `water.temp`.
+    /// Mean air pressure of a point, hPa: the one the weather window of its water is sized at. None with the gap
+    /// `water.temp`.
+    fn mean_hpa(&mut self, wx: &we_sim::EngineWeather, (lat, lon): (f64, f64)) -> Option<f64> {
+        let p = we_sky::weather::engine::WeatherPoint::new(lat, lon);
+        match wx.engine.site(p) {
+            Ok(s) => Some(s.p_s_hpa),
+            Err(e) => {
+                self.gap("water.temp", e.to_string());
+                None
+            }
+        }
+    }
+
+    /// Temperature state of a water body of this mean depth at weather hour `hour`, under the mean pressure of
+    /// its point: the weather of the hours before, each with the starlight of its own hour. None with the gap
+    /// `water.temp`.
     fn water_temp(
         &mut self,
         wx: &we_sim::EngineWeather,
         (lat, lon): (f64, f64),
         hour: i64,
         depth: f64,
+        hpa: f64,
     ) -> Option<we_environ::water_temp::WaterTempState> {
-        let (start, _) = surround::temp_window(hour, depth);
+        let (start, _) = surround::temp_window(hour, depth, hpa);
         let mut rows: Vec<(we_environ::weather::WeatherHour, f64)> = Vec::new();
         let mut i = start;
         while i <= hour {

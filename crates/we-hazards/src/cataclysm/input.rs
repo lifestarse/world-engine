@@ -2,7 +2,10 @@
 
 use crate::physics::geo::{along_arc, arc_length_km};
 use crate::physics::quake::{BoundaryKind, EARTH_BOUNDARY_WEIGHT};
-use crate::physics::{EARTH_CO2_BASE_PPM, EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_ORBITAL_SPEED_KMS, EARTH_PRESSURE_BAR, EARTH_R_DRY, G0, R_EARTH_KM};
+use crate::physics::{
+    EARTH_CO2_BASE_PPM, EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_ORBITAL_SPEED_KMS, EARTH_PRESSURE_BAR,
+    EARTH_R_DRY, G0, R_EARTH_KM,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_core::math::{asin, cos, exp, mod_floor, round_to, sin, sqrt, to_deg, to_rad, PI, TAU};
@@ -18,7 +21,10 @@ pub struct InputError {
 
 impl InputError {
     pub fn new(field: impl Into<String>, reason: impl Into<String>) -> InputError {
-        InputError { field: field.into(), reason: reason.into() }
+        InputError {
+            field: field.into(),
+            reason: reason.into(),
+        }
     }
 }
 
@@ -62,7 +68,11 @@ pub struct StarInput {
 impl StarInput {
     /// The Sun at the Earth: the named preset of [`PlanetInput::earthlike`] and of fixtures.
     pub fn earth() -> StarInput {
-        StarInput { activity: 1.0, flux_w_m2: 1361.0, albedo: 0.3 }
+        StarInput {
+            activity: 1.0,
+            flux_w_m2: 1361.0,
+            albedo: 0.3,
+        }
     }
 }
 
@@ -81,7 +91,9 @@ pub struct PlateBoundary {
 }
 
 /// Volcano kind (anything not a caldera is an arc volcano).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum VolcanoKind {
     #[default]
@@ -133,7 +145,16 @@ fn d025() -> f64 {
 
 impl Region {
     pub fn new(id: &str, lat: f64, lon: f64, population: f64) -> Region {
-        Region { id: id.to_string(), lat, lon, population, radius_km: 500.0, elev_m: 100.0, coast_km: 200.0, storage_years: 0.25 }
+        Region {
+            id: id.to_string(),
+            lat,
+            lon,
+            population,
+            radius_km: 500.0,
+            elev_m: 100.0,
+            coast_km: 200.0,
+            storage_years: 0.25,
+        }
     }
 }
 
@@ -160,7 +181,7 @@ pub struct PlanetInput {
     /// Mean orbital speed, km/s, and distance from the star, AU.
     pub orbital_speed_kms: f64,
     pub a_au: f64,
-    /// Volcanism relative to the Earth's (rate of eruptions).
+    /// Volcanism per unit of surface relative to the Earth's (rate of eruptions; the tiers multiply by the area).
     pub volcanism_index: f64,
     #[serde(default)]
     pub boundaries: Vec<PlateBoundary>,
@@ -349,7 +370,10 @@ pub fn validate_tech(tech: &[TechEpoch]) -> Result<(), InputError> {
         range(e.deflection, 0.0, 1.0, &f("deflection"))?;
         nonneg(e.deflection_lead_years, &f("deflection_lead_years"))?;
         if i > 0 && tech[i - 1].t1 > e.t0 {
-            return Err(InputError::new(f("t0"), "epochs must be sorted and not overlap"));
+            return Err(InputError::new(
+                f("t0"),
+                "epochs must be sorted and not overlap",
+            ));
         }
     }
     Ok(())
@@ -357,7 +381,10 @@ pub fn validate_tech(tech: &[TechEpoch]) -> Result<(), InputError> {
 
 /// The epoch containing t, else the default epoch.
 pub fn tech_at(tech: &[TechEpoch], t: f64) -> TechEpoch {
-    tech.iter().find(|e| e.t0 <= t && t < e.t1).cloned().unwrap_or_default()
+    tech.iter()
+        .find(|e| e.t0 <= t && t < e.t1)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// [NEW] (p5 8.4, ARCHITECTURE.md 12 #6) A size-frequency power law N(>x) = coeff x^-slope per year.
@@ -392,7 +419,8 @@ pub struct RateInjection {
     pub impact: Option<PowerLaw>,
     /// Multiplier of the flare rate (distance to the star, stellar activity model).
     pub flare_factor: Option<f64>,
-    /// Multiplier of the volcano rate, in place of the planet's `volcanism_index`.
+    /// Multiplier of the volcano rate per unit of surface, in place of the planet's `volcanism_index`; still scaled
+    /// by the planet area.
     pub volcano_factor: Option<f64>,
     /// Multiplier of the pandemic rate (population density, livestock).
     pub pandemic_factor: Option<f64>,
@@ -406,7 +434,11 @@ impl RateInjection {
             positive(p.coeff, "rates.impact.coeff")?;
             positive(p.slope, "rates.impact.slope")?;
         }
-        for (v, n) in [(self.flare_factor, "rates.flare_factor"), (self.volcano_factor, "rates.volcano_factor"), (self.pandemic_factor, "rates.pandemic_factor")] {
+        for (v, n) in [
+            (self.flare_factor, "rates.flare_factor"),
+            (self.volcano_factor, "rates.volcano_factor"),
+            (self.pandemic_factor, "rates.pandemic_factor"),
+        ] {
             if let Some(x) = v {
                 nonneg(x, n)?;
             }
@@ -414,7 +446,12 @@ impl RateInjection {
         if let Some(s) = &self.stellar {
             for (i, e) in s.iter().enumerate() {
                 finite(e.t, &format!("rates.stellar[{i}].t"))?;
-                range(e.distance_pc, 0.1, 1e5, &format!("rates.stellar[{i}].distance_pc"))?;
+                range(
+                    e.distance_pc,
+                    0.1,
+                    1e5,
+                    &format!("rates.stellar[{i}].distance_pc"),
+                )?;
                 if let Some(o) = e.ozone_loss {
                     range(o, 0.0, 1.0, &format!("rates.stellar[{i}].ozone_loss"))?;
                 }
@@ -451,7 +488,9 @@ pub struct WorldOptions {
 /// Example planet generator (p5 3.13), a fixture for tests and tools: [`PlanetInput::earthlike`] with drawn
 /// regions, plate boundaries and volcanoes.
 pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInput {
-    let root = we_core::rng::Stream::root(we_core::id::WorldSeed(seed)).domain(super::DOMAIN).sub("example_planet");
+    let root = we_core::rng::Stream::root(we_core::id::WorldSeed(seed))
+        .domain(super::DOMAIN)
+        .sub("example_planet");
     let mut rng: SeqRng = root.seq();
     let n = n_regions.max(1);
     let golden = PI * (3.0 - sqrt(5.0));
@@ -469,7 +508,16 @@ pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInp
         let coast_km = exp(rng.normal_with(4.5, 1.3));
         let storage_years = rng.range_f64(0.1, 0.5);
         weights.push(w);
-        regions.push(Region { id: format!("r{i:03}"), lat, lon, population: 0.0, radius_km, elev_m, coast_km, storage_years });
+        regions.push(Region {
+            id: format!("r{i:03}"),
+            lat,
+            lon,
+            population: 0.0,
+            radius_km,
+            elev_m,
+            coast_km,
+            storage_years,
+        });
     }
     let total: f64 = weights.iter().sum();
     for (r, w) in regions.iter_mut().zip(&weights) {
@@ -488,13 +536,23 @@ pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInp
         let bearing = rng.range_f64(0.0, TAU);
         let la = to_rad(a.0);
         let blat = asin((sin(la) * cos(arc) + cos(la) * sin(arc) * cos(bearing)).clamp(-1.0, 1.0));
-        let dlon = we_core::math::atan2(sin(bearing) * sin(arc) * cos(la), cos(arc) - sin(la) * sin(blat));
+        let dlon = we_core::math::atan2(
+            sin(bearing) * sin(arc) * cos(la),
+            cos(arc) - sin(la) * sin(blat),
+        );
         let blon_raw = a.1 + to_deg(dlon) + 180.0;
         let blon = blon_raw - 360.0 * (blon_raw / 360.0).floor() - 180.0;
         let b = (to_deg(blat).clamp(-80.0, 80.0), blon);
         let rate = rng.range_f64(20.0, 90.0);
         let weight = arc_length_km(a, b, radius) * rate * kind.weight();
-        boundaries.push(PlateBoundary { id: format!("b{i:02}"), kind: *kind, a, b, rate_mm_yr: rate, weight });
+        boundaries.push(PlateBoundary {
+            id: format!("b{i:02}"),
+            kind: *kind,
+            a,
+            b,
+            rate_mm_yr: rate,
+            weight,
+        });
     }
     let sum: f64 = boundaries.iter().map(|b| b.weight).sum();
     if sum > 0.0 {
@@ -504,17 +562,32 @@ pub fn example_planet(seed: u64, population: f64, n_regions: usize) -> PlanetInp
             b.weight *= k;
         }
     }
-    let arcs: Vec<&PlateBoundary> = boundaries.iter().filter(|b| b.kind == BoundaryKind::Subduction).collect();
+    let arcs: Vec<&PlateBoundary> = boundaries
+        .iter()
+        .filter(|b| b.kind == BoundaryKind::Subduction)
+        .collect();
     let mut volcanoes = Vec::new();
     for i in 0..36usize {
         let arc = arcs[(mod_floor(i as i64, arcs.len().max(1) as i64)) as usize];
         let (lat, lon) = along_arc(arc.a, arc.b, rng.unit());
-        let kind = if i % 12 == 5 { VolcanoKind::Caldera } else { VolcanoKind::Arc };
-        volcanoes.push(VolcanoInput { id: format!("v{i:02}"), kind, lat, lon });
+        let kind = if i % 12 == 5 {
+            VolcanoKind::Caldera
+        } else {
+            VolcanoKind::Arc
+        };
+        volcanoes.push(VolcanoInput {
+            id: format!("v{i:02}"),
+            kind,
+            lat,
+            lon,
+        });
     }
-    PlanetInput { boundaries, volcanoes, ..PlanetInput::earthlike(regions) }
+    PlanetInput {
+        boundaries,
+        volcanoes,
+        ..PlanetInput::earthlike(regions)
+    }
 }
-
 
 // ---- Typed adapter from the cosmos record (requests/we-world.md 8) ----
 
@@ -532,7 +605,16 @@ impl From<we_cosmos::assembly::CataclysmBoundaryKind> for BoundaryKind {
 
 impl From<&we_cosmos::assembly::CataclysmRegion> for Region {
     fn from(r: &we_cosmos::assembly::CataclysmRegion) -> Region {
-        Region { id: r.id.clone(), lat: r.lat, lon: r.lon, population: r.population, radius_km: r.radius_km, elev_m: r.elev_m, coast_km: r.coast_km, storage_years: r.storage_years }
+        Region {
+            id: r.id.clone(),
+            lat: r.lat,
+            lon: r.lon,
+            population: r.population,
+            radius_km: r.radius_km,
+            elev_m: r.elev_m,
+            coast_km: r.coast_km,
+            storage_years: r.storage_years,
+        }
     }
 }
 
@@ -546,7 +628,11 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
             g: p.g,
             ocean_fraction: p.ocean_fraction,
             ocean_depth_m: p.ocean_depth_m,
-            star: StarInput { activity: p.star.activity, flux_w_m2: p.star.flux_w_m2, albedo: p.star.albedo },
+            star: StarInput {
+                activity: p.star.activity,
+                flux_w_m2: p.star.flux_w_m2,
+                albedo: p.star.albedo,
+            },
             glacial_sensitivity: p.glacial_sensitivity,
             pressure_bar: p.pressure_bar,
             o2_bar: p.o2_bar,
@@ -556,8 +642,32 @@ impl From<&we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
             orbital_speed_kms: p.orbital_speed_kms,
             a_au: p.a_au,
             volcanism_index: p.volcanism_index,
-            boundaries: p.boundaries.iter().map(|b| PlateBoundary { id: b.id.clone(), kind: b.kind.into(), a: b.a, b: b.b, rate_mm_yr: b.rate_mm_yr, weight: 0.0 }).collect(),
-            volcanoes: p.volcanoes.iter().map(|v| VolcanoInput { id: v.id.clone(), kind: if v.caldera { VolcanoKind::Caldera } else { VolcanoKind::Arc }, lat: v.lat, lon: v.lon }).collect(),
+            boundaries: p
+                .boundaries
+                .iter()
+                .map(|b| PlateBoundary {
+                    id: b.id.clone(),
+                    kind: b.kind.into(),
+                    a: b.a,
+                    b: b.b,
+                    rate_mm_yr: b.rate_mm_yr,
+                    weight: 0.0,
+                })
+                .collect(),
+            volcanoes: p
+                .volcanoes
+                .iter()
+                .map(|v| VolcanoInput {
+                    id: v.id.clone(),
+                    kind: if v.caldera {
+                        VolcanoKind::Caldera
+                    } else {
+                        VolcanoKind::Arc
+                    },
+                    lat: v.lat,
+                    lon: v.lon,
+                })
+                .collect(),
             regions: p.regions.iter().map(Region::from).collect(),
         }
     }
@@ -572,7 +682,10 @@ impl From<we_cosmos::assembly::CataclysmPlanet> for PlanetInput {
 #[cfg(test)]
 mod adapter_tests {
     use super::*;
-    use we_cosmos::assembly::{CataclysmBoundary, CataclysmBoundaryKind, CataclysmPlanet, CataclysmRegion, CataclysmStar, CataclysmVolcano};
+    use we_cosmos::assembly::{
+        CataclysmBoundary, CataclysmBoundaryKind, CataclysmPlanet, CataclysmRegion, CataclysmStar,
+        CataclysmVolcano,
+    };
 
     #[test]
     fn the_cosmos_record_converts_field_for_field_and_validates() {
@@ -581,7 +694,11 @@ mod adapter_tests {
             g: 9.0,
             ocean_fraction: 0.6,
             ocean_depth_m: 3000.0,
-            star: CataclysmStar { activity: 1.2, flux_w_m2: 1300.0, albedo: 0.31 },
+            star: CataclysmStar {
+                activity: 1.2,
+                flux_w_m2: 1300.0,
+                albedo: 0.31,
+            },
             glacial_sensitivity: 0.9,
             pressure_bar: 0.6,
             o2_bar: 0.1,
@@ -591,19 +708,81 @@ mod adapter_tests {
             orbital_speed_kms: 35.0,
             a_au: 0.7,
             volcanism_index: 1.4,
-            boundaries: vec![CataclysmBoundary { id: "b1".into(), kind: CataclysmBoundaryKind::Ridge, a: (0.0, 0.0), b: (5.0, 5.0), rate_mm_yr: 30.0 }],
-            volcanoes: vec![CataclysmVolcano { id: "v1".into(), caldera: true, lat: 1.0, lon: 2.0 }, CataclysmVolcano { id: "v2".into(), caldera: false, lat: 3.0, lon: 4.0 }],
-            regions: vec![CataclysmRegion { id: "r1".into(), lat: 10.0, lon: 20.0, population: 1e6, radius_km: 400.0, elev_m: 50.0, coast_km: 100.0, storage_years: 0.5 }],
+            boundaries: vec![CataclysmBoundary {
+                id: "b1".into(),
+                kind: CataclysmBoundaryKind::Ridge,
+                a: (0.0, 0.0),
+                b: (5.0, 5.0),
+                rate_mm_yr: 30.0,
+            }],
+            volcanoes: vec![
+                CataclysmVolcano {
+                    id: "v1".into(),
+                    caldera: true,
+                    lat: 1.0,
+                    lon: 2.0,
+                },
+                CataclysmVolcano {
+                    id: "v2".into(),
+                    caldera: false,
+                    lat: 3.0,
+                    lon: 4.0,
+                },
+            ],
+            regions: vec![CataclysmRegion {
+                id: "r1".into(),
+                lat: 10.0,
+                lon: 20.0,
+                population: 1e6,
+                radius_km: 400.0,
+                elev_m: 50.0,
+                coast_km: 100.0,
+                storage_years: 0.5,
+            }],
         };
         let p = PlanetInput::from(&c);
-        assert_eq!((p.radius_km, p.g, p.ocean_fraction, p.ocean_depth_m, p.glacial_sensitivity), (6000.0, 9.0, 0.6, 3000.0, 0.9));
-        assert_eq!((p.pressure_bar, p.o2_bar, p.co2_bar, p.r_dry, p.cp_j_kg_k), (0.6, 0.1, 0.02, 250.0, 950.0));
-        assert_eq!((p.orbital_speed_kms, p.a_au, p.volcanism_index), (35.0, 0.7, 1.4));
-        assert_eq!(p.star, StarInput { activity: 1.2, flux_w_m2: 1300.0, albedo: 0.31 });
+        assert_eq!(
+            (
+                p.radius_km,
+                p.g,
+                p.ocean_fraction,
+                p.ocean_depth_m,
+                p.glacial_sensitivity
+            ),
+            (6000.0, 9.0, 0.6, 3000.0, 0.9)
+        );
+        assert_eq!(
+            (p.pressure_bar, p.o2_bar, p.co2_bar, p.r_dry, p.cp_j_kg_k),
+            (0.6, 0.1, 0.02, 250.0, 950.0)
+        );
+        assert_eq!(
+            (p.orbital_speed_kms, p.a_au, p.volcanism_index),
+            (35.0, 0.7, 1.4)
+        );
+        assert_eq!(
+            p.star,
+            StarInput {
+                activity: 1.2,
+                flux_w_m2: 1300.0,
+                albedo: 0.31
+            }
+        );
         assert_eq!(p.boundaries[0].kind, BoundaryKind::Ridge);
         assert_eq!(p.volcanoes[0].kind, VolcanoKind::Caldera);
         assert_eq!(p.volcanoes[1].kind, VolcanoKind::Arc);
-        assert_eq!(p.regions[0], Region { id: "r1".into(), lat: 10.0, lon: 20.0, population: 1e6, radius_km: 400.0, elev_m: 50.0, coast_km: 100.0, storage_years: 0.5 });
+        assert_eq!(
+            p.regions[0],
+            Region {
+                id: "r1".into(),
+                lat: 10.0,
+                lon: 20.0,
+                population: 1e6,
+                radius_km: 400.0,
+                elev_m: 50.0,
+                coast_km: 100.0,
+                storage_years: 0.5
+            }
+        );
         // The old serde re-read refused this record (`caldera` is no field of VolcanoInput).
         assert!(serde_json::from_value::<PlanetInput>(serde_json::to_value(&c).unwrap()).is_err());
         assert!(p.validated().is_ok());
@@ -611,16 +790,40 @@ mod adapter_tests {
 
     #[test]
     fn a_missing_number_of_the_planet_is_an_error() {
-        let whole = serde_json::to_value(PlanetInput::earthlike(vec![Region::new("r", 0.0, 0.0, 1.0)])).unwrap();
+        let whole = serde_json::to_value(PlanetInput::earthlike(vec![Region::new(
+            "r", 0.0, 0.0, 1.0,
+        )]))
+        .unwrap();
         assert!(serde_json::from_value::<PlanetInput>(whole.clone()).is_ok());
-        for key in ["radius_km", "g", "ocean_fraction", "ocean_depth_m", "star", "glacial_sensitivity", "pressure_bar", "o2_bar", "co2_bar", "r_dry", "cp_j_kg_k", "orbital_speed_kms", "a_au", "volcanism_index"] {
+        for key in [
+            "radius_km",
+            "g",
+            "ocean_fraction",
+            "ocean_depth_m",
+            "star",
+            "glacial_sensitivity",
+            "pressure_bar",
+            "o2_bar",
+            "co2_bar",
+            "r_dry",
+            "cp_j_kg_k",
+            "orbital_speed_kms",
+            "a_au",
+            "volcanism_index",
+        ] {
             let mut v = whole.clone();
             v.as_object_mut().unwrap().remove(key).unwrap();
-            let e = serde_json::from_value::<PlanetInput>(v).unwrap_err().to_string();
+            let e = serde_json::from_value::<PlanetInput>(v)
+                .unwrap_err()
+                .to_string();
             assert!(e.contains(key), "{key}: {e}");
         }
         let mut v = whole;
-        v["star"].as_object_mut().unwrap().remove("flux_w_m2").unwrap();
+        v["star"]
+            .as_object_mut()
+            .unwrap()
+            .remove("flux_w_m2")
+            .unwrap();
         assert!(serde_json::from_value::<PlanetInput>(v).is_err());
     }
 
@@ -629,12 +832,33 @@ mod adapter_tests {
         let earth = PlanetInput::earthlike(vec![Region::new("r", 0.0, 0.0, 1.0)]);
         assert!((earth.co2_base_ppm().unwrap() - EARTH_CO2_BASE_PPM).abs() < 1e-9);
         assert_eq!(earth.gtc_per_ppm(), crate::physics::EARTH_GTC_PER_PPM);
-        let thin = PlanetInput { pressure_bar: 0.5, co2_bar: 0.01, ..earth.clone() };
+        let thin = PlanetInput {
+            pressure_bar: 0.5,
+            co2_bar: 0.01,
+            ..earth.clone()
+        };
         assert!((thin.co2_base_ppm().unwrap() - 20_000.0).abs() < 1e-6);
-        assert_eq!(PlanetInput { co2_bar: 0.0, ..earth.clone() }.co2_base_ppm(), None);
-        let e = PlanetInput { volcanism_index: f64::NAN, ..earth.clone() }.validated().unwrap_err();
+        assert_eq!(
+            PlanetInput {
+                co2_bar: 0.0,
+                ..earth.clone()
+            }
+            .co2_base_ppm(),
+            None
+        );
+        let e = PlanetInput {
+            volcanism_index: f64::NAN,
+            ..earth.clone()
+        }
+        .validated()
+        .unwrap_err();
         assert_eq!(e.field, "planet.volcanism_index");
-        let e = PlanetInput { pressure_bar: -1.0, ..earth }.validated().unwrap_err();
+        let e = PlanetInput {
+            pressure_bar: -1.0,
+            ..earth
+        }
+        .validated()
+        .unwrap_err();
         assert_eq!(e.field, "planet.pressure_bar");
     }
 }
