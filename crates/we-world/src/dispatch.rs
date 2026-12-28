@@ -2,7 +2,6 @@
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
 mod elements;
 mod elements_typed;
-mod food_ageing;
 mod residue;
 mod social;
 mod social_way;
@@ -16,7 +15,7 @@ pub use elements::{ActFire, ElementStore, HeldWater};
 pub(crate) use residue::SocialEnd;
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, HeldSocial, MASS_EPS_KG};
 pub use social::{Ask, Offer};
-pub use typed::{spoiled_from, SUN_LUX};
+pub use typed::SUN_LUX;
 
 use crate::control::HKey;
 use crate::engine::Engine;
@@ -303,7 +302,7 @@ impl<S: EventStore> Engine<S> {
     /// and the walking speed), the needs, the place (indoors, light, rain, wind, a fire), the skill
     /// levels of the sheet and the things the person holds.
     ///
-    /// The fires acts lit are burnt down to now first. One that burns with a flame at the place gives it
+    /// The fires acts lit are burnt down to now first, and the matter within his reach is brought to now. One that burns with a flame at the place gives it
     /// the prop `fire`, for a new act and for the re-check of a long one alike.
     ///
     /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
@@ -336,6 +335,8 @@ impl<S: EventStore> Engine<S> {
         act.species = self.species_caps_of(person);
         let now = self.st.now;
         self.burn_elements(now);
+        // What he can deal with is the matter it is now, not what it was when last looked at.
+        self.bring_near(person, now);
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
         let mut in_hands: Vec<ItemId> = Vec::new();

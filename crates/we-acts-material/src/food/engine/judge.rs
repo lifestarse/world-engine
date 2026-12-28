@@ -93,7 +93,7 @@ pub fn judge_bound(
             }
         }
         // A full stomach takes no more; a taste is not a meal.
-        if cls == "eat" && a.room_kcal.is_some_and(|r| r < 1.0) && fs.kcal_kg > 0.0 {
+        if cls == "eat" && a.room_kcal.is_some_and(|r| r < 1.0) && fs.kcal_kg() > 0.0 {
             return Err(refuse("sated"));
         }
         patient = Some(t);
@@ -329,7 +329,7 @@ pub fn check_spec(cls: &str, f: &FoodFrame, facts: &FoodFacts) -> Option<CheckSp
         && f.get(Role::Patient)
             .and_then(|id| facts.thing(id))
             .and_then(|t| t.food.as_ref())
-            .is_some_and(|fs| fs.has(FoodLabel::Frozen))
+            .is_some_and(|fs| fs.lump.frozen())
     {
         steps += 1;
     }
@@ -369,8 +369,9 @@ pub fn eat_mass(f: &FoodFrame, t: Option<&FoodThing>, room_kcal: Option<f64>) ->
         }
     };
     if let (Some(room), Some(fs)) = (room_kcal, &t.food) {
-        if fs.kcal_kg > 0.0 {
-            m = m.min(room.max(0.0) / fs.kcal_kg);
+        let kcal_kg = fs.kcal_kg();
+        if kcal_kg > 0.0 {
+            m = m.min(room.max(0.0) / kcal_kg);
         }
     }
     m
@@ -448,21 +449,10 @@ pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts, heat_kind: Option<&str>
             .as_deref()
             .and_then(CookMethod::of)
             .and_then(|m| cook_minutes(fs, m, mass, heat_kind))
-            .map_or(0.0, |mins| 60.0 * mins * (1.0 - fs.cook).max(0.0)),
-        (Some("dry"), Some(fs)) => {
-            let env = DryEnv {
-                sun: facts.place.sun,
-                fire: facts
-                    .heat_modes()
-                    .iter()
-                    .any(|(m, k)| m == "dry" && k != "sun"),
-                rh_pct: facts.place.rh_pct,
-                air_c: facts.place.air_c,
-            };
-            3600.0 * (1.0 - fs.dry) / dry_per_h(env).max(1e-6)
-        }
+            .map_or(0.0, |mins| 60.0 * mins),
+        (Some("dry"), Some(_)) => 3600.0 / dry_per_h(dry_env(facts)).max(1e-6),
         (Some("ferment"), Some(fs)) => {
-            ferment_hours(fs, facts.place.air_c).map_or(0.0, |h| 3600.0 * h * (1.0 - fs.ferm))
+            ferment_hours(fs, facts.place.air_c).map_or(0.0, |h| 3600.0 * h)
         }
         (Some("melt"), _) => 300.0 * k / hp.max(0.05),
         (Some("chill"), _) => {
@@ -473,7 +463,7 @@ pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts, heat_kind: Option<&str>
             }
         }
         (Some("thaw"), fs) => {
-            if fs.is_some_and(|s| s.has(FoodLabel::Frozen)) {
+            if fs.is_some_and(|s| s.lump.frozen()) {
                 3600.0 * k / hp.max(0.2)
             } else {
                 600.0 * k / hp.max(0.2)

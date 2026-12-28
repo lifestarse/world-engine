@@ -7,10 +7,10 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_checks::combat::{ArmorLayer, Catalog};
-use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, Party};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{GoodId, SpecKey};
+use we_contracts::lump::Sink;
 use we_contracts::scales::{ItemKind, ItemState, PersonSlot, PlaceSlot};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
@@ -367,27 +367,15 @@ fn create_on(st: &mut WorldState, pid: PersonId, key: &str) -> Option<ItemId> {
     if let Some(it) = st.items.get_mut(id) {
         it.grips = s.grips;
     }
-    if item_kind(s) == ItemKind::Food {
-        st.food_aged.insert(id, st.now);
-    }
+    let now = st.now;
+    crate::effects::fill(st, id, now);
     Some(id)
 }
 
 /// Takes an item out whose counter is the lower number already: like `WorldState::remove_item`, without the recount.
 fn drop_record(st: &mut WorldState, id: ItemId) {
-    let inside: Vec<ItemId> = st.items.inside(id).iter().map(|i| i.id).collect();
-    if let Some(at) = st.items.get(id).map(|i| i.at.clone()) {
-        for held in inside {
-            if let Some(it) = st.items.get_mut(held) {
-                it.at = at.clone();
-            }
-        }
-    }
-    st.entity_states.remove(&EntityId::Item(id));
-    st.attached.remove(&id);
-    st.locked.remove(&id);
-    st.food_aged.remove(&id);
-    st.items.remove(id);
+    let gone = st.take_record(id);
+    st.book_gone(gone.as_ref(), Sink::Used);
 }
 
 /// Catalogue keys of a thing and of everything inside it, at any depth.

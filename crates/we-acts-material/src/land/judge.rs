@@ -291,6 +291,10 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 return Err(refuse("not_breeding"));
             }
             if c.op == "hunt" {
+                // An animal of unknown mass is no matter that could be laid down.
+                if !(cr.kg.is_finite() && cr.kg > 0.0) {
+                    return Err(refuse("no_patient"));
+                }
                 if let Some(t) = &tool {
                     if t.alt.range_m.is_some_and(|r| {
                         cr.dist_m > r.max(d.beasts.species.get(&cr.sp).map_or(0.0, |s| s.flee_m))
@@ -315,12 +319,12 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 .and_then(|i| creature_state(f, store, i))
                 .and_then(|(_, r)| r.owner);
         }
-        LaRef::Carcass(k) => {
-            let cc = store.carcass.get(k).ok_or_else(|| refuse("no_patient"))?;
-            if n.butchered == Some(false) && cc.butchered {
-                return Err(refuse("already_butchered"));
-            }
-            owner = cc.owner;
+        LaRef::Carcass(id) => {
+            owner = f
+                .item(id)
+                .filter(|i| i.spec == CARCASS || i.spec == BODY)
+                .ok_or_else(|| refuse("no_patient"))?
+                .owner;
         }
         LaRef::Trap(k) => {
             owner = store

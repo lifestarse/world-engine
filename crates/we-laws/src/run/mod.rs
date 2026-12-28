@@ -16,6 +16,7 @@
 //! | `waiting` | finished steps that wait for their end, by island |
 //! | [`host`] | a world whose outside is told: rooms, the temperature of the air there, and how it changes |
 //! | `hand` | what comes from outside: give, set |
+//! | [`lot`] | a share of a node as a value: taken out of one world, poured or placed into another |
 //! | [`ask`] | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 //! | [`save`] | the world as text |
 //! | [`open`] | a world from its text, or why it cannot be one |
@@ -41,6 +42,7 @@ pub mod grains;
 mod hand;
 pub mod host;
 pub mod kept;
+pub mod lot;
 pub mod motion;
 pub mod open;
 pub mod place;
@@ -54,6 +56,9 @@ mod waiting;
 pub mod world;
 
 pub use books::{AccountRow, Totals};
+pub use grains::Grains;
+pub use host::Around;
+pub use lot::{Lot, Share};
 pub use signal::Seen;
 pub use world::{Event, GapNote, GapRow, Nearly, Wakes, Why, World};
 

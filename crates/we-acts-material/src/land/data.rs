@@ -1,8 +1,7 @@
 //! Land and animals tables (s12 3.6.1): classes (30+), crops, beasts, forage, tools, traces.
 //!
 //! Cited sources in data: agronomy handbooks (seeding rates 100-200 kg/ha, growing-degree sums),
-//! medieval European yields (grain 0.6-1.2 t/ha); carcass yields (dressing 0.5-0.6, edible meat
-//! 0.35-0.45 of live mass, hide 0.06-0.08); milk (cow 600 kg -> 15-20 L/day, goat 50 kg -> 2-3 L);
+//! medieval European yields (grain 0.6-1.2 t/ha); milk (cow 600 kg -> 15-20 L/day, goat 50 kg -> 2-3 L);
 //! wool (sheep 60 kg -> 3-5 kg); forage rates (berries 0.5-1.5 kg/h, mushrooms 1-3, brushwood
 //! 10-20); hand tool masses; MET from the Compendium of Physical Activities (Ainsworth et al.);
 //! 1 MET = 1 kcal/kg/h.
@@ -139,8 +138,6 @@ pub struct PatientNeed {
     #[serde(default)]
     pub hurt: Option<bool>,
     #[serde(default)]
-    pub butchered: Option<bool>,
-    #[serde(default)]
     pub standing: Option<bool>,
     #[serde(default)]
     pub leadable: Option<bool>,
@@ -251,15 +248,6 @@ pub struct CropsFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CarcassShares {
-    pub meat: f64,
-    pub hide: f64,
-    pub offal: f64,
-    pub blood_l_per_kg: f64,
-    pub bone: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Species {
     pub diet: String,
     pub draft: bool,
@@ -277,14 +265,11 @@ pub struct Species {
     pub stalk: String,
     pub behave: Vec<String>,
     pub lead: bool,
-    /// Reference mass of one animal, kg.
-    pub kg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FishRules {
     pub per_h: BTreeMap<String, f64>,
-    pub fish_kg: f64,
     pub ref_density: f64,
     pub cold_c: f64,
 }
@@ -294,12 +279,10 @@ pub struct TrapRules {
     pub per_day: BTreeMap<String, f64>,
     pub ref_density: BTreeMap<String, f64>,
     pub tracks_mult: f64,
-    pub eaten_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BeastsFile {
-    pub carcass: CarcassShares,
     pub species: BTreeMap<String, Species>,
     pub fish: FishRules,
     pub trap: TrapRules,
@@ -575,9 +558,6 @@ impl LaData {
             if crate::common::difficulty_of(&s.stalk).is_none() {
                 e.push(format!("{k}: unknown stalk {}", s.stalk));
             }
-            if s.kg <= 0.0 {
-                e.push(format!("{k}: an animal of {} kg", s.kg));
-            }
             if !s.trap.is_empty() && !self.beasts.trap.ref_density.contains_key(k) {
                 e.push(format!("{k}: is trapped but has no reference density"));
             }
@@ -592,6 +572,12 @@ impl LaData {
         for (k, food) in harvest {
             if food.as_ref().is_some_and(|x| !foods.contains_key(x)) {
                 e.push(format!("{k}: unknown food {food:?}"));
+            }
+            if food
+                .as_ref()
+                .is_some_and(|x| we_contracts::makeup::of(x).is_none())
+            {
+                e.push(format!("{k}: food {food:?} has no make-up"));
             }
         }
         for (k, c) in &self.crops.crops {

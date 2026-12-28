@@ -174,6 +174,51 @@ impl Grains {
         Grains::signed(negative != (n < 0), limbs)
     }
 
+    /// This share of it, rounded once, half to even: the product is worked out exactly. None: the share is not in 0..=1.
+    pub fn part(self, share: f64) -> Option<Grains> {
+        if !(0.0..=1.0).contains(&share) {
+            return None;
+        }
+        if share == 1.0 {
+            return Some(self);
+        }
+        let raw = share.to_bits();
+        let fraction = raw & ((1u64 << 52) - 1);
+        // share = mantissa / 2^by, exactly. Below 1 it is by 53 or more.
+        let (mantissa, by) = match ((raw >> 52) & 0x7ff) as u32 {
+            0 => (fraction, 1074),
+            e => (fraction | (1u64 << 52), 1075 - e),
+        };
+        // The product is below 2^244, so with more than this less than half a grain is left.
+        if by > 245 {
+            return Some(Grains::ZERO);
+        }
+        let (negative, [lo, mid, hi]) = self.split();
+        let mut product = [lo, mid, hi, 0];
+        let mut carry = 0u128;
+        for limb in &mut product {
+            let x = u128::from(*limb) * u128::from(mantissa) + carry;
+            *limb = x as u64;
+            carry = x >> 64;
+        }
+        let limb = |i: u32| product.get(i as usize).copied().unwrap_or(0);
+        let (skip, off) = (by / 64, by % 64);
+        let whole = [0, 1, 2].map(|i| match off {
+            0 => limb(skip + i),
+            _ => (limb(skip + i) >> off) | (limb(skip + i + 1) << (64 - off)),
+        });
+        let (at, bit) = ((by - 1) / 64, (by - 1) % 64);
+        let half = (limb(at) >> bit) & 1 == 1;
+        let more = limb(at) & ((1u64 << bit) - 1) != 0 || (0..at).any(|i| limb(i) != 0);
+        let up = half && (more || whole[0] & 1 == 1);
+        let size = Grains::signed(false, whole)?.plus(Grains {
+            hi: 0,
+            mid: 0,
+            lo: u64::from(up),
+        })?;
+        Some(if negative { size.negated() } else { size })
+    }
+
     /// As [`Grains::from_amount`]; what does not fit is [`LawsError::Ledger`] with the name of the store.
     pub fn of(store: &str, x: f64, grain: Grain) -> Result<Grains> {
         Grains::from_amount(x, grain).ok_or_else(|| LawsError::Ledger {

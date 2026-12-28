@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The account of the energy that a hand gives or takes.
-const HAND: &str = "~out.E.given/hand";
+pub(super) const HAND: &str = "~out.E.given/hand";
 
 impl World {
     /// Gives something from outside, or takes it (negative): joules to `H` (the heat) or a store, or an amount of a kind, which brings
@@ -102,7 +102,7 @@ impl World {
 /// Inputs. All of these are parts of a deed, which is taken back on an error.
 impl World {
     /// Ready for an input at a node: its island stands at now.
-    fn ready(&mut self, node: &str) -> Result<()> {
+    pub(super) fn ready(&mut self, node: &str) -> Result<()> {
         match self.island_of(node) {
             Some(island) => self.bring(island),
             // An outside node is in no island; it never changes.
@@ -111,7 +111,7 @@ impl World {
     }
 
     /// After an input at a node: what its island sends may be something else now.
-    fn tell_from(&mut self, node: &str) -> Result<()> {
+    pub(super) fn tell_from(&mut self, node: &str) -> Result<()> {
         match self.island_of(node) {
             Some(island) => self.ask_senders(island),
             None => Ok(()),
@@ -159,8 +159,7 @@ impl World {
         let slot = self
             .places
             .stuff(&self.book, &mut self.stores, node, &kind.id)?;
-        let account = format!("~out.M.given/hand/{}", kind.id);
-        let account = self.stores.kind_account(&account, kind.grain)?;
+        let account = self.hand_of(kind)?;
         self.pay(slot, account, x, kind.grain)?;
 
         let heat = finite(x * (kind.h + kind.c_p * (warmth - T0)))?;
@@ -235,6 +234,12 @@ impl World {
         self.tell_from(node)
     }
 
+    /// The account of a kind that a hand gives or takes.
+    pub(super) fn hand_of(&mut self, kind: &Kind) -> Result<SlotId> {
+        let account = format!("~out.M.given/hand/{}", kind.id);
+        self.stores.kind_account(&account, kind.grain)
+    }
+
     /// The same grains into a store and out of an account. Refused if the store then holds less than it may.
     fn pay(&mut self, slot: SlotId, account: SlotId, x: f64, grain: Grain) -> Result<()> {
         let Some(row) = self.stores.row(slot).cloned() else {
@@ -260,7 +265,7 @@ impl World {
     }
 
     /// After heat was taken: is the node still above 0 K? Without anything that holds heat it must not owe any.
-    fn still_warm(&self, node: &str) -> Result<()> {
+    pub(super) fn still_warm(&self, node: &str) -> Result<()> {
         let warm = match self.places.temperature(&self.book, &self.stores, node) {
             Some(t) => t > 0.0,
             None => {
@@ -276,7 +281,7 @@ impl World {
         Err(LawsError::why("more heat is asked for than is there"))
     }
 
-    fn node(&self, name: &str) -> Result<&Node> {
+    pub(super) fn node(&self, name: &str) -> Result<&Node> {
         let n = self.places.nodes.get(name);
         n.ok_or_else(|| LawsError::why("is no node"))
     }
@@ -391,7 +396,7 @@ fn even_pace(word: &str, x: f64) -> Result<()> {
     Ok(())
 }
 
-fn only(node: &str) -> BTreeSet<String> {
+pub(super) fn only(node: &str) -> BTreeSet<String> {
     BTreeSet::from([node.to_string()])
 }
 

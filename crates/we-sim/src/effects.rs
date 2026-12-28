@@ -12,9 +12,8 @@ use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, FactRef, OffenceKind, Party, StoreOwner, Taken};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::StateKey;
-use we_contracts::scales::{
-    HearLevel, ItemKind, ItemState, NeedKey, PersonSlot, Posture, Understand,
-};
+use we_contracts::lump::{Lump, Sink};
+use we_contracts::scales::{HearLevel, ItemState, NeedKey, PersonSlot, Posture, Understand};
 use we_contracts::validate::Record;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
@@ -325,7 +324,9 @@ impl<'a> Things<'a> {
             }
             Effect::ConsumeItem { item, kg } => match kg {
                 Some(kg) if !used_up(self.item(*item), *kg) => {
-                    self.change(*item, |it| it.mass_kg -= kg.max(0.0));
+                    self.change(*item, |it| {
+                        it.take_kg(kg.max(0.0));
+                    });
                 }
                 _ => {
                     // What lay in it is left where it was.
@@ -808,20 +809,26 @@ fn hands_of(st: &WorldState, pid: PersonId) -> Option<[bool; 2]> {
 }
 
 /// Whether taking `kg` of a thing leaves nothing of it worth keeping.
-fn used_up(it: Option<&Item>, kg: f64) -> bool {
+pub(crate) fn used_up(it: Option<&Item>, kg: f64) -> bool {
     !it.is_some_and(|it| it.mass_kg - kg.max(0.0) > CONSUME_EPS_KG)
 }
 
-/// Uses up `kg` of a thing, None = the whole. A thing used up leaves the registry with all that is kept beside it, and
-/// the counter of its holder follows (`WorldState::remove_item`). False when there is no such thing.
+/// Uses up `kg` of a thing, None = the whole (`WorldState::use_up`). False when there is no such thing.
 pub(crate) fn consume_item_now(st: &mut WorldState, item: ItemId, kg: Option<f64>) -> bool {
-    if let Some(kg) = kg.filter(|kg| !used_up(st.items.get(item), *kg)) {
-        if let Some(it) = st.items.get_mut(item) {
-            it.mass_kg -= kg.max(0.0);
-        }
-        return true;
+    st.use_up(item, kg, Sink::Used)
+}
+
+/// \[NEW\] Gives a new item its matter when its spec has a make-up row, and books where it came from. Only the two births
+/// of a thing call it: `Effect::ItemMade` and `gear::create_on`.
+pub(crate) fn fill(st: &mut WorldState, id: ItemId, at: Instant) {
+    let Some(it) = st.items.get_mut(id).filter(|it| it.lump.is_none()) else {
+        return;
+    };
+    // Its temperature is not told: it takes that of its place when the laws first run on it.
+    if let Some(lump) = Lump::of_spec(it.spec.as_str(), it.mass_kg, None, at) {
+        st.matter_out.came(Sink::Made, &lump.stuff);
+        it.set_lump(lump);
     }
-    st.remove_item(item).is_some()
 }
 
 /// Applies a batch of effects at `at`. `src` names the action that produced them (memories and
@@ -1369,9 +1376,7 @@ pub fn apply_effects(
                 if let Some(it) = st.items.get_mut(id) {
                     set_state(it, spec.state, at);
                 }
-                if spec.kind == ItemKind::Food {
-                    st.food_aged.insert(id, at);
-                }
+                fill(st, id, at);
                 out.push(SimEvent::Applied {
                     owner: "space".to_string(),
                     effect: Box::new(e.clone()),

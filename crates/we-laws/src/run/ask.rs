@@ -1,6 +1,7 @@
 //! Questions to a world that change nothing (`get`, `wakes`, `whynot` of kernel.py).
 use super::bind::{Bound, Pulse, Site};
 use super::gauge::{Gauge, Reader, Warmth, EMPTY};
+use super::host::{self, Telling};
 use super::place::{Link, Node};
 use super::step::eval::{empty_payer, flags, rates, Flags, Point, Rest};
 use super::step::sends::part_done;
@@ -110,12 +111,15 @@ impl World {
         let read = |gauge: Gauge, unit: &str| -> Result<Meaning> {
             Ok(Meaning::Read(gauge, book.units.parse(unit)?))
         };
+        // As laws read it: in a room whose stuff was told that counts.
+        let told = host::told_stuff(&self.stores, n);
+        let stuff = told.as_ref().unwrap_or(&n.stuff);
         if let Some(id) = word.strip_prefix("kg.") {
             let Some(kind) = book.kinds.get(id) else {
-                return Err(self.no_word(&n.name, word, &all_of_node(n)));
+                return Err(self.no_word(&n.name, word, &self.all_of_node(n)));
             };
             let dim = kind.dim.clone();
-            return Ok(match n.stuff.get(id) {
+            return Ok(match stuff.get(id) {
                 Some(slot) => Meaning::Read(Gauge::Amount(vec![*slot]), dim),
                 None => Meaning::Number(Quantity { value: 0.0, dim }),
             });
@@ -126,24 +130,24 @@ impl World {
             let dim = book.carriers.get(id).and_then(|c| c.felt(felt));
             return match (slot, dim) {
                 (Some(slot), Some(dim)) => Ok(Meaning::Read(Gauge::Level(*slot), dim.clone())),
-                _ => Err(self.no_word(&n.name, word, &all_of_node(n))),
+                _ => Err(self.no_word(&n.name, word, &self.all_of_node(n))),
             };
         }
         // Stores with a number of their kind, for the sums.
         let each = |f: &dyn Fn(&crate::book::Kind) -> Option<f64>| -> Vec<(SlotId, f64)> {
-            let all = n.stuff.iter();
+            let all = stuff.iter();
             all.filter_map(|(id, slot)| Some((*slot, f(book.kinds.get(id)?)?)))
                 .collect()
         };
         match word {
             "T" => return read(Gauge::temperature(book, n), "K"),
-            "C" => return read(Gauge::Capacity(Warmth::of(book, n)), "J K^-1"),
+            "C" => return read(Gauge::Capacity(Warmth::with(book, n, stuff)), "J K^-1"),
             "heat" if n.room.is_some() => {
                 let why = "is outside in a hosted world; its T is told, its heat is not known";
                 return Err(LawsError::why(why).at(&n.name));
             }
             "heat" => return read(Gauge::Heat(Warmth::of(book, n)), "J"),
-            "m" => return read(Gauge::mass(book, n), "kg"),
+            "m" => return read(Gauge::mass_of(book, stuff), "kg"),
             "gas" => {
                 let moles = each(&|k| if k.gas { k.molar } else { None });
                 return read(Gauge::Moles(moles), "mol");
@@ -162,6 +166,10 @@ impl World {
             }
             _ => {}
         }
+        if let Some(slot) = host::told_word(&self.stores, n, word) {
+            let dim = book.settings.word(word)?.dim.clone();
+            return Ok(Meaning::Read(Gauge::Told(slot), dim));
+        }
         if let Some(slot) = n.energy.get(word) {
             return read(Gauge::Level(*slot), "J");
         }
@@ -178,7 +186,39 @@ impl World {
                 dim: book.units.parse("J")?,
             }));
         }
-        Err(self.no_word(&n.name, word, &all_of_node(n)))
+        Err(self.no_word(&n.name, word, &self.all_of_node(n)))
+    }
+
+    /// What was told of the room of an outside node beside its T, as [`World::get`] knows it: kinds, then words, each by name.
+    fn told_of(&self, n: &Node) -> Vec<String> {
+        let Some(room) = &n.room else {
+            return Vec::new();
+        };
+        let all = host::all_told(&self.stores).filter(|(_, of, _)| *of == room.name);
+        let all = all.filter_map(|(what, _, _)| match what {
+            Telling::T => None,
+            Telling::Kind(kind) => Some(format!("kg.{kind}")),
+            Telling::Word(word) => Some(word.to_string()),
+        });
+        all.collect()
+    }
+
+    /// Every word that [`World::get`] answers for a node.
+    fn all_of_node(&self, n: &Node) -> Vec<String> {
+        let mut out: Vec<String> = ["T", "m", "C", "heat", "gas", "gaskg", "age"]
+            .map(String::from)
+            .into();
+        out.retain(|word| word != "heat" || n.room.is_none());
+        out.extend(n.stuff.keys().map(|id| format!("kg.{id}")));
+        let named = n.energy.keys().chain(n.state.keys()).chain(n.par.keys());
+        out.extend(named.cloned());
+        out.extend(heard(n));
+        for word in self.told_of(n) {
+            if !out.contains(&word) {
+                out.push(word);
+            }
+        }
+        out
     }
 
     fn of_link(&self, l: &Link, word: &str) -> Result<Meaning> {
@@ -213,8 +253,8 @@ impl World {
 
     /// All words of a node that change: `T`, kinds, stores, states, what it hears, in this order, each group by name.
     ///
-    /// `T` only if something in it can hold heat. Of an outside node nothing changes, but in a hosted world its `T`, which is told. A link has its
-    /// states.
+    /// `T` only if something in it can hold heat. Of an outside node nothing changes, but in a hosted world its `T` and whatever else is told of its
+    /// room. A link has its states.
     pub fn words(&self, node: &str) -> Result<Vec<String>> {
         let Some(n) = self.places.nodes.get(node) else {
             let link = self.places.links.get(node);
@@ -222,8 +262,8 @@ impl World {
             return Ok(link.state.keys().cloned().collect());
         };
         if n.outside {
-            let told = n.room.iter().map(|_| "T".to_string());
-            return Ok(told.collect());
+            let t = n.room.iter().map(|_| "T".to_string());
+            return Ok(t.chain(self.told_of(n)).collect());
         }
         let mut out = Vec::new();
         if Warmth::of(&self.book, n).can_hold_heat() {
@@ -412,19 +452,6 @@ fn finds_another(book: &Book, law: &Law, lacking: &str) -> bool {
 /// Is `thing.node` a node of the thing `id`?
 fn belongs(node: &str, id: &str) -> bool {
     node.split_once('.').is_some_and(|(thing, _)| thing == id)
-}
-
-/// Every word that [`World::get`] answers for a node.
-fn all_of_node(n: &Node) -> Vec<String> {
-    let mut out: Vec<String> = ["T", "m", "C", "heat", "gas", "gaskg", "age"]
-        .map(String::from)
-        .into();
-    out.retain(|word| word != "heat" || n.room.is_none());
-    out.extend(n.stuff.keys().map(|id| format!("kg.{id}")));
-    let named = n.energy.keys().chain(n.state.keys()).chain(n.par.keys());
-    out.extend(named.cloned());
-    out.extend(heard(n));
-    out
 }
 
 /// The words of what a node hears, by carrier and name.

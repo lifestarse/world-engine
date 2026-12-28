@@ -468,7 +468,8 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
         SimEvent::PersonDied { at, .. } => *at,
         SimEvent::Arrived { at, .. }
         | SimEvent::JourneyEnded { at, .. }
-        | SimEvent::Body { at, .. } => *at,
+        | SimEvent::Body { at, .. }
+        | SimEvent::Remains { at, .. } => *at,
         _ => carry,
     };
     t.max(carry).max(from).min(to)
@@ -707,6 +708,7 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
             let mut seen = 0u32;
             let mut stop: Option<String> = None;
             let mut rows: Vec<crate::patch::Observation> = Vec::new();
+            let mut fell: Vec<crate::patch::PatchDead> = Vec::new();
             {
                 let sky = SiteSky { st, or, site: id };
                 while run.minute < target {
@@ -715,13 +717,14 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
                         Ok(obs) => {
                             seen += obs.len() as u32;
                             rows.extend(obs);
-                            out.extend(run.kills.iter().map(|(hunter, victim, minute)| {
-                                SimEvent::PatchKill {
-                                    hunter: *hunter,
-                                    victim: *victim,
-                                    minute: *minute,
-                                }
+                            out.extend(run.dead.iter().filter_map(|d| {
+                                Some(SimEvent::PatchKill {
+                                    hunter: d.hunter?,
+                                    victim: d.victim,
+                                    minute: d.minute,
+                                })
                             }));
+                            fell.append(&mut run.dead);
                         }
                         Err(e) => {
                             stop = Some(e.to_string());
@@ -771,6 +774,7 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
             if !deaths.is_empty() {
                 out.extend(apply_deaths(st, or, &deaths, t));
             }
+            out.extend(lay_fallen(st, id, run.origin, fell, &deaths));
             if let Some(reason) = stop {
                 out.push(SimEvent::PatchStopped { site: id, reason });
             }
@@ -778,6 +782,54 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
         if let Some(s) = st.sites.get_mut(id) {
             s.patch = Some(run);
         }
+    }
+    out
+}
+
+/// \[NEW\] The matter of those who died in a patch at `site` that opened at the world minute `origin`. An animal lies there
+/// from its minute on. A person of the world is laid down by his death (`deaths`: those of this step); of him goes what
+/// his hunter swallowed.
+fn lay_fallen(
+    st: &mut WorldState,
+    site: SiteId,
+    origin: i64,
+    fell: Vec<crate::patch::PatchDead>,
+    deaths: &[(PersonId, String)],
+) -> Vec<SimEvent> {
+    use crate::remains::{eaten_of, lay_animal, BeastDead, Spot};
+    let mut out = Vec::new();
+    for d in fell {
+        if let Some(who) = d.person.filter(|p| st.people.contains(*p)) {
+            if deaths.iter().any(|(p, _)| *p == who) {
+                eaten_of(st, who, d.eaten_kg);
+            }
+            continue;
+        }
+        // The mass of a stranger may be unknown: then nothing is made up.
+        if !(d.kg.is_finite() && d.kg > 0.0) {
+            out.extend(st.gap("sim.remains.no_mass", format!("{site:?}:{}", d.species)));
+            continue;
+        }
+        let at = Instant::at_minute(origin.saturating_add(d.minute));
+        let item = lay_animal(
+            st,
+            BeastDead {
+                species: d.species.clone(),
+                kg: d.kg,
+                fat_kg: None,
+                eaten_kg: d.eaten_kg,
+                kelvin: None,
+                owner: None,
+                died: at,
+            },
+            Spot::Site(site),
+        );
+        out.push(SimEvent::Remains {
+            who: None,
+            species: Some(d.species),
+            item,
+            at,
+        });
     }
     out
 }
@@ -1097,7 +1149,7 @@ pub(super) fn rents_due(
 }
 
 /// \[NEW\] The rows of a stretch that ends at `at`: a death keeps its own instant, and what follows from it (its estate,
-/// the news, the mourning) has that of the death; what happened in a body has its own.
+/// the news, the mourning) has that of the death; what happened in a body, and remains, have their own.
 pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, SimEvent)> {
     let mut t = at;
     let mut out = Vec::with_capacity(rows.len());
@@ -1105,8 +1157,8 @@ pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, Si
         if let SimEvent::PersonDied { at: died, .. } = &e {
             t = *died;
         }
-        let own = if let SimEvent::Body { at: felt, .. } = &e {
-            *felt
+        let own = if let SimEvent::Body { at: own, .. } | SimEvent::Remains { at: own, .. } = &e {
+            *own
         } else {
             t
         };

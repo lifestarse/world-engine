@@ -117,8 +117,8 @@ pub struct Staged {
     pub typed: Typed,
 }
 
-/// [NEW] Family effects of a staged act that the pipeline effect cannot carry (made-thing mass and
-/// food state, kcal and ml, intoxication, poisoning, symbolic deltas, creature patches, port calls,
+/// [NEW] Family effects of a staged act that the pipeline effect cannot carry (made-thing mass,
+/// operations on matter, kcal and ml, intoxication, poisoning, symbolic deltas, creature patches, port calls,
 /// deferred processes): the world routes them to their owners.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Residue {
@@ -1305,7 +1305,7 @@ impl ActFamily for MaterialFamily {
 }
 
 /// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
-/// states, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things with food state, needs, symbolic deltas, port calls) are routed by
+/// states, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things, operations on matter, needs, symbolic deltas, port calls) are routed by
 /// the world to their owners directly.
 pub fn lower(e: &MatEffect, n: u64, by: we_core::id::ActorId) -> Option<ActEffect> {
     use we_contracts::actions::TargetRef;
@@ -1412,7 +1412,7 @@ pub struct Lowered {
 /// [NEW] Lower a whole family outcome. 'n' is the act sequence number (MadeKey.n, wound n), 'by'
 /// the actor (maker of made things without an owner). Beyond 'lower', this lowers:
 /// - Made -> ActEffect::Made (key {n, k} with k the made-thing index in this outcome, spec key,
-///   inputs, place when 'at' is a place); the mass, count, notes and food state of the made thing
+///   inputs, place when 'at' is a place); the mass, count, notes and tags of the made thing
 ///   are not carried by ActEffect::Made, so the MatEffect::Made is kept in 'rest' as well so that
 ///   the world can attach them to the item it creates under the same MadeKey;
 /// - Perceived without a thing -> ActEffect::Learn { about: Topic("<sense>:<tag>") }; what was perceived of a

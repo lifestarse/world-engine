@@ -29,8 +29,9 @@ impl Where {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FoodThing {
     pub id: EntityId,
+    /// Its key in the food table and its matter; None for what is no food.
     #[serde(default)]
-    pub food: Option<FoodState>,
+    pub food: Option<Foodstuff>,
     /// Key into the food tools table ("knife", "small_pot"...).
     #[serde(default)]
     pub tool: Option<String>,
@@ -54,7 +55,7 @@ fn one_u8() -> u8 {
 }
 
 impl FoodThing {
-    pub fn food(id: EntityId, fs: FoodState, at: Where, mass_kg: f64) -> FoodThing {
+    pub fn food(id: EntityId, fs: Foodstuff, at: Where, mass_kg: f64) -> FoodThing {
         FoodThing {
             id,
             food: Some(fs),
@@ -78,14 +79,10 @@ impl FoodThing {
             grips: 1,
         }
     }
-    /// mass(thing) = mass_kg or unit_kg * count.
+    /// mass(thing) = mass_kg, else that of its matter.
     pub fn mass(&self) -> f64 {
-        self.mass_kg.unwrap_or_else(|| {
-            self.food
-                .as_ref()
-                .and_then(|f| f.def())
-                .map_or(0.0, |d| d.unit_kg * f64::from(self.count))
-        })
+        self.mass_kg
+            .unwrap_or_else(|| self.food.as_ref().map_or(0.0, |f| f.lump.kg()))
     }
     pub fn caps(&self) -> Vec<String> {
         self.tool
@@ -487,7 +484,7 @@ fn refuse(code: &str) -> FamRefusal {
 }
 
 fn keys_of(t: &FoodThing) -> Vec<String> {
-    t.food.as_ref().map(FoodState::keys).unwrap_or_default()
+    t.food.as_ref().map(Foodstuff::keys).unwrap_or_default()
 }
 
 /// \[NEW\] Kg of water the act needs: mix, boil and ferment by 'needs_water' of the food, steep the vessel, else 0 (also
@@ -496,7 +493,7 @@ pub(super) fn water_needed(cls: &str, f: &FoodFrame, facts: &FoodFacts) -> f64 {
     let Some(t) = f.get(Role::Patient).and_then(|id| facts.thing(id)) else {
         return 0.0;
     };
-    let Some(d) = t.food.as_ref().and_then(FoodState::def) else {
+    let Some(d) = t.food.as_ref().and_then(Foodstuff::def) else {
         return 0.0;
     };
     let row = |k: &str| d.needs_water.get(k).copied();
@@ -523,6 +520,19 @@ pub(super) fn water_thing(f: &FoodFrame, facts: &FoodFacts, need: f64) -> Option
         .into_iter()
         .find(|t| t.at.reach() && t.is_water() && Some(&t.id) != patient && t.mass() + 1e-9 >= need)
         .map(|t| t.id.clone())
+}
+
+/// What dries a thing at the place.
+pub(super) fn dry_env(facts: &FoodFacts) -> DryEnv {
+    DryEnv {
+        sun: facts.place.sun,
+        fire: facts
+            .heat_modes()
+            .iter()
+            .any(|(m, k)| m == "dry" && k != "sun"),
+        rh_pct: facts.place.rh_pct,
+        air_c: facts.place.air_c,
+    }
 }
 
 fn intersects(a: &[String], b: &[String]) -> bool {

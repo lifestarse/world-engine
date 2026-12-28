@@ -24,13 +24,11 @@ pub const MAX_FAUNA: u32 = 60;
 pub const MAX_STEP: u32 = 1440;
 /// Kill chance per hunter, matching prey and minute in one tile (s10 4.4) \[unverified\].
 pub const ATTACK: f64 = 0.004;
-/// Predator digestion, minutes \[unverified\].
-pub const DIGEST: i64 = 240;
 /// Hourly inflow share of the missing group members \[unverified\].
 pub const INFLOW: f64 = 0.12;
 /// Minutes of the unit year (365 standard days) the per-year rates of the species are given in.
 pub const MIN_PER_YEAR: f64 = 525_600.0;
-pub const PATCH_FORMAT: u8 = 2;
+pub const PATCH_FORMAT: u8 = 3;
 /// Entries of the perception slice.
 pub const MAX_SEEN: usize = 40;
 const TAU: f64 = core::f64::consts::TAU;
@@ -225,13 +223,25 @@ impl Eco {
     }
 }
 
+/// Mean mass of a grown animal of each kind, kg, by the one law of mass (`we_body::animals::fauna`) in a country of this
+/// yearly mean temperature. A hunter without known prey has no mass there and is left out.
+pub fn animal_kg(seed: WorldSeed, gravity_ms2: f64, t_mean_c: f64) -> BTreeMap<String, f64> {
+    let g = gravity_ms2 / we_core::units::G0;
+    we_body::animals::fauna(seed, &we_body::animals::ecology(), g, t_mean_c)
+        .into_iter()
+        .map(|(name, s)| (name, s.kg))
+        .collect()
+}
+
 /// \[NEW\] The life of the open country around a site.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WildSite {
     /// None = no life is known there.
     pub eco: Option<Eco>,
     /// The commonest biome of the land; None without land.
     pub biome: Option<PatchBiome>,
+    /// Mean mass of a grown animal by name (`animal_kg`); empty where no life is known.
+    pub kg: BTreeMap<String, f64>,
 }
 
 /// The ground of a patch. Built by the planet layer (`planet.refine`) or flat for tests.
@@ -408,7 +418,10 @@ pub struct PatchCreature {
     pub y: f64,
     pub heading_rad: f64,
     pub alive: bool,
-    pub full_until: i64,
+    /// Mass of the body; 0 = not known (only of people).
+    pub kg: f64,
+    /// Energy of the food in the stomach. A hunter hunts when there is none left.
+    pub gut_kcal: f64,
     pub eats: Vec<DietItem>,
     /// A world person (named contact).
     pub known_as: Option<PersonId>,
@@ -424,6 +437,8 @@ pub struct Group {
     pub count: u32,
     pub span_y: f64,
     pub speed_m_min: f64,
+    /// Mass of one of them; 0 = not known (only of people).
+    pub kg: f64,
     pub eats: Vec<DietItem>,
 }
 
@@ -436,6 +451,8 @@ pub struct RosterRow {
     pub lifespan_y: Option<f64>,
     /// Locomotion port answer, m/s.
     pub speed_ms: Option<f64>,
+    /// Mean mass of a body; None = not known.
+    pub kg: Option<f64>,
 }
 
 /// The body the patch is centred on.
@@ -450,6 +467,8 @@ pub struct FocusBody {
     pub speech: bool,
     pub fire: bool,
     pub speed_ms: Option<f64>,
+    /// Mass of his body; None = not known.
+    pub kg: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,6 +478,8 @@ pub struct ContactRef {
     pub age_years: f64,
     pub span_years: f64,
     pub medium: Medium,
+    /// Mass of his body; None = that of the roster row of his species.
+    pub kg: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -467,6 +488,8 @@ pub struct PatchRequest {
     /// Absolute world minute at open.
     pub minute: i64,
     pub place_key: String,
+    /// Gravity of the world (`WorldOracles::gravity_ms2`): the mass of the animals hangs on it.
+    pub gravity_ms2: f64,
     pub people_here: u64,
     /// Lit streets at night (Industrial / Modern tech).
     pub lit_streets: bool,
@@ -583,6 +606,22 @@ pub trait PatchSky {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct NoSky;
 
+/// An animal or a person that died in the patch in the last step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatchDead {
+    /// Creature id of who killed it; None = it died of age.
+    pub hunter: Option<u32>,
+    pub victim: u32,
+    pub species: String,
+    pub person: Option<PersonId>,
+    /// Mass at death, before the hunter ate; 0 = not known (only of people).
+    pub kg: f64,
+    /// Of it, swallowed by the hunter.
+    pub eaten_kg: f64,
+    /// Scene minute.
+    pub minute: i64,
+}
+
 /// A running patch (s10 2.7 `SceneRun`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatchRun {
@@ -606,70 +645,9 @@ pub struct PatchRun {
     pub people_here: u64,
     pub lit_streets: bool,
     pub body: FocusBody,
-    /// Kills of the last step: (hunter id, victim id, scene minute).
-    pub kills: Vec<(u32, u32, i64)>,
+    /// Who died in the last step, in the order of the deaths.
+    pub dead: Vec<PatchDead>,
 }
-
-struct FaunaRow {
-    name: &'static str,
-    per_km2: f64,
-    span_y: f64,
-    speed: f64,
-    medium: Medium,
-    eats: &'static [&'static str],
-}
-
-/// Base fauna table (s10 4.2): densities Damuth 1981 (Earth mammals); speeds are design defaults \[unverified\].
-const FAUNA: [FaunaRow; 6] = [
-    FaunaRow {
-        name: "rodent",
-        per_km2: 300.0,
-        span_y: 2.0,
-        speed: 25.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "bird",
-        per_km2: 150.0,
-        span_y: 4.0,
-        speed: 120.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "ungulate",
-        per_km2: 6.0,
-        span_y: 15.0,
-        speed: 90.0,
-        medium: Medium::Land,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "predator",
-        per_km2: 0.6,
-        span_y: 12.0,
-        speed: 110.0,
-        medium: Medium::Land,
-        eats: &["rodent", "ungulate", "sapient"],
-    },
-    FaunaRow {
-        name: "fish",
-        per_km2: 400.0,
-        span_y: 5.0,
-        speed: 40.0,
-        medium: Medium::Water,
-        eats: &[],
-    },
-    FaunaRow {
-        name: "predatory_fish",
-        per_km2: 3.0,
-        span_y: 20.0,
-        speed: 100.0,
-        medium: Medium::Water,
-        eats: &["fish", "sapient"],
-    },
-];
 
 #[cfg(test)]
 mod tests;

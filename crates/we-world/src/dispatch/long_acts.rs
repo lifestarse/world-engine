@@ -6,6 +6,7 @@ use we_acts::NoticeRec;
 use we_acts_material::land;
 use we_contracts::effect::{Effect, FactRef, KnowSource};
 use we_contracts::keys::VerbKey;
+use we_contracts::lump::Sink;
 use we_contracts::scales::MemorySource;
 use we_mind::mind::mood::{remember, MemoryEvent};
 
@@ -13,7 +14,7 @@ impl<S: EventStore> Engine<S> {
     /// Applies the contract effects of an act done at once to the world state, then settles what
     /// the act made (`settle_made`).
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
-    /// with their mass and food state; its `ItemMade` effects are not applied a second time.
+    /// with their mass; its `ItemMade` effects are not applied a second time.
     /// `at` is the end of the act or of the reported tick (`act_end`), as
     /// `we_sim::apply_effects` expects of a batch with a Time effect.
     ///
@@ -238,7 +239,7 @@ impl<S: EventStore> Engine<S> {
     /// `settle_made`; a refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
     /// `typed::food_contract`), then the typed effects the contract has no variant for
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
-    /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
+    /// work with it, whoever stopped it: the residue held for its end (products, work on matter, needs,
     /// moods) is dropped, and so is the held outcome of a social act: a song broken off pleases nobody. Not so the residue of an act that is done, whatever he does next, and that
     /// of land work, whose step was done on the plot when it started (DECISIONS 47). Called before
     /// the processes are swept.
@@ -432,11 +433,10 @@ impl<S: EventStore> Engine<S> {
                 if let Some(lot) = lot {
                     fam.with_land(|x| x.lose_from_lot(lot, share));
                 }
-                if share >= 1.0 {
-                    self.st.remove_item(item);
-                } else if let Some(it) = self.st.items.get_mut(item) {
-                    it.mass_kg *= 1.0 - share;
-                }
+                // What the hazard took lies in the ground there.
+                let kg = self.st.items.get(item).map(|it| it.mass_kg * share);
+                self.st
+                    .use_up(item, kg.filter(|_| share < 1.0), Sink::Ground);
             }
             let day = s.at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
             fam.with_land(|x| {
@@ -554,6 +554,34 @@ impl<S: EventStore> Engine<S> {
         acts.release_states();
     }
 
+    /// Forgets the butchering begun on things that are gone.
+    fn forget_cuts(&mut self, acts: &ActsSetup) {
+        let id = match FamilyId::new(we_acts_material::common::LAND) {
+            Ok(id) => id,
+            Err(e) => {
+                self.gap("world.acts.families", e.to_string());
+                return;
+            }
+        };
+        if !self.st.acts.family_state.contains_key(&id) {
+            return;
+        }
+        let Some(fam) = acts.registry.material_of(&id) else {
+            self.gap("world.acts.families", "the land family is not registered");
+            return;
+        };
+        acts.load_states(&self.st.acts);
+        let items = &self.st.items;
+        fam.with_land(|x| {
+            x.cut_kg.retain(|thing, _| match thing {
+                TargetRef::Item(i) => items.get(*i).is_some(),
+                _ => true,
+            });
+        });
+        self.st.acts.keep_family(fam);
+        self.settle_adapters(acts, "work on things that are gone");
+    }
+
     /// The day boundary of the acts store (s11 3.11, 8.9): the day upkeep of the act families
     /// runs for the day that starts (the land store grows its plots and springs its traps,
     /// `ActFamily::daily`, with the day weather of the world), traces past their life are
@@ -562,22 +590,20 @@ impl<S: EventStore> Engine<S> {
     /// acts lit burn down to the new day. `Engine::long_skip` calls it too, once, for the last midnight
     /// the skip passed; the families then catch up the days before it. `closes` is the day the acts logged
     /// since the last call were done on: the day before `day` at a midnight, the day a long skip began on,
-    /// for nobody acts during a skip. The food states and the water of things that are gone
-    /// go too: the sync of a person's gear with the item registry removes items without an act. All food ages by the
-    /// air it lay in since it was last looked at (`age_food`), and offers nobody can answer any more are gone.
+    /// for nobody acts during a skip. The water in things that are gone and the butchering begun on them
+    /// go too: the sync of a person's gear with the item registry removes items without an act. Offers nobody can
+    /// answer any more are gone. No matter is aged here: a thing is brought to now before somebody deals with it.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64, closes: i64) {
         // A strike of a path that did not go through the clock.
         self.ground_struck();
         self.burn_elements(at);
         let items = &self.st.items;
-        self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
         self.acts_ext
             .elements
             .retain_items(|id| items.get(id).is_some());
-        self.st.food_aged.retain(|id, _| items.get(*id).is_some());
-        self.age_food(at);
         self.prune_offers(at);
         let acts = Arc::clone(&self.acts);
+        self.forget_cuts(&acts);
         match acts.registry.families() {
             Ok(fams) => {
                 // The store is taken out for the upkeep so that the weather adapter can read

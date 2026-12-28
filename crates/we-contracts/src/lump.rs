@@ -1,0 +1,589 @@
+//! Matter: one record for whatever it was in life, a dead person, a carcass, meat, a loaf, a log.
+//!
+//! A lump is a list of substances in kg, a temperature, a few numbers of its form and its dates. What becomes of it is
+//! decided by the book of laws alone, which knows the same substances by the same names. Mass is kept in the grain of
+//! the law kernel: every split and every join closes to the grain. Fresh, stale and rotten, frozen and dry are read from
+//! the substances and never stored; the marks are notes of people and no law reads them.
+
+use crate::error::{ContractError, ContractResult};
+use crate::keys::PersonId;
+use crate::makeup;
+use crate::validate::{is_default, Errs};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::{BTreeMap, BTreeSet};
+use we_core::math;
+use we_core::time::Instant;
+
+/// Substances that this module has to know by name; the names are those of laws/book.json.
+pub(crate) const WATER: &str = "water";
+pub(crate) const GERMS: &str = "germs";
+const FROZEN_WATER: &str = "frozen_water";
+const FAT: &str = "fat";
+const PROTEIN: &str = "protein";
+
+/// Grains in a kg.
+const PER_KG: f64 = (1u128 << 100) as f64;
+/// The most a grain count is made of.
+const MOST_KG: f64 = 1e8;
+/// Density of a piece, kg/m3: that of water, as in the laws.
+const DENSITY: f64 = 1000.0;
+/// Heat capacity for the mixing of two lumps, J/kg/K.
+const HEAT_OF_WATER: f64 = 4181.0;
+const HEAT_OF_OTHERS: f64 = 1700.0;
+/// Shares of several pieces may add up to this much more than 1 by rounding.
+const SHARES_EPS: f64 = 1e-9;
+/// The mark that a mixture keeps only when both had it.
+const COOKED: &str = "cooked";
+
+/// Mass in grains of 2^-100 kg, the grain of the law kernel. As text (serde, Display, FromStr): a plain decimal number.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Grain(pub i128);
+
+impl Grain {
+    pub const ZERO: Grain = Grain(0);
+
+    /// Rounded once. None when it is not finite or beyond 1e8 kg; ZERO is never put in its place.
+    pub fn from_kg(kg: f64) -> Option<Grain> {
+        // The product is exact: a power of two.
+        (kg.is_finite() && kg.abs() <= MOST_KG)
+            .then(|| Grain(math::round_half_even(kg * PER_KG) as i128))
+    }
+
+    /// The nearest f64.
+    pub fn kg(self) -> f64 {
+        self.0 as f64 / PER_KG
+    }
+
+    /// This share of it, rounded, never more than all and never less than nothing. The rest is self - part.
+    pub fn part(self, share: f64) -> Grain {
+        if share >= 1.0 {
+            self
+        } else if share > 0.0 {
+            let part = math::round_half_even(self.0 as f64 * share) as i128;
+            Grain(part.clamp(self.0.min(0), self.0.max(0)))
+        } else {
+            Grain::ZERO
+        }
+    }
+}
+
+impl core::ops::Add for Grain {
+    type Output = Grain;
+    fn add(self, o: Grain) -> Grain {
+        Grain(self.0 + o.0)
+    }
+}
+impl core::ops::Sub for Grain {
+    type Output = Grain;
+    fn sub(self, o: Grain) -> Grain {
+        Grain(self.0 - o.0)
+    }
+}
+impl core::ops::Neg for Grain {
+    type Output = Grain;
+    fn neg(self) -> Grain {
+        Grain(-self.0)
+    }
+}
+impl core::ops::AddAssign for Grain {
+    fn add_assign(&mut self, o: Grain) {
+        self.0 += o.0;
+    }
+}
+impl core::ops::SubAssign for Grain {
+    fn sub_assign(&mut self, o: Grain) {
+        self.0 -= o.0;
+    }
+}
+impl core::iter::Sum for Grain {
+    fn sum<I: Iterator<Item = Grain>>(iter: I) -> Grain {
+        iter.fold(Grain::ZERO, |a, b| a + b)
+    }
+}
+
+impl core::fmt::Display for Grain {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Reads what Display writes and nothing else, like the grains of the kernel: no blank, no "+", no leading zero.
+impl core::str::FromStr for Grain {
+    type Err = ContractError;
+    fn from_str(s: &str) -> Result<Grain, ContractError> {
+        s.parse::<i128>()
+            .ok()
+            .filter(|n| n.to_string() == s)
+            .map(Grain)
+            .ok_or_else(|| ContractError::Parse {
+                what: "grain",
+                reason: format!("{s:?} is no whole number of grains"),
+            })
+    }
+}
+
+impl Serialize for Grain {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.to_string())
+    }
+}
+impl<'de> Deserialize<'de> for Grain {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Grain, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Mass by substance.
+pub type Stuff = BTreeMap<String, Grain>;
+
+/// Adds to a row; a row of nothing is no row.
+fn add(stuff: &mut Stuff, kind: &str, grains: Grain) {
+    let sum = stuff.get(kind).copied().unwrap_or_default() + grains;
+    if sum == Grain::ZERO {
+        stuff.remove(kind);
+    } else {
+        stuff.insert(kind.to_string(), sum);
+    }
+}
+
+/// Divides a mass by shares. The kind `rest` gets what the others leave, so the sum is the mass to the grain.
+fn spread(all: Grain, shares: &BTreeMap<String, f64>, rest: &str) -> Stuff {
+    let mut stuff = Stuff::new();
+    let mut left = all;
+    for (kind, share) in shares.iter().filter(|(kind, _)| *kind != rest) {
+        let part = all.part(*share).min(left);
+        left -= part;
+        add(&mut stuff, kind, part);
+    }
+    add(&mut stuff, rest, left);
+    stuff
+}
+
+/// Form of a piece as far as the laws ask for it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    pub skin_m2: f64,
+    pub size_m: f64,
+    pub thick_m: f64,
+    /// Heat conductivity of the piece itself, W/m/K.
+    pub inner_k: f64,
+    /// Share of the drying of a wet bare surface that its surface lets through, 0..=1.
+    pub bare: f64,
+}
+
+impl Shape {
+    /// A slab of the density of water, square, `flat` times as thick as wide (0 < flat <= 1).
+    pub fn piece(kg: f64, flat: f64, inner_k: f64, bare: f64) -> Shape {
+        let size = math::cbrt(kg / DENSITY / flat);
+        let thick = flat * size;
+        Shape {
+            skin_m2: 2.0 * size * size + 4.0 * size * thick,
+            size_m: size,
+            thick_m: thick,
+            inner_k,
+            bare,
+        }
+    }
+
+    /// A whole body, by the numbers of the make-up table.
+    pub fn body(kg: f64) -> Shape {
+        let b = &makeup::data().bodies;
+        let c = math::cbrt(kg);
+        Shape {
+            skin_m2: b.skin_m2_kg23 * c * c,
+            size_m: b.size_m_kg13 * c,
+            thick_m: b.thick_m_kg13 * c,
+            inner_k: b.inner_k,
+            bare: b.bare,
+        }
+    }
+
+    /// A piece of another mass, as flat as this one, with the same surface and inside.
+    fn resized(&self, kg: f64) -> Shape {
+        let flat = self.thick_m / self.size_m;
+        let flat = if flat > 0.0 && flat <= 1.0 { flat } else { 1.0 };
+        Shape::piece(kg, flat, self.inner_k, self.bare)
+    }
+}
+
+/// What a lump lies in. Water is seen from the place and not stored.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bed {
+    #[default]
+    Open,
+    Ground,
+}
+
+/// Whose body it was. For people; no law reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Was {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonId>,
+}
+
+/// A piece of matter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lump {
+    /// No rows of nothing.
+    pub stuff: Stuff,
+    /// None: never told; it takes the temperature of what lies around it when it is first brought to an instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<f64>,
+    pub shape: Shape,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bed: Bed,
+    /// For people; no law reads it.
+    pub born: Instant,
+    /// The instant at which it is as it stands here.
+    pub aged_to: Instant,
+    /// Notes of people ("sliced", "cooked", "salted"); no law reads them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub marks: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Was>,
+}
+
+scale!(
+    /// How people call matter by the germs in it. Read, never stored.
+    Rot { Fresh => "fresh", Stale => "stale", Spoiled => "spoiled", Rotten => "rotten" });
+
+impl Lump {
+    /// A new thing by its row of the make-up table. None without a row, and for a mass that is not above 0.
+    pub fn of_spec(spec: &str, kg: f64, kelvin: Option<f64>, at: Instant) -> Option<Lump> {
+        let row = makeup::of(spec)?;
+        let all = Grain::from_kg(kg).filter(|g| *g > Grain::ZERO)?;
+        let (largest, _) = row.of.iter().max_by(|a, b| a.1.total_cmp(b.1))?;
+        let mut stuff = spread(all, &row.of, largest);
+        let from = if stuff.contains_key(WATER) {
+            WATER
+        } else {
+            largest.as_str()
+        };
+        let germs = all
+            .part(row.germs)
+            .min(stuff.get(from).copied().unwrap_or_default());
+        add(&mut stuff, from, -germs);
+        add(&mut stuff, GERMS, germs);
+        Some(Lump {
+            stuff,
+            kelvin,
+            shape: Shape::piece(all.kg(), row.flat, row.inner_k, row.bare),
+            bed: Bed::Open,
+            born: at,
+            aged_to: at,
+            marks: BTreeSet::new(),
+            was: None,
+        })
+    }
+
+    /// A dead body: its fat, the germs of its gut, and the rest lean. `kg` is the mass with all its water; `dry_kg` of
+    /// water were missing, so the body weighs that much less. None for numbers that are no mass.
+    pub fn of_body(
+        kg: f64,
+        fat_kg: f64,
+        dry_kg: f64,
+        kelvin: Option<f64>,
+        at: Instant,
+        was: Was,
+    ) -> Option<Lump> {
+        let bodies = &makeup::data().bodies;
+        let all = Grain::from_kg(kg).filter(|g| *g > Grain::ZERO)?;
+        let germs = all.part(bodies.gut_germs_kg_per_kg);
+        let fat = Grain::from_kg(fat_kg)?.clamp(Grain::ZERO, all - germs);
+        let mut stuff = spread(all - germs - fat, &bodies.lean, PROTEIN);
+        let water = stuff.get(WATER).copied().unwrap_or_default();
+        let dry = Grain::from_kg(dry_kg)?.clamp(Grain::ZERO, water);
+        add(&mut stuff, WATER, -dry);
+        add(&mut stuff, FAT, fat);
+        add(&mut stuff, GERMS, germs);
+        Some(Lump {
+            shape: Shape::body((all - dry).kg()),
+            stuff,
+            kelvin,
+            bed: Bed::Open,
+            born: at,
+            aged_to: at,
+            marks: BTreeSet::new(),
+            was: Some(was),
+        })
+    }
+
+    fn grains(&self) -> Grain {
+        self.stuff.values().copied().sum()
+    }
+
+    /// Its mass: the sum in grains, rounded once.
+    pub fn kg(&self) -> f64 {
+        self.grains().kg()
+    }
+
+    /// kg of one substance.
+    pub fn of(&self, kind: &str) -> f64 {
+        self.stuff.get(kind).map_or(0.0, |g| g.kg())
+    }
+
+    /// What an eater gets out of all of it.
+    pub fn kcal(&self) -> f64 {
+        makeup::data()
+            .energy_kcal_kg
+            .iter()
+            .map(|(kind, kcal)| kcal * self.of(kind))
+            .sum()
+    }
+
+    /// Water, liquid and frozen.
+    pub fn water_kg(&self) -> f64 {
+        self.of(WATER) + self.of(FROZEN_WATER)
+    }
+
+    pub fn germs_per_kg(&self) -> f64 {
+        let kg = self.kg();
+        if kg > 0.0 {
+            self.of(GERMS) / kg
+        } else {
+            0.0
+        }
+    }
+
+    pub fn rot(&self) -> Rot {
+        let germs = self.germs_per_kg();
+        let level = makeup::data()
+            .levels
+            .iter()
+            .find(|(_, most)| germs <= *most);
+        level
+            .and_then(|(name, _)| Rot::from_key(name))
+            .unwrap_or(Rot::Rotten)
+    }
+
+    /// More than half of its water is ice.
+    pub fn frozen(&self) -> bool {
+        self.of(FROZEN_WATER) > 0.5 * self.water_kg()
+    }
+
+    pub fn has(&self, mark: &str) -> bool {
+        self.marks.contains(mark)
+    }
+
+    /// A lump of this stuff with all else as here.
+    fn with(&self, stuff: Stuff) -> Lump {
+        let kg = stuff.values().copied().sum::<Grain>().kg();
+        Lump {
+            stuff,
+            kelvin: self.kelvin,
+            shape: self.shape.resized(kg),
+            bed: self.bed,
+            born: self.born,
+            aged_to: self.aged_to,
+            marks: self.marks.clone(),
+            was: self.was.clone(),
+        }
+    }
+
+    /// Cuts by shares of the matter as it is; no piece gets more of a kind than the ones before it left.
+    fn divide(&mut self, pieces: &[(f64, &BTreeMap<String, f64>)]) -> Vec<Lump> {
+        let whole = self.stuff.clone();
+        let mut out = Vec::with_capacity(pieces.len());
+        for (share, kinds) in pieces {
+            let mut stuff = Stuff::new();
+            for (kind, all) in &whole {
+                let left = self.stuff.get(kind).copied().unwrap_or_default();
+                let part = all
+                    .part(kinds.get(kind).copied().unwrap_or(*share))
+                    .min(left);
+                add(&mut stuff, kind, part);
+                add(&mut self.stuff, kind, -part);
+            }
+            out.push(self.with(stuff));
+        }
+        // What was not divided keeps its form: a body of which nothing was taken is still a body.
+        if self.stuff != whole {
+            for piece in out.iter_mut().filter(|piece| piece.stuff == whole) {
+                piece.shape = self.shape;
+            }
+            self.shape = self.shape.resized(self.kg());
+        }
+        out
+    }
+
+    /// Takes a share of every kind, and other shares of the kinds that are named. Temperature, dates, marks, bed and
+    /// origin go along; both get the form of a piece of their mass, as flat as before. What is taken and what is left
+    /// add up to what was, to the grain.
+    pub fn take(&mut self, share: f64, kinds: &BTreeMap<String, f64>) -> Lump {
+        let taken = self.divide(&[(share, kinds)]).pop();
+        taken.unwrap_or_else(|| self.with(Stuff::new()))
+    }
+
+    /// Cuts several pieces, each by its shares of the matter as it was before the first; self keeps the rest. Err, and
+    /// nothing changed, when a share is no share or the shares of a kind add up to more than 1.
+    pub fn cut(&mut self, pieces: &[(f64, BTreeMap<String, f64>)]) -> ContractResult<Vec<Lump>> {
+        let shares = pieces
+            .iter()
+            .flat_map(|(share, kinds)| kinds.values().chain([share]));
+        if !shares.into_iter().all(|x| (0.0..=1.0).contains(x)) {
+            return Err(ContractError::rule("lump.cut", "a share is 0..=1"));
+        }
+        for kind in self.stuff.keys() {
+            let sum: f64 = pieces
+                .iter()
+                .map(|(share, kinds)| kinds.get(kind).copied().unwrap_or(*share))
+                .sum();
+            if sum > 1.0 + SHARES_EPS {
+                return Err(ContractError::rule(
+                    "lump.cut",
+                    "the pieces ask for more of a kind than there is",
+                ));
+            }
+        }
+        let pieces: Vec<(f64, &BTreeMap<String, f64>)> = pieces
+            .iter()
+            .map(|(share, kinds)| (*share, kinds))
+            .collect();
+        Ok(self.divide(&pieces))
+    }
+
+    /// J/K of all of it, for the mixing.
+    fn heat_capacity(&self) -> f64 {
+        let water = self.of(WATER);
+        water * HEAT_OF_WATER + (self.kg() - water).max(0.0) * HEAT_OF_OTHERS
+    }
+
+    /// Joins another lump to this one, to the grain. Both must have been brought to the same instant. The temperatures
+    /// mix by the heat each holds; one that was never told takes the other. Bed and origin stay those of self, the form
+    /// is that of a piece of the sum, as flat as self was.
+    pub fn pour(&mut self, other: Lump) {
+        if other.stuff.is_empty() {
+            return;
+        }
+        if self.stuff.is_empty() {
+            *self = Lump {
+                bed: self.bed,
+                ..other
+            };
+            return;
+        }
+        debug_assert_eq!(
+            self.aged_to, other.aged_to,
+            "both lumps are brought to the same instant first"
+        );
+        self.kelvin = match (self.kelvin, other.kelvin) {
+            (Some(a), Some(b)) => {
+                let (ca, cb) = (self.heat_capacity(), other.heat_capacity());
+                let sum = ca + cb;
+                Some(if sum > 0.0 {
+                    (ca * a + cb * b) / sum
+                } else {
+                    a
+                })
+            }
+            (a, b) => a.or(b),
+        };
+        for (kind, grains) in &other.stuff {
+            add(&mut self.stuff, kind, *grains);
+        }
+        self.born = self.born.min(other.born);
+        let cooked = self.has(COOKED) && other.has(COOKED);
+        self.marks.extend(other.marks);
+        if !cooked {
+            self.marks.remove(COOKED);
+        }
+        self.shape = self.shape.resized(self.kg());
+    }
+
+    /// Takes the form that a thing of this spec has at the mass it has now; without a row the form stays.
+    pub fn shape_as(&mut self, spec: &str) {
+        if let Some(row) = makeup::of(spec) {
+            self.shape = Shape::piece(self.kg(), row.flat, row.inner_k, row.bare);
+        }
+    }
+
+    /// Every broken rule, under the name of the field that holds the lump.
+    pub fn errors(&self, field: &'static str) -> Vec<ContractError> {
+        let mut e = Errs::new();
+        e.rule(self.stuff.is_empty(), field, "a lump without matter");
+        e.rule(
+            self.stuff.keys().any(|kind| kind.is_empty()),
+            field,
+            "a substance without a name",
+        );
+        e.rule(
+            self.stuff.values().any(|g| *g <= Grain::ZERO),
+            field,
+            "every substance has a mass above 0",
+        );
+        e.opt_positive(field, self.kelvin);
+        for x in [
+            self.shape.skin_m2,
+            self.shape.size_m,
+            self.shape.thick_m,
+            self.shape.inner_k,
+        ] {
+            e.positive(field, x);
+        }
+        e.share(field, self.shape.bare);
+        e.rule(self.born > self.aged_to, field, "older than its birth");
+        e.finish()
+    }
+}
+
+/// Where matter goes that leaves a lump, and where it comes from (then the row is negative).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sink {
+    Air,
+    Ground,
+    Water,
+    Eaten,
+    Used,
+    Made,
+    Body,
+}
+
+/// The ledger of what left the lumps: positive went out, negative came in. All lumps and this ledger together weigh the
+/// same for ever, to the grain. By substance they do not (reactions), by element they do.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MatterBook(pub BTreeMap<Sink, Stuff>);
+
+impl MatterBook {
+    fn book(&mut self, sink: Sink, rows: impl Iterator<Item = (String, Grain)>) {
+        let stuff = self.0.entry(sink).or_default();
+        for (kind, grains) in rows {
+            add(stuff, &kind, grains);
+        }
+        if stuff.is_empty() {
+            self.0.remove(&sink);
+        }
+    }
+
+    /// This stuff left a lump.
+    pub fn out(&mut self, to: Sink, stuff: &Stuff) {
+        self.book(to, stuff.iter().map(|(kind, g)| (kind.clone(), *g)));
+    }
+
+    /// This stuff came into a lump.
+    pub fn came(&mut self, from: Sink, stuff: &Stuff) {
+        self.book(from, stuff.iter().map(|(kind, g)| (kind.clone(), -*g)));
+    }
+
+    /// Net mass that went out.
+    pub fn kg(&self) -> f64 {
+        self.0
+            .values()
+            .flat_map(|stuff| stuff.values().copied())
+            .sum::<Grain>()
+            .kg()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}

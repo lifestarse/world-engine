@@ -21,6 +21,7 @@ use we_checks::{DiceScope, DiceSource, RollKey};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::GoodId;
+use we_contracts::lump::Sink;
 use we_contracts::scales::{FearState, ItemState};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_core::id::{derive_id, ActorId, ItemId, PersonId, PlaceId, SiteId, WorldSeed};
@@ -1484,9 +1485,9 @@ fn things_hit(
     let mut out = Vec::new();
     match to {
         None => {
-            // from the inside out, so nothing falls out of a thing that burns
+            // From the inside out, so nothing falls out of a thing that burns. What burns goes into the air.
             for id in ids.iter().rev() {
-                st.remove_item(*id);
+                st.use_up(*id, None, Sink::Air);
             }
         }
         Some(state) => {

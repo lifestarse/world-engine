@@ -122,7 +122,7 @@ world-engine/
     we-world/             wave 6   scene loop, scheduler, controller API, persistence: the facade
     we-cli/               wave 7   `we` binary: CLI and headless JSON-lines server
   laws/                   the shipped formulas, book of laws and things (JSON), read at run time by `we laws`; not in
-                          the data stamp
+                          the data stamp; `we new` describes library, book and matter to the new world (DECISIONS.md 108)
   data/                   optional runtime data packs (large tables, name bank); small tables live in each crate
 ~~~
 
@@ -132,7 +132,7 @@ only that part. LoC is the readers' estimate of the Rust size.
 | # | Crate | Wave | Responsibility | Specs | Depends on (workspace) | LoC |
 |---|---|---|---|---|---|---|
 | 1 | `we-core` | 0 | Ids, time, keyed RNG, math and float policy, units, geo, universal scales, gaps, errors, canonical serialization and fingerprints, event log, record and ledger, tables, scheduler primitives, config and data helpers | s02 (2.1-2.4, 3.1-3.3, record and ledger tests of 6), s01 (2, 3.19 rules, 3.20) | - | 5 500 |
-| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks, the numbers of the physical laws (`laws`) and described things (`matter`, both DECISIONS.md 70). No simulation logic | s01 | core | 4 200 |
+| 2 | `we-contracts` | 1 | Shared vocabulary: records, closed scales, port traits, `WorldConfig`, `GenesisSpec`, the controller types (`Observation`, `Intent`, `Controller`), aggregate consistency checks, the numbers of the physical laws (`laws`) and described things (`matter`, both DECISIONS.md 70), matter as a record: a lump of substances and the ledger of matter (`lump`), what things are made of (`makeup`), the one table of animals (`animals`) (DECISIONS.md 108, 113). No simulation logic | s01 | core | 4 200 |
 | 3 | `we-astro` | 1 | `stars`: cosmology, stellar evolution, galaxy census, transients, radiation, eras, night sky. `orbits`: elements, secular theory, system generator, small bodies, encounters, collisions, optional N-body | p1, p2 | core | 8 200 |
 | 4 | `we-sky` | 1 | `system`: spin, moons, calendar. `sky`: sun and moon positions, light state, insolation, illuminance. `tides`. `weather`: climate-driven hourly/daily/monthly weather and storms. One calendar for all of it | p3, p4, p6 (3.17) | core | 6 900 |
 | 5 | `we-checks` | 1 | Keyed dice, reference body tables, capacities, d100 target and degrees, opposed checks and contests, combat kernel, saves, persuasion, typed observation of outcomes, approximate quantities for a glance estimate | p6 (all but 3.17), s05 (3.12 approximate quantities) | core | 4 300 |
@@ -148,11 +148,11 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
-| 18 | `we-sim` | 4 | `WorldState` and the `Person` aggregate, world-level action pipeline, NPC queue, daily upkeep pipeline, guests, origin, homes, gear, polity and law bridges, work, languages, sky and weather glue, wide hazards, the wild patch simulation, state snapshot and fingerprint | w1 (all but 3.3 master loop, 3.32 save points, 3.33, 3.34), s10 (2.7, 4.2-4.8, 6.2) | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards | 11 500 |
+| 18 | `we-sim` | 4 | `WorldState` and the `Person` aggregate, world-level action pipeline, NPC queue, daily upkeep pipeline, guests, origin, homes, gear, polity and law bridges, work, languages, sky and weather glue, wide hazards, the wild patch simulation, the remains of the dead, people and animals (`remains`, DECISIONS.md 112), state snapshot and fingerprint | w1 (all but 3.3 master loop, 3.32 save points, 3.33, 3.34), s10 (2.7, 4.2-4.8, 6.2) | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards | 11 500 |
 | 19 | `we-acts-material` | 4 | Families food, body care, craft, trades, elements, land and animals; land store and its daily tick | s12 | core, contracts, checks, sky, cosmos, body, environ, acts, space | 11 000 |
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
 | 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, acts-material, society, mind, space, hazards, sim | 9 500 |
-| 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links, laws | 9 500 |
+| 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback, the host that runs every lump of matter by the described book (`matter`, with `matter/air` for what lies around it and `matter/acts` for what acts do to it, DECISIONS.md 111, 114) | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links, laws | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
 | 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
 
@@ -180,8 +180,9 @@ Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land
 
 ### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
 
-`World` holds placed things under one book (DECISIONS.md 72 to 75; how to write a book: `laws/GUIDE.md`). It is no part of `WorldState`: no system and no save of the
-engine uses it yet. Time is whole ms since its start (`Ms`).
+`World` holds placed things under one book (DECISIONS.md 72 to 75; how to write a book: `laws/GUIDE.md`). It is no part of `WorldState`: the matter
+of the world is stored as lumps (`we_contracts::lump`), and `we_world::matter` puts one into a small `World` of its own, runs it to now and takes it out again (DECISIONS.md 111).
+Time is whole ms since its start (`Ms`).
 
 | Module of `run/` | Job |
 |---|---|
@@ -195,6 +196,8 @@ engine uses it yet. Time is whole ms since its start (`Ms`).
 | `signal` | what is sent and arrives later: `wave` a carrier made ready (time on the way, what is felt), `path` from sender to hearer, `tell` who hears of it, `arrive` what it does there, `seen` what is felt at a distance; its `mod.rs` what is in the air, on its way and heard |
 | `world` | the front door: place, run, look; it takes steps and arrivals in the order of time |
 | `hand` | what comes from outside: give, set |
+| `host` | a world that a host drives: rooms, and what lies around in them (`tell`, `tell_around`) |
+| `lot` | stuff with its heat, states and age outside of any world: `take` a share of a node, `pour` it into another, `place_lot` a thing made of it |
 | `ask` | questions that change nothing: what a word is now, what a thing wakes, why a law rests |
 | `save` | the world as text (format 3); everything but the look-ahead and the list of events |
 | `open` | a world from its text, or why it cannot be one |
@@ -1497,7 +1500,7 @@ advance(until):
         for each year boundary in (now, t]:        polity pipeline          (Cadence::Year)
         for each site s with Lod >= Background:
             for each local-day boundary of s:      daily pipeline of s      (Cadence::Day)
-        for each hour boundary:                    hourly integrators       (snow, water temperature, food spoilage)
+        for each hour boundary:                    hourly integrators       (snow, water temperature)
         # 2. minute-resolution agenda (Active tier): NPC wake-ups, arrivals, process ticks, scheduled events
         pop and run every agenda item due at or before t, in (when, phase, tie) order
         # 3. open scenes: run moments until they reach t or end
@@ -1598,7 +1601,10 @@ pub struct WorldState {
     pub creatures: Table<CreatureId, Creature>,
     pub sites: Table<SiteId, SiteState>,           // per settlement: lod, day cursor, place graph overlay, hazard ledger,
                                                    //   snow and water temperature cells, price shocks
-    pub items: ItemRegistry,                       // we-space
+    pub items: ItemRegistry,                       // we-space; a thing with a make-up holds its matter (`Item.lump`), the dead too
+    pub strays: Vec<Stray>,                        // we-sim: remains at no known place (DECISIONS.md 112); absent while empty
+    pub matter_out: MatterBook,                    // we-contracts: what left the lumps, and negative what came in; written by
+                                                   //   `use_up`, `remove_item`, `remains` and the host of matter (110)
     pub whereabouts: WhereaboutsRegistry,          // we-space
     pub ties: TieBook,                             // we-mind
     pub obligations: ObligationStore,              // we-mind
@@ -1618,7 +1624,7 @@ pub struct WorldState {
 }
 pub struct Person {                                // one aggregate across all tiers (s07 8.1, w1 8.5)
     pub core: PersonCore,                          // species, sex, born, origin, home site, lifespan draw key
-    pub body: Body,                                // we-body
+    pub body: Option<Body>,                        // we-body; None for the dead: their matter is the item `PlanExt.remains`
     pub mind: MindState,                           // we-mind
     pub econ: Econ,                                // we-mind
     pub plan: Plan,                                // busy_until, where, goal
@@ -1759,6 +1765,7 @@ impl Engine {
     pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
     pub fn describe(&mut self, files: &[LawFile]) -> Result<(), EngineError>;   // a book of laws (DECISIONS.md 105)
+    pub fn describe_matter(&mut self, files: &[LawFile]) -> Result<(), EngineError>;   // the same, with the gravity of this world (108)
     pub fn described(&self) -> Option<&Described>;
 
     // god view (never reachable through a ControllerId)
@@ -1849,7 +1856,7 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Class | Examples | Where | How |
 |---|---|---|---|
 | Physical constants, small numeric tables | age tables, MET table, stellar lifetime table, VEI rates, skill table, primitive table (65 rows), fight move catalog | Rust `const` / `static` arrays indexed by enums | compiled in |
-| Structured small tables | body plans (13), biomes, resources, food (35), craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 64 meanings (DECISIONS.md 17) | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
+| Structured small tables | body plans (13), biomes, resources, food (39), make-up of things, animals, substances, craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 64 meanings (DECISIONS.md 17) | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
 | Large or licensed tables | O*NET work activities for trades (DWA 2 087 rows, IWA, GWA, rules; CC BY 4.0), the Earth real-name bank (Wikidata CC0) | `data/<pack>/` at the workspace root, outside the binaries | optional `DataPack` given with `--data-dir`; listed hashes are verified; a missing pack disables the feature and logs a gap |
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 
@@ -1962,7 +1969,9 @@ myworld/
   `SNAPSHOT_FORMAT` 18 (DECISIONS.md 79) takes the values of the Earth out of the state: the air of a scene, the
   gravity and pressure of a body environment and a fight, the share of the year of a population event, the place of a
   bare world (`EngineConfig::bare_place`). `SNAPSHOT_FORMAT` 20 (DECISIONS.md 105, 107) stands for the described
-  book of laws, for illnesses that run in standard days and for the care of the body. `SNAPSHOT_FORMAT` covers everything the snapshot
+  book of laws, for illnesses that run in standard days and for the care of the body. `SNAPSHOT_FORMAT` 21 (DECISIONS.md 108 to
+  116) stands for matter as one thing: `Item.lump`, `WorldState.strays` and `matter_out`, `PlanExt.remains`, and no food states, no
+  `food_aged` and no carcasses in the land store. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
@@ -2006,7 +2015,7 @@ no prose output.
 law by the ordinary numbers (DECISIONS.md 70). It opens no save and no world. A file that cannot be read, describes no valid
 meeting, names a material that is no row of the table or gives no finite answer is a usage error (code `contact`). A number that the laws lack is part of the answer (`not_known`), exit 0.
 
-`laws check` and `laws calc` read `library.json`, `book.json` and `things.json` at run time (DECISIONS.md 72), from `laws/` of
+`laws check` and `laws calc` read `library.json` and `book.json`, and `check` also `things.json` and `matter.json`, at run time (DECISIONS.md 72), from `laws/` of
 the repository the binary was built from or from `--laws-dir`; a missing one is a usage error (code `laws`) that names the
 path and the flag. They open no save and no world. `check` puts the given files on top of the shipped ones (with `--alone`
 only on top of the library) and prints `files`, the `rows` of the given files with `ok`, `faults` and `notes`, the settings
@@ -2015,7 +2024,10 @@ fault; exit 1: a fault in a row, or a file that cannot be read. `calc` prints va
 kept formula behind an alias and the group with its preferred formula, exit 0. A value outside the range of the formula has
 no answer (code `gap`, exit 1); an unknown id, a missing input or a wrong unit is a usage error (code `laws`, exit 1).
 
-`laws run` and `laws why` read the same files in the same way and open no save (DECISIONS.md 72). `run` places the things of the
+`new` describes `library.json`, `book.json` and `matter.json` of the repository to the new world after its genesis (DECISIONS.md 108). They then
+stand in the log of the save. If one is missing or refused (code `laws`, exit 1), no save is left behind.
+
+`laws run` and `laws why` read `library.json`, `book.json` and `things.json` in the same way and open no save (DECISIONS.md 72). `run` places the things of the
 file at instant 0 and prints `wakes`, the `states` of nodes and links at each `--at` and at the end, `events`, `gaps`, what went to
 and came from the `outside`, and `books`; exit 1 if the books do not close to the last grain. A time is a number and a unit: `ms`, `s`, `m` or `min` (both
 minutes), `h`, `d` (86 400 s) or `y` (365 days), such as `90s` or `1.5h`, rounded to whole ms. `--at` may be given several times;

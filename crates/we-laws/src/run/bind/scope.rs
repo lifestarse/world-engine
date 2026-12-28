@@ -5,6 +5,7 @@
 //! It also keeps which nodes were looked at beyond the ends of the place ([`PlaceScope::seen`]): if one of them changes, or comes, the law is bound
 //! anew here.
 use super::super::gauge::{Gauge, Reader, Warmth, EMPTY};
+use super::super::host;
 use super::super::kept::{Kept, List, Undo};
 use super::super::place::{Node as Spot, Places};
 use super::super::store::{SlotId, Stores};
@@ -193,7 +194,7 @@ pub(super) struct Neighbour {
 /// The names of one law at one place.
 ///
 /// * Everything kept in an outside node, every `par` and every constant is an `Op::Const` (but for the temperature of a side that
-///   gives only when a flow runs back, see `content` in acts.rs, and for `T` in a hosted world, which is told). The rest is `Op::Slot(n)`,
+///   gives only when a flow runs back, see `content` in acts.rs, and for what is told in a hosted world: `T`, and the stuff and words of its room). The rest is `Op::Slot(n)`,
 ///   n a number of [`Gauges`].
 /// * A word that the place does not have is put into `lacks` with the letter it was asked with, and the name is an error;
 ///   the builder sees `lacks` and lets the law sleep. An error with empty `lacks` and `wants` is a real refusal.
@@ -494,15 +495,50 @@ impl<'a> PlaceScope<'a> {
         }
     }
 
-    /// The stores in a node of a kind, or of all kinds with a tag.
-    fn holding(&self, spot: &Spot, name: &str) -> Vec<SlotId> {
+    /// How much there is of a kind in a node, or of all kinds with a tag. None: nothing in it is that.
+    fn holding(&self, spot: &Spot, name: &str) -> Option<Gauge> {
+        let told = host::told_stuff(self.stores, spot);
+        let stuff = told.as_ref().unwrap_or(&spot.stuff);
         let kinds = &self.book.kinds;
-        if kinds.contains_key(name) {
-            return spot.stuff.get(name).copied().into_iter().collect();
-        }
-        let tagged = |id: &str| kinds.get(id).is_some_and(|k| has_tag(k, name));
-        let all = spot.stuff.iter().filter(|(id, _)| tagged(id));
-        all.map(|(_, s)| *s).collect()
+        let held: Vec<SlotId> = if kinds.contains_key(name) {
+            stuff.get(name).copied().into_iter().collect()
+        } else {
+            let tagged = |id: &str| kinds.get(id).is_some_and(|k| has_tag(k, name));
+            let all = stuff.iter().filter(|(id, _)| tagged(id));
+            all.map(|(_, s)| *s).collect()
+        };
+        let gauge = (!held.is_empty()).then_some(Gauge::Amount(held))?;
+        Some(of_room(told.is_some(), gauge))
+    }
+
+    /// `C`, `m`, `gas` and `gaskg`: sums over all the stuff of a node, in a room whose stuff was told over that.
+    fn of_stuff(&mut self, letter: &str, spot: &Spot, what: &str) -> Result<Vec<Op>> {
+        let book = self.book;
+        let told = host::told_stuff(self.stores, spot);
+        let stuff = told.as_ref().unwrap_or(&spot.stuff);
+        let gases = stuff
+            .iter()
+            .filter_map(|(id, s)| Some((*s, book.kinds.get(id)?)))
+            .filter(|(_, k)| k.gas);
+        let gauge = match what {
+            "C" => {
+                let warmth = Warmth::with(book, spot, stuff);
+                if told.is_some() {
+                    if !warmth.can_hold_heat() {
+                        return Err(self.lacking(format!("{letter}.C")));
+                    }
+                } else if spot.outside {
+                    // Is there anything that holds heat? With a told T only the capacity can be lacking.
+                    let word = if spot.room.is_some() { "C" } else { "T" };
+                    self.gauge(letter, spot, word, Gauge::Temperature(warmth.clone()))?;
+                }
+                Gauge::Capacity(warmth)
+            }
+            "m" => Gauge::mass_of(book, stuff),
+            "gaskg" => Gauge::Amount(gases.map(|(s, _)| s).collect()),
+            _ => Gauge::Moles(gases.filter_map(|(s, k)| Some((s, k.molar?))).collect()),
+        };
+        self.gauge(letter, spot, what, of_room(told.is_some(), gauge))
     }
 
     /// `<letter>.<what>`.
@@ -510,30 +546,17 @@ impl<'a> PlaceScope<'a> {
         let book = self.book;
         let spot = self.spot(letter)?;
         if let Some(kind) = what.strip_prefix("kg.").or_else(|| what.strip_prefix("n.")) {
-            let held = self.holding(spot, kind);
-            if held.is_empty() {
+            let Some(gauge) = self.holding(spot, kind) else {
                 return Ok(vec![Op::Const(0.0)]);
-            }
-            return self.gauge(letter, spot, &format!("kg.{kind}"), Gauge::Amount(held));
+            };
+            return self.gauge(letter, spot, &format!("kg.{kind}"), gauge);
         }
         if let Some(arrived) = what.strip_prefix("gets.") {
             return self.heard(letter, spot, arrived);
         }
-        let kinds = spot
-            .stuff
-            .iter()
-            .filter_map(|(id, s)| Some((*s, book.kinds.get(id)?)));
         let gauge = match what {
             "T" => Gauge::temperature(book, spot),
-            "C" => {
-                if spot.outside {
-                    // Is there anything that holds heat? With a told T only the capacity can be lacking.
-                    let word = if spot.room.is_some() { "C" } else { "T" };
-                    let warm = Gauge::Temperature(Warmth::of(book, spot));
-                    self.gauge(letter, spot, word, warm)?;
-                }
-                Gauge::Capacity(Warmth::of(book, spot))
-            }
+            "C" | "m" | "gas" | "gaskg" => return self.of_stuff(letter, spot, what),
             "heat" if spot.room.is_some() => {
                 return Err(LawsError::why(format!(
                     "reads {letter}.heat, but {} is outside in a hosted world; its T is told, its heat is not known",
@@ -541,14 +564,6 @@ impl<'a> PlaceScope<'a> {
                 )));
             }
             "heat" => Gauge::Heat(Warmth::of(book, spot)),
-            "m" => Gauge::mass(book, spot),
-            "gaskg" => Gauge::Amount(kinds.filter(|(_, k)| k.gas).map(|(s, _)| s).collect()),
-            "gas" => Gauge::Moles(
-                kinds
-                    .filter(|(_, k)| k.gas)
-                    .filter_map(|(s, k)| Some((s, k.molar?)))
-                    .collect(),
-            ),
             "age" => Gauge::Age {
                 born_ms: spot.born_ms,
                 start_s: spot.age_s,
@@ -582,8 +597,11 @@ impl<'a> PlaceScope<'a> {
         }
     }
 
-    /// A word that the description of the node gave, or a field.
+    /// A word that was told of the room of the node or that its description gave, or a field.
     fn given(&mut self, letter: &str, spot: &Spot, what: &str) -> Result<Vec<Op>> {
+        if let Some(s) = host::told_word(self.stores, spot, what) {
+            return self.gauge(letter, spot, what, Gauge::Told(s));
+        }
         if let Some(s) = spot.state.get(what).or_else(|| spot.energy.get(what)) {
             return self.gauge(letter, spot, what, Gauge::Level(*s));
         }
@@ -669,17 +687,22 @@ impl<'a> PlaceScope<'a> {
     /// What can still react.
     fn left(&mut self, r: &Reaction) -> Result<Vec<Op>> {
         let spot = self.spot("a")?;
+        let told = host::told_stuff(self.stores, spot);
+        let stuff = told.as_ref().unwrap_or(&spot.stuff);
         let mut kinds = Vec::new();
         let mut fault = None;
         for (id, n) in used_up(self.book, r) {
-            match spot.stuff.get(id) {
+            match stuff.get(id) {
                 Some(s) => kinds.push((*s, n)),
                 None => fault = Some(self.lacking(format!("a.kg.{id}"))),
             }
         }
         match fault {
             Some(e) => Err(e),
-            None => self.gauge("a", spot, &format!("left {}", r.id), Gauge::Left(kinds)),
+            None => {
+                let gauge = of_room(told.is_some(), Gauge::Left(kinds));
+                self.gauge("a", spot, &format!("left {}", r.id), gauge)
+            }
         }
     }
 
@@ -845,6 +868,14 @@ impl<'a> PlaceScope<'a> {
         Ok(vec![Op::Slot(
             self.gauges.number(&format!("w {name}"), make)?,
         )])
+    }
+}
+
+/// A gauge over stuff; `told`: over that of a room, which no step changes.
+fn of_room(told: bool, gauge: Gauge) -> Gauge {
+    match told {
+        true => Gauge::OfRoom(Box::new(gauge)),
+        false => gauge,
     }
 }
 

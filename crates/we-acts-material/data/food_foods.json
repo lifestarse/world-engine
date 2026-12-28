@@ -1,8 +1,6 @@
 {
  "foods": {
   "groceries": {
-   "kcal_100g": 140,
-   "water_pct": 68,
    "unit_kg": 1.5,
    "props": [
     "edible",
@@ -10,9 +8,6 @@
     "perishable",
     "staple"
    ],
-   "shelf_h": 120,
-   "spoil_kind": "rot",
-   "raw_risk": 30,
    "cook": {
     "core_c": 70,
     "boil": 40,
@@ -28,22 +23,15 @@
    }
   },
   "portion": {
-   "kcal_100g": 175,
-   "water_pct": 60,
    "unit_kg": 0.4,
    "props": [
     "edible",
     "perishable",
     "cooked",
     "staple"
-   ],
-   "shelf_h": 24,
-   "spoil_kind": "rot",
-   "raw_risk": 0
+   ]
   },
   "water": {
-   "kcal_100g": 0,
-   "water_pct": 100,
    "unit_kg": 1,
    "props": [
     "drinkable",
@@ -51,11 +39,8 @@
     "liquid",
     "boilable"
    ],
-   "shelf_h": 0,
-   "spoil_kind": "none",
-   "raw_risk": 0,
    "cook": {
-    "core_c": 100,
+    "core_c": 70,
     "boil": 10
    },
    "into": {
@@ -63,8 +48,6 @@
    }
   },
   "meat": {
-   "kcal_100g": 200,
-   "water_pct": 65,
    "unit_kg": 0.5,
    "props": [
     "edible",
@@ -77,9 +60,6 @@
     "raw_meat",
     "carnivore_food"
    ],
-   "shelf_h": 36,
-   "spoil_kind": "rot",
-   "raw_risk": 150,
    "cook": {
     "core_c": 71,
     "boil": 60,
@@ -91,8 +71,6 @@
    }
   },
   "fish": {
-   "kcal_100g": 120,
-   "water_pct": 75,
    "unit_kg": 0.6,
    "props": [
     "edible",
@@ -106,9 +84,6 @@
     "carnivore_food",
     "guttable"
    ],
-   "shelf_h": 18,
-   "spoil_kind": "rot",
-   "raw_risk": 80,
    "cook": {
     "core_c": 63,
     "boil": 25,
@@ -120,8 +95,6 @@
    }
   },
   "fowl": {
-   "kcal_100g": 190,
-   "water_pct": 66,
    "unit_kg": 1.2,
    "props": [
     "edible",
@@ -134,9 +107,6 @@
     "pluckable",
     "guttable"
    ],
-   "shelf_h": 30,
-   "spoil_kind": "rot",
-   "raw_risk": 200,
    "cook": {
     "core_c": 74,
     "boil": 70,
@@ -147,8 +117,6 @@
    }
   },
   "carcass": {
-   "kcal_100g": 150,
-   "water_pct": 65,
    "unit_kg": 20,
    "props": [
     "butcherable",
@@ -156,9 +124,6 @@
     "raw_meat",
     "carnivore_food"
    ],
-   "shelf_h": 24,
-   "spoil_kind": "rot",
-   "raw_risk": 200,
    "into": {
     "butcher": "meat"
    },
@@ -166,9 +131,26 @@
     "butcher": 0.5
    }
   },
+  "offal": {
+   "unit_kg": 0.5,
+   "props": [
+    "edible",
+    "cookable",
+    "perishable",
+    "raw_meat",
+    "carnivore_food"
+   ],
+   "cook": {
+    "core_c": 71,
+    "boil": 60,
+    "fry": 25,
+    "roast": 50,
+    "bake": 60,
+    "smoke": 360,
+    "dry": 720
+   }
+  },
   "egg": {
-   "kcal_100g": 143,
-   "water_pct": 76,
    "unit_kg": 0.06,
    "props": [
     "edible",
@@ -177,9 +159,6 @@
     "fragile",
     "carnivore_food"
    ],
-   "shelf_h": 500,
-   "spoil_kind": "rot",
-   "raw_risk": 10,
    "cook": {
     "core_c": 70,
     "boil": 150,
@@ -188,8 +167,6 @@
    }
   },
   "grain": {
-   "kcal_100g": 340,
-   "water_pct": 12,
    "unit_kg": 1,
    "props": [
     "grindable",
@@ -197,9 +174,6 @@
     "dry_store",
     "herbivore_food"
    ],
-   "shelf_h": 8760,
-   "spoil_kind": "mould",
-   "raw_risk": 0,
    "cook": {
     "core_c": 95,
     "boil": 40
@@ -213,17 +187,12 @@
    }
   },
   "flour": {
-   "kcal_100g": 364,
-   "water_pct": 12,
    "unit_kg": 1,
    "props": [
     "mixable",
     "dry_store",
     "cookable"
    ],
-   "shelf_h": 4380,
-   "spoil_kind": "mould",
-   "raw_risk": 5,
    "cook": {
     "core_c": 95,
     "boil": 15
@@ -238,8 +207,6 @@
    }
   },
   "dough": {
-   "kcal_100g": 260,
-   "water_pct": 40,
    "unit_kg": 1,
    "props": [
     "kneadable",
@@ -248,9 +215,6 @@
     "perishable",
     "sliceable"
    ],
-   "shelf_h": 24,
-   "spoil_kind": "sour",
-   "raw_risk": 5,
    "cook": {
     "core_c": 95,
     "bake": 45,
@@ -265,8 +229,6 @@
    "ferment_h": 4
   },
   "bread": {
-   "kcal_100g": 265,
-   "water_pct": 36,
    "unit_kg": 0.8,
    "props": [
     "edible",
@@ -276,58 +238,38 @@
     "cooked",
     "herbivore_food"
    ],
-   "shelf_h": 96,
-   "spoil_kind": "mould",
-   "raw_risk": 0,
    "cook": {
     "dry": 240
    }
   },
   "flatbread": {
-   "kcal_100g": 300,
-   "water_pct": 25,
    "unit_kg": 0.15,
    "props": [
     "edible",
     "perishable",
     "cooked",
     "herbivore_food"
-   ],
-   "shelf_h": 72,
-   "spoil_kind": "mould",
-   "raw_risk": 0
+   ]
   },
   "dumplings": {
-   "kcal_100g": 150,
-   "water_pct": 60,
    "unit_kg": 0.3,
    "props": [
     "edible",
     "perishable",
     "cooked",
     "herbivore_food"
-   ],
-   "shelf_h": 24,
-   "spoil_kind": "sour",
-   "raw_risk": 0
+   ]
   },
   "porridge": {
-   "kcal_100g": 110,
-   "water_pct": 75,
    "unit_kg": 0.4,
    "props": [
     "edible",
     "perishable",
     "cooked",
     "herbivore_food"
-   ],
-   "shelf_h": 24,
-   "spoil_kind": "sour",
-   "raw_risk": 0
+   ]
   },
   "milk": {
-   "kcal_100g": 64,
-   "water_pct": 88,
    "unit_kg": 1,
    "props": [
     "drinkable",
@@ -338,10 +280,6 @@
     "boilable",
     "perishable"
    ],
-   "shelf_h": 12,
-   "spoil_kind": "sour",
-   "raw_risk": 20,
-   "sours_into": "soured_milk",
    "cook": {
     "core_c": 72,
     "boil": 10
@@ -356,8 +294,6 @@
    "ferment_h": 18
   },
   "soured_milk": {
-   "kcal_100g": 60,
-   "water_pct": 88,
    "unit_kg": 1,
    "props": [
     "drinkable",
@@ -365,14 +301,9 @@
     "liquid",
     "perishable",
     "fermented"
-   ],
-   "shelf_h": 72,
-   "spoil_kind": "rot",
-   "raw_risk": 0
+   ]
   },
   "butter": {
-   "kcal_100g": 717,
-   "water_pct": 16,
    "unit_kg": 0.2,
    "props": [
     "edible",
@@ -381,28 +312,18 @@
     "perishable",
     "sliceable"
    ],
-   "shelf_h": 240,
-   "spoil_kind": "sour",
-   "raw_risk": 0,
    "melt_c": 32
   },
   "fat": {
-   "kcal_100g": 900,
-   "water_pct": 0,
    "unit_kg": 0.2,
    "props": [
     "meltable",
     "fat",
     "perishable"
    ],
-   "shelf_h": 720,
-   "spoil_kind": "sour",
-   "raw_risk": 0,
    "melt_c": 40
   },
   "lard": {
-   "kcal_100g": 770,
-   "water_pct": 10,
    "unit_kg": 0.5,
    "props": [
     "edible",
@@ -414,9 +335,6 @@
     "perishable",
     "carnivore_food"
    ],
-   "shelf_h": 120,
-   "spoil_kind": "sour",
-   "raw_risk": 20,
    "melt_c": 45,
    "cook": {
     "core_c": 70,
@@ -425,8 +343,6 @@
    }
   },
   "cheese": {
-   "kcal_100g": 380,
-   "water_pct": 38,
    "unit_kg": 0.5,
    "props": [
     "edible",
@@ -434,35 +350,22 @@
     "meltable",
     "perishable"
    ],
-   "shelf_h": 720,
-   "spoil_kind": "mould",
-   "raw_risk": 0,
    "melt_c": 60
   },
   "salt": {
-   "kcal_100g": 0,
-   "water_pct": 0,
    "unit_kg": 0.2,
    "props": [
     "salt",
     "dry_store"
-   ],
-   "shelf_h": 0,
-   "spoil_kind": "none",
-   "raw_risk": 0
+   ]
   },
   "honey": {
-   "kcal_100g": 304,
-   "water_pct": 17,
    "unit_kg": 0.5,
    "props": [
     "edible",
     "pourable",
     "fermentable"
    ],
-   "shelf_h": 0,
-   "spoil_kind": "none",
-   "raw_risk": 0,
    "into": {
     "ferment": "mead"
    },
@@ -472,8 +375,6 @@
    }
   },
   "mead": {
-   "kcal_100g": 70,
-   "water_pct": 88,
    "unit_kg": 1,
    "props": [
     "drinkable",
@@ -481,15 +382,9 @@
     "liquid",
     "alcoholic",
     "fermented"
-   ],
-   "shelf_h": 2000,
-   "spoil_kind": "sour",
-   "raw_risk": 0,
-   "ethanol_g_per_kg": 70
+   ]
   },
   "berries": {
-   "kcal_100g": 50,
-   "water_pct": 85,
    "unit_kg": 0.3,
    "props": [
     "edible",
@@ -499,9 +394,6 @@
     "washable",
     "herbivore_food"
    ],
-   "shelf_h": 48,
-   "spoil_kind": "mould",
-   "raw_risk": 5,
    "into": {
     "ferment": "brew"
    },
@@ -511,8 +403,6 @@
    }
   },
   "brew": {
-   "kcal_100g": 60,
-   "water_pct": 88,
    "unit_kg": 1,
    "props": [
     "drinkable",
@@ -520,15 +410,9 @@
     "liquid",
     "alcoholic",
     "fermented"
-   ],
-   "shelf_h": 240,
-   "spoil_kind": "sour",
-   "raw_risk": 0,
-   "ethanol_g_per_kg": 40
+   ]
   },
   "fruit": {
-   "kcal_100g": 52,
-   "water_pct": 85,
    "unit_kg": 0.5,
    "props": [
     "edible",
@@ -540,9 +424,6 @@
     "herbivore_food",
     "cookable"
    ],
-   "shelf_h": 240,
-   "spoil_kind": "mould",
-   "raw_risk": 3,
    "cook": {
     "core_c": 80,
     "boil": 20,
@@ -551,8 +432,6 @@
    }
   },
   "vegetables": {
-   "kcal_100g": 40,
-   "water_pct": 88,
    "unit_kg": 1,
    "props": [
     "edible",
@@ -565,9 +444,6 @@
     "herbivore_food",
     "saltable"
    ],
-   "shelf_h": 336,
-   "spoil_kind": "rot",
-   "raw_risk": 10,
    "cook": {
     "core_c": 85,
     "boil": 25,
@@ -582,21 +458,14 @@
    "ferment_needs": "salt"
   },
   "sauerkraut": {
-   "kcal_100g": 20,
-   "water_pct": 90,
    "unit_kg": 1,
    "props": [
     "edible",
     "perishable",
     "fermented"
-   ],
-   "shelf_h": 2000,
-   "spoil_kind": "rot",
-   "raw_risk": 0
+   ]
   },
   "mushrooms": {
-   "kcal_100g": 25,
-   "water_pct": 90,
    "unit_kg": 0.5,
    "props": [
     "edible",
@@ -608,9 +477,6 @@
     "washable",
     "fungus_food"
    ],
-   "shelf_h": 24,
-   "spoil_kind": "rot",
-   "raw_risk": 50,
    "cook": {
     "core_c": 80,
     "boil": 20,
@@ -620,8 +486,6 @@
    }
   },
   "herbs": {
-   "kcal_100g": 5,
-   "water_pct": 80,
    "unit_kg": 0.05,
    "props": [
     "dryable",
@@ -629,9 +493,6 @@
     "perishable",
     "herbivore_food"
    ],
-   "shelf_h": 72,
-   "spoil_kind": "rot",
-   "raw_risk": 0,
    "into": {
     "steep": "decoction"
    },
@@ -640,22 +501,15 @@
    }
   },
   "decoction": {
-   "kcal_100g": 1,
-   "water_pct": 99,
    "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
     "liquid",
     "perishable"
-   ],
-   "shelf_h": 36,
-   "spoil_kind": "sour",
-   "raw_risk": 0
+   ]
   },
   "nuts": {
-   "kcal_100g": 600,
-   "water_pct": 5,
    "unit_kg": 0.3,
    "props": [
     "edible",
@@ -664,49 +518,31 @@
     "herbivore_food",
     "crackable"
    ],
-   "shelf_h": 4000,
-   "spoil_kind": "sour",
-   "raw_risk": 0,
    "into": {
     "grind": "nut_flour"
    }
   },
   "nut_flour": {
-   "kcal_100g": 600,
-   "water_pct": 5,
    "unit_kg": 0.3,
    "props": [
     "edible",
     "dry_store"
-   ],
-   "shelf_h": 1000,
-   "spoil_kind": "sour",
-   "raw_risk": 0
+   ]
   },
   "hay": {
-   "kcal_100g": 200,
-   "water_pct": 15,
    "unit_kg": 5,
    "props": [
     "herbivore_food",
     "dry_store"
-   ],
-   "shelf_h": 8760,
-   "spoil_kind": "mould",
-   "raw_risk": 0
+   ]
   },
   "peas": {
-   "kcal_100g": 352,
-   "water_pct": 9,
    "unit_kg": 1,
    "props": [
     "cookable",
     "dry_store",
     "herbivore_food"
    ],
-   "shelf_h": 8760,
-   "spoil_kind": "mould",
-   "raw_risk": 0,
    "cook": {
     "core_c": 95,
     "boil": 90
@@ -719,8 +555,6 @@
    }
   },
   "turnip": {
-   "kcal_100g": 28,
-   "water_pct": 92,
    "unit_kg": 0.3,
    "props": [
     "edible",
@@ -731,9 +565,6 @@
     "peelable",
     "herbivore_food"
    ],
-   "shelf_h": 2000,
-   "spoil_kind": "rot",
-   "raw_risk": 10,
    "cook": {
     "core_c": 85,
     "boil": 25,
@@ -743,8 +574,6 @@
    }
   },
   "potato": {
-   "kcal_100g": 77,
-   "water_pct": 79,
    "unit_kg": 0.3,
    "props": [
     "edible",
@@ -755,9 +584,6 @@
     "peelable",
     "herbivore_food"
    ],
-   "shelf_h": 2000,
-   "spoil_kind": "rot",
-   "raw_risk": 10,
    "cook": {
     "core_c": 90,
     "boil": 25,

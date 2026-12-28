@@ -1766,9 +1766,7 @@
    "patient": [
     "carcass"
    ],
-   "need": {
-    "butchered": false
-   },
+   "need": {},
    "tools": [
     {
      "tag": "skin",

@@ -3,6 +3,7 @@ use super::grains::Grains;
 use super::motion;
 use super::place::{Node, Places};
 use super::store::{Owner, SlotId, Sort, Stores};
+use super::world::World;
 use crate::book::{Book, Grain, Kind};
 use crate::error::{LawsError, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -249,7 +250,7 @@ impl Balance {
 }
 
 /// What a store adds to the sums: its grains, or for a fixed one only what was booked.
-fn held(stores: &Stores, s: SlotId) -> Result<Grains> {
+pub(super) fn held(stores: &Stores, s: SlotId) -> Result<Grains> {
     let row = stores
         .row(s)
         .ok_or_else(|| LawsError::why(format!("no store number {}", s.0)))?;
@@ -352,6 +353,32 @@ pub fn account(book: &Book, stores: &Stores) -> Vec<AccountRow> {
         });
     }
     out
+}
+
+impl World {
+    /// The amount of each kind that an outside node has gained since it was placed (negative: it gave), in exact grains; what is 0 is left out.
+    ///
+    /// It is what the steps have booked that were taken. An island may still stand before now; [`World::look`] at now, and every
+    /// [`World::take`] or [`World::pour`] at a node of that island, brings it there.
+    ///
+    /// Refused: a node that is not there, and one that is not outside, for that one holds what it gained.
+    pub fn outside_gain(&self, node: &str) -> Result<BTreeMap<String, Grains>> {
+        let Some(n) = self.places.nodes.get(node) else {
+            return Err(self.no_place(node, false));
+        };
+        if !n.outside {
+            let why = "is not outside; what it gained is among what it holds";
+            return Err(LawsError::why(why).at(node));
+        }
+        let mut out = BTreeMap::new();
+        for (kind, slot) in &n.stuff {
+            let gained = held(&self.stores, *slot)?;
+            if !gained.is_zero() {
+                out.insert(kind.clone(), gained);
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

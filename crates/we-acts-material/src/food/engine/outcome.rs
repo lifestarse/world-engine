@@ -1,6 +1,23 @@
 //! Outcome kinds, grades and effects of a food act, its traces, taste and interruption, and the ranked offer of food acts.
 
 use super::*;
+use we_contracts::lump::Rot;
+use we_contracts::makeup;
+
+/// Freezing point of water on the Kelvin scale: the food table writes the heat of the core in degrees Celsius.
+const ZERO_C_K: f64 = 273.15;
+/// Shares that a knife or a hammer takes off, by kind where the part differs from the whole \[unverified\].
+const PEELINGS: f64 = 0.10;
+const PEELINGS_KINDS: &[(&str, f64)] = &[];
+const GUTS: f64 = 0.15;
+const GUTS_KINDS: &[(&str, f64)] = &[("germs", 0.98)];
+const SHELLS: f64 = 0.55;
+const SHELLS_KINDS: &[(&str, f64)] = &[("dry_wood", 1.0), ("water", 0.5)];
+/// Butter out of milk: nearly all the fat, hardly any water \[unverified\].
+const BUTTER: f64 = 0.045;
+const BUTTER_KINDS: &[(&str, f64)] = &[("fat", 0.85), ("water", 0.007)];
+/// Fat that a pan takes for one meal, kg \[unverified\].
+const PAN_FAT_KG: f64 = 0.02;
 
 /// outcome(verdict, degree, facts, dice) (s12 3.1.5).
 ///
@@ -15,7 +32,14 @@ pub fn outcome(
     let cls = v.class.as_str();
     let c = class(cls);
     let kind = outcome_kind(cls, degree);
-    let grade = grade_of_kind(&kind);
+    let result = c.map_or("", |c| c.result.as_str());
+    // A beast half cut up is work not done yet: nothing is parted.
+    let unfinished = result == "butcher" && kind == "partial";
+    let grade = if unfinished {
+        Grade::Fail
+    } else {
+        grade_of_kind(&kind)
+    };
     let me = facts.actor.id;
     let f = &v.frame;
     let patient = f.get(Role::Patient).and_then(|id| facts.thing(id));
@@ -39,89 +63,74 @@ pub fn outcome(
         .get(Role::Instrument)
         .or_else(|| f.get(Role::Destination))
         .cloned();
-    let result = c.map_or("", |c| c.result.as_str());
+    let owner = patient.and_then(|t| t.owner);
     match (result, &pid, &fs) {
-        ("slice" | "peel" | "gut" | "pluck" | "wash" | "cover", Some(p), Some(s)) => {
+        ("slice" | "pluck" | "wash" | "cover", Some(p), Some(_)) => {
             if !partial {
-                let mut s2 = s.clone();
-                let label = match result {
-                    "slice" => FoodLabel::Sliced,
-                    "peel" => FoodLabel::Peeled,
-                    "gut" => FoodLabel::Gutted,
-                    "pluck" => FoodLabel::Plucked,
-                    "wash" => FoodLabel::Washed,
-                    _ => FoodLabel::Covered,
+                let mark = match result {
+                    "slice" => "sliced",
+                    "pluck" => "plucked",
+                    "wash" => "washed",
+                    _ => "covered",
                 };
-                s2.labels.insert(label);
-                if spoil {
-                    s2.spoil += 0.5;
-                }
-                o.set(false, p, s2);
-                if result == "gut" {
-                    o.mass(false, p, mass * 0.85);
-                }
-                if result == "peel" && !s.keys().iter().any(|k| k == "guttable") {
-                    o.mass(false, p, mass * 0.9);
-                }
+                o.mark(false, p, &with_torn(mark, spoil), &[]);
+            }
+        }
+        ("peel" | "gut", Some(p), Some(s)) => {
+            // Peeling a thing with guts is gutting it. What is off already does not come off twice.
+            let gut = result == "gut" || s.def().is_some_and(|d| d.has("guttable"));
+            let (mark, spec, share, kinds) = if gut {
+                ("gutted", "offal", GUTS, GUTS_KINDS)
+            } else {
+                ("peeled", "peelings", PEELINGS, PEELINGS_KINDS)
+            };
+            if !partial && !s.has(mark) {
+                let part = piece(spec, share, kinds, None, owner);
+                o.cut(false, p, vec![part], None);
+                o.mark(false, p, &with_torn(mark, spoil), &[]);
             }
         }
         ("butcher", Some(p), Some(s)) => {
-            let share = if full {
-                1.0
-            } else if partial {
-                0.5
-            } else {
-                0.8
-            };
-            if let Some(d) = s.def() {
-                let into = d
-                    .into
-                    .get("butcher")
-                    .cloned()
-                    .unwrap_or_else(|| "meat".into());
-                let y = d.yield_.get("butcher").copied().unwrap_or(0.5);
-                o.made(
-                    false,
-                    new_state(&into, &[], s.spoil).yielded(s, mass, mass * y),
-                    mass * y * share,
-                    None,
-                    vec![p.clone()],
-                );
-            }
-            if partial {
-                o.mass(false, p, mass * 0.5);
-            } else {
-                o.consume(false, p, None);
+            if !unfinished {
+                let table = makeup::data();
+                let torn: Vec<String> = if spoil {
+                    vec!["torn".into()]
+                } else {
+                    Vec::new()
+                };
+                let pieces = table
+                    .parts
+                    .iter()
+                    .map(|(spec, part)| Piece {
+                        spec: spec.clone(),
+                        share: part.share,
+                        kinds: part.kinds.clone(),
+                        marks: torn.clone(),
+                        at: None,
+                        owner,
+                    })
+                    .collect();
+                let flesh = s
+                    .def()
+                    .and_then(|d| d.into.get("butcher"))
+                    .unwrap_or(&table.flesh);
+                o.cut(false, p, pieces, Some(flesh.clone()));
+                if spoil {
+                    o.mark(false, p, &["torn"], &[]);
+                }
             }
         }
         ("mix" | "knead", Some(p), Some(s)) => {
-            let d = s.def();
-            let into = d.and_then(|d| d.into.get("mix").cloned());
             if !partial {
-                match into {
+                let kneaded = result == "knead" && full;
+                match s.def().and_then(|d| d.into.get("mix")) {
                     Some(t) => {
-                        let water = water_needed(cls, f, facts);
-                        let mut st = new_state(&t, &[], if spoil { 0.5 } else { s.spoil })
-                            .with_matter(s)
-                            .at_mass(mass, mass + water);
-                        if result == "knead" && full {
-                            st.labels.insert(FoodLabel::Kneaded);
-                        }
-                        o.made(false, st, mass + water, container.clone(), vec![p.clone()]);
-                        o.consume(false, p, None);
-                        // Without a water thing that holds it, the place gave the water.
-                        if let Some(w) = water_thing(f, facts, water) {
-                            o.consume(false, &w, Some(water));
-                        }
+                        o.water(false, p, f, water_needed(cls, f, facts));
+                        o.turn(false, p, t, if kneaded { &["kneaded"] } else { &[] });
                     }
                     None => {
                         if s.keys().iter().any(|k| k == "kneadable") {
-                            let mut s2 = s.clone();
-                            s2.labels.insert(FoodLabel::Kneaded);
-                            if spoil {
-                                s2.spoil = s2.spoil.max(0.5);
-                            }
-                            o.set(false, p, s2);
+                            o.mark(false, p, &["kneaded"], &[]);
                         }
                     }
                 }
@@ -129,243 +138,137 @@ pub fn outcome(
         }
         ("cook" | "smoke", Some(p), Some(s)) => {
             if let Some(m) = c.and_then(|c| c.method.as_deref()).and_then(CookMethod::of) {
-                let frac = match kind.as_str() {
-                    "full" => 1.0,
+                let times = match kind.as_str() {
                     "under" | "partial" => 0.6,
                     "burnt" => 2.0,
                     _ => 1.0,
                 };
-                let mut done = cook_apply(s, m, frac);
-                if kind == "burnt" && m == CookMethod::Boil {
-                    done.state.labels.insert(FoodLabel::Burnt);
-                }
-                let water = water_needed(cls, f, facts);
-                let mut m1 = if done.transformed {
-                    // What is left of the mass when the row says it (groceries lose water); else by the method.
-                    let k = s
-                        .def()
-                        .and_then(|d| d.yield_.get("cook").copied())
-                        .unwrap_or(match m {
-                            CookMethod::Boil => {
-                                1.0 + s
-                                    .def()
-                                    .and_then(|d| d.needs_water.get("boil").copied())
-                                    .unwrap_or(0.0)
-                            }
-                            CookMethod::Bake => 0.85,
-                            _ => 1.0,
-                        });
-                    mass * k
-                } else {
-                    let k: f64 = match m {
-                        CookMethod::Fry | CookMethod::Roast | CookMethod::Bake => 0.75,
-                        CookMethod::Smoke => 0.6,
-                        _ => 1.0,
-                    };
-                    // Fat drips off raw meat on dry heat: 9000 kcal per kg of fat.
-                    if matches!(m, CookMethod::Fry | CookMethod::Roast | CookMethod::Bake)
-                        && s.def().is_some_and(|d| d.has("raw_meat"))
-                    {
-                        let drip = data().spoil.drip_kcal_share * done.state.kcal_kg;
-                        done.state.kcal_kg -= drip;
-                        done.state.dry_share = (done.state.dry_share - drip / 9000.0).max(0.0);
-                    }
-                    // No more leaves than the water there is.
-                    mass * k.max(s.dry_share)
-                };
-                done.state = done.state.at_mass(mass, m1);
-                // The fat of the pan is used up and goes into the food.
+                o.water(deferred, p, f, water_needed(cls, f, facts));
+                // The fat of the pan goes into the food.
                 if m == CookMethod::Fry {
                     if let Some(fat) = f.get(Role::Material).and_then(|id| facts.thing(id)) {
-                        let fat_kg = fat.mass().min(0.02);
-                        if let Some(ff) = fat.food.as_ref().filter(|_| fat_kg > 0.0 && m1 > 0.0) {
-                            done.state.kcal_kg =
-                                (done.state.kcal_kg * m1 + ff.kcal_kg * fat_kg) / (m1 + fat_kg);
-                            done.state.dry_share =
-                                (done.state.dry_share * m1 + ff.dry_share * fat_kg) / (m1 + fat_kg);
-                            done.state.poisonous |= ff.poisonous;
-                            m1 += fat_kg;
-                        }
-                        o.consume(deferred, &fat.id, Some(fat_kg));
+                        o.pour(
+                            deferred,
+                            p,
+                            Some(fat.id.clone()),
+                            fat.mass().min(PAN_FAT_KG),
+                        );
                     }
                 }
-                if done.transformed {
-                    o.made(deferred, done.state, m1, container.clone(), vec![p.clone()]);
-                    o.consume(deferred, p, None);
-                    if water > 0.0 {
-                        if let Some(w) = water_thing(f, facts, water) {
-                            o.consume(deferred, &w, Some(water));
-                        }
-                    }
-                } else {
-                    o.set(deferred, p, done.state);
-                    if m1 != mass {
-                        o.mass(deferred, p, m1);
-                    }
-                }
+                let heat = heat_op(s, m, v.cost.passive_s * times, kind == "burnt");
+                o.matter(deferred, p, heat);
             }
         }
-        ("salt", Some(p), Some(s)) => {
-            if let Some(m) = f.get(Role::Material) {
-                o.consume(false, m, Some(salt_needed_kg(mass)));
+        ("salt", Some(p), Some(_)) => {
+            if let Some(salt) = f.get(Role::Material).and_then(|id| facts.thing(id)) {
+                let kg = salt_needed_kg(mass).min(salt.mass());
+                o.pour(false, p, Some(salt.id.clone()), kg);
             }
             if !partial {
-                let mut s2 = s.clone();
-                s2.labels.insert(FoodLabel::Salted);
-                o.set(false, p, s2);
+                o.mark(false, p, &["salted"], &[]);
             }
         }
-        ("dry", Some(p), Some(s)) => {
-            let mut s2 = s.clone();
-            if partial {
-                s2.dry = 0.5;
+        ("dry", Some(p), Some(_)) => {
+            let env = dry_env(facts);
+            if env.sun || env.fire {
+                // Taken down too early when the work went wrong.
+                let times = if partial || spoil { 0.5 } else { 1.0 };
+                o.matter(true, p, warm_op(v.cost.passive_s * times));
             } else {
-                s2.labels.insert(FoodLabel::Dried);
-                s2.dry = 1.0;
-                if spoil {
-                    s2.spoil += 0.6;
-                }
-                // Four fifths of the water this very thing holds leave it; what is dried already loses none.
-                let m1 = if s.has(FoodLabel::Dried) {
-                    mass
-                } else {
-                    mass * (1.0 - 0.8 * (1.0 - s.dry_share))
-                };
-                s2 = s2.at_mass(mass, m1);
-                o.mass(true, p, m1);
+                // The air of the place dries it, as fast as it can.
+                o.mark(false, p, &["hung"], &[]);
             }
-            o.set(true, p, s2);
         }
         ("ferment", Some(p), Some(s)) => {
-            let mut now = s.clone();
-            now.labels.insert(FoodLabel::Fermenting);
-            o.set(false, p, now.clone());
+            o.mark(false, p, &["fermenting"], &[]);
             if !partial {
                 let d = s.def();
-                let into = d.and_then(|d| d.into.get("ferment").cloned());
-                let base_spoil = if spoil { s.spoil.max(1.6) } else { s.spoil };
-                match into {
-                    Some(t) => {
-                        let w = d
-                            .and_then(|d| d.needs_water.get("ferment").copied())
-                            .unwrap_or(0.0);
-                        let water = water_needed(cls, f, facts);
-                        let mut st =
-                            new_state(&t, &[], base_spoil).yielded(s, mass, mass * (1.0 + w));
-                        st.labels.insert(FoodLabel::Fermented);
-                        if let Some(from) = water_thing(f, facts, water).filter(|_| water > 0.0) {
-                            o.consume(true, &from, Some(water));
-                        }
-                        o.made(
-                            true,
-                            st,
-                            mass * (1.0 + w),
-                            container.clone(),
-                            vec![p.clone()],
-                        );
-                        o.consume(true, p, None);
-                        if let Some(need) = d.and_then(|d| d.ferment_needs.clone()) {
-                            if let Some(salt) = facts.sorted_things().into_iter().find(|t| {
-                                t.at.reach() && t.food.as_ref().is_some_and(|x| x.food == need)
-                            }) {
-                                o.consume(true, &salt.id.clone(), Some(salt_needed_kg(mass)));
-                            }
-                        }
+                o.water(true, p, f, water_needed(cls, f, facts));
+                if let Some(need) = d.and_then(|d| d.ferment_needs.as_ref()) {
+                    if let Some(t) = facts
+                        .sorted_things()
+                        .into_iter()
+                        .find(|t| t.at.reach() && t.food.as_ref().is_some_and(|x| &x.food == need))
+                    {
+                        let kg = salt_needed_kg(mass).min(t.mass());
+                        o.pour(true, p, Some(t.id.clone()), kg);
                     }
-                    None => {
-                        let mut st = now;
-                        st.labels.remove(&FoodLabel::Fermenting);
-                        st.labels.insert(FoodLabel::Fermented);
-                        st.ferm = 1.0;
-                        st.spoil = base_spoil;
-                        o.set(true, p, st);
+                }
+                if spoil {
+                    // It did not turn into what was wanted; what the germs make of it is theirs.
+                    o.mark(true, p, &[], &["fermenting"]);
+                } else {
+                    if let Some(t) = d.and_then(|d| d.into.get("ferment")) {
+                        o.turn(true, p, t, &[]);
                     }
+                    o.mark(true, p, &["fermented"], &["fermenting"]);
                 }
             }
         }
-        ("grind" | "churn", Some(p), Some(s)) => {
-            let share = match kind.as_str() {
-                "full" => 1.0,
-                "partial" => 0.5,
-                "spoil" => 0.7,
-                _ => 0.5,
-            };
-            let d = s.def();
-            let rate = if result == "grind" {
-                0.95
-            } else {
-                d.and_then(|d| d.yield_.get("churn").copied())
-                    .unwrap_or(0.04)
-            };
-            match d.and_then(|d| d.into.get(result).cloned()) {
-                Some(t) => {
-                    // What the mill loses is lost matter; the butter holds what the milk held of fat.
-                    let kept = if result == "grind" { 1.0 } else { rate };
-                    o.made(
-                        false,
-                        new_state(&t, &[], s.spoil).yielded(s, 1.0, kept),
-                        mass * share * rate,
-                        container.clone(),
-                        vec![p.clone()],
-                    );
-                    if share < 1.0 {
-                        o.mass(false, p, mass * (1.0 - share));
-                    } else {
-                        o.consume(false, p, None);
-                    }
+        ("grind", Some(p), Some(s)) => {
+            if let Some(t) = s.def().and_then(|d| d.into.get("grind")) {
+                let share = match kind.as_str() {
+                    "full" => 1.0,
+                    "spoil" => 0.7,
+                    _ => 0.5,
+                };
+                if share < 1.0 {
+                    // The rest is still whole grain.
+                    let part = piece(t, share, &[], container.clone(), owner);
+                    o.cut(false, p, vec![part], None);
+                } else {
+                    o.turn(false, p, t, &[]);
                 }
-                None => {
-                    let mut s2 = s.clone();
-                    s2.labels.insert(FoodLabel::Peeled);
-                    o.set(false, p, s2);
+            }
+        }
+        ("churn", Some(p), Some(s)) => {
+            if let Some(t) = s.def().and_then(|d| d.into.get("churn")) {
+                let share = match kind.as_str() {
+                    "full" => 1.0,
+                    "spoil" => 0.7,
+                    _ => 0.5,
+                };
+                let mut part = piece(t, BUTTER * share, BUTTER_KINDS, container.clone(), owner);
+                for k in part.kinds.values_mut() {
+                    *k *= share;
                 }
+                // Milk churned by half still is milk.
+                let left = full.then(|| "soured_milk".to_string());
+                o.cut(false, p, vec![part], left);
             }
         }
         ("crack", Some(p), Some(s)) => {
-            let mut s2 = s.clone();
-            s2.labels.insert(FoodLabel::Peeled);
-            o.set(false, p, s2);
-            o.mass(false, p, mass * 0.45);
-        }
-        ("melt" | "chill" | "freeze" | "thaw", Some(p), Some(s)) => {
-            let mut s2 = s.clone();
-            match result {
-                "melt" => {
-                    s2.labels.insert(FoodLabel::Melted);
-                }
-                "chill" => {
-                    s2.labels.insert(FoodLabel::Chilled);
-                }
-                "freeze" => {
-                    s2.labels.insert(FoodLabel::Frozen);
-                }
-                _ => {
-                    s2.labels.remove(&FoodLabel::Frozen);
-                    s2.labels.remove(&FoodLabel::Chilled);
-                }
+            if !s.has("cracked") {
+                let part = piece("shells", SHELLS, SHELLS_KINDS, None, owner);
+                o.cut(false, p, vec![part], None);
+                o.mark(false, p, &["cracked"], &[]);
             }
-            o.set(true, p, s2);
+        }
+        // Cold needs no row: the thing lies in the cold place for the time of the act.
+        ("melt" | "thaw", Some(p), Some(_)) => {
+            o.matter(true, p, warm_op(v.cost.passive_s));
         }
         ("steep", Some(p), Some(s)) => {
-            let vessel = water_needed(cls, f, facts);
-            if let Some(t) = s.def().and_then(|d| d.into.get("steep").cloned()) {
-                o.made(
-                    true,
-                    new_state(&t, &[FoodLabel::Boiled, FoodLabel::Cooked], 0.0)
-                        .yielded(s, mass, vessel),
-                    vessel,
-                    container.clone(),
-                    vec![p.clone()],
-                );
-            }
-            o.consume(true, p, None);
-            if let Some(w) = water_thing(f, facts, vessel) {
-                o.consume(true, &w, Some(vessel));
+            o.water(true, p, f, water_needed(cls, f, facts));
+            o.matter(
+                true,
+                p,
+                MatterOp::Heat {
+                    medium: CookMethod::Boil.key().into(),
+                    seconds: v.cost.passive_s,
+                    done_k: None,
+                    into: None,
+                    marks: Vec::new(),
+                },
+            );
+            if let Some(t) = s.def().and_then(|d| d.into.get("steep")) {
+                o.turn(true, p, t, &["boiled", "cooked"]);
             }
         }
-        ("strain", Some(p), _) => {
+        ("strain", Some(p), Some(_)) => {
             if kind == "spill" {
-                o.mass(false, p, mass * 0.5);
+                let part = piece("puddle", 0.5, &[], facts.place.id.clone(), owner);
+                o.cut(false, p, vec![part], None);
             }
         }
         ("pour", Some(p), Some(s)) => {
@@ -375,14 +278,11 @@ pub fn outcome(
                 .and_then(|d| d.vessel_l)
                 .unwrap_or(mass);
             let moved = f.amount.map_or(mass, |a| a.of(mass)).min(cap);
-            o.made(
-                false,
-                s.clone(),
-                moved,
-                dest.map(|d| d.id.clone()),
-                vec![p.clone()],
-            );
-            o.consume(false, p, Some(moved));
+            if moved > 0.0 {
+                let to = dest.map(|d| d.id.clone());
+                let part = piece(&s.food, (moved / mass).min(1.0), &[], to, owner);
+                o.cut(false, p, vec![part], None);
+            }
         }
         ("set_table", Some(p), _) => {
             if let Some(place) = facts.place.id.clone() {
@@ -393,26 +293,22 @@ pub fn outcome(
                 });
             }
         }
-        ("store", Some(p), Some(s)) => {
-            let mut s2 = s.clone();
-            s2.labels.insert(FoodLabel::Stored);
-            if facts.place.cold {
-                s2.labels.insert(FoodLabel::Chilled);
-            }
-            if f.get(Role::Destination)
+        ("store", Some(p), Some(_)) => {
+            let lid = f
+                .get(Role::Destination)
                 .and_then(|id| facts.thing(id))
-                .is_some_and(|t| t.caps().iter().any(|c| c == "lid"))
-            {
-                s2.labels.insert(FoodLabel::Covered);
-            }
-            o.set(false, p, s2);
+                .is_some_and(|t| t.caps().iter().any(|c| c == "lid"));
+            let marks: &[&str] = if lid {
+                &["stored", "covered"]
+            } else {
+                &["stored"]
+            };
+            o.mark(false, p, marks, &[]);
         }
         ("eat", Some(p), Some(s)) => {
             let m = eat_mass(f, patient, facts.actor.room_kcal);
-            let share = if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 };
-            o.ingest(EntityId::Actor(me), "", s, m, share);
-            o.consume(false, p, Some(m));
-            if s.has(FoodLabel::Burnt) {
+            o.ingest(EntityId::Actor(me), "", p, s, m);
+            if s.has("burnt") {
                 o.now.push(MatEffect::Mood {
                     who: EntityId::Actor(me),
                     axis: MoodAxis::Pleasure,
@@ -421,15 +317,7 @@ pub fn outcome(
             }
         }
         ("drink", Some(p), Some(s)) => {
-            let m = drink_mass(f, patient);
-            o.ingest(
-                EntityId::Actor(me),
-                "",
-                s,
-                m,
-                if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 },
-            );
-            o.consume(false, p, Some(m));
+            o.ingest(EntityId::Actor(me), "", p, s, drink_mass(f, patient));
         }
         ("feed" | "give_drink", Some(p), Some(s)) => {
             if let Some(r) = f.get(Role::Recipient).cloned() {
@@ -438,21 +326,14 @@ pub fn outcome(
                 } else {
                     drink_mass(f, patient)
                 };
-                o.ingest(
-                    r.clone(),
-                    &format!(":{r:?}"),
-                    s,
-                    m,
-                    if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 },
-                );
-                o.consume(false, p, Some(m));
+                let suffix = format!(":{r:?}");
+                o.ingest(r, &suffix, p, s, m);
             }
         }
         ("taste", Some(p), Some(s)) => {
-            let unit = s.def().map_or(0.1, |d| d.unit_kg);
-            let m = mass.min(unit * 0.1);
-            o.ingest(EntityId::Actor(me), "", s, m, data().spoil.taste_share);
-            o.consume(false, p, Some(m));
+            let unit = s.def().map_or(mass, |d| d.unit_kg);
+            let m = mass.min(unit * data().spoil.taste_share);
+            o.ingest(EntityId::Actor(me), "", p, s, m);
             o.now.push(MatEffect::State {
                 entity: EntityId::Actor(me),
                 key: "mouth_has".into(),
@@ -471,7 +352,7 @@ pub fn outcome(
             o.now.push(MatEffect::Perceived {
                 who: me,
                 channel: Sense::Smell,
-                tag: food_level(s).key().to_string(),
+                tag: s.lump.rot().key().to_string(),
                 thing: Some(p.clone()),
             });
         }
@@ -514,8 +395,10 @@ pub fn outcome(
                         .and_then(|d| d.vessel_l)
                         .unwrap_or(f64::INFINITY);
                     let litres = milk_yield_l(&sp, minutes, share).min(cap);
-                    let st = new_state("milk", &[], if spoil { 0.5 } else { 0.0 });
-                    o.made(false, st, litres, container.clone(), vec![b.id.clone()]);
+                    let mut milk = MadeThing::new("milk", litres);
+                    milk.at = container.clone();
+                    milk.from = vec![b.id.clone()];
+                    o.now.push(MatEffect::Made(milk));
                     o.now.push(MatEffect::Num {
                         entity: b.id.clone(),
                         key: "milked_at".into(),
@@ -605,8 +488,8 @@ pub fn outcome(
             cause: cls.into(),
         });
     }
-    // Traces (none on partial, except cut and butcher).
-    if kind != "partial" || ["cut", "butcher"].contains(&cls) {
+    // Traces (none on partial, except cut).
+    if !partial || cls == "cut" {
         for t in c.map(|c| c.traces.as_slice()).unwrap_or(&[]) {
             let (sense, fade_h) = match trace_row(&data().traces, t) {
                 Ok(row) => row,
@@ -653,26 +536,87 @@ pub fn outcome(
     }
 }
 
-/// Perceived taste tag: the spoil level, or when fresh the first of burnt / raw / sour / salty.
-pub fn taste_tag(s: &FoodState) -> String {
-    let lvl = food_level(s);
-    if lvl != SpoilLevel::Fresh {
-        return lvl.key().into();
-    }
-    if s.has(FoodLabel::Burnt) {
-        "burnt".into()
-    } else if s.has(FoodLabel::Raw) {
-        "raw".into()
-    } else if s.has(FoodLabel::Fermented) {
-        "sour".into()
-    } else if s.has(FoodLabel::Salted) {
-        "salty".into()
-    } else {
-        "fresh".into()
+/// One piece that is cut off: its share of every kind, and other shares for the named ones.
+fn piece(
+    spec: &str,
+    share: f64,
+    kinds: &[(&str, f64)],
+    at: Option<EntityId>,
+    owner: Option<ActorId>,
+) -> Piece {
+    Piece {
+        spec: spec.to_string(),
+        share,
+        kinds: kinds.iter().map(|(k, x)| (k.to_string(), *x)).collect(),
+        marks: Vec::new(),
+        at,
+        owner,
     }
 }
 
-/// interrupt(done_share): the half-done product of a passive process.
+fn with_torn(mark: &'static str, torn: bool) -> Vec<&'static str> {
+    if torn {
+        vec![mark, "torn"]
+    } else {
+        vec![mark]
+    }
+}
+
+/// The food lies in the medium of the method for so long. It is done when its core reached the heat of its row.
+fn heat_op(fs: &Foodstuff, m: CookMethod, seconds: f64, burnt: bool) -> MatterOp {
+    let def = fs.def();
+    let mut marks: Vec<String> = Vec::new();
+    match m {
+        CookMethod::Boil => marks.push("boiled".into()),
+        CookMethod::Smoke => marks.push("smoked".into()),
+        _ => {}
+    }
+    if burnt {
+        marks.push("burnt".into());
+    }
+    MatterOp::Heat {
+        medium: m.key().into(),
+        seconds,
+        done_k: def.and_then(|d| d.cook.get("core_c")).map(|c| c + ZERO_C_K),
+        into: def
+            .and_then(|d| d.into.get(m.key()).or_else(|| d.into.get("cook")))
+            .filter(|t| **t != fs.food)
+            .cloned(),
+        marks,
+    }
+}
+
+/// Warmth of the sun or beside a fire, that cooks nothing.
+fn warm_op(seconds: f64) -> MatterOp {
+    MatterOp::Heat {
+        medium: "warm".into(),
+        seconds,
+        done_k: None,
+        into: None,
+        marks: Vec::new(),
+    }
+}
+
+/// Perceived taste tag: how far it rotted, or when fresh the first of burnt / raw / sour / salty.
+pub fn taste_tag(s: &Foodstuff) -> String {
+    let rot = s.lump.rot();
+    if rot != Rot::Fresh {
+        return rot.key().to_string();
+    }
+    let keys = s.keys();
+    [
+        ("burnt", "burnt"),
+        ("raw", "raw"),
+        ("fermented", "sour"),
+        ("salted", "salty"),
+    ]
+    .iter()
+    .find(|(k, _)| keys.iter().any(|x| x == k))
+    .map_or("fresh", |(_, tag)| *tag)
+    .to_string()
+}
+
+/// interrupt(done_share): what a passive process did up to now.
 pub fn interrupt(v: &FoodVerdict, done_share: f64, facts: &FoodFacts) -> Vec<MatEffect> {
     let share = done_share.clamp(0.0, 1.0);
     let Some(p) = v.frame.get(Role::Patient).and_then(|id| facts.thing(id)) else {
@@ -680,35 +624,25 @@ pub fn interrupt(v: &FoodVerdict, done_share: f64, facts: &FoodFacts) -> Vec<Mat
     };
     let Some(fs) = &p.food else { return Vec::new() };
     let c = class(&v.class);
-    match c.and_then(|c| c.passive.as_deref()) {
+    let mark = |m: &str| MatterOp::Mark {
+        add: vec![m.to_string()],
+        remove: Vec::new(),
+    };
+    let op = match c.and_then(|c| c.passive.as_deref()) {
         Some("cook") => {
             let Some(m) = c.and_then(|c| c.method.as_deref()).and_then(CookMethod::of) else {
                 return Vec::new();
             };
-            vec![MatEffect::FoodSet {
-                thing: p.id.clone(),
-                state: cook_apply(fs, m, share).state,
-            }]
+            heat_op(fs, m, share * v.cost.passive_s, false)
         }
-        Some("dry") => {
-            let mut s = fs.clone();
-            s.dry = (s.dry + share).min(1.0);
-            vec![MatEffect::FoodSet {
-                thing: p.id.clone(),
-                state: s,
-            }]
-        }
-        Some("ferment") => {
-            let mut s = fs.clone();
-            s.labels.insert(FoodLabel::Fermenting);
-            s.ferm = (s.ferm + share).min(1.0);
-            vec![MatEffect::FoodSet {
-                thing: p.id.clone(),
-                state: s,
-            }]
-        }
-        _ => Vec::new(),
-    }
+        Some("dry") => mark("hung"),
+        Some("ferment") => mark("fermenting"),
+        _ => return Vec::new(),
+    };
+    vec![MatEffect::Matter {
+        thing: p.id.clone(),
+        op,
+    }]
 }
 
 /// offer (s12 3.1.3): every class the judge allows on a perceived target, ranked.
@@ -823,10 +757,10 @@ pub(super) fn grade_of_kind(kind: &str) -> Grade {
 }
 
 impl Out<'_> {
-    pub(super) fn set(&mut self, later: bool, thing: &EntityId, state: FoodState) {
-        let e = MatEffect::FoodSet {
+    pub(super) fn matter(&mut self, later: bool, thing: &EntityId, op: MatterOp) {
+        let e = MatEffect::Matter {
             thing: thing.clone(),
-            state,
+            op,
         };
         if later {
             self.later.push(e)
@@ -835,58 +769,54 @@ impl Out<'_> {
         }
     }
 
-    pub(super) fn mass(&mut self, later: bool, thing: &EntityId, kg: f64) {
-        let e = MatEffect::Num {
-            entity: thing.clone(),
-            key: "mass_kg".into(),
-            value: kg.max(0.0),
-        };
-        if later {
-            self.later.push(e)
-        } else {
-            self.now.push(e)
+    fn mark(&mut self, later: bool, thing: &EntityId, add: &[&str], remove: &[&str]) {
+        let words = |v: &[&str]| -> Vec<String> { v.iter().map(|m| m.to_string()).collect() };
+        self.matter(
+            later,
+            thing,
+            MatterOp::Mark {
+                add: words(add),
+                remove: words(remove),
+            },
+        );
+    }
+
+    fn cut(&mut self, later: bool, thing: &EntityId, pieces: Vec<Piece>, left: Option<String>) {
+        self.matter(later, thing, MatterOp::Cut { pieces, left });
+    }
+
+    /// The same matter under another name.
+    fn turn(&mut self, later: bool, thing: &EntityId, spec: &str, marks: &[&str]) {
+        self.matter(
+            later,
+            thing,
+            MatterOp::Become {
+                spec: spec.to_string(),
+                marks: marks.iter().map(|m| m.to_string()).collect(),
+            },
+        );
+    }
+
+    fn pour(&mut self, later: bool, into: &EntityId, from: Option<EntityId>, kg: f64) {
+        if kg > 0.0 {
+            self.matter(later, into, MatterOp::Pour { from, kg });
         }
     }
 
-    pub(super) fn consume(&mut self, later: bool, thing: &EntityId, kg: Option<f64>) {
-        let e = MatEffect::Consumed {
-            thing: thing.clone(),
-            kg,
-            count: None,
-        };
-        if later {
-            self.later.push(e)
-        } else {
-            self.now.push(e)
-        }
+    /// Water of a thing that holds enough, else of the place.
+    fn water(&mut self, later: bool, into: &EntityId, f: &FoodFrame, kg: f64) {
+        let from = water_thing(f, self.facts, kg);
+        self.pour(later, into, from, kg);
     }
 
-    pub(super) fn made(
-        &mut self,
-        later: bool,
-        food: FoodState,
-        kg: f64,
-        at: Option<EntityId>,
-        from: Vec<EntityId>,
-    ) {
-        let mut m = MadeThing::new(&food.food, kg);
-        m.at = at;
-        m.from = from;
-        m.food = Some(food);
-        if later {
-            self.later.push(MatEffect::Made(m))
-        } else {
-            self.now.push(MatEffect::Made(m))
-        }
-    }
-
+    /// 'm' kg of a thing go down: what they do to the eater, then the matter itself.
     pub(super) fn ingest(
         &mut self,
         eater: EntityId,
         suffix: &str,
-        fs: &FoodState,
+        thing: &EntityId,
+        fs: &Foodstuff,
         m: f64,
-        share: f64,
     ) {
         let (kcal, ml) = nutrition(fs, m);
         let salt = self.facts.place.salt_water && fs.food == "water";
@@ -910,11 +840,7 @@ impl Out<'_> {
                 delta: ml,
             });
         }
-        if fs.food == "water"
-            && !fs.has(FoodLabel::Boiled)
-            && !self.facts.place.water_clean
-            && !salt
-        {
+        if fs.food == "water" && !fs.has("boiled") && !self.facts.place.water_clean && !salt {
             self.now.push(MatEffect::FoulWater { who: eater.clone() });
         }
         let eth = ethanol_g(fs, m);
@@ -924,11 +850,14 @@ impl Out<'_> {
                 ethanol_g: eth,
             });
         }
-        if let Some(p) = roll_poison(self.dice, suffix, fs, share, self.facts.now_min) {
+        if let Some(p) = roll_poison(self.dice, suffix, fs, m, self.facts.now_min) {
             self.now.push(MatEffect::Poison {
                 who: eater,
                 poison: p,
             });
+        }
+        if m > 0.0 {
+            self.matter(false, thing, MatterOp::Swallow { kg: m });
         }
     }
 }

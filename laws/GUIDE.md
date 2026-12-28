@@ -199,7 +199,12 @@ A kind needs a name without a dot and without a slash that is no word of the boo
 Ice out of water, with `L` = 333500 J/kg at 273.15 K and `c_p` = 2100 J/(kg K) for ice: -15.866e6 - 333500 + (4181 - 2100)*(273.15 - 298.15) = -16.251525e6 J/kg. Without
 the last part ice would give off only 281475 J/kg at 273.15 K, and too much of it would form. If kind 2 takes up `L` when it forms, as steam does, write `+ L`.
 
-`checks` of a book are tests on kinds. The shipped one compares `h` of what holds C, H, O, N, S with the heat its elements can give.
+The book ships this kind as `frozen_water`.
+
+`checks` of a book are tests on kinds. The two shipped ones compare `h` of what holds C, H, O, N, S with the heat its elements can give: one for up to 0.056 N, where
+`fuel.heating_value` was measured, the other for 0.056 to 0.2 N, with the same coefficients carried on. Above that nothing is tested.
+
+The shipped tag `binds_water` stands at the kinds that hold water fast: `protein`, `germs`, `starch`, `dry_wood`. The laws of matter (15) read it as `a.kg.binds_water`; a dry kind of your own that soaks up water gets it too.
 
 <!-- keys: check -->
 | Key of a check | What it holds |
@@ -1119,6 +1124,7 @@ Until then everything stands in one open space: no walls hold back a signal, and
 * A speed of a carrier that jumps on the way, or is 0 only in a very narrow stretch, is found only roughly.
 * The same exchange written twice is found only if both laws name the same `path` and the same kind or tag.
 * Constant friction without a condition that ends it at rest can push a little to and fro. Let friction hang on the speed, as dry friction does in section 7.
+* What the laws of matter leave out stands in section 15.
 
 ## 14. The shipped laws and carriers
 
@@ -1148,6 +1154,16 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `comes.apart` | Event: a body that has become too wide stops; its motion goes into `held` | `a.flat` `a.held` `a.open` `a.size` `a.v0` `a.vx` `a.vz` `a.whole` | none |
 | `strikes.ground` | Event: a body that comes down to `z` = 0 stops; its motion goes into `held` | `a.held` `a.open` `a.v0` `a.vx` `a.vz` `a.z` | none |
 | `weight.fails` | Event: a planet with more heat than its weight can hold flies apart; sends `ground_leaves` | `a.apart` `a.core` `a.core_r` `a.flying` `a.radius` `a.to_motion` | none |
+| `piece.cools` | a piece takes the temperature of what lies around it, through its own inside, the film at its surface and heat rays | `a.inner_k` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `air` |
+| `water.freezes` | water turns to `frozen_water` and back, at the point that belongs to how dry the rest is | `a.kg.water` `a.skin` | none |
+| `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
+| `germs.die` | germs turn to protein again: slowly by age, at once in heat | `a.kg.germs` | none |
+| `eaten.in.air` | germs eat protein with the oxygen that gets in from `b`, and grow | `a.kg.protein` `a.skin` `b.press` `l.touch` | none |
+| `eaten.without.air` | germs eat the rest of the protein without oxygen, half as fast; `methane` and `ammonia` go to `b` | `a.kg.protein` `a.kg.water` `a.skin` `b.press` `l.touch` | none |
+| `starch.eaten.in.air` | the same as `eaten.in.air` for starch, but no germs grow of it | `a.kg.starch` `a.skin` `b.press` `l.touch` | none |
+| `starch.eaten.without.air` | the same for starch without oxygen | `a.kg.starch` `a.kg.water` `a.skin` `b.press` `l.touch` | none |
+| `fat.eaten.in.air` | the same for fat; without oxygen fat is not eaten | `a.kg.fat` `a.skin` `b.press` `l.touch` | none |
+| `germs.settle` | germs fall out of the air `b` on the piece, as many as that air holds | `a.skin` `b.falls_in` `b.kg.germs` `b.press` `l.touch` | `air` |
 
 What the shipped carriers send and what is felt of them. `within` is in the unit of what is sent, `least` in that of what is felt; "none" means no limit. All of them are told anew after a change by `step`.
 
@@ -1162,3 +1178,74 @@ What the shipped carriers send and what is felt of them. `within` is in the unit
 | `ground_leaves` | `v` m s^-1 | `speed` m s^-1 | none | none | 0.1 | no |
 
 So `radiant_heat` of `P` watts is felt only up to the distance at which `P/(4*pi*r^2)` is 0.5 W m^-2: 13 W reach 1.4 m, 1000 W reach 12.6 m. Farther away it warms nothing, and what was sent stays under way.
+
+## 15. Matter: one notion for all that was alive, and for the rest
+
+**A piece of matter is a list of kinds in kg, its heat, a few numbers of its shape, and its age.** A dead body, a joint of meat, a loaf, a log and a stone are the same sort of node and stand under the
+same laws. What it was in life is read by no law, and neither is its age. Fresh, rotten, frozen and dry are read off the kinds when somebody asks; nobody stores them.
+
+One inner node is the piece, one outside node is what lies around it, one link joins them. `matter.json` holds six samples (`body`, `joint`, `strip`, `loaf`, `log`, `warm_stone`) and `lump`, the pattern by which the
+engine runs every piece: there the host tells what lies around (16). The air of the samples is that of Earth, an example and no rule.
+
+| Word | Where | What it holds |
+|---|---|---|
+| `skin`, `size`, `thick` | piece | surface, breadth, and thickness through which heat and water must go |
+| `inner_k` | piece | how well its inside leads heat: flesh 0.5, wood 0.15, stone 2.5 W/(m K) [unverified] |
+| `bare` | piece | 1 for cut meat, about 0.1 for whole hide [unverified] |
+| `wind`, `fluid_k`, `fluid_nu`, `fluid_a`, `fluid_swell`, `press` | around | speed, heat conductivity, viscosity, heat diffusivity, swelling (1/T for a gas) and pressure of air, water or ground alike |
+| `steam_D`, `falls_in` | around, only a gas | how fast water vapour spreads in it, and how fast dust settles out of it |
+| `touch`, `view` | link | 1 if the whole skin touches, and sees, what lies around |
+
+* The laws hold no number of the air of Earth: work these words out of the gases, the pressure and the temperature of the place. The rates of the germs are those of germs of the Earth.
+* **What is missing stops only its own law.** Water and ground give no `steam_D` and no `falls_in`: nothing dries there and no germs settle, but the piece cools, freezes and rots. Without air give `fluid_k` 1e-9 W/(m K) and no `press`:
+  then little more than heat rays acts, and nothing rots.
+* A kind that a law uses up must stand under `stuff` or come later by another law or by a hand; without `germs` in the piece and in the air nothing rots.
+* Do not give a piece a `lid` or its link a `draught`: `radiate` and `carried.by.air` would tell the heat of `piece.cools` twice. The hearths still use those two, so for now there are two ways to tell heat that goes to the air.
+* `salt` is there so that the mass of salted food closes. No law reads it yet.
+
+By hand for `warm_stone`: 10 kg of rock at 37 C in air of 15 C. Film 5.4 and rays 5.8 W/(m^2 K) at the surface and 0.2/(6 x 2.5) m^2 K/W inside make 1.46 W/K over 0.15 m^2, so it has about 28.0 C after 1 h and 19.7 C after 3 h.
+
+### Known limits of matter
+
+* One node has one temperature, the mean. The resistance of the inside is in the law, the core is not: it stays warmer than the mean for hours, in a carcass of tons for days, so its rot in the first days comes out too slow.
+* `skin`, `size` and `thick` do not shrink while the piece rots. What is left at the end dries and cools a little too fast.
+* Fat ends when the germs die, so most of the fat of a body stays for ever. The slow chemistry of fat and protein over centuries is not there.
+* Rot without air ends at methane and carbon dioxide at once. In nature acids and alcohol come first. Mass and elements close, the products are too simple. The way of protein takes up about 1.0 MJ per kg, a small difference of large numbers of which even the
+  sign is not certain [unverified].
+* There is one group of germs and no moulds, which go on in drier food, so half-dry food keeps too well here. Germs eat no `dry_wood`.
+* There are no insects, so carrion in the warm open is lost too slowly.
+* In a place without any air ice does not turn to vapour, for `water.dries` sleeps without `press`; `why` says so.
+* The boiling part of `water.dries` counts a water activity below 0.05 as 0.05, so the last grams of bound water leave a little too early.
+* Salt does not hold germs back, and smoke does nothing. Sulphur is left out, so `ammonia` is the only gas that smells.
+
+## 16. For a program that drives a world
+
+A program can hold a world of its own and tell it what lies around. That is not reached by files or by `we laws`; the calls are those of `we_laws::World`. In such a hosted world each outside node stands in a room, which is only a name.
+
+| Call | What it does |
+|---|---|
+| `tell(room, kelvin)` | tells the temperature of a room, and nothing else |
+| `tell_around(room, around)` | tells temperature, kinds and words of a room at once. Of the kinds only the ratios matter. The kinds that the text gives to the outside node then do not count; a word that is not told keeps the value of the text |
+| `place_in(id, thing, rooms)` | places a thing whose outside nodes stand in these rooms |
+| `take(node, share)` | takes a share of every kind, and other shares for named kinds, with their heat, out of a node: a `Lot`. A kind that is not named goes along with the common share |
+| `pour(node, lot)` | puts a lot into a node that is there; the heats mix |
+| `place_lot(id, thing, rooms, lots)` | places a thing and fills its nodes from lots, with their heat, states and age |
+| `outside_gain(node)` | what an outside node has gained since it was placed, by kind; below 0 is what it gave |
+
+* What is told is no flow: nothing is booked. What a piece gave to the room or took from it stands in the account of the outside node. Read it before the world is dropped, else that mass is lost.
+* **The shape does not go along with a lot**, for `par` cannot change in a running world. Whoever divides a piece takes all of it (share 1) and places each part, the rest too, with a shape of its own.
+* What is taken and what is left add up to the smallest amount of the ledger. So an old carcass gives old meat: the germs, the lost protein and the temperature go along.
+
+| Call | What is refused, with the world as it was | What to do |
+|---|---|---|
+| `tell_around` | a world that is not hosted | make it with `World::hosted` |
+| `tell_around` | an unknown kind or word; a word in another unit | describe it in the book first; the unit of the book |
+| `tell_around` | a number that is not finite, less than nothing of a kind, a temperature that is not above 0 K | mend the number |
+| `tell_around` | other names than at the first telling of this room | tell the same kinds and words each time, 0 for a kind that is gone; or take another room |
+| `place_in`, `place_lot` | an outside node without a room, or a room that was not told yet | name the room and tell it first |
+| `take` | a share below 0 or above 1 | a share from 0 to 1 |
+| `take`, `pour` | an outside node | only what is inside can be taken or filled |
+| `take`, `pour` | a node that moves, or one whose stores of energy or `height` are not 0 | bring it to rest and empty the stores first |
+| `pour` | a lot whose states differ from those of the node | pour only what is in the same state |
+| `place_lot` | what `place_in` or `pour` refuses | as there |
+| `Lot::at` | an unknown kind, less than nothing of one, a temperature that is not finite or not above 0 K | mend the number |

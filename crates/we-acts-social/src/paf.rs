@@ -55,9 +55,10 @@ keyed_enum!(
         Destination => "destination", Recipient => "recipient", Place => "place", Partners => "partners", Audience => "audience" });
 
 keyed_enum!(
-    /// What an fx row changes.
+    /// What an fx row changes. `Rite`: what is done with a dead body, whose delta is the way of it (key `body`) and who
+    /// is the place it is brought to (key `place`); the world does it to the remains.
     FxWhat { Mood => "mood", Tie => "tie", Skill => "skill", Owner => "owner", State => "state", Wound => "wound", Known => "known",
-        Record => "record", Need => "need" });
+        Record => "record", Need => "need", Rite => "rite" });
 
 keyed_enum!(
     /// Class groups.
@@ -87,7 +88,8 @@ keyed_enum!(
     DurationKey { FastDays => "fast.days", MourningDays => "mourning.days", WalkDestination => "walk.destination" });
 
 keyed_enum!(
-    /// Kinds of entities the world reports.
+    /// Kinds of entities the world reports. A corpse is a dead person, named as himself or by the thing that is left
+    /// of him.
     EKind { Person => "person", Beast => "beast", Thing => "thing", Place => "place", Corpse => "corpse" });
 
 /// One fx row: (who, what, key, delta token).

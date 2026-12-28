@@ -513,7 +513,8 @@ fn settle_due(
 /// instant are dead before the first estate is settled, so they do not inherit from each other. Then each has his
 /// `PersonDied` with what follows from it (`estate::after_death`). A death of a wound somebody made turns his open case
 /// into a killing (`law::requalify`): this is the one place every death goes through, on screen, off screen and in a
-/// skip.
+/// skip. Last, when nobody asks the bodies any more, the dead are laid down as matter (`remains::lay`); whom a scene holds is
+/// laid by the scene.
 pub fn apply_deaths_at(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -550,6 +551,11 @@ pub fn apply_deaths_at(
         for (who, _) in &dead {
             out.extend(crate::law::requalify(st, *who).into_iter().map(|e| (at, e)));
         }
+        let mut laid = Vec::new();
+        for (who, _) in &dead {
+            crate::remains::lay_down(st, *who, at, &mut laid);
+        }
+        out.extend(laid.into_iter().map(|e| (at, e)));
     }
     out
 }

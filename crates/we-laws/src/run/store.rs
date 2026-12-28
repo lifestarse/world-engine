@@ -171,6 +171,12 @@ impl Stores {
             .values()
             .filter_map(move |s| Some((*s, self.row(*s)?)))
     }
+    /// The stores whose names begin with `start`, sorted by name. Nobody else is looked at.
+    pub fn starting<'a>(&'a self, start: &'a str) -> impl Iterator<Item = (&'a str, SlotId)> + 'a {
+        let from = self.index.range(start.to_string()..);
+        from.take_while(move |(name, _)| name.starts_with(start))
+            .map(|(name, s)| (name.as_str(), *s))
+    }
     /// None only for a place of another table.
     pub fn row(&self, s: SlotId) -> Option<&StoreRow> {
         self.rows.get(usize::try_from(s.0).ok()?)

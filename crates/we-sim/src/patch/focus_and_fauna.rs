@@ -1,6 +1,18 @@
 //! The minute step of a patch: walking, hunting, arrivals and light, the action gate, what the focus perceives, and its known contacts.
 
 use super::*;
+use we_contracts::lump::{Lump, Was};
+use we_core::time::{Instant, STD_DAY_MINUTES};
+
+/// Energy of a kg of a whole dead body, kcal: of the substances it is made of.
+fn kcal_per_kg(prey: &PatchCreature, at: Instant) -> f64 {
+    let fat_kg = we_contracts::makeup::data().bodies.beast_fat * prey.kg;
+    let was = Was {
+        species: Some(prey.species.clone()),
+        person: prey.known_as,
+    };
+    Lump::of_body(prey.kg, fat_kg, 0.0, None, at, was).map_or(0.0, |l| l.kcal() / l.kg())
+}
 
 impl PatchRun {
     /// Sets a walking target (s10 4.5 `go`): bearing in degrees (0 = +x, 90 = +y), metres > 0.
@@ -121,6 +133,24 @@ impl PatchRun {
         Ok(())
     }
 
+    /// Creature `v` is dead from this minute on. `by` is the hunter and the kg he swallowed.
+    fn dies(&mut self, v: usize, by: Option<(u32, f64)>) {
+        let minute = self.minute;
+        let c = &mut self.creatures[v];
+        c.alive = false;
+        let row = PatchDead {
+            hunter: by.map(|(id, _)| id),
+            victim: c.id,
+            species: c.species.clone(),
+            person: c.known_as,
+            kg: c.kg,
+            eaten_kg: by.map_or(0.0, |(_, kg)| kg),
+            minute,
+        };
+        self.dead.push(row);
+    }
+
+    /// Who has an empty stomach kills what he meets and eats what the stomach holds; the rest lies there.
     pub(super) fn hunt(&mut self) {
         let now = self.minute;
         if !self
@@ -144,7 +174,7 @@ impl PatchRun {
             }
             for &h in &here {
                 let hunter = &self.creatures[h];
-                if !hunter.alive || hunter.eats.is_empty() || hunter.full_until > now {
+                if !hunter.alive || hunter.eats.is_empty() || hunter.gut_kcal > 0.0 {
                     continue;
                 }
                 let (eats, medium) = (hunter.eats.clone(), hunter.medium);
@@ -165,14 +195,16 @@ impl PatchRun {
                         continue;
                     }
                     if self.r() < ATTACK {
-                        let (hid, vid, focus) = (
-                            self.creatures[h].id,
-                            self.creatures[v].id,
-                            self.creatures[v].is_focus,
-                        );
-                        self.creatures[v].alive = false;
-                        self.creatures[h].full_until = now + DIGEST;
-                        self.kills.push((hid, vid, now));
+                        let (hunter, prey) = (&self.creatures[h], &self.creatures[v]);
+                        let holds = we_contracts::animals::animals()
+                            .get(&hunter.species)
+                            .map_or(0.0, |r| r.stomach * hunter.kg);
+                        let eaten_kg = holds.min(prey.kg);
+                        let at = Instant::at_minute(self.origin + now);
+                        let gut_kcal = eaten_kg * kcal_per_kg(prey, at);
+                        let (hid, focus) = (hunter.id, prey.is_focus);
+                        self.creatures[h].gut_kcal = gut_kcal;
+                        self.dies(v, Some((hid, eaten_kg)));
                         if focus {
                             self.fatal = Some(Fatal {
                                 cause: FatalCause::Predator,
@@ -223,7 +255,7 @@ impl PatchRun {
         if minutes > 0 && !self.body_alive() {
             return Err(SimError::NotAllowed("no_body"));
         }
-        self.kills.clear();
+        self.dead.clear();
         let mut out = Vec::new();
         for _ in 0..minutes {
             self.minute += 1;
@@ -238,8 +270,13 @@ impl PatchRun {
                     continue;
                 }
                 if self.creatures[i].dies_at.is_some_and(|d| d <= now) {
-                    self.creatures[i].alive = false;
+                    self.dies(i, None);
                     continue;
+                }
+                let c = &mut self.creatures[i];
+                if c.gut_kcal > 0.0 {
+                    let burnt = we_body::needs::kleiber_kcal_day(c.kg) / STD_DAY_MINUTES as f64;
+                    c.gut_kcal = (c.gut_kcal - burnt).max(0.0);
                 }
                 if self.r() < 0.5 {
                     continue;

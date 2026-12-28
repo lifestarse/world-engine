@@ -95,9 +95,7 @@
    "sign": {
     "sight": "small"
    },
-   "traces": [
-    "peelings"
-   ],
+   "traces": [],
    "result": "peel",
    "fail": {
     "-1": "partial",
@@ -153,7 +151,6 @@
     "smell": "blood"
    },
    "traces": [
-    "offal",
     "blood"
    ],
    "result": "gut",
@@ -246,10 +243,7 @@
     "sight": "medium",
     "smell": "blood"
    },
-   "traces": [
-    "blood",
-    "offal"
-   ],
+   "traces": [],
    "result": "butcher",
    "fail": {
     "-1": "partial",
@@ -908,9 +902,7 @@
    "sign": {
     "sight": "small"
    },
-   "traces": [
-    "shells"
-   ],
+   "traces": [],
    "result": "crack",
    "fail": {}
   },
@@ -1289,9 +1281,7 @@
    "sign": {
     "sight": "small"
    },
-   "traces": [
-    "puddle"
-   ],
+   "traces": [],
    "result": "strain",
    "fail": {
     "-1": "partial",
@@ -1866,14 +1856,6 @@
    "sense": "sight",
    "fade_h": 48
   },
-  "peelings": {
-   "sense": "sight",
-   "fade_h": 72
-  },
-  "offal": {
-   "sense": "smell",
-   "fade_h": 96
-  },
   "blood": {
    "sense": "sight",
    "fade_h": 120
@@ -1885,10 +1867,6 @@
   "flour_dust": {
    "sense": "sight",
    "fade_h": 24
-  },
-  "shells": {
-   "sense": "sight",
-   "fade_h": 720
   },
   "stew_smell": {
    "sense": "smell",
@@ -1913,10 +1891,6 @@
   "byre_smell": {
    "sense": "smell",
    "fade_h": 6
-  },
-  "puddle": {
-   "sense": "sight",
-   "fade_h": 3
   },
   "crumbs": {
    "sense": "sight",

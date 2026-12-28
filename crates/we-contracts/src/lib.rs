@@ -9,6 +9,7 @@ mod macros;
 
 pub mod actions;
 pub mod acts;
+pub mod animals;
 pub mod arena;
 pub mod body;
 pub mod config;
@@ -22,6 +23,8 @@ pub mod genesis;
 pub mod items;
 pub mod keys;
 pub mod laws;
+pub mod lump;
+pub mod makeup;
 pub mod matter;
 pub mod perception;
 pub mod polity;
@@ -37,9 +40,9 @@ pub mod world;
 pub mod world_acts;
 
 #[cfg(test)]
-mod proptests;
-#[cfg(test)]
 mod port_stubs;
+#[cfg(test)]
+mod proptests;
 
 pub use error::{ContractError, ContractResult, PortError, PortResult};
 pub use validate::{from_value, parse, to_json, Record};
@@ -49,8 +52,8 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[keys::FAUNA_SPECIES_DOMAIN];
 /// Event kinds owned by this crate (none: contracts emit nothing).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
 
-/// Everything a downstream crate usually needs. `laws` and `matter` are left out on purpose: their short
-/// names (`Thing`, `Edge`, `Limit`) are imported by path.
+/// Everything a downstream crate usually needs. `laws`, `matter`, `makeup` and `animals` are left out on
+/// purpose: their short names (`Thing`, `Edge`, `of`, `data`) are imported by path.
 pub mod prelude {
     pub use crate::actions::*;
     pub use crate::acts::*;
@@ -66,6 +69,7 @@ pub mod prelude {
     pub use crate::genesis::*;
     pub use crate::items::*;
     pub use crate::keys::*;
+    pub use crate::lump::*;
     pub use crate::perception::*;
     pub use crate::ports::*;
     pub use crate::scales::*;

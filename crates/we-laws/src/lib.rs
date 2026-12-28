@@ -43,6 +43,6 @@ pub use check::{check, Checked, RowReport};
 pub use error::{Gap, LawsError};
 pub use formula::Library;
 pub use quantity::Quantity;
-pub use run::World;
+pub use run::{Around, Grains, Lot, Share, World};
 pub use source::Sources;
 pub use unit::{Dim, Units};

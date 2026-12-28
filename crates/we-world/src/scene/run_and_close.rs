@@ -92,6 +92,7 @@ impl<S: EventStore> Engine<S> {
             if !self.person_lives(*pid) {
                 let evs = we_sim::estate::hand_over(&mut self.st, &self.or, *pid, at);
                 self.log_sim(evs);
+                self.lay_down(*pid, &stood, at);
             }
         }
         self.act_on_fear(&mut run.scene, released, at);
@@ -121,6 +122,31 @@ impl<S: EventStore> Engine<S> {
             self.open_pursuit(p);
         }
         Ok(())
+    }
+
+    /// Lays down as matter the body of somebody who died in the scene, where the scene left him; `stood`: the
+    /// points of those who did not get off the arena.
+    fn lay_down(&mut self, pid: PersonId, stood: &[(ActorId, we_core::geo::Xy)], at: Instant) {
+        let bodily = self.st.people.get(pid).is_some_and(|p| p.body.is_some());
+        let item = we_sim::remains::lay(&mut self.st, pid, at);
+        let point = stood
+            .iter()
+            .find(|(a, _)| *a == ActorId::Person(pid))
+            .map(|(_, p)| *p);
+        if let (Some(p), Some(it)) = (point, item.and_then(|i| self.st.items.get_mut(i))) {
+            if let ItemAt::Place { pos, .. } = &mut it.at {
+                *pos = Some(p);
+            }
+        }
+        // Whose body was laid down before, or never known, tells nothing new.
+        if bodily {
+            self.log_sim(vec![we_sim::SimEvent::Remains {
+                who: Some(pid),
+                species: None,
+                item,
+                at,
+            }]);
+        }
     }
 
     /// Runs every scene moment that is due and decided. Returns whether anything happened.

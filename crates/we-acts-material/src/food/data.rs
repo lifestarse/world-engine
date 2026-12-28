@@ -1,9 +1,10 @@
-//! Food tables (s12 3.1.1): foods (38 rows), tools, classes (40), traces and the spoilage constants,
-//! embedded and validated once (s12 3.1.6).
+//! Food tables (s12 3.1.1): foods (what people know of them and do with them), tools, classes (40), traces and the
+//! constants of illness, drying and fermenting, embedded and validated once (s12 3.1.6).
 //!
-//! Sources kept from the original tables: USDA SR orders of magnitude for kcal and water [unverified],
-//! the Q10 rule of microbial growth (Q10 2-3), WHO mature breast milk 65-70 kcal/100 mL, food-poisoning
-//! epidemiology orders for the risk per meal [unverified].
+//! What a food is made of, its energy, water and germs stand in 'we_contracts::makeup', not here.
+//!
+//! Sources kept from the original tables: WHO mature breast milk 65-70 kcal/100 mL, food-poisoning epidemiology
+//! orders for onset and duration [unverified].
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -95,28 +96,14 @@ pub const STEP_ROLES: &[&str] = &[
     "place",
 ];
 
-/// Spoil kind of a food.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SpoilKind {
-    Rot,
-    Mould,
-    Sour,
-    None,
-}
-
 /// One food row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FoodDef {
-    pub kcal_100g: f64,
-    pub water_pct: f64,
     pub unit_kg: f64,
     pub props: Vec<String>,
-    pub shelf_h: f64,
-    pub spoil_kind: SpoilKind,
-    pub raw_risk: f64,
-    /// Base minutes per method for 1 kg; "core_c" is informational.
+    /// Base minutes per method for 1 kg. "core_c" is no method: the temperature inside, C, at which it is done.
+    /// Water is done when the germs in it are dead; at its boiling point it would never be, thin air lowers that.
     #[serde(default)]
     pub cook: BTreeMap<String, f64>,
     #[serde(default)]
@@ -130,11 +117,7 @@ pub struct FoodDef {
     #[serde(default)]
     pub ferment_needs: Option<String>,
     #[serde(default)]
-    pub sours_into: Option<String>,
-    #[serde(default)]
     pub melt_c: Option<f64>,
-    #[serde(default)]
-    pub ethanol_g_per_kg: f64,
 }
 
 impl FoodDef {
@@ -289,18 +272,10 @@ pub struct ChillC {
     pub freeze_c: f64,
 }
 
-/// spoil.json: spoilage, storage and poisoning constants (s12 3.1.2).
+/// spoil.json: constants of poisoning, drying, fermenting, cold and salting (s12 3.1.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpoilFile {
-    pub q10: f64,
-    pub ref_c: f64,
-    pub freeze_c: f64,
-    pub frozen_rate: f64,
-    pub max_c: f64,
-    pub life_mult: BTreeMap<String, f64>,
-    pub levels: Vec<(String, f64)>,
-    pub risk_permille: BTreeMap<String, f64>,
-    pub kind_risk: BTreeMap<String, f64>,
     pub onset_min: BTreeMap<String, (f64, f64)>,
     pub severity_cut: BTreeMap<String, f64>,
     pub rotten_shift: f64,
@@ -310,17 +285,12 @@ pub struct SpoilFile {
     pub spit_cut: f64,
     pub vomit_window_min: f64,
     pub vomit_cut: f64,
-    pub boil_kills_raw: bool,
     pub dry_rate: DryRate,
     pub ferment_c: FermentC,
     pub chill: ChillC,
     pub salt_frac: f64,
-    pub burn_after: f64,
-    pub under_cook_risk_share: f64,
     /// Risk of one meal of a thing that is itself toxic, per mille \[unverified\].
     pub poisonous_permille: f64,
-    /// Share of its energy raw meat loses as dripping fat on dry heat, 0..1 \[unverified\].
-    pub drip_kcal_share: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -375,32 +345,21 @@ impl FoodData {
                     e.push(format!("food {id}: unknown prop {p}"));
                 }
             }
-            if !(f.kcal_100g >= 0.0
-                && (0.0..=100.0).contains(&f.water_pct)
-                && f.unit_kg > 0.0
-                && f.shelf_h >= 0.0
-                && f.raw_risk >= 0.0)
-            {
-                e.push(format!("food {id}: numbers out of range"));
+            if !(f.unit_kg > 0.0) {
+                e.push(format!("food {id}: unit_kg is not above 0"));
             }
-            for t in f
-                .into
-                .values()
-                .chain(f.sours_into.iter())
-                .chain(f.ferment_needs.iter())
-            {
+            let heated = f.cook.keys().any(|k| k != "core_c" && k != "dry");
+            if (heated || f.has("cookable")) && !f.cook.contains_key("core_c") {
+                e.push(format!("food {id}: cooked without core_c"));
+            }
+            // The matter of what is butchered is that of the animal it was.
+            if !f.has("butcherable") && we_contracts::makeup::of(id).is_none() {
+                e.push(format!("food {id}: no make-up row"));
+            }
+            for t in f.into.values().chain(f.ferment_needs.iter()) {
                 if !self.foods.contains_key(t) {
                     e.push(format!("food {id}: target {t} does not exist"));
                 }
-            }
-            let kind = match f.spoil_kind {
-                SpoilKind::Rot => "rot",
-                SpoilKind::Mould => "mould",
-                SpoilKind::Sour => "sour",
-                SpoilKind::None => "none",
-            };
-            if !self.spoil.kind_risk.contains_key(kind) {
-                e.push(format!("food {id}: spoil kind {kind} has no risk"));
             }
         }
         for (id, c) in &self.classes {
@@ -481,12 +440,6 @@ impl FoodData {
             e.push(format!(
                 "spoil: poisonous_permille {} is not in 0..=1000",
                 s.poisonous_permille
-            ));
-        }
-        if !(0.0..1.0).contains(&s.drip_kcal_share) {
-            e.push(format!(
-                "spoil: drip_kcal_share {} is not in 0..1",
-                s.drip_kcal_share
             ));
         }
         for k in ["spoiled", "raw", "toxic"] {

@@ -8,6 +8,7 @@
 //!   focus or folded); `acquaintance`: who knows whom by name; `witness`: who perceives a deed.
 //! * `guests`, `origin`, `homes`, `gear`, `polity`, `law`, `work`, `langs`: bridges of w1 3.16-3.26.
 //! * `estate`: what a death leaves: the heirs, the things, the debts, the news and the mourning.
+//! * `remains`: the bodies of the dead, laid down as matter.
 //! * `illness`: first cases, contagion and foul water; `species`: the species of a settlement and the draw among them.
 //! * `prices`: what food costs at a site, one price for the live, the skipped and the folded day.
 //! * `flood`: the water a hazard left at the places of a site; `lights`: the one table of lights and their burning.
@@ -52,6 +53,7 @@ pub mod patch;
 pub mod polity;
 pub mod ports;
 pub mod prices;
+pub mod remains;
 pub mod sky;
 pub mod society;
 pub mod species;

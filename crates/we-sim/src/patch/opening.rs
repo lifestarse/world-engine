@@ -3,6 +3,7 @@
 use super::*;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
+use we_contracts::animals::{animals, AnimalRow, SAPIENT};
 use we_core::id::SiteId;
 
 impl PatchGround {
@@ -96,25 +97,34 @@ pub fn split_largest_remainder(total: u64, weights: &[(String, u64)]) -> Vec<u64
     out
 }
 
-pub(super) fn diet(eats: &[&str]) -> Vec<DietItem> {
+pub(super) fn diet(eats: &[String]) -> Vec<DietItem> {
     eats.iter()
         .map(|e| {
-            if *e == "sapient" {
+            if e == SAPIENT {
                 DietItem::Sapient
             } else {
-                DietItem::Species((*e).to_string())
+                DietItem::Species(e.clone())
             }
         })
         .collect()
 }
 
+/// Where a kind lives in the patch, which has no air of its own: what flies is over the land.
+fn medium_of(row: &AnimalRow) -> Medium {
+    if row.medium == "water" {
+        Medium::Water
+    } else {
+        Medium::Land
+    }
+}
+
 /// Animals of a kind per km2 of its own medium where the land bears `rich` times the base; tame around people, and no
 /// eaters of others in a town.
-fn row_density(row: &FaunaRow, rich: f64, kind: SettlementKind) -> f64 {
+fn row_density(row: &AnimalRow, rich: f64, kind: SettlementKind) -> f64 {
     if !row.eats.is_empty() && matches!(kind, SettlementKind::Town | SettlementKind::BigCity) {
         return 0.0;
     }
-    row.per_km2 * rich * kind.tameness()
+    row.density_km2 * rich * kind.tameness()
 }
 
 /// \[NEW\] The animals of the open country (or of its waters) around a settlement of `people`, per km2 by name.
@@ -129,10 +139,10 @@ pub fn fauna_density(wild: &WildSite, people: u64, water: bool) -> BTreeMap<Stri
         (Medium::Land, eco.rich_land)
     };
     let kind = SettlementKind::of(people);
-    FAUNA
+    animals()
         .iter()
-        .filter(|r| r.medium == medium)
-        .map(|r| (r.name.to_string(), row_density(r, rich, kind)))
+        .filter(|(_, r)| medium_of(r) == medium)
+        .map(|(name, r)| (name.clone(), row_density(r, rich, kind)))
         .collect()
 }
 
@@ -167,7 +177,17 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         let light = we_planet::surface::star_light_factor(planet.card().star.spectral_class);
         planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t, light))
     };
-    Ok(Some(WildSite { eco, biome }))
+    let kg = if eco.is_some() {
+        let (n, t) = r
+            .samples
+            .iter()
+            .flatten()
+            .fold((0usize, 0.0), |(n, t), x| (n + 1, t + x.s.t_mean_c));
+        animal_kg(st.seed, or.gravity_ms2(), t / n.max(1) as f64)
+    } else {
+        BTreeMap::new()
+    };
+    Ok(Some(WildSite { eco, biome, kg }))
 }
 
 /// Groups of a patch: minds split by largest remainder, fauna by density (s10 4.2).
@@ -192,6 +212,7 @@ pub fn population(req: &PatchRequest, ground: &PatchGround) -> Vec<Group> {
                 count: n as u32,
                 span_y: r.lifespan_y.unwrap_or(75.0),
                 speed_m_min: r.speed_ms.map(|s| s * 60.0).unwrap_or(r.medium.speed()),
+                kg: r.kg.unwrap_or(0.0),
                 eats: Vec::new(),
             });
         }
@@ -205,10 +226,16 @@ pub fn population(req: &PatchRequest, ground: &PatchGround) -> Vec<Group> {
     let s = stream(req.seed, D_PATCH)
         .sub("fauna")
         .sub(req.place_key.as_str());
+    let masses = animal_kg(req.seed, req.gravity_ms2, ground.t_c);
     let mut total = 0u32;
-    for row in &FAUNA {
-        let n_cells = cells(row.medium);
-        let rich = match (req.eco, row.medium) {
+    for (name, row) in animals() {
+        // No mass by the law: no such animal lives here.
+        let Some(kg) = masses.get(name).copied() else {
+            continue;
+        };
+        let medium = medium_of(row);
+        let n_cells = cells(medium);
+        let rich = match (req.eco, medium) {
             (Some(e), Medium::Water) => e.rich_water,
             (Some(e), _) => e.rich_land,
             (None, _) => mean_rich,
@@ -218,18 +245,19 @@ pub fn population(req: &PatchRequest, ground: &PatchGround) -> Vec<Group> {
             continue;
         }
         let mut count = e.floor().min(f64::from(MAX_FAUNA)) as u32
-            + u32::from(s.unit(row.name) < e - e.floor());
+            + u32::from(s.unit(name.as_str()) < e - e.floor());
         count = count.min(MAX_FAUNA - total);
         total += count;
         if count > 0 {
             groups.push(Group {
-                species: row.name.to_string(),
+                species: name.clone(),
                 mind: false,
-                medium: row.medium,
+                medium,
                 count,
-                span_y: row.span_y,
-                speed_m_min: row.speed,
-                eats: diet(row.eats),
+                span_y: row.lifespan_y,
+                speed_m_min: row.speed_m_min,
+                kg,
+                eats: diet(&row.eats),
             });
         }
     }
@@ -307,6 +335,20 @@ impl PatchRun {
         if !req.body.age_years.is_finite() || req.body.age_years < 0.0 {
             return Err(bad("body.age_years", "finite and non-negative"));
         }
+        if !(req.gravity_ms2.is_finite() && req.gravity_ms2 > 0.0) {
+            return Err(bad("gravity_ms2", "finite and above 0"));
+        }
+        // Mass of a person: that of his body, else of the roster row of his species, else 0 = not known.
+        let person_kg = |own: Option<f64>, species: SpeciesId| {
+            own.or_else(|| {
+                req.roster
+                    .iter()
+                    .find(|r| r.species == species)
+                    .and_then(|r| r.kg)
+            })
+            .filter(|kg| kg.is_finite() && *kg > 0.0)
+            .unwrap_or(0.0)
+        };
         let s = stream(req.seed, D_PATCH)
             .sub("scene")
             .sub(req.place_key.as_str())
@@ -332,7 +374,7 @@ impl PatchRun {
             people_here: req.people_here,
             lit_streets: req.lit_streets,
             body: req.body.clone(),
-            kills: Vec::new(),
+            dead: Vec::new(),
         };
         for g in &groups {
             for _ in 0..g.count {
@@ -365,7 +407,8 @@ impl PatchRun {
                 y,
                 heading_rad: heading,
                 alive: true,
-                full_until: 0,
+                kg: person_kg(c.kg, c.species),
+                gut_kcal: 0.0,
                 eats: Vec::new(),
                 known_as: Some(c.person),
                 is_focus: false,
@@ -408,7 +451,8 @@ impl PatchRun {
             y,
             heading_rad: 0.0,
             alive: true,
-            full_until: 0,
+            kg: person_kg(req.body.kg, req.body.species),
+            gut_kcal: 0.0,
             eats: Vec::new(),
             known_as: req.body.person,
             is_focus: true,
@@ -465,7 +509,8 @@ impl PatchRun {
             y,
             heading_rad: heading,
             alive: true,
-            full_until: 0,
+            kg: g.kg,
+            gut_kcal: 0.0,
             eats: g.eats.clone(),
             known_as: None,
             is_focus: false,

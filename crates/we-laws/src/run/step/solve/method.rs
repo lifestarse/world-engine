@@ -204,7 +204,38 @@ pub(super) fn work_out(
             }
         }
     }
+    // Heat counted without what its stuff holds by itself: else what leaves with a heat of formation below 0 looks like heat that grows.
+    let mut formed: Vec<(usize, usize, f64)> = Vec::new();
+    for w in &isl.warmth {
+        let Some(hot) = column(w.heat) else { continue };
+        for (s, h, _) in w.kinds.iter().filter(|(_, h, _)| *h != 0.0) {
+            formed.extend(column(*s).map(|c| (hot, c, *h)));
+        }
+    }
+    for row in rows.iter_mut() {
+        for (hot, c, h) in &formed {
+            if let Some(v) = row.get(hot).copied() {
+                *row.entry(*c).or_insert(0.0) += h * v;
+            }
+        }
+    }
+    for (hot, c, h) in &formed {
+        let from: Vec<(usize, f64)> = rows[*c].iter().map(|(x, v)| (*x, *v)).collect();
+        for (x, v) in from {
+            *rows[*hot].entry(x).or_insert(0.0) -= h * v;
+        }
+    }
     let factors = Factors::of(rows)?;
+    let solved = |b: &mut Vec<f64>| -> Option<()> {
+        for (hot, c, h) in &formed {
+            b[*hot] -= h * b[*c];
+        }
+        factors.solve(b)?;
+        for (hot, c, h) in &formed {
+            b[*hot] += h * b[*c];
+        }
+        Some(())
+    };
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
         let sum = slopes[i].iter().fold(0.0, |sum, (c, d)| sum + d * k[*c]);
@@ -218,7 +249,7 @@ pub(super) fn work_out(
         .map(|(r, d)| r + part * d)
         .collect();
     let mut k1 = fold(&flow1);
-    factors.solve(&mut k1)?;
+    solved(&mut k1)?;
     let mut moving = factors.pivots.iter().zip(&k1);
     let grows = moving.any(|(pivot, k)| *pivot < FAST_PIVOT && *k != 0.0);
     let lasts = grows || ramps == Ramps::Held;
@@ -280,7 +311,7 @@ pub(super) fn work_out(
         .map(|((r, f), d)| r - 2.0 * f - GAMMA * d)
         .collect();
     let mut k2 = fold(&flow2);
-    factors.solve(&mut k2)?;
+    solved(&mut k2)?;
     for (i, f) in flow2.iter_mut().enumerate() {
         *f += along(i, &k2);
     }

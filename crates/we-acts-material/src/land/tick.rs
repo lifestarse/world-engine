@@ -2,6 +2,7 @@
 
 use super::*;
 use we_core::rng::Stream;
+use we_core::time::STD_DAY_MINUTES;
 
 /// Weather of one place for one day.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,16 +123,17 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
     p.watered = false;
 }
 
-/// trap_day: one day of a trap. Returns the species caught, if any.
+/// trap_day: one day of a trap. Returns the species caught, if any. What is caught dies at a minute of that
+/// day; a day that began before the trap was set (`Trap::day`) catches nothing.
 pub fn trap_day(
     id: u64,
     t: &mut Trap,
     w: &DayWeather,
     tracks: &BTreeSet<String>,
+    day: i64,
     day_stream: Stream,
 ) -> Option<String> {
-    if let Some((_, days)) = &mut t.caught {
-        *days += 1;
+    if t.caught.is_some() || day <= t.day {
         return None;
     }
     let tr = &data().beasts.trap;
@@ -158,7 +160,11 @@ pub fn trap_day(
         }
     }
     let sp = best.map(|(_, s)| s)?;
-    t.caught = Some((sp.clone(), 0));
+    let into_day = day_stream.unit(format!("trap:{id}:minute")) * STD_DAY_MINUTES as f64;
+    t.caught = Some(Caught {
+        species: sp.clone(),
+        died_min: day * STD_DAY_MINUTES + into_day as i64,
+    });
     Some(sp)
 }
 
@@ -242,7 +248,7 @@ pub fn daily(
         let caught = store
             .traps
             .get_mut(&id)
-            .and_then(|t| trap_day(id, t, &now, &tracks, s));
+            .and_then(|t| trap_day(id, t, &now, &tracks, day, s));
         if let Some(sp) = caught {
             store.take_game(&place, &sp, 1.0);
         }

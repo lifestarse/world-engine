@@ -2,9 +2,10 @@
 //! husbandry, and beasts' own acts.
 //!
 //! The only family of this group with its OWN PERSISTENT STATE ('LandStore': plots, trees, herd
-//! records, carcasses, traps, sheaves lots, forage counters, traces, processes) and a DAILY TICK
+//! records, butchering work, traps, sheaves lots, forage counters, traces, processes) and a DAILY TICK
 //! (crop growth, weeds, soil moisture, traps, trace decay, forage regrowth). The herd record in the
-//! store is the single source of truth for a creature's husbandry state (s12 7).
+//! store is the single source of truth for a creature's husbandry state (s12 7). An animal that died is
+//! a thing of the world like any other: the acts only say that it fell (`MatEffect::Fallen`) or was cut.
 
 pub mod data;
 pub mod ops;
@@ -33,6 +34,10 @@ pub const PLOT_M2: f64 = 2500.0;
 pub const GAME_AREA_KM2: f64 = std::f64::consts::PI;
 /// Share of the taken animals that others replace per day [unverified].
 pub const GAME_RETURN_PER_DAY: f64 = 0.01;
+/// Spec of the remains of an animal.
+pub const CARCASS: &str = "carcass";
+/// Spec of the remains of a person.
+pub const BODY: &str = "body";
 /// Ops whose speed follows walking speed.
 pub const WALK_OPS: &[&str] = &[
     "till", "sow", "water", "herd", "lead", "hunt", "gather", "graze",
@@ -52,7 +57,8 @@ pub enum LaRef {
     Forage(EntityId, String),
     Creature(EntityId),
     Herd(Vec<EntityId>),
-    Carcass(u64),
+    /// Remains at hand (an item of spec `CARCASS`, or `BODY` when named).
+    Carcass(EntityId),
     Trap(u64),
     Water(EntityId),
     Tracks(EntityId),
@@ -189,6 +195,8 @@ pub struct LaItem {
     /// Crop id of a seed item.
     pub crop: Option<String>,
     pub in_hand: bool,
+    #[serde(default)]
+    pub owner: Option<ActorId>,
     /// A broken thing is no working tool (DECISIONS 40); as patient or material it stays what it is.
     #[serde(default)]
     pub broken: bool,
@@ -203,6 +211,7 @@ impl LaItem {
             kg,
             crop: None,
             in_hand: true,
+            owner: None,
             broken: false,
         }
     }
@@ -315,6 +324,8 @@ pub struct LaPlace {
     /// \[NEW\] Animals per km2 by species, before what was taken here. A species that is not listed does not
     /// live here.
     pub game: BTreeMap<String, f64>,
+    /// Mass of one animal by species, kg. A species that is not listed has no known mass.
+    pub game_kg: BTreeMap<String, f64>,
     /// \[NEW\] Snow lying here now, mm of water.
     pub snow_we_mm: f64,
 }
@@ -340,6 +351,7 @@ impl LaPlace {
             wet_days: 0,
             fish_density: 400.0,
             game: data().beasts.trap.ref_density.clone(),
+            game_kg: BTreeMap::new(),
             snow_we_mm: 0.0,
         }
     }
@@ -476,17 +488,11 @@ pub struct HerdRec {
     pub stalked_by: Option<ActorId>,
 }
 
+/// What a trap caught: it lies there from the minute of its death.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Carcass {
-    pub sp: String,
-    pub kg: f64,
-    pub place: EntityId,
-    pub owner: Option<ActorId>,
-    pub done_kg: f64,
-    pub butchered: bool,
-    pub day: i64,
-    /// The creature it came from (None for trapped game: a fresh entity, s12 7).
-    pub from: Option<EntityId>,
+pub struct Caught {
+    pub species: String,
+    pub died_min: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -497,8 +503,7 @@ pub struct Trap {
     pub owner: Option<ActorId>,
     pub quality: f64,
     pub day: i64,
-    /// (species, days caught).
-    pub caught: Option<(String, u32)>,
+    pub caught: Option<Caught>,
     pub item: Option<EntityId>,
 }
 
@@ -546,7 +551,9 @@ pub struct LandStore {
     pub trees: BTreeMap<EntityId, TreeStand>,
     #[serde(with = "crate::common::pairs")]
     pub herd: BTreeMap<EntityId, HerdRec>,
-    pub carcass: BTreeMap<u64, Carcass>,
+    /// Butchering work done on a thing that is not cut up yet, kg.
+    #[serde(with = "crate::common::pairs", default)]
+    pub cut_kg: BTreeMap<EntityId, f64>,
     pub traps: BTreeMap<u64, Trap>,
     pub lots: BTreeMap<u64, Lot>,
     /// (place, kind) -> (day, kg taken).

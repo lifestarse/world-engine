@@ -1,0 +1,13 @@
+{
+ "ale": {"drink": {"ethanol_g": 19.725}},
+ "brew": {"drink": {"ethanol_g": 40}},
+ "charcoal": {"antidote": {"substance": "salicin"}},
+ "mead": {"drink": {"ethanol_g": 70}},
+ "willow_bark": {"drug": {"substance": "salicin", "dose_mg": 240, "spec": {
+  "tmax_min": 60, "half_life_min": 180, "f": 0.9, "vd_l_kg": 0.7,
+  "effects": {"analgesia": {"ec50_mg_l": 40, "emax": 0.6}},
+  "ld50_mg_kg": 500,
+  "antidote": {"name": "charcoal", "block": 0.6}}}},
+ "willow_tea": {"drug": {"substance": "salicin", "dose_mg": 60}},
+ "wine": {"drink": {"ethanol_g": 43.395}}
+}

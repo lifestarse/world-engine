@@ -1,6 +1,6 @@
 //! `we laws check` and `we laws calc`: the library of formulas, the book and described things as files
 //! (DECISIONS.md 72). `we_laws` opens no file; the texts are read here, and for the shipped files of
-//! `we laws run` and `we laws why` ([`crate::laws_run`]) too.
+//! `we laws run` and `we laws why` ([`crate::laws_run`]) and for the new world of `we new` too.
 use crate::commands::Outcome;
 use crate::error::{CliError, EXIT_OK, EXIT_USAGE};
 use serde_json::{json, Value};
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use we_laws::formula::{Answer, Group};
 use we_laws::source::FileKind;
 use we_laws::{LawsError, Quantity, RowReport, Sources, Units};
+use we_world::LawFile;
 
 /// Where the shipped files stand if `--laws-dir` does not name another place.
 const PLACE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../laws");
@@ -18,6 +19,8 @@ pub(crate) type Shipped = (&'static str, FileKind);
 pub(crate) const LIBRARY: Shipped = ("library.json", FileKind::Library);
 pub(crate) const BOOK: Shipped = ("book.json", FileKind::Book);
 pub(crate) const THINGS: Shipped = ("things.json", FileKind::Things);
+/// Pieces of matter, and the pattern by which the engine runs every lump.
+pub(crate) const MATTER: Shipped = ("matter.json", FileKind::Things);
 
 pub(crate) fn refuse(why: impl Into<String>) -> CliError {
     CliError::usage("laws", why)
@@ -63,13 +66,35 @@ pub(crate) fn shipped(dir: Option<&Path>, files: &[Shipped]) -> Result<Sources, 
     Ok(sources)
 }
 
+/// The files that `we new` describes to a world: the library, the book and the pieces of matter. The world checks them itself
+/// (`Engine::describe_matter`) and keeps their texts in its log, so a save needs no file of this directory again.
+pub(crate) fn matter_files(dir: Option<&Path>) -> Result<Vec<LawFile>, CliError> {
+    let dir = dir.unwrap_or(Path::new(PLACE));
+    [LIBRARY, BOOK, MATTER]
+        .iter()
+        .map(|(name, _)| {
+            let path = dir.join(name);
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                refuse(format!(
+                    "{} cannot be read: {e}; a new world needs the shipped laws",
+                    path.display()
+                ))
+            })?;
+            Ok(LawFile {
+                name: name.to_string(),
+                text,
+            })
+        })
+        .collect()
+}
+
 /// `we laws check`: a verdict for each row of the given files. A file that cannot be read is told with its
 /// reason and gives no rows; the other files are checked all the same.
 pub fn check(files: &[PathBuf], alone: bool, dir: Option<&Path>) -> Result<Outcome, CliError> {
     let mut sources = if alone {
         shipped(dir, &[LIBRARY])?
     } else {
-        shipped(dir, &[LIBRARY, BOOK, THINGS])?
+        shipped(dir, &[LIBRARY, BOOK, THINGS, MATTER])?
     };
     let mut ok = true;
     let mut told: Vec<Value> = Vec::new();

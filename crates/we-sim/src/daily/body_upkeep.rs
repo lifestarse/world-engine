@@ -932,7 +932,8 @@ pub fn healers_treat_day(
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor
 /// to the boundary, resting, in the outside environment (no rations: wild animals are not fed). They
 /// live in the open: the one outside sample of the boundary, not the dwelling's. The body step reads no
-/// light, slope or ground surface, so they are not sampled and stay unknown.
+/// light, slope or ground surface, so they are not sampled and stay unknown. Who dies is matter from the instant of his
+/// death on (`remains::lay_animal`), where he is.
 pub(super) fn creatures(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -989,11 +990,63 @@ pub(super) fn creatures(
                 .death_cause
                 .map(|c| format!("{c:?}").to_lowercase())
                 .unwrap_or_else(|| "body".to_string());
+            // Without a row of the death he was dead before this step.
+            let died = sink
+                .iter()
+                .find(|e| e.kind == we_body::types::BodyEventKind::Death)
+                .map_or(at, |e| world_at(e.at, body0, cursor, at));
             c.alive = false;
+            let (species, body) = (c.species, c.body.take());
             out.push(SimEvent::CreatureDied { id, cause });
+            if let Some(b) = body {
+                out.push(lay_creature(st, site, id, species, &b, died));
+            }
         }
         if let Some(about) = unfit {
             out.extend(st.gap(WOUND_ROW_GAP, about));
         }
+    }
+}
+
+/// \[NEW\] The dead body of a creature lies at the place it was in, else somewhere around the settlement.
+fn lay_creature(
+    st: &mut WorldState,
+    site: SiteId,
+    id: we_core::id::CreatureId,
+    species: Option<we_contracts::keys::SpeciesId>,
+    b: &Body,
+    died: Instant,
+) -> SimEvent {
+    use crate::remains::{lay_animal, species_name, BeastDead, Spot, ZERO_C_K};
+    use we_contracts::items::ItemAt;
+    let me = ActorId::Creature(id);
+    let place = st.whereabouts.place_of(me);
+    st.whereabouts.remove(me);
+    let species = species_name(st.seed, species);
+    let r = &b.needs.reserves;
+    let item = lay_animal(
+        st,
+        BeastDead {
+            species: species.clone(),
+            kg: r.kg,
+            fat_kg: Some(r.fat_kg),
+            eaten_kg: 0.0,
+            kelvin: Some(b.thermal.core_c + ZERO_C_K),
+            owner: None,
+            died,
+        },
+        place.map_or(Spot::Site(site), |holder| {
+            Spot::At(ItemAt::Place {
+                slot: we_contracts::scales::PlaceSlot::Place,
+                holder,
+                pos: None,
+            })
+        }),
+    );
+    SimEvent::Remains {
+        who: None,
+        species: Some(species),
+        item,
+        at: died,
     }
 }

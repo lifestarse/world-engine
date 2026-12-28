@@ -2,16 +2,17 @@
 
 **To write something new, read [GUIDE.md](GUIDE.md).** It tells every key, what a law can read and do, and what each refusal means.
 
-These files are read by the crate `we-laws` (DECISIONS.md 72 to 75). The code is only a general kernel: what burns, falls or
+These files are read by the crate `we-laws` (DECISIONS.md 72 to 75, for matter from 108 on). The code is only a general kernel: what burns, falls or
 flows stands here, not in Rust.
 
 | File | What it holds |
 |---|---|
-| `library.json` | 587 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
-| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, kinds, reactions, 20 laws, carriers and tests on kinds |
+| `library.json` | 592 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
+| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, 18 kinds, 11 reactions, 30 laws, carriers and two tests on kinds |
 | `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet. Their air and the planet are examples of Earth |
 | `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney. Its air is that of Earth, as an example |
 | `hearths.json` | the same house with three hearths: `stove` (the one of `house.json`), `range` and `open_hearth`, which send part of the heat up the chimney |
+| `matter.json` | pieces of matter: `body`, `joint`, `strip`, `loaf`, `log` and `warm_stone` as samples, in air of Earth as an example, and `lump`, the pattern by which the engine runs every piece |
 
 A charge is only an amount of energy in joules.
 
@@ -34,23 +35,25 @@ on Earth says so under `valid`.
 
 ## Where they come from
 
-`library.json` is the finished library of 27 December 2026, put together from 26 checked files. `book.json` and
+`library.json` is the finished library of 27 December 2026, put together from 26 checked files, and five formulas `matter.*`, added by hand on 28 December 2026. `book.json` and
 `things.json` come from the third prototype of the kernel. The book has four words more than the prototype, because its
-motions need them: `vy`, `turned`, `spin` and `I`.
+motions need them: `vy`, `turned`, `spin` and `I`. The kinds, words, reactions and laws of matter were added on 28 December 2026.
+Their rates are estimates; what nobody has checked against a source is marked [unverified].
 
 ## How they are used
 
 They are read when a command runs, not built into the binary. They are not in the data stamp of a save, so an edit
-here needs no build and makes no save unreadable. The worlds of the game do not read them yet.
+here needs no build and makes no save unreadable. `we new` describes `library.json`, `book.json` and `matter.json` to the new world, which keeps
+their texts; so an edit here reaches only worlds that are made after it.
 
-`we laws check`, `calc`, `run` and `why` look for them in this directory of the repository from which the binary was built.
+`we laws check`, `calc`, `run` and `why` look for those that they need in this directory of the repository from which the binary was built.
 `--laws-dir DIR` names another place. A missing file is an error; nothing takes its place.
 
 ## How to check a changed file
 
 From the root of the repository:
 
-    we laws check laws/library.json laws/book.json laws/things.json --laws-dir laws
+    we laws check laws/library.json laws/book.json laws/things.json laws/matter.json --laws-dir laws
 
 Each row gets a verdict: ok, or what is wrong with it. The units, the balances and all worked examples are checked.
 An example of an alias that lies outside the range of the kept formula is told as a note: it was not run.
@@ -126,6 +129,16 @@ The share is no number of the file. It was found with 5 kg of moist wood (4.1667
 Another load, another bed or another house gives a somewhat different share. `crates/we-laws/tests/run_give_at.rs` checks the three.
 
 The share of an open hearth leaves out the cold air that a fire draws through the room, for which there is no law yet; with it, less heat would stay.
+
+## Pieces of matter
+
+`matter.json` is among the files that `check` reads; `run` and `why` need its name:
+
+    we laws run laws/matter.json --for 3h --at 1h
+    we laws why warm_stone water.dries --file laws/matter.json
+
+A piece is one node with its kinds in kg, its temperature and a few numbers of its shape. The same ten laws cool, freeze, dry and rot a dead body, a joint, a loaf and a log. Section 15 of [GUIDE.md](GUIDE.md)
+tells the words and the known limits. By hand, `warm_stone` goes from 37 C to about 28.0 C in 1 hour and 19.7 C in 3 hours, in air of 15 C. `lump` has no numbers of the air: a host tells them, and without a host only `water.freezes` acts there.
 
 ## What travels
 

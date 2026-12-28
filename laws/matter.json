@@ -1,0 +1,328 @@
+{
+ "body": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "protein": "10.5 kg",
+     "water": "42 kg",
+     "fat": "13 kg",
+     "bone_mineral": "3.7 kg",
+     "germs": "0.04 kg"
+    },
+    "T": "310 K",
+    "par": {
+     "skin": "1.8 m^2",
+     "size": "0.3 m",
+     "thick": "0.2 m",
+     "inner_k": "0.5 W m^-1 K^-1",
+     "bare": "0.1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "7448 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "0.5 m s^-1",
+     "fluid_k": "0.0253 W m^-1 K^-1",
+     "fluid_nu": "1.466e-05 m^2 s^-1",
+     "fluid_a": "2.061e-05 m^2 s^-1",
+     "fluid_swell": "0.00347 K^-1",
+     "steam_D": "2.364e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "joint": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "protein": "0.4 kg",
+     "water": "1.5 kg",
+     "fat": "0.1 kg",
+     "germs": "1e-7 kg"
+    },
+    "T": "288 K",
+    "par": {
+     "skin": "0.1 m^2",
+     "size": "0.12 m",
+     "thick": "0.08 m",
+     "inner_k": "0.5 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "7448 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "0.5 m s^-1",
+     "fluid_k": "0.0253 W m^-1 K^-1",
+     "fluid_nu": "1.466e-05 m^2 s^-1",
+     "fluid_a": "2.061e-05 m^2 s^-1",
+     "fluid_swell": "0.00347 K^-1",
+     "steam_D": "2.364e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "strip": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "protein": "0.4 kg",
+     "water": "1.5 kg",
+     "fat": "0.1 kg",
+     "germs": "1e-7 kg"
+    },
+    "T": "288 K",
+    "par": {
+     "skin": "0.4 m^2",
+     "size": "0.12 m",
+     "thick": "0.01 m",
+     "inner_k": "0.5 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "3490 kg"
+    },
+    "T": "308.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "3 m s^-1",
+     "fluid_k": "0.02686 W m^-1 K^-1",
+     "fluid_nu": "1.651e-05 m^2 s^-1",
+     "fluid_a": "2.341e-05 m^2 s^-1",
+     "fluid_swell": "0.003245 K^-1",
+     "steam_D": "2.658e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "loaf": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "protein": "0.05 kg",
+     "starch": "0.24 kg",
+     "fat": "0.01 kg",
+     "water": "0.2 kg",
+     "germs": "1e-10 kg"
+    },
+    "T": "293.15 K",
+    "par": {
+     "skin": "0.045 m^2",
+     "size": "0.1 m",
+     "thick": "0.07 m",
+     "inner_k": "0.25 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "5822 kg"
+    },
+    "T": "293.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "0.5 m s^-1",
+     "fluid_k": "0.02569 W m^-1 K^-1",
+     "fluid_nu": "1.512e-05 m^2 s^-1",
+     "fluid_a": "2.13e-05 m^2 s^-1",
+     "fluid_swell": "0.003411 K^-1",
+     "steam_D": "2.436e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "log": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "dry_wood": "10 kg",
+     "water": "5 kg"
+    },
+    "T": "293.15 K",
+    "par": {
+     "skin": "0.6 m^2",
+     "size": "0.15 m",
+     "thick": "0.15 m",
+     "inner_k": "0.15 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "7295 kg"
+    },
+    "T": "293.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "0.5 m s^-1",
+     "fluid_k": "0.02569 W m^-1 K^-1",
+     "fluid_nu": "1.512e-05 m^2 s^-1",
+     "fluid_a": "2.13e-05 m^2 s^-1",
+     "fluid_swell": "0.003411 K^-1",
+     "steam_D": "2.436e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "warm_stone": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "rock": "10 kg"
+    },
+    "T": "310.15 K",
+    "par": {
+     "skin": "0.15 m^2",
+     "size": "0.2 m",
+     "thick": "0.2 m",
+     "inner_k": "2.5 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "7448 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "0.5 m s^-1",
+     "fluid_k": "0.0253 W m^-1 K^-1",
+     "fluid_nu": "1.466e-05 m^2 s^-1",
+     "fluid_a": "2.061e-05 m^2 s^-1",
+     "fluid_swell": "0.00347 K^-1",
+     "steam_D": "2.364e-05 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ },
+ "lump": {
+  "nodes": {
+   "piece": {
+    "stuff": {
+     "water": "1 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "skin": "0.1 m^2",
+     "size": "0.1 m",
+     "thick": "0.1 m",
+     "inner_k": "0.5 W m^-1 K^-1",
+     "bare": "1"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg"
+    },
+    "T": "288.15 K"
+   }
+  },
+  "links": [
+   {
+    "a": "piece",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   }
+  ]
+ }
+}

@@ -138,7 +138,7 @@ pub fn default_patient(c: &LaClass, f: &LaFacts, store: &LandStore) -> Option<La
                 let v: Vec<EntityId> = f.creatures.iter().filter(|c| store.rec(&c.id).tamed && c.alive).map(|c| c.id.clone()).collect();
                 (!v.is_empty()).then_some(LaRef::Herd(v))
             }
-            "carcass" => store.carcass.iter().find(|(_, c)| &c.place == p && !c.butchered).map(|(k, _)| LaRef::Carcass(*k)),
+            "carcass" => f.items().find(|i| i.spec == CARCASS).map(|i| LaRef::Carcass(i.id.clone())),
             "trap" => store.traps.iter().find(|(_, t)| &t.place == p).map(|(k, _)| LaRef::Trap(*k)),
             "item:sheaves" => store.lots.iter().find(|(_, l)| &l.place == p && l.grain_kg > 0.0).map(|(k, _)| LaRef::Lot(*k)),
             "tracks" => store.traces.get(p).and_then(|v| v.iter().any(|t| t.kind.starts_with("prints") || t.kind == "hooves").then(|| LaRef::Tracks(p.clone()))),

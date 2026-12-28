@@ -7,7 +7,7 @@
 //! number of a thing, everything kept in an outside node) is a constant in the code and has no gauge.
 //! One exception: the temperature of the side that gives only when a flow runs back is always a gauge, because an outside
 //! node may be empty, and the law must then rest only while something is asked of it. In a hosted world the temperature of every outside node
-//! is a gauge too ([`Gauge::Told`]).
+//! is a gauge too ([`Gauge::Told`]), and so is every other number that is told of its room, and each sum over what is told ([`Gauge::OfRoom`]).
 use super::place::Node;
 use super::store::SlotId;
 use super::{Ms, T0};
@@ -15,6 +15,7 @@ use crate::book::Book;
 use crate::expr::code::CmpOp;
 use crate::expr::run::{Arith, Stop};
 use crate::thing::LEAST_CAPACITY;
+use std::collections::BTreeMap;
 
 /// The cause in `Stop::Math` when a temperature is asked of a node that holds nothing with a heat capacity. It is no gap:
 /// a law that reads it rests.
@@ -36,7 +37,12 @@ pub struct Warmth {
 
 impl Warmth {
     pub fn of(book: &Book, node: &Node) -> Warmth {
-        let kinds = node.stuff.iter().filter_map(|(id, s)| {
+        Warmth::with(book, node, &node.stuff)
+    }
+
+    /// The same, if the node holds this stuff.
+    pub(super) fn with(book: &Book, node: &Node, stuff: &BTreeMap<String, SlotId>) -> Warmth {
+        let kinds = stuff.iter().filter_map(|(id, s)| {
             let k = book.kinds.get(id)?;
             (k.h != 0.0 || k.c_p != 0.0).then_some((*s, k.h, k.c_p))
         });
@@ -98,8 +104,10 @@ pub enum Gauge {
     Heat(Warmth),
     /// `a.T`: T0 + heat / capacity (without the 1e-30), or [`EMPTY`] if the capacity is not above 1e-9 capacity0 + 1e-24.
     Temperature(Warmth),
-    /// `a.T` of an outside node in a hosted world: what was told of its room ([`super::host`]). No step changes it.
+    /// `a.T` or a word of an outside node in a hosted world: what was told of its room ([`super::host`]). No step changes it.
     Told(SlotId),
+    /// Another gauge that reads nothing but what was told of a room, such as an amount of a kind there. No step changes it either.
+    OfRoom(Box<Gauge>),
     /// `left`: the least of max(x, 0) / n over what a reaction uses up and is no gas.
     Left(Vec<(SlotId, f64)>),
     /// `a.age`, `l.age`: seconds since `born_ms`, plus `start_s`.
@@ -138,7 +146,12 @@ fn total<V: Arith>(parts: impl Iterator<Item = Result<V, Stop>>) -> Result<V, St
 impl Gauge {
     /// The mass of a node. There is one way to add it up, so that everybody finds the same bits.
     pub fn mass(book: &Book, node: &Node) -> Gauge {
-        let kinds = node.stuff.iter().filter_map(|(id, s)| {
+        Gauge::mass_of(book, &node.stuff)
+    }
+
+    /// The mass of this stuff.
+    pub(super) fn mass_of(book: &Book, stuff: &BTreeMap<String, SlotId>) -> Gauge {
+        let kinds = stuff.iter().filter_map(|(id, s)| {
             let kg = book.kinds.get(id)?.kg;
             (kg != 0.0).then_some((*s, kg))
         });
@@ -148,6 +161,7 @@ impl Gauge {
     pub fn read<V: Arith, R: Reader<V>>(&self, at: &R) -> Result<V, Stop> {
         match self {
             Gauge::Level(s) | Gauge::Told(s) => at.level(*s),
+            Gauge::OfRoom(gauge) => gauge.read(at),
             Gauge::Amount(kinds) => total(kinds.iter().map(|s| there(at, *s))),
             Gauge::Mass(kinds) => total(kinds.iter().map(|(s, kg)| at.level(*s)?.mul(V::of(*kg))))?
                 .add(V::of(NO_MASS)),
@@ -181,6 +195,7 @@ impl Gauge {
     pub fn stores(&self) -> Vec<SlotId> {
         match self {
             Gauge::Level(s) | Gauge::Told(s) => vec![*s],
+            Gauge::OfRoom(gauge) => gauge.stores(),
             Gauge::Amount(kinds) => kinds.clone(),
             Gauge::Mass(kinds) | Gauge::Moles(kinds) | Gauge::Left(kinds) => {
                 kinds.iter().map(|(s, _)| *s).collect()
@@ -203,7 +218,7 @@ impl Gauge {
 
     /// Does it stay as it is while a step runs, whatever the step does?
     pub fn is_told(&self) -> bool {
-        matches!(self, Gauge::Told(_))
+        matches!(self, Gauge::Told(_) | Gauge::OfRoom(_))
     }
 
     /// Does it change by time alone?

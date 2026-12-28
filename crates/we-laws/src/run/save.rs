@@ -9,13 +9,13 @@
 //! and for its kg, its shares, h and c_p: with another number there would be mass or warmth from nowhere. The same for the motions of the
 //! book whose speed some node has: a place and a speed are saved as states, and their energy hangs on which inertia belongs to them.
 //!
-//! A hosted world has one key more, `host`: its rooms with their told T, and the room of each outside node ([`super::host`]). These stores stand only
+//! A hosted world has one key more, `host`: its rooms with their told T, stuff and words, and the room of each outside node ([`super::host`]). These stores stand only
 //! there and not under `stores`.
 //!
 //! Signals are saved whole, with the names and units of what each carrier sends, makes felt and reads (`save_signals`).
 use super::books::kind_of;
 use super::grains::Grains;
-use super::host;
+use super::host::{self, Telling};
 use super::place::{Node, Pace, Places};
 use super::save_signals;
 use super::step::Memory;
@@ -94,6 +94,18 @@ pub fn save(world: &World) -> Result<String> {
             "state": names(&l.state), "born_ms": l.born_ms,
         });
         links.insert(name.clone(), row);
+    }
+
+    for (what, _, _) in host::all_told(&world.stores) {
+        match what {
+            Telling::T => {}
+            Telling::Kind(kind) => {
+                kinds.insert(kind);
+            }
+            Telling::Word(word) => {
+                words.insert(word);
+            }
+        }
     }
 
     let mut stores = Map::new();

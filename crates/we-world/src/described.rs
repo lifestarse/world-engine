@@ -4,6 +4,9 @@
 //! A thing that is placed under the book gets a law world of its own (`LawWorld`). The weather of the world is told to it row by row
 //! (`LawWorld::bring`). In this build nothing drives these worlds with the clock: they stand at the instant of the placing, and
 //! `Engine::laws_seen` brings a copy to now.
+//!
+//! The matter of the world runs under the same book: each lump is laid down as the described thing `lump`, in a law world that lives only
+//! while the lump is brought to an instant (`crate::matter`). A book without that thing is the gap `world.matter.no_book`.
 use crate::engine::Engine;
 use crate::error::{EngineError, LoadError, RollbackError};
 use crate::events::WorldEvent;
@@ -22,7 +25,7 @@ use we_sim::{SiteState, WeatherOracle, WorldOracles};
 
 /// The tolerance of the law worlds. At the ordinary one of the kernel (`World::TOLERANCE`, 0.1) the steps alone are 0.012 K off when 1 kg of
 /// iron cools for an hour. The method is of second order, so half of it halves the error for about 1.4 times the steps.
-const TOLERANCE: f64 = 0.05;
+pub(crate) const TOLERANCE: f64 = 0.05;
 /// 0 C in K.
 const ZERO_C_K: f64 = 273.15;
 

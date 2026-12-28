@@ -4,7 +4,7 @@ use we_contracts::actions::{Cost, TargetRef};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{PolityId, VerbKey};
 use we_contracts::scales::TravelMode;
-use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::scale::Degree;
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
@@ -191,6 +191,17 @@ pub enum SimEvent {
         id: we_core::id::CreatureId,
         cause: String,
     },
+    /// \[NEW\] A dead body was laid down as matter (`remains`). `who`: a person, else `species` is the animal. `item` is
+    /// the thing it is now; None = it lies at no known place, or nothing was left of it.
+    Remains {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<PersonId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        species: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<ItemId>,
+        at: Instant,
+    },
     /// Observations of the focus in a wild patch stepped by the world clock (s10 4.7).
     PatchObserved { site: SiteId, count: u32 },
     /// A wild patch stopped being stepped (its focus body died or the step failed).
@@ -294,6 +305,7 @@ impl SimEvent {
             SimEvent::Background { .. } => "sim.background",
             SimEvent::Hazard { .. } => "sim.hazard",
             SimEvent::CreatureDied { .. } => "sim.creature_died",
+            SimEvent::Remains { .. } => "sim.remains",
             SimEvent::PatchObserved { .. } => "sim.patch_observed",
             SimEvent::PatchStopped { .. } => "sim.patch_stopped",
             SimEvent::PersonBorn { .. } => "sim.person_born",
@@ -344,6 +356,7 @@ impl SimEvent {
             | SimEvent::Birthday { who, .. }
             | SimEvent::Background { who, .. } => Some(ActorId::Person(*who)),
             SimEvent::Offence { actor, .. } => Some(ActorId::Person(*actor)),
+            SimEvent::Remains { who, .. } => who.map(ActorId::Person),
             SimEvent::CreatureDied { id, .. } => Some(ActorId::Creature(*id)),
             _ => None,
         }

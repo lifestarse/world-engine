@@ -508,7 +508,7 @@ pub(crate) fn goods_fx(
 }
 
 /// What the body still has: every thing to the bag of the heir, or to the ground where the body lies when no person
-/// inherits (on the body where that place is unknown), and the counters no thing stands for.
+/// inherits (he keeps them where that place is unknown), and the counters no thing stands for.
 fn rest_of_goods(
     st: &WorldState,
     dead: PersonId,
@@ -525,6 +525,9 @@ fn rest_of_goods(
         None => st
             .whereabouts
             .place_of(me)
+            .or_else(|| {
+                crate::remains::remains_of(st, dead).and_then(|item| st.items.place_of(item))
+            })
             .or_else(|| st.people.get(dead).and_then(|p| p.ext.home))
             .map(|holder| ItemAt::Place {
                 slot: PlaceSlot::Place,

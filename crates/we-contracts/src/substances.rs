@@ -6,6 +6,7 @@ use crate::error::ContractError;
 use crate::validate::{Errs, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use we_core::error::InvalidReason;
 
 /// Ethanol density, g/ml (CRC Handbook, 20 °C).
@@ -87,14 +88,25 @@ impl Record for SubstanceSpec {
         e.positive("substance.tmax_min", self.tmax_min);
         e.positive("substance.half_life_min", self.half_life_min);
         if self.f.is_finite() && (self.f <= 0.0 || self.f > 1.0) {
-            e.bad("substance.f", InvalidReason::OutOfRange { lo: 0.0, hi: 1.0, got: self.f });
+            e.bad(
+                "substance.f",
+                InvalidReason::OutOfRange {
+                    lo: 0.0,
+                    hi: 1.0,
+                    got: self.f,
+                },
+            );
         } else {
             e.finite("substance.f", self.f);
         }
         e.positive("substance.vd_l_kg", self.vd_l_kg);
         // s06 3.20: ka is found by bisection of tmax = ln(ka/ke)/(ka-ke), which needs tmax < 1/ke.
         if self.tmax_min.is_finite() && self.half_life_min > 0.0 {
-            e.rule(self.tmax_min >= 1.0 / self.ke(), "substance.tmax_min", "tmax must be below 1/ke = half_life/ln2");
+            e.rule(
+                self.tmax_min >= 1.0 / self.ke(),
+                "substance.tmax_min",
+                "tmax must be below 1/ke = half_life/ln2",
+            );
         }
         for c in self.effects.values() {
             e.positive("substance.effects.ec50_mg_l", c.ec50_mg_l);
@@ -146,7 +158,11 @@ impl SubstanceTable {
     /// [NEW] The PK schema of a substance: the first row (in name order) of that substance that carries one.
     pub fn spec_of(&self, substance: &str) -> Option<&SubstanceSpec> {
         self.0.values().find_map(|u| match u {
-            SubstanceUse::Drug { substance: s, spec: Some(sp), .. } if s == substance => Some(sp),
+            SubstanceUse::Drug {
+                substance: s,
+                spec: Some(sp),
+                ..
+            } if s == substance => Some(sp),
             _ => None,
         })
     }
@@ -162,33 +178,20 @@ impl SubstanceTable {
     }
 }
 
-/// The one default substance table of a world, shared by body `body.substances` and scene links
-/// (`LinkConfig.substances`). Keys are item specs. Ethanol per item follows the food table for drinks
+pub const SUBSTANCES_JSON: &str = include_str!("../data/substances.json");
+
+static DEFAULT_TABLE: OnceLock<Result<SubstanceTable, ContractError>> = OnceLock::new();
+
+/// The one default substance table of a world (data/substances.json), shared by body `body.substances` and scene links
+/// (`LinkConfig.substances`). Keys are item specs. Ethanol per item follows the make-up table for drinks
 /// it knows (mead 70 g/kg, brew 40 g/kg); ale is 500 ml of 5 %, wine 500 ml of 11 %. Salicin from willow
 /// bark with charcoal antidote (PK/PD numbers [unverified]).
+#[allow(clippy::panic)]
 pub fn default_substance_table() -> SubstanceTable {
-    let salicin_spec = SubstanceSpec {
-        tmax_min: 60.0,
-        half_life_min: 180.0,
-        f: 0.9,
-        vd_l_kg: 0.7,
-        effects: [(PharmaEffect::Analgesia, EmaxCurve { ec50_mg_l: 40.0, emax: 0.6 })].into_iter().collect(),
-        ld50_mg_kg: Some(500.0),
-        antidote: Some(AntidoteSpec { name: "charcoal".into(), block: 0.6 }),
-    };
-    SubstanceTable(
-        [
-            ("ale".to_string(), SubstanceUse::Drink { ethanol_g: ethanol_g(500.0, 0.05), fed: false }),
-            ("brew".to_string(), SubstanceUse::Drink { ethanol_g: 40.0, fed: false }),
-            ("charcoal".to_string(), SubstanceUse::Antidote { substance: "salicin".into() }),
-            ("mead".to_string(), SubstanceUse::Drink { ethanol_g: 70.0, fed: false }),
-            ("willow_bark".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 240.0, spec: Some(salicin_spec) }),
-            ("willow_tea".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 60.0, spec: None }),
-            ("wine".to_string(), SubstanceUse::Drink { ethanol_g: ethanol_g(500.0, 0.11), fed: false }),
-        ]
-        .into_iter()
-        .collect(),
-    )
+    match DEFAULT_TABLE.get_or_init(|| crate::validate::parse(SUBSTANCES_JSON)) {
+        Ok(t) => t.clone(),
+        Err(e) => panic!("the embedded substance table is invalid: {e}"),
+    }
 }
 
 impl Record for SubstanceTable {
@@ -196,19 +199,41 @@ impl Record for SubstanceTable {
         let mut e = Errs::new();
         let known = self.substances();
         for (name, u) in &self.0 {
-            e.rule(name.trim().is_empty(), "body.substances", "empty thing name");
+            e.rule(
+                name.trim().is_empty(),
+                "body.substances",
+                "empty thing name",
+            );
             match u {
-                SubstanceUse::Drink { ethanol_g, .. } => e.nonneg("body.substances.ethanol_g", *ethanol_g),
-                SubstanceUse::Drug { substance, dose_mg, spec } => {
-                    e.rule(substance.trim().is_empty(), "body.substances.substance", "empty");
+                SubstanceUse::Drink { ethanol_g, .. } => {
+                    e.nonneg("body.substances.ethanol_g", *ethanol_g)
+                }
+                SubstanceUse::Drug {
+                    substance,
+                    dose_mg,
+                    spec,
+                } => {
+                    e.rule(
+                        substance.trim().is_empty(),
+                        "body.substances.substance",
+                        "empty",
+                    );
                     e.positive("body.substances.dose_mg", *dose_mg);
                     if let Some(s) = spec {
                         e.0.extend(s.errors());
                     }
-                    e.rule(self.spec_of(substance).is_none(), "body.substances.spec", "a dosed substance needs a PK spec on some row");
+                    e.rule(
+                        self.spec_of(substance).is_none(),
+                        "body.substances.spec",
+                        "a dosed substance needs a PK spec on some row",
+                    );
                 }
                 SubstanceUse::Antidote { substance } => {
-                    e.rule(!known.contains(substance.as_str()), "body.substances.antidote", "antidote for a substance no row doses");
+                    e.rule(
+                        !known.contains(substance.as_str()),
+                        "body.substances.antidote",
+                        "antidote for a substance no row doses",
+                    );
                 }
             }
         }
@@ -218,11 +243,19 @@ impl Record for SubstanceTable {
                 .0
                 .values()
                 .filter_map(|u| match u {
-                    SubstanceUse::Drug { substance, spec: Some(sp), .. } if substance == s => Some(sp),
+                    SubstanceUse::Drug {
+                        substance,
+                        spec: Some(sp),
+                        ..
+                    } if substance == s => Some(sp),
                     _ => None,
                 })
                 .collect();
-            e.rule(specs.windows(2).any(|w| w[0] != w[1]), "body.substances.spec", "rows of one substance disagree on the PK spec");
+            e.rule(
+                specs.windows(2).any(|w| w[0] != w[1]),
+                "body.substances.spec",
+                "rows of one substance disagree on the PK spec",
+            );
         }
         e.finish()
     }
@@ -239,7 +272,15 @@ mod tests {
             half_life_min: 180.0,
             f: 0.9,
             vd_l_kg: 0.7,
-            effects: [(PharmaEffect::Analgesia, EmaxCurve { ec50_mg_l: 5.0, emax: 0.8 })].into_iter().collect(),
+            effects: [(
+                PharmaEffect::Analgesia,
+                EmaxCurve {
+                    ec50_mg_l: 5.0,
+                    emax: 0.8,
+                },
+            )]
+            .into_iter()
+            .collect(),
             ld50_mg_kg: Some(200.0),
             antidote: None,
         }
@@ -247,10 +288,35 @@ mod tests {
 
     fn table() -> SubstanceTable {
         let mut t = BTreeMap::new();
-        t.insert("ale".to_string(), SubstanceUse::Drink { ethanol_g: ethanol_g(500.0, 0.05), fed: false });
-        t.insert("willow bark".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 240.0, spec: Some(spec()) });
-        t.insert("willow tea".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 60.0, spec: None });
-        t.insert("charcoal".to_string(), SubstanceUse::Antidote { substance: "salicin".into() });
+        t.insert(
+            "ale".to_string(),
+            SubstanceUse::Drink {
+                ethanol_g: ethanol_g(500.0, 0.05),
+                fed: false,
+            },
+        );
+        t.insert(
+            "willow bark".to_string(),
+            SubstanceUse::Drug {
+                substance: "salicin".into(),
+                dose_mg: 240.0,
+                spec: Some(spec()),
+            },
+        );
+        t.insert(
+            "willow tea".to_string(),
+            SubstanceUse::Drug {
+                substance: "salicin".into(),
+                dose_mg: 60.0,
+                spec: None,
+            },
+        );
+        t.insert(
+            "charcoal".to_string(),
+            SubstanceUse::Antidote {
+                substance: "salicin".into(),
+            },
+        );
         SubstanceTable(t)
     }
 
@@ -276,11 +342,27 @@ mod tests {
     #[test]
     fn table_rules() {
         let mut t = table();
-        t.0.insert("poppy".into(), SubstanceUse::Drug { substance: "opium".into(), dose_mg: 10.0, spec: None });
-        t.0.insert("salt".into(), SubstanceUse::Antidote { substance: "nothing".into() });
+        t.0.insert(
+            "poppy".into(),
+            SubstanceUse::Drug {
+                substance: "opium".into(),
+                dose_mg: 10.0,
+                spec: None,
+            },
+        );
+        t.0.insert(
+            "salt".into(),
+            SubstanceUse::Antidote {
+                substance: "nothing".into(),
+            },
+        );
         let errs = t.errors();
-        assert!(errs.iter().any(|e| e.field() == Some("body.substances.spec")));
-        assert!(errs.iter().any(|e| e.field() == Some("body.substances.antidote")));
+        assert!(errs
+            .iter()
+            .any(|e| e.field() == Some("body.substances.spec")));
+        assert!(errs
+            .iter()
+            .any(|e| e.field() == Some("body.substances.antidote")));
     }
 
     #[test]
@@ -291,8 +373,14 @@ mod tests {
         s.tmax_min = 300.0;
         s.f = 0.0;
         let f: Vec<_> = s.errors().iter().filter_map(|e| e.field()).collect();
-        assert!(f.contains(&"substance.tmax_min") && f.contains(&"substance.f"), "{f:?}");
-        let c = EmaxCurve { ec50_mg_l: 5.0, emax: 0.8 };
+        assert!(
+            f.contains(&"substance.tmax_min") && f.contains(&"substance.f"),
+            "{f:?}"
+        );
+        let c = EmaxCurve {
+            ec50_mg_l: 5.0,
+            emax: 0.8,
+        };
         assert_eq!(c.at(0.0), 0.0);
         assert!((c.at(5.0) - 0.4).abs() < 1e-12);
     }

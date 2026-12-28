@@ -12,6 +12,8 @@ use we_contracts::actions::{CodeKey, TargetRef};
 use we_contracts::effect::{Effect, ObligationOp, Party, Signature};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::DoorId;
+use we_contracts::lump::Rot;
+use we_contracts::makeup;
 use we_contracts::scales::{
     AidKind, DoorState, ForcedCause, GestureKind, ItemSize, PersonSlot, PlaceSlot, Posture,
 };
@@ -312,21 +314,23 @@ pub fn local_port(
             let spec = it.spec.as_str().to_string();
             let mass = it.mass_kg;
             let mut fx = Vec::new();
-            if we_acts_material::food::data()
-                .foods
-                .get(&spec)
-                .is_some_and(|d| d.ethanol_g_per_kg > 0.0)
-            {
+            if makeup::ethanol_g(&spec, mass) > 0.0 {
                 let Some(pid) = pid else {
                     return Some(fail("thing.none"));
                 };
-                let fs = we_acts_material::food::new_state(&spec, &[], 0.0);
                 let m = mass.min(ALCOHOL_PORTION_KG);
                 if m <= 0.0 {
                     return Some(fail("thing.none"));
                 }
-                let (kcal, ml) = we_acts_material::food::nutrition(&fs, m);
-                let eth = we_acts_material::food::ethanol_g(&fs, m);
+                // What the drink holds now; without matter of its own that of its kind. A litre of water is a kilogram.
+                let (kcal, ml) = match &it.lump {
+                    Some(l) => (l.kcal() * m / mass, l.water_kg() * m / mass * 1000.0),
+                    None => (
+                        makeup::kcal_per_kg(&spec) * m,
+                        makeup::water_share(&spec) * m * 1000.0,
+                    ),
+                };
+                let eth = makeup::ethanol_g(&spec, m);
                 if eth <= 0.0 {
                     return Some(fail("thing.none"));
                 }
@@ -668,7 +672,7 @@ fn table_drink_ethanol(_st: &WorldState, or: &WorldOracles, spec: &str) -> Optio
     }
 }
 
-/// An alcoholic item held by `me` or lying at his place: a food-table drink with ethanol or a `Drink` row
+/// An alcoholic item held by `me` or lying at his place, not spoiled: a thing whose make-up has ethanol or a `Drink` row
 /// of the world's substance table.
 pub fn alcoholic_drink_item(
     st: &WorldState,
@@ -682,11 +686,11 @@ pub fn alcoholic_drink_item(
         if it.state == we_contracts::scales::ItemState::Broken || !(it.mass_kg > 0.0) {
             return false;
         }
+        if it.lump.as_ref().is_some_and(|l| l.rot() >= Rot::Spoiled) {
+            return false;
+        }
         let spec = it.spec.as_str();
-        we_acts_material::food::data()
-            .foods
-            .get(spec)
-            .is_some_and(|d| d.ethanol_g_per_kg > 0.0)
+        makeup::ethanol_g(spec, it.mass_kg) > 0.0
             || table_drink_ethanol(st, or, spec).is_some_and(|g| g > 0.0)
     })
 }

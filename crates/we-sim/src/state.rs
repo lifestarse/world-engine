@@ -14,7 +14,9 @@ use we_body::body::{Body, StepCtx};
 use we_contracts::effect::Party;
 use we_contracts::env::GroundHarm;
 use we_contracts::genesis::TechTier;
+use we_contracts::items::Item;
 use we_contracts::keys::{ControllerId, GoodId, LangId, PolityId, ProvinceId, SpeciesId};
+use we_contracts::lump::{Lump, MatterBook, Sink};
 use we_contracts::polity::SiteReason;
 use we_contracts::scales::{LangLevel, Sex};
 use we_contracts::world::{PlanetRef, SpeciesCount};
@@ -360,6 +362,10 @@ pub struct PlanExt {
     /// \[NEW\] What waits for him at the settlement he belongs to while he is away; None = he is not away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<LeftHome>,
+    /// \[NEW\] The thing his body became when he died (`remains::lay`). None on a dead person: it lies at no known place
+    /// (`WorldState::strays`), or nothing is left of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remains: Option<ItemId>,
 }
 
 /// One person across all tiers (ARCHITECTURE.md 8.2).
@@ -699,6 +705,16 @@ pub struct ActState {
     pub keys: BTreeMap<String, u64>,
 }
 
+/// \[NEW\] Remains that lie at no known place: on a road, in the open country of a settlement, in a patch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stray {
+    pub site: SiteId,
+    /// The settlement the road leads to; None = not on a road.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road_to: Option<SiteId>,
+    pub lump: Lump,
+}
+
 /// The world state: plain serde tables, one writer per store (ARCHITECTURE.md 8.2, 8.3).
 ///
 /// It has no format number of its own: any change of the layout or meaning of a table here, also of
@@ -756,13 +772,13 @@ pub struct WorldState {
     /// `entity_states`: a chest is locked and scratched at once.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub locked: BTreeSet<ItemId>,
-    /// \[NEW\] The instant up to which the ageing of a food item is counted; at first the instant it came to be.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub food_aged: BTreeMap<ItemId, Instant>,
+    /// \[NEW\] Matter of the dead that lies at no known place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strays: Vec<Stray>,
+    /// \[NEW\] Where the matter went that left the lumps, and where it came from (then negative). The mass of all lumps
+    /// together with this book stays the same to the grain.
+    #[serde(default, skip_serializing_if = "MatterBook::is_empty")]
+    pub matter_out: MatterBook,
     /// \[NEW\] Trades offered and not answered yet.
     #[serde(default)]
     pub trade_offers: Vec<TradeOffer>,
@@ -898,7 +914,8 @@ impl WorldState {
             entity_states: BTreeMap::new(),
             attached: Default::default(),
             locked: BTreeSet::new(),
-            food_aged: BTreeMap::new(),
+            strays: Vec::new(),
+            matter_out: MatterBook::default(),
             trade_offers: Vec::new(),
             open_deaths: BTreeMap::new(),
             marks: Default::default(),
@@ -907,11 +924,50 @@ impl WorldState {
         }
     }
 
-    /// Takes an item out of the registry together with all that is kept beside it (open state, lock, age of food,
-    /// place in `attached`). What it held falls to where it was, and the counters of its holder follow.
-    pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
+    /// \[NEW\] The one way to use up `kg` of a thing, None = all of it: its stuff is booked under `to`, and the thing goes when
+    /// nothing worth keeping is left. False when there is no such thing.
+    pub fn use_up(&mut self, item: ItemId, kg: Option<f64>, to: Sink) -> bool {
+        if let Some(kg) = kg.filter(|kg| !crate::effects::used_up(self.items.get(item), *kg)) {
+            if let Some(it) = self.items.get_mut(item) {
+                let stuff = it.take_kg(kg.max(0.0));
+                self.matter_out.out(to, &stuff);
+            }
+            return true;
+        }
+        let gone = self.lift_item(item);
+        self.book_gone(gone.as_ref(), to);
+        gone.is_some()
+    }
+
+    /// Takes an item out as `lift_item` does; the matter that is still in it is booked as used.
+    pub fn remove_item(&mut self, id: ItemId) -> Option<Item> {
+        let gone = self.lift_item(id);
+        self.book_gone(gone.as_ref(), Sink::Used);
+        gone
+    }
+
+    /// \[NEW\] Books the matter of a thing that has left the registry.
+    pub(crate) fn book_gone(&mut self, gone: Option<&Item>, to: Sink) {
+        if let Some(lump) = gone.and_then(|it| it.lump.as_ref()) {
+            self.matter_out.out(to, &lump.stuff);
+        }
+    }
+
+    /// \[NEW\] Takes an item out of the registry together with all that is kept beside it (open state, lock, place in
+    /// `attached`). What it held falls to where it was, and the counters of its holder follow. Its matter is not booked:
+    /// this is for who carries the matter on.
+    pub fn lift_item(&mut self, id: ItemId) -> Option<Item> {
         let keys = crate::gear::keys_in(self, id);
         let holder = self.items.holder_of(id);
+        let gone = self.take_record(id);
+        if let Some(ActorId::Person(pid)) = holder {
+            crate::gear::recount(self, pid, &keys);
+        }
+        gone
+    }
+
+    /// \[NEW\] `lift_item` without the recount of the holder.
+    pub(crate) fn take_record(&mut self, id: ItemId) -> Option<Item> {
         let inside: Vec<ItemId> = self.items.inside(id).iter().map(|i| i.id).collect();
         if let Some(at) = self.items.get(id).map(|i| i.at.clone()) {
             for held in inside {
@@ -924,12 +980,7 @@ impl WorldState {
             .remove(&we_contracts::actions::EntityId::Item(id));
         self.attached.remove(&id);
         self.locked.remove(&id);
-        self.food_aged.remove(&id);
-        let gone = self.items.remove(id);
-        if let Some(ActorId::Person(pid)) = holder {
-            crate::gear::recount(self, pid, &keys);
-        }
-        gone
+        self.items.remove(id)
     }
 
     /// \[NEW\] Whether `observer` does not know where `who` hides. Hiding ends by moving away and by being found

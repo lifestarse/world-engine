@@ -29,7 +29,8 @@
 //! no contract effect for (society records but a marriage, the other symbolic play/art/faith deltas,
 //! estimates, processes, flags of an actor, a trace whose key is no `TraceKey`) is recorded as the gap
 //! `world.acts.social`, never dropped silently. The outcome of an act that takes time is held
-//! (`ActsExt.held_social`) and lands when the act is done; one that is broken off leaves nothing.
+//! (`ActsExt.held_social`) and lands when the act is done; one that is broken off leaves nothing. A finished rite of
+//! the dead buries, moves, lays out or heats the remains themselves (`do_rite`).
 use super::residue::{HeldSocial, SocialEnd, Staged};
 use super::social_way::ActTerms;
 use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged};
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
+use we_acts_material::common::MatterOp;
 use we_acts_social::common::{Ent, MoodAxis, ReasonKey, RollCtx, SocEffect};
 use we_acts_social::contract::{effect_source, lower_one, taken_of};
 use we_acts_social::family::{
@@ -56,10 +58,10 @@ use we_contracts::effect::{Effect, StoreOwner};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{ClassId, GoodId, StateKey};
 use we_contracts::scales::{
-    EntityKind, HearLevel, ItemKind, ItemState, LangLevel, PersonSlot, PlaceSlot, RefuseReason,
-    Role, SightLevel,
+    EntityKind, HearLevel, ItemKind, ItemState, LangLevel, PersonSlot, PlaceMedium, PlaceSlot,
+    RefuseReason, Role, SightLevel,
 };
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::scale::{Degree, SkillId};
 use we_core::time::Instant;
@@ -985,6 +987,7 @@ impl<S: EventStore> Engine<S> {
                 (EntityKind::Person | EntityKind::Myself, _) => EKind::Person,
                 (EntityKind::Beast, _) => EKind::Beast,
                 (EntityKind::Place, _) => EKind::Place,
+                _ if self.dead_in(id).is_some() => EKind::Corpse,
                 (
                     EntityKind::Thing | EntityKind::Substance | EntityKind::Part | EntityKind::Text,
                     _,
@@ -1011,6 +1014,7 @@ impl<S: EventStore> Engine<S> {
         if class.patient == paf::PatientKind::None && class.needs.iter().any(|n| n == "partner") {
             f.patient = f
                 .patient
+                .filter(|e| self.dead_in(e).is_none())
                 .filter(|e| !matches!(e, Ent::Actor(a) if !self.lives(*a)));
         }
         Ok((f, x))
@@ -1027,7 +1031,11 @@ impl<S: EventStore> Engine<S> {
         f: &PafFrame,
         attending: Option<&[ActorId]>,
     ) -> Option<Vec<ActorId>> {
-        let patient = f.patient.as_ref().and_then(person_of).map(ActorId::Person);
+        let patient = f
+            .patient
+            .as_ref()
+            .and_then(|e| person_of(e).or_else(|| self.dead_in(e)))
+            .map(ActorId::Person);
         let mut named: Vec<ActorId> = f
             .recipient
             .into_iter()
@@ -1043,6 +1051,12 @@ impl<S: EventStore> Engine<S> {
             return attending.map(|v| v.iter().copied().filter(|a| a.person().is_some()).collect());
         }
         None
+    }
+
+    /// The dead person whose matter a thing is.
+    fn dead_in(&self, e: &Ent) -> Option<PersonId> {
+        let Ent::Item(i) = e else { return None };
+        self.st.items.get(*i)?.lump.as_ref()?.was.as_ref()?.person
     }
 
     /// Whether an actor is alive as far as the world knows: a person by his record, a beast at a
@@ -1144,7 +1158,9 @@ impl<S: EventStore> Engine<S> {
                 ),
             }
         }
-        let rows = self.with_terms(h);
+        let mut rows = self.with_terms(h);
+        // What a rite does with the body is done to the body (below) and is no row of a store.
+        let rite = take_rite(&mut rows);
         let mut end = SocialEnd::default();
         if h.family == THINGS {
             // The offence of a deed that did not happen is none: it goes with the batch.
@@ -1208,6 +1224,9 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        if let Some(r) = rite {
+            self.do_rite(&r, h.actor, o.seconds, at);
+        }
         // The outcome hook laid every trace with a valid key.
         for t in o.traces.iter().filter(|t| lower_trace(t).is_none()) {
             self.gap(
@@ -1228,6 +1247,106 @@ impl<S: EventStore> Engine<S> {
             );
         }
         end
+    }
+
+    /// Does to the remains what the finished rite says. Custom chose the way (`Rite::mode`) and has no say in what the
+    /// matter does after it: that is of the laws, by where it lies now.
+    fn do_rite(&mut self, r: &Rite, by: ActorId, seconds: f64, at: Instant) {
+        let mode = r.mode.as_str();
+        let body = match &r.body {
+            Ent::Item(i) => Some(*i),
+            e => person_of(e).and_then(|p| we_sim::remains::remains_of(&self.st, p)),
+        };
+        let Some(body) = body.filter(|i| self.st.items.get(*i).is_some()) else {
+            self.gap("world.rite.no_remains", format!("{mode}: {:?}", r.body));
+            return;
+        };
+        let Some(here) = self.st.whereabouts.place_of(by) else {
+            self.gap("world.rite.no_place", format!("{mode}: {by}"));
+            return;
+        };
+        let to = r.place.unwrap_or(here);
+        match mode {
+            "inhume" | "cairn" => {
+                if !self.bury_item(body, here, at) {
+                    self.gap("world.rite.no_remains", format!("{mode}: {body:?}"));
+                }
+            }
+            "water" => match self.water_near(by, to) {
+                Some(p) => self.lay_open(body, p, at),
+                None => self.gap("world.rite.no_water", format!("{to:?}")),
+            },
+            "expose" => self.lay_open(body, to, at),
+            "cremate" => {
+                let lit = self
+                    .acts_ext
+                    .elements
+                    .fires
+                    .get(&here)
+                    .is_some_and(|f| f.burning());
+                if !lit {
+                    self.gap("world.rite.no_fire", format!("{here:?}"));
+                    return;
+                }
+                // The heating ends now, so a body that lies here already is not brought to now before it.
+                if self.st.items.place_of(body) != Some(here) {
+                    self.lay_open(body, here, at);
+                }
+                let heat = MatterOp::Heat {
+                    medium: "roast".into(),
+                    seconds,
+                    done_k: None,
+                    into: None,
+                    marks: Vec::new(),
+                };
+                if let Err(why) = self.matter_op(body, &heat, by, at) {
+                    self.gap("world.rite.heat", why);
+                }
+                // The fire dries and heats the flesh; no law burns it yet.
+                self.gap("world.rite.burning", format!("{body:?}"));
+            }
+            other => self.gap("world.rite.unknown", other),
+        }
+    }
+
+    /// Lays a thing open at a place; until now it aged where it lay before.
+    fn lay_open(&mut self, item: ItemId, place: PlaceId, at: Instant) {
+        self.bring_item(item, at);
+        // Nothing may be left of it by now.
+        if self.st.items.get(item).is_none() {
+            self.gap("world.rite.no_remains", format!("{item:?}"));
+            return;
+        }
+        let fx = [Effect::ItemMoved {
+            item,
+            to: ItemAt::Place {
+                slot: PlaceSlot::Place,
+                holder: place,
+                pos: None,
+            },
+        }];
+        match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
+            Ok(ev) => self.log_sim(ev),
+            Err(err) => {
+                self.gap("world.rite.move", format!("{item:?}: {err}"));
+                return;
+            }
+        }
+        if let Some(it) = self.st.items.get_mut(item) {
+            it.hidden = false;
+            if let Some(l) = it.lump.as_mut() {
+                l.bed = we_contracts::lump::Bed::Open;
+            }
+        }
+    }
+
+    /// The water at a place, or the nearest one of the settlement of `who`.
+    fn water_near(&self, who: ActorId, place: PlaceId) -> Option<PlaceId> {
+        let site = self.st.people.get(who.person()?)?.core.site;
+        let g = &self.graphs.get(&site)?.graph;
+        we_space::graph::nearest_where(g, place, &Default::default(), |p| {
+            p.medium == PlaceMedium::Water
+        })
     }
 
     /// The rows of an outcome with the term its frame named: a loan and a deal run out then, and a promise, whose
@@ -1768,6 +1887,41 @@ impl<S: EventStore> Engine<S> {
             self.apply_soc_effects(cls, &mind, src, at);
         }
     }
+}
+
+/// What a finished rite does with a dead body: the way custom or the actor chose, and where it is brought when the act
+/// named a place.
+struct Rite {
+    mode: String,
+    body: Ent,
+    place: Option<PlaceId>,
+}
+
+/// Takes the rite rows out of an outcome. None = it has none.
+fn take_rite(rows: &mut Vec<SocEffect>) -> Option<Rite> {
+    let mut body = None;
+    let mut place = None;
+    rows.retain(|e| {
+        let SocEffect::Fx {
+            who,
+            what,
+            key,
+            delta,
+        } = e
+        else {
+            return true;
+        };
+        if what != FxWhat::Rite.key() {
+            return true;
+        }
+        match (key.as_str(), who) {
+            ("body", b) => body = Some((delta.clone(), b.clone())),
+            ("place", Ent::Place(p)) => place = Some(*p),
+            _ => {}
+        }
+        false
+    });
+    body.map(|(mode, body)| Rite { mode, body, place })
 }
 
 /// The talk class an offer was made by; an exchange is asked for like any request.

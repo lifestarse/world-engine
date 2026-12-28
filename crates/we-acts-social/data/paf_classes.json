@@ -5934,8 +5934,14 @@
    "full": [
     [
      "patient",
-     "state",
-     "body.disposal",
+     "rite",
+     "body",
+     "mode"
+    ],
+    [
+     "destination",
+     "rite",
+     "place",
      "mode"
     ],
     [
@@ -5960,8 +5966,14 @@
    "full+custom": [
     [
      "patient",
-     "state",
-     "body.disposal",
+     "rite",
+     "body",
+     "mode"
+    ],
+    [
+     "destination",
+     "rite",
+     "place",
      "mode"
     ],
     [

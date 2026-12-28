@@ -227,6 +227,7 @@ impl ItemRegistry {
                 hidden: false,
                 burnt_s: 0.0,
                 lit_since: None,
+                lump: None,
             },
         );
         id

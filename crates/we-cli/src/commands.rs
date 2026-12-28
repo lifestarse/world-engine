@@ -108,8 +108,8 @@ fn remove_partial(dir: &Path, existed: bool) {
     }
 }
 
-/// `we new`: creates the store, runs genesis, commits the first snapshot, writes the world file.
-/// A failed genesis leaves no half-made save behind (the directory is restored to its state
+/// `we new`: creates the store, runs genesis, describes the shipped book of matter to the world, commits a snapshot, writes the
+/// world file. A failed genesis or a book that is refused leaves no half-made save behind (the directory is restored to its state
 /// before: absent or empty).
 pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
     let dir: &Path =
@@ -152,6 +152,13 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
             return Err(err.into());
         }
     };
+    let told = crate::laws::matter_files(None)
+        .and_then(|files| e.describe_matter(&files).map_err(CliError::from));
+    if let Err(err) = told {
+        drop(e);
+        remove_partial(dir, existed);
+        return Err(err);
+    }
     let head = close(&mut e)?;
     let anchor_lag = e.record().anchor_lag();
     write_world_file(dir, a.seed, &spec, &cfg)?;

@@ -1,6 +1,6 @@
 //! [NEW] Residue routing (pass 4; a local workaround for request 1).
 //!
-//! The act pipeline's 'ActEffect' cannot carry made-thing mass and food state, kcal and ml,
+//! The act pipeline's 'ActEffect' cannot carry made-thing mass, operations on matter, kcal and ml,
 //! intoxication, poisoning, symbolic deltas, creature patches, element port calls or deferred
 //! processes. A staged act keeps them as a 'family::Residue'. 'ResidueRouter' sends each such effect
 //! to the owner the world registers ('ResidueSink'), runs port calls through an 'ElementPort'
@@ -31,7 +31,7 @@ pub enum Owner {
     Body,
     /// A creature record (herds, tame progress, beast wounds).
     Creature,
-    /// Item and place state: consumed and made things, numeric and symbolic patches, food state.
+    /// Item and place state: consumed and made things, numeric and symbolic patches, matter, the dead animals.
     Things,
     /// Fire, water and hazard subsystems.
     Port,
@@ -64,9 +64,10 @@ pub fn owner_of(e: &MatEffect) -> Owner {
         | MatEffect::Wound { who, .. }
         | MatEffect::Mood { who, .. } => owner_of_entity(Some(who)),
         MatEffect::Symbolic { who, .. } => owner_of_entity(who.as_ref()),
-        MatEffect::Consumed { .. } | MatEffect::Made(_) | MatEffect::FoodSet { .. } => {
-            Owner::Things
-        }
+        MatEffect::Consumed { .. }
+        | MatEffect::Made(_)
+        | MatEffect::Matter { .. }
+        | MatEffect::Fallen { .. } => Owner::Things,
         MatEffect::State { entity, .. } | MatEffect::Num { entity, .. } => match entity {
             TargetRef::Actor(ActorId::Creature(_)) => Owner::Creature,
             TargetRef::Actor(ActorId::Person(_)) => Owner::Body,

@@ -1,7 +1,6 @@
 //! run_step and the outcome rules of each operation (s12 3.6.2 ops).
 
 use super::*;
-use crate::food::{new_state, FoodState};
 
 /// What one step needs besides the facts.
 pub struct StepEnv<'a> {
@@ -51,28 +50,6 @@ impl Ctx<'_> {
         tags: Vec<String>,
         from: Vec<EntityId>,
     ) {
-        self.lay(spec, kg, notes, tags, from, None);
-    }
-    /// \[NEW\] A made thing that is food (None: it is none), so that it feeds who eats it.
-    fn made_food(
-        &mut self,
-        spec: &str,
-        kg: f64,
-        tags: Vec<String>,
-        from: Vec<EntityId>,
-        food: Option<FoodState>,
-    ) {
-        self.lay(spec, kg, &[], tags, from, food);
-    }
-    fn lay(
-        &mut self,
-        spec: &str,
-        kg: f64,
-        notes: &[(&str, f64)],
-        tags: Vec<String>,
-        from: Vec<EntityId>,
-        food: Option<FoodState>,
-    ) {
         if kg <= 0.0 {
             return;
         }
@@ -82,8 +59,36 @@ impl Ctx<'_> {
         m.notes = notes.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         m.tags = tags;
         m.from = from;
-        m.food = food;
         self.e.push(MatEffect::Made(m));
+    }
+    /// Animals of a species that died here. An unknown mass goes on as it is: the world reports it.
+    fn fallen(
+        &mut self,
+        species: &str,
+        kg: f64,
+        count: u32,
+        owner: Option<ActorId>,
+        died_min: i64,
+        from: Option<EntityId>,
+    ) {
+        self.e.push(MatEffect::Fallen {
+            species: species.to_string(),
+            kg,
+            count,
+            place: self.f.place.id.clone(),
+            owner,
+            died_min,
+            from,
+        });
+    }
+    /// The mass of one animal of a species of this country; not a number when it is unknown.
+    fn animal_kg(&self, species: &str) -> f64 {
+        self.f
+            .place
+            .game_kg
+            .get(species)
+            .copied()
+            .unwrap_or(f64::NAN)
     }
     fn consume(&mut self, id: &EntityId, kg: f64) {
         self.e.push(MatEffect::Consumed {
@@ -128,11 +133,6 @@ impl Ctx<'_> {
 /// The sheaves at hand (held before near) that a threshing uses up.
 pub(super) fn sheaves_at_hand(f: &LaFacts) -> Option<&LaItem> {
     f.items().find(|i| i.spec == "sheaves" && i.kg > 0.0)
-}
-
-/// The state of a food fresh from the land; None when there is no such food.
-fn fresh(food: Option<&str>) -> Option<FoodState> {
-    food.map(|k| new_state(k, &[], 0.0))
 }
 
 fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
@@ -240,13 +240,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             }
             let owner = plot.owner;
             if crop.kind == "root" {
-                cx.made_food(
-                    &cid,
-                    grain,
-                    vec![format!("crop:{cid}")],
-                    Vec::new(),
-                    fresh(crop.food.as_deref()),
-                );
+                cx.made(&cid, grain, &[], vec![format!("crop:{cid}")]);
             } else if grain > 0.0 {
                 let id = store.next_id();
                 store.lots.insert(
@@ -490,13 +484,12 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             } else {
                 kg
             };
-            let grain = d.crops.crops.get(&lot.crop).and_then(|c| c.food.as_deref());
-            cx.made_food(
+            cx.made_from(
                 &lot.crop,
                 out,
+                &[],
                 vec![format!("crop:{}", lot.crop)],
                 vec![sheaves.id.clone()],
-                fresh(grain),
             );
             cx.made_from(
                 "straw",
@@ -566,8 +559,12 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                         .dice
                         .unit("gather:risk")
                         .is_some_and(|u| u < k.risk * 0.2));
-            let food = fresh(k.food.as_deref()).map(|s| FoodState { poisonous, ..s });
-            cx.made_food(kind, kg, Vec::new(), Vec::new(), food);
+            let tags = if poisonous {
+                vec!["mark:poisonous".to_string()]
+            } else {
+                Vec::new()
+            };
+            cx.made(kind, kg, &[], tags);
             taken + kg >= cap - 1e-9
         }
         ("hunt", LaRef::Tracks(_)) => {
@@ -621,27 +618,15 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                     false
                 }
                 Some(Grade::Good) => {
+                    let Some(cr) = f.creature(id) else {
+                        return true;
+                    };
                     rec.dead = true;
-                    let cr = f.creature(id);
-                    let kg = cr.map_or(30.0, |c| c.kg);
-                    let sp = cr.map_or_else(|| "ungulate".to_string(), |c| c.sp.clone());
-                    if cr.is_some_and(|c| c.game) {
-                        store.take_game(&f.place.id, &sp, 1.0);
+                    if cr.game {
+                        store.take_game(&f.place.id, &cr.sp, 1.0);
                     }
-                    let cid = store.next_id();
-                    store.carcass.insert(
-                        cid,
-                        Carcass {
-                            sp,
-                            kg,
-                            place: f.place.id.clone(),
-                            owner: Some(cx.me()),
-                            done_kg: 0.0,
-                            butchered: false,
-                            day: f.day,
-                            from: Some(id.clone()),
-                        },
-                    );
+                    let from = (!cr.game).then(|| id.clone());
+                    cx.fallen(&cr.sp, cr.kg, 1, Some(cx.me()), now, from);
                     cx.creature(id, "dead", "hunt");
                     let (life, sense) = tick::add_trace(
                         store,
@@ -727,32 +712,19 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(t) = store.traps.get_mut(k) else {
                 return true;
             };
-            let Some((sp, days)) = t.caught.take() else {
+            let Some(caught) = t.caught.take() else {
                 return true;
             };
-            let owner = t.owner;
-            let ref_kg = d.beasts.species[&sp].kg;
-            let eaten = days >= d.beasts.trap.eaten_days;
-            let id = store.next_id();
-            // A fresh carcass entity: the caught game never existed as a perceived creature (s12 7).
-            store.carcass.insert(
-                id,
-                Carcass {
-                    sp: sp.clone(),
-                    kg: if eaten { ref_kg * 0.2 } else { ref_kg },
-                    place: f.place.id.clone(),
-                    owner: owner.or(Some(cx.me())),
-                    done_kg: 0.0,
-                    butchered: eaten,
-                    day: f.day,
-                    from: None,
-                },
+            let owner = t.owner.or(Some(cx.me()));
+            let kg = cx.animal_kg(&caught.species);
+            cx.fallen(
+                &caught.species,
+                kg,
+                1,
+                owner,
+                caught.died_min.min(now),
+                None,
             );
-            cx.e.push(MatEffect::State {
-                entity: f.place.id.clone(),
-                key: format!("carcass:{id}"),
-                value: sp,
-            });
             true
         }
         ("fish", LaRef::Water(_)) => {
@@ -787,14 +759,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             // No more than swim here.
             let n = (whole + extra).min((dens * GAME_AREA_KM2).floor());
             if n > 0.0 {
-                cx.lay(
-                    "fish",
-                    n * fr.fish_kg,
-                    &[("count", n)],
-                    Vec::new(),
-                    Vec::new(),
-                    fresh(Some("fish")),
-                );
+                let kg = cx.animal_kg("fish");
+                cx.fallen("fish", kg, n as u32, Some(cx.me()), now, None);
                 store.take_game(&f.place.id, "fish", n);
             }
             false
@@ -846,7 +812,6 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             rec.last_milk_min = Some(now);
             if kg > 0.05 {
                 let mut m = MadeThing::new("milk", kg);
-                m.food = Some(crate::food::new_state("milk", &[], 0.0));
                 m.at = r.tool.as_ref().and_then(|t| t.item.clone());
                 m.owner = rec.owner.or(Some(cx.me()));
                 m.from = vec![id.clone()];
@@ -903,20 +868,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                             ..HerdRec::default()
                         },
                     );
-                    let cid = store.next_id();
-                    store.carcass.insert(
-                        cid,
-                        Carcass {
-                            sp: cr.sp.clone(),
-                            kg: cr.kg,
-                            place: f.place.id.clone(),
-                            owner,
-                            done_kg: 0.0,
-                            butchered: false,
-                            day: f.day,
-                            from: Some(id.clone()),
-                        },
-                    );
+                    let from = (!cr.game).then(|| id.clone());
+                    cx.fallen(&cr.sp, cr.kg, 1, owner, now, from);
                     cx.creature(id, "dead", "slaughter");
                     cx.event("land_kill", Some(id.clone()), 2);
                 }
@@ -933,45 +886,44 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             }
             true
         }
-        ("butcher", LaRef::Carcass(k)) => {
-            let Some(cc) = store.carcass.get_mut(k) else {
+        ("butcher", LaRef::Carcass(id)) => {
+            let Some(thing) = f.item(id) else {
                 return true;
             };
-            cc.done_kg += cx.units;
-            if cc.done_kg < cc.kg {
+            let done = store.cut_kg.entry(id.clone()).or_insert(0.0);
+            *done += cx.units;
+            if *done < thing.kg {
                 return false;
             }
-            cc.butchered = true;
-            let kg = cc.kg;
-            let sh = &d.beasts.carcass;
-            let spoil = cx.grade == Grade::Spoil;
-            let meat = kg * sh.meat * if spoil { 0.8 } else { 1.0 };
-            let hide = kg * sh.hide * if spoil { 0.5 } else { 1.0 };
-            let offal = kg * sh.offal;
-            for (spec, x, tags) in [
-                ("meat", meat, Vec::new()),
-                (
-                    "hide",
-                    hide,
-                    if spoil {
-                        vec!["torn".to_string()]
-                    } else {
-                        Vec::new()
-                    },
-                ),
-                ("offal", offal, Vec::new()),
-            ] {
-                if x > 0.01 {
-                    let mut m = MadeThing::new(spec, x);
-                    if spec != "hide" {
-                        m.food = Some(crate::food::new_state("meat", &[], 0.0));
-                    }
-                    m.tags = tags;
-                    m.owner = cc.owner.or(Some(f.actor.id));
-                    m.at = Some(f.place.id.clone());
-                    cx.e.push(MatEffect::Made(m));
-                }
-            }
+            store.cut_kg.remove(id);
+            // The parts come off by their shares and what is left is the flesh. A bad cut gives bad
+            // pieces, not less mass.
+            let make = we_contracts::makeup::data();
+            let marks = if cx.grade == Grade::Spoil {
+                vec!["torn".to_string()]
+            } else {
+                Vec::new()
+            };
+            let owner = thing.owner.or(Some(cx.me()));
+            let pieces = make
+                .parts
+                .iter()
+                .map(|(spec, part)| Piece {
+                    spec: spec.clone(),
+                    share: part.share,
+                    kinds: part.kinds.clone(),
+                    marks: marks.clone(),
+                    at: Some(f.place.id.clone()),
+                    owner,
+                })
+                .collect();
+            cx.e.push(MatEffect::Matter {
+                thing: id.clone(),
+                op: MatterOp::Cut {
+                    pieces,
+                    left: Some(make.flesh.clone()),
+                },
+            });
             true
         }
         ("tame", LaRef::Creature(id)) => {

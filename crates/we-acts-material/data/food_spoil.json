@@ -1,51 +1,4 @@
 {
- "q10": 2.5,
- "ref_c": 20,
- "freeze_c": -2,
- "frozen_rate": 0.01,
- "max_c": 50,
- "life_mult": {
-  "sliced": 0.7,
-  "cooked": 1,
-  "salted": 6,
-  "dried": 20,
-  "smoked": 4,
-  "fermented": 3,
-  "covered": 1.2,
-  "washed": 1.1,
-  "melted": 1,
-  "boiled": 1.5
- },
- "levels": [
-  [
-   "fresh",
-   0.6
-  ],
-  [
-   "stale",
-   1
-  ],
-  [
-   "spoiled",
-   1.6
-  ],
-  [
-   "rotten",
-   1000000000
-  ]
- ],
- "risk_permille": {
-  "fresh": 0,
-  "stale": 20,
-  "spoiled": 250,
-  "rotten": 700
- },
- "kind_risk": {
-  "rot": 1,
-  "mould": 0.6,
-  "sour": 0.4,
-  "none": 0
- },
  "onset_min": {
   "spoiled": [
    60,
@@ -77,7 +30,6 @@
  "spit_cut": 0.5,
  "vomit_window_min": 60,
  "vomit_cut": 0.6,
- "boil_kills_raw": true,
  "dry_rate": {
   "base_h": 0.01,
   "sun": 3,
@@ -97,8 +49,5 @@
   "freeze_c": -2
  },
  "salt_frac": 0.03,
- "burn_after": 2,
- "under_cook_risk_share": 0.5,
- "poisonous_permille": 800,
- "drip_kcal_share": 0.1
+ "poisonous_permille": 800
 }

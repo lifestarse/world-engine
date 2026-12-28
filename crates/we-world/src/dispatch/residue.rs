@@ -3,10 +3,11 @@
 //!
 //! A staged material act leaves, beside the pipeline effects, a `Residue`: the family effects
 //! `we_acts::ActEffect` cannot carry (nutrition, intoxication, consumed and made things with
-//! their mass and food state, numeric patches, social qualifications, deferred processes). The
+//! their mass, operations on matter, numeric patches, social qualifications, deferred processes). The
 //! world routes it through `we_acts_material::route::ResidueRouter` into a sink and applies
-//! every row to the store that owns it: contract effects through `we_sim::apply_effects`,
-//! item masses and removals on the item registry, food states in `ActsExt.food`, the craft mark
+//! every row to the store that owns it: contract effects through `we_sim::apply_effects`, operations on
+//! the matter of a thing through `Engine::matter_op`, what is used up through `WorldState::use_up`, animals
+//! that fell through `we_sim::remains::lay_animal`, the craft mark
 //! `sharp` in the open state of the thing (`SHARPENED`). The element port calls (fire, water,
 //! earthworks, shelter) are served by `super::elements::WorldPorts` over `ActsExt.elements` and the
 //! features of the places (`LinkWorldData.features`); a call that fails is the gap
@@ -17,8 +18,8 @@
 //! left undone (a chained trades step, a delegated act); that gap names the class and what is missing.
 //! A row on a thing that is no longer there (others may have used it up since the act was staged) is
 //! the gap `world.acts.late`, and so is all that act would have got out of it (`Engine::rows_left`).
-//! A held food state was planned on the food as it was when the act started, so only what the act
-//! changes of it lands on the food of now (`Engine::land_food`); and when others left it less of a material
+//! An operation on matter works on the thing as it is when the row lands, whatever others did to it since the
+//! act started; and when others left it less of a material
 //! than it had planned to use, it does and makes as much less. A negative need is what the act took out of a
 //! body, not a meal or a drink. For land work the MET of the act is the charge, so nothing more is taken;
 //! that of another family is the gap `world.acts.residue` (`body:need:kcal:spent`). A staged act its family engine could
@@ -41,19 +42,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_acts::outcome::KnowRef;
 use we_acts::prim::BodyNeed;
 use we_acts::ActEffect;
-use we_acts_material::common::{ent_key, MadeThing, MatEffect, NeedKind};
+use we_acts_material::common::{ent_key, MadeThing, MatEffect, MatterOp, NeedKind};
 use we_acts_material::elements::{ElementPort, PortCall, PortReply};
 use we_acts_material::family::Residue;
-use we_acts_material::food::{self, FoodLabel, FoodState, SpoilLevel};
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
 use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::effect::{Effect, FactRef, KnowSource, OffenceKind, Taken, ThingSpec};
+use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
+use we_contracts::lump::{Lump, Sink};
+use we_contracts::makeup;
 use we_contracts::scales::{
-    ItemKind, ItemSize, ItemState, MemorySource, NeedKey, RefuseReason, TieScale,
+    ItemKind, ItemSize, ItemState, MemorySource, NeedKey, PlaceSlot, RefuseReason, TieScale,
 };
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
@@ -144,30 +147,14 @@ fn choose_care_wound(
     }
 }
 
-/// \[NEW\] World-side state of the act families that the contract records cannot carry
-/// (requests/we-acts-material.md 5: `Item` and `EntityFacts` have no food fields). Part of
+/// \[NEW\] World-side state of the act families that the contract records cannot carry. Part of
 /// the snapshot; absent from it while empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActsExt {
-    /// Food state of food items (labels, spoil share, doneness) by item.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub food: BTreeMap<ItemId, FoodState>,
     /// Deferred family effects (the passive phase of an act, an act that became a process)
     /// waiting for their due second.
     #[serde(default, skip_serializing_if = "router_idle")]
     pub router: ResidueRouter,
-    /// The food states the held `FoodSet` rows of the router were planned from, by the number of the
-    /// act (`Residue.seq`) and the food: such a row changes the food by its difference from this one.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub planned_from: BTreeMap<(u64, ItemId), FoodState>,
     /// The mass, kg, the things had when the held rows of the router that use them up were planned, by the
     /// number of the act and the thing: what is left of it now says how much of the act still happens.
     #[serde(
@@ -176,6 +163,14 @@ pub struct ActsExt {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub planned_kg: BTreeMap<(u64, ItemId), f64>,
+    /// What of that mass was not water, kg, of the things made of known matter: a thing that only dried since is no
+    /// shorter for the act.
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub planned_dry_kg: BTreeMap<(u64, ItemId), f64>,
     /// The going long acts staged on a material family: their residue makes the things, so
     /// the contract of their end must not make them again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -244,10 +239,9 @@ fn router_idle(r: &ResidueRouter) -> bool {
 
 impl ActsExt {
     pub fn is_empty(&self) -> bool {
-        self.food.is_empty()
-            && self.router.queue.is_empty()
-            && self.planned_from.is_empty()
+        self.router.queue.is_empty()
             && self.planned_kg.is_empty()
+            && self.planned_dry_kg.is_empty()
             && self.staged_procs.is_empty()
             && self.elements.is_empty()
             && self.held_social.is_empty()
@@ -255,13 +249,13 @@ impl ActsExt {
             && self.next_offer == 0
     }
 
-    /// Forgets the planned-from states and masses of the acts that have nothing in the router any more (landed,
+    /// Forgets the planned masses of the acts that have nothing in the router any more (landed,
     /// or cancelled with their work).
     fn forget_landed(&mut self) {
         let waiting: BTreeSet<u64> = self.router.queue.iter().map(|d| d.seq).collect();
-        self.planned_from
-            .retain(|(seq, _), _| waiting.contains(seq));
         self.planned_kg.retain(|(seq, _), _| waiting.contains(seq));
+        self.planned_dry_kg
+            .retain(|(seq, _), _| waiting.contains(seq));
     }
 }
 
@@ -358,15 +352,29 @@ fn item_of(e: &TargetRef) -> Option<ItemId> {
     }
 }
 
-/// The foods whose state the held rows of an act set (the `FoodSet` rows inside its processes).
-fn held_foods(effects: &[MatEffect], held: bool, out: &mut BTreeSet<ItemId>) {
-    for e in effects {
-        match e {
-            MatEffect::Process { then, .. } => held_foods(then, true, out),
-            MatEffect::FoodSet { thing, .. } if held => out.extend(item_of(thing)),
-            _ => {}
-        }
+/// What a row uses up of a thing, kg; None inside = the whole of it.
+fn used_of(e: &MatEffect) -> Option<(&TargetRef, Option<f64>)> {
+    match e {
+        MatEffect::Consumed { thing, kg, .. } => Some((thing, *kg)),
+        MatEffect::Matter {
+            thing,
+            op: MatterOp::Swallow { kg },
+        } => Some((thing, Some(*kg))),
+        MatEffect::Matter {
+            op: MatterOp::Pour {
+                from: Some(from),
+                kg,
+            },
+            ..
+        } => Some((from, Some(*kg))),
+        _ => None,
     }
+}
+
+/// The mass of a thing without its water, kg; None = its matter is not known, or it is all water.
+fn dry_kg(it: &Item) -> Option<f64> {
+    let lump = it.lump.as_ref()?;
+    Some(lump.kg() - lump.water_kg()).filter(|kg| *kg > 0.0)
 }
 
 /// The things the held rows of an act use up or make something of (inside its processes).
@@ -375,6 +383,12 @@ fn held_things(effects: &[MatEffect], held: bool, out: &mut BTreeSet<ItemId>) {
         match e {
             MatEffect::Process { then, .. } => held_things(then, true, out),
             MatEffect::Consumed { thing, .. } if held => out.extend(item_of(thing)),
+            MatEffect::Matter { thing, op } if held => {
+                out.extend(item_of(thing));
+                if let MatterOp::Pour { from: Some(f), .. } = op {
+                    out.extend(item_of(f));
+                }
+            }
             MatEffect::Num { entity, key, .. } if held && key == "mass_kg" => {
                 out.extend(item_of(entity))
             }
@@ -426,36 +440,6 @@ fn once(
         }
         _ => true,
     });
-}
-
-/// The food state `now` after an act that was planned to turn `from` into `to`: the labels it
-/// adds and removes and what it adds to the shares. What others did to the food since it was planned
-/// stays: spoilage never goes back, and food cooked in between is neither raw nor underdone.
-fn rebased(now: &FoodState, from: &FoodState, to: &FoodState) -> FoodState {
-    // Drying and fermenting go up to a whole, so two such acts do not add up.
-    let share = |now: f64, from: f64, to: f64| if to > from { now.max(to) } else { now };
-    let mut s = now.clone();
-    s.labels.retain(|l| to.has(*l) || !from.has(*l));
-    s.labels.extend(to.labels.difference(&from.labels));
-    s.spoil += (to.spoil - from.spoil).max(0.0);
-    s.cook += (to.cook - from.cook).max(0.0);
-    // The water it lost or took changes what a kilogram of it feeds.
-    if from.kcal_kg > 0.0 {
-        s.kcal_kg = now.kcal_kg * to.kcal_kg / from.kcal_kg;
-    }
-    if from.dry_share > 0.0 {
-        s.dry_share = (now.dry_share * to.dry_share / from.dry_share).min(1.0);
-    }
-    s.poisonous = now.poisonous || to.poisonous;
-    s.dry = share(now.dry, from.dry, to.dry);
-    s.ferm = share(now.ferm, from.ferm, to.ferm);
-    let cooked_since = now.has(FoodLabel::Cooked) && !from.has(FoodLabel::Cooked);
-    if cooked_since || (s.has(FoodLabel::Under) && s.cook >= 1.0) {
-        s.labels.remove(&FoodLabel::Raw);
-        s.labels.remove(&FoodLabel::Under);
-        s.labels.insert(FoodLabel::Cooked);
-    }
-    s
 }
 
 /// The mood effect of a family row; None = no mood row, one of a being that is not a person, or
@@ -524,7 +508,8 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
         MatEffect::Event { .. } => "event",
         MatEffect::Qual(_) => "qual",
         MatEffect::Symbolic { .. } => "symbolic",
-        MatEffect::FoodSet { .. } => "food_set",
+        MatEffect::Matter { .. } => "matter",
+        MatEffect::Fallen { .. } => "fallen",
         MatEffect::Perceived { .. } => "perceived",
         MatEffect::Port(_) => "port",
     }
@@ -532,10 +517,11 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
 
 /// Whether a row takes from, or comes out of, the material its act uses up, so that it cannot
 /// happen without that material: what is eaten or drunk with all it does to the eater (a `Mood`
-/// row is the taste of the food), and the products. With a product (`makes`) also the use of the
-/// other inputs: a product that is not made uses up nothing. A negative need is the effort of the
-/// act, spent in any case.
-fn from_material(e: &MatEffect, makes: bool) -> bool {
+/// row is the taste of the food), what is cut or poured, and the products. With a product (`makes`) also the
+/// use of the other inputs: a product that is not made uses up nothing. When the act pours one thing into another
+/// (`pours`), the marks and the new name that come of it need what is poured; the heat of a fire does not. A
+/// negative need is the effort of the act, spent in any case.
+fn from_material(e: &MatEffect, makes: bool, pours: bool) -> bool {
     match e {
         MatEffect::Need { delta, .. } => *delta > 0.0,
         MatEffect::Intox { .. }
@@ -545,6 +531,11 @@ fn from_material(e: &MatEffect, makes: bool) -> bool {
         | MatEffect::Made(_) => true,
         MatEffect::Consumed { .. } => makes,
         MatEffect::Num { key, .. } => makes && key == "mass_kg",
+        MatEffect::Matter { op, .. } => match op {
+            MatterOp::Swallow { .. } | MatterOp::Cut { .. } | MatterOp::Pour { .. } => true,
+            MatterOp::Mark { .. } | MatterOp::Become { .. } => pours,
+            MatterOp::Heat { .. } => false,
+        },
         _ => false,
     }
 }
@@ -621,32 +612,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Keeps the item state in step with a food state: spoiled or rotten food is `Broken`, and food
-    /// that is not (the bad part was cut off) is `Whole` again; `food_of` reads a broken food as
-    /// spoiled. Only an act done at once makes food whole again: a held one lands on the spoilage of
-    /// now (`land_food`). False = there is no such item (any more), and nothing was set.
-    /// What it sets is the state of this minute (`WorldState.food_aged`).
-    #[must_use]
-    pub(super) fn set_food_state(&mut self, id: ItemId, state: FoodState) -> bool {
-        let Some(it) = self.st.items.get_mut(id) else {
-            return false;
-        };
-        if food::food_level(&state) >= SpoilLevel::Spoiled {
-            it.state = ItemState::Broken;
-            self.st.entity_states.remove(&TargetRef::Item(id));
-        } else if it.state == ItemState::Broken {
-            it.state = ItemState::Whole;
-        }
-        self.acts_ext.food.insert(id, state);
-        self.st.food_aged.insert(id, self.st.now);
-        true
-    }
-
-    /// Routes the residue of an act: its rows go to the sink, at once or when they are due. The food
-    /// state each held `FoodSet` row was planned from is kept until it lands: the one an earlier row
-    /// of the same act sets at once, else the one the food has now. So is the mass of each thing the held rows use
-    /// up, as the rows that land at once leave it. `port` serves the element port calls
-    /// that run at once.
+    /// Routes the residue of an act: its rows go to the sink, at once or when they are due. The mass of each thing
+    /// the held rows use up is kept until they land, as the rows that land at once leave it. `port` serves the
+    /// element port calls that run at once.
     fn route_act(
         &mut self,
         r: &Residue,
@@ -654,98 +622,175 @@ impl<S: EventStore> Engine<S> {
         port: Option<&mut dyn ElementPort>,
         sink: &mut WorldSink,
     ) {
-        let mut foods = BTreeSet::new();
-        held_foods(&r.effects, false, &mut foods);
-        for id in foods {
-            let set_now = r.effects.iter().rev().find_map(|e| match e {
-                MatEffect::FoodSet { thing, state } if item_of(thing) == Some(id) => {
-                    Some(state.clone())
-                }
-                _ => None,
-            });
-            let from = set_now.or_else(|| self.st.items.get(id).and_then(|it| self.food_of(it)));
-            if let Some(from) = from {
-                self.acts_ext.planned_from.insert((r.seq, id), from);
-            }
-        }
         let mut things = BTreeSet::new();
         held_things(&r.effects, false, &mut things);
         for id in things {
-            let Some(mut kg) = self.st.items.get(id).map(|it| it.mass_kg) else {
+            let Some((had, dry)) = self.st.items.get(id).map(|it| (it.mass_kg, dry_kg(it))) else {
                 continue;
             };
+            let mut kg = had;
             for e in &r.effects {
-                match e {
-                    MatEffect::Consumed {
-                        thing, kg: used, ..
-                    } if item_of(thing) == Some(id) => kg -= used.unwrap_or(kg).max(0.0),
-                    MatEffect::Num { entity, key, value }
-                        if key == "mass_kg" && item_of(entity) == Some(id) =>
-                    {
-                        kg = *value
+                if let Some((_, used)) = used_of(e).filter(|(thing, _)| item_of(thing) == Some(id))
+                {
+                    kg -= used.unwrap_or(kg).max(0.0);
+                }
+                if let MatEffect::Num { entity, key, value } = e {
+                    if key == "mass_kg" && item_of(entity) == Some(id) {
+                        kg = *value;
                     }
-                    _ => {}
                 }
             }
-            self.acts_ext.planned_kg.insert((r.seq, id), kg.max(0.0));
+            let kg = kg.max(0.0);
+            self.acts_ext.planned_kg.insert((r.seq, id), kg);
+            if let Some(dry) = dry.filter(|_| had > 0.0) {
+                self.acts_ext
+                    .planned_dry_kg
+                    .insert((r.seq, id), dry * kg / had);
+            }
         }
         self.acts_ext.router.route(r, now_s, port, sink);
     }
 
-    /// The food state a row leaves on a food. One of an act done at once is the state itself. A held
-    /// one was planned on the food as it was when the act started, and others may have cooked, cut or
-    /// spoiled it since: only what the act changes is applied to the food of now (`rebased`). The next
-    /// held row of the same act was planned on the state this one planned.
-    fn land_food(&mut self, row: &Row, id: ItemId, state: &FoodState) {
-        let Some(it) = self.st.items.get(id) else {
-            self.late(row);
-            return;
-        };
-        let landed = if row.held {
-            let now = self.food_of(it);
-            let from = self
-                .acts_ext
-                .planned_from
-                .insert((row.seq, id), state.clone());
-            let (Some(now), Some(from)) = (now, from) else {
-                self.gap(
-                    "world.acts.residue",
-                    format!(
-                        "{}: no food state it was planned from",
-                        mat_kind(&row.effect)
-                    ),
-                );
-                return;
-            };
-            rebased(&now, &from, state)
-        } else {
-            state.clone()
-        };
-        if !self.set_food_state(id, landed) {
-            self.late(row);
+    /// Uses up `kg` of an item, None = all of it, and books where its matter went; the water a used-up vessel held
+    /// goes with it. False = there is no such item (any more).
+    fn use_up(&mut self, id: ItemId, kg: Option<f64>, to: Sink) -> bool {
+        let was = self.st.use_up(id, kg, to);
+        self.forget_water(id);
+        was
+    }
+
+    /// Forgets the water in a vessel that is no more.
+    fn forget_water(&mut self, id: ItemId) {
+        if self.st.items.get(id).is_none() {
+            self.acts_ext.elements.water.remove(&id);
         }
     }
 
-    /// The mass left of an item; with less than `MASS_EPS_KG` left it is gone. False = there is
-    /// no such item (any more).
+    /// The mass left of an item; with less than `MASS_EPS_KG` left it is gone. What is missing is used up. A thing
+    /// of known matter does not grow by a number: that is a gap. False = there is no such item (any more).
     #[must_use]
     pub(super) fn set_mass(&mut self, id: ItemId, left_kg: f64) -> bool {
         let Some(it) = self.st.items.get_mut(id) else {
             return false;
         };
-        if left_kg.is_finite() && left_kg > MASS_EPS_KG {
+        if !(left_kg.is_finite() && left_kg > MASS_EPS_KG) {
+            return self.use_up(id, None, Sink::Used);
+        }
+        let used = it.mass_kg - left_kg;
+        if used > 0.0 {
+            return self.use_up(id, Some(used), Sink::Used);
+        }
+        if it.lump.is_none() {
             it.mass_kg = left_kg;
-        } else {
-            self.remove_item(id);
+        } else if used < 0.0 {
+            self.gap(
+                "world.acts.residue",
+                format!("{id:?}: more mass from nowhere"),
+            );
         }
         true
+    }
+
+    /// One operation on the matter of a thing, as it is now.
+    fn work_matter(&mut self, row: &Row, thing: &TargetRef, op: &MatterOp, at: Instant) {
+        let what = mat_kind(&row.effect);
+        let Some(id) = item_of(thing) else {
+            self.gap(
+                "world.acts.residue",
+                format!("{what}: {} is no item", ent_key(thing)),
+            );
+            return;
+        };
+        let gone = |x: ItemId| self.st.items.get(x).is_none();
+        let poured = match op {
+            MatterOp::Pour { from: Some(f), .. } => item_of(f),
+            _ => None,
+        };
+        if gone(id) || poured.is_some_and(gone) {
+            self.late(row);
+            return;
+        }
+        if let Err(why) = self.matter_op(id, op, row.actor, at) {
+            self.gap("world.acts.residue", format!("{what}: {why}"));
+        }
+        for x in std::iter::once(id).chain(poured) {
+            self.forget_water(x);
+        }
+    }
+
+    /// Animals that died by an act lie down as matter at the place the family names, else where the actor stands,
+    /// else in the open country of his settlement.
+    fn lay_fallen(&mut self, row: &Row) {
+        use we_sim::remains::{lay_animal, BeastDead, Spot};
+        let MatEffect::Fallen {
+            species,
+            kg,
+            count,
+            place,
+            owner,
+            died_min,
+            ..
+        } = &row.effect
+        else {
+            return;
+        };
+        if !(kg.is_finite() && *kg > 0.0) {
+            self.gap(
+                "world.acts.residue",
+                format!("fallen: {species} has no mass"),
+            );
+            return;
+        }
+        let here = match place {
+            TargetRef::Place(p) => Some(*p),
+            _ => self.st.whereabouts.place_of(row.actor),
+        };
+        let site = row
+            .actor
+            .person()
+            .and_then(|p| self.st.people.get(p))
+            .map(|p| p.core.site);
+        let died = Instant::at_minute(*died_min);
+        for _ in 0..*count {
+            let spot = match (here, site) {
+                (Some(holder), _) => Spot::At(ItemAt::Place {
+                    slot: PlaceSlot::Place,
+                    holder,
+                    pos: None,
+                }),
+                (None, Some(site)) => Spot::Site(site),
+                (None, None) => {
+                    self.gap(
+                        "world.acts.residue",
+                        format!("fallen: {species} has no place"),
+                    );
+                    return;
+                }
+            };
+            let dead = BeastDead {
+                species: species.clone(),
+                kg: *kg,
+                fat_kg: None,
+                eaten_kg: 0.0,
+                kelvin: None,
+                owner: *owner,
+                died,
+            };
+            let item = lay_animal(&mut self.st, dead, spot);
+            self.log_sim(vec![we_sim::SimEvent::Remains {
+                who: None,
+                species: Some(species.clone()),
+                item,
+                at: died,
+            }]);
+        }
     }
 
     /// A row with nothing left to act on, as the gap `world.acts.late`.
     fn late(&mut self, row: &Row) {
         let on = match &row.effect {
             MatEffect::Consumed { thing, .. }
-            | MatEffect::FoodSet { thing, .. }
+            | MatEffect::Matter { thing, .. }
             | MatEffect::Num { entity: thing, .. }
             | MatEffect::State { entity: thing, .. } => format!(":{}", ent_key(thing)),
             MatEffect::Made(m) => format!(":{}", m.spec),
@@ -755,12 +800,6 @@ impl<S: EventStore> Engine<S> {
             "world.acts.late",
             format!("{}:{}{on}", row.class.as_str(), mat_kind(&row.effect)),
         );
-    }
-
-    fn remove_item(&mut self, id: ItemId) {
-        self.st.remove_item(id);
-        self.acts_ext.food.remove(&id);
-        self.acts_ext.elements.water.remove(&id);
     }
 
     /// The mark `sharp` of a whetted thing, as the open state the craft engine reads back
@@ -788,9 +827,10 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
-    /// else where the maker stands, with the food state the family gave it. An item record has no
-    /// field for the numeric notes (`lot`, `grain_kg`) and the marks (`mark:raw`, `quality:fine`) of a
-    /// made thing: each is a gap.
+    /// else where the maker stands. A thing with a make-up has its matter from its birth (`we_sim::effects::fill`);
+    /// one of the land that is eaten under another name (rye as grain) gets the make-up of that food here. The
+    /// marks (`mark:poisonous`) go on the matter. An item record has no field for the numeric notes (`lot`,
+    /// `grain_kg`), for other tags (`quality:fine`) and for the marks of a thing without a make-up: each is a gap.
     fn make_thing(&mut self, actor: ActorId, m: &MadeThing, at: Instant) {
         let Ok(spec) = SpecKey::new(m.spec.as_str()) else {
             self.gap("world.acts.residue", format!("made: bad spec {}", m.spec));
@@ -820,22 +860,32 @@ impl<S: EventStore> Engine<S> {
             );
             return;
         };
-        let kind = if m.food.is_some() {
+        let eaten_as = we_acts_material::land::food_key(spec.as_str());
+        let foods = &we_acts_material::food::data().foods;
+        let kind = if eaten_as.is_some() || foods.contains_key(spec.as_str()) {
             ItemKind::Food
         } else {
             we_sim::gear::spec(spec.as_str()).map_or(ItemKind::Misc, we_sim::gear::item_kind)
         };
+        let own = makeup::of(spec.as_str()).is_some();
+        let made_as = eaten_as.filter(|k| !own && makeup::of(k).is_some());
         for key in m.notes.keys() {
             self.gap(
                 "world.acts.residue",
                 format!("made: {} keeps no {key}", m.spec),
             );
         }
-        for mark in &m.tags {
-            self.gap(
-                "world.acts.residue",
-                format!("made: {} keeps no {mark}", m.spec),
-            );
+        let mut marks: BTreeSet<String> = BTreeSet::new();
+        for tag in &m.tags {
+            match tag.strip_prefix("mark:") {
+                Some(mark) if own || made_as.is_some() => {
+                    marks.insert(mark.to_string());
+                }
+                _ => self.gap(
+                    "world.acts.residue",
+                    format!("made: {} keeps no {tag}", m.spec),
+                ),
+            }
         }
         let by = m.owner.unwrap_or(actor);
         for _ in 0..m.count.max(1) {
@@ -865,19 +915,45 @@ impl<S: EventStore> Engine<S> {
                 .map(|i| i.id)
                 .filter(|i| !before.contains(i))
                 .collect();
-            if let (Some(state), [id]) = (m.food.as_ref(), new.as_slice()) {
-                if !self.set_food_state(*id, state.clone()) {
-                    self.gap(
-                        "world.acts.residue",
-                        format!("made: {} has no item for its food state", m.spec),
-                    );
-                }
+            if let [id] = new.as_slice() {
+                self.give_matter(*id, made_as, &marks, at);
             }
             if let (None, [id]) = (known, new.as_slice()) {
                 // No reference size for the spec: sized by the mass class of a hand thing.
                 if let Some(it) = self.st.items.get_mut(*id) {
                     it.size = ItemSize::Small;
                 }
+            }
+        }
+    }
+
+    /// The matter of a thing just made that its birth could not give (`made_as`: the row of the make-up table it is
+    /// made of), and the marks of its making.
+    fn give_matter(
+        &mut self,
+        id: ItemId,
+        made_as: Option<&str>,
+        marks: &BTreeSet<String>,
+        at: Instant,
+    ) {
+        let Some(it) = self.st.items.get_mut(id) else {
+            return;
+        };
+        if let Some(key) = made_as.filter(|_| it.lump.is_none()) {
+            if let Some(lump) = Lump::of_spec(key, it.mass_kg, None, at) {
+                self.st.matter_out.came(Sink::Made, &lump.stuff);
+                it.set_lump(lump);
+            }
+        }
+        if marks.is_empty() {
+            return;
+        }
+        match it.lump.as_mut() {
+            Some(lump) => lump.marks.extend(marks.iter().cloned()),
+            None => {
+                let list: Vec<&str> = marks.iter().map(String::as_str).collect();
+                let about = format!("made: {} keeps no {}", it.spec.as_str(), list.join(", "));
+                self.gap("world.acts.residue", about);
             }
         }
     }
@@ -905,10 +981,24 @@ impl<S: EventStore> Engine<S> {
     /// looked up before its first row is applied.
     fn rows_left(&mut self, act: &[Row]) -> Vec<Row> {
         let makes = act.iter().any(|r| matches!(r.effect, MatEffect::Made(_)));
+        let pours = act.iter().any(|r| {
+            matches!(
+                r.effect,
+                MatEffect::Matter {
+                    op: MatterOp::Pour { .. },
+                    ..
+                }
+            )
+        });
         let held = act.iter().any(|r| r.held);
         let gone = |e: &TargetRef| item_of(e).is_some_and(|id| self.st.items.get(id).is_none());
         let lacking = act.iter().any(|r| match &r.effect {
             MatEffect::Consumed { thing, .. } => gone(thing),
+            MatEffect::Matter { thing, op } => match op {
+                MatterOp::Swallow { .. } | MatterOp::Cut { .. } => gone(thing),
+                MatterOp::Pour { from, .. } => gone(thing) || from.as_ref().is_some_and(gone),
+                _ => false,
+            },
             MatEffect::Made(m) => m.from.iter().any(gone),
             _ => false,
         });
@@ -922,8 +1012,9 @@ impl<S: EventStore> Engine<S> {
             by_piece(r) && matches!(&r.effect, MatEffect::Made(m) if pieces(m.count) == 0)
         });
         if share <= 0.0 || no_piece {
-            let (out, left): (Vec<&Row>, Vec<&Row>) =
-                act.iter().partition(|r| from_material(&r.effect, makes));
+            let (out, left): (Vec<&Row>, Vec<&Row>) = act
+                .iter()
+                .partition(|r| from_material(&r.effect, makes, pours));
             for row in out {
                 self.late(row);
             }
@@ -934,7 +1025,11 @@ impl<S: EventStore> Engine<S> {
             for row in &mut left {
                 let whole = by_piece(row);
                 match &mut row.effect {
-                    MatEffect::Consumed { kg: Some(kg), .. } => *kg *= share,
+                    MatEffect::Consumed { kg: Some(kg), .. }
+                    | MatEffect::Matter {
+                        op: MatterOp::Swallow { kg } | MatterOp::Pour { kg, .. },
+                        ..
+                    } => *kg *= share,
                     MatEffect::Need { delta, .. } if *delta > 0.0 => *delta *= share,
                     MatEffect::Intox { ethanol_g, .. } => *ethanol_g *= share,
                     MatEffect::Made(m) if whole => m.count = pieces(m.count),
@@ -948,16 +1043,17 @@ impl<S: EventStore> Engine<S> {
 
     /// The share of a held act that what is left of its materials allows, 0..=1: the least over the things it
     /// uses up of their mass now over what it planned to use of them. A thing used whole, or only named by what is
-    /// made of it, was to be used as it was when the act started.
+    /// made of it, was to be used as it was when the act started. Water that dried out of it since counts as still
+    /// there: nobody took it.
     fn share_left(&mut self, act: &[Row]) -> f64 {
         let seq = act.first().map_or(0, |r| r.seq);
         // None = used whole.
         let mut uses: BTreeMap<ItemId, Option<f64>> = BTreeMap::new();
         for r in act {
-            if let MatEffect::Consumed { thing, kg, .. } = &r.effect {
+            if let Some((thing, kg)) = used_of(&r.effect) {
                 if let Some(id) = item_of(thing) {
                     let sum = uses.entry(id).or_insert(Some(0.0));
-                    *sum = sum.zip(*kg).map(|(a, b)| a + b.max(0.0));
+                    *sum = sum.zip(kg).map(|(a, b)| a + b.max(0.0));
                 }
             }
         }
@@ -970,9 +1066,16 @@ impl<S: EventStore> Engine<S> {
         }
         let mut share = 1.0_f64;
         for (id, kg) in uses {
-            let now = self.st.items.get(id).map_or(0.0, |it| it.mass_kg);
-            let Some(planned) = kg.or_else(|| self.acts_ext.planned_kg.get(&(seq, id)).copied())
-            else {
+            let had = self.acts_ext.planned_kg.get(&(seq, id)).copied();
+            let had_dry = self.acts_ext.planned_dry_kg.get(&(seq, id)).copied();
+            let it = self.st.items.get(id);
+            let mut now = it.map_or(0.0, |it| it.mass_kg);
+            if let (Some(had), Some(had_dry), Some(dry)) = (had, had_dry, it.and_then(dry_kg)) {
+                if had_dry > 0.0 {
+                    now = now.max(had * dry / had_dry);
+                }
+            }
+            let Some(planned) = kg.or(had) else {
                 self.gap(
                     "world.acts.residue",
                     format!("{id:?}: no mass its use was planned from"),
@@ -1488,39 +1591,12 @@ impl<S: EventStore> Engine<S> {
                     None => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
                 MatEffect::Made(m) => self.make_thing(row.actor, m, at),
-                MatEffect::FoodSet { thing, state } => match item_of(thing) {
-                    Some(id) => self.land_food(row, id, state),
-                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
-                },
+                MatEffect::Matter { thing, op } => self.work_matter(row, thing, op, at),
+                MatEffect::Fallen { .. } => self.lay_fallen(row),
                 MatEffect::Num { entity, key, value } => match (item_of(entity), key.as_str()) {
                     (Some(id), "mass_kg") => {
                         if !self.set_mass(id, *value) {
                             self.late(row);
-                        }
-                    }
-                    (Some(id), "spoil" | "cook" | "dry" | "ferm")
-                        if self.st.items.get(id).is_none() =>
-                    {
-                        self.late(row)
-                    }
-                    (Some(id), k @ ("spoil" | "cook" | "dry" | "ferm")) => {
-                        let cur = self.st.items.get(id).and_then(|it| self.food_of(it));
-                        match cur {
-                            Some(mut s) => {
-                                match k {
-                                    "spoil" => s.spoil = *value,
-                                    "cook" => s.cook = *value,
-                                    "dry" => s.dry = *value,
-                                    _ => s.ferm = *value,
-                                }
-                                if !self.set_food_state(id, s) {
-                                    self.late(row);
-                                }
-                            }
-                            None => self.gap(
-                                "world.acts.residue",
-                                format!("{}:{k}", unrouted(&row.effect)),
-                            ),
                         }
                     }
                     (_, k) => self.gap(

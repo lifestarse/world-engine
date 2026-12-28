@@ -284,6 +284,50 @@
   "I": [
    "kg m^2",
    "moment of inertia"
+  ],
+  "skin": [
+   "m^2",
+   "surface of the piece"
+  ],
+  "bare": [
+   "1",
+   "share of the drying of a wet bare surface that the surface lets through"
+  ],
+  "wind": [
+   "m s^-1",
+   "speed of the air"
+  ],
+  "fluid_k": [
+   "W m^-1 K^-1",
+   "heat conductivity of what lies around"
+  ],
+  "fluid_nu": [
+   "m^2 s^-1",
+   "kinematic viscosity of what lies around"
+  ],
+  "fluid_a": [
+   "m^2 s^-1",
+   "heat diffusivity of what lies around"
+  ],
+  "fluid_swell": [
+   "K^-1",
+   "share by which it swells per degree"
+  ],
+  "steam_D": [
+   "m^2 s^-1",
+   "diffusivity of water vapour in the gas around"
+  ],
+  "press": [
+   "Pa",
+   "pressure of what lies around"
+  ],
+  "falls_in": [
+   "m s^-1",
+   "speed at which fine dust settles out of the air"
+  ],
+  "inner_k": [
+   "W m^-1 K^-1",
+   "heat conductivity of the piece itself"
   ]
  },
  "kinds": {
@@ -295,6 +339,9 @@
    },
    "h": "-5.65e6 J kg^-1",
    "c_p": "1500 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
    "src": "h from fuel.heating_value and the heats of CO2 and water"
   },
   "water": {
@@ -363,6 +410,108 @@
    },
    "c_p": "450 J kg^-1 K^-1",
    "h": "0 J kg^-1"
+  },
+  "protein": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "by hand: burnt to nitrogen 23.6 MJ/kg = 32.76*0.53 + 141.8*0.07 - 3.69; make-up and c_p [unverified]"
+  },
+  "germs": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "dry mass of living decomposers, counted as protein [unverified]"
+  },
+  "starch": {
+   "of": {
+    "C": 0.4445,
+    "H": 0.0622,
+    "O": 0.4933
+   },
+   "h": "-5.65e6 J kg^-1",
+   "c_p": "1500 J kg^-1 K^-1",
+   "tags": [
+    "binds_water"
+   ],
+   "src": "the elements and h of dry_wood; only the decomposers differ"
+  },
+  "fat": {
+   "of": {
+    "C": 0.77,
+    "H": 0.12,
+    "O": 0.11
+   },
+   "h": "-2.64e6 J kg^-1",
+   "c_p": "2000 J kg^-1 K^-1",
+   "src": "by hand: burnt 39.6 MJ/kg = 32.76*0.77 + 141.8*0.12 - 2.64; make-up and c_p [unverified]"
+  },
+  "bone_mineral": {
+   "of": {
+    "Ca": 0.3989,
+    "P": 0.185,
+    "O": 0.4141,
+    "H": 0.002
+   },
+   "h": "-13.4e6 J kg^-1",
+   "c_p": "880 J kg^-1 K^-1",
+   "src": "make-up of hydroxyapatite; h and c_p [unverified]"
+  },
+  "frozen_water": {
+   "of": {
+    "H": 0.1119,
+    "O": 0.8881
+   },
+   "h": "-16.251525e6 J kg^-1",
+   "c_p": "2100 J kg^-1 K^-1",
+   "src": "worked out in GUIDE.md, section 3"
+  },
+  "ammonia": {
+   "of": {
+    "N": 0.8224,
+    "H": 0.1776
+   },
+   "h": "-2.695e6 J kg^-1",
+   "c_p": "2100 J kg^-1 K^-1",
+   "gas": 1,
+   "M": "0.017031 kg mol^-1",
+   "src": "-45.9 kJ/mol / 0.017031 kg/mol"
+  },
+  "methane": {
+   "of": {
+    "C": 0.7487,
+    "H": 0.2513
+   },
+   "h": "-4.65e6 J kg^-1",
+   "c_p": "2230 J kg^-1 K^-1",
+   "gas": 1,
+   "M": "0.016043 kg mol^-1",
+   "src": "-74.6 kJ/mol / 0.016043 kg/mol"
+  },
+  "salt": {
+   "of": {
+    "Na": 0.3934,
+    "Cl": 0.6066
+   },
+   "h": "-7.035e6 J kg^-1",
+   "c_p": "864 J kg^-1 K^-1",
+   "src": "-411.12 kJ/mol / 0.05844 kg/mol"
   }
  },
  "checks": [
@@ -384,7 +533,34 @@
     "told": "k.h+cC*k.C+cH*k.H",
     "fits": "fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"
    },
-   "when": "k.C>0.05 and fits>0*fits",
+   "when": "k.C>0.05 and fits>0*fits and k.N<=0.056",
+   "needs": "abs(told-fits)<0.15*fits",
+   "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
+  },
+  {
+   "id": "heat of burning fits the elements with much nitrogen",
+   "on": "kind",
+   "shares": [
+    "C",
+    "H",
+    "O",
+    "N",
+    "S"
+   ],
+   "num": {
+    "cC": "32.76e6 J kg^-1",
+    "cH": "141.8e6 J kg^-1",
+    "hC": "34.91e6 J kg^-1",
+    "hH": "117.83e6 J kg^-1",
+    "hS": "10.05e6 J kg^-1",
+    "hO": "10.34e6 J kg^-1",
+    "hN": "1.51e6 J kg^-1"
+   },
+   "let": {
+    "told": "k.h+cC*k.C+cH*k.H",
+    "fits": "hC*k.C+hH*k.H+hS*k.S-hO*k.O-hN*k.N"
+   },
+   "when": "k.C>0.05 and fits>0*fits and k.N>0.056 and k.N<=0.2",
    "needs": "abs(told-fits)<0.15*fits",
    "says": "its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"
   }
@@ -439,6 +615,138 @@
     "steam.fills"
    ],
    "reverse": 1
+  },
+  {
+   "id": "protein eaten in air",
+   "turn": {
+    "protein": -1,
+    "oxygen": -1.1599,
+    "germs": 0.2,
+    "carbon_dioxide": 1.5537,
+    "ammonia": 0.1605,
+    "water": 0.2457
+   },
+   "by": [
+    "eaten.in.air"
+   ],
+   "src": "stoichiometry by hand; rates in the formula matter.eaten"
+  },
+  {
+   "id": "protein eaten without air",
+   "turn": {
+    "protein": -1,
+    "water": -0.4836,
+    "germs": 0.05,
+    "carbon_dioxide": 0.8977,
+    "methane": 0.3453,
+    "ammonia": 0.1906
+   },
+   "by": [
+    "eaten.without.air"
+   ],
+   "num": {
+    "slow": "0.5"
+   },
+   "src": "stoichiometry by hand; rates in the formula matter.eaten; slow: share of the speed that is left without oxygen [unverified]"
+  },
+  {
+   "id": "starch eaten in air",
+   "turn": {
+    "starch": -1,
+    "oxygen": -1.1847,
+    "carbon_dioxide": 1.6288,
+    "water": 0.5559
+   },
+   "by": [
+    "starch.eaten.in.air"
+   ],
+   "src": "stoichiometry by hand; rates in the formula matter.eaten"
+  },
+  {
+   "id": "starch eaten without air",
+   "turn": {
+    "starch": -1,
+    "water": -0.1111,
+    "carbon_dioxide": 0.8141,
+    "methane": 0.297
+   },
+   "by": [
+    "starch.eaten.without.air"
+   ],
+   "num": {
+    "slow": "0.5"
+   },
+   "src": "stoichiometry by hand; rates in the formula matter.eaten; slow: share of the speed that is left without oxygen [unverified]"
+  },
+  {
+   "id": "fat eaten in air",
+   "turn": {
+    "fat": -1,
+    "oxygen": -2.8939,
+    "carbon_dioxide": 2.8215,
+    "water": 1.0724
+   },
+   "by": [
+    "fat.eaten.in.air"
+   ],
+   "src": "stoichiometry by hand; rates in the formula matter.eaten"
+  },
+  {
+   "id": "germs die",
+   "turn": {
+    "germs": -1,
+    "protein": 1
+   },
+   "num": {
+    "kd": "5e-7 s^-1",
+    "k60": "0.05 s^-1",
+    "Ea": "366e3 J mol^-1",
+    "Es": "6e4 J mol^-1",
+    "Ts": "293.15 K"
+   },
+   "by": [
+    "germs.die"
+   ],
+   "src": "estimate: death by age and by heat, the rates and both activation energies [unverified]"
+  },
+  {
+   "id": "water and its frozen form",
+   "turn": {
+    "water": -1,
+    "frozen_water": 1
+   },
+   "num": {
+    "film": "500 W m^-2 K^-1",
+    "T0": "273.15 K",
+    "L": "333500 J kg^-1",
+    "M": "0.018015 kg mol^-1",
+    "R": "8.314462618 J mol^-1 K^-1"
+   },
+   "by": [
+    "water.freezes"
+   ],
+   "reverse": 1,
+   "src": "L and T0: melting of ice at 101325 Pa; film: heat from the flesh to the front of the frost [unverified]"
+  },
+  {
+   "id": "water dries",
+   "turn": {
+    "water": -1,
+    "steam": 1
+   },
+   "num": {
+    "D": "8e-10 m^2 s^-1",
+    "M": "0.018015 kg mol^-1",
+    "R": "8.314462618 J mol^-1 K^-1",
+    "T_b": "373.15 K",
+    "p_b": "101325 Pa",
+    "film": "500 W m^-2 K^-1"
+   },
+   "by": [
+    "water.dries"
+   ],
+   "reverse": 1,
+   "src": "D: water moving through moist stuff [unverified]; film [unverified]; T_b at p_b: boiling point of water"
   }
  ],
  "laws": [
@@ -929,6 +1237,261 @@
    "status": "model",
    "event": true,
    "makes_work": "rock turned to vapour that expands"
+  },
+  {
+   "id": "piece.cools",
+   "on": [
+    "a",
+    "b"
+   ],
+   "let": {
+    "hs": "matter.surface_film(g=w.g,beta=b.fluid_swell,T=a.T,Tb=b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind,view=l.view)"
+   },
+   "do": [
+    {
+     "energy": "l.touch*a.skin*(a.T-b.T)/(1/hs+a.thick/(6*a.inner_k))",
+     "from": "a",
+     "to": "b"
+    }
+   ],
+   "path": "air",
+   "status": "fit",
+   "note": "thick/(6*inner_k): heat resistance from the middle of a slab to its surface, by hand"
+  },
+  {
+   "id": "water.freezes",
+   "on": [
+    "a",
+    "r"
+   ],
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "Tf": "1/(1/r.T0-r.R*ln(max(aw,1e-9))/(r.L*r.M))"
+   },
+   "do": [
+    {
+     "turn": "r.film*a.skin*(Tf-a.T)/r.L"
+    }
+   ],
+   "status": "model"
+  },
+  {
+   "id": "water.dries",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "lf": "333500 J kg^-1",
+    "tz": "273.15 K",
+    "kgs": "1 kg s^-1",
+    "Tc": "640 K"
+   },
+   "let": {
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=a.T-b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "ice": "min(1,exp(lf*r.M/r.R*(1/tz-1/Ts)))",
+    "ps": "min(0.95*b.press,min(1,aw/ice)*water.saturation_pressure(T=min(Tc,Ts)))",
+    "pe": "b.press*b.kg.steam/r.M/b.gas",
+    "cp": "b.fluid_k/(b.fluid_a*b.press*b.gaskg/b.gas/(r.R*b.T))",
+    "N": "a.bare*heat.evaporation_to_gas(A=l.touch*a.skin,h=h,cp=cp,Le=b.fluid_a/b.steam_D,ps=ps,pe=pe,p=b.press,M=r.M,Mg=b.gaskg/b.gas)",
+    "I": "2*l.touch*a.skin*r.D*w.rho_w*a.kg.water/a.m/a.thick",
+    "hs": "matter.surface_film(g=w.g,beta=b.fluid_swell,T=a.T,Tb=b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind,view=l.view)",
+    "Ts": "b.T+(a.T-b.T)/(1+hs*a.thick/(6*a.inner_k))",
+    "Tb": "heat.boiling_point(p=b.press/max(0.05,aw),T0=r.T_b,p0=r.p_b,Lh=-q,M=r.M)"
+   },
+   "do": [
+    {
+     "turn": "N*I/(abs(N)+I+1e-15*kgs)+r.film*l.touch*a.skin*max(0*Tb,a.T-Tb)/(-q)",
+     "gas": "b"
+    }
+   ],
+   "status": "model",
+   "note": "lf, tz: melting of ice, for the lower vapour pressure over what is frozen; Tc: a little below the critical point, where the formula of the vapour pressure ends; kgs only gives a unit"
+  },
+  {
+   "id": "germs.die",
+   "on": [
+    "a",
+    "r"
+   ],
+   "do": [
+    {
+     "turn": "(r.kd*chem.temperature_factor(Ea=r.Es,Tr=r.Ts,T=a.T)+r.k60*chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T))*a.kg.germs"
+    }
+   ],
+   "status": "estimate",
+   "num": {
+    "T60": "333.15 K"
+   },
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant"
+  },
+  {
+   "id": "eaten.in.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=1.1599*V1+1.1847*V2+2.8939*V3)"
+   },
+   "do": [
+    {
+     "turn": "air*V1",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "when": "b.kg.oxygen>0 kg",
+   "note": "1.1599, 1.1847 and 2.8939 are the kg of oxygen for a kg of protein, starch and fat, as in the three reactions with air; Mo: molar mass of oxygen; n1 only gives a unit"
+  },
+  {
+   "id": "eaten.without.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=1.1599*V1+1.1847*V2+2.8939*V3)"
+   },
+   "do": [
+    {
+     "turn": "(1-air)*V1*r.slow",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "note": "1.1599, 1.1847 and 2.8939 are the kg of oxygen for a kg of protein, starch and fat, as in the three reactions with air; Mo: molar mass of oxygen; n1 only gives a unit"
+  },
+  {
+   "id": "starch.eaten.in.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=1.1599*V1+1.1847*V2+2.8939*V3)"
+   },
+   "do": [
+    {
+     "turn": "air*V2",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "when": "b.kg.oxygen>0 kg",
+   "note": "1.1599, 1.1847 and 2.8939 are the kg of oxygen for a kg of protein, starch and fat, as in the three reactions with air; Mo: molar mass of oxygen; n1 only gives a unit"
+  },
+  {
+   "id": "starch.eaten.without.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=1.1599*V1+1.1847*V2+2.8939*V3)"
+   },
+   "do": [
+    {
+     "turn": "(1-air)*V2*r.slow",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "note": "1.1599, 1.1847 and 2.8939 are the kg of oxygen for a kg of protein, starch and fat, as in the three reactions with air; Mo: molar mass of oxygen; n1 only gives a unit"
+  },
+  {
+   "id": "fat.eaten.in.air",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "Mo": "0.031998 kg mol^-1",
+    "n1": "1 mol"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=1.1599*V1+1.1847*V2+2.8939*V3)"
+   },
+   "do": [
+    {
+     "turn": "air*V3",
+     "gas": "b"
+    }
+   ],
+   "status": "estimate",
+   "when": "b.kg.oxygen>0 kg",
+   "note": "1.1599, 1.1847 and 2.8939 are the kg of oxygen for a kg of protein, starch and fat, as in the three reactions with air; Mo: molar mass of oxygen; n1 only gives a unit"
+  },
+  {
+   "id": "germs.settle",
+   "on": [
+    "a",
+    "b"
+   ],
+   "let": {
+    "dense": "b.press*b.gaskg/b.gas/(R*b.T)"
+   },
+   "num": {
+    "R": "8.314462618 J mol^-1 K^-1"
+   },
+   "do": [
+    {
+     "move": "l.touch*a.skin*b.falls_in*dense*b.kg.germs/b.gaskg",
+     "of": "germs",
+     "from": "b",
+     "to": "a"
+    }
+   ],
+   "path": "air",
+   "status": "estimate"
   }
  ],
  "carriers": {

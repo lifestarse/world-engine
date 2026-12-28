@@ -26,8 +26,8 @@ use crate::engine::Engine;
 use crate::surround;
 use std::collections::BTreeMap;
 use we_acts::{ActsCatalog, Facts, FamilyId};
-use we_acts_material::common::{FoodPoison, PoisonAgent, PoisonSeverity};
-use we_acts_material::food::{self, FoodLabel, FoodState};
+use we_acts_material::common::{FoodPoison, MatterOp, PoisonAgent, PoisonSeverity};
+use we_acts_material::food::{self, CookMethod, Foodstuff};
 use we_acts_material::land;
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
@@ -59,6 +59,15 @@ pub(crate) type NotStaged = String;
 pub(crate) const NO_HEARTH: &str =
     "no fire that an act lit burns here, and the hearth and lamps a scene derives for a room (hearths::derive) and the ovens and forges of a building are not in the world state";
 
+/// The families whose acts are about a person as such, also about a dead one; what they do with his remains they
+/// find themselves.
+const OF_PERSONS: [&str; 4] = [
+    "talk_society",
+    "knowledge",
+    "play_art_faith",
+    we_acts_material::common::BODY_CARE,
+];
+
 /// Subject of the gap `we_sim::sky::MUD_GAP` of an act: one for the world, so it is reported once.
 const ACT_MUD_ABOUT: &str = "rain on the ground of an act";
 /// Subject of the gap `we_sim::sky::SNOW_GAP` of an act: one for the world, so it is reported once.
@@ -77,18 +86,6 @@ pub(crate) fn fires_unknown(facts: &Facts) -> bool {
 /// family (sun drying), lx: full daylight; an overcast day gives 1 000 to 2 000 lx.
 pub const SUN_LUX: f64 = 10_000.0;
 
-/// The spoil share a world item marked spoiled starts from: the lower bound of the "spoiled"
-/// level of the food table (`food_spoil.json` levels), since `ItemState::Broken` on food says
-/// "spoiled" (we-acts lowers the state key "spoiled" to it) and nothing finer.
-pub fn spoiled_from() -> f64 {
-    let levels = &food::data().spoil.levels;
-    let at = levels.iter().position(|(k, _)| k == "spoiled");
-    match at {
-        Some(i) if i > 0 => levels[i - 1].1,
-        _ => 1.0,
-    }
-}
-
 /// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
 const COOKED: &str = "cooked";
 
@@ -96,24 +93,24 @@ const COOKED: &str = "cooked";
 /// we-acts `rules.tsv`) and the mark `sharp` of `craft.sharpen` (residue.rs `whet`) both leave it.
 pub(super) const SHARPENED: &str = "sharpened";
 
-/// The food state of a food cooked through on the core path: no longer raw or underdone, doneness
-/// at least 1. It stays the same food with its other labels and its spoilage, since the core rule
-/// names no cooking method and makes no new thing.
-fn cooked_through(mut s: FoodState) -> FoodState {
-    if !s.has(FoodLabel::Cooked) {
-        s.labels.remove(&FoodLabel::Raw);
-        s.labels.remove(&FoodLabel::Under);
-        s.labels.insert(FoodLabel::Cooked);
-        s.cook = s.cook.max(1.0);
-    }
-    s
-}
+/// \[NEW\] The ways a food is heated when nothing says how, the plainest first: over the open fire, and in water
+/// what is cooked in no other way. The state `cooked` of a contract names no method.
+const HEATED: [CookMethod; 5] = [
+    CookMethod::Roast,
+    CookMethod::Bake,
+    CookMethod::Fry,
+    CookMethod::Boil,
+    CookMethod::Smoke,
+];
+
+/// 0 C in kelvin.
+const ZERO_C_K: f64 = 273.15;
 
 /// Whether the state `cooked` that an act of class `cls` leaves means its food is done. The core
 /// rule leaves it after every `heat` step on food, also when the step only thaws or melts it. So a
 /// food class cooks only when the food table gives it a cooking method, and a staged one
-/// (`staged`) never by this state: its engine says itself what became of the food, often later
-/// (`FoodSet`). Outside the food family the core rule holds.
+/// (`staged`) never by this state: its engine says itself what is done to the food, often later
+/// (`MatEffect::Matter`). Outside the food family the core rule holds.
 fn cooks(cls: &ClassId, staged: bool) -> bool {
     match cls
         .as_str()
@@ -161,7 +158,7 @@ pub const LAND_STAGED: [&str; 12] = [
     "butcher",
 ];
 
-/// The staged land classes that live on the wild plants and animals of the place, its traps and carcasses.
+/// The staged land classes that live on the wild plants and animals of the place, its traps and what fell there.
 const WILD_CLASSES: [&str; 6] = [
     "gather",
     "hunt",
@@ -333,6 +330,12 @@ impl<S: EventStore> Engine<S> {
         terms: &super::ActTerms,
         stage: bool,
     ) -> Staged {
+        // Who speaks of the dead or cares for a body means him; any other act is done to what is left of him.
+        if !family.is_some_and(|f| OF_PERSONS.contains(&f.as_str())) {
+            if let Err(why) = self.lead_to_remains(cat, person, af, facts) {
+                self.gap("world.dispatch.thing", why);
+            }
+        }
         let Some(fid) = family else {
             if amount.is_some() {
                 self.gap("world.acts.typed", format!("{}: takes no amount", af.cls));
@@ -366,6 +369,15 @@ impl<S: EventStore> Engine<S> {
         };
         if matches!(typed, Typed::Elements { .. } | Typed::Land { .. }) {
             self.act_ground_gaps(person, facts);
+        }
+        if let Typed::Land { frame, facts, .. } = &typed {
+            if WILD_CLASSES.contains(&frame.class.as_str()) {
+                for sp in facts.place.game.keys() {
+                    if !facts.place.game_kg.contains_key(sp) {
+                        self.gap("world.acts.wild", format!("{sp}: the weight is unknown"));
+                    }
+                }
+            }
         }
         if let Typed::Elements { frame, facts } = &mut typed {
             facts.heat_s = self.heating_time(frame, facts, self.st.now);
@@ -418,72 +430,99 @@ impl<S: EventStore> Engine<S> {
             .unwrap_or_default()
     }
 
-    /// The food state of a world item in this minute: the stored one (`stored_food`) aged in the air of its place
-    /// since the instant it was last brought to. An item without that instant is read as stored.
-    pub(crate) fn food_of(&self, it: &Item) -> Option<FoodState> {
-        let mut s = self.stored_food(it)?;
-        if let (Some(&from), Some(spot)) = (self.st.food_aged.get(&it.id), self.food_spot(it)) {
-            // An unknown air is told at the day boundary, which makes the time up.
-            let _ = self.age_state(
-                &mut s,
-                spot,
-                from,
-                self.st.now,
-                &mut super::food_ageing::AirMemo::new(),
-            );
-        }
-        Some(s)
-    }
-
-    /// The food state of a world item as it is stored: the one the world keeps for it (`ActsExt.food`, written by
-    /// the food engine and by `keep_cooked`), else the fresh state of its spec in the food table.
-    /// Food whose item record says spoiled (`ItemState::Broken`) is at least at the spoiled level:
-    /// contracts and scenes spoil the record without knowing the kept state. What the land gives is the food of
-    /// its crop or forage row. None when the spec is no food of the table.
-    pub(super) fn stored_food(&self, it: &Item) -> Option<FoodState> {
-        let mut s = match self.acts_ext.food.get(&it.id) {
-            Some(s) => s.clone(),
-            None => {
-                let spec = it.spec.as_str();
-                let key = if food::data().foods.contains_key(spec) {
-                    spec
-                } else {
-                    land::food_key(spec)?
-                };
-                food::new_state(key, &[], 0.0)
-            }
+    /// A world item as a food: its key in the food table and its matter as it was last brought to
+    /// (`Engine::bring_near` does that before the facts of an act are built). What the land gives is the food of its
+    /// crop or forage row. None when the spec is no food of the table or the thing has no matter of its own.
+    pub(crate) fn food_of(&self, it: &Item) -> Option<Foodstuff> {
+        let spec = it.spec.as_str();
+        let key = if food::data().foods.contains_key(spec) {
+            spec
+        } else {
+            land::food_key(spec)?
         };
-        if it.state == ItemState::Broken {
-            s.spoil = s.spoil.max(spoiled_from());
-        }
-        Some(s)
+        Some(Foodstuff {
+            food: key.to_string(),
+            lump: it.lump.clone()?,
+        })
     }
 
-    /// Brings the food states of the world in step with applied contract effects. Cooking is
-    /// written into them: a thing has one open state key and the next act replaces it ("cooked",
-    /// then "cut"), but cooked food stays cooked. A thing the food table does not know has no food
-    /// state to keep. The things an `ItemMade` used up are gone, and their food states with them.
+    /// Heats the foods a batch of applied contract effects calls cooked: the matter lies in the heat for the time
+    /// its row takes, and its temperature says whether it is done. What did not get through loses the state
+    /// again. A food the table knows no way to cook is a gap and stays as it is.
     pub(super) fn keep_cooked(&mut self, applied: &[Effect]) {
+        let doer = applied.iter().find_map(|e| match e {
+            Effect::Time { who, .. } => Some(*who),
+            Effect::Need { who, .. } | Effect::Skill { who, .. } => Some(ActorId::Person(*who)),
+            Effect::Trace { by, .. } => Some(*by),
+            _ => None,
+        });
         for e in applied {
-            match e {
-                Effect::EntityState {
-                    entity: TargetRef::Item(id),
-                    to,
-                    ..
-                } if to.as_str() == COOKED => {
-                    if let Some(s) = self.st.items.get(*id).and_then(|it| self.food_of(it)) {
-                        // `food_of` has aged it up to now.
-                        self.acts_ext.food.insert(*id, cooked_through(s));
-                        self.st.food_aged.insert(*id, self.st.now);
-                    }
-                }
-                Effect::ItemMade { spec, .. } => {
-                    for used in &spec.from {
-                        self.acts_ext.food.remove(used);
-                    }
-                }
-                _ => {}
+            let Effect::EntityState {
+                entity: entity @ TargetRef::Item(id),
+                to,
+                ..
+            } = e
+            else {
+                continue;
+            };
+            if to.as_str() != COOKED {
+                continue;
             }
+            let Some((fs, kg, by, here)) = self.st.items.get(*id).and_then(|it| {
+                let by = doer.or(it.at.holder_actor()).or(it.owner);
+                Some((self.food_of(it)?, it.mass_kg, by, self.place_of_item(it)))
+            }) else {
+                continue;
+            };
+            let heat = self.lit_fire_at(here).map(|_| ACT_FIRE);
+            let way = HEATED
+                .into_iter()
+                .find_map(|m| Some((m, food::cook_minutes(&fs, m, kg, heat)?)));
+            let done = match (way, by) {
+                (None, _) => Err(format!("{}: no way to cook it is known", fs.food)),
+                (_, None) => Err(format!("{}: nobody is known to cook it", fs.food)),
+                (Some((method, minutes)), Some(by)) => {
+                    let core_c = fs.def().and_then(|d| d.cook.get("core_c").copied());
+                    let marks = match method {
+                        CookMethod::Boil => vec!["boiled".to_string()],
+                        CookMethod::Smoke => vec!["smoked".to_string()],
+                        _ => Vec::new(),
+                    };
+                    let op = MatterOp::Heat {
+                        medium: method.key().to_string(),
+                        seconds: minutes * 60.0,
+                        done_k: core_c.map(|c| c + ZERO_C_K),
+                        into: None,
+                        marks,
+                    };
+                    self.matter_op(*id, &op, by, self.st.now)
+                }
+            };
+            if let Err(why) = done {
+                self.gap("world.acts.cooked", why);
+            }
+            let through = self
+                .st
+                .items
+                .get(*id)
+                .and_then(|it| it.lump.as_ref())
+                .is_some_and(|l| l.has(COOKED));
+            let says = self
+                .open_state(entity)
+                .is_some_and(|k| k.as_str() == COOKED);
+            if says && !through {
+                self.st.entity_states.remove(entity);
+            }
+        }
+    }
+
+    /// The place a thing is at, by the outermost thing it lies in; None = nobody knows, or it is on the way.
+    fn place_of_item(&self, it: &Item) -> Option<PlaceId> {
+        use we_contracts::items::ItemAt;
+        match self.st.items.root(&it.at)? {
+            ItemAt::Person { holder, .. } => self.st.whereabouts.place_of(*holder),
+            ItemAt::Place { holder, .. } => Some(*holder),
+            ItemAt::In { .. } => None,
         }
     }
 
@@ -746,7 +785,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Typed facts of a food act (s12 3.1.1): the actor from the body facts, the things from
-    /// the world items the act sees (food state, tool row, where, mass, owner), the place from
+    /// the world items the act sees (food and its matter, tool row, where, mass, owner), the place from
     /// the weather, the light and the place graph, the heat from the lit things and the fire an act
     /// lit there. `amount`: a mass or a share, for the classes that eat, drink and pour.
     pub(crate) fn food_typed(
@@ -827,13 +866,15 @@ impl<S: EventStore> Engine<S> {
         for s in self.seen_items(facts) {
             let it = s.item;
             let key = it.spec.as_str();
-            let state = self.food_of(it);
+            let stuff = self.food_of(it);
             // A broken thing is no working tool (a snapped knife does not cut): the food engine
             // reads the tool row only, so the item state decides here (REQ-ACTS-MAT-5).
             let tool = (it.state != ItemState::Broken && d.tools.tools.contains_key(key))
                 .then(|| key.to_string());
-            if it.kind == ItemKind::Food && state.is_none() {
-                return Err(format!("food.{cls}: the food table has no row for {key}"));
+            if it.kind == ItemKind::Food && stuff.is_none() {
+                return Err(format!(
+                    "food.{cls}: {key} has no row in the food table or no matter of its own"
+                ));
             }
             if it.state == ItemState::Lit && d.tools.heat_modes.contains_key(key) {
                 heat.push(food::HeatSrc {
@@ -852,7 +893,7 @@ impl<S: EventStore> Engine<S> {
             ff.things.push(food::FoodThing {
                 grips: hands_on(facts, &id),
                 id,
-                food: state,
+                food: stuff,
                 tool,
                 at,
                 mass_kg: Some(it.mass_kg),
@@ -1165,15 +1206,40 @@ impl<S: EventStore> Engine<S> {
         let mut x = BcFacts::new(ActorId::Person(person));
         x.caps = Some(abilities(&facts.species));
         x.flags = self.known_flags(person, facts);
-        let patient_person = frame.roles.get("patient").and_then(|e| match e {
-            TargetRef::Actor(a) | TargetRef::Part(a, _) => a.person(),
-            _ => None,
-        }).unwrap_or(person);
-        if let Some(pb) = self.st.people.get(patient_person).and_then(|p| p.body.as_ref()) {
-            let alive = self.st.people.get(patient_person).is_some_and(|p| p.core.alive) && pb.vit.alive;
+        let patient_person = frame
+            .roles
+            .get("patient")
+            .and_then(|e| match e {
+                TargetRef::Actor(a) | TargetRef::Part(a, _) => a.person(),
+                _ => None,
+            })
+            .unwrap_or(person);
+        if let Some(pb) = self
+            .st
+            .people
+            .get(patient_person)
+            .and_then(|p| p.body.as_ref())
+        {
+            let alive = self
+                .st
+                .people
+                .get(patient_person)
+                .is_some_and(|p| p.core.alive)
+                && pb.vit.alive;
             let has_wound = pb.wounds.iter().any(|w| w.healed < 1.0);
-            let still = pb.vit.unconscious() || pb.asleep() || pb.posture.is_lying() || matches!(pb.posture, we_contracts::scales::Posture::Sit | we_contracts::scales::Posture::Kneel);
-            let can_swallow = alive && pb.vit.conscious() && matches!(pb.airway, we_body::types::AirwayState::Normal | we_body::types::AirwayState::Coughing);
+            let still = pb.vit.unconscious()
+                || pb.asleep()
+                || pb.posture.is_lying()
+                || matches!(
+                    pb.posture,
+                    we_contracts::scales::Posture::Sit | we_contracts::scales::Posture::Kneel
+                );
+            let can_swallow = alive
+                && pb.vit.conscious()
+                && matches!(
+                    pb.airway,
+                    we_body::types::AirwayState::Normal | we_body::types::AirwayState::Coughing
+                );
             for (k, v) in [
                 ("patient_has_wound", has_wound),
                 ("patient_alive", alive),
@@ -1397,7 +1463,8 @@ impl<S: EventStore> Engine<S> {
     /// (`act_air`), the rain and snow that fall on him there with the ground of the site (`act_outside`: snow, mud on
     /// soil) and the light. Ground under a flood deeper than the ankle is water. Threshing takes the
     /// sheaves at hand (`threshed`). The wild animals and the fish are those of the country around the site
-    /// (`game_at`); a hunter who names nothing meets them by chance (`met_game`). Trees, grass, tame
+    /// (`game_at`) with the weights this planet gives them; a hunter who names nothing meets them by chance
+    /// (`met_game`). A butcher has the carcasses lying at the place at hand, or the dead thing he names. Trees, grass, tame
     /// creatures and herds are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
     /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
     /// patient that is not the ground he stands on, and threshing of a thing that is no sheaves: nothing
@@ -1549,6 +1616,13 @@ impl<S: EventStore> Engine<S> {
             },
             fish_density: game.get("fish").copied().unwrap_or(0.0),
             game,
+            game_kg: self
+                .st
+                .sites
+                .get(site)
+                .and_then(|s| s.wild.as_ref())
+                .map(|w| w.kg.clone())
+                .unwrap_or_default(),
             snow_we_mm: if indoors { 0.0 } else { out.ground.snow_we_mm },
         };
         let mut f = LaFacts::new(a, place);
@@ -1567,7 +1641,26 @@ impl<S: EventStore> Engine<S> {
             .into_iter()
             .filter(|s| s.facts.reach && !(threshes && s.item.spec.as_str() == SHEAVES));
         let sheaves = threshed.map(|(it, _)| (it, it.at.in_hand_of(me)));
-        for (it, held) in seen.map(|s| (s.item, s.facts.held)).chain(sheaves) {
+        // A carcass lying here is at hand like the sheaves, also when nobody named it.
+        let lying = if cls == "butcher" {
+            self.st.items.at_place(here)
+        } else {
+            Vec::new()
+        };
+        let carcasses = lying
+            .into_iter()
+            .filter(|it| {
+                it.spec.as_str() == we_sim::remains::CARCASS
+                    && !it.hidden
+                    && !facts.entities.contains_key(&TargetRef::Item(it.id))
+                    && self.item_reach(me, it, None, Some(here))
+            })
+            .map(|it| (it, false));
+        for (it, held) in seen
+            .map(|s| (s.item, s.facts.held))
+            .chain(sheaves)
+            .chain(carcasses)
+        {
             let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
             li.kind = Some(it.kind.key().to_string());
             li.in_hand = held;
@@ -1598,11 +1691,19 @@ impl<S: EventStore> Engine<S> {
             }
             frame.patient = Some(LaRef::Plot(plot));
         }
-        if wild_class && role_entity(af, Role::Patient).is_some_and(|p| p != TargetRef::Place(here))
-        {
-            return Err(format!(
-                "land_animals.{cls}: the patient named is not the place the actor is at"
-            ));
+        if wild_class {
+            match role_entity(af, Role::Patient) {
+                None => {}
+                Some(TargetRef::Place(p)) if p == here => {}
+                Some(thing @ TargetRef::Item(_)) if cls == "butcher" => {
+                    frame.patient = Some(LaRef::Carcass(thing));
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "land_animals.{cls}: the patient named is not the place the actor is at"
+                    ))
+                }
+            }
         }
         if cls == "hunt" && !f.place.game.is_empty() {
             let hours = step_s.map_or(1.0, |s| s / 3600.0);
@@ -1640,7 +1741,8 @@ impl<S: EventStore> Engine<S> {
 
     /// \[NEW\] The game a hunter meets in `hours` of search at a place, the heaviest of what he meets; None = he
     /// meets nothing. He sees a strip as wide as twice the distance at which the species flees, and what lives
-    /// there is what the hunters before him left (`LandStore::density_now`).
+    /// there is what the hunters before him left (`LandStore::density_now`). A species whose weight nobody knows is
+    /// not met (`stage_act` tells it).
     fn met_game(
         &self,
         person: PersonId,
@@ -1661,6 +1763,9 @@ impl<S: EventStore> Engine<S> {
             let Some(row) = land::data().beasts.species.get(sp) else {
                 continue;
             };
+            let Some(kg) = place.game_kg.get(sp).copied() else {
+                continue;
+            };
             let density = fam.with_land(|x| x.density_now(&place.id, sp, *base));
             if density * land::GAME_AREA_KM2 < 1.0 {
                 continue;
@@ -1668,7 +1773,7 @@ impl<S: EventStore> Engine<S> {
             let rate = density * SEARCH_KM_H * 2.0 * row.flee_m / 1000.0;
             let key = root.sub(sp.as_str());
             if key.unit("met") >= 1.0 - we_core::math::exp(-rate * hours)
-                || best.as_ref().is_some_and(|b| b.kg >= row.kg)
+                || best.as_ref().is_some_and(|b| b.kg >= kg)
             {
                 continue;
             }
@@ -1677,7 +1782,7 @@ impl<S: EventStore> Engine<S> {
             best = Some(land::LaCreature {
                 id: TargetRef::Actor(ActorId::Creature(id)),
                 sp: sp.clone(),
-                kg: row.kg,
+                kg,
                 alive: true,
                 dist_m: row.flee_m,
                 breeding: false,

@@ -10,6 +10,7 @@
 //! * [`policy`]: `NpcPolicy`, a utility chooser that is a `Controller`.
 //! * [`persist`]: load, replay, rollback. [`god`]: the read-only god view.
 //! * [`described`]: a book of laws that is described to a world.
+//! * `matter`: the host of matter: every lump of the world under the described book, in its air, water or ground.
 //! * [`laws`]: the contact law on two described things, without a world.
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
@@ -28,6 +29,7 @@ pub mod faint;
 pub mod genesis;
 pub mod god;
 pub mod laws;
+mod matter;
 pub mod moment;
 pub mod observe;
 pub mod persist;

@@ -54,6 +54,25 @@ pub struct EcologyRow {
     pub diet: Vec<String>,
 }
 
+/// The rows of the one table of animals (`we_contracts::animals`), by name.
+pub fn ecology() -> Vec<EcologyRow> {
+    we_contracts::animals::animals()
+        .iter()
+        .map(|(name, r)| EcologyRow {
+            name: name.clone(),
+            density_km2: r.density_km2,
+            lifespan_y: r.lifespan_y,
+            speed_m_s: r.speed_m_min / 60.0,
+            medium: match r.medium.as_str() {
+                "water" => Medium::Water,
+                "air" => Medium::Air,
+                _ => Medium::Land,
+            },
+            diet: r.eats.clone(),
+        })
+        .collect()
+}
+
 /// Body parts of a natural weapon.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,7 +90,10 @@ impl NaturalWeapon {
     /// Template weapon in the standard catalogue.
     pub fn template(self) -> &'static str {
         match self {
-            NaturalWeapon::Teeth | NaturalWeapon::Incisors | NaturalWeapon::Claws | NaturalWeapon::Beak => "knife",
+            NaturalWeapon::Teeth
+            | NaturalWeapon::Incisors
+            | NaturalWeapon::Claws
+            | NaturalWeapon::Beak => "knife",
             NaturalWeapon::Horns => "spear",
             NaturalWeapon::Hoof | NaturalWeapon::Tail => "fist",
         }
@@ -123,7 +145,10 @@ pub fn damuth_kg(d: f64) -> f64 {
 
 /// Predator mass from prey biomass (Carbone): M = (90.1 B/10000/D)^(1/1.05).
 pub fn carbone_kg(prey_biomass_kg_km2: f64, d: f64) -> f64 {
-    math::powf(CARBONE_A * prey_biomass_kg_km2 / 10_000.0 / d.max(1e-12), 1.0 / CARBONE_B)
+    math::powf(
+        CARBONE_A * prey_biomass_kg_km2 / 10_000.0 / d.max(1e-12),
+        1.0 / CARBONE_B,
+    )
 }
 
 /// Climate factor of size (Bergmann on land, temperature-size rule in water), clamped 0.7..1.3.
@@ -137,15 +162,33 @@ pub fn climate_factor(medium: Medium, t_mean_c: f64) -> f64 {
 
 /// fauna by life-model species id (s06 API form): the species of `fauna` keyed by
 /// `SpeciesId::of_fauna(seed, name)` (the same id the scene layer gives a beast of that name).
-pub fn fauna_by_id(seed: WorldSeed, rows: &[EcologyRow], gravity_g: f64, t_mean_c: f64) -> BTreeMap<we_contracts::keys::SpeciesId, AnimalSpecies> {
-    fauna(seed, rows, gravity_g, t_mean_c).into_iter().map(|(n, s)| (we_contracts::keys::SpeciesId::of_fauna(seed, &n), s)).collect()
+pub fn fauna_by_id(
+    seed: WorldSeed,
+    rows: &[EcologyRow],
+    gravity_g: f64,
+    t_mean_c: f64,
+) -> BTreeMap<we_contracts::keys::SpeciesId, AnimalSpecies> {
+    fauna(seed, rows, gravity_g, t_mean_c)
+        .into_iter()
+        .map(|(n, s)| (we_contracts::keys::SpeciesId::of_fauna(seed, &n), s))
+        .collect()
 }
 
 /// fauna(seed, rows, g, t_mean): species by name (BTreeMap: sorted output). Predators without known prey are omitted.
-pub fn fauna(seed: WorldSeed, rows: &[EcologyRow], gravity_g: f64, t_mean_c: f64) -> BTreeMap<String, AnimalSpecies> {
+pub fn fauna(
+    seed: WorldSeed,
+    rows: &[EcologyRow],
+    gravity_g: f64,
+    t_mean_c: f64,
+) -> BTreeMap<String, AnimalSpecies> {
     let by_name: BTreeMap<&str, &EcologyRow> = rows.iter().map(|r| (r.name.as_str(), r)).collect();
     let is_pred = |r: &EcologyRow| r.diet.iter().any(|d| by_name.contains_key(d.as_str()));
-    let scatter = |name: &str| math::powf(10.0, MASS_SCATTER * normal(seed, fauna_key(name).as_str(), "mass"));
+    let scatter = |name: &str| {
+        math::powf(
+            10.0,
+            MASS_SCATTER * normal(seed, fauna_key(name).as_str(), "mass"),
+        )
+    };
     let env = |m: Medium| climate_factor(m, t_mean_c) / gravity_g.max(0.6);
     // herbivores first
     let mut herb_kg: BTreeMap<&str, f64> = BTreeMap::new();
@@ -156,7 +199,15 @@ pub fn fauna(seed: WorldSeed, rows: &[EcologyRow], gravity_g: f64, t_mean_c: f64
     for r in rows {
         let pred = is_pred(r);
         let base = if pred {
-            let b: f64 = r.diet.iter().filter_map(|d| by_name.get(d.as_str()).and_then(|pr| herb_kg.get(d.as_str()).map(|m| pr.density_km2 * m))).sum();
+            let b: f64 = r
+                .diet
+                .iter()
+                .filter_map(|d| {
+                    by_name
+                        .get(d.as_str())
+                        .and_then(|pr| herb_kg.get(d.as_str()).map(|m| pr.density_km2 * m))
+                })
+                .sum();
             if b <= 0.0 {
                 continue;
             }
@@ -198,7 +249,20 @@ pub fn fauna(seed: WorldSeed, rows: &[EcologyRow], gravity_g: f64, t_mean_c: f64
             Medium::Water => (0.8, 1.0),
         };
         let dimorphism = lo + (hi - lo) * unit(seed, fauna_key(&r.name).as_str(), "dimorph");
-        out.insert(r.name.clone(), AnimalSpecies { name: r.name.clone(), kg, medium: r.medium, predator: pred, build, hide, dimorphism, lifespan_y: r.lifespan_y, speed_m_s: r.speed_m_s });
+        out.insert(
+            r.name.clone(),
+            AnimalSpecies {
+                name: r.name.clone(),
+                kg,
+                medium: r.medium,
+                predator: pred,
+                build,
+                hide,
+                dimorphism,
+                lifespan_y: r.lifespan_y,
+                speed_m_s: r.speed_m_s,
+            },
+        );
     }
     out
 }
@@ -233,7 +297,12 @@ pub struct AnimalBody {
 }
 
 /// Natural weapon by geometric similarity: mass x r, speed of the fist, contact x r^(2/3), reach x r^(1/3).
-pub fn natural_weapon(w: NaturalWeapon, kg: f64, anchor_kg: f64, cat: &Catalog) -> Result<Weapon, CheckError> {
+pub fn natural_weapon(
+    w: NaturalWeapon,
+    kg: f64,
+    anchor_kg: f64,
+    cat: &Catalog,
+) -> Result<Weapon, CheckError> {
     let r = kg / anchor_kg;
     let fist = cat.weapon("fist")?;
     let t = cat.weapon(w.template())?;
@@ -267,16 +336,32 @@ pub fn hide_of(kg: f64, anchor_kg: f64, cat: &Catalog) -> Result<Option<ArmorLay
 }
 
 /// animal_individual(species, seed, id, age_y, anchor_kg).
-pub fn animal_individual(sp: &AnimalSpecies, seed: WorldSeed, id: u64, age_y: f64, anchor_kg: f64) -> Result<AnimalBody, CheckError> {
+pub fn animal_individual(
+    sp: &AnimalSpecies,
+    seed: WorldSeed,
+    id: u64,
+    age_y: f64,
+    anchor_kg: f64,
+) -> Result<AnimalBody, CheckError> {
     let key = (fauna_key(&sp.name), id);
     let female = unit(seed, (key.0.as_str(), key.1), "sex") < 0.5;
     let fem = 2.0 * sp.kg / (1.0 + sp.dimorphism);
     let adult = if female { fem } else { fem * sp.dimorphism };
     let z = normal(seed, (key.0.as_str(), key.1), "kg");
-    let kg = adult * growth_frac(adult, sp.lifespan_y, age_y) * math::exp(MASS_CV * z - MASS_CV * MASS_CV / 2.0);
+    let kg = adult
+        * growth_frac(adult, sp.lifespan_y, age_y)
+        * math::exp(MASS_CV * z - MASS_CV * MASS_CV / 2.0);
     let cat = Catalog::standard();
-    let weapons = sp.build.iter().map(|w| natural_weapon(*w, kg, anchor_kg, &cat)).collect::<Result<Vec<_>, _>>()?;
-    let hide = if sp.hide { hide_of(kg, anchor_kg, &cat)? } else { None };
+    let weapons = sp
+        .build
+        .iter()
+        .map(|w| natural_weapon(*w, kg, anchor_kg, &cat))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hide = if sp.hide {
+        hide_of(kg, anchor_kg, &cat)?
+    } else {
+        None
+    };
     let bmr = crate::needs::kleiber_kcal_day(kg);
     Ok(AnimalBody {
         species: sp.name.clone(),
@@ -317,10 +402,38 @@ mod tests {
 
     fn rows() -> Vec<EcologyRow> {
         vec![
-            EcologyRow { name: "deer".into(), density_km2: 5.0, lifespan_y: 15.0, speed_m_s: 15.0, medium: Medium::Land, diet: vec!["grass".into()] },
-            EcologyRow { name: "wolf".into(), density_km2: 0.02, lifespan_y: 10.0, speed_m_s: 16.0, medium: Medium::Land, diet: vec!["deer".into()] },
-            EcologyRow { name: "ghost_cat".into(), density_km2: 0.01, lifespan_y: 10.0, speed_m_s: 16.0, medium: Medium::Land, diet: vec!["unicorn".into(), "wolf_".into()] },
-            EcologyRow { name: "trout".into(), density_km2: 200.0, lifespan_y: 7.0, speed_m_s: 2.0, medium: Medium::Water, diet: vec!["algae".into()] },
+            EcologyRow {
+                name: "deer".into(),
+                density_km2: 5.0,
+                lifespan_y: 15.0,
+                speed_m_s: 15.0,
+                medium: Medium::Land,
+                diet: vec!["grass".into()],
+            },
+            EcologyRow {
+                name: "wolf".into(),
+                density_km2: 0.02,
+                lifespan_y: 10.0,
+                speed_m_s: 16.0,
+                medium: Medium::Land,
+                diet: vec!["deer".into()],
+            },
+            EcologyRow {
+                name: "ghost_cat".into(),
+                density_km2: 0.01,
+                lifespan_y: 10.0,
+                speed_m_s: 16.0,
+                medium: Medium::Land,
+                diet: vec!["unicorn".into(), "wolf_".into()],
+            },
+            EcologyRow {
+                name: "trout".into(),
+                density_km2: 200.0,
+                lifespan_y: 7.0,
+                speed_m_s: 2.0,
+                medium: Medium::Water,
+                diet: vec!["algae".into()],
+            },
         ]
     }
 
@@ -355,7 +468,9 @@ mod tests {
         assert!((adult.bmr_kcal_day - 70.0 * math::powf(adult.kg, 0.75)).abs() < 1e-9);
         let big = natural_weapon(NaturalWeapon::Teeth, 560.0, 70.0, &Catalog::standard()).unwrap();
         assert!((big.mass_kg - 2.5 * 8.0).abs() < 1e-9);
-        assert!(hide_of(560.0, 70.0, &Catalog::standard()).unwrap().is_some());
+        assert!(hide_of(560.0, 70.0, &Catalog::standard())
+            .unwrap()
+            .is_some());
         assert!(hide_of(10.0, 70.0, &Catalog::standard()).unwrap().is_none());
     }
 }

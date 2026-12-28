@@ -1,0 +1,6 @@
+{"rodent": {"density_km2": 300, "lifespan_y": 2, "speed_m_min": 25, "medium": "land", "stomach": 0.1},
+ "bird": {"density_km2": 150, "lifespan_y": 4, "speed_m_min": 120, "medium": "land", "stomach": 0.1},
+ "ungulate": {"density_km2": 6, "lifespan_y": 15, "speed_m_min": 90, "medium": "land", "stomach": 0.1},
+ "predator": {"density_km2": 0.6, "lifespan_y": 12, "speed_m_min": 110, "medium": "land", "eats": ["rodent", "ungulate", "sapient"], "stomach": 0.2},
+ "fish": {"density_km2": 400, "lifespan_y": 5, "speed_m_min": 40, "medium": "water", "stomach": 0.05},
+ "predatory_fish": {"density_km2": 3, "lifespan_y": 20, "speed_m_min": 100, "medium": "water", "eats": ["fish", "sapient"], "stomach": 0.1}}

@@ -149,7 +149,14 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// `LocCause::Co`, the smoke and the heat of a fire in `BodyAction`, `FightState.aid_work`, the effects of a dose, an
 /// antidote and a used up thing, and the substance table of a world. The number also stands for the described book of
 /// laws in the save (DECISIONS.md 105) and for the illnesses that run in standard days.
-pub const SNAPSHOT_FORMAT: u32 = 20;
+/// 20 -> 21 (DECISIONS.md 108 to 116): one matter. A thing that has a make-up holds its matter itself (`Item.lump`: stuff by substance in
+/// grains, temperature, shape, the instant up to which it is aged), the dead among them: a dead person keeps no body and names his
+/// remains (`PlanExt.remains`). `WorldState.strays` holds remains at no known place, `WorldState.matter_out` the ledger of what left the
+/// lumps and came into them. Gone are `WorldState.food_aged`, `ActsExt.food` and `ActsExt.planned_from`, and the carcasses of the land
+/// store; a trap keeps what it caught and when that died (`Caught`), and the land store the work done on a thing that is being cut up
+/// (`LandStore.cut_kg`). A deferred effect of an act on matter is an operation, no planned state. The wild patch has format 3: a
+/// creature has its mass and what is in its gut, and the patch lists its dead in place of its kills.
+pub const SNAPSHOT_FORMAT: u32 = 21;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -348,8 +355,8 @@ pub struct Engine<S: EventStore> {
     /// The last journal commit failed (its text): pending rows are not durable and inputs are
     /// refused until a commit succeeds (requests/_external-review.md B3). Never serialized.
     pub(crate) degraded: Option<String>,
-    /// Family state the contract records cannot carry: food states of items and the deferred
-    /// family effects (`dispatch::ActsExt`; saved in the snapshot).
+    /// Family state the contract records cannot carry: the deferred family effects and what goes with them
+    /// (`dispatch::ActsExt`; saved in the snapshot).
     pub(crate) acts_ext: crate::dispatch::ActsExt,
     /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
     /// None: none is running). Never serialized.
@@ -407,6 +414,9 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-acts/data/primitives.tsv",
     "we-acts/data/props.tsv",
     "we-acts/data/rules.tsv",
+    "we-contracts/data/animals.json",
+    "we-contracts/data/makeup.json",
+    "we-contracts/data/substances.json",
     "we-environ/data/materials.json",
     "we-environ/data/service_life.json",
     "we-environ/data/trees.json",

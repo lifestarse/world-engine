@@ -484,7 +484,8 @@ pub enum PoisonSeverity {
     Severe,
 }
 
-/// A made thing (ItemMade): spec key, mass, labels/marks, where it lands.
+/// A made thing (ItemMade): spec key, mass, tags, where it lands. What it is made of comes from its make-up row when it
+/// is born; a tag "mark:x" becomes a mark of its matter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MadeThing {
     pub spec: String,
@@ -500,12 +501,9 @@ pub struct MadeThing {
     pub from: Vec<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<ActorId>,
-    /// Numeric notes (grain_kg of sheaves, diameter of logs, spoil share).
+    /// Numeric notes (grain_kg of sheaves, diameter of logs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notes: BTreeMap<String, f64>,
-    /// Food state when the thing is food.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub food: Option<crate::food::FoodState>,
 }
 
 impl MadeThing {
@@ -519,9 +517,57 @@ impl MadeThing {
             from: Vec::new(),
             owner: None,
             notes: BTreeMap::new(),
-            food: None,
         }
     }
+}
+
+/// \[NEW\] What an act does to the matter of a thing. It works on the matter as it is when the row lands, so no act
+/// plans a state ahead.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatterOp {
+    /// Notes for people; no law of matter reads them.
+    Mark {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    /// The thing lies in the medium (key of 'media' in makeup.json) for this long, ending when the row lands. With
+    /// 'done_k' reached it gets the mark "cooked", 'marks' and the spec 'into'; not reached, the mark "under".
+    Heat {
+        medium: String,
+        seconds: f64,
+        done_k: Option<f64>,
+        into: Option<String>,
+        marks: Vec<String>,
+    },
+    /// All pieces are cut from the matter as it is before the first. 'left': what remains becomes this spec (None: it
+    /// stays what it is).
+    Cut {
+        pieces: Vec<Piece>,
+        left: Option<String>,
+    },
+    /// Another name for the same matter (flour to dough).
+    Become { spec: String, marks: Vec<String> },
+    /// So many kg of another thing, or with None of the water of the place, go into it.
+    Pour { from: Option<EntityId>, kg: f64 },
+    /// Eaten or drunk: the matter goes to the eater.
+    Swallow { kg: f64 },
+}
+
+/// \[NEW\] One piece of a cut: a share of every substance, and other shares for the named kinds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub spec: String,
+    pub share: f64,
+    #[serde(default)]
+    pub kinds: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub marks: Vec<String>,
+    /// Where it lands (None = where the thing was).
+    #[serde(default)]
+    pub at: Option<EntityId>,
+    #[serde(default)]
+    pub owner: Option<ActorId>,
 }
 
 /// A port call of the elements family (s12 3.5.2) as an effect.
@@ -548,7 +594,7 @@ pub enum MatEffect {
         key: String,
         value: String,
     },
-    /// Numeric patch of an entity (mass_kg, spoil, cook, tame progress...).
+    /// Numeric patch of an entity (mass_kg of a thing without a lump, tame progress...).
     Num {
         entity: EntityId,
         key: String,
@@ -622,10 +668,21 @@ pub enum MatEffect {
         key: String,
         delta: String,
     },
-    /// The food state of a thing is replaced (labels, spoil, doneness).
-    FoodSet {
+    /// \[NEW\] One operation on the matter of a thing.
+    Matter {
         thing: EntityId,
-        state: crate::food::FoodState,
+        op: MatterOp,
+    },
+    /// \[NEW\] Animals that died by an act: 'count' bodies of 'kg' each. The world lays them down as matter. 'from' is
+    /// the thing or the beast they came of (a trap, a head of a herd).
+    Fallen {
+        species: String,
+        kg: f64,
+        count: u32,
+        place: EntityId,
+        owner: Option<ActorId>,
+        died_min: i64,
+        from: Option<EntityId>,
     },
     /// Perceived result (taste, smell, examine) for the actor's knowledge; 'thing' is what it was perceived of.
     Perceived {

@@ -109,10 +109,13 @@ impl Saved {
         };
         made.expect_stores(book, &row)?;
         let mut stores = made.stores(book, &row)?;
-        let rooms = told.map(|v| host::read(v, &mut stores)).transpose()?;
+        let kinds = row.pairs("kinds")?.into_iter().map(|(id, _)| id);
+        let known = (&kinds.collect::<BTreeSet<&str>>(), &made.words);
+        let rooms = told.map(|v| host::read(v, book, known, &mut stores));
+        let rooms = rooms.transpose()?;
         let places = made.places(book, &row, &stores, rooms.as_ref())?;
         if let Some(rooms) = &rooms {
-            host::fits(rooms, &places)?;
+            host::fits(rooms, &places, &stores)?;
         }
         check_motions(book, &places, &row)?;
         for node in places.nodes.values() {

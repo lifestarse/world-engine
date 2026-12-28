@@ -414,15 +414,15 @@ fn offer_take(s: &Scene, a: ActorId) -> Vec<Target> {
     offer_kind(s, a, false)
 }
 
-/// Portion of a drink item taken in one drink when `amount` names no share, kg (the food engine's drink rule).
+/// Portion of a drink item taken in one drink when `amount` names no share, kg (the drink rule of the food acts).
 const SCENE_DRINK_KG: f64 = 0.25;
 
-/// Drink through the food record and the body's own alcohol rule: energy and water as `Effect::Need`,
+/// Drink by the make-up of the thing and the body's own alcohol rule: energy and water as `Effect::Need`,
 /// ethanol as one `Effect::Intox` (the body absorbs it over time and decides `fed` from its gut), and
-/// the drunk mass used up. No instant scene BAC and no separate Widmark rule here. A non-food drink
-/// from the substance table gives its ethanol and uses one item.
+/// the drunk mass used up. No instant scene BAC and no separate Widmark rule here. A drink without a
+/// make-up row, from the substance table, gives its ethanol and uses one item.
 fn apply_drink(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
-    use we_acts_material::food;
+    use we_contracts::makeup;
     let Some(it) = i
         .target
         .item()
@@ -436,11 +436,10 @@ fn apply_drink(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let spec = s.items.get(&it).map(|x| x.spec.clone()).unwrap_or_default();
     let mass = s.items.get(&it).map_or(0.0, |x| x.mass_kg);
     let pid = a.person();
-    if food::data().foods.contains_key(&spec) {
+    if makeup::of(&spec).is_some() {
         let Some(pid) = pid else {
             return ActionResult::refused(PortFail::NoBody);
         };
-        let fs = food::new_state(&spec, &[], 0.0);
         let units = i.amount.unwrap_or(1.0).max(0.0);
         let m = (mass.min(SCENE_DRINK_KG) * units.min(1.0))
             .min(mass)
@@ -448,8 +447,9 @@ fn apply_drink(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
         if m <= 0.0 {
             return ActionResult::refused(PortFail::NoItem);
         }
-        let (kcal, ml) = food::nutrition(&fs, m);
-        let eth = food::ethanol_g(&fs, m);
+        let kcal = makeup::kcal_per_kg(&spec) * m;
+        let ml = makeup::water_share(&spec) * m * 1000.0;
+        let eth = makeup::ethanol_g(&spec, m);
         if kcal.round() as i32 != 0 {
             s.effects.push(Effect::Need {
                 who: pid,

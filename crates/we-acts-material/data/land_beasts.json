@@ -1,11 +1,4 @@
 {
- "carcass": {
-  "meat": 0.4,
-  "hide": 0.07,
-  "offal": 0.12,
-  "blood_l_per_kg": 0.06,
-  "bone": 0.15
- },
  "species": {
   "ungulate": {
    "diet": "graze",
@@ -28,8 +21,7 @@
     "display",
     "guard"
    ],
-   "lead": true,
-   "kg": 40
+   "lead": true
   },
   "rodent": {
    "diet": "seeds",
@@ -51,8 +43,7 @@
     "nest",
     "mark"
    ],
-   "lead": false,
-   "kg": 0.5
+   "lead": false
   },
   "bird": {
    "diet": "seeds",
@@ -73,8 +64,7 @@
     "display",
     "guard"
    ],
-   "lead": false,
-   "kg": 1
+   "lead": false
   },
   "predator": {
    "diet": "prey",
@@ -97,8 +87,7 @@
     "guard",
     "display"
    ],
-   "lead": true,
-   "kg": 25
+   "lead": true
   },
   "fish": {
    "diet": "seeds",
@@ -113,8 +102,7 @@
    ],
    "stalk": "average",
    "behave": [],
-   "lead": false,
-   "kg": 0.4
+   "lead": false
   },
   "predatory_fish": {
    "diet": "prey",
@@ -130,8 +118,7 @@
    ],
    "stalk": "hard",
    "behave": [],
-   "lead": false,
-   "kg": 2
+   "lead": false
   }
  },
  "fish": {
@@ -141,7 +128,6 @@
    "fish_spear": 0.3,
    "hands": 0.05
   },
-  "fish_kg": 0.4,
   "ref_density": 400,
   "cold_c": 6
  },
@@ -160,7 +146,6 @@
    "fish": 400,
    "predatory_fish": 3
   },
-  "tracks_mult": 2,
-  "eaten_days": 3
+  "tracks_mult": 2
  }
 }

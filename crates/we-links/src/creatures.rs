@@ -7,7 +7,10 @@ use crate::ids::{LinkId, PortFail, PortId};
 use crate::registry::{Link, PortCall, PortFn, PortReply, Primitive};
 use crate::scene::{BeastInfo, Moves, Scene, SceneEvent, SceneEventKind};
 use we_contracts::fight::SpeciesCard;
-use we_core::id::ActorId;
+use we_core::id::{ActorId, ItemId};
+
+/// Share of its own mass that a beast without a row of its species takes at once // [unverified]
+const STOMACH_SHARE: f64 = 0.1;
 
 /// Primitives that feed a creature (w2 3.11).
 pub const FEED_PRIMS: [&str; 3] = ["transfer_possession", "place", "ingest"];
@@ -90,6 +93,47 @@ pub fn flee_from(s: &mut Scene, beast: ActorId, from: ActorId) -> bool {
     np != p
 }
 
+/// Energy in a thing, kcal per kg: by the make-up row of its spec; a whole dead body has no row, its matter
+/// is that of a body with the common fat share. 0 for what feeds nobody.
+fn kcal_per_kg(s: &Scene, spec: &str, kg: f64) -> f64 {
+    use we_contracts::{lump, makeup};
+    if !matches!(spec, "carcass" | "body") {
+        return makeup::kcal_per_kg(spec);
+    }
+    let was = lump::Was {
+        species: None,
+        person: None,
+    };
+    let fat = kg * makeup::data().bodies.beast_fat;
+    lump::Lump::of_body(kg, fat, 0.0, None, s.start, was).map_or(0.0, |l| l.kcal() / kg)
+}
+
+/// Minutes for which a beast is full after eating of a thing: it swallows what its stomach holds, at most
+/// the whole thing, and spends the energy of that by Kleiber's law. None when one of them is not here or
+/// the beast has no mass.
+fn full_for_min(s: &Scene, beast: ActorId, thing: ItemId) -> Option<i64> {
+    let b = s.actor(beast)?;
+    let it = s.items.get(&thing)?;
+    let kg = b.sheet.mass_kg;
+    let burns = we_body::needs::kleiber_kcal_day(kg);
+    if burns.is_nan() || burns <= 0.0 {
+        return None;
+    }
+    let share = b
+        .beast
+        .as_ref()
+        .and_then(|i| i.species)
+        .and_then(|sp| {
+            we_contracts::animals::animals()
+                .iter()
+                .find(|(name, _)| fauna_species_id(s.seed, name.as_str()) == sp)
+        })
+        .map_or(STOMACH_SHARE, |(_, row)| row.stomach);
+    let eaten = it.mass_kg.min(share * kg).max(0.0);
+    let kcal = eaten * kcal_per_kg(s, &it.spec, it.mass_kg);
+    Some((kcal / burns * 1440.0).round() as i64)
+}
+
 /// creature.react: the creature is the patient (or the source); the primitive of the call is what
 /// the actor does. Reply data: 'reaction' (0 stay, 1 flee, 2 eat, 3 attack), 'moved'.
 fn port_react(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
@@ -112,10 +156,17 @@ fn port_react(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     match r {
         Reaction::Flee => moved = flee_from(s, beast, a),
         Reaction::Eat => {
-            // fed: full for a day of scene minutes // [unverified] one feeding sates for 24 h
-            let until = s.minute + 24 * 60;
-            if let Some(i) = s.actor_mut(beast).and_then(|b| b.beast.as_mut()) {
-                i.full_min = until;
+            // The food is the thing named in the call; without one it stays as full as it was.
+            let until = [&c.instrument, &c.patient, &c.source]
+                .into_iter()
+                .find_map(|t| t.item())
+                .and_then(|thing| full_for_min(s, beast, thing))
+                .map(|min| s.minute + min);
+            if let (Some(until), Some(i)) =
+                (until, s.actor_mut(beast).and_then(|b| b.beast.as_mut()))
+            {
+                // A bite does not make a full beast hungry sooner.
+                i.full_min = i.full_min.max(until);
             }
         }
         _ => {}

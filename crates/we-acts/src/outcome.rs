@@ -742,7 +742,7 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
 /// of them; None for the open keys.
 pub fn item_state_of(to: &str) -> Option<ItemState> {
     match to {
-        "apart" | "spoiled" => Some(ItemState::Broken),
+        "apart" => Some(ItemState::Broken),
         "burning" => Some(ItemState::Lit),
         "dry" | "out" => Some(ItemState::Whole),
         key => ItemState::from_key(key),
@@ -750,7 +750,7 @@ pub fn item_state_of(to: &str) -> Option<ItemState> {
 }
 
 /// Whether a state key of an entity belongs to a closed contract scale ('ItemState', 'DoorState'); the
-/// other keys (cut, cooked, shaped, half...) are open and go to 'Effect::EntityState'.
+/// other keys (cut, cooked, shaped, spoiled, half...) are open and go to 'Effect::EntityState'.
 fn closed_state(entity: &EntityId, key: &StateKey) -> bool {
     match entity {
         EntityId::Item(_) => item_state_of(key.as_str()).is_some(),

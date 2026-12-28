@@ -4,6 +4,28 @@ use super::*;
 use crate::dispatch::Ask;
 
 impl<S: EventStore> Engine<S> {
+    /// What is seen of a dead body that lies at a place. The closed set of signs has no word for rot.
+    fn remains_signs(
+        &self,
+        here: PlaceId,
+        site: SiteId,
+        level: SightLevel,
+    ) -> Vec<we_contracts::body::VisibleSign> {
+        use we_contracts::body::{visible_at, ViewRange, VisibleSign};
+        use we_contracts::scales::{PlaceMedium, Posture};
+        let wet = self
+            .graphs
+            .get(&site)
+            .and_then(|g| g.place(here))
+            .is_some_and(|p| p.medium == PlaceMedium::Water);
+        let lies = if wet {
+            VisibleSign::InWater
+        } else {
+            VisibleSign::Posture(Posture::LieUp.arena(false))
+        };
+        visible_at(&[lies, VisibleSign::Still], ViewRange::of_sight(level))
+    }
+
     /// Builds the observation of a session and stores its menu in the session.
     pub(crate) fn build_observation(&self, s: &mut Session) -> Result<Observation, ControlError> {
         let pid = s.person;
@@ -292,8 +314,9 @@ impl<S: EventStore> Engine<S> {
                 let site = p.core.site;
                 let lux = self.lux_at(site, Some(here));
                 let apart = self.graphs.get(&site).and_then(|g| g.apart_m(here));
-                // The living first, then the dead, by id.
-                let mut there: Vec<(bool, PersonId, SightLevel)> = Vec::new();
+                // The living first, then the dead, by id. A dead one is seen by the remains that lie here; only
+                // who died in a scene that still runs has his body on him.
+                let mut there: Vec<(bool, PersonId, SightLevel, bool)> = Vec::new();
                 if let Some(senses) = self.waking_senses(pid) {
                     for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
                         let Some(x) = self.st.people.get(o) else {
@@ -302,7 +325,17 @@ impl<S: EventStore> Engine<S> {
                         let level = self.daily_sight(&senses, lux, apart, o);
                         if level > SightLevel::None && !self.st.hidden_from(ActorId::Person(o), me)
                         {
-                            there.push((!x.core.alive, o, level));
+                            there.push((!x.core.alive, o, level, false));
+                        }
+                    }
+                    for (o, item) in we_sim::remains::dead_at(&self.st, here) {
+                        // Who is buried or covered is not seen.
+                        if self.st.items.get(item).is_none_or(|it| it.hidden) {
+                            continue;
+                        }
+                        let level = self.daily_sight(&senses, lux, apart, o);
+                        if level > SightLevel::None {
+                            there.push((true, o, level, true));
                         }
                     }
                 }
@@ -311,7 +344,7 @@ impl<S: EventStore> Engine<S> {
                 // A gesture is seen while its minute lasts: a daily decision takes at least one.
                 let fresh = self.st.now.saturating_add(Span::minutes(-1));
                 let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
-                for (dead, o, level) in there {
+                for (dead, o, level, laid) in there {
                     let (who, name) = self.person_ref(s, pid, o);
                     // A name needs a face, as in a scene.
                     let name = name.filter(|_| level >= SightLevel::Face);
@@ -321,7 +354,11 @@ impl<S: EventStore> Engine<S> {
                     if let (EntityRef::Known(h), Some(n)) = (&who, &name) {
                         names.insert(*h, n.clone());
                     }
-                    let signs = self.signs_seen(ActorId::Person(o), level, None);
+                    let signs = if laid {
+                        self.remains_signs(here, site, level)
+                    } else {
+                        self.signs_seen(ActorId::Person(o), level, None)
+                    };
                     let gesture = self
                         .st
                         .marks
@@ -350,8 +387,10 @@ impl<S: EventStore> Engine<S> {
                     // verbs need their real thing at hand.
                     if !verdict.ok
                         || move_class(false, None, Some(verb)) == MoveClass::Leave
-                        || (verb == "bandage" && !we_sim::ports::has_bandage_in_reach(&self.st, me_a))
-                        || (verb == "drink_alcohol" && !we_sim::ports::has_alcoholic_drink(&self.st, &self.or, me_a))
+                        || (verb == "bandage"
+                            && !we_sim::ports::has_bandage_in_reach(&self.st, me_a))
+                        || (verb == "drink_alcohol"
+                            && !we_sim::ports::has_alcoholic_drink(&self.st, &self.or, me_a))
                     {
                         continue;
                     }

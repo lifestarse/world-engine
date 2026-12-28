@@ -4,14 +4,14 @@
   "from": "26 checked files in formulas/in (621 formulas), check.py: 621 formulas, 0 with faults",
   "joined": "34 formulas are the same law as another one in another file; each became an alias whose expr calls the kept formula. Checked: every worked example of every alias passes through the kept formula, and the result equals the alias own expression",
   "counts": {
-   "formulas": 587,
+   "formulas": 592,
    "aliases": 34,
    "same_quantity_groups": 19,
    "by_status": {
-    "fit": 247,
-    "model": 204,
+    "fit": 249,
+    "model": 206,
     "law": 134,
-    "estimate": 2
+    "estimate": 3
    },
    "by_area": {
     "animals-ecology": 25,
@@ -32,6 +32,7 @@
     "light-sound": 25,
     "materials": 24,
     "mathematics": 24,
+    "matter": 5,
     "mechanics": 22,
     "nuclear": 24,
     "plants-food": 20,
@@ -45,7 +46,7 @@
   "rules": [
    "Call an alias like any formula; the kernel evaluates the kept formula and checks the ranges of both (narrowed lists where the kept range is stricter).",
    "Groups name formulas that give the same quantity by different models: both stay, prefer names the default.",
-   "Files in in/ stay unchanged; this library is built from them."
+   "Files in in/ stay unchanged; this library is built from them, but for the five formulas matter.*, which were added by hand on 2026-12-28."
   ]
  },
  "formulas": [
@@ -58951,6 +58952,372 @@
    ],
    "used_for": "landslides after rain, cleared hillsides, cuts, spoil heaps, dunes, snow slabs with their own strength",
    "area": "water-soil"
+  },
+  {
+   "id": "matter.water_activity",
+   "science": "food physics",
+   "title": "Water activity of moist matter",
+   "kind": "value",
+   "status": "model",
+   "expr": "1/(1+(A/max(X,1e-6))^2)",
+   "in": {
+    "X": {
+     "unit": "1",
+     "min": 0,
+     "desc": "kg of liquid water per kg of dry stuff that binds it"
+    }
+   },
+   "out": {
+    "name": "aw",
+    "unit": "1"
+   },
+   "const": {
+    "A": {
+     "value": 0.12,
+     "unit": "1",
+     "note": "[unverified]"
+    }
+   },
+   "valid": "Oswin form",
+   "source": [
+    {
+     "title": "Oswin form, by hand",
+     "year": 1946
+    }
+   ],
+   "examples": [
+    {
+     "in": {
+      "X": 0.12
+     },
+     "out": 0.5
+    }
+   ],
+   "used_for": [
+    "matter"
+   ],
+   "area": "matter"
+  },
+  {
+   "id": "matter.film",
+   "science": "heat",
+   "title": "Film between a piece and what lies around it",
+   "kind": "value",
+   "status": "fit",
+   "expr": "max(heat.natural_convection(g=g,beta=beta,dT=dT,L=L,nu=nu,alpha=alpha,k=k),heat.forced_convection(U=U,D=L,nu=nu,k=k,Pr=nu/alpha))",
+   "in": {
+    "g": {
+     "unit": "m s^-2"
+    },
+    "beta": {
+     "unit": "K^-1"
+    },
+    "dT": {
+     "unit": "K"
+    },
+    "L": {
+     "unit": "m"
+    },
+    "nu": {
+     "unit": "m^2 s^-1"
+    },
+    "alpha": {
+     "unit": "m^2 s^-1"
+    },
+    "k": {
+     "unit": "W m^-1 K^-1"
+    },
+    "U": {
+     "unit": "m s^-1"
+    }
+   },
+   "out": {
+    "name": "h",
+    "unit": "W m^-2 K^-1"
+   },
+   "valid": "gas or liquid",
+   "source": [
+    {
+     "title": "the larger of two library formulas",
+     "year": 2026
+    }
+   ],
+   "examples": [
+    {
+     "in": {
+      "g": 9.80665,
+      "beta": 0.00347,
+      "dT": 0,
+      "L": 0.2,
+      "nu": 1.48e-05,
+      "alpha": 2.09e-05,
+      "k": 0.0255,
+      "U": 0
+     },
+     "out": 0.0867797
+    }
+   ],
+   "used_for": [
+    "matter"
+   ],
+   "area": "matter"
+  },
+  {
+   "id": "matter.eaten",
+   "science": "microbiology",
+   "title": "Food eaten by the germs in it",
+   "kind": "rate",
+   "status": "estimate",
+   "expr": "kh*bio.cardinal_temperature(T=max(200*u,min(420*u,T)),Tmin=Tmin,Topt=Topt,Tmax=Tmax)*max(0,(aw-aw0)/(1-aw0))*S*G/(K*S+G+1e-12*m)",
+   "in": {
+    "S": {
+     "unit": "kg",
+     "min": 0
+    },
+    "G": {
+     "unit": "kg",
+     "min": 0
+    },
+    "m": {
+     "unit": "kg",
+     "min": 0
+    },
+    "T": {
+     "unit": "K"
+    },
+    "aw": {
+     "unit": "1"
+    }
+   },
+   "out": {
+    "name": "V",
+    "unit": "kg s^-1"
+   },
+   "const": {
+    "u": {
+     "value": 1,
+     "unit": "K"
+    },
+    "kh": {
+     "value": 2.3e-06,
+     "unit": "s^-1",
+     "note": "[unverified]"
+    },
+    "K": {
+     "value": 0.0018,
+     "unit": "1",
+     "note": "[unverified]"
+    },
+    "Tmin": {
+     "value": 263.15,
+     "unit": "K"
+    },
+    "Topt": {
+     "value": 310.15,
+     "unit": "K"
+    },
+    "Tmax": {
+     "value": 318.15,
+     "unit": "K"
+    },
+    "aw0": {
+     "value": 0.9,
+     "unit": "1"
+    }
+   },
+   "valid": "germs of the Earth",
+   "source": [
+    {
+     "title": "estimate",
+     "year": 2026
+    }
+   ],
+   "examples": [
+    {
+     "in": {
+      "S": 1,
+      "G": 1,
+      "m": 2,
+      "T": 310.15,
+      "aw": 1
+     },
+     "out": 2.29586744859e-06
+    }
+   ],
+   "used_for": [
+    "matter"
+   ],
+   "area": "matter"
+  },
+  {
+   "id": "matter.air_share",
+   "science": "diffusion",
+   "title": "Share of the wanted oxygen that gets in",
+   "kind": "value",
+   "status": "model",
+   "expr": "min(1,A*sqrt(2*D*M*chem.henry(H=H,p=p,B=B,T=max(273.15*u,min(373*u,T)))*rho/m)/sqrt(need+1e-15*s))",
+   "in": {
+    "A": {
+     "unit": "m^2",
+     "min": 0
+    },
+    "p": {
+     "unit": "Pa",
+     "min": 0
+    },
+    "T": {
+     "unit": "K"
+    },
+    "rho": {
+     "unit": "kg m^-3"
+    },
+    "m": {
+     "unit": "kg",
+     "min": 0
+    },
+    "need": {
+     "unit": "kg s^-1",
+     "min": 0
+    }
+   },
+   "out": {
+    "name": "y",
+    "unit": "1"
+   },
+   "const": {
+    "u": {
+     "value": 1,
+     "unit": "K"
+    },
+    "s": {
+     "value": 1,
+     "unit": "kg s^-1"
+    },
+    "D": {
+     "value": 1.5e-09,
+     "unit": "m^2 s^-1"
+    },
+    "M": {
+     "value": 0.031998,
+     "unit": "kg mol^-1"
+    },
+    "H": {
+     "value": 1.3e-05,
+     "unit": "mol m^-3 Pa^-1"
+    },
+    "B": {
+     "value": 1500,
+     "unit": "K"
+    }
+   },
+   "valid": "oxygen used as fast as it comes",
+   "source": [
+    {
+     "title": "zero order uptake in a slab, by hand",
+     "year": 2026
+    }
+   ],
+   "examples": [
+    {
+     "in": {
+      "A": 1,
+      "p": 0,
+      "T": 300,
+      "rho": 1000,
+      "m": 1,
+      "need": 1e-06
+     },
+     "out": 0
+    }
+   ],
+   "used_for": [
+    "matter"
+   ],
+   "area": "matter"
+  },
+  {
+   "id": "matter.surface_film",
+   "science": "heat",
+   "title": "Film and rays together at the surface of a piece",
+   "kind": "value",
+   "status": "fit",
+   "expr": "matter.film(g=g,beta=beta,dT=T-Tb,L=L,nu=nu,alpha=alpha,k=k,U=U)+view*eps*sb*(T+Tb)*(T*T+Tb*Tb)",
+   "in": {
+    "g": {
+     "unit": "m s^-2"
+    },
+    "beta": {
+     "unit": "K^-1"
+    },
+    "T": {
+     "unit": "K"
+    },
+    "Tb": {
+     "unit": "K"
+    },
+    "L": {
+     "unit": "m"
+    },
+    "nu": {
+     "unit": "m^2 s^-1"
+    },
+    "alpha": {
+     "unit": "m^2 s^-1"
+    },
+    "k": {
+     "unit": "W m^-1 K^-1"
+    },
+    "U": {
+     "unit": "m s^-1"
+    },
+    "view": {
+     "unit": "1"
+    }
+   },
+   "out": {
+    "name": "h",
+    "unit": "W m^-2 K^-1"
+   },
+   "const": {
+    "eps": {
+     "value": 0.95,
+     "unit": "1",
+     "note": "moist and organic surfaces [unverified]"
+    },
+    "sb": {
+     "value": 5.670374419e-08,
+     "unit": "W m^-2 K^-4",
+     "source": "CODATA"
+    }
+   },
+   "valid": "gas or liquid around",
+   "source": [
+    {
+     "title": "sum of a library film and of heat rays between two grey walls",
+     "year": 2026
+    }
+   ],
+   "examples": [
+    {
+     "in": {
+      "g": 9.80665,
+      "beta": 0.00347,
+      "T": 300,
+      "Tb": 300,
+      "L": 0.2,
+      "nu": 1.48e-05,
+      "alpha": 2.09e-05,
+      "k": 0.0255,
+      "U": 0,
+      "view": 1
+     },
+     "out": 5.904583853894
+    }
+   ],
+   "used_for": [
+    "matter"
+   ],
+   "area": "matter"
   }
  ],
  "aliases": [

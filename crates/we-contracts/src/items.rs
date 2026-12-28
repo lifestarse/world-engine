@@ -4,6 +4,7 @@
 
 use crate::error::ContractError;
 use crate::keys::*;
+use crate::lump::{Lump, Stuff};
 use crate::scales::*;
 use crate::validate::{is_default, is_false, Errs, Record};
 use serde::{Deserialize, Serialize};
@@ -219,6 +220,10 @@ pub struct Item {
     /// Since when it burns: set with the state Lit, None otherwise (None on a lit thing: the start is not known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lit_since: Option<Instant>,
+    /// What it is made of. None: a thing without a make-up row (tools, clothes, sheaves). With a lump `mass_kg` is its
+    /// mass; both change only through [`Item::set_lump`] and [`Item::take_kg`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lump: Option<Lump>,
 }
 
 fn one() -> u8 {
@@ -239,6 +244,27 @@ impl Item {
             + self
                 .lit_since
                 .map_or(0.0, |t| at.since(t).as_ms().max(0) as f64 / 1000.0)
+    }
+    /// The one way to change its matter: the lump and the mass together.
+    pub fn set_lump(&mut self, lump: Lump) {
+        self.mass_kg = lump.kg();
+        self.lump = Some(lump);
+    }
+    /// Takes kg off (at most all) and gives the stuff that went. Without a lump only the number falls and the stuff is
+    /// empty. When all is taken the item is left with a mass of 0, and who took it removes it.
+    pub fn take_kg(&mut self, kg: f64) -> Stuff {
+        if !(kg > 0.0) {
+            return Stuff::new();
+        }
+        let Some(lump) = &mut self.lump else {
+            self.mass_kg = (self.mass_kg - kg).max(0.0);
+            return Stuff::new();
+        };
+        let all = lump.kg();
+        let share = if kg >= all { 1.0 } else { kg / all };
+        let taken = lump.take(share, &std::collections::BTreeMap::new());
+        self.mass_kg = lump.kg();
+        taken.stuff
     }
 }
 
@@ -261,6 +287,14 @@ impl Record for Item {
             "item.lit_since",
             "only a lit thing burns",
         );
+        if let Some(lump) = &self.lump {
+            e.0.extend(lump.errors("item.lump"));
+            e.rule(
+                self.mass_kg != lump.kg(),
+                "item.lump",
+                "mass_kg is the mass of the lump",
+            );
+        }
         e.finish()
     }
 }

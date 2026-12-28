@@ -547,11 +547,11 @@ impl World {
     /// it is true. Gives whether an event in it changed a place at once; then the caller must [`World::rouse`] who goes by, when now is the end of the step.
     /// Asking the senders may bring other islands to the end of this step, if somebody here came near one who is in a long step; then now is already
     /// the end of the step.
-    pub(super) fn take(&mut self, step: Ahead) -> Result<bool> {
+    pub(super) fn take_step(&mut self, step: Ahead) -> Result<bool> {
         self.deed(|w| w.do_step(step))
     }
 
-    /// [`World::take`] inside a deed: on an error a part of it may be done.
+    /// [`World::take_step`] inside a deed: on an error a part of it may be done.
     fn do_step(&mut self, step: Ahead) -> Result<bool> {
         let binding = Arc::clone(&self.binding);
         let from = self.pace(step.island)?;
@@ -719,7 +719,7 @@ impl World {
         let mut jumped = false;
         while self.pace(island)?.at_ms < self.now_ms {
             let step = self.next_step(island, Some(self.now_ms))?;
-            jumped |= self.take(step)?;
+            jumped |= self.take_step(step)?;
         }
         if jumped {
             self.rouse(island)?;
