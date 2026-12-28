@@ -258,13 +258,75 @@ pub fn settle_income(dues: &mut [Due], day: LocalDay) -> Vec<(IncomeKind, Party,
     out
 }
 
+/// \[NEW\] Serde form of a table by party: a map whose keys are the canonical JSON of the party (`{"polity":3}`), as
+/// those of `ActorId` and `SiteId` are; `world` stands bare. `Party` itself is no map key of `we_core::canon`.
+mod by_party {
+    use super::Party;
+    use serde::de::{Error as _, MapAccess, Visitor};
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+    use std::marker::PhantomData;
+    use we_core::canon;
+
+    fn text(p: &Party) -> Result<String, canon::CanonError> {
+        match canon::to_value(p)? {
+            serde_json::Value::String(s) => Ok(s),
+            v => canon::to_canon_string(&v),
+        }
+    }
+
+    struct Key(Party);
+
+    impl<'de> Deserialize<'de> for Key {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Key, D::Error> {
+            canon::from_key_or_value(d).map(Key)
+        }
+    }
+
+    struct Table<V>(PhantomData<V>);
+
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for Table<V> {
+        type Value = BTreeMap<Party, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map by party with distinct keys")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((Key(p), v)) = a.next_entry()? {
+                if out.insert(p, v).is_some() {
+                    return Err(A::Error::custom(format!("party {p:?} stands twice")));
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    pub fn serialize<S: Serializer, V: Serialize>(
+        m: &BTreeMap<Party, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let rows: Vec<(String, &V)> = m
+            .iter()
+            .map(|(p, v)| Ok((text(p).map_err(S::Error::custom)?, v)))
+            .collect::<Result<_, S::Error>>()?;
+        s.collect_map(rows)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<Party, V>, D::Error> {
+        d.deserialize_map(Table(PhantomData))
+    }
+}
+
 /// [NEW] s07 8.7: balances of every party that is not a person (groups, treasuries, places) plus the
 /// running net of `Party::World` (mint and burn). Person balances live in their `Econ`.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Accounts {
-    #[serde(default)]
+    #[serde(default, with = "by_party")]
     pub cash: BTreeMap<Party, Money>,
-    #[serde(default)]
+    #[serde(default, with = "by_party")]
     pub goods: BTreeMap<Party, Stock>,
     /// Balance of Party::World: negative when money entered the modelled economy (mint), positive when it
     /// left (consumption, burn).
@@ -363,6 +425,76 @@ mod tests {
             (-2, -2)
         );
         assert!(a.cash.is_empty() && a.goods.is_empty());
+    }
+
+    /// One party of every kind. A new kind of party stops the build here: add it to the list.
+    fn parties() -> Vec<Party> {
+        use we_core::id::{GroupId, PlaceId, PolityId};
+        let all = vec![
+            Party::Person(PersonId(1)),
+            Party::Person(PersonId(u64::MAX)),
+            Party::Group(GroupId(2)),
+            Party::Polity(PolityId(3)),
+            Party::Place(PlaceId(4)),
+            Party::World,
+        ];
+        for p in &all {
+            match p {
+                Party::Person(_)
+                | Party::Group(_)
+                | Party::Polity(_)
+                | Party::Place(_)
+                | Party::World => {}
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn the_accounts_of_every_party_are_saved_and_read_back() {
+        use we_core::canon;
+        let mut a = Accounts::default();
+        for (i, p) in parties().into_iter().enumerate() {
+            a.cash.insert(p, Money(7 - 5 * i as i64));
+            let mut s = Stock::start();
+            s.apply(&good("grain"), i as i64).unwrap();
+            a.goods.insert(p, s);
+        }
+        a.issue(Money(500), &Stock::start());
+        let bytes = canon::to_canon_bytes(&a).unwrap();
+        let back: Accounts = canon::from_json_bytes(&bytes).unwrap();
+        assert_eq!(back, a);
+        assert_eq!(canon::to_canon_bytes(&back).unwrap(), bytes);
+        // Plain JSON and a JSON value read the same tables.
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<Accounts>(&json).unwrap(), a);
+        let value = serde_json::to_value(&a).unwrap();
+        assert_eq!(serde_json::from_value::<Accounts>(value).unwrap(), a);
+    }
+
+    #[test]
+    fn empty_accounts_are_written_as_before_and_a_key_has_one_text() {
+        use we_core::canon;
+        let text = canon::to_canon_string(&Accounts::default()).unwrap();
+        assert_eq!(
+            text,
+            r#"{"cash":{},"goods":{},"world_cash":0,"world_goods":{}}"#
+        );
+        let mut a = Accounts::default();
+        a.cash
+            .insert(Party::Polity(we_core::id::PolityId(3)), Money(9));
+        a.cash.insert(Party::World, Money(1));
+        assert_eq!(
+            canon::to_canon_string(&a).unwrap(),
+            r#"{"cash":{"world":1,"{\"polity\":3}":9},"goods":{},"world_cash":0,"world_goods":{}}"#
+        );
+        for bad in [
+            r#"{"cash":{"world":1,"world":2}}"#,
+            r#"{"cash":{"{\"polity\":3}":1,"{\"polity\": 3}":2}}"#,
+            r#"{"cash":{"nobody":1}}"#,
+        ] {
+            assert!(serde_json::from_str::<Accounts>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

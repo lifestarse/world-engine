@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// A treasury that has inherited or taken a fine holds money and goods, a store room goods: the world with them
+/// has a fingerprint, is saved and opens again as the same world, and so does a save point of it.
+#[test]
+pub(super) fn a_world_with_a_full_treasury_is_saved_and_opened_again() {
+    use we_contracts::effect::Party;
+    use we_core::units::Money;
+    use we_mind::person::money::Stock;
+    let mut e = bare(5, 3);
+    let empty = e.fingerprint().expect("fingerprint");
+    let treasury = Party::Polity(we_core::id::PolityId(1));
+    let store_room = Party::Place(we_core::id::PlaceId(4));
+    e.st.accounts.cash.insert(treasury, Money(1234));
+    e.st.accounts.goods.insert(treasury, Stock::start());
+    e.st.accounts.goods.insert(store_room, Stock::start());
+    let full = e.fingerprint().expect("fingerprint of a full treasury");
+    assert_ne!(full, empty, "the treasury is part of the world");
+    let kept = e.st.accounts.clone();
+
+    let point = e.save_point().expect("save point");
+    e.st.accounts.cash.insert(treasury, Money(1));
+    e.rollback(point).expect("rollback");
+    assert_eq!(e.st.accounts, kept);
+    assert_eq!(e.fingerprint().expect("fingerprint"), full);
+
+    e.close().expect("close");
+    let closed = e.fingerprint().expect("fingerprint");
+    let again = Engine::open(e.into_store(), None).expect("open");
+    assert_eq!(again.st.accounts, kept);
+    assert_eq!(again.fingerprint().expect("fingerprint"), closed);
+}
+
 /// The places of a format-15 graph have no key and a text for an address, and its open scenes know
 /// percepts without a distance and a place (DECISIONS.md 61). A save without graphs of its own and without
 /// scenes can parse, but its log ran under the old hazard rules (DECISIONS.md 63): the number refuses it.
