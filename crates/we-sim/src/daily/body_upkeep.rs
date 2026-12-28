@@ -270,6 +270,22 @@ pub(super) fn dwelling(
     })
 }
 
+/// \[NEW\] What the step of a body asks of the oracles: rules alone, so that many bodies can be stepped side by side.
+#[derive(Copy, Clone)]
+pub(super) struct BodyRules<'a> {
+    cfg: &'a crate::oracles::SimConfig,
+    body: &'a we_body::params::BodyParams,
+}
+
+impl BodyRules<'_> {
+    pub(super) fn of(or: &WorldOracles) -> BodyRules<'_> {
+        BodyRules {
+            cfg: &or.cfg,
+            body: &or.body,
+        }
+    }
+}
+
 /// \[NEW\] What a step of a body left: its rows, and the cause and the instant of the death when it died in it.
 #[derive(Default)]
 pub(super) struct Lived {
@@ -349,7 +365,7 @@ const HEAT_LOST_DAY: f64 = 0.5;
 /// (`NoWork::Heat`).
 pub(super) fn live_until(
     p: &mut Person,
-    or: &WorldOracles,
+    or: BodyRules<'_>,
     d: &Dwelling,
     who: PersonId,
     at: Instant,
@@ -376,8 +392,8 @@ pub(super) fn live_until(
     if fed {
         if let Some(id) = drink_ration(
             b,
-            &or.cfg,
-            &or.body,
+            or.cfg,
+            or.body,
             dt / 60.0,
             eaten_ml,
             d.foul,
@@ -385,7 +401,7 @@ pub(super) fn live_until(
         ) {
             lived.events.push(SimEvent::FellIll {
                 who,
-                illness: crate::illness::name_of(id, &or.body),
+                illness: crate::illness::name_of(id, or.body),
             });
         }
         // On the body's own clock: a fold moves the cursor and leaves the body behind it.
@@ -407,7 +423,7 @@ pub(super) fn live_until(
         }
     }
     let undone = step_sheltered(
-        b, &d.slices, &d.env, cursor, at, met, fed, &d.ctx, &or.body, &mut sink,
+        b, &d.slices, &d.env, cursor, at, met, fed, &d.ctx, or.body, &mut sink,
     );
     if undone * dt / 60.0 >= HEAT_LOST_DAY * d.ctx.day_min {
         p.ext.no_work = Some((d.day, crate::work::NoWork::Heat));
@@ -419,7 +435,7 @@ pub(super) fn live_until(
         body0,
         cursor,
         at,
-        &or.body,
+        or.body,
     ));
     if !b.vit.alive {
         let cause = b
@@ -442,13 +458,13 @@ pub(super) fn live_until(
 /// each other, and the first death ends it.
 pub(super) fn live_parts(
     p: &mut Person,
-    or: &WorldOracles,
+    or: BodyRules<'_>,
     d: &Dwelling,
     who: PersonId,
     at: Instant,
     bed: bool,
 ) -> Lived {
-    let mut fed = d.feeds(p, &or.cfg);
+    let mut fed = d.feeds(p, or.cfg);
     let mut first = Lived::default();
     if !fed && or.cfg.offscreen_fed {
         if let Some(end) = p
@@ -735,12 +751,48 @@ pub fn live_to(
     };
     let bed = p.cursor <= d.midnight;
     let hands = p.body.as_ref().map(|b| b.hands_work());
-    let lived = live_parts(p, or, &d, pid, at, bed);
+    let lived = live_parts(p, BodyRules::of(or), &d, pid, at, bed);
     out.extend(lived.events);
     if let (Some(before), None) = (hands, &lived.death) {
         out.extend(crate::gear::let_go_of_lost(st, or, pid, before, at));
     }
     (out, lived.death)
+}
+
+/// \[NEW\] So few bodies are not worth a second thread.
+const ALONE: usize = 3;
+
+/// \[NEW\] The same work for many people on all cores: each body depends on its own person alone, so the bits are those of
+/// one after the other.
+fn side_by_side<T: Send>(
+    todo: Vec<(PersonId, &mut Person)>,
+    work: &(impl Fn(PersonId, &mut Person) -> T + Sync),
+) -> BTreeMap<PersonId, T> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let hands = cores.min(todo.len() / ALONE);
+    if hands < 2 {
+        return todo.into_iter().map(|(id, p)| (id, work(id, p))).collect();
+    }
+    let next = std::sync::Mutex::new(todo.into_iter());
+    let turn = || {
+        let mut done = Vec::new();
+        loop {
+            let job = next.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((id, p)) = job else { return done };
+            done.push((id, work(id, p)));
+        }
+    };
+    std::thread::scope(|s| {
+        let others: Vec<_> = (1..hands).map(|_| s.spawn(turn)).collect();
+        let mut all: BTreeMap<PersonId, T> = turn().into_iter().collect();
+        for o in others {
+            match o.join() {
+                Ok(done) => all.extend(done),
+                Err(e) => std::panic::resume_unwind(e),
+            }
+        }
+        all
+    })
 }
 
 /// The bodies of a site up to `at`. First people fall ill, by contact and by the season (`illness::take_ill`), on a
@@ -787,37 +839,58 @@ pub(super) fn bodies(
     let mut deaths: Vec<(PersonId, String, Instant)> = Vec::new();
     let mut gaps: Vec<(&'static str, String)> = Vec::new();
     let mut hands: Vec<(PersonId, [bool; 2])> = Vec::new();
-    for pid in st.residents(site) {
-        let own = slices_in_fire(st, or, pid, &d, at).map(|slices| Dwelling {
-            slices,
-            env: d.env.clone(),
-            ctx: d.ctx.clone(),
-            ..d
-        });
-        let d = own.as_ref().unwrap_or(&d);
-        let Some(p) = st.people.get_mut(pid) else {
-            continue;
-        };
-        if p.scene_held.is_some() || (folded && !lives(p)) {
-            continue;
-        }
-        // A day without a single action counts as lived off screen: watered and slept (w1
-        // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
-        // actions: it eats and drinks what it bought, cooked and drank, through the household
-        // purse when it has one (`household`), and goes hungry when nobody can pay
-        // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
-        // The food of the hours off screen is what was put on the table before
-        // (`sit_down`), and nobody is fed for free there either.
+    let here = st.residents(site);
+    let lie: BTreeMap<PersonId, Dwelling> = here
+        .iter()
+        .filter_map(|pid| {
+            let slices = slices_in_fire(st, or, *pid, &d, at)?;
+            let own = Dwelling {
+                slices,
+                env: d.env.clone(),
+                ctx: d.ctx.clone(),
+                ..d
+            };
+            Some((*pid, own))
+        })
+        .collect();
+    // A day without a single action counts as lived off screen: watered and slept (w1
+    // 3.15 e, 887-895). Whoever acted on screen that day (NPC or driven) lives by its
+    // actions: it eats and drinks what it bought, cooked and drank, through the household
+    // purse when it has one (`household`), and goes hungry when nobody can pay
+    // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
+    // The food of the hours off screen is what was put on the table before
+    // (`sit_down`), and nobody is fed for free there either.
+    let rules = BodyRules::of(or);
+    let live = |pid: PersonId, p: &mut Person| {
         let before = p.body.as_ref().map(|b| b.hands_work());
-        let lived = live_parts(p, or, d, pid, at, true);
-        out.extend(lived.events);
+        let lived = live_parts(p, rules, lie.get(&pid).unwrap_or(&d), pid, at, true);
         let unfit = p
             .body
             .as_ref()
             .and_then(|b| wound_row_gap(ActorId::Person(pid), b));
+        (before, lived, unfit)
+    };
+    let residents: BTreeSet<PersonId> = here.iter().copied().collect();
+    let todo: Vec<(PersonId, &mut Person)> = st
+        .people
+        .iter_mut()
+        .filter(|(pid, p)| {
+            residents.contains(pid) && p.scene_held.is_none() && !(folded && !lives(p))
+        })
+        .collect();
+    let mut days = side_by_side(todo, &live);
+    for pid in here {
+        let Some((before, lived, unfit)) = days.remove(&pid) else {
+            continue;
+        };
+        out.extend(lived.events);
         gaps.extend(unfit.map(|about| (WOUND_ROW_GAP, about)));
         // The body is as old as the person (life:WB-07): children grow day by day.
-        gaps.extend(age_body(p, or, at).err().map(|about| (BODY_AGE_GAP, about)));
+        let unaged = st
+            .people
+            .get_mut(pid)
+            .and_then(|p| age_body(p, or, at).err());
+        gaps.extend(unaged.map(|about| (BODY_AGE_GAP, about)));
         match lived.death {
             Some((cause, t)) => deaths.push((pid, cause, t)),
             None => hands.extend(before.map(|b| (pid, b))),

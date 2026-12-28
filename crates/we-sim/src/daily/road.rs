@@ -142,7 +142,7 @@ fn stretch(
     let mut hands = None;
     if let Some(p) = st.people.get_mut(pid) {
         let before = p.body.as_ref().map(|b| b.hands_work());
-        let lived = live_until(p, or, &d, pid, t, true, true);
+        let lived = live_until(p, BodyRules::of(or), &d, pid, t, true, true);
         ev.extend(lived.events);
         gaps.extend(
             p.body
