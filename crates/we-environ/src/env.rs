@@ -6,7 +6,7 @@ use crate::error::{fin, nonneg, EnvResult};
 use crate::fire::radiant::{source_effects, SourceAt};
 use crate::fire::smoke::{smoke_at, Plume};
 use crate::ground::{ground_at, GroundCell, GroundCtx};
-use crate::water::{water_at_pressure, Hydro, WaterCell};
+use crate::water::{water_at, Hydro, WaterCell};
 use crate::weather::WeatherHour;
 use serde::{Deserialize, Serialize};
 use we_contracts::env::{CoverObj, EnvPoint, SmokeAt, SWIM_DEPTH_FRAC};
@@ -78,7 +78,7 @@ pub fn env_of(c: &EnvCtx<'_>) -> EnvResult<EnvPoint> {
         None
     } else {
         c.water.and_then(|(cell, h)| {
-            water_at_pressure(
+            water_at(
                 cell,
                 h,
                 c.climate.water.as_ref(),

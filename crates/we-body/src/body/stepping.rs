@@ -1,6 +1,7 @@
 //! The fast, slow and daily steps of a body: effort, heat, water, blood, needs, drugs, healing, illness, sleep, pain, and wound sorting.
 
 use super::*;
+use crate::illness::ILL_DAY_MIN;
 use we_checks::cold::P_REF_HPA;
 use we_core::units::G0;
 
@@ -65,7 +66,7 @@ impl Body {
         // thermal
         let in_water = self.water.in_water;
         let bm = bac_mods(self.intox.bac_g_l);
-        let fever = fever_c(&self.wounds, p) + self.illness_fever(ctx, p);
+        let fever = fever_c(&self.wounds, p) + self.illness_fever(p);
         // the reference pressure stands in for an unknown one, with a gap
         let p_rel = match env.pressure_hpa {
             Some(hpa) => hpa / P_REF_HPA,
@@ -259,14 +260,14 @@ impl Body {
         }
     }
 
-    pub(super) fn illness_fever(&self, ctx: &StepCtx, p: &BodyParams) -> f64 {
+    pub(super) fn illness_fever(&self, p: &BodyParams) -> f64 {
         let t = self.now_min();
         self.illnesses
             .iter()
             .filter(|i| {
                 p.illnesses
                     .get(&i.id)
-                    .is_some_and(|s| i.stage(s, t, ctx.day_min) == Stage::Sick)
+                    .is_some_and(|s| i.stage(s, t) == Stage::Sick)
             })
             .map(|i| ill_fever(i.severe))
             .fold(0.0, f64::max)
@@ -466,7 +467,7 @@ impl Body {
         let ids: Vec<WoundId> = self.wounds.iter().map(|w| w.id).collect();
         self.press.retain(|k, _| ids.contains(k));
         // illness
-        self.illness_step(start_min, now_min, ctx, p, &dice, &key, out);
+        self.illness_step(start_min, now_min, p, &dice, &key, out);
         // sleep
         self.sleep_step(minutes, now_min, act, ctx, p, &dice, &key, out);
         // after-drowning, heat exhaustion and other mods expire
@@ -603,7 +604,6 @@ impl Body {
         &mut self,
         start_min: f64,
         now_min: f64,
-        ctx: &StepCtx,
         p: &BodyParams,
         dice: &DiceSource,
         key: &RollKey,
@@ -615,12 +615,12 @@ impl Body {
             let Some(spec) = p.illnesses.get(&i.id) else {
                 continue;
             };
-            let d0 = i.days_passed(start_min, ctx.day_min);
-            let d1 = i.days_passed(now_min, ctx.day_min);
+            let d0 = i.days_passed(start_min);
+            let d1 = i.days_passed(now_min);
             for d in (d0 + 1)..=d1 {
-                let day_min = i.since + d as f64 * ctx.day_min;
+                let day_min = i.since + d as f64 * ILL_DAY_MIN;
                 let at = (day_min - ep) * 60.0;
-                let st = i.stage(spec, day_min, ctx.day_min);
+                let st = i.stage(spec, day_min);
                 if st == Stage::Sick {
                     self.diarrhea_pending += spec.diarrhea_per_day;
                     if i.severe {
@@ -638,13 +638,13 @@ impl Body {
                     }
                 }
             }
-            if i.stage(spec, now_min, ctx.day_min) == Stage::Over {
-                let at = (i.over_at(spec, ctx.day_min) - ep) * 60.0;
+            if i.stage(spec, now_min) == Stage::Over {
+                let at = (i.over_at(spec) - ep) * 60.0;
                 over.push((
                     i.id,
                     at,
                     spec.immunity_days
-                        .map(|d| i.over_at(spec, ctx.day_min) + f64::from(d) * ctx.day_min),
+                        .map(|d| i.over_at(spec) + f64::from(d) * ILL_DAY_MIN),
                 ));
             }
         }

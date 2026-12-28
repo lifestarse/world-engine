@@ -5,8 +5,13 @@ use crate::types::{caps_one, IllnessId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_checks::actor::Capacities;
+use we_core::time::STD_DAY_MINUTES;
 
-/// One illness of the table (s06 3.15 schema + \[NEW\] fields).
+/// Minutes of a day of the illness table. The course of an illness is the biology of the body and of the germ,
+/// measured in days of 24 h; it does not follow the day of the planet.
+pub const ILL_DAY_MIN: f64 = STD_DAY_MINUTES as f64;
+
+/// One illness of the table (s06 3.15 schema + \[NEW\] fields). All its days are standard days of 24 h.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IllnessSpec {
@@ -145,12 +150,12 @@ pub fn illness_days(spec: &IllnessSpec, roll01: f64) -> u32 {
 }
 
 impl Illness {
-    /// Whole world days passed at t.
-    pub fn days_passed(&self, t: f64, day_min: f64) -> i64 {
-        ((t - self.since) / day_min).floor() as i64
+    /// Whole standard days passed at t.
+    pub fn days_passed(&self, t: f64) -> i64 {
+        ((t - self.since) / ILL_DAY_MIN).floor() as i64
     }
-    pub fn stage(&self, spec: &IllnessSpec, t: f64, day_min: f64) -> Stage {
-        let d = self.days_passed(t, day_min);
+    pub fn stage(&self, spec: &IllnessSpec, t: f64) -> Stage {
+        let d = self.days_passed(t);
         let inc = i64::from(spec.incubation_days);
         if d < inc {
             Stage::Incubation
@@ -161,8 +166,8 @@ impl Illness {
         }
     }
     /// World minute of recovery.
-    pub fn over_at(&self, spec: &IllnessSpec, day_min: f64) -> f64 {
-        self.since + f64::from(spec.incubation_days + self.days) * day_min
+    pub fn over_at(&self, spec: &IllnessSpec) -> f64 {
+        self.since + f64::from(spec.incubation_days + self.days) * ILL_DAY_MIN
     }
 }
 
@@ -252,9 +257,9 @@ mod tests {
             days: 7,
             severe: false,
         };
-        assert_eq!(i.stage(&s, 2.0 * 1440.0, 1440.0), Stage::Sick);
-        assert_eq!(i.stage(&s, 1.0 * 1440.0, 1440.0), Stage::Incubation);
-        assert_eq!(i.stage(&s, 9.0 * 1440.0, 1440.0), Stage::Over);
+        assert_eq!(i.stage(&s, 2.0 * ILL_DAY_MIN), Stage::Sick);
+        assert_eq!(i.stage(&s, 1.0 * ILL_DAY_MIN), Stage::Incubation);
+        assert_eq!(i.stage(&s, 9.0 * ILL_DAY_MIN), Stage::Over);
         assert_eq!(illness_days(&s, 0.0), 7);
         assert_eq!(illness_days(&s, 1.0), 10);
         assert_eq!(illness_days(&s, 0.999), 10);

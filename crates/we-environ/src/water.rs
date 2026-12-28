@@ -174,18 +174,9 @@ pub struct TempGapHours {
     pub hours_left: u32,
 }
 
-/// The hours a window gap still needs; None when there is no window gap (temperature known, or a depth gap). At the
-/// reference pressure `weather::P0_HPA`; `temp_gap_hours_at` takes that of the place.
+/// The hours a window gap still needs under the air pressure of the place; None when there is no window gap
+/// (temperature known, or a depth gap).
 pub fn temp_gap_hours(
-    h: &Hydro,
-    temp: Option<&WaterTempState>,
-    law: &ChannelLaw,
-) -> Option<TempGapHours> {
-    temp_gap_hours_at(h, temp, law, crate::weather::P0_HPA)
-}
-
-/// `temp_gap_hours` under the air pressure of the place.
-pub fn temp_gap_hours_at(
     h: &Hydro,
     temp: Option<&WaterTempState>,
     law: &ChannelLaw,
@@ -197,7 +188,7 @@ pub fn temp_gap_hours_at(
         Some(s) if !s.full() => ("env.water.window", s.hours),
         Some(_) => return None,
     };
-    let need = crate::water_temp::hours_needed_at(d, pressure_hpa);
+    let need = crate::water_temp::hours_needed(d, pressure_hpa);
     Some(TempGapHours {
         code,
         hours_needed: need,
@@ -210,29 +201,10 @@ pub fn temp_gap_hours_at(
 
 /// Water at a point: None when dry. 'temp' is the incremental water temperature of the body (or None).
 /// The direction of the current is the one the hydrology gives; without it `flow_to` stays None, also when
-/// `flow_ms` > 0, and whoever needs the direction reports a gap. The hours of a temperature gap are those of the
-/// reference pressure; `water_at_pressure` takes that of the place.
+/// `flow_ms` > 0, and whoever needs the direction reports a gap. The hours of a temperature gap are those of
+/// the air pressure of the place.
+#[allow(clippy::too_many_arguments)]
 pub fn water_at(
-    cell: &WaterCell,
-    h: &Hydro,
-    temp: Option<&WaterTempState>,
-    height_m: f64,
-    swim_frac: f64,
-    law: &ChannelLaw,
-) -> Option<WaterAt> {
-    water_at_pressure(
-        cell,
-        h,
-        temp,
-        height_m,
-        swim_frac,
-        law,
-        crate::weather::P0_HPA,
-    )
-}
-
-/// `water_at` under the air pressure of the place.
-pub fn water_at_pressure(
     cell: &WaterCell,
     h: &Hydro,
     temp: Option<&WaterTempState>,
@@ -293,7 +265,7 @@ pub fn water_at_pressure(
         temp_c: t,
         temp_gap: gap.and_then(|g| CodeKey::new(g).ok()),
         temp_hours_needed: if t.is_none() {
-            temp_gap_hours_at(h, temp, law, pressure_hpa).map(|g| g.hours_needed)
+            temp_gap_hours(h, temp, law, pressure_hpa).map(|g| g.hours_needed)
         } else {
             None
         },
@@ -312,7 +284,7 @@ pub fn water_at_pressure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weather::WeatherHour;
+    use crate::weather::{WeatherHour, P0_HPA};
     use we_contracts::env::SWIM_DEPTH_FRAC;
 
     #[test]
@@ -344,7 +316,8 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let at = |h: &Hydro| water_at(&cell, h, None, 1.71, SWIM_DEPTH_FRAC, &law).unwrap();
+            let at =
+                |h: &Hydro| water_at(&cell, h, None, 1.71, SWIM_DEPTH_FRAC, &law, P0_HPA).unwrap();
             let unknown = at(&river);
             assert!(unknown.flow_ms > 0.0, "{unknown:?}");
             assert_eq!(unknown.flow_to, None, "an unknown direction is not north");
@@ -374,8 +347,8 @@ mod tests {
             lake_depth_m: Some(2.0),
             ..Default::default()
         };
-        let need = crate::water_temp::hours_needed(2.0);
-        let g = temp_gap_hours(&h, None, &law).unwrap();
+        let need = crate::water_temp::hours_needed(2.0, P0_HPA);
+        let g = temp_gap_hours(&h, None, &law, P0_HPA).unwrap();
         assert_eq!(
             (g.code, g.hours_needed, g.hours_left),
             ("env.water.no_history", need, need)
@@ -384,7 +357,7 @@ mod tests {
             depth_m: Some(1.0),
             ..Default::default()
         };
-        let at = water_at(&cell, &h, None, 1.7, 0.6, &law).unwrap();
+        let at = water_at(&cell, &h, None, 1.7, 0.6, &law, P0_HPA).unwrap();
         assert_eq!(
             (at.temp_c, at.temp_hours_needed),
             (None, Some(need)),
@@ -395,7 +368,7 @@ mod tests {
         for _ in 0..5 {
             st.step_hour(&w, 2.0, 1.0).unwrap();
         }
-        let g = temp_gap_hours(&h, Some(&st), &law).unwrap();
+        let g = temp_gap_hours(&h, Some(&st), &law, P0_HPA).unwrap();
         assert_eq!((g.code, g.hours_left), ("env.water.window", need - 5));
         while !st.full() {
             st.step_hour(&w, 2.0, 1.0).unwrap();
@@ -404,13 +377,13 @@ mod tests {
             st.hours <= u64::from(need),
             "K >= K_min, so the window fills within hours_needed"
         );
-        assert_eq!(temp_gap_hours(&h, Some(&st), &law), None);
+        assert_eq!(temp_gap_hours(&h, Some(&st), &law, P0_HPA), None);
         let sea = Hydro {
             kind: Some(WaterKind::Sea),
             ..Default::default()
         };
         assert_eq!(
-            temp_gap_hours(&sea, None, &law),
+            temp_gap_hours(&sea, None, &law, P0_HPA),
             None,
             "a depth gap has no hours"
         );
@@ -430,10 +403,10 @@ mod tests {
         };
         let mut st = WaterTempState::default();
         let w = WeatherHour::calm(15.0, 30.0);
-        for _ in 0..crate::water_temp::hours_needed(0.5) {
+        for _ in 0..crate::water_temp::hours_needed(0.5, P0_HPA) {
             st.step_hour(&w, 0.5, 1.0).unwrap();
         }
-        let a = water_at(&cell, &h, Some(&st), 1.71, SWIM_DEPTH_FRAC, &law).unwrap();
+        let a = water_at(&cell, &h, Some(&st), 1.71, SWIM_DEPTH_FRAC, &law, P0_HPA).unwrap();
         assert!(a.temp_c.is_some() && a.temp_gap.is_none() && a.temp_window_full);
         assert_eq!(a.wade, WadeLevel::Knee);
         assert_eq!(a.kind.as_str(), "lake");
@@ -449,6 +422,7 @@ mod tests {
             1.71,
             SWIM_DEPTH_FRAC,
             &law,
+            P0_HPA,
         )
         .unwrap();
         assert_eq!(s.depth_m, 3.0);
@@ -464,7 +438,8 @@ mod tests {
             None,
             1.71,
             SWIM_DEPTH_FRAC,
-            &law
+            &law,
+            P0_HPA
         )
         .is_none());
     }

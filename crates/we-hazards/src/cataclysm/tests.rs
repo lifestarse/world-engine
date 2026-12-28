@@ -1014,6 +1014,24 @@ fn volcanism_sets_the_eruptions_and_an_unknown_orbit_has_no_ice_ages() {
         ..earth.clone()
     };
     assert!((rate(&hot) / rate(&earth) - 2.5).abs() < 1e-12);
+    // The same volcanism on a quarter of the surface: a quarter of the eruptions, also with an injected factor.
+    let small = PlanetInput {
+        radius_km: 0.5 * earth.radius_km,
+        ..earth.clone()
+    };
+    assert!((rate(&small) / rate(&earth) - 0.25).abs() < 1e-12);
+    let injected = |p: &PlanetInput| {
+        let r = RateInjection {
+            volcano_factor: Some(2.0),
+            ..RateInjection::default()
+        };
+        let tiers = super::tiers::build_tiers(&p.clone().validated().unwrap(), &[], &r);
+        tiers
+            .iter()
+            .find(|t| t.key.to_string() == "vo0")
+            .map_or(0.0, |t| t.rate)
+    };
+    assert!((injected(&small) / injected(&earth) - 0.25).abs() < 1e-12);
     let alien = PlanetInput {
         glacial_sensitivity: 0.0,
         ..earth

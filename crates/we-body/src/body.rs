@@ -379,7 +379,7 @@ impl Body {
         let t = self.now_min();
         for i in &self.illnesses {
             if let Some(spec) = p.illnesses.get(&i.id) {
-                if i.stage(spec, t, ctx.day_min) == Stage::Sick {
+                if i.stage(spec, t) == Stage::Sick {
                     m = caps_mul(&m, &ill_mult(i.severe));
                 }
             }

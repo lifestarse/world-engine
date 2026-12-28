@@ -204,7 +204,8 @@ pub fn build_tiers(planet: &PlanetInput, tech: &[TechEpoch], rates: &RateInjecti
         }
     }
     if !planet.volcanoes.is_empty() {
-        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index);
+        // `vei_rate_above` counts the whole Earth, the volcanism is per unit of surface.
+        let f = rates.volcano_factor.unwrap_or(planet.volcanism_index) * planet.area();
         for (i, (lo, hi, s)) in [
             (4.0, 5.0, 1),
             (5.0, 6.0, 2),

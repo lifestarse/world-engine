@@ -181,7 +181,7 @@ pub struct PlanetInput {
     /// Mean orbital speed, km/s, and distance from the star, AU.
     pub orbital_speed_kms: f64,
     pub a_au: f64,
-    /// Volcanism relative to the Earth's (rate of eruptions).
+    /// Volcanism per unit of surface relative to the Earth's (rate of eruptions; the tiers multiply by the area).
     pub volcanism_index: f64,
     #[serde(default)]
     pub boundaries: Vec<PlateBoundary>,
@@ -419,7 +419,8 @@ pub struct RateInjection {
     pub impact: Option<PowerLaw>,
     /// Multiplier of the flare rate (distance to the star, stellar activity model).
     pub flare_factor: Option<f64>,
-    /// Multiplier of the volcano rate, in place of the planet's `volcanism_index`.
+    /// Multiplier of the volcano rate per unit of surface, in place of the planet's `volcanism_index`; still scaled
+    /// by the planet area.
     pub volcano_factor: Option<f64>,
     /// Multiplier of the pandemic rate (population density, livestock).
     pub pandemic_factor: Option<f64>,

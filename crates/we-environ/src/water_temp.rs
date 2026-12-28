@@ -50,14 +50,9 @@ pub fn k_min(pressure_hpa: f64) -> f64 {
     K_BASE + (beta(-BETA[1] / (2.0 * BETA[2])) + bowen(pressure_hpa)) * WIND_F[0]
 }
 
-/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)), at the reference
-/// pressure P0_HPA. Under a thinner air the exchange is slower and the window longer: `hours_needed_at`.
-pub fn hours_needed(depth_m: f64) -> u32 {
-    hours_needed_at(depth_m, P0_HPA)
-}
-
-/// `hours_needed` under the air pressure of the place.
-pub fn hours_needed_at(depth_m: f64, pressure_hpa: f64) -> u32 {
+/// Hours of weather needed before the temperature is valid: ceil(3 rho c h / (K_min 3600)), under the air pressure
+/// of the place. Under a thinner air the exchange is slower and the window longer.
+pub fn hours_needed(depth_m: f64, pressure_hpa: f64) -> u32 {
     (FULL_TAUS * RHO_C * depth_m / (k_min(pressure_hpa) * DT_S)).ceil() as u32
 }
 
@@ -175,8 +170,8 @@ mod tests {
             (full - thin - 0.75 * BOWEN * f).abs() < 1e-12,
             "{full} {thin}"
         );
-        let need = hours_needed_at(0.5, 0.25 * P0_HPA);
-        assert!(need > hours_needed(0.5));
+        let need = hours_needed(0.5, 0.25 * P0_HPA);
+        assert!(need > hours_needed(0.5, P0_HPA));
         let mut a = WaterTempState::default();
         let mut w = WeatherHour::calm(1.0, -10.0);
         w.pressure_hpa = 0.25 * P0_HPA;
@@ -198,9 +193,9 @@ mod tests {
         }
         assert!(!a.full(), "invalid before 3 tau");
         assert_eq!(a.valid_c(), None);
-        assert!(hours_needed(10.0) > 10);
+        assert!(hours_needed(10.0, P0_HPA) > 10);
         let mut b = WaterTempState::default();
-        for w in &series(hours_needed(0.5) as usize) {
+        for w in &series(hours_needed(0.5, P0_HPA) as usize) {
             b.step_hour(w, 0.5, 1.0).unwrap();
         }
         assert!(b.full());

@@ -266,13 +266,21 @@ impl<S: EventStore> Engine<S> {
             return None;
         };
         let law = model.planet.channel_law();
+        let p = we_sky::weather::engine::WeatherPoint::new(lat, lon);
+        let hpa = match wx.engine.site(p) {
+            Ok(s) => s.p_s_hpa,
+            Err(e) => {
+                self.gap("water.temp", e.to_string());
+                c.water = None;
+                return None;
+            }
+        };
         let temp = match we_environ::water::body_depth(&h, &law) {
             Ok(depth) if flux.is_finite() && flux > 0.0 => {
-                let (start, _) = surround::temp_window(hour, depth);
+                let (start, _) = surround::temp_window(hour, depth, hpa);
                 let mut rows = Vec::new();
                 let mut i = start;
                 let mut ok = true;
-                let p = we_sky::weather::engine::WeatherPoint::new(lat, lon);
                 while i <= hour {
                     let k = ((hour - i + 1) as usize).min(surround::WEATHER_CHUNK_H);
                     match wx.engine.hours(p, i, k) {
@@ -306,7 +314,7 @@ impl<S: EventStore> Engine<S> {
                 None
             }
         };
-        let w = surround::water_here(&h, temp.as_ref(), height, &law);
+        let w = surround::water_here(&h, temp.as_ref(), height, &law, hpa);
         if w.is_none() {
             self.gap("water.hydro", "no water at the point");
         }

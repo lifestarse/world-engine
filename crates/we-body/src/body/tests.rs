@@ -919,6 +919,38 @@ fn alcohol_coma_and_vomit() {
 
 use crate::needs::EARTH_DAY_MIN;
 
+/// An illness lasts its standard days, however long the day of the planet is: recovery and the end of the
+/// immunity come at the same minute.
+#[test]
+fn an_illness_does_not_follow_the_day_of_the_planet() {
+    let p = BodyParams::default();
+    let cold = IllnessId::named("common_cold");
+    for day_min in [720.0, 1440.0, 2880.0] {
+        let mut b = person(4, 35.0, Sex::Male, day_min);
+        let since = b.now_min();
+        b.illnesses.push(crate::illness::Illness {
+            id: cold,
+            since,
+            days: 7,
+            severe: false,
+        });
+        let mut out = Vec::new();
+        for d in 0..18 {
+            assert!(b.vit.alive, "{day_min} day {d}");
+            live_day(&mut b, day_min, &BodyAction::default(), true, &p);
+            let sick = b.now_min() < since + 9.0 * EARTH_DAY_MIN;
+            assert_eq!(!b.illnesses.is_empty(), sick, "{day_min} day {d}");
+            out.push(sick);
+        }
+        assert!(out.contains(&false), "{day_min}: it passes");
+        assert_eq!(
+            b.immune.get(&cold),
+            Some(&Some(since + (9.0 + 365.0) * EARTH_DAY_MIN)),
+            "{day_min}"
+        );
+    }
+}
+
 fn person(seed: u64, age: f64, sex: Sex, day_min: f64) -> Body {
     let p = BodyParams::default();
     let ctx = StepCtx {

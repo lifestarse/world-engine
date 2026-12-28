@@ -333,8 +333,8 @@ pub(super) fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
     }
 }
 
-/// The rates of the disasters are those of this planet: its volcanism, its distance to the star and the small
-/// bodies of its system. What is not known is a gap.
+/// The rates of the disasters are those of this planet: its volcanism (per unit of
+/// surface: the tiers take the area), its distance to the star and the small bodies of its system. What is not known is a gap.
 #[test]
 pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     use we_hazards::cataclysm::PlanetInput;
