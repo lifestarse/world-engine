@@ -90,6 +90,14 @@ impl<S: EventStore> Engine<S> {
             spec.step_seconds(),
             side_m,
         );
+        // The weight, the air and the sunlight of this planet. A bare world has no planet model and
+        // keeps the values of `Scene::new`.
+        if let Some(m) = self.or.model.as_ref() {
+            s.gravity = m.conditions.gravity_g * we_core::units::G0;
+            s.o2_bar = Some(m.conditions.o2_bar);
+            s.air_bar = Some(m.conditions.pressure_bar);
+            s.sun_w_m2 = m.sky.mean_flux_w_m2();
+        }
         s.config.rules = self.or.judge.rules;
         s.place_kind = Some(place_kind);
         s.light = light;

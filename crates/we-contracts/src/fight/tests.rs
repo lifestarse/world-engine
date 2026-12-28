@@ -118,7 +118,7 @@ fn state_queries() {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv { lux: 100.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
+        env: FightEnv { lux: 100.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),

@@ -66,14 +66,14 @@ pub fn pot_area(v_m3: f64) -> f64 {
     math::PI * r * r
 }
 
-/// Direct sun on a horizontal surface, W/m2: S0 sin(elev) T, times the Kasten-Czeplak cloud factor
+/// Direct sun on a horizontal surface, W/m2: the planet's sunlight above the air x sin(elev) T, times the Kasten-Czeplak cloud factor
 /// (1 - 0.75 n^3.4) (Kasten & Czeplak 1980).
-pub fn solar_w_m2(sun_elev_deg: f64, cloud: f64) -> f64 {
+pub fn solar_w_m2(sun_w_m2: f64, sun_elev_deg: f64, cloud: f64) -> f64 {
     let s = math::sin(math::to_rad(sun_elev_deg));
     if s <= 0.0 {
         return 0.0;
     }
-    SOLAR_CONSTANT * s * CLEAR_SKY_T * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4))
+    sun_w_m2.max(0.0) * s * CLEAR_SKY_T * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4))
 }
 
 /// \[NEW\] Evaporation of a wet item, kg over 'seconds': absorbed sun plus a dry-air convective term
@@ -327,7 +327,7 @@ fn port_dry(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
         s.gap(LinkId::WaterActs, "water.dry_rh", "no humidity");
         return PortReply::fail(PortFail::NoEnv);
     };
-    let sun = if s.indoors { 0.0 } else { solar_w_m2(e.sun_elev_deg.unwrap_or(-90.0), e.cloud) };
+    let sun = if s.indoors { 0.0 } else { solar_w_m2(s.sun_w_m2, e.sun_elev_deg.unwrap_or(-90.0), e.cloud) };
     let step = s.step_s;
     if let Some(i) = c.patient.item() {
         let Some(it) = s.items.get_mut(&i) else { return PortReply::fail(PortFail::NoItem) };
@@ -518,8 +518,8 @@ mod tests {
     fn rain_and_sun() {
         assert!((rain_kg(1.0, 1.0, 3600.0) - 1.0).abs() < 1e-12);
         assert!(pot_area(0.002) > 0.0);
-        assert_eq!(solar_w_m2(-5.0, 0.0), 0.0);
-        assert!(solar_w_m2(60.0, 0.0) > solar_w_m2(60.0, 1.0));
+        assert_eq!(solar_w_m2(SOLAR_CONSTANT, -5.0, 0.0), 0.0);
+        assert!(solar_w_m2(SOLAR_CONSTANT, 60.0, 0.0) > solar_w_m2(SOLAR_CONSTANT, 60.0, 1.0));
         assert!(dry_kg(500.0, 20.0, 0.3, 1.0, 60.0) > dry_kg(0.0, 20.0, 0.3, 1.0, 60.0));
     }
 

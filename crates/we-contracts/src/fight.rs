@@ -397,6 +397,16 @@ pub struct FightEnv {
     /// Background sound level, dB; None = the checks' quiet default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient_db: Option<f64>,
+    /// Gravity of the place, m/s2 (older saves: standard gravity).
+    #[serde(default = "standard_g", skip_serializing_if = "is_standard_g")]
+    pub gravity: f64,
+}
+
+fn standard_g() -> f64 {
+    we_core::units::G0
+}
+fn is_standard_g(x: &f64) -> bool {
+    *x == we_core::units::G0
 }
 
 /// What an observer may notice of another fighter (s10 5.5 step 4 passive_attention signal).

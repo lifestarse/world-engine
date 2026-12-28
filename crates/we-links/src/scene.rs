@@ -580,6 +580,9 @@ pub struct Scene {
     #[serde(default)]
     pub air_bar: Option<f64>,
     pub gravity: f64,
+    /// Sunlight above the air at the planet's mean distance from its star, W/m2.
+    #[serde(default = "home_sun", skip_serializing_if = "is_home_sun")]
+    pub sun_w_m2: f64,
     /// Local standard minute of the day (for meals and hearths).
     pub local_min: Option<f64>,
     /// Technology tier of the place (hearths and lights).
@@ -628,6 +631,14 @@ pub struct Scene {
     pub diag: Vec<Diag>,
 }
 
+/// Sunlight of a scene whose planet is not known, W/m2 (also what older saves mean).
+fn home_sun() -> f64 {
+    crate::water::SOLAR_CONSTANT
+}
+fn is_home_sun(x: &f64) -> bool {
+    *x == crate::water::SOLAR_CONSTANT
+}
+
 impl Scene {
     /// A scene of a kind at a place with a square arena.
     pub fn new(seed: WorldSeed, key: &str, kind: SceneKind, place: PlaceId, start: Instant, step_s: f64, side_m: f64) -> Scene {
@@ -654,6 +665,7 @@ impl Scene {
             o2_bar: Some(0.2095),
             air_bar: Some(1.01325),
             gravity: we_core::units::G0,
+            sun_w_m2: home_sun(),
             local_min: None,
             tech: we_contracts::genesis::TechTier::DEFAULT,
             site: None,

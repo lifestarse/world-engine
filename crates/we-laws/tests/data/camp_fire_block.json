@@ -26,12 +26,12 @@
  "checks": [{"id":"heat of burning fits the elements","on":"kind","shares":["C","H","O","N","S"],"num":{"cC":"32.76e6 J kg^-1","cH":"141.8e6 J kg^-1"},"let":{"told":"k.h+cC*k.C+cH*k.H","fits":"fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"},"when":"k.C>0.05 and fits>0*fits","needs":"abs(told-fits)<0.15*fits","says":"its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"}],
  "reactions": [
   {"id":"wood in air","turn":{"dry_wood":-1,"oxygen":-1.185,"carbon_dioxide":1.629,"steam":0.556},"num":{"feed":0.3,"T_on":"573 K","T_flame":"1700 K"},"by":["burn","glow.spreads","glow.dies"]},
-  {"id":"boiling water","turn":{"water":-1,"steam":1},"num":{"T_b":"373.15 K","film":"500 W m^-2 K^-1"},"by":["boil"]}],
+  {"id":"boiling water","turn":{"water":-1,"steam":1},"num":{"T_b":"373.15 K","p_b":"101325 Pa","M":"0.018015 kg mol^-1","film":"500 W m^-2 K^-1"},"by":["boil"]}],
  "laws": [
   {"id":"burn","on":["a","b","r"],"let":{"rate":"a.lit*fire.wood_pile_burning(M0=a.kg0,M=left,rw=a.dense,D=a.stick,s=a.gap)"},"when":"a.lit>0.001 and left>0*left and l.opening>0*l.opening and b.kg.oxygen>b.gaskg*fire.oxygen_limit(Tc=r.T_flame,T=b.T,cg=1370*a.cg1)","do":[{"turn":"rate","gas":"b"},{"send":"radiant_heat","with":{"P":"a.shines*rate*q"},"energy":"a.shines*rate*q","from":"a"},{"send":"light","with":{"P":"rate*q","eta":"a.lumens"}}],"status":"fit","path":"rays"},
   {"id":"glow.spreads","on":["a","r"],"let":{"need":"1500*j1/k1*max(r.T_on-a.T,0*a.T)+a.kg.water/max(left,1e-6*a.kg0)*2.6e6*j1"},"num":{"k1":"1 K","j1":"1 J kg^-1"},"when":"a.lit>0.0005 and left>1e-4*a.kg0","do":[{"state":"a.lit","by":"a.lit*(1.02-a.lit)/a.spread*max(-3,min(1,(r.feed*q-need)/(r.feed*q)))"}],"status":"estimate"},
   {"id":"glow.dies","on":["a","r"],"when":"a.lit>0.0005 and left<1e-3*a.kg0","do":[{"state":"a.lit","by":"-a.lit/a.spread"}],"status":"estimate"},
-  {"id":"boil","on":["a","b","r"],"when":"a.T>r.T_b and l.opening>0*l.opening","do":[{"turn":"r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)","gas":"b"}],"status":"model"},
+  {"id":"boil","on":["a","b","r"],"let":{"Tb":"heat.boiling_point(p=w.p_air,T0=r.T_b,p0=r.p_b,Lh=-q,M=r.M)"},"when":"a.T>Tb and l.opening>0*l.opening","do":[{"turn":"r.film*a.face*(a.T-Tb)/(-q)*left/(left+0.01*a.kg0)","gas":"b"}],"status":"model"},
   {"id":"radiate","on":["a","b"],"when":"l.view>0","do":[{"energy":"heat.radiation_exchange(T1=a.T,T2=b.T,A1=a.lid,A2=1e9*a.lid,e1=0.9,e2=0.9,F12=l.view)","from":"a","to":"b"}],"status":"law","path":"rays"},
   {"id":"carried.by.air","on":["a","b"],"do":[{"energy":"l.draught*(a.T-b.T)","from":"a","to":"b"}],"status":"model","path":"air"}],
  "carriers": {

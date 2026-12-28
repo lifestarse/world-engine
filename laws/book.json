@@ -7,7 +7,9 @@
   "H_air": "8000 m",
   "rho_w": "1000 kg m^-3",
   "c": "299792458 m s^-1",
-  "G": "6.6743e-11 m^3 kg^-1 s^-2"
+  "G": "6.6743e-11 m^3 kg^-1 s^-2",
+  "R_planet": "6.371e6 m",
+  "c_air": "340.3 m s^-1"
  },
  "cycles": {
   "day": "86400 s",
@@ -415,6 +417,8 @@
    },
    "num": {
     "T_b": "373.15 K",
+    "p_b": "101325 Pa",
+    "M": "0.018015 kg mol^-1",
     "film": "500 W m^-2 K^-1"
    },
    "by": [
@@ -517,10 +521,13 @@
     "b",
     "r"
    ],
-   "when": "a.T>r.T_b and l.opening>0*l.opening",
+   "let": {
+    "Tb": "heat.boiling_point(p=w.p_air,T0=r.T_b,p0=r.p_b,Lh=-q,M=r.M)"
+   },
+   "when": "a.T>Tb and l.opening>0*l.opening",
    "do": [
     {
-     "turn": "r.film*a.face*(a.T-r.T_b)/(-q)*left/(left+0.01*a.kg0)",
+     "turn": "r.film*a.face*(a.T-Tb)/(-q)*left/(left+0.01*a.kg0)",
      "gas": "b"
     }
    ],
@@ -966,9 +973,7 @@
     "E": "J",
     "eta": "1"
    },
-   "num": {
-    "Rp": "6.371e6 m"
-   },
+   "num": {},
    "within": {
     "E": [
      1,
@@ -977,7 +982,7 @@
    },
    "speed": "w.c",
    "feel": {
-    "exposure": "fireball.exposure(E=max(E,Rp/Rp*E),eta=eta,r=r,Rp=Rp)"
+    "exposure": "fireball.exposure(E=max(E,w.R_planet/w.R_planet*E),eta=eta,r=r,Rp=w.R_planet)"
    },
    "carries": "energy"
   },
@@ -986,8 +991,6 @@
     "E": "J"
    },
    "num": {
-    "P0": "101325 Pa",
-    "c0": "340.3 m s^-1",
     "kr": "1.8"
    },
    "within": {
@@ -996,11 +999,11 @@
      42000000000000000000
     ]
    },
-   "speed": "blast.shock_speed(c0=c0,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0),P0=P0)",
+   "speed": "blast.shock_speed(c0=w.c_air,p=blast.peak_overpressure(E=E,r=r,kr=kr,P0=w.p_air),P0=w.p_air)",
    "feel": {
-    "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=P0)",
-    "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=P0,c0=c0)",
-    "wind": "blast.wind(c0=c0,p=over,P0=P0)"
+    "over": "blast.peak_overpressure(E=E,r=r,kr=kr,P0=w.p_air)",
+    "lasts": "blast.positive_duration(E=E,r=r,kr=kr,P0=w.p_air,c0=w.c_air)",
+    "wind": "blast.wind(c0=w.c_air,p=over,P0=w.p_air)"
    },
    "carries": "energy",
    "joins": "max"

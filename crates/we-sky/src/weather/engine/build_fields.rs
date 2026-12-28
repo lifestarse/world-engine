@@ -54,7 +54,7 @@ impl WeatherEngine {
         let (u, v) = self.prevailing(&c, lat, lon, hadley);
         let lapse_m = (lapse * 1e-3).max(1e-5);
         let t_sea = (c.tm + lapse_m * c.h).max(30.0);
-        let p_s = ph::pressure_at_height_hpa(1013.25 * pl.pressure_bar, h, pl.gravity_g, t_sea, lapse_m, Some(0.72 * t_sea));
+        let p_s = ph::pressure_at_height_hpa(1013.25 * pl.pressure_bar, h, pl.gravity_g, t_sea, lapse_m, Some(0.72 * t_sea), pl.r_dry);
         let t_limit = ph::saturation_temp_k(p_s);
         let ecc_k = if locked { 0.0 } else { tm * pl.eccentricity / 2.0 * if sea { ECC_SEA_DAMPING } else { 1.0 } };
         let t_top = tm + a.abs() + b.abs() + ecc_k.abs() + ANOMALY_BOUND * sigma_t + a_slow;

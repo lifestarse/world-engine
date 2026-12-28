@@ -214,7 +214,7 @@ fn rejects_bad_input() {
 fn weather_agrees_with_the_sky() {
     let sys = we_sky::build_system(&we_sky::earth_spec(), seed(1)).unwrap();
     let cal = Calendar::new(&sys, CalendarConfig::default());
-    let p = PlanetParams::from_system(&sys, &cal, 1.0);
+    let p = PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY);
     assert_eq!(p.day_h, Some(24));
     let (c, _) = fixtures::earth_like(600);
     let w = WeatherEngine::new(c, p, seed(1)).unwrap();

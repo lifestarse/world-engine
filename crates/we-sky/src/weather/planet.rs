@@ -25,6 +25,8 @@ pub struct PlanetParams {
     pub tidally_locked: bool,
     /// Sea-level surface pressure, bar, >= 0.
     pub pressure_bar: f64,
+    /// Gas constant of this planet's dry air, J/(kg K): 8.314 over its mean molar mass.
+    pub r_dry: f64,
     /// Only used when locked.
     pub substellar_lon_deg: f64,
     /// Override of the solar day (sign = direction of sun motion).
@@ -51,6 +53,7 @@ impl Default for PlanetParams {
             obliquity_deg: 23.44,
             tidally_locked: false,
             pressure_bar: 1.0,
+            r_dry: crate::weather::physics::R_DRY,
             substellar_lon_deg: 0.0,
             solar_day_h: None,
             months_per_year: 12,
@@ -100,7 +103,7 @@ impl PlanetParams {
 
     /// The adapter from the built system and its calendar. Pressure and gravity are not known to the
     /// sky system: `pressure_bar` is passed in; gravity comes from the planet.
-    pub fn from_system(sys: &PlanetSystem, cal: &Calendar, pressure_bar: f64) -> PlanetParams {
+    pub fn from_system(sys: &PlanetSystem, cal: &Calendar, pressure_bar: f64, r_dry: f64) -> PlanetParams {
         let year_h = sys.orbit.period_s / 3600.0;
         let solar_day_h = sys.spin.solar_day_s.map(|s| cal.sign * s / 3600.0);
         // Local solar phase must be 0 (midnight) at lon 0 at sky t = 0, i.e. at weather hour -offset/3600.
@@ -121,6 +124,7 @@ impl PlanetParams {
             obliquity_deg: if eps_deg > 90.0 { 180.0 - eps_deg } else { eps_deg },
             tidally_locked: sys.spin.solar_day_s.is_none(),
             pressure_bar,
+            r_dry,
             substellar_lon_deg: 0.0,
             solar_day_h,
             months_per_year: cal.months,

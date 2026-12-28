@@ -1,4 +1,5 @@
 use super::*;
+use crate::physics::G0;
 use we_checks::DiceScope;
 use we_core::id::WorldSeed;
 use we_planet::Biome;

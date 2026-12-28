@@ -1083,7 +1083,7 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `burn` | a lit pile burns in the air of `b`, which must hold oxygen; gives heat, `radiant_heat` and `light`. `cg1` must be 1 J kg^-1 K^-1, `opening` above 0 | `a.cg1` `a.dense` `a.gap` `a.kg.dry_wood` `a.kg0` `a.lit` `a.lumens` `a.shines` `a.stick` `l.opening` | `rays` |
 | `glow.spreads` | the glow grows, or shrinks if the pile is wet or cold | `a.kg.dry_wood` `a.kg0` `a.lit` `a.spread` | none |
 | `glow.dies` | the glow ends when the fuel is used up | `a.kg.dry_wood` `a.kg0` `a.lit` `a.spread` | none |
-| `boil` | water above 373.15 K boils into `b`; `opening` above 0. About 7 % too little boils, because it divides by `q` (4) | `a.face` `a.kg.water` `a.kg0` `l.opening` | none |
+| `boil` | water above its boiling point at the pressure `w.p_air` (373.15 K at 101325 Pa) boils into `b`; `opening` above 0. About 7 % too little boils, because it divides by `q` (4) | `a.face` `a.kg.water` `a.kg0` `l.opening` | none |
 | `steam.fills` | water and steam in a closed vessel (`opening` 0) come into balance | `a.face` `a.kg.water` `a.kg0` `a.room` `l.opening` | none |
 | `radiate` | heat rays between two nodes that see each other | `a.lid` `l.view` | `rays` |
 | `carried.by.air` | heat by air or touch, W per degree | `l.draught` | `air` |

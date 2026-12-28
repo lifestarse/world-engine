@@ -137,7 +137,7 @@ pub fn fight_state(rows: &[(ActorId, Xy, SideId)]) -> FightState {
         covers: BTreeMap::new(),
         formations: BTreeMap::new(),
         zones: BTreeMap::new(),
-        env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None },
+        env: FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 },
         status: BTreeMap::new(),
         forced: BTreeMap::new(),
         turns: BTreeMap::new(),
@@ -273,9 +273,9 @@ impl FightPorts for StubPorts {
     fn duration_s(&self, _key: &DurationKey, _sheet: &ActorSheet) -> Known<f64> {
         Known::Value(1.0)
     }
-    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, _env: &FightEnv) -> Known<DragResult> {
+    fn drag_plan(&self, carriers: &[ActorSheet], load: &DragLoad, env: &FightEnv) -> Known<DragResult> {
         let have: f64 = carriers.iter().map(|c| self.grip(c.actor) * G).sum();
-        let need = (load.mass_kg * G - load.buoyancy_n.unwrap_or(0.0)) * 0.5;
+        let need = (load.mass_kg * env.gravity - load.buoyancy_n.unwrap_or(0.0)) * 0.5;
         let speed = if have >= need { carriers.len() as f64 } else { 0.0 };
         Known::Value(DragResult { speed_m_s: speed, force_n: have, need_n: need })
     }

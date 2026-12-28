@@ -291,7 +291,7 @@ pub(super) fn kernel_strike_uses_checks_kernel() {
     let spec = StrikeSpec { weapon: WeaponKey::new("sword").unwrap(), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor: vec![], distance_m: 1.0 };
     let mut hits = 0;
     for i in 0..30u64 {
-        let r = ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(i)), &FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None }).value().unwrap();
+        let r = ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(i)), &FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 }).value().unwrap();
         if r.hit {
             hits += 1;
             assert!(r.part.is_some());
@@ -308,7 +308,7 @@ pub(super) fn kernel_strike_logs_every_attack() {
     let ports = KernelPorts::new();
     let (a, d) = (sheet(p(1)), sheet(p(2)));
     let spec = StrikeSpec { weapon: WeaponKey::new("sword").unwrap(), defense: None, anticipated: false, advantage: 0, disadvantage: 0, defense_disadvantage: 0, armor: vec![], distance_m: 1.0 };
-    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
+    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 };
     let mut results = Vec::new();
     for i in 0..30u64 {
         results.push(ports.strike_wound(&a, &d, &spec, Stream::root(WorldSeed(i)), &env).value().unwrap());
@@ -460,7 +460,7 @@ pub(super) fn kernel_water_and_cold_shock() {
     let k = KernelPorts::new()
         .with_water(crate::kernel::WaterZone { center: Xy::new(10.0, 0.0), r_m: 3.0, depth_m: 1.0, flow_m_s: Xy::new(0.5, 0.0), undirected_ms: None })
         .with_water(crate::kernel::WaterZone { center: Xy::new(11.0, 0.0), r_m: 1.0, depth_m: 2.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms: None });
-    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None };
+    let env = FightEnv { lux: 500.0, footing: Footing::Good, situation: None, body: BodyEnv::default(), blow_db: None, ambient_db: None, gravity: we_core::units::G0 };
     assert!(k.water_at(&env, Xy::new(0.0, 0.0)).is_none());
     assert_eq!(k.water_at(&env, Xy::new(8.0, 0.0)).unwrap().depth_m, 1.0);
     assert_eq!(k.water_at(&env, Xy::new(11.0, 0.0)).unwrap().depth_m, 2.5, "the deepest disc wins");

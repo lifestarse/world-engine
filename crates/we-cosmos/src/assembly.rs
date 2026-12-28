@@ -114,7 +114,7 @@ pub fn climate_columns(planet: &Planet) -> ClimateColumns {
 
 /// Build the weather engine of a planet under its sky system and calendar.
 pub fn weather_engine(seed: WorldSeed, planet: &Planet, sky: &PlanetSystem, calendar: &Calendar) -> CosmosResult<WeatherEngine> {
-    let params = PlanetParams::from_system(sky, calendar, planet.atmosphere.pressure_bar);
+    let params = PlanetParams::from_system(sky, calendar, planet.atmosphere.pressure_bar, planet.atmosphere.gas_constant());
     let stream = Stream::root(seed).domain(WEATHER_DOMAIN).sub(planet.planet_id);
     Ok(WeatherEngine::new(climate_columns(planet), params, stream)?)
 }
