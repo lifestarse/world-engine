@@ -471,10 +471,6 @@ pub(crate) fn in_fire(
     from: Instant,
     until: Instant,
 ) -> Vec<ItemId> {
-    let Some(k) = place_kind(st, place) else {
-        st.gap("sim.remains.no_spot", format!("{place:?}"));
-        return Vec::new();
-    };
     let covered = |it: &we_contracts::items::Item| {
         it.hidden && it.lump.as_ref().is_some_and(|l| l.bed != Bed::Open)
     };
@@ -486,6 +482,14 @@ pub(crate) fn in_fire(
         .map(|it| it.id)
         .collect();
     let mut out = Vec::new();
+    // The houses of the townspeople without a name are in no register, and nothing that is followed lies in them.
+    if tops.is_empty() {
+        return out;
+    }
+    let Some(k) = place_kind(st, place) else {
+        st.gap("sim.remains.no_spot", format!("{place:?}"));
+        return out;
+    };
     for top in tops {
         note_stay(st, top, from);
         for id in with_contents(st, top) {
