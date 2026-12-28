@@ -711,7 +711,8 @@ impl<S: EventStore> Engine<S> {
                 we_acts::ProcState::Going => Feel::Going,
                 we_acts::ProcState::Done => {
                     run.busy.remove(&rep.actor);
-                    if !matches!(rep.feel, Feel::Done | Feel::DoneSlow) {
+                    // One that goes on in its next part has neither failed nor ended.
+                    if !matches!(rep.feel, Feel::Done | Feel::DoneSlow | Feel::Going) {
                         undone.insert(rep.actor);
                     }
                     rep.feel
@@ -727,7 +728,7 @@ impl<S: EventStore> Engine<S> {
                 }
             };
             // The roll of a long act was made when it began.
-            let degree = (rep.state == we_acts::ProcState::Done)
+            let degree = (rep.state == we_acts::ProcState::Done && rep.feel != Feel::Going)
                 .then(|| {
                     let log = &self.st.acts.log;
                     log.iter().rev().find(|r| r.process == Some(rep.id))

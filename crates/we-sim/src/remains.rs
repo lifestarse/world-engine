@@ -345,7 +345,7 @@ pub fn place_kind(st: &WorldState, place: PlaceId) -> Option<KnownPlace> {
 }
 
 /// Where a thing lies now. What somebody carries lies where he is, and in the open while he is under way.
-fn lies(st: &WorldState, item: ItemId) -> Option<KnownPlace> {
+pub(crate) fn lies(st: &WorldState, item: ItemId) -> Option<KnownPlace> {
     let holder = match st.items.root(&st.items.get(item)?.at)? {
         ItemAt::Place { holder, .. } => return place_kind(st, *holder),
         ItemAt::Person { holder, .. } => *holder,
@@ -366,7 +366,7 @@ fn lies(st: &WorldState, item: ItemId) -> Option<KnownPlace> {
 }
 
 /// A thing and all that is in it, from the outside in.
-fn with_contents(st: &WorldState, item: ItemId) -> Vec<ItemId> {
+pub(crate) fn with_contents(st: &WorldState, item: ItemId) -> Vec<ItemId> {
     let mut out = vec![item];
     let mut k = 0;
     while let Some(id) = out.get(k).copied() {

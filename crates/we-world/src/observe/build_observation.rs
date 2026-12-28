@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dispatch::Ask;
+use we_contracts::control::StoreOf;
 
 impl<S: EventStore> Engine<S> {
     /// What a person sees of the state of a thing: its matter as it is now. A hand's breadth away he also feels whether it
@@ -606,9 +607,19 @@ impl<S: EventStore> Engine<S> {
                         let mut rows =
                             self.food_drafts(s, pid, here, verb, cost, shelves, &mine.held);
                         if !rows.is_empty() {
-                            // The first ware stands where buying stands, the others last of their kind: a menu is short.
+                            // The other wares stand last of their kind: a menu is short.
                             wares.extend(rows.drain(1..));
-                            drafts.extend(rows);
+                            if verb == "buy" {
+                                // Who stands before a stall that sells is there to buy.
+                                drafts.splice(0..0, rows);
+                            } else {
+                                drafts.extend(rows);
+                            }
+                            continue;
+                        }
+                        // The food of his home is at home: from elsewhere he neither eats nor cooks it.
+                        let home = stores.iter().any(|w| w.whose == StoreOf::Home);
+                        if !home && verb != "buy" {
                             continue;
                         }
                     }

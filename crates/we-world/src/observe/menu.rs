@@ -154,13 +154,13 @@ impl<S: EventStore> Engine<S> {
         out
     }
 
-    /// The gas of rot that comes out of food in a store now, kg/s. None = nobody knows.
+    /// The gas of rot that comes out of one piece of the food in a store now, kg/s: he sniffs at one. None = nobody knows.
     fn lot_stench_kg_s(&self, lot: &we_contracts::larder::Lot, site: SiteId) -> Option<f64> {
         let air = we_sim::sky::room_air(&self.st, &self.or, site, self.st.now)?;
         let matter = self.or.matter.as_ref()?;
         let fate = matter.keep_exactly(lot, &[(air, SNIFF_OVER)]).ok()?;
         let kg = fate.gained.get(ROT_GAS).map_or(0.0, |g| g.kg());
-        Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64())
+        Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64() / lot.pieces.max(1.0))
     }
 
     /// The rows of a verb that name food by its handle: the best thing to eat, the best thing to put over the fire that

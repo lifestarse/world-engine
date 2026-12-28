@@ -6,6 +6,7 @@ use crate::error::{SimError, SimResult};
 use crate::events::SimEvent;
 use crate::law::{in_custody, note_wound, record_offence, surrender, Captor, RawCase};
 use crate::oracles::WorldOracles;
+use crate::remains::{lies, with_contents, KnownPlace};
 use crate::state::WorldState;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
@@ -17,7 +18,7 @@ use we_contracts::keys::StateKey;
 use we_contracts::lump::{Bed, Lump, Sink, Stay, Stuff};
 use we_contracts::scales::{HearLevel, ItemState, NeedKey, PersonSlot, Posture, Understand};
 use we_contracts::validate::Record;
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_core::time::Instant;
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, EffectSource, MindState, MindStores};
@@ -687,46 +688,13 @@ fn planned_kg(spec: &ThingSpec) -> Option<f64> {
     (spec.mass_kg.is_finite() && spec.mass_kg > 0.0).then_some(spec.mass_kg)
 }
 
-/// \[NEW\] Where a thing lies as far as matter goes: the settlement, whether under a roof, whether in water. What someone
-/// carries lies where he is, and in the open while he is under way. None: nobody knows.
-fn lies(st: &WorldState, item: ItemId) -> Option<(SiteId, bool, bool)> {
-    let known =
-        |place: PlaceId| crate::remains::place_kind(st, place).map(|k| (k.site, k.indoors, k.wet));
-    match st.items.root(&st.items.get(item)?.at)? {
-        ItemAt::Place { holder, .. } => known(*holder),
-        ItemAt::Person { holder, .. } => match st.whereabouts.place_of(*holder) {
-            Some(place) => known(place),
-            None => {
-                let site = match holder {
-                    ActorId::Person(p) => st.people.get(*p)?.core.site,
-                    ActorId::Creature(c) => st.creatures.get(*c)?.site,
-                };
-                Some((site, false, false))
-            }
-        },
-        ItemAt::In { .. } => None,
-    }
-}
-
-/// \[NEW\] A thing and all that is in it, at any depth.
-fn with_contents(st: &WorldState, item: ItemId) -> Vec<ItemId> {
-    let (mut out, mut open) = (Vec::new(), vec![item]);
-    while let Some(id) = open.pop() {
-        if !out.contains(&id) {
-            out.push(id);
-            open.extend(st.items.inside(id).iter().map(|i| i.id));
-        }
-    }
-    out
-}
-
 /// \[NEW\] Writes into the matter of a thing that was moved at `at`, and of all that is in it, where it lay until then
 /// (`was`, from `lies`). Nobody worked out what became of it there; the laws do that when it is next asked for. What was
 /// brought to `at` before the move, and what lies as it lay, needs no such row. It is also what ends a stay in a fire.
 fn note_stay(
     st: &mut WorldState,
     item: ItemId,
-    was: Option<(SiteId, bool, bool)>,
+    was: Option<KnownPlace>,
     at: Instant,
 ) -> Option<SimEvent> {
     let is = lies(st, item);
@@ -745,11 +713,11 @@ fn note_stay(
             continue;
         }
         match was {
-            Some((site, indoors, wet)) => l.stayed(Stay {
+            Some(k) => l.stayed(Stay {
                 until: at,
-                site,
-                indoors,
-                wet,
+                site: k.site,
+                indoors: k.indoors,
+                wet: k.wet,
                 bed: l.bed,
                 fire: None,
             }),

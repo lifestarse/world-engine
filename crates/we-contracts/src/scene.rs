@@ -237,7 +237,7 @@ const FIGHT_ACTION: &[&str] = &["approach", "strike", "shove", "press", "hold", 
 const FIGHT_LEAVE: &[&str] = &["flee", "step", "breach"];
 const VERB_ACTION: &[&str] = &["take_in_hands", "stow", "approach"];
 const VERB_LEAVE: &[&str] = &["go", "open_door"];
-const VERB_DAILY: &[&str] = &["eat", "drink", "cook", "wash", "rest"];
+const VERB_DAILY: &[&str] = &["eat", "drink", "cook", "buy", "wash", "rest"];
 
 /// Class of a move: Urgent if urgent, else by fight-move key, else by verb, else Other.
 pub fn move_class(urgent: bool, fight_move: Option<&str>, verb: Option<&str>) -> MoveClass {
