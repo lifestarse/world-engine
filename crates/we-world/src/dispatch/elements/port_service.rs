@@ -381,16 +381,15 @@ impl<S: EventStore> Engine<S> {
                 if let Some(s) = it.soak.as_mut() {
                     *s *= left / it.mass_kg;
                 }
-                self.set_mass(*item, left)
+                // What burns goes up into the air.
+                self.use_up(*item, Some(*kg), we_contracts::lump::Sink::Air)
                     .then_some(())
                     .ok_or(("fuel_used", GONE))
             }
-            ElementChange::Melted { item, kg } => {
-                let left = self.st.items.get(*item).ok_or(("melted", GONE))?.mass_kg - kg;
-                self.set_mass(*item, left)
-                    .then_some(())
-                    .ok_or(("melted", GONE))
-            }
+            ElementChange::Melted { item, kg } => self
+                .use_up(*item, Some(*kg), we_contracts::lump::Sink::Water)
+                .then_some(())
+                .ok_or(("melted", GONE)),
             ElementChange::Lit { item, on: true } => self
                 .element_state(
                     *item,

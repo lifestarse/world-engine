@@ -110,8 +110,6 @@ pub struct FoodDef {
     pub into: BTreeMap<String, String>,
     #[serde(default)]
     pub needs_water: BTreeMap<String, f64>,
-    #[serde(default, rename = "yield")]
-    pub yield_: BTreeMap<String, f64>,
     #[serde(default)]
     pub ferment_h: Option<f64>,
     #[serde(default)]

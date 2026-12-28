@@ -588,7 +588,16 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        let come: Vec<SiteId> = graphs
+            .keys()
+            .filter(|site| !self.graphs.contains_key(*site))
+            .copied()
+            .collect();
         self.use_graphs(graphs);
+        // What lies in the open country of a settlement that comes into focus is as old as it is now.
+        for site in come {
+            self.bring_strays(site, self.st.now);
+        }
     }
 
     /// Where a person is at the world clock; None on the way from one place to another, and for who has no place.

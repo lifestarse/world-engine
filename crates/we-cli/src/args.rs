@@ -269,7 +269,7 @@ pub enum LawsWhat {
         /// Leave out the shipped book and things, keep the library; the files must then hold the whole book.
         #[arg(long)]
         alone: bool,
-        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        /// Directory with the shipped files, such as library.json, book.json, things.json and matter.json (default: laws/ of the repository).
         #[arg(long = "laws-dir", value_name = "DIR")]
         laws_dir: Option<PathBuf>,
     },
@@ -312,7 +312,7 @@ pub enum LawsWhat {
         /// 12.7km; m is metres here. May be given several times.
         #[arg(long = "seen-from", value_name = "DISTANCE")]
         seen_from: Vec<String>,
-        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        /// Directory with the shipped files, such as library.json, book.json, things.json and matter.json (default: laws/ of the repository).
         #[arg(long = "laws-dir", value_name = "DIR")]
         laws_dir: Option<PathBuf>,
     },
@@ -333,7 +333,7 @@ pub enum LawsWhat {
         /// JSON file with things, or with a book and things.
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
-        /// Directory with library.json, book.json and things.json (default: laws/ of the repository).
+        /// Directory with the shipped files, such as library.json, book.json, things.json and matter.json (default: laws/ of the repository).
         #[arg(long = "laws-dir", value_name = "DIR")]
         laws_dir: Option<PathBuf>,
     },

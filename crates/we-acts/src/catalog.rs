@@ -828,7 +828,7 @@ mod tests {
         );
     }
 
-    /// The record of spoiled food says broken too: it can still be eaten, cut and cooked.
+    /// Broken food can still be eaten, cut and cooked.
     #[test]
     fn broken_food_stays_edible() {
         let bread = props(

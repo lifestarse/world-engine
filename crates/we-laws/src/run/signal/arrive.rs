@@ -108,7 +108,7 @@ impl World {
             let step = self.next_step(island, Some(self.now_ms))?;
             let fired = step.fired.is_some();
             // Also what a condition lacks now is a gap that must be told.
-            if self.take(step)? {
+            if self.take_step(step)? {
                 self.rouse(island)?;
             }
             if !fired {

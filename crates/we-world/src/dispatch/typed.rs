@@ -1206,9 +1206,7 @@ impl<S: EventStore> Engine<S> {
         let mut x = BcFacts::new(ActorId::Person(person));
         x.caps = Some(abilities(&facts.species));
         x.flags = self.known_flags(person, facts);
-        let patient_person = frame
-            .roles
-            .get("patient")
+        let patient_person = role_entity(af, Role::Patient)
             .and_then(|e| match e {
                 TargetRef::Actor(a) | TargetRef::Part(a, _) => a.person(),
                 _ => None,
@@ -1664,6 +1662,7 @@ impl<S: EventStore> Engine<S> {
             let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
             li.kind = Some(it.kind.key().to_string());
             li.in_hand = held;
+            li.owner = it.owner;
             li.broken = it.state == ItemState::Broken;
             if held {
                 f.held.push(li);

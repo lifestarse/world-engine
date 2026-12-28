@@ -12,7 +12,7 @@ use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, FactRef, OffenceKind, Party, StoreOwner, Taken};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::StateKey;
-use we_contracts::lump::{Lump, Sink};
+use we_contracts::lump::{Bed, Lump, Sink};
 use we_contracts::scales::{HearLevel, ItemState, NeedKey, PersonSlot, Posture, Understand};
 use we_contracts::validate::Record;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
@@ -1327,6 +1327,11 @@ pub fn apply_effects(
                 let (keys, was) = (crate::gear::keys_in(st, *item), st.items.holder_of(*item));
                 if let Some(it) = st.items.get_mut(*item) {
                     it.at = to.clone();
+                    // What lay in the ground is dug up by it.
+                    if let Some(l) = it.lump.as_mut().filter(|l| l.bed == Bed::Ground) {
+                        l.bed = Bed::Open;
+                        it.hidden = false;
+                    }
                 }
                 let is = st.items.holder_of(*item);
                 if was != is {

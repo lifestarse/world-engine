@@ -763,7 +763,12 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
                 .fallen()
                 .into_iter()
                 .filter(|p| st.people.get(*p).is_some_and(|x| x.core.alive))
-                .map(|p| (p, "predator".to_string()))
+                .map(|p| {
+                    let aged = fell
+                        .iter()
+                        .any(|d| d.person == Some(p) && d.hunter.is_none());
+                    (p, if aged { "lifespan" } else { "predator" }.to_string())
+                })
                 .collect();
             if let (Some(f), Some(focus)) = (run.fatal, run.body.person) {
                 let cause = match f.cause {
@@ -772,7 +777,12 @@ pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<
                 deaths.push((focus, cause.to_string()));
             }
             if !deaths.is_empty() {
-                out.extend(apply_deaths(st, or, &deaths, t));
+                let mut evs = apply_deaths(st, or, &deaths, t);
+                // They died in the open country, not at the place where they are registered.
+                for (who, _) in &deaths {
+                    crate::remains::into_open(st, *who, id, &mut evs);
+                }
+                out.extend(evs);
             }
             out.extend(lay_fallen(st, id, run.origin, fell, &deaths));
             if let Some(reason) = stop {
@@ -923,6 +933,8 @@ pub fn open_patch(
         let light = we_planet::surface::star_light_factor(planet.card().star.spectral_class);
         req.eco = planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t, light));
     }
+    // The weight of the animals hangs on it; the caller does not have to know it.
+    req.gravity_ms2 = or.gravity_ms2();
     let run = PatchRun::open(&req, ground, None)?;
     if let Some(s) = st.sites.get_mut(site) {
         s.patch = Some(run);

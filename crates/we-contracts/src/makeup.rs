@@ -28,7 +28,8 @@ pub struct Makeup {
     pub germs: f64,
     /// Thickness over width of a piece, 0 < flat <= 1.
     pub flat: f64,
-    /// Heat conductivity of the piece itself, W/m/K.
+    /// Heat conductivity of the piece itself, W/m/K. A liquid stirs itself, which carries more heat than it conducts: 10
+    /// for the liquids \[unverified\].
     pub inner_k: f64,
     /// Share of the drying of a wet bare surface that its surface lets through, 0..=1.
     pub bare: f64,

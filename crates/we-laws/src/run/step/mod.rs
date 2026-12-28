@@ -149,7 +149,7 @@ pub struct Ahead {
 ///
 /// Errors: what the ledger cannot hold even in the shortest step or in an event, and a reaction whose masses do not balance to the grain ([`post::post`]).
 /// An account of the outside that is too full does not shorten a step, because other islands book on it too; it is an error when the step is
-/// taken (`World::take`).
+/// taken (`World::take_step`).
 pub fn advance(
     ctx: &Ctx<'_>,
     island: usize,

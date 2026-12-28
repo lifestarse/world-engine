@@ -17,9 +17,6 @@
    },
    "into": {
     "cook": "portion"
-   },
-   "yield": {
-    "cook": 0.8
    }
   },
   "portion": {
@@ -126,9 +123,6 @@
    ],
    "into": {
     "butcher": "meat"
-   },
-   "yield": {
-    "butcher": 0.5
    }
   },
   "offal": {
@@ -287,9 +281,6 @@
    "into": {
     "ferment": "soured_milk",
     "churn": "butter"
-   },
-   "yield": {
-    "churn": 0.04
    },
    "ferment_h": 18
   },

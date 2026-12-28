@@ -653,7 +653,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Uses up `kg` of an item, None = all of it, and books where its matter went; the water a used-up vessel held
     /// goes with it. False = there is no such item (any more).
-    fn use_up(&mut self, id: ItemId, kg: Option<f64>, to: Sink) -> bool {
+    pub(super) fn use_up(&mut self, id: ItemId, kg: Option<f64>, to: Sink) -> bool {
         let was = self.st.use_up(id, kg, to);
         self.forget_water(id);
         was

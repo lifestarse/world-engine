@@ -177,8 +177,8 @@ fn air_around(
     let rho = p * molar / (R_GAS * kelvin);
     let mut told = words(k, mu / rho, k / (rho * cp), 1.0 / kelvin, wind.max(0.0));
     word(&mut told, "press", p, "Pa");
-    // Fuller's form; the reference is the state of the measurement.
-    let steam_d = 2.82e-5 * math::powf(kelvin / 298.15, 1.75) * 101_325.0 / p;
+    // Fuller's form; the reference is the measured value at 25 C, that of the library too.
+    let steam_d = 2.51e-5 * math::powf(kelvin / 298.15, 1.75) * 101_325.0 / p;
     word(&mut told, "steam_D", steam_d, "m^2 s^-1");
     let rows = makeup::data();
     word(&mut told, "falls_in", rows.falls_in_m_s, "m s^-1");

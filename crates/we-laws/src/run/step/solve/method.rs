@@ -385,7 +385,7 @@ pub(super) fn work_out(
                 for (c, x) in to {
                     unit[*c] += x;
                 }
-                factors.solve(&mut unit)?;
+                solved(&mut unit)?;
                 let weight = measure(&unit)?;
                 if weight == 0.0 {
                     continue;

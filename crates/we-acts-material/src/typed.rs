@@ -320,7 +320,7 @@ pub fn bound_roles(t: &Typed, store: Option<&land::LandStore>) -> BTreeMap<Role,
         Typed::Land { frame, facts, .. } => {
             let la_ent = |r: &land::LaRef| -> Option<EntityId> {
                 match r {
-                    land::LaRef::Plot(e) | land::LaRef::Tree(e, _) | land::LaRef::Forage(e, _) | land::LaRef::Creature(e) => Some(e.clone()),
+                    land::LaRef::Plot(e) | land::LaRef::Tree(e, _) | land::LaRef::Forage(e, _) | land::LaRef::Creature(e) | land::LaRef::Carcass(e) => Some(e.clone()),
                     land::LaRef::Herd(v) => v.first().cloned(),
                     #[allow(unreachable_patterns)]
                     _ => None,

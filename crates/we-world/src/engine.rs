@@ -152,7 +152,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 20 -> 21 (DECISIONS.md 108 to 116): one matter. A thing that has a make-up holds its matter itself (`Item.lump`: stuff by substance in
 /// grains, temperature, shape, the instant up to which it is aged), the dead among them: a dead person keeps no body and names his
 /// remains (`PlanExt.remains`). `WorldState.strays` holds remains at no known place, `WorldState.matter_out` the ledger of what left the
-/// lumps and came into them. Gone are `WorldState.food_aged`, `ActsExt.food` and `ActsExt.planned_from`, and the carcasses of the land
+/// lumps and came into them. Gone are `WorldState.food_aged`, `ActsExt.food` and `ActsExt.planned_from` (new is `ActsExt.planned_dry_kg`), and the carcasses of the land
 /// store; a trap keeps what it caught and when that died (`Caught`), and the land store the work done on a thing that is being cut up
 /// (`LandStore.cut_kg`). A deferred effect of an act on matter is an operation, no planned state. The wild patch has format 3: a
 /// creature has its mass and what is in its gut, and the patch lists its dead in place of its kills.

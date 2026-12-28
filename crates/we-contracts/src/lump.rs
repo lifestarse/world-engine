@@ -458,7 +458,7 @@ impl Lump {
 
     /// Joins another lump to this one, to the grain. Both must have been brought to the same instant. The temperatures
     /// mix by the heat each holds; one that was never told takes the other. Bed and origin stay those of self, the form
-    /// is that of a piece of the sum, as flat as self was.
+    /// is that of a piece of the sum, as flat as self was; its inside leads heat as both do by their mass.
     pub fn pour(&mut self, other: Lump) {
         if other.stuff.is_empty() {
             return;
@@ -486,6 +486,11 @@ impl Lump {
             }
             (a, b) => a.or(b),
         };
+        let (own, more) = (self.kg(), other.kg());
+        if own + more > 0.0 {
+            self.shape.inner_k =
+                (own * self.shape.inner_k + more * other.shape.inner_k) / (own + more);
+        }
         for (kind, grains) in &other.stuff {
             add(&mut self.stuff, kind, *grains);
         }

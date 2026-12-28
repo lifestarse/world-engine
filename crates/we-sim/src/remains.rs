@@ -135,6 +135,35 @@ pub(crate) fn lay_down(
     item
 }
 
+/// Moves the body of a dead person, laid down where he was registered, to the open country of a settlement, where he
+/// really fell. `evs`: the events of his death; their rows of the remains name no thing any more.
+pub(crate) fn into_open(st: &mut WorldState, who: PersonId, site: SiteId, evs: &mut [SimEvent]) {
+    let Some(id) = remains_of(st, who) else {
+        return;
+    };
+    let Some(lump) = st.lift_item(id).and_then(|it| it.lump) else {
+        return;
+    };
+    st.strays.push(Stray {
+        site,
+        road_to: None,
+        lump,
+    });
+    if let Some(p) = st.people.get_mut(who) {
+        p.ext.remains = None;
+    }
+    for e in evs {
+        if let SimEvent::Remains {
+            who: Some(w), item, ..
+        } = e
+        {
+            if *w == who {
+                *item = None;
+            }
+        }
+    }
+}
+
 /// The one gate for the death of any animal: its matter comes into the world, less what its hunter swallowed, and lies
 /// there from the hour of its death. Returns the item; None for a stray, for an animal without a mass, and when nothing
 /// of it is left.

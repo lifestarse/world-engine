@@ -276,7 +276,7 @@ impl OffHours {
     }
 }
 
-/// \[NEW\] A journey between two settlements, under way until `arrive`. In a dead person: he died on it.
+/// \[NEW\] A journey between two settlements, under way until `arrive`. Who dies on it leaves it (`Stray.road_to`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Journey {
     pub from: SiteId,
